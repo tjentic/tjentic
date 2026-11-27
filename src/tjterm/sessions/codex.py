@@ -2,6 +2,7 @@ import asyncio
 import json
 import re
 import subprocess
+import tempfile
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -33,6 +34,12 @@ class Model(StrEnum):
         if match is None:
             return None
         return tuple(int(part) for part in match[1].split("."))
+
+
+@dataclass(frozen=True, slots=True)
+class ModelChoice:
+    family: Model
+    effort: str
 
 
 @dataclass(frozen=True)
@@ -71,6 +78,12 @@ class Session:
         return cls(
             session_id, directory, name if isinstance(name, str) else "", updated_at
         )
+
+
+@dataclass(frozen=True, slots=True)
+class OpenedSession:
+    session: Session
+    settings: ModelSettings
 
 
 def _message(line: bytes) -> dict[str, object]:
@@ -122,7 +135,7 @@ class Codex:
         self.request_id = 0
         self._catalog: list[str] | None = None
 
-    async def model(self, family: Model) -> str:
+    async def _model(self, family: Model) -> str:
         if self._catalog is None:
             self._catalog = await self._read_catalog()
         selected: str | None = None
@@ -251,7 +264,14 @@ class Codex:
             )
         return session
 
-    async def create(self, directory: Path, settings: ModelSettings) -> Session:
+    async def create(
+        self, directory: Path, choice: ModelChoice | ModelSettings
+    ) -> OpenedSession:
+        settings = (
+            ModelSettings(await self._model(choice.family), choice.effort)
+            if isinstance(choice, ModelChoice)
+            else choice
+        )
         result = await self.request(
             "thread/start",
             {
@@ -269,7 +289,61 @@ class Codex:
         session = Session.from_thread(result.get("thread"))
         if session.directory.resolve() != directory:
             raise TjtermError("Codex created a session outside the requested worktree.")
-        return session
+        return OpenedSession(session, settings)
+
+    async def assess(
+        self,
+        command: Sequence[str],
+        directory: Path,
+        prompt: str,
+        schema: object,
+        choice: ModelChoice,
+    ) -> str:
+        model = await self._model(choice.family)
+        with tempfile.TemporaryDirectory(prefix="tj-assessment-") as temp:
+            path = Path(temp)
+            schema_file = path / "schema.json"
+            result = path / "result.json"
+            errors = path / "stderr"
+            schema_file.write_text(json.dumps(schema), encoding="utf-8")
+            with errors.open("wb") as stderr:
+                proc = await asyncio.create_subprocess_exec(
+                    *command,
+                    "exec",
+                    "--ephemeral",
+                    "--sandbox",
+                    "read-only",
+                    "--model",
+                    model,
+                    "-c",
+                    'approval_policy="never"',
+                    "-c",
+                    f"model_reasoning_effort={json.dumps(choice.effort)}",
+                    "--output-schema",
+                    str(schema_file),
+                    "--output-last-message",
+                    str(result),
+                    "-",
+                    cwd=directory,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL,
+                    stderr=stderr,
+                )
+                try:
+                    async with asyncio.timeout(180):
+                        await proc.communicate(prompt.encode())
+                except TimeoutError as error:
+                    raise TjtermError("Codex lane assessment timed out.") from error
+                finally:
+                    if proc.returncode is None:
+                        proc.kill()
+                        await proc.wait()
+            if proc.returncode or not result.is_file():
+                with errors.open("rb") as stderr:
+                    stderr.seek(max(0, errors.stat().st_size - 1000))
+                    detail = stderr.read().decode(errors="replace").strip()
+                raise TjtermError(f"Codex lane assessment failed. {detail}")
+            return result.read_text(encoding="utf-8")
 
     async def acquire(self, identity: UUID, directory: Path) -> None:
         """Acquire the native writer before inspecting history or submitting a turn."""

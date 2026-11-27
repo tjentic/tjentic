@@ -5,14 +5,26 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from tjterm.errors import TjtermError
-from tjterm.sessions.codex import Codex, Model, Session, receipt
+from tjterm.sessions.codex import Codex, Model, ModelChoice, Session, receipt
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
-def test_model_resolves_current_release_in_each_family(
-    monkeypatch: pytest.MonkeyPatch,
+def test_create_resolves_current_release_in_each_family(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client = Codex(MagicMock(), MagicMock())
+    families = [
+        (Model.SOL, "gpt-6.10-sol"),
+        (Model.ASTRA, "gpt-6.10-astra"),
+        (Model.TERRA, "gpt-6.2-terra"),
+        (Model.LUNA, "gpt-6-luna"),
+    ]
+    root = tmp_path.resolve()
+    thread = {
+        "id": "019a0000-0000-7000-8000-000000000001",
+        "cwd": str(root),
+        "updatedAt": 1,
+    }
     request = AsyncMock(
         side_effect=[
             {
@@ -28,18 +40,25 @@ def test_model_resolves_current_release_in_each_family(
                     {"model": "gpt-9"},
                 ],
             },
+            *(
+                {"model": slug, "reasoningEffort": "high", "thread": thread}
+                for _, slug in families
+            ),
         ],
     )
     monkeypatch.setattr(client, "request", request)
 
     async def lookup() -> None:
-        assert await client.model(Model.SOL) == "gpt-6.10-sol"
-        assert await client.model(Model.ASTRA) == "gpt-6.10-astra"
-        assert await client.model(Model.TERRA) == "gpt-6.2-terra"
-        assert await client.model(Model.LUNA) == "gpt-6-luna"
+        for family, slug in families:
+            opened = await client.create(root, ModelChoice(family, "high"))
+            assert opened.settings.model == slug
 
     asyncio.run(lookup())
-    assert request.await_count == 2
+    calls = [call.args for call in request.await_args_list]
+    assert [method for method, _ in calls] == ["model/list"] * 2 + ["thread/start"] * 4
+    assert [params["model"] for _, params in calls[2:]] == [
+        slug for _, slug in families
+    ]
 
 
 @pytest.mark.parametrize("value", [10**40, True, "yesterday"])

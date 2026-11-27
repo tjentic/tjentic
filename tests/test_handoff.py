@@ -10,7 +10,14 @@ from uuid import UUID
 import pytest
 
 from tjterm.errors import TjtermError
-from tjterm.sessions.codex import Codex, Model, ModelSettings, Session
+from tjterm.sessions.codex import (
+    Codex,
+    Model,
+    ModelChoice,
+    ModelSettings,
+    OpenedSession,
+    Session,
+)
 from tjterm.workflows.handoff import dispatch, offer, transfer
 from tjterm.workflows.store import database, item
 
@@ -20,17 +27,29 @@ RECEIVER = UUID("019a0000-0000-7000-8000-000000000002")
 
 # asyncio uses a local socket pair to wake its event loop.
 @pytest.mark.allow_hosts(["127.0.0.1"])
-@pytest.mark.parametrize("accept", [True, False])
+@pytest.mark.parametrize(
+    ("accept", "kind", "family", "model", "rung"),
+    [
+        (True, "critical-design", Model.ASTRA, "gpt-6.2-astra", "L1"),
+        (False, "implementation", Model.TERRA, "gpt-6.1-terra", "L4"),
+    ],
+)
 def test_retry_reconciles_the_receiver_reply_and_only_moves_one_item(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, accept: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    accept: bool,
+    kind: str,
+    family: Model,
+    model: str,
+    rung: str,
 ) -> None:
     repo = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
     host = AsyncMock(spec=Codex)
-    host.create.return_value = Session(
-        RECEIVER, repo, "", datetime(2026, 1, 1, tzinfo=UTC)
+    selected = ModelSettings(model, "low")
+    host.create.return_value = OpenedSession(
+        Session(RECEIVER, repo, "", datetime(2026, 1, 1, tzinfo=UTC)), selected
     )
-    host.model.return_value = "gpt-6.2-sol"
     connection = MagicMock()
     connection.return_value.__aenter__.return_value = host
     monkeypatch.setattr("tjterm.workflows.handoff.connect", connection)
@@ -39,16 +58,10 @@ def test_retry_reconciles_the_receiver_reply_and_only_moves_one_item(
     config.mkdir()
     presets = config / "lanes.toml"
     presets.write_text(
-        "".join(
-            f'[codex.L{lane}]\ntier="sol"\nmodel="gpt-6.1-sol"\neffort="low"\n'
-            for lane in range(1, 7)
-        ),
+        "".join(f'[codex.L{lane}]\neffort="low"\n' for lane in range(1, 7)),
         encoding="utf-8",
     )
-    assessment = AsyncMock(
-        return_value='{"kind":"implementation","reason":"Needs code judgment."}'
-    )
-    monkeypatch.setattr("tjterm.workflows.lanes._classify", assessment)
+    host.assess.return_value = f'{{"kind":"{kind}","reason":"Specific scope."}}'
     args = argparse.Namespace(to=None, next="Review the repaired file.")
     with database(tmp_path / "state") as db:
         with db:
@@ -75,15 +88,13 @@ def test_retry_reconciles_the_receiver_reply_and_only_moves_one_item(
         db.execute("DROP TRIGGER cut_power")
         for _ in range(2):
             asyncio.run(dispatch(db, ["codex"], transfer(db, identity), presets))
-        assessment.assert_awaited_once_with(
-            ["codex"], repo, args.next, ModelSettings("gpt-6.2-sol", "low")
-        )
-        assert [call.args for call in host.model.await_args_list] == [
-            (Model.SOL,),
-            (Model.SOL,),
-        ]
-        selected = ModelSettings("gpt-6.2-sol", "low")
-        host.create.assert_awaited_once_with(repo, selected)
+        host.assess.assert_awaited_once()
+        assert host.assess.await_args.args[-1] == ModelChoice(Model.LUNA, "low")
+        host.create.assert_awaited_once_with(repo, ModelChoice(family, "low"))
+        route = db.execute(
+            "SELECT lane,model FROM lane_decisions WHERE id=?", (identity,)
+        ).fetchone()
+        assert route["lane"] == rung and route["model"] == model
         offer_delivery = db.execute(
             "SELECT prompt FROM deliveries WHERE id=?", (identity,)
         ).fetchone()

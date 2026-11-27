@@ -11,7 +11,7 @@ from tjterm.sessions.codex import connect
 from tjterm.workflows.assignment import launch_assignment
 from tjterm.workflows.checks import git, verify_tree
 from tjterm.workflows.delivery import deliver_to
-from tjterm.workflows.lanes import select
+from tjterm.workflows.lanes import bind_launch, select
 from tjterm.workflows.runner import bind
 from tjterm.workflows.store import claim, database, item, latest_check
 
@@ -81,7 +81,8 @@ async def dispatch(
         delivery = db.execute(
             "SELECT * FROM deliveries WHERE id=?", (identity,)
         ).fetchone()
-        new_thread = False
+        opened = None
+        lane = None
         if delivery is None or (
             request["requested_thread"] is None and delivery["state"] == "pending"
         ):
@@ -93,8 +94,8 @@ async def dispatch(
                 lane = await select(
                     db, identity, command, root, request["next_action"], config
                 )
-                receiver = await codex.create(root, lane.settings)
-                new_thread = True
+                opened = await codex.create(root, lane.choice)
+                receiver = opened.session
             directory = receiver.directory.resolve()
             if Path(git(directory, "rev-parse", "--show-toplevel")).resolve() != root:
                 raise TjtermError(
@@ -110,11 +111,8 @@ async def dispatch(
                 "Otherwise explain why you decline. Wait for acceptance."
             )
             with db:
-                if new_thread:
-                    db.execute(
-                        "UPDATE lane_decisions SET thread=? WHERE id=?",
-                        (str(receiver.id), identity),
-                    )
+                if opened is not None and lane is not None:
+                    bind_launch(db, identity, lane, opened)
                 db.execute(
                     "INSERT INTO deliveries(id,thread,directory,prompt) "
                     "VALUES(?,?,?,?) "
@@ -126,7 +124,7 @@ async def dispatch(
                     "UPDATE transfers SET receiver=? WHERE id=?",
                     (str(receiver.id), identity),
                 )
-        reply = await deliver_to(db, codex, identity, new_thread=new_thread)
+        reply = await deliver_to(db, codex, identity, new_thread=opened is not None)
     record_decision(db, request, reply)
 
 

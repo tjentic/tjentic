@@ -10,7 +10,7 @@ from tjterm.sessions.codex import Session, connect
 from tjterm.workflows.assignment import launch_assignment
 from tjterm.workflows.checks import git, run_check, verify_tree
 from tjterm.workflows.delivery import deliver, deliver_to
-from tjterm.workflows.lanes import recorded, select
+from tjterm.workflows.lanes import bind_launch, recorded, select
 from tjterm.workflows.store import claim, database, item, latest_check
 
 
@@ -84,7 +84,8 @@ async def _begin(
         "If blocked, explain what needs input."
     )
     async with connect(command) as codex:
-        session = await codex.create(root, lane.settings)
+        opened = await codex.create(root, lane.choice)
+        session = opened.session
         thread = str(session.id)
         with db:
             _bind(db, name, session, root, args.check, "implement")
@@ -93,7 +94,7 @@ async def _begin(
                 (delivery, thread, str(root), prompt),
             )
             db.execute("INSERT INTO intakes VALUES(?,?,?)", (name, args.task, delivery))
-            db.execute("UPDATE lane_decisions SET thread=? WHERE id=?", (thread, key))
+            bind_launch(db, key, lane, opened)
         await deliver_to(db, codex, delivery, new_thread=True)
 
 
@@ -112,13 +113,11 @@ async def _implemented(
         key = "item:" + name
         lane = recorded(db, key)
         async with connect(command) as codex:
-            session = await codex.create(root, lane.settings)
-            thread = str(session.id)
+            opened = await codex.create(root, lane.choice)
+            thread = str(opened.session.id)
             with db:
                 db.execute("UPDATE items SET thread=? WHERE name=?", (thread, name))
-                db.execute(
-                    "UPDATE lane_decisions SET thread=? WHERE id=?", (thread, key)
-                )
+                bind_launch(db, key, lane, opened)
                 db.execute(
                     "UPDATE deliveries SET thread=? WHERE id=?", (thread, identity)
                 )

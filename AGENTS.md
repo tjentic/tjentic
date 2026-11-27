@@ -1,12 +1,10 @@
 # Working on TJ Term
 
-Start each new context at the checkpoint in the migration plan. Check the named change and its verification results. At each major merge, record what passed, what failed, what was removed and the next authorised action. [Migration plan](plans/migration/PLAN.md)
-
 This file is the shared source of contributor instructions. Keep `CLAUDE.md` as a relative symlink to `AGENTS.md`.
 
 ## Python
 
-Use Python 3.12 or newer and manage dependencies with uv. Commit `uv.lock` when changing dependencies. Follow the pinned contributor standards for authored Python, including host adapters and scripts. The scaffold adopts their Ruff, mypy and pytest settings. [Python standards](https://github.com/tj-agents/python/tree/cd143949fb027ec30ed0267dfd37a76c5cc17910/.agents/python)
+Use Python 3.12 or newer and manage dependencies with uv. Commit `uv.lock` when changing dependencies. Follow the pinned contributor standards for authored Python, including host adapters and scripts. The project uses their Ruff, mypy and pytest settings. [Python standards](https://github.com/tjdevkit/python-standards/tree/8a3bf5a435227cfbc681d20e4a0286e7d8d30887/standards)
 
 Validate authored Python and the installed command from the checkout.
 
@@ -18,6 +16,9 @@ uv run --locked mypy
 uv run --locked pytest
 uv build --wheel
 uv run --locked tj --version
+uv tool run --isolated --python 3.12 \
+  --from git+https://github.com/tjdevkit/python-standards.git@8a3bf5a435227cfbc681d20e4a0286e7d8d30887 \
+  check-python-standards --root .
 ```
 
-Run the pinned contributor checker with `--root .`, as in the Python CI workflow. Replace the temporary development pin with the independent Python standards release before retiring its existing publisher. Verify a wheel installed into a clean environment when a change affects a provider or a user's terminal. [House checker](https://github.com/tj-agents/python/blob/cd143949fb027ec30ed0267dfd37a76c5cc17910/.agents/python/utility/check/scripts/check_python.py)
+When a change affects a provider or a user's terminal, verify the wheel in a clean environment. Run the contributor checker from the TJ Term checkout so `--root .` checks the product's own sources. [Python standards checker](https://github.com/tjdevkit/python-standards/blob/8a3bf5a435227cfbc681d20e4a0286e7d8d30887/standards/tool/check-python-standards.md)

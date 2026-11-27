@@ -19,4 +19,4 @@ An explicit resume can be run from any directory. TJ resolves the exact UUID and
 
 This preview targets Codex 0.172.0 on Arch Linux. Claude recovery and native Windows host acceptance are pending.
 
-[Migration plan](plans/migration/PLAN.md) · [Contributor instructions](AGENTS.md)
+[Contributor instructions](AGENTS.md)

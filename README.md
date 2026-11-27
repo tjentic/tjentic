@@ -1,6 +1,10 @@
 # TJ Term
 
-TJ Term helps you get back to work in a terminal. This preview finds a local Codex conversation by something said in it and resumes the exact session in its recorded working directory.
+TJ Term opens Claude Code or Codex in your terminal. This preview also finds saved Codex conversations and can hand a task to another Codex session.
+
+## Open a session
+
+From your project directory, run `tj claude` for Claude Code or `tj codex` for Codex. Each launcher uses that host's executable on your PATH, account, and settings. To reopen a Claude conversation, run `tj claude --resume SESSION_ID` in its project. Use `tj codex --resume SESSION_ID` to open a saved Codex conversation in its recorded directory with TJ's handoff instructions.
 
 ## Recover a Codex session
 
@@ -51,7 +55,7 @@ after resolving the reason.
 
 ## Hand off one task and keep working
 
-Open `tj terminal` in a Git worktree. In the Codex conversation, for example,
+Open `tj codex` in a Git worktree. In the Codex conversation, for example,
 say “Hand off X and keep this terminal on Y. X is to review the parser change.
 For Y, update the usage example here.” A fresh assignment can start directly
 from that request. The sender and receiver share the item's worktree.
@@ -77,4 +81,4 @@ that action to the receiver while the sending terminal stays available.
 Status includes the transfer ID, receiver, acknowledgement and assignment
 result. Retry uses the same ID and reconciles outstanding delivery against
 native history. Use `tj handoff --cancel TRANSFER_UUID` to withdraw an unsent
-offer. Use `tj terminal --resume RECEIVER_UUID` to reopen an idle recipient.
+offer. Use `tj codex --resume RECEIVER_UUID` to reopen an idle recipient.

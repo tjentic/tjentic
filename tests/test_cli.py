@@ -176,3 +176,18 @@ def test_failed_recovery_never_launches_a_session(tmp_path: Path, case: str) -> 
 def test_invalid_uuid_is_refused_before_contacting_codex() -> None:
     with pytest.raises(SystemExit, match="2"):
         main(["recover", "--resume", "--last"])
+
+
+@pytest.mark.parametrize(
+    ("command", "provider"), [("claude", "Claude Code"), ("codex", "Codex")]
+)
+def test_launcher_finds_its_own_provider(
+    command: str,
+    provider: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert main([command]) == 1
+    assert f"Install the native {provider} CLI" in capsys.readouterr().err

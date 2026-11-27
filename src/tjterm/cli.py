@@ -11,12 +11,23 @@ from pathlib import Path
 from uuid import UUID
 
 from tjterm.errors import TjtermError
+from tjterm.sessions import claude
 from tjterm.sessions.codex import Session, connect, terminal
 from tjterm.workspaces import Workspace
 
 
 def _display(value: str) -> str:
     return "".join(character if character.isprintable() else " " for character in value)
+
+
+def _native_command(name: str) -> list[str]:
+    executable = shutil.which(f"{name}.exe" if os.name == "nt" else name)
+    if executable is None:
+        provider = "Claude Code" if name == "claude" else "Codex"
+        raise TjtermError(
+            f"Install the native {provider} CLI and make it available on PATH."
+        )
+    return [str(Path(executable).resolve())]
 
 
 def _show(sessions: list[Session], json_output: bool) -> None:
@@ -106,8 +117,12 @@ def main(
         metavar="SESSION_ID",
         help="resume in the recorded directory",
     )
-    launcher = commands.add_parser("terminal", help="open a TJ-enabled Codex terminal")
-    launcher.add_argument("--resume", type=UUID, metavar="THREAD")
+    for name, description in (
+        ("codex", "open a TJ-enabled Codex terminal"),
+        ("claude", "open a native Claude Code terminal"),
+    ):
+        launcher = commands.add_parser(name, help=description)
+        launcher.add_argument("--resume", type=UUID, metavar="SESSION_ID")
     transfer = commands.add_parser(
         "handoff", help="offer one workflow item to a Codex receiver"
     )
@@ -162,14 +177,11 @@ def main(
                 "--resume takes an exact session ID and cannot be combined with search"
             )
     try:
+        if args.command == "claude":
+            return claude.launch(_native_command("claude"), args.resume)
         if codex_command is None:
-            executable = shutil.which("codex.exe" if os.name == "nt" else "codex")
-            if executable is None:
-                raise TjtermError(
-                    "Install the native Codex CLI and make it available on PATH."
-                )
-            codex_command = [str(Path(executable).resolve())]
-        if args.command == "terminal":
+            codex_command = _native_command("codex")
+        if args.command == "codex":
             return asyncio.run(terminal(codex_command, args.resume))
         if args.command in {"workflow", "handoff"}:
             import sqlite3

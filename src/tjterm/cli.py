@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -10,8 +11,8 @@ from importlib.metadata import version
 from pathlib import Path
 from uuid import UUID
 
-from tjterm.codex import Session, connect
 from tjterm.errors import TjtermError
+from tjterm.sessions.codex import Session, connect
 from tjterm.workspaces import Workspace
 
 
@@ -106,15 +107,33 @@ def main(
         metavar="SESSION_ID",
         help="resume in the recorded directory",
     )
+    managed = commands.add_parser(
+        "workflow", help="run an opt-in local check in a bound Codex session"
+    )
+    operations = managed.add_subparsers(dest="operation", required=True)
+    start = operations.add_parser("start", help="bind an item and run its chosen check")
+    start.add_argument("item")
+    start.add_argument("--thread", required=True, type=UUID)
+    start.add_argument(
+        "--check", required=True, nargs=argparse.REMAINDER, metavar="ARG"
+    )
+    for operation in ("resume", "status", "hold", "release", "retry-check"):
+        action = operations.add_parser(operation)
+        action.add_argument("item")
+        if operation == "hold":
+            action.add_argument("reason")
     args = parser.parse_args(argv)
-    if args.limit is not None and args.limit < 1:
-        recovery.error("--limit must be positive")
-    if args.resume and (
-        args.query is not None or args.all or args.json or args.limit is not None
-    ):
-        recovery.error(
-            "--resume takes an exact session ID and cannot be combined with a search"
-        )
+    if args.command == "workflow" and args.operation == "start" and not args.check:
+        start.error("--check requires a command and its arguments")
+    if args.command == "recover":
+        if args.limit is not None and args.limit < 1:
+            recovery.error("--limit must be positive")
+        if args.resume and (
+            args.query is not None or args.all or args.json or args.limit is not None
+        ):
+            recovery.error(
+                "--resume takes an exact session ID and cannot be combined with search"
+            )
     try:
         if codex_command is None:
             executable = shutil.which("codex.exe" if os.name == "nt" else "codex")
@@ -123,8 +142,16 @@ def main(
                     "Install the native Codex CLI and make it available on PATH."
                 )
             codex_command = [str(Path(executable).resolve())]
+        if args.command == "workflow":
+            from tjterm.workflows.runner import workflow
+
+            if os.name == "nt":
+                state = os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local"
+            else:
+                state = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state"
+            return asyncio.run(workflow(args, codex_command, Path(state) / "tjterm"))
         return recover(args, codex_command, Path.cwd())
-    except (OSError, TjtermError) as error:
+    except (OSError, sqlite3.Error, TjtermError) as error:
         print(f"tj: {_display(str(error))}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

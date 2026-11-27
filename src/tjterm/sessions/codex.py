@@ -52,6 +52,46 @@ class Session:
         )
 
 
+def _message(line: bytes) -> dict[str, object]:
+    reply = json.loads(line)
+    if not isinstance(reply, dict):
+        raise TjtermError("Codex returned an invalid protocol message.")
+    if "method" in reply and "id" in reply:
+        raise TjtermError(f"Codex needs developer input for {reply['method']}.")
+    return reply
+
+
+def receipt(turns: list[object], prompt: str) -> str | None:
+    for turn in reversed(turns):
+        if not isinstance(turn, dict) or not isinstance(turn.get("items"), list):
+            raise TjtermError("Cannot reconcile incomplete Codex history.")
+        items = turn["items"]
+        for entry in items:
+            if not isinstance(entry, dict) or entry.get("type") != "userMessage":
+                continue
+            content = entry.get("content")
+            if isinstance(content, list) and any(
+                isinstance(part, dict)
+                and part.get("type") == "text"
+                and part.get("text") == prompt
+                for part in content
+            ):
+                if turn.get("status") != "completed":
+                    raise TjtermError(
+                        f"Delivery found in a {turn.get('status')} Codex turn."
+                    )
+                for response in reversed(items):
+                    if (
+                        isinstance(response, dict)
+                        and response.get("type") == "agentMessage"
+                        and response.get("phase") != "commentary"
+                        and isinstance(response.get("text"), str)
+                    ):
+                        return str(response["text"])
+                raise TjtermError("Delivered turn has no final Codex reply.")
+    return None
+
+
 class Codex:
     """Query saved conversations through the local Codex app server."""
 
@@ -70,9 +110,7 @@ class Codex:
             async with asyncio.timeout(60):
                 await self.writer.drain()
                 while line := await self.reader.readline():
-                    reply = json.loads(line)
-                    if not isinstance(reply, dict):
-                        raise TjtermError("Codex returned an invalid protocol message.")
+                    reply = _message(line)
                     if reply.get("id") != self.request_id or "method" in reply:
                         continue
                     error = reply.get("error")
@@ -134,16 +172,16 @@ class Codex:
             cursors.add(cursor)
             params["cursor"] = cursor
 
-    async def find(self, session_id: UUID) -> Session:
-        result = await self.request(
-            "thread/list",
-            {
-                "currentAccountOnly": True,
-                "modelProviders": [],
-                "includedThreadIds": [str(session_id)],
-                "limit": 1,
-            },
-        )
+    async def find(self, session_id: UUID, *, workflow: bool = False) -> Session:
+        params: dict[str, object] = {
+            "currentAccountOnly": True,
+            "modelProviders": [],
+            "includedThreadIds": [str(session_id)],
+            "limit": 1,
+        }
+        if workflow:
+            params["sourceKinds"] = ["cli", "exec", "vscode", "appServer"]
+        result = await self.request("thread/list", params)
         rows = result.get("data")
         if not isinstance(rows, list) or len(rows) != 1:
             raise TjtermError(
@@ -155,6 +193,72 @@ class Codex:
                 "Codex returned a different session for the requested ID."
             )
         return session
+
+    async def acquire(self, identity: UUID, directory: Path) -> None:
+        """Acquire the native writer before inspecting history or submitting a turn."""
+        session = await self.find(identity, workflow=True)
+        if session.directory.resolve() != directory or not directory.is_dir():
+            raise TjtermError(
+                f"Codex session {identity} has a different or missing directory."
+            )
+        result = await self.request(
+            "thread/resume",
+            {"threadId": str(identity), "cwd": str(directory), "excludeTurns": True},
+        )
+        thread = result.get("thread")
+        if not isinstance(thread, dict) or thread.get("id") != str(identity):
+            raise TjtermError("Codex resumed a different thread.")
+        if Path(str(result.get("cwd"))).resolve() != directory:
+            raise TjtermError("The resumed Codex working directory has changed.")
+
+    async def send(self, identity: UUID, delivery: str, prompt: str) -> None:
+        reply = await self.request(
+            "turn/start",
+            {
+                "threadId": str(identity),
+                "clientUserMessageId": delivery,
+                "input": [{"type": "text", "text": prompt}],
+            },
+        )
+        turn = reply.get("turn")
+        if not isinstance(turn, dict) or not isinstance(turn.get("id"), str):
+            raise TjtermError("Missing Codex turn ID.")
+        while line := await self.reader.readline():
+            msg = _message(line)
+            if msg.get("method") == "turn/completed":
+                params = msg.get("params")
+                if isinstance(params, dict) and params.get("threadId") == str(identity):
+                    completed = params.get("turn")
+                    if (
+                        isinstance(completed, dict)
+                        and completed.get("id") == turn["id"]
+                    ):
+                        return
+        raise TjtermError("Codex closed during the assignment.")
+
+    async def received(self, identity: UUID, prompt: str) -> str | None:
+        params: dict[str, object] = {
+            "threadId": str(identity),
+            "itemsView": "full",
+            "limit": 8,
+            "sortDirection": "desc",
+        }
+        cursors: set[str] = set()
+        while True:
+            page = await self.request("thread/turns/list", params)
+            turns = page.get("data")
+            if not isinstance(turns, list):
+                raise TjtermError("Missing Codex turns.")
+            reply = receipt(turns, prompt)
+            if reply is not None:
+                return reply
+            cursor = page.get("nextCursor")
+            if cursor is None:
+                return None
+            if not isinstance(cursor, str) or not cursor or cursor in cursors:
+                raise TjtermError("Invalid Codex turn history cursor.")
+            params["cursor"] = cursor
+            cursors.add(cursor)
 
 
 @asynccontextmanager

@@ -22,3 +22,29 @@ An explicit resume can be run from any directory. TJ resolves the exact UUID and
 This preview targets Codex 0.172.0 on Arch Linux. Claude recovery and native Windows host acceptance are pending.
 
 [Contributor instructions](AGENTS.md)
+
+## Run a local check with Codex
+
+Start an item from the Git worktree that contains the saved Codex conversation.
+Choose a local item name and pass the project's check as a command and arguments.
+
+```sh
+tj workflow start widgets --thread SESSION_UUID --check python -m pytest
+tj workflow status widgets
+tj workflow resume widgets
+```
+
+The check runs at the worktree root. TJ records its exit code, revision, Git
+status and the last 16 KiB of output. A failure asks the bound conversation to
+repair the work and request another check. A pass leaves the item ready for
+local review. Use `status` for the bound session, phase, latest result and hold
+reason. The state lives under `$XDG_STATE_HOME/tjterm` (normally
+`~/.local/state/tjterm` on Linux).
+
+If the native terminal owns the target thread, finish that session and use
+`resume` after it releases the writer lock. An interrupted delivery checks
+native history for the original result. An uncertain receipt requires
+inspection. If TJ stopped during the check itself, inspect its effects before
+using `tj workflow retry-check widgets`. To pause between foreground runs use
+`tj workflow hold widgets "waiting for input"`. Use `tj workflow release widgets`
+after resolving the reason.

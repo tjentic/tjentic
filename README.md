@@ -44,7 +44,10 @@ specified implementation, L5 for mechanical work, or L6 for clerical work.
 The assessment saves the selected model, effort and reason before launch.
 Configure each rung from L1 to L6 under `[codex.L1]` through `[codex.L6]` in
 `~/.config/tjterm/lanes.toml` (or under `$XDG_CONFIG_HOME` or `%APPDATA%`).
-Each section has a `model` string and an `effort` string for your Codex account.
+Each section sets `effort` and can set a preferred `tier` (`astra`, `sol`, `terra`
+or `luna`). TJ reads Codex's current model catalog before each new selection.
+Within the requested family it chooses the newest model. Existing items retry
+with their recorded model and effort.
 
 To start at verification in a saved conversation, bind that conversation from
 its Git worktree.

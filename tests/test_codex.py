@@ -1,9 +1,45 @@
+import asyncio
 from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from tjterm.errors import TjtermError
-from tjterm.sessions.codex import Session, receipt
+from tjterm.sessions.codex import Codex, Model, Session, receipt
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_model_resolves_current_release_in_each_family(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = Codex(MagicMock(), MagicMock())
+    request = AsyncMock(
+        side_effect=[
+            {
+                "data": [{"model": "gpt-6.9-sol"}, {"model": "gpt-6.1-terra"}],
+                "nextCursor": "next",
+            },
+            {
+                "data": [
+                    {"model": "gpt-6.10-sol"},
+                    {"model": "gpt-6.10-astra"},
+                    {"model": "gpt-6.2-terra"},
+                    {"model": "gpt-6-luna"},
+                    {"model": "gpt-9"},
+                ],
+            },
+        ],
+    )
+    monkeypatch.setattr(client, "request", request)
+
+    async def lookup() -> None:
+        assert await client.model(Model.SOL) == "gpt-6.10-sol"
+        assert await client.model(Model.ASTRA) == "gpt-6.10-astra"
+        assert await client.model(Model.TERRA) == "gpt-6.2-terra"
+        assert await client.model(Model.LUNA) == "gpt-6-luna"
+
+    asyncio.run(lookup())
+    assert request.await_count == 2
 
 
 @pytest.mark.parametrize("value", [10**40, True, "yesterday"])

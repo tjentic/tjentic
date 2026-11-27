@@ -1,10 +1,12 @@
 import asyncio
 import json
+import re
 import subprocess
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from enum import StrEnum
 from importlib.metadata import version
 from pathlib import Path
 from typing import Self
@@ -18,6 +20,19 @@ from tjterm.workspaces import Workspace
 class ModelSettings:
     model: str
     effort: str
+
+
+class Model(StrEnum):
+    ASTRA = "astra"
+    SOL = "sol"
+    TERRA = "terra"
+    LUNA = "luna"
+
+    def release_of(self, slug: str) -> tuple[int, ...] | None:
+        match = re.fullmatch(rf"gpt-(\d+(?:\.\d+)*)-{self.value}", slug)
+        if match is None:
+            return None
+        return tuple(int(part) for part in match[1].split("."))
 
 
 @dataclass(frozen=True)
@@ -105,6 +120,42 @@ class Codex:
         self.reader = reader
         self.writer = writer
         self.request_id = 0
+        self._catalog: list[str] | None = None
+
+    async def model(self, family: Model) -> str:
+        if self._catalog is None:
+            self._catalog = await self._read_catalog()
+        selected: str | None = None
+        version: tuple[int, ...] = ()
+        for slug in self._catalog:
+            candidate = family.release_of(slug)
+            if candidate is not None and candidate > version:
+                selected, version = slug, candidate
+        if selected is None:
+            raise TjtermError(f"Codex did not report a versioned {family} model.")
+        return selected
+
+    async def _read_catalog(self) -> list[str]:
+        params: dict[str, object] = {"includeHidden": False}
+        models: list[str] = []
+        cursors: set[str] = set()
+        while True:
+            page = await self.request("model/list", params)
+            entries = page.get("data")
+            if not isinstance(entries, list):
+                raise TjtermError("Codex returned an invalid model catalog.")
+            models.extend(
+                entry["model"]
+                for entry in entries
+                if isinstance(entry, dict) and isinstance(entry.get("model"), str)
+            )
+            cursor = page.get("nextCursor")
+            if cursor is None:
+                return models
+            if not isinstance(cursor, str) or not cursor or cursor in cursors:
+                raise TjtermError("Invalid Codex model catalog cursor.")
+            cursors.add(cursor)
+            params["cursor"] = cursor
 
     async def request(
         self, method: str, params: dict[str, object]
@@ -294,10 +345,13 @@ class Codex:
 
 
 @asynccontextmanager
-async def connect(command: Sequence[str]) -> AsyncIterator[Codex]:
+async def connect(
+    command: Sequence[str], *, directory: Path | None = None
+) -> AsyncIterator[Codex]:
     process = await asyncio.create_subprocess_exec(
         *command,
         "app-server",
+        cwd=directory,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,

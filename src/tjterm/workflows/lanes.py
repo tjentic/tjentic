@@ -11,6 +11,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from tjterm.errors import TjtermError
+from tjterm.sessions import codex
 from tjterm.sessions.codex import ModelSettings
 
 
@@ -25,6 +26,14 @@ class WorkKind(StrEnum):
 
 _RUNG = {kind: f"L{index}" for index, kind in enumerate(WorkKind, 1)}
 _EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
+_TIERS = {
+    "L1": codex.Model.ASTRA,
+    "L2": codex.Model.SOL,
+    "L3": codex.Model.SOL,
+    "L4": codex.Model.TERRA,
+    "L5": codex.Model.LUNA,
+    "L6": codex.Model.LUNA,
+}
 _SCHEMA = {
     "type": "object",
     "properties": {
@@ -56,7 +65,16 @@ class LaneDecision:
     reason: str
 
 
-def _presets(path: Path) -> dict[str, ModelSettings]:
+@dataclass(frozen=True, slots=True)
+class LanePreset:
+    family: codex.Model
+    effort: str
+
+    async def settings(self, client: codex.Codex) -> ModelSettings:
+        return ModelSettings(await client.model(self.family), self.effort)
+
+
+def _presets(path: Path) -> dict[str, LanePreset]:
     try:
         with path.open("rb") as stream:
             doc = tomllib.load(stream)
@@ -69,24 +87,21 @@ def _presets(path: Path) -> dict[str, ModelSettings]:
     host = doc.get("codex")
     if not isinstance(host, dict):
         raise TjtermError(f"Add Codex lanes L1 to L6 in {path}.")
-    presets: dict[str, ModelSettings] = {}
+    presets: dict[str, LanePreset] = {}
     for lane in _RUNG.values():
         entry = host.get(lane)
         if not isinstance(entry, dict):
             raise TjtermError(f"Missing Codex lane {lane} in {path}.")
-        model, effort = entry.get("model"), entry.get("effort")
-        if (
-            not isinstance(model, str)
-            or not model
-            or not model.isprintable()
-            or any(character.isspace() for character in model)
-            or not isinstance(effort, str)
-            or effort not in _EFFORTS
-        ):
+        effort = entry.get("effort")
+        if not isinstance(effort, str) or effort not in _EFFORTS:
+            raise TjtermError(f"Invalid effort for Codex lane {lane} in {path}.")
+        try:
+            model = codex.Model(entry.get("tier", _TIERS[lane]))
+        except ValueError as error:
             raise TjtermError(
-                f"Invalid model or effort for Codex lane {lane} in {path}."
-            )
-        presets[lane] = ModelSettings(model, effort)
+                f"Invalid model tier for Codex lane {lane} in {path}."
+            ) from error
+        presets[lane] = LanePreset(model, effort)
     return presets
 
 
@@ -169,17 +184,19 @@ async def select(
             )
         return recorded(db, key)
     presets = _presets(config)
-    answer = await _classify(command, directory, task, presets["L6"])
-    try:
-        report = json.loads(answer)
-        kind = WorkKind(report["kind"])
-        reason = report["reason"]
-    except (ValueError, KeyError, TypeError) as error:
-        raise TjtermError("Codex returned an invalid lane assessment.") from error
-    if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500:
-        raise TjtermError("Codex returned an invalid lane reason.")
-    lane = _RUNG[kind]
-    settings = presets[lane]
+    async with codex.connect(command, directory=directory) as client:
+        assessor = await presets["L6"].settings(client)
+        answer = await _classify(command, directory, task, assessor)
+        try:
+            report = json.loads(answer)
+            kind = WorkKind(report["kind"])
+            reason = report["reason"]
+        except (ValueError, KeyError, TypeError) as error:
+            raise TjtermError("Codex returned an invalid lane assessment.") from error
+        if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500:
+            raise TjtermError("Codex returned an invalid lane reason.")
+        lane = _RUNG[kind]
+        settings = await presets[lane].settings(client)
     with db:
         db.execute(
             "INSERT INTO lane_decisions(id,lane,model,effort,reason,input_hash) "

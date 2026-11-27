@@ -10,7 +10,7 @@ from uuid import UUID
 import pytest
 
 from tjterm.errors import TjtermError
-from tjterm.sessions.codex import Codex, ModelSettings, Session
+from tjterm.sessions.codex import Codex, Model, ModelSettings, Session
 from tjterm.workflows.handoff import dispatch, offer, transfer
 from tjterm.workflows.store import database, item
 
@@ -30,15 +30,17 @@ def test_retry_reconciles_the_receiver_reply_and_only_moves_one_item(
     host.create.return_value = Session(
         RECEIVER, repo, "", datetime(2026, 1, 1, tzinfo=UTC)
     )
+    host.model.return_value = "gpt-6.2-sol"
     connection = MagicMock()
     connection.return_value.__aenter__.return_value = host
     monkeypatch.setattr("tjterm.workflows.handoff.connect", connection)
+    monkeypatch.setattr("tjterm.workflows.lanes.codex.connect", connection)
     config = tmp_path / "tjterm"
     config.mkdir()
     presets = config / "lanes.toml"
     presets.write_text(
         "".join(
-            f'[codex.L{lane}]\nmodel="fixture-{lane}"\neffort="low"\n'
+            f'[codex.L{lane}]\ntier="sol"\nmodel="gpt-6.1-sol"\neffort="low"\n'
             for lane in range(1, 7)
         ),
         encoding="utf-8",
@@ -74,9 +76,13 @@ def test_retry_reconciles_the_receiver_reply_and_only_moves_one_item(
         for _ in range(2):
             asyncio.run(dispatch(db, ["codex"], transfer(db, identity), presets))
         assessment.assert_awaited_once_with(
-            ["codex"], repo, args.next, ModelSettings("fixture-6", "low")
+            ["codex"], repo, args.next, ModelSettings("gpt-6.2-sol", "low")
         )
-        selected = ModelSettings("fixture-4", "low")
+        assert [call.args for call in host.model.await_args_list] == [
+            (Model.SOL,),
+            (Model.SOL,),
+        ]
+        selected = ModelSettings("gpt-6.2-sol", "low")
         host.create.assert_awaited_once_with(repo, selected)
         offer_delivery = db.execute(
             "SELECT prompt FROM deliveries WHERE id=?", (identity,)

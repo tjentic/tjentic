@@ -17,12 +17,6 @@ from tjterm.errors import TjtermError
 from tjterm.workspaces import Workspace
 
 
-@dataclass(frozen=True, slots=True)
-class ModelSettings:
-    model: str
-    effort: str
-
-
 class Model(StrEnum):
     ASTRA = "astra"
     SOL = "sol"
@@ -37,8 +31,8 @@ class Model(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
-class ModelChoice:
-    family: Model
+class ModelSettings:
+    model: Model | str
     effort: str
 
 
@@ -135,7 +129,9 @@ class Codex:
         self.request_id = 0
         self._catalog: list[str] | None = None
 
-    async def _model(self, family: Model) -> str:
+    async def _model(self, family: Model | str) -> str:
+        if not isinstance(family, Model):
+            return family
         if self._catalog is None:
             self._catalog = await self._read_catalog()
         selected: str | None = None
@@ -265,13 +261,9 @@ class Codex:
         return session
 
     async def create(
-        self, directory: Path, choice: ModelChoice | ModelSettings
+        self, directory: Path, model: Model | str, *, effort: str
     ) -> OpenedSession:
-        settings = (
-            ModelSettings(await self._model(choice.family), choice.effort)
-            if isinstance(choice, ModelChoice)
-            else choice
-        )
+        settings = ModelSettings(await self._model(model), effort)
         result = await self.request(
             "thread/start",
             {
@@ -297,9 +289,11 @@ class Codex:
         directory: Path,
         prompt: str,
         schema: object,
-        choice: ModelChoice,
+        model: Model | str,
+        *,
+        effort: str,
     ) -> str:
-        model = await self._model(choice.family)
+        model = await self._model(model)
         with tempfile.TemporaryDirectory(prefix="tj-assessment-") as temp:
             path = Path(temp)
             schema_file = path / "schema.json"
@@ -318,7 +312,7 @@ class Codex:
                     "-c",
                     'approval_policy="never"',
                     "-c",
-                    f"model_reasoning_effort={json.dumps(choice.effort)}",
+                    f"model_reasoning_effort={json.dumps(effort)}",
                     "--output-schema",
                     str(schema_file),
                     "--output-last-message",

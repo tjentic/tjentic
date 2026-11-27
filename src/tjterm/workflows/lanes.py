@@ -9,7 +9,7 @@ from pathlib import Path
 
 from tjterm.errors import TjtermError
 from tjterm.sessions import codex
-from tjterm.sessions.codex import ModelChoice, ModelSettings, OpenedSession
+from tjterm.sessions.codex import ModelSettings, OpenedSession
 
 
 class WorkKind(StrEnum):
@@ -60,12 +60,12 @@ Handoffs, commits, and publishing alone never raise the category.
 @dataclass(frozen=True, slots=True)
 class LaneDecision:
     lane: str
-    choice: ModelChoice | ModelSettings
+    settings: ModelSettings
     reason: str
     input_hash: str
 
 
-def _presets(path: Path) -> dict[str, ModelChoice]:
+def _presets(path: Path) -> dict[str, ModelSettings]:
     try:
         with path.open("rb") as stream:
             doc = tomllib.load(stream)
@@ -78,7 +78,7 @@ def _presets(path: Path) -> dict[str, ModelChoice]:
     host = doc.get("codex")
     if not isinstance(host, dict):
         raise TjtermError(f"Add Codex lanes L1 to L6 in {path}.")
-    presets: dict[str, ModelChoice] = {}
+    presets: dict[str, ModelSettings] = {}
     for lane in _RUNG.values():
         entry = host.get(lane)
         if not isinstance(entry, dict):
@@ -92,7 +92,7 @@ def _presets(path: Path) -> dict[str, ModelChoice]:
             raise TjtermError(
                 f"Invalid model tier for Codex lane {lane} in {path}."
             ) from error
-        presets[lane] = ModelChoice(model, effort)
+        presets[lane] = ModelSettings(model, effort)
     return presets
 
 
@@ -145,9 +145,15 @@ async def select(
             )
         return recorded(db, key)
     presets = _presets(config)
+    assessor = presets["L6"]
     async with codex.connect(command, directory=directory) as client:
         answer = await client.assess(
-            command, directory, f"{_RUBRIC}\nTask:\n{task}", _SCHEMA, presets["L6"]
+            command,
+            directory,
+            f"{_RUBRIC}\nTask:\n{task}",
+            _SCHEMA,
+            assessor.model,
+            effort=assessor.effort,
         )
     try:
         report = json.loads(answer)

@@ -94,7 +94,9 @@ async def dispatch(
                 lane = await select(
                     db, identity, command, root, request["next_action"], config
                 )
-                opened = await codex.create(root, lane.choice)
+                opened = await codex.create(
+                    root, lane.settings.model, effort=lane.settings.effort
+                )
                 receiver = opened.session
             directory = receiver.directory.resolve()
             if Path(git(directory, "rev-parse", "--show-toplevel")).resolve() != root:

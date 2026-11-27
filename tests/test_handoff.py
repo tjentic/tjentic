@@ -13,7 +13,6 @@ from tjterm.errors import TjtermError
 from tjterm.sessions.codex import (
     Codex,
     Model,
-    ModelChoice,
     ModelSettings,
     OpenedSession,
     Session,
@@ -89,8 +88,9 @@ def test_retry_reconciles_the_receiver_reply_and_only_moves_one_item(
         for _ in range(2):
             asyncio.run(dispatch(db, ["codex"], transfer(db, identity), presets))
         host.assess.assert_awaited_once()
-        assert host.assess.await_args.args[-1] == ModelChoice(Model.LUNA, "low")
-        host.create.assert_awaited_once_with(repo, ModelChoice(family, "low"))
+        assert host.assess.await_args.args[-1] is Model.LUNA
+        assert host.assess.await_args.kwargs["effort"] == "low"
+        host.create.assert_awaited_once_with(repo, family, effort="low")
         route = db.execute(
             "SELECT lane,model FROM lane_decisions WHERE id=?", (identity,)
         ).fetchone()

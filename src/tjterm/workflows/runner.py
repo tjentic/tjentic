@@ -84,7 +84,9 @@ async def _begin(
         "If blocked, explain what needs input."
     )
     async with connect(command) as codex:
-        opened = await codex.create(root, lane.choice)
+        opened = await codex.create(
+            root, lane.settings.model, effort=lane.settings.effort
+        )
         session = opened.session
         thread = str(session.id)
         with db:
@@ -113,7 +115,9 @@ async def _implemented(
         key = "item:" + name
         lane = recorded(db, key)
         async with connect(command) as codex:
-            opened = await codex.create(root, lane.choice)
+            opened = await codex.create(
+                root, lane.settings.model, effort=lane.settings.effort
+            )
             thread = str(opened.session.id)
             with db:
                 db.execute("UPDATE items SET thread=? WHERE name=?", (thread, name))

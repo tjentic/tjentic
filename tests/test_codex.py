@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from tjterm.errors import TjtermError
-from tjterm.sessions.codex import Codex, Model, ModelChoice, Session, receipt
+from tjterm.sessions.codex import Codex, Model, Session, receipt
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
@@ -50,7 +50,7 @@ def test_create_resolves_current_release_in_each_family(
 
     async def lookup() -> None:
         for family, slug in families:
-            opened = await client.create(root, ModelChoice(family, "high"))
+            opened = await client.create(root, family, effort="high")
             assert opened.settings.model == slug
 
     asyncio.run(lookup())

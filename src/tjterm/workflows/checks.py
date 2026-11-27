@@ -18,19 +18,29 @@ def git(directory: Path, *args: str) -> str:
     return result.stdout.decode(errors="replace").rstrip("\n")
 
 
-def verify_tree(row: sqlite3.Row) -> Path:
+def verify_tree(db: sqlite3.Connection, row: sqlite3.Row) -> Path:
     root = Path(row["worktree"])
     if (
         Path(git(root, "rev-parse", "--show-toplevel")).resolve() != root
         or git(root, "rev-parse", "--absolute-git-dir") != row["git_dir"]
     ):
         raise TjtermError(f"The registered Git worktree at {root} changed.")
+    identity = db.execute(
+        "SELECT * FROM worktree_ids WHERE item=?", (row["name"],)
+    ).fetchone()
+    if identity:
+        metadata = Path(row["git_dir"]).stat()
+        if (str(metadata.st_dev), str(metadata.st_ino)) != (
+            identity["device"],
+            identity["inode"],
+        ):
+            raise TjtermError(f"The registered Git directory for {root} was replaced.")
     return root
 
 
 def run_check(db: sqlite3.Connection, row: sqlite3.Row) -> None:
     name = row["name"]
-    root = verify_tree(row)
+    root = verify_tree(db, row)
     revision = git(root, "rev-parse", "--verify", "HEAD")
     status = git(root, "status", "--porcelain=v1", "--untracked-files=all")
     previous = latest_check(db, name)

@@ -23,6 +23,18 @@ CREATE TABLE IF NOT EXISTS checks(
     output TEXT NOT NULL, delivery TEXT NOT NULL REFERENCES deliveries(id),
     PRIMARY KEY(item, attempt)
 );
+CREATE TABLE IF NOT EXISTS worktree_ids(
+    item TEXT PRIMARY KEY REFERENCES items(name),
+    device TEXT NOT NULL, inode TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS transfers(
+    id TEXT PRIMARY KEY, item TEXT NOT NULL REFERENCES items(name),
+    sender TEXT NOT NULL, requested_thread TEXT, receiver TEXT,
+    next_action TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'offered', detail TEXT,
+    action_delivery TEXT REFERENCES deliveries(id), action_error TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_offer ON transfers(item) WHERE state='offered';
 """
 
 

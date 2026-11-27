@@ -3,7 +3,6 @@ import asyncio
 import json
 import os
 import shutil
-import sqlite3
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -12,7 +11,7 @@ from pathlib import Path
 from uuid import UUID
 
 from tjterm.errors import TjtermError
-from tjterm.sessions.codex import Session, connect
+from tjterm.sessions.codex import Session, connect, terminal
 from tjterm.workspaces import Workspace
 
 
@@ -107,6 +106,21 @@ def main(
         metavar="SESSION_ID",
         help="resume in the recorded directory",
     )
+    launcher = commands.add_parser("terminal", help="open a TJ-enabled Codex terminal")
+    launcher.add_argument("--resume", type=UUID, metavar="THREAD")
+    transfer = commands.add_parser(
+        "handoff", help="offer one workflow item to a Codex receiver"
+    )
+    target = transfer.add_mutually_exclusive_group(required=True)
+    target.add_argument("item", nargs="?")
+    target.add_argument("--retry", type=UUID, metavar="TRANSFER_ID")
+    target.add_argument("--cancel", type=UUID, metavar="TRANSFER_ID")
+    transfer.add_argument(
+        "--to", type=UUID, metavar="THREAD", help="existing recipient in this worktree"
+    )
+    transfer.add_argument(
+        "--next", metavar="ACTION", help="the recipient's next action"
+    )
     managed = commands.add_parser(
         "workflow", help="run an opt-in local check in a bound Codex session"
     )
@@ -122,9 +136,22 @@ def main(
         action.add_argument("item")
         if operation == "hold":
             action.add_argument("reason")
+    transfer.add_argument(
+        "--from",
+        dest="sender",
+        type=UUID,
+        help="sender for an ad hoc item outside Codex",
+    )
     args = parser.parse_args(argv)
     if args.command == "workflow" and args.operation == "start" and not args.check:
         start.error("--check requires a command and its arguments")
+    if args.command == "handoff":
+        if args.item is not None and (
+            not args.item.strip() or not (args.next or "").strip()
+        ):
+            transfer.error("supply --next ACTION with the item")
+        if (args.retry or args.cancel) and (args.to or args.next or args.sender):
+            transfer.error("retry or cancel takes the saved transfer ID alone")
     if args.command == "recover":
         if args.limit is not None and args.limit < 1:
             recovery.error("--limit must be positive")
@@ -142,16 +169,41 @@ def main(
                     "Install the native Codex CLI and make it available on PATH."
                 )
             codex_command = [str(Path(executable).resolve())]
-        if args.command == "workflow":
+        if args.command == "terminal":
+            return asyncio.run(terminal(codex_command, args.resume))
+        if args.command in {"workflow", "handoff"}:
+            import sqlite3
+
             from tjterm.workflows.runner import workflow
 
             if os.name == "nt":
                 state = os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local"
             else:
                 state = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state"
-            return asyncio.run(workflow(args, codex_command, Path(state) / "tjterm"))
+            try:
+                if args.command == "handoff":
+                    from tjterm.workflows.handoff import handoff
+
+                    caller = os.environ.get("CODEX_THREAD_ID")
+                    if caller and args.sender and str(args.sender) != caller:
+                        raise TjtermError(
+                            "The sender does not match this Codex thread."
+                        )
+                    return asyncio.run(
+                        handoff(
+                            args,
+                            codex_command,
+                            Path(state) / "tjterm",
+                            caller or (str(args.sender) if args.sender else None),
+                        )
+                    )
+                return asyncio.run(
+                    workflow(args, codex_command, Path(state) / "tjterm")
+                )
+            except sqlite3.Error as error:
+                raise TjtermError(str(error)) from error
         return recover(args, codex_command, Path.cwd())
-    except (OSError, sqlite3.Error, TjtermError) as error:
+    except (OSError, TjtermError) as error:
         print(f"tj: {_display(str(error))}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

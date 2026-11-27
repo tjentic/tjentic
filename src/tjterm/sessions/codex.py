@@ -194,6 +194,13 @@ class Codex:
             )
         return session
 
+    async def create(self, directory: Path) -> Session:
+        result = await self.request("thread/start", {"cwd": str(directory)})
+        session = Session.from_thread(result.get("thread"))
+        if session.directory.resolve() != directory:
+            raise TjtermError("Codex created a session outside the requested worktree.")
+        return session
+
     async def acquire(self, identity: UUID, directory: Path) -> None:
         """Acquire the native writer before inspecting history or submitting a turn."""
         session = await self.find(identity, workflow=True)
@@ -295,3 +302,57 @@ async def connect(command: Sequence[str]) -> AsyncIterator[Codex]:
             if process.returncode is None:
                 process.kill()
             await process.wait()
+
+
+_HANDOFF_HINT = (
+    "This TJ-enabled terminal supports task handoff. When the user asks to hand off "
+    "a task, even a new one, run tj handoff ITEM --next ACTION (quote each argument "
+    "for the shell). Use the user's exact item name, including for a new assignment. "
+    "Omit --to to create a receiving Codex conversation. An accepted "
+    "receipt transfers only ITEM. Continue the user's other work here. For an "
+    "interrupted offer use tj handoff --retry TRANSFER_ID."
+)
+
+
+async def terminal(command: Sequence[str], identity: UUID | None) -> int:
+    directory = Path.cwd()
+    async with connect(command) as codex:
+        if identity is not None:
+            directory = (await codex.find(identity, workflow=True)).directory
+            # Codex can replay the original startup instructions on exact resume.
+            # Place the capability in the resumed context without starting a model turn.
+            await codex.acquire(identity, directory.resolve())
+            await codex.request(
+                "thread/inject_items",
+                {
+                    "threadId": str(identity),
+                    "items": [
+                        {
+                            "type": "message",
+                            "role": "developer",
+                            "content": [{"type": "input_text", "text": _HANDOFF_HINT}],
+                        }
+                    ],
+                },
+            )
+            args = ["resume"]
+        else:
+            response = await codex.request("config/read", {"cwd": str(directory)})
+            config = response.get("config")
+            if not isinstance(config, dict):
+                raise TjtermError("Missing Codex configuration.")
+            existing = config.get("developer_instructions") or ""
+            if not isinstance(existing, str):
+                raise TjtermError("Invalid Codex developer instructions.")
+            instructions = (existing + "\n\n" + _HANDOFF_HINT).strip()
+            args = [
+                "-c",
+                "developer_instructions="
+                + json.dumps(instructions, ensure_ascii=False),
+            ]
+    args.extend(["--no-daemon", "--cd", str(directory)])
+    if identity is not None:
+        args.append(str(identity))
+    process = await asyncio.create_subprocess_exec(*command, *args, cwd=directory)
+    result = await process.wait()
+    return result if result >= 0 else 128 - result

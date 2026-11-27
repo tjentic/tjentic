@@ -11,6 +11,7 @@ from tjterm.sessions.codex import connect
 from tjterm.workflows.assignment import launch_assignment
 from tjterm.workflows.checks import git, verify_tree
 from tjterm.workflows.delivery import deliver_to
+from tjterm.workflows.lanes import select
 from tjterm.workflows.runner import bind
 from tjterm.workflows.store import claim, database, item, latest_check
 
@@ -54,8 +55,8 @@ def offer(
             raise TjtermError(
                 "The previous recipient's assignment is still outstanding."
             )
-    if row["phase"] in {"deliver", "checking"}:
-        raise TjtermError("Resolve the outstanding check before handing off the item.")
+    if row["phase"] in {"implement", "deliver", "checking"}:
+        raise TjtermError("Resolve the active phase before handing off the item.")
     if target == row["thread"]:
         raise TjtermError("The recipient already owns this item.")
     identity = str(uuid4())
@@ -69,7 +70,7 @@ def offer(
 
 
 async def dispatch(
-    db: sqlite3.Connection, command: Sequence[str], request: sqlite3.Row
+    db: sqlite3.Connection, command: Sequence[str], request: sqlite3.Row, config: Path
 ) -> None:
     if request["state"] != "offered":
         return
@@ -89,7 +90,10 @@ async def dispatch(
                     UUID(request["requested_thread"]), workflow=True
                 )
             else:
-                receiver = await codex.create(root)
+                lane = await select(
+                    db, identity, command, root, request["next_action"], config
+                )
+                receiver = await codex.create(root, lane.settings)
                 new_thread = True
             directory = receiver.directory.resolve()
             if Path(git(directory, "rev-parse", "--show-toplevel")).resolve() != root:
@@ -106,6 +110,11 @@ async def dispatch(
                 "Otherwise explain why you decline. Wait for acceptance."
             )
             with db:
+                if new_thread:
+                    db.execute(
+                        "UPDATE lane_decisions SET thread=? WHERE id=?",
+                        (str(receiver.id), identity),
+                    )
                 db.execute(
                     "INSERT INTO deliveries(id,thread,directory,prompt) "
                     "VALUES(?,?,?,?) "
@@ -160,7 +169,11 @@ def record_decision(db: sqlite3.Connection, request: sqlite3.Row, reply: str) ->
 
 
 async def handoff(
-    args: argparse.Namespace, command: Sequence[str], state: Path, caller: str | None
+    args: argparse.Namespace,
+    command: Sequence[str],
+    state: Path,
+    caller: str | None,
+    config: Path,
 ) -> int:
     with database(state) as db:
         saved = args.retry or args.cancel
@@ -199,7 +212,7 @@ async def handoff(
                 return 0
             print(f"TJ transfer {identity}", file=sys.stderr, flush=True)
             try:
-                await dispatch(db, command, request)
+                await dispatch(db, command, request, config)
             except (TjtermError, OSError, ValueError) as error:
                 with db:
                     db.execute(
@@ -210,5 +223,12 @@ async def handoff(
             result = transfer(db, identity)
             if result["state"] == "accepted" and not item(db, name)["hold"]:
                 launch_assignment(db, state, result, command)
-            print(json.dumps(dict(result)))
+            receipt = dict(result)
+            lane = db.execute(
+                "SELECT lane,model,effort,reason FROM lane_decisions WHERE id=?",
+                (identity,),
+            ).fetchone()
+            if lane:
+                receipt["lane"] = dict(lane)
+            print(json.dumps(receipt))
             return 0 if result["state"] == "accepted" else 1

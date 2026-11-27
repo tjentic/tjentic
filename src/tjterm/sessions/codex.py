@@ -14,6 +14,12 @@ from tjterm.errors import TjtermError
 from tjterm.workspaces import Workspace
 
 
+@dataclass(frozen=True, slots=True)
+class ModelSettings:
+    model: str
+    effort: str
+
+
 @dataclass(frozen=True)
 class Session:
     id: UUID
@@ -194,8 +200,21 @@ class Codex:
             )
         return session
 
-    async def create(self, directory: Path) -> Session:
-        result = await self.request("thread/start", {"cwd": str(directory)})
+    async def create(self, directory: Path, settings: ModelSettings) -> Session:
+        result = await self.request(
+            "thread/start",
+            {
+                "cwd": str(directory),
+                "model": settings.model,
+                "config": {"model_reasoning_effort": settings.effort},
+                "allowProviderModelFallback": False,
+            },
+        )
+        if (result.get("model"), result.get("reasoningEffort")) != (
+            settings.model,
+            settings.effort,
+        ):
+            raise TjtermError("Codex did not apply the requested model and effort.")
         session = Session.from_thread(result.get("thread"))
         if session.directory.resolve() != directory:
             raise TjtermError("Codex created a session outside the requested worktree.")
@@ -218,24 +237,30 @@ class Codex:
         if Path(str(result.get("cwd"))).resolve() != directory:
             raise TjtermError("The resumed Codex working directory has changed.")
 
-    async def send(self, identity: UUID, delivery: str, prompt: str) -> None:
-        reply = await self.request(
-            "turn/start",
-            {
-                "threadId": str(identity),
-                "clientUserMessageId": delivery,
-                "input": [{"type": "text", "text": prompt}],
-            },
-        )
+    async def send(
+        self,
+        identity: UUID,
+        delivery: str,
+        prompt: str,
+        settings: ModelSettings | None = None,
+    ) -> None:
+        params: dict[str, object] = {
+            "threadId": str(identity),
+            "clientUserMessageId": delivery,
+            "input": [{"type": "text", "text": prompt}],
+        }
+        if settings is not None:
+            params.update(model=settings.model, effort=settings.effort)
+        reply = await self.request("turn/start", params)
         turn = reply.get("turn")
         if not isinstance(turn, dict) or not isinstance(turn.get("id"), str):
             raise TjtermError("Missing Codex turn ID.")
         while line := await self.reader.readline():
             msg = _message(line)
             if msg.get("method") == "turn/completed":
-                params = msg.get("params")
-                if isinstance(params, dict) and params.get("threadId") == str(identity):
-                    completed = params.get("turn")
+                event = msg.get("params")
+                if isinstance(event, dict) and event.get("threadId") == str(identity):
+                    completed = event.get("turn")
                     if (
                         isinstance(completed, dict)
                         and completed.get("id") == turn["id"]

@@ -4,7 +4,7 @@ from pathlib import Path
 from uuid import UUID
 
 from tjterm.errors import TjtermError
-from tjterm.sessions.codex import Codex, connect
+from tjterm.sessions.codex import Codex, ModelSettings, connect
 
 
 async def deliver(db: sqlite3.Connection, command: Sequence[str], delivery: str) -> str:
@@ -33,7 +33,15 @@ async def deliver_to(
             db.execute(
                 "UPDATE deliveries SET state='dispatching' WHERE id=?", (delivery,)
             )
-        await codex.send(identity, delivery, row["prompt"])
+        decision = db.execute(
+            "SELECT model,effort FROM lane_decisions "
+            "WHERE thread=? ORDER BY rowid DESC LIMIT 1",
+            (row["thread"],),
+        ).fetchone()
+        settings = (
+            ModelSettings(decision["model"], decision["effort"]) if decision else None
+        )
+        await codex.send(identity, delivery, row["prompt"], settings)
         reply = await codex.received(identity, row["prompt"])
         if reply is None:
             raise TjtermError("Codex completed without a matching delivery receipt.")

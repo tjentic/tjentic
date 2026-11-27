@@ -27,15 +27,30 @@ This preview targets Codex 0.172.0 on Arch Linux. Claude recovery and native Win
 
 [Contributor instructions](AGENTS.md)
 
-## Run a local check with Codex
+## Run a task through a local check with Codex
 
-Start an item from the Git worktree that contains the saved Codex conversation.
-Choose a local item name and pass the project's check as a command and arguments.
+From the target Git worktree, give TJ a unique item name, the task you authorize,
+and the project's check command. Put the command and its arguments last.
+
+```sh
+tj workflow run widgets --task "Handle an empty widget list" --check python -m pytest
+tj workflow status widgets
+tj workflow resume widgets
+```
+
+TJ runs a read-only assessment on the configured L6 model. It chooses L1 for
+critical design, L2 for high-stakes judgment, L3 for investigation, L4 for
+specified implementation, L5 for mechanical work, or L6 for clerical work.
+The assessment saves the selected model, effort and reason before launch.
+Configure each rung from L1 to L6 under `[codex.L1]` through `[codex.L6]` in
+`~/.config/tjterm/lanes.toml` (or under `$XDG_CONFIG_HOME` or `%APPDATA%`).
+Each section has a `model` string and an `effort` string for your Codex account.
+
+To start at verification in a saved conversation, bind that conversation from
+its Git worktree.
 
 ```sh
 tj workflow start widgets --thread SESSION_UUID --check python -m pytest
-tj workflow status widgets
-tj workflow resume widgets
 ```
 
 The check runs at the worktree root. TJ records its exit code, revision, Git
@@ -60,6 +75,10 @@ say “Hand off X and keep this terminal on Y. X is to review the parser change.
 For Y, update the usage example here.” A fresh assignment can start directly
 from that request. The sender and receiver share the item's worktree.
 Codex applies its usual permissions when it runs the command.
+
+TJ assesses a fresh recipient's assignment and launches the selected Codex model
+and effort. The receipt records the lane and the reason. Retrying the transfer
+uses the same selection.
 
 The same operation is available from the shell. Use a unique local name for a
 new item. From outside Codex, `--from SENDER_UUID` identifies its originating

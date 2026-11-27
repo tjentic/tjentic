@@ -143,9 +143,15 @@ def main(
     start = operations.add_parser("start", help="bind an item and run its chosen check")
     start.add_argument("item")
     start.add_argument("--thread", required=True, type=UUID)
-    start.add_argument(
-        "--check", required=True, nargs=argparse.REMAINDER, metavar="ARG"
+    run = operations.add_parser(
+        "run", help="choose a lane and carry a task through checks"
     )
+    run.add_argument("item")
+    run.add_argument("--task", required=True, help="the authorized assignment")
+    for entry in (start, run):
+        entry.add_argument(
+            "--check", required=True, nargs=argparse.REMAINDER, metavar="ARG"
+        )
     for operation in ("resume", "status", "hold", "release", "retry-check"):
         action = operations.add_parser(operation)
         action.add_argument("item")
@@ -158,8 +164,13 @@ def main(
         help="sender for an ad hoc item outside Codex",
     )
     args = parser.parse_args(argv)
-    if args.command == "workflow" and args.operation == "start" and not args.check:
-        start.error("--check requires a command and its arguments")
+    if args.command == "workflow":
+        if args.operation == "start" and not args.check:
+            start.error("--check requires a command and its arguments")
+        if args.operation == "run" and not args.check:
+            run.error("--check requires a command and its arguments")
+        if args.operation == "run" and not args.task.strip():
+            run.error("--task requires an assignment")
     if args.command == "handoff":
         if args.item is not None and (
             not args.item.strip() or not (args.next or "").strip()
@@ -190,8 +201,11 @@ def main(
 
             if os.name == "nt":
                 state = os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local"
+                config = os.environ.get("APPDATA") or Path.home() / "AppData/Roaming"
             else:
                 state = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state"
+                config = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
+            lanes = Path(config) / "tjterm" / "lanes.toml"
             try:
                 if args.command == "handoff":
                     from tjterm.workflows.handoff import handoff
@@ -207,10 +221,11 @@ def main(
                             codex_command,
                             Path(state) / "tjterm",
                             caller or (str(args.sender) if args.sender else None),
+                            lanes,
                         )
                     )
                 return asyncio.run(
-                    workflow(args, codex_command, Path(state) / "tjterm")
+                    workflow(args, codex_command, Path(state) / "tjterm", lanes)
                 )
             except sqlite3.Error as error:
                 raise TjtermError(str(error)) from error

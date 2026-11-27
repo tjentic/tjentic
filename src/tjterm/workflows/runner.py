@@ -3,13 +3,14 @@ import json
 import sqlite3
 from collections.abc import Sequence
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from tjterm.errors import TjtermError
-from tjterm.sessions.codex import connect
+from tjterm.sessions.codex import Session, connect
 from tjterm.workflows.assignment import launch_assignment
 from tjterm.workflows.checks import git, run_check, verify_tree
-from tjterm.workflows.delivery import deliver
+from tjterm.workflows.delivery import deliver, deliver_to
+from tjterm.workflows.lanes import recorded, select
 from tjterm.workflows.store import claim, database, item, latest_check
 
 
@@ -26,28 +27,109 @@ async def bind(
     root = Path(git(directory, "rev-parse", "--show-toplevel")).resolve()
     if Path(git(Path.cwd(), "rev-parse", "--show-toplevel")).resolve() != root:
         raise TjtermError("Start the item from its Codex session's worktree.")
+    with db:
+        _bind(db, name, session, root, check, "check" if check else "assigned")
+
+
+def _bind(
+    db: sqlite3.Connection,
+    name: str,
+    session: Session,
+    root: Path,
+    check: list[str],
+    phase: str,
+) -> None:
     git_dir = git(root, "rev-parse", "--absolute-git-dir")
     metadata = Path(git_dir).stat()
+    cursor = db.execute(
+        "INSERT INTO items VALUES(?,?,?,?,?,?,?,NULL,NULL) "
+        "ON CONFLICT(name) DO NOTHING",
+        (
+            name,
+            str(session.id),
+            str(session.directory.resolve()),
+            str(root),
+            git_dir,
+            json.dumps(check),
+            phase,
+        ),
+    )
+    if not cursor.rowcount:
+        raise TjtermError(f"Item {name!r} already exists. Use workflow resume.")
+    db.execute(
+        "INSERT INTO worktree_ids VALUES(?,?,?)",
+        (name, str(metadata.st_dev), str(metadata.st_ino)),
+    )
+
+
+async def _begin(
+    db: sqlite3.Connection,
+    args: argparse.Namespace,
+    command: Sequence[str],
+    config: Path,
+) -> None:
+    name = args.item
+    if db.execute("SELECT 1 FROM items WHERE name=?", (name,)).fetchone():
+        raise TjtermError(f"Item {name!r} already exists. Use workflow resume.")
+    root = Path(git(Path.cwd(), "rev-parse", "--show-toplevel")).resolve()
+    key = "item:" + name
+    lane = await select(db, key, command, root, args.task, config)
+    delivery = str(uuid4())
+    prompt = (
+        f"TJ implementation {delivery}\nItem: {name}\nWorktree: {root}\n"
+        f"Assignment:\n{args.task}\n\n"
+        "Implement the authorized task here. This workflow ends at local review. "
+        "TJ runs the configured check after implementation. When the change is ready "
+        f"reply exactly TJ IMPLEMENTED {delivery}. "
+        "If blocked, explain what needs input."
+    )
+    async with connect(command) as codex:
+        session = await codex.create(root, lane.settings)
+        thread = str(session.id)
+        with db:
+            _bind(db, name, session, root, args.check, "implement")
+            db.execute(
+                "INSERT INTO deliveries(id,thread,directory,prompt) VALUES(?,?,?,?)",
+                (delivery, thread, str(root), prompt),
+            )
+            db.execute("INSERT INTO intakes VALUES(?,?,?)", (name, args.task, delivery))
+            db.execute("UPDATE lane_decisions SET thread=? WHERE id=?", (thread, key))
+        await deliver_to(db, codex, delivery, new_thread=True)
+
+
+async def _implemented(
+    db: sqlite3.Connection, row: sqlite3.Row, root: Path, command: Sequence[str]
+) -> None:
+    name = row["name"]
+    delivery = db.execute(
+        "SELECT d.id,d.state FROM deliveries d "
+        "JOIN intakes i ON i.delivery=d.id WHERE i.name=?",
+        (name,),
+    ).fetchone()
+    identity = delivery["id"]
+    if delivery["state"] == "pending":
+        # No turn was submitted and Codex may never have persisted that empty thread.
+        key = "item:" + name
+        lane = recorded(db, key)
+        async with connect(command) as codex:
+            session = await codex.create(root, lane.settings)
+            thread = str(session.id)
+            with db:
+                db.execute("UPDATE items SET thread=? WHERE name=?", (thread, name))
+                db.execute(
+                    "UPDATE lane_decisions SET thread=? WHERE id=?", (thread, key)
+                )
+                db.execute(
+                    "UPDATE deliveries SET thread=? WHERE id=?", (thread, identity)
+                )
+            reply = await deliver_to(db, codex, identity, new_thread=True)
+    else:
+        reply = await deliver(db, command, identity)
+    hold = None
+    if reply.strip() != f"TJ IMPLEMENTED {identity}":
+        hold = reply.strip() or "The implementer did not report a completed change."
     with db:
-        cursor = db.execute(
-            "INSERT INTO items VALUES(?,?,?,?,?,?,?,NULL,NULL) "
-            "ON CONFLICT(name) DO NOTHING",
-            (
-                name,
-                str(session.id),
-                str(directory),
-                str(root),
-                git_dir,
-                json.dumps(check),
-                "check" if check else "assigned",
-            ),
-        )
-        if not cursor.rowcount:
-            raise TjtermError(f"Item {name!r} already exists. Use workflow resume.")
-        db.execute(
-            "INSERT INTO worktree_ids VALUES(?,?,?)",
-            (name, str(metadata.st_dev), str(metadata.st_ino)),
-        )
+        db.execute("UPDATE items SET phase='check',hold=? WHERE name=?", (hold, name))
 
 
 async def advance(db: sqlite3.Connection, name: str, command: Sequence[str]) -> None:
@@ -59,7 +141,10 @@ async def advance(db: sqlite3.Connection, name: str, command: Sequence[str]) -> 
             raise TjtermError(
                 "Check interrupted. Inspect the worktree and use workflow retry-check."
             )
-        verify_tree(db, row)
+        root = verify_tree(db, row)
+        if row["phase"] == "implement":
+            await _implemented(db, row, root, command)
+            continue
         if row["phase"] == "check":
             run_check(db, row)
             continue
@@ -98,6 +183,20 @@ def status(db: sqlite3.Connection, name: str) -> dict[str, object]:
     result = dict(row)
     result["command"] = json.loads(row["command"])
     result["last_check"] = dict(check) if check else None
+    intake = db.execute(
+        "SELECT i.task,d.state FROM intakes i JOIN deliveries d ON d.id=i.delivery "
+        "WHERE i.name=?",
+        (name,),
+    ).fetchone()
+    if intake:
+        result["implementation"] = dict(intake)
+    selection = db.execute(
+        "SELECT lane,model,effort,reason FROM lane_decisions "
+        "WHERE thread=? ORDER BY rowid DESC LIMIT 1",
+        (row["thread"],),
+    ).fetchone()
+    if selection:
+        result["lane"] = dict(selection)
     last_transfer = db.execute(
         "SELECT * FROM transfers WHERE item=? ORDER BY rowid DESC LIMIT 1", (name,)
     ).fetchone()
@@ -117,7 +216,7 @@ def status(db: sqlite3.Connection, name: str) -> dict[str, object]:
 
 
 async def workflow(
-    args: argparse.Namespace, command: Sequence[str], state: Path
+    args: argparse.Namespace, command: Sequence[str], state: Path, config: Path
 ) -> int:
     with database(state) as db:
         if args.operation == "status":
@@ -126,6 +225,8 @@ async def workflow(
         with claim(state, args.item):
             if args.operation == "start":
                 await bind(db, args.item, args.thread, args.check, command)
+            if args.operation == "run":
+                await _begin(db, args, command, config)
             row = item(db, args.item)
             pending = db.execute(
                 "SELECT id FROM transfers WHERE item=? AND state='offered'",

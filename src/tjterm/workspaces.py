@@ -7,6 +7,53 @@ from typing import Self
 from tjterm.errors import TjtermError
 
 
+def _git_output(directory: Path, *args: str) -> bytes | None:
+    result = subprocess.run(
+        ["git", "-C", str(directory), *args],
+        capture_output=True,
+        check=False,
+        timeout=10,
+    )
+    return result.stdout if result.returncode == 0 else None
+
+
+def _resolve_recorded_path(path: Path) -> Path | None:
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError):
+        # An old path can contain a symlink loop, including on Python 3.12.
+        return None
+
+
+def _registered_roots(directory: Path, listing: bytes) -> frozenset[Path]:
+    identity = ("rev-parse", "--path-format=absolute", "--git-common-dir")
+    common_dir = _git_output(directory, *identity)
+    if common_dir is None:
+        raise TjtermError("Git could not identify this project's repository.")
+    roots: set[Path] = set()
+    for entry in listing.split(b"\0\0"):
+        location, *attributes = entry.split(b"\0")
+        if not location.startswith(b"worktree ") or b"bare" in attributes:
+            continue
+        root = _resolve_recorded_path(
+            Path(os.fsdecode(location.removeprefix(b"worktree ")))
+        )
+        if root is None:
+            continue
+        # Git retains missing worktrees, even when another repo takes their old path.
+        if (
+            root != directory
+            and root.exists()
+            and (
+                not (root / ".git").exists()
+                or _git_output(root, *identity) != common_dir
+            )
+        ):
+            continue
+        roots.add(root)
+    return frozenset(roots)
+
+
 @dataclass(frozen=True)
 class Workspace:
     directory: Path
@@ -14,36 +61,26 @@ class Workspace:
 
     @classmethod
     def discover(cls, directory: Path) -> Self:
+        directory = directory.resolve()
         try:
-            result = subprocess.run(
-                ["git", "-C", str(directory), "worktree", "list", "--porcelain", "-z"],
-                capture_output=True,
-                check=False,
-                timeout=10,
-            )
+            listing = _git_output(directory, "worktree", "list", "--porcelain", "-z")
+            if listing is not None:
+                return cls(directory, _registered_roots(directory, listing))
         except FileNotFoundError:
-            return cls(directory.resolve(), frozenset())
+            return cls(directory, frozenset())
         except (OSError, subprocess.TimeoutExpired) as error:
             raise TjtermError(f"Could not discover Git worktrees: {error}") from error
-        if result.returncode:
-            # A regular directory can own its own Codex sessions too.
-            if any(
-                (path / ".git").exists() for path in (directory, *directory.parents)
-            ):
-                raise TjtermError("Git could not list this project's worktrees.")
-            return cls(directory.resolve(), frozenset())
-        roots = frozenset(
-            Path(os.fsdecode(field.removeprefix(b"worktree "))).resolve()
-            for field in result.stdout.split(b"\0")
-            if field.startswith(b"worktree ")
-        )
-        return cls(directory.resolve(), roots)
+        if any((path / ".git").exists() for path in (directory, *directory.parents)):
+            raise TjtermError("Git could not list this project's worktrees.")
+        return cls(directory, frozenset())
 
     def contains(self, directory: Path) -> bool:
-        directory = directory.resolve()
+        resolved = _resolve_recorded_path(directory)
+        if resolved is None:
+            return False
         if not self.worktrees:
-            return directory == self.directory
-        for path in (directory, *directory.parents):
+            return resolved == self.directory
+        for path in (resolved, *resolved.parents):
             if path in self.worktrees:
                 return True
             if (path / ".git").exists():

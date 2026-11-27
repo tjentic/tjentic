@@ -1,4 +1,4 @@
-name: Scaffold
+name: Python
 
 on:
   push:
@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  scaffold:
+  checks:
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest]
@@ -34,4 +34,20 @@ jobs:
           test -s AGENTS.md
           test -s plans/migration/PLAN.md
       - run: uv sync --locked
-      - run: uv run --locked ruff check pyproject.toml
+      - run: uv run --locked ruff format --check
+      - run: uv run --locked ruff check
+      - run: uv run --locked mypy
+      - run: uv run --locked pytest
+      - run: uv build --wheel
+      - run: uv run --locked tj --version
+      - name: Check out the pinned Python contributor checker
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tj-agents/python
+          ref: cd143949fb027ec30ed0267dfd37a76c5cc17910
+          path: .ci/python-standards
+          sparse-checkout: .agents/python/utility/check/scripts/check_python.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Check the project against its pinned Python standards
+        run: uv run --locked python .ci/python-standards/.agents/python/utility/check/scripts/check_python.py --root .

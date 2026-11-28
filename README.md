@@ -6,6 +6,7 @@ With TJentic and your preferred native CLI installed, run `tj claude` or `tj cod
 
 - [Install TJentic and open or resume a session](docs/sessions/README.md)
 - [Find and resume a past conversation](docs/sessions/README.md#find-a-past-conversation)
+- [Create a tracker item once](docs/items/README.md)
 - [Run a local check or hand off a task](docs/workflows/README.md)
 - [Wait for a linked pull request](docs/workflows/README.md#wait-for-a-linked-pull-request)
 - [Set up contributor plugins](docs/project-standards/README.md)

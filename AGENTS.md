@@ -1,8 +1,16 @@
 # Working on TJentic
 
-Start each new context at the checkpoint in the migration plan. Check the named change and its verification results. At each major merge, record what passed, what failed, what was removed and the next authorised action. [Migration plan](plans/migration/PLAN.md)
-
 Keep shared contributor instructions here. The root `CLAUDE.md` imports this file with `@AGENTS.md`.
+
+## Migrating from TJ Agents
+
+At the start of a migration task, read the current checkpoint and the handoff for the assigned capability in `~/Documents/tjterm/PLAN.md`. On a machine without the private plan, use the portable decisions in the [repository plan](plans/migration/PLAN.md) and the checkpoint supplied with the assignment. Include the current decision, legacy comparison and acceptance case when handing work to another agent.
+
+TJ Agents coupled terminal lifecycle and machine setup to optional plugins. That made basic session operations depend on which plugins happened to be installed. TJentic owns terminal launch, session identity and injected workflow tools. Publishers own their optional standards and each project selects what it uses.
+
+Before changing a capability, trace the same user action through TJ Agents, its tests and known failures. Compare it with the current native host and the intended TJentic experience. Reuse working behavior and code where they fit. Record why anything was redesigned or retired, and one before-and-after check through the installed command. At a major merge, update the checkpoint with the result and next action.
+
+Keep host selection in one place. When Claude and Codex implement the same operation differently, put the implementations in matching files under their host directories. Share the caller and the observable acceptance case across hosts.
 
 ## Verify a contribution
 

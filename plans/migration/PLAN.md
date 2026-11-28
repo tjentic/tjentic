@@ -1,6 +1,16 @@
 # TJentic migration plan
 
-## Current checkpoint
+## Starting a migration task
+
+The live migration checkpoint and capability handoffs are maintained in `~/Documents/tjterm/PLAN.md` on the migration workstation. The [shared contributor instructions](../../AGENTS.md) describe the comparison each agent must make. When handing work to a contributor without the private plan, include the current decision, the TJ Agents behavior and a repeatable acceptance case in the assignment.
+
+The [standards change](https://github.com/tjentic/tjentic/pull/6) gives each checkout its own selection of publisher plugins. The [managed terminal change](https://github.com/tjentic/tjentic/pull/5) checks that selection at launch and owns the session's workflow listener. Check the linked PR and its tested revision before using either capability. The table below records the original setup milestone.
+
+### Future workflow delegation
+
+Evaluate delegation in TJentic's workflow runtime. A managed session in any repository should be able to assign independent work that needs separate context to native subagents and collect their results. The parent retains the item and verifies the integrated outcome. Test the decision in a checkout with no project instructions or plugins. Two independent investigations should run separately, while a second step that depends on the first should wait for its result. Exercise the same case on both hosts before enabling automatic dispatch.
+
+## Setup checkpoint from 26 November 2026
 
 **26 November 2026. The setup change is [PR #1](https://github.com/tjentic/tjentic/pull/1).** TJentic is the product and `tj` is the executable. The existing installation supplies the daily command during development.
 
@@ -10,11 +20,9 @@
 
 On Arch Linux, a fresh clone passed the locked environment sync with Python 3.12.16 and uv 0.13.7, the Ruff configuration check, the contributor symlink and plan checks, and workflow linting. GitHub's Ubuntu and Windows jobs both passed on scaffold revision `4b852c6`. The PR records the merge commit and the checks on the final revision. [Hosted scaffold checks](https://github.com/tjentic/tjentic/actions/runs/45877677855) · [Setup PR](https://github.com/tjentic/tjentic/pull/1)
 
-This file is the project handoff. Each new context reads the root `AGENTS.md`, checks this section against Git and CI, and resumes the single agreed stage. At a major merge, record the PR or commit, the tested build, the platform and provider versions, what worked, what was discarded and the next action. Keep runtime imports for a separate review after the investigation.
-
 ## First merge
 
-Start with clean Git history. A short README explains the intended terminal workflow. Both providers read one contributor policy via `AGENTS.md` and the relative `CLAUDE.md` symlink. Adopt Python 3.12+, uv, strict typing, Ruff and isolated pytest settings for development from the beginning. Validate the lock and configuration on Ubuntu and Windows. At the first actual Python change, enable formatting, lint, static types, real tests and the house source checker. Demonstrate that a failing example is caught. The root instructions give the exact commands and pinned source. [Contributor instructions](../../AGENTS.md)
+Start with clean Git history. A short README explains the intended terminal workflow. Both providers read the shared contributor policy in `AGENTS.md`. Adopt Python 3.12+, uv, strict typing, Ruff and isolated pytest settings for development from the beginning. Validate the lock and configuration on Ubuntu and Windows. At the first actual Python change, enable formatting, lint, static types, real tests and the house source checker. Demonstrate that a failing example is caught. The root instructions give the exact commands and pinned source. [Contributor instructions](../../AGENTS.md)
 
 The first merge ends at project setup. Runtime code, installers, host configuration, plugin publication, personal machine changes, standards repository creation and archival each have a later decision point.
 

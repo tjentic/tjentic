@@ -2,7 +2,7 @@
 
 ## Current checkpoint
 
-**28 November 2026.** The recovery and tracker-creation PRs have installed Linux evidence. After both merge and the project selects an authorized tracker, the next handoff is to plan the remaining TJ Agents migration using `tj item create`. Compare proposed items with the tracker and the original research before writing. Agent messaging, status subscriptions and dependency waits remain later workflow work. [Legacy sources and authoring evidence](SOURCES.md) · [Managed workflow roadmap](#managed-workflow-roadmap)
+**28 November 2026.** Recovery merged in [PR #12](https://github.com/tjentic/tjentic/pull/12). The installed tracker command and both managed hosts have passed fixture verification. When this checkout is on main and the project selects an authorized tracker, the next handoff is to plan the remaining TJ Agents migration using `tj item create`. Compare proposed items with the tracker and the original research before writing. Agent messaging, status subscriptions and dependency waits remain later workflow work. [Legacy sources and authoring evidence](SOURCES.md) · [Managed workflow roadmap](#managed-workflow-roadmap)
 
 | Capability | Verified state | Where to resume |
 | --- | --- | --- |

@@ -3,6 +3,7 @@
 import json
 import os
 import signal
+import subprocess
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -21,13 +22,26 @@ class Lease:
     """A recorded TJ terminal: where its host starts and what TJ last saw of it.
 
     `managed_until` is when the last TJ terminal that ran this session's host ended. The
-    launcher sets `started` once it hands the terminal to the host.
+    terminal marks `started` once its native process exists.
     """
 
     launch: str
     directory: Path
     managed_until: datetime | None
     started: bool = False
+
+    @contextmanager
+    def terminal(
+        self, command: Sequence[str], environment: Mapping[str, str]
+    ) -> Iterator[subprocess.Popen[bytes]]:
+        """Start the host under this lease and reap it before releasing the session."""
+        with subprocess.Popen(command, cwd=self.directory, env=environment) as process:
+            self.started = True
+            try:
+                yield process
+            finally:
+                if process.poll() is None:
+                    process.kill()
 
     def bind(self, watch: Watch, session: UUID) -> None:
         """Record the native session this terminal started, once its host named it."""

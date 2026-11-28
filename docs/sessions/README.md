@@ -36,7 +36,7 @@ Claude conversations are read from your Claude profile (`CLAUDE_CONFIG_DIR`, nor
 - the recorded directory no longer exists;
 - another TJ terminal still has the session open;
 - Claude still has the session open in a process outside TJ;
-- Codex still has the session loaded and it was not left that way by TJ's own last terminal, for example in another Codex terminal or in Codex's app-server daemon after a plain `codex` terminal closed. Close the other terminal. If none is open, run `codex app-server daemon restart` when no other Codex work is running, then retry. On Unix, a session that TJ's last terminal left loaded, unchanged since, can reattach. On Windows, TJ waits for the native writer to be released before a new terminal can resume that session.
+- Codex reports an active writer. Close any terminal using the session and retry. Codex's app-server daemon can retain a thread after its last terminal closes. If that happens, finish other Codex work, run `codex app-server daemon restart`, then retry the same session ID. An ordinary reboot also releases the writer.
 
 TJ does not change your hosts' trust settings. Each host applies its own decision when the session opens: Claude Code 2.1.332 resumed without asking in a directory whose trust had been revoked, and Codex 0.172.0's own `codex resume` re-trusted the directory, with or without TJ.
 

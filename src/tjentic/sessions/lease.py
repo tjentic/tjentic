@@ -8,7 +8,6 @@ import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
 from types import FrameType
 from uuid import UUID, uuid4
@@ -21,13 +20,11 @@ from tjentic.watch.native import Watch
 class Lease:
     """A recorded TJ terminal: where its host starts and what TJ last saw of it.
 
-    `managed_until` is when the last TJ terminal that ran this session's host ended. The
-    terminal marks `started` once its native process exists.
+    The terminal marks `started` once its native process exists.
     """
 
     launch: str
     directory: Path
-    managed_until: datetime | None
     started: bool = False
 
     @contextmanager
@@ -128,12 +125,7 @@ def lease(
     if directory is not None:
         arguments.extend(["--cwd", str(directory)])
     opened = json.loads(watch.call(*arguments, capture=True))
-    until = opened["managed_until"]
-    held = Lease(
-        launch,
-        Path(opened["directory"]),
-        datetime.fromisoformat(until) if isinstance(until, str) else None,
-    )
+    held = Lease(launch, Path(opened["directory"]))
     try:
         with _orderly_exit():
             yield held

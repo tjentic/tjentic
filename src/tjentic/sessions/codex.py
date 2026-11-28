@@ -3,13 +3,12 @@ import json
 import logging
 import re
 import subprocess
-import sys
 import tempfile
 import time
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from enum import StrEnum
 from importlib.metadata import version
 from pathlib import Path
@@ -25,8 +24,6 @@ from tjentic.sessions.lease import Lease, lease
 from tjentic.watch.native import Watch
 
 _log = logging.getLogger(__name__)
-# Codex records thread times in whole seconds.
-_CLOCK_SLACK = timedelta(seconds=2)
 _LAUNCH_LABEL = "TJ managed launch"
 
 
@@ -530,30 +527,18 @@ async def terminal(
                 try:
                     await codex.acquire(identity, directory.resolve())
                 except TjenticError as error:
-                    # A managed TUI can attach to its already-loaded daemon thread.
-                    # A second app-server process cannot acquire that thread's writer.
                     if "already has an active writer" not in str(error):
                         raise
-                    session = await codex.find(identity, workflow=True)
-                    if (
-                        # On Windows the listener cannot reliably identify a plain
-                        # Codex terminal that re-opened this thread without a turn.
-                        sys.platform == "win32"
-                        or held.managed_until is None
-                        or session.updated_at > held.managed_until + _CLOCK_SLACK
-                    ):
-                        # Codex 0.172 never submits from a TUI attached with TJ's
-                        # options to a thread another client loaded without them,
-                        # and another live writer must keep it to itself.
-                        raise TjenticError(
-                            f"Codex already has session {identity} loaded, in another "
-                            "Codex terminal or in its app-server daemon after that "
-                            "terminal closed. Close the other terminal. If none is "
-                            "open, run codex app-server daemon restart once no other "
-                            "Codex work is running, then retry."
-                        ) from error
-                else:
-                    await codex.inject_handoff(identity)
+                    # Codex reports the writer, but cannot tell whether a native TUI
+                    # has reattached through its picker without changing the thread.
+                    raise TjenticError(
+                        f"Codex already has session {identity} loaded, in another "
+                        "Codex terminal or in its app-server daemon after that "
+                        "terminal closed. Close the other terminal. If none is "
+                        "open, run codex app-server daemon restart once no other "
+                        "Codex work is running, then retry."
+                    ) from error
+                await codex.inject_handoff(identity)
                 args = ["resume"]
             else:
                 await asyncio.to_thread(

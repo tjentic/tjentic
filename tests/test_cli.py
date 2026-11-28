@@ -297,7 +297,7 @@ def test_codex_session_still_held_elsewhere_stays_refused_on_retry(
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
 @pytest.mark.parametrize("changed_since", [False, True])
-def test_codex_resume_requires_a_free_writer_or_a_supported_managed_reattach(
+def test_previously_managed_codex_requires_the_native_writer_to_be_released(
     session_id: str, changed_since: bool, tmp_path: Path
 ) -> None:
     recorded = tmp_path / "recorded"
@@ -322,11 +322,9 @@ def test_codex_resume_requires_a_free_writer_or_a_supported_managed_reattach(
         "--resume",
         session_id,
     )
-    attached = sys.platform != "win32" and not changed_since
-    assert (second.returncode == 0) is attached, second.stderr
-    assert len([row for row in messages(scenario) if "argv" in row]) == (
-        2 if attached else 1
-    )
+    assert second.returncode == 1, second.stderr
+    assert "Codex already has session" in second.stderr
+    assert len([row for row in messages(scenario) if "argv" in row]) == 1
     # Once the native writer is released, this same UUID can resume normally.
     released = run_recovery(
         tmp_path, scenario, {"pages": [[later]]}, "--resume", session_id

@@ -14,7 +14,10 @@ def interactive_options(watch: Watch, directory: Path) -> list[str]:
         "-c",
         'mcp_servers.tj_watch.env_vars=["PATH","GH_CONFIG_DIR",'
         '"GH_TOKEN","GITHUB_TOKEN","XDG_CONFIG_HOME",'
-        '"AZURE_DEVOPS_EXT_PAT","AZURE_CONFIG_DIR"]',
+        '"AZURE_DEVOPS_EXT_PAT","AZURE_CONFIG_DIR","TJ_AZURE_DEVOPS_URL"]',
+        # Creating an item can wait for another caller, then search the tracker.
+        "-c",
+        "mcp_servers.tj_watch.tool_timeout_sec=300",
         "-c",
         "mcp_servers.tj_watch.args=" + json.dumps(watch.tool_args(directory)),
     ]

@@ -1,6 +1,7 @@
 //! A GitHub CLI stand-in serving GitHub's issue and sub-issue REST endpoints from files, for the
 //! item creation tests. `once-create` or `once-link` in `TJ_FIXTURE_DIR` makes the next request
-//! of that kind `deny`, `fail` (HTTP 502), `lose` (create, then lose the reply) or `pause`.
+//! of that kind `deny`, `fail` (HTTP 502), `lose` (create, then lose the reply), `lose-edited`
+//! (the same, and the issue is edited), `signed-out` (exit 4 with no reply) or `pause`.
 
 use std::{
     env, fs,
@@ -165,12 +166,20 @@ fn main() {
                 ),
                 Some("fail") => respond("502 Bad Gateway", r#"{"message":"Server Error"}"#),
                 Some("pause") => pause(&directory),
+                Some("signed-out") => {
+                    eprintln!("To get started with GitHub CLI, please run:  gh auth login");
+                    process::exit(4);
+                }
                 _ => {}
             }
             fs::create_dir_all(directory.join("issues")).unwrap();
             let number = issues(&directory).first().map_or(1, |(n, _)| n + 1);
             let title = string_field(&input, "title").expect("a title");
-            let body = string_field(&input, "body").unwrap_or_default();
+            let mut body = string_field(&input, "body").unwrap_or_default();
+            if mode.as_deref() == Some("lose-edited") {
+                // Someone edits the new issue before the caller looks for it.
+                body.push_str(" (edited)");
+            }
             let issue = format!(
                 r#"{{"number":{number},"id":{},"html_url":"https://github.com/{owner}/{repo}/issues/{number}","title":{},"body":{},"created_at":"{}"}}"#,
                 1000 + number,
@@ -179,7 +188,7 @@ fn main() {
                 now()
             );
             fs::write(directory.join(format!("issues/{number}.json")), &issue).unwrap();
-            if mode.as_deref() == Some("lose") {
+            if matches!(mode.as_deref(), Some("lose" | "lose-edited")) {
                 eprintln!("connection reset by peer");
                 process::exit(1);
             }

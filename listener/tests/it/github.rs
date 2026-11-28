@@ -106,6 +106,20 @@ impl Project {
         fs::read_dir(self.fixture().join("issues")).map_or(0, Iterator::count)
     }
 
+    /// An existing issue with this number, created a day ago.
+    fn seed(&self, number: u64) {
+        let issues = self.fixture().join("issues");
+        fs::create_dir_all(&issues).unwrap();
+        fs::write(
+            issues.join(format!("{number}.json")),
+            format!(
+                r#"{{"number":{number},"id":{},"html_url":"https://github.com/paper/widget/issues/{number}","title":"Parent","body":null,"created_at":"2026-11-27T12:00:00Z"}}"#,
+                1000 + number
+            ),
+        )
+        .unwrap();
+    }
+
     fn once(&self, kind: &str, mode: &str) {
         fs::write(self.fixture().join(format!("once-{kind}")), mode).unwrap();
     }
@@ -277,10 +291,11 @@ fn concurrent_processes_creating_the_same_item_send_one_request() {
 #[test]
 fn a_failed_parent_link_is_retried_without_creating_again() {
     let project = Project::new(Some(SELECTION));
+    project.seed(7);
     project.once("link", "fail");
     let error = failure(&project.create(&["--parent", "#7"]));
     assert!(
-        error.contains("created github:github.com/paper/widget:1"),
+        error.contains("created github:github.com/paper/widget:8"),
         "{error}"
     );
     assert!(error.contains("retry only the parent link"), "{error}");
@@ -290,6 +305,47 @@ fn a_failed_parent_link_is_retried_without_creating_again() {
     assert_eq!(project.calls(POST), 1);
     assert_eq!(
         fs::read_to_string(project.fixture().join("subs-7")).unwrap(),
-        "1001\n"
+        "1008\n"
     );
+}
+
+#[test]
+fn a_missing_parent_is_refused_before_anything_is_created() {
+    let project = Project::new(Some(SELECTION));
+    let error = failure(&project.create(&["--parent", "#71"]));
+    assert!(error.contains("cannot be the parent"), "{error}");
+    assert_eq!(project.calls(POST), 0);
+    assert_eq!(project.issues(), 0);
+    // Correcting the parent creates one issue under it.
+    project.seed(17);
+    let created = json(&project.create(&["--parent", "#17"]));
+    assert_eq!(created["parent"], "github:github.com/paper/widget:17");
+    assert_eq!(project.calls(POST), 1);
+}
+
+#[test]
+fn an_edited_issue_from_a_lost_reply_is_returned_for_inspection() {
+    let project = Project::new(Some(SELECTION));
+    project.once("create", "lose-edited");
+    let error = failure(&project.create(&[]));
+    assert!(
+        error.contains("none is certainly this request's"),
+        "{error}"
+    );
+    assert!(error.contains("tj item resolve"), "{error}");
+    let retry = failure(&project.create(&[]));
+    assert!(retry.contains("none is certainly"), "{retry}");
+    assert_eq!(project.calls(POST), 1);
+    assert_eq!(project.issues(), 1);
+}
+
+#[test]
+fn a_signed_out_cli_sends_nothing_and_the_retry_creates_one() {
+    let project = Project::new(Some(SELECTION));
+    project.once("create", "signed-out");
+    let error = failure(&project.create(&[]));
+    assert!(error.contains("not signed in"), "{error}");
+    assert!(error.contains("Nothing was created"), "{error}");
+    assert_eq!(json(&project.create(&[]))["outcome"], "created");
+    assert_eq!(project.issues(), 1);
 }

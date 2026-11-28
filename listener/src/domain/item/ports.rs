@@ -33,13 +33,21 @@ pub enum CheckError {
         /// Its limit.
         limit: usize,
     },
-    /// The parent is not an item this destination can link.
+    /// The parent is not an item this destination can link, or does not exist.
     #[error("{parent} cannot be the parent of a new {tracker} item in this destination")]
     Parent {
         /// The tracker.
         tracker: &'static str,
         /// The rejected parent.
         parent: Reference,
+    },
+    /// The tracker could not be asked whether the parent exists.
+    #[error("could not confirm the parent in {tracker}: {message}")]
+    Unconfirmed {
+        /// The tracker.
+        tracker: &'static str,
+        /// What failed.
+        message: String,
     },
 }
 
@@ -100,22 +108,38 @@ pub struct LinkError {
     pub message: String,
 }
 
+/// An item at the destination that an interrupted attempt may have created: it has the draft's
+/// title, ignoring letter case and surrounding space, and was created in the attempt's window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+    /// The item.
+    pub item: Created,
+    /// Whether its title, description and fields are exactly the draft's and it has no other
+    /// parent.
+    pub exact: bool,
+}
+
 /// A tracker that can create items at one destination. Each tracker's adapter owns its API,
 /// required fields and the scoped reference of what it creates.
 pub trait Tracker {
     /// Where this adapter creates items.
     fn destination(&self) -> &Destination;
 
-    /// Check the draft against the destination's declared fields and limits, before anything is
-    /// recorded or sent.
+    /// Check the draft against the destination's declared fields and limits, and confirm that
+    /// its parent exists, before anything is recorded or written. It may read from the tracker.
     fn check(&self, draft: &Draft) -> Result<(), CheckError>;
 
     /// Send one create request.
     fn create(&self, draft: &Draft) -> Result<Created, SendError>;
 
-    /// Items at the destination matching the draft that were created at or after `since`: the
-    /// tracker's own evidence of whether an interrupted attempt created one.
-    fn find(&self, draft: &Draft, since: DateTime<Utc>) -> Result<Vec<Created>, FindError>;
+    /// The candidates created from `from` to `until`: the tracker's own evidence of whether an
+    /// interrupted attempt created the draft's item.
+    fn find(
+        &self,
+        draft: &Draft,
+        from: DateTime<Utc>,
+        until: DateTime<Utc>,
+    ) -> Result<Vec<Candidate>, FindError>;
 
     /// Make `parent` the parent of `item`. Succeeds when the link already exists.
     fn link_parent(&self, item: &Reference, parent: &Reference) -> Result<(), LinkError>;

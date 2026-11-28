@@ -45,9 +45,15 @@ enum Plan {
 
 struct Work {
     id: u64,
-    title: String,
+    fields: serde_json::Map<String, Value>,
     rev: u64,
     parent: Option<u64>,
+}
+
+impl Work {
+    fn title(&self) -> &str {
+        self.fields["System.Title"].as_str().unwrap()
+    }
 }
 
 #[derive(Clone)]
@@ -85,6 +91,8 @@ impl Seen {
 #[derive(Default)]
 struct State {
     items: Vec<Work>,
+    /// Work items that existed before the test, such as parents.
+    existing: Vec<u64>,
     seen: Vec<Seen>,
     creates: VecDeque<Plan>,
     patches: VecDeque<Plan>,
@@ -149,6 +157,11 @@ impl Fake {
 
     fn items(&self) -> usize {
         self.state().items.len()
+    }
+
+    /// A work item that already exists, such as a parent.
+    fn existing(&self, id: u64) {
+        self.state().existing.push(id);
     }
 
     fn plan_create(&self, plan: Plan) {
@@ -226,7 +239,7 @@ fn work_json(work: &Work, port: u16) -> Value {
     let mut value = json!({
         "id": work.id,
         "rev": work.rev,
-        "fields": { "System.Title": work.title },
+        "fields": work.fields,
         "_links": { "html": { "href": format!("http://127.0.0.1:{port}/contoso/Web%20App/_workitems/edit/{}", work.id) } },
     });
     if let Some(parent) = work.parent {
@@ -267,16 +280,18 @@ fn serve(stream: &TcpStream, state: &Mutex<State>, port: u16) {
             if let Some(Plan::Reply(status, body)) = plan {
                 return reply(stream, status, body);
             }
-            let title = seen
+            let fields: serde_json::Map<String, Value> = seen
                 .ops()
                 .into_iter()
-                .find(|(_, path, _)| path == "/fields/System.Title")
-                .map(|(_, _, value)| value.as_str().unwrap().to_owned())
-                .expect("a title");
+                .filter_map(|(_, path, value)| {
+                    path.strip_prefix("/fields/")
+                        .map(|name| (name.to_owned(), value))
+                })
+                .collect();
             let id = 100 + state.items.len() as u64;
             let work = Work {
                 id,
-                title,
+                fields,
                 rev: 1,
                 parent: None,
             };
@@ -292,7 +307,8 @@ fn serve(stream: &TcpStream, state: &Mutex<State>, port: u16) {
             let found: Vec<Value> = state
                 .items
                 .iter()
-                .filter(|work| work.title == title)
+                // WIQL compares text without regard to letter case.
+                .filter(|work| work.title().eq_ignore_ascii_case(&title))
                 .map(|work| json!({ "id": work.id }))
                 .collect();
             json_reply(stream, 200, &json!({ "workItems": found }));
@@ -303,11 +319,17 @@ fn serve(stream: &TcpStream, state: &Mutex<State>, port: u16) {
                 .split(['?', '&'])
                 .find_map(|part| part.strip_prefix("ids="))
                 .unwrap_or("");
+            // As with errorPolicy=omit, a missing work item is a null entry.
             let value: Vec<Value> = ids
                 .split(',')
                 .filter_map(|id| id.parse::<u64>().ok())
-                .filter_map(|id| state.items.iter().find(|work| work.id == id))
-                .map(|work| work_json(work, port))
+                .map(|id| {
+                    state
+                        .items
+                        .iter()
+                        .find(|work| work.id == id)
+                        .map_or(Value::Null, |work| work_json(work, port))
+                })
                 .collect();
             json_reply(
                 stream,
@@ -318,6 +340,13 @@ fn serve(stream: &TcpStream, state: &Mutex<State>, port: u16) {
         ("GET", ["_apis", "wit", "workitems", id]) => {
             match state.items.iter().find(|work| work.id.to_string() == *id) {
                 Some(work) => json_reply(stream, 200, &work_json(work, port)),
+                None if state.existing.iter().any(|known| known.to_string() == *id) => {
+                    json_reply(
+                        stream,
+                        200,
+                        &json!({ "id": id.parse::<u64>().unwrap(), "rev": 3 }),
+                    );
+                }
                 None => json_reply(stream, 404, &json!({ "message": "no such work item" })),
             }
         }
@@ -576,18 +605,20 @@ fn a_lost_reply_is_reconciled_through_the_trackers_records() {
         .iter()
         .find(|seen| seen.method == "POST" && seen.target == WIQL_PATH)
         .expect("a WIQL search");
-    let since = (h.now.get() - SKEW).format("%Y-%m-%dT%H:%M:%SZ");
+    let from = (h.now.get() - SKEW).format("%Y-%m-%dT%H:%M:%SZ");
+    let until = (h.now.get() + SETTLE + SKEW).format("%Y-%m-%dT%H:%M:%SZ");
     assert_eq!(
         wiql.json()["query"],
         format!(
             "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project \
              AND [System.WorkItemType] = 'Task' AND [System.Title] = 'Rotate the signing key' \
-             AND [System.CreatedDate] >= '{since}' AND [System.CreatedBy] = @Me"
+             AND [System.CreatedDate] >= '{from}' AND [System.CreatedDate] <= '{until}' \
+             AND [System.CreatedBy] = @Me"
         )
     );
     assert!(seen.iter().any(|seen| seen.method == "GET"
         && seen.target
-            == "/contoso/_apis/wit/workitems?ids=100&fields=System.Title&api-version=7.1"));
+            == "/contoso/_apis/wit/workitems?ids=100&$expand=relations&errorPolicy=omit&api-version=7.1"));
 
     let again = h.create(good(None)).unwrap();
     assert_eq!(again.source, Source::Recorded);
@@ -629,6 +660,7 @@ fn a_server_error_stays_unresolved_until_the_attempt_can_no_longer_create() {
 #[test]
 fn a_failed_parent_link_is_retried_without_creating_again() {
     let mut h = Harness::new();
+    h.fake.existing(99);
     h.fake
         .plan_patch(Plan::Reply(500, r#"{"message":"try later"}"#));
     let error = h.create(good(Some(PARENT))).unwrap_err();
@@ -711,4 +743,75 @@ fn a_parent_outside_the_organization_is_refused_before_any_request() {
         "{error}"
     );
     assert!(h.fake.requests().is_empty());
+}
+
+#[test]
+fn a_missing_parent_is_refused_before_anything_is_created() {
+    let mut h = Harness::new();
+    let error = h
+        .create(good(Some("azure-devops:dev.azure.com/contoso:98")))
+        .unwrap_err();
+    assert!(
+        matches!(error, CreateError::Check(CheckError::Parent { .. })),
+        "{error}"
+    );
+    assert_eq!(h.fake.creates(), 0);
+    assert_clean(&h.fake);
+}
+
+#[test]
+fn a_same_title_item_with_other_content_is_never_adopted_or_duplicated() {
+    let mut h = Harness::new();
+    // Another request's work item reached Azure but its reply was lost: same title, other
+    // description and attribution.
+    h.fake.state().items.push(Work {
+        id: 100,
+        fields: serde_json::from_value(json!({
+            "System.Title": "rotate the signing key",
+            "System.Description": "something else",
+            "Custom.Attribution": "Platform",
+        }))
+        .unwrap(),
+        rev: 1,
+        parent: None,
+    });
+    h.fake
+        .plan_create(Plan::Reply(502, r#"{"message":"bad gateway"}"#));
+    let started = h.now.get();
+    let error = h.create(good(None)).unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            CreateError::Unresolved {
+                reason: Unresolved::Ambiguous { .. },
+                ..
+            }
+        ),
+        "{error}"
+    );
+    // Even after the attempt settles, nothing is sent while that item may be this request's.
+    h.now.set(started + SETTLE);
+    assert!(matches!(
+        h.create(good(None)),
+        Err(CreateError::Unresolved {
+            reason: Unresolved::Ambiguous { .. },
+            ..
+        })
+    ));
+    assert_eq!((h.fake.creates(), h.fake.items()), (1, 1));
+}
+
+#[test]
+fn a_recovered_item_must_match_the_description_and_fields_as_stored() {
+    let mut h = Harness::new();
+    h.fake.plan_create(Plan::CreateThenDrop);
+    let outcome = h.create(good(None)).unwrap();
+    // The fake stores the HTML description and the field, as Azure does.
+    assert_eq!(outcome.source, Source::Recovered);
+    let state = h.fake.state();
+    assert_eq!(
+        state.items[0].fields["System.Description"],
+        "line one<br>line &lt;two&gt;"
+    );
+    assert_eq!(state.items[0].fields["Custom.Attribution"], "TechOps");
 }

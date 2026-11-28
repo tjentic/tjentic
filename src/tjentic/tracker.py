@@ -1,5 +1,6 @@
 """Create tracker items once through the installed listener."""
 
+import re
 import subprocess
 from collections.abc import Mapping
 from pathlib import Path
@@ -31,9 +32,11 @@ CREATE_TOOL = {
     "description": (
         "Create one tracker item when the user asks for a new issue or work item. "
         "It goes to the GitHub repository or Azure Boards project that this "
-        "project selects in .tjentic/tracker.toml. Repeating the same request "
-        "returns the item it created instead of another. Returns the item's "
-        "scoped reference and URL, or why nothing was created."
+        "project selects in .tjentic/tracker.toml. Returns the item's scoped "
+        "reference and URL, or why nothing was created. An identical request "
+        "(same title, description, fields and parent) returns the item it created "
+        'earlier with outcome "recorded" and its requested_at, even if that item '
+        "was since closed; change the text to create a separate item."
     ),
     "inputSchema": {
         "type": "object",
@@ -42,6 +45,9 @@ CREATE_TOOL = {
         "additionalProperties": False,
     },
 }
+
+
+_FIELD_NAME = re.compile(r"[A-Za-z0-9._-]+")
 
 
 def _text(request: Mapping[str, object], name: str) -> str | None:
@@ -81,6 +87,8 @@ def create_arguments(
     for name, value in fields.items():
         if not isinstance(name, str) or not isinstance(value, str):
             raise TjenticError("Expected fields as names and text values.")
+        if not _FIELD_NAME.fullmatch(name):
+            raise TjenticError(f"{name!r} is not a field name.")
         arguments.append(f"--field={name}={value}")
     return arguments, _text(request, "description") or ""
 

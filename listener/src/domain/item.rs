@@ -129,7 +129,8 @@ pub struct Draft {
 pub struct DuplicateFieldError(pub FieldName);
 
 impl Draft {
-    /// Describe an item; the destination's adapter checks fields and limits.
+    /// Describe an item; the destination's adapter checks fields and limits. Windows line
+    /// endings become `\n`, so the same text has one identity on every platform.
     pub fn new(
         title: Title,
         description: &str,
@@ -145,7 +146,7 @@ impl Draft {
         }
         Ok(Self {
             title,
-            description: description.to_owned(),
+            description: description.replace("\r\n", "\n"),
             fields: collected,
             parent,
         })
@@ -333,8 +334,9 @@ pub enum TransitionError {
     },
 }
 
-/// One request to create an item, persisted before the tracker is contacted.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One request to create an item, persisted before the tracker is contacted. It is an entity:
+/// compare requests by [`Request::id`].
+#[derive(Debug, Clone)]
 pub struct Request {
     id: RequestId,
     destination: Destination,

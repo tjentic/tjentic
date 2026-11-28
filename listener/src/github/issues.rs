@@ -15,7 +15,7 @@ use thiserror::Error;
 use crate::domain::{
     item::{
         Created, Destination, Draft,
-        ports::{CheckError, FindError, LinkError, SendError, Tracker},
+        ports::{Candidate, CheckError, FindError, LinkError, SendError, Tracker},
     },
     tracker::{Provider, Reference, Selection},
 };
@@ -43,27 +43,31 @@ impl Issues {
     pub fn new(repository: &str) -> Result<Self, RepositoryError> {
         let invalid = || RepositoryError(repository.to_owned());
         let (owner, name) = repository.split_once('/').ok_or_else(invalid)?;
-        for part in [owner, name] {
-            if matches!(part, "" | "." | "..")
-                || !part
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
-            {
-                return Err(invalid());
-            }
+        if !is_name(owner) || !is_name(name) {
+            return Err(invalid());
         }
+        // GitHub ignores letter case, so one repository has one request identity.
+        let (owner, name) = (owner.to_ascii_lowercase(), name.to_ascii_lowercase());
         let tracker = Selection::new(Provider::GITHUB, &format!("github.com/{owner}/{name}"))
             .map_err(|_| invalid())?;
         Ok(Self {
-            owner: owner.to_owned(),
-            name: name.to_owned(),
             destination: Destination::new(tracker, &format!("{owner}/{name}")),
+            owner,
+            name,
         })
     }
 
     fn issues_path(&self) -> String {
         format!("repos/{}/{}/issues", self.owner, self.name)
     }
+}
+
+/// Whether `part` can be a GitHub owner or repository name.
+fn is_name(part: &str) -> bool {
+    !matches!(part, "" | "." | "..")
+        && part
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
 }
 
 /// What the GitHub CLI returned for one request.
@@ -76,6 +80,8 @@ struct Response {
 enum Failure {
     /// The CLI could not start, so nothing was sent.
     Start(io::Error),
+    /// The CLI is not signed in, so it sent nothing.
+    SignedOut(String),
     /// The CLI ran but reported no response; the request may have been sent.
     NoResponse(String),
     /// The CLI did not finish in time and was stopped.
@@ -86,6 +92,7 @@ impl Failure {
     fn message(&self) -> String {
         match self {
             Self::Start(error) => format!("could not run the GitHub CLI: {error}"),
+            Self::SignedOut(stderr) => format!("the GitHub CLI is not signed in: {stderr}"),
             Self::NoResponse(stderr) => stderr.clone(),
             Self::Timeout => format!("no reply within {} seconds", TIMEOUT.as_secs()),
         }
@@ -147,10 +154,17 @@ fn api(args: &[&str], input: Option<&str>) -> Result<Response, Failure> {
     let stderr = String::from_utf8_lossy(&stderr.join().unwrap_or_default())
         .trim()
         .to_owned();
-    if finished.is_none() {
+    let Some(finished) = finished else {
         return Err(Failure::Timeout);
+    };
+    if let Some(response) = parse_response(&stdout) {
+        return Ok(response);
     }
-    parse_response(&stdout).ok_or(Failure::NoResponse(if stderr.is_empty() {
+    // The CLI exits with 4 when it has no credentials, before it sends anything.
+    if finished.code() == Some(4) {
+        return Err(Failure::SignedOut(stderr));
+    }
+    Err(Failure::NoResponse(if stderr.is_empty() {
         "the GitHub CLI printed no response".to_owned()
     } else {
         stderr
@@ -181,24 +195,27 @@ struct ErrorBody {
     errors: Option<Vec<serde_json::Value>>,
 }
 
-fn explain(response: &Response) -> String {
-    let detail = serde_json::from_str::<ErrorBody>(&response.body)
-        .ok()
-        .map(|body| {
-            let mut text = body.message.unwrap_or_default();
-            for error in body.errors.unwrap_or_default() {
-                let part = error
-                    .get("message")
-                    .and_then(|m| m.as_str())
-                    .map_or_else(|| error.to_string(), str::to_owned);
-                text.push_str("; ");
-                text.push_str(&part);
-            }
-            text
-        })
-        .filter(|text| !text.is_empty())
-        .unwrap_or_else(|| response.body.trim().chars().take(300).collect());
-    format!("HTTP {}: {detail}", response.status)
+impl Response {
+    /// The status and GitHub's explanation of a failed request.
+    fn explain(&self) -> String {
+        let detail = serde_json::from_str::<ErrorBody>(&self.body)
+            .ok()
+            .map(|body| {
+                let mut text = body.message.unwrap_or_default();
+                for error in body.errors.unwrap_or_default() {
+                    let part = error
+                        .get("message")
+                        .and_then(|m| m.as_str())
+                        .map_or_else(|| error.to_string(), str::to_owned);
+                    text.push_str("; ");
+                    text.push_str(&part);
+                }
+                text
+            })
+            .filter(|text| !text.is_empty())
+            .unwrap_or_else(|| self.body.trim().chars().take(300).collect());
+        format!("HTTP {}: {detail}", self.status)
+    }
 }
 
 #[derive(Deserialize)]
@@ -226,9 +243,14 @@ impl Issues {
 
 /// The owner, repository and number of a GitHub issue reference.
 fn located(item: &Reference) -> Option<(&str, &str, &str)> {
+    if item.provider().as_str() != Provider::GITHUB {
+        return None;
+    }
     let scope = item.scope().as_str().strip_prefix("github.com/")?;
     let (owner, name) = scope.split_once('/')?;
-    Some((owner, name, item.native_id().as_str()))
+    let number = item.native_id().as_str();
+    (is_name(owner) && is_name(name) && number.bytes().all(|c| c.is_ascii_digit()))
+        .then_some((owner, name, number))
 }
 
 fn fetch_issue(item: &Reference) -> Result<Issue, String> {
@@ -237,7 +259,7 @@ fn fetch_issue(item: &Reference) -> Result<Issue, String> {
     let response = api(&[&format!("repos/{owner}/{name}/issues/{number}")], None)
         .map_err(|failure| failure.message())?;
     if response.status != 200 {
-        return Err(explain(&response));
+        return Err(response.explain());
     }
     serde_json::from_str(&response.body).map_err(|e| format!("invalid GitHub issue: {e}"))
 }
@@ -266,7 +288,7 @@ fn sub_issue_ids(parent: &Reference) -> Result<Vec<u64>, String> {
         )
         .map_err(|failure| failure.message())?;
         if response.status != 200 {
-            return Err(explain(&response));
+            return Err(response.explain());
         }
         let subs: Vec<Sub> = serde_json::from_str(&response.body)
             .map_err(|e| format!("invalid GitHub sub-issues: {e}"))?;
@@ -301,15 +323,40 @@ impl Tracker for Issues {
                 limit: TITLE_LIMIT,
             });
         }
-        if let Some(parent) = draft.parent()
-            && (parent.provider().as_str() != Provider::GITHUB || located(parent).is_none())
-        {
-            return Err(CheckError::Parent {
+        let Some(parent) = draft.parent() else {
+            return Ok(());
+        };
+        let refused = || CheckError::Parent {
+            tracker: TRACKER,
+            parent: parent.clone(),
+        };
+        let (owner, name, number) = located(parent).ok_or_else(refused)?;
+        // A mistyped parent would otherwise surface only after the issue exists.
+        let response =
+            api(&[&format!("repos/{owner}/{name}/issues/{number}")], None).map_err(|failure| {
+                CheckError::Unconfirmed {
+                    tracker: TRACKER,
+                    message: failure.message(),
+                }
+            })?;
+        match response.status {
+            200 => {
+                let issue: Issue =
+                    serde_json::from_str(&response.body).map_err(|e| CheckError::Unconfirmed {
+                        tracker: TRACKER,
+                        message: format!("invalid GitHub issue: {e}"),
+                    })?;
+                if issue.pull_request.is_some() {
+                    return Err(refused());
+                }
+                Ok(())
+            }
+            404 | 410 => Err(refused()),
+            _ => Err(CheckError::Unconfirmed {
                 tracker: TRACKER,
-                parent: parent.clone(),
-            });
+                message: response.explain(),
+            }),
         }
-        Ok(())
     }
 
     fn create(&self, draft: &Draft) -> Result<Created, SendError> {
@@ -319,7 +366,7 @@ impl Tracker for Issues {
             Some(&body.to_string()),
         )
         .map_err(|failure| match failure {
-            Failure::Start(_) => SendError::Unsent {
+            Failure::Start(_) | Failure::SignedOut(_) => SendError::Unsent {
                 tracker: TRACKER,
                 message: failure.message(),
             },
@@ -348,25 +395,31 @@ impl Tracker for Issues {
             }
             401 | 403 => Err(SendError::Denied {
                 tracker: TRACKER,
-                message: explain(&response),
+                message: response.explain(),
             }),
             500..=599 => Err(SendError::Unknown {
                 tracker: TRACKER,
-                message: explain(&response),
+                message: response.explain(),
             }),
-            _ => Err(refused(explain(&response))),
+            _ => Err(refused(response.explain())),
         }
     }
 
-    fn find(&self, draft: &Draft, since: DateTime<Utc>) -> Result<Vec<Created>, FindError> {
+    fn find(
+        &self,
+        draft: &Draft,
+        from: DateTime<Utc>,
+        until: DateTime<Utc>,
+    ) -> Result<Vec<Candidate>, FindError> {
         let failed = |message| FindError {
             tracker: TRACKER,
             message,
         };
-        let since_text = since.to_rfc3339_opts(SecondsFormat::Secs, true);
+        let since = from.to_rfc3339_opts(SecondsFormat::Secs, true);
+        let title = draft.title().as_str();
         let expected_body = normalised(draft.description());
         let mut found = Vec::new();
-        // Issues updated since the attempt, newest first; created ones are among them.
+        // Issues updated since the window opened, newest first; created ones are among them.
         for page in 1.. {
             let response = api(
                 &[
@@ -376,7 +429,7 @@ impl Tracker for Issues {
                     "-f",
                     "state=all",
                     "-f",
-                    &format!("since={since_text}"),
+                    &format!("since={since}"),
                     "-f",
                     "sort=created",
                     "-f",
@@ -390,20 +443,26 @@ impl Tracker for Issues {
             )
             .map_err(|failure| failed(failure.message()))?;
             if response.status != 200 {
-                return Err(failed(explain(&response)));
+                return Err(failed(response.explain()));
             }
             let issues: Vec<Issue> = serde_json::from_str(&response.body)
                 .map_err(|e| failed(format!("invalid GitHub issues: {e}")))?;
             let full = issues.len() == 100;
-            let older = issues.last().is_some_and(|issue| issue.created_at < since);
+            let older = issues.last().is_some_and(|issue| issue.created_at < from);
             for issue in issues {
-                if issue.pull_request.is_none()
-                    && issue.created_at >= since
-                    && issue.title == draft.title().as_str()
-                    && normalised(issue.body.as_deref().unwrap_or_default()) == expected_body
+                if issue.pull_request.is_some()
+                    || issue.created_at < from
+                    || issue.created_at > until
+                    || !issue.title.trim().eq_ignore_ascii_case(title.trim())
                 {
-                    found.push(self.created(&issue).map_err(failed)?);
+                    continue;
                 }
+                let exact = issue.title == title
+                    && normalised(issue.body.as_deref().unwrap_or_default()) == expected_body;
+                found.push(Candidate {
+                    item: self.created(&issue).map_err(failed)?,
+                    exact,
+                });
             }
             if !full || older {
                 break;
@@ -436,7 +495,7 @@ impl Tracker for Issues {
         .map_err(|failure| failed(failure.message()))?;
         match response.status {
             200 | 201 => Ok(()),
-            _ => Err(failed(explain(&response))),
+            _ => Err(failed(response.explain())),
         }
     }
 }
@@ -490,7 +549,7 @@ mod tests {
                 .to_owned(),
         };
         assert_eq!(
-            explain(&response),
+            response.explain(),
             "HTTP 422: Validation Failed; title is too long"
         );
     }
@@ -520,10 +579,10 @@ mod tests {
             issues.check(&draft(vec![], Some("azure-devops:dev.azure.com/c:1"))),
             Err(CheckError::Parent { .. })
         ));
-        assert!(
-            issues
-                .check(&draft(vec![], Some("github:github.com/paper/other:1")))
-                .is_ok()
-        );
+        // An owner or name GitHub cannot have is refused before `gh` runs.
+        assert!(matches!(
+            issues.check(&draft(vec![], Some("github:github.com/paper/w%3Fx:1"))),
+            Err(CheckError::Parent { .. })
+        ));
     }
 }

@@ -5,7 +5,9 @@ use thiserror::Error;
 
 use super::{
     Created, Draft, Progress, Request, RequestId, TransitionError,
-    ports::{CheckError, FindError, LinkError, Requests, SendError, StoreError, Tracker},
+    ports::{
+        Candidate, CheckError, FindError, LinkError, Requests, SendError, StoreError, Tracker,
+    },
 };
 
 /// How long after an interrupted attempt started the tracker may still create its item. Until
@@ -58,9 +60,10 @@ pub enum Unresolved {
         /// What interrupted it.
         detail: Option<String>,
     },
-    /// Several items match the request.
+    /// Several items may be the request's, or one that differs from it, for example after an
+    /// edit.
     Ambiguous {
-        /// The matching items no other request recorded.
+        /// The candidates no other request recorded.
         candidates: Vec<Created>,
     },
     /// The tracker could not be searched.
@@ -94,7 +97,8 @@ impl fmt::Display for Unresolved {
                     .collect();
                 write!(
                     f,
-                    "{} items match the request: {}",
+                    "the tracker has {} item(s) with this title from around the attempt, and none \
+                     is certainly this request's: {}",
                     found.len(),
                     found.join(", ")
                 )
@@ -155,12 +159,38 @@ fn record_item<R: Requests>(
     Ok(())
 }
 
+/// The candidates an attempt at `id` may have created: each item once, without those another
+/// request recorded.
+fn unowned<R: Requests>(
+    requests: &R,
+    id: RequestId,
+    found: Vec<Candidate>,
+) -> Result<Vec<Candidate>, CreateError> {
+    let mut candidates: Vec<Candidate> = Vec::new();
+    for candidate in found {
+        let reference = candidate.item.reference();
+        if candidates
+            .iter()
+            .any(|seen| seen.item.reference() == reference)
+        {
+            continue;
+        }
+        if requests.owner(reference)?.is_none_or(|owner| owner == id) {
+            candidates.push(candidate);
+        }
+    }
+    Ok(candidates)
+}
+
 /// Create the draft at the tracker's destination exactly once.
 ///
 /// The request is recorded before the tracker is contacted, and the returned reference before
 /// any later step. Repeating the same request, from a restart or another caller, waits for any
 /// caller already working on it, then returns the recorded item, finishes a remaining step, or
 /// establishes an interrupted attempt's outcome from the tracker's records before sending again.
+///
+/// `clock` is read after the exclusive hold is taken, so a caller that waited records the time
+/// of its own attempt.
 pub fn create<R: Requests, T: Tracker>(
     requests: &mut R,
     tracker: &T,
@@ -206,35 +236,34 @@ pub fn create<R: Requests, T: Tracker>(
                     request: id,
                     reason,
                 };
+                // The item, if any, was created after the attempt started and before its reply
+                // could have been lost; either clock may be up to SKEW behind the other.
                 let found = tracker
-                    .find(request.draft(), at - SKEW)
+                    .find(request.draft(), at - SKEW, at + SETTLE + SKEW)
                     .map_err(|error| unresolved(Unresolved::Search(error)))?;
-                let mut candidates = Vec::new();
-                for item in found {
-                    if requests
-                        .owner(item.reference())?
-                        .is_none_or(|owner| owner == id)
-                    {
-                        candidates.push(item);
-                    }
-                }
-                match candidates.len() {
-                    1 => {
-                        record_item(requests, &mut request, candidates.remove(0))?;
-                        source = Source::Recovered;
-                    }
-                    0 if clock() >= at + SETTLE => {
-                        request.absent()?;
-                        requests.record(&request)?;
-                    }
-                    0 => {
-                        return Err(unresolved(Unresolved::Settling {
-                            attempted: at,
-                            retry_after: at + SETTLE,
-                            detail,
-                        }));
-                    }
-                    _ => return Err(unresolved(Unresolved::Ambiguous { candidates })),
+                let mut candidates = unowned(requests, id, found)?;
+                let exact = candidates.iter().filter(|c| c.exact).count();
+                if exact == 1 {
+                    let index = candidates
+                        .iter()
+                        .position(|c| c.exact)
+                        .expect("one candidate is exact");
+                    record_item(requests, &mut request, candidates.swap_remove(index).item)?;
+                    source = Source::Recovered;
+                } else if !candidates.is_empty() {
+                    // Never send again while an item that may be this request's exists.
+                    return Err(unresolved(Unresolved::Ambiguous {
+                        candidates: candidates.into_iter().map(|c| c.item).collect(),
+                    }));
+                } else if clock() >= at + SETTLE {
+                    request.absent()?;
+                    requests.record(&request)?;
+                } else {
+                    return Err(unresolved(Unresolved::Settling {
+                        attempted: at,
+                        retry_after: at + SETTLE,
+                        detail,
+                    }));
                 }
             }
             Progress::Created { item, .. } => {

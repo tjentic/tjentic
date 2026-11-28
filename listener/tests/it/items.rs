@@ -17,8 +17,8 @@ use tj_listener::{
     domain::{
         item::{
             Created, Destination, Draft, FieldName, Progress, Request, Title,
-            ports::{CheckError, FindError, LinkError, Requests, SendError, Tracker},
-            service::{self, CreateError, Resolution, SETTLE, Source, Unresolved},
+            ports::{Candidate, CheckError, FindError, LinkError, Requests, SendError, Tracker},
+            service::{self, CreateError, Resolution, SETTLE, SKEW, Source, Unresolved},
         },
         tracker::{Reference, Selection},
     },
@@ -151,7 +151,12 @@ impl Tracker for Fake {
         }
     }
 
-    fn find(&self, draft: &Draft, since: DateTime<Utc>) -> Result<Vec<Created>, FindError> {
+    fn find(
+        &self,
+        draft: &Draft,
+        from: DateTime<Utc>,
+        until: DateTime<Utc>,
+    ) -> Result<Vec<Candidate>, FindError> {
         Ok(self
             .board
             .items
@@ -160,11 +165,14 @@ impl Tracker for Fake {
             .iter()
             .enumerate()
             .filter(|(_, item)| {
-                item.created_at >= since
-                    && item.title == draft.title().as_str()
-                    && item.description == draft.description()
+                (from..=until).contains(&item.created_at)
+                    && item.title.eq_ignore_ascii_case(draft.title().as_str())
             })
-            .map(|(index, _)| Self::created(index + 1))
+            .map(|(index, item)| Candidate {
+                item: Self::created(index + 1),
+                exact: item.title == draft.title().as_str()
+                    && item.description == draft.description(),
+            })
             .collect())
     }
 
@@ -588,4 +596,67 @@ fn an_item_recorded_by_another_request_is_never_adopted() {
             .as_str(),
         "attempted"
     );
+}
+
+#[test]
+fn an_item_from_the_attempt_that_differs_is_returned_for_inspection_and_never_sent_again() {
+    let state = tempfile::tempdir().unwrap();
+    let board = Arc::new(Board::default());
+    stopped_at(state.path(), "Fix", None, "attempted", &board);
+    // The attempt's issue was edited before the retry, or another caller's differs.
+    board.add("fix", "Steps to reproduce, edited", at(1));
+    let fake = Fake::new(&board);
+    let error = service::create(&mut open(state.path()), &fake, draft("Fix", None), &|| {
+        at(0) + SETTLE
+    })
+    .unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            CreateError::Unresolved {
+                reason: Unresolved::Ambiguous { candidates },
+                ..
+            } if candidates.len() == 1
+        ),
+        "{error}"
+    );
+    assert_eq!(board.creates.load(Ordering::SeqCst), 0);
+    assert_eq!(board.remote_count(), 1);
+}
+
+#[test]
+fn only_items_created_in_the_attempts_window_are_evidence() {
+    let state = tempfile::tempdir().unwrap();
+    let board = Arc::new(Board::default());
+    stopped_at(state.path(), "Fix", None, "attempted", &board);
+    // Identical items filed by someone well before and well after the attempt.
+    board.add(
+        "Fix",
+        "Steps to reproduce",
+        at(0) - SKEW - TimeDelta::minutes(1),
+    );
+    board.add(
+        "Fix",
+        "Steps to reproduce",
+        at(0) + SETTLE + SKEW + TimeDelta::minutes(1),
+    );
+    let fake = Fake::new(&board);
+    let outcome = service::create(&mut open(state.path()), &fake, draft("Fix", None), &|| {
+        at(0) + SETTLE
+    })
+    .unwrap();
+    assert_eq!(outcome.source, Source::Created);
+    assert_eq!(board.creates.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn windows_line_endings_do_not_change_a_requests_identity() {
+    let crlf = Draft::new(Title::parse("Fix").unwrap(), "Line one\r\nLine two", [], None).unwrap();
+    let lf = Draft::new(Title::parse("Fix").unwrap(), "Line one\nLine two", [], None).unwrap();
+    let destination = Fake::new(&Arc::new(Board::default())).destination().clone();
+    assert_eq!(
+        tj_listener::domain::item::RequestId::of(&destination, &crlf),
+        tj_listener::domain::item::RequestId::of(&destination, &lf)
+    );
+    assert_eq!(crlf.description(), "Line one\nLine two");
 }

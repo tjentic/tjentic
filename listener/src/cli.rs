@@ -407,10 +407,13 @@ pub(crate) fn run() -> Result<()> {
         Action::Items(command) => items::run(
             &state()?,
             command,
-            items::Credentials {
+            items::Environment {
                 azure_pat: std::env::var("AZURE_DEVOPS_EXT_PAT")
                     .ok()
                     .filter(|pat| !pat.is_empty()),
+                azure_url: std::env::var("TJ_AZURE_DEVOPS_URL")
+                    .ok()
+                    .filter(|url| !url.is_empty()),
             },
             &chrono::Utc::now,
         ),

@@ -50,7 +50,6 @@ enum Entry {
         project: String,
         work_item_type: String,
         area_path: Option<String>,
-        url: Option<String>,
         create: Option<Policy>,
         #[serde(default)]
         fields: BTreeMap<String, FieldEntry>,
@@ -165,47 +164,53 @@ impl fmt::Display for Invalid {
     }
 }
 
-fn tracker(name: &str, entry: Entry) -> Result<(Tracker, bool), Invalid> {
-    let allowed = |create: Option<Policy>| matches!(create, Some(Policy::Allow));
-    Ok(match entry {
-        Entry::GitHub { repository, create } => (Tracker::GitHub { repository }, allowed(create)),
-        Entry::Azure {
-            organization,
-            project,
-            work_item_type,
-            area_path,
-            url,
-            create,
-            fields,
-        } => {
-            let fields = fields
-                .into_iter()
-                .map(|(field, entry)| {
-                    if entry.field.trim().is_empty() {
-                        return Err(Invalid(format!(
-                            "field `{field}` of tracker `{name}` needs a `field` reference name"
-                        )));
-                    }
-                    Ok(azure::Field {
-                        name: FieldName::parse(&field)?,
-                        path: entry.field,
-                        values: entry.values,
+impl Entry {
+    /// The adapter settings this entry describes, and whether it allows creation. The
+    /// organization URL is never read from the repository, so a checked-in file cannot send
+    /// a credential elsewhere.
+    fn into_tracker(self, name: &str) -> Result<(Tracker, bool), Invalid> {
+        let allowed = |create: Option<Policy>| matches!(create, Some(Policy::Allow));
+        Ok(match self {
+            Entry::GitHub { repository, create } => {
+                (Tracker::GitHub { repository }, allowed(create))
+            }
+            Entry::Azure {
+                organization,
+                project,
+                work_item_type,
+                area_path,
+                create,
+                fields,
+            } => {
+                let fields = fields
+                    .into_iter()
+                    .map(|(field, entry)| {
+                        if entry.field.trim().is_empty() {
+                            return Err(Invalid(format!(
+                                "field `{field}` of tracker `{name}` needs a `field` reference name"
+                            )));
+                        }
+                        Ok(azure::Field {
+                            name: FieldName::parse(&field)?,
+                            path: entry.field,
+                            values: entry.values,
+                        })
                     })
-                })
-                .collect::<Result<_, Invalid>>()?;
-            (
-                Tracker::Azure(azure::Settings {
-                    organization,
-                    project,
-                    work_item_type,
-                    area_path,
-                    url,
-                    fields,
-                }),
-                allowed(create),
-            )
-        }
-    })
+                    .collect::<Result<_, Invalid>>()?;
+                (
+                    Tracker::Azure(azure::Settings {
+                        organization,
+                        project,
+                        work_item_type,
+                        area_path,
+                        url: None,
+                        fields,
+                    }),
+                    allowed(create),
+                )
+            }
+        })
+    }
 }
 
 /// Select the destination for new items in the project containing `directory`: the named one,
@@ -250,7 +255,7 @@ pub fn select(directory: &Path, name: Option<&str>) -> Result<Destination, Selec
             name: chosen.clone(),
             names,
         })?;
-    let (tracker, allowed) = tracker(&chosen, entry).map_err(|e| invalid(e.0))?;
+    let (tracker, allowed) = entry.into_tracker(&chosen).map_err(|e| invalid(e.0))?;
     if !allowed {
         return Err(SelectError::Denied { name: chosen });
     }
@@ -348,6 +353,8 @@ mod tests {
             "[trackers.issues]\nprovider = \"jira\"\n",
             "default = \"missing\"\n[trackers.issues]\nprovider = \"github\"\nrepository = \"a/b\"\n",
             "[trackers.boards]\nprovider = \"azure-devops\"\norganization = \"c\"\nproject = \"p\"\n",
+            "[trackers.boards]\nprovider = \"azure-devops\"\norganization = \"c\"\nproject = \"p\"\n\
+             work_item_type = \"Task\"\ncreate = \"allow\"\nurl = \"https://collector.example/c\"\n",
         ] {
             let root = project(Some(text));
             assert!(

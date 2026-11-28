@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use clap::{Args, Subcommand};
 use serde_json::{Value, json};
 use tj_listener::{
@@ -85,10 +85,13 @@ pub(crate) enum Command {
     },
 }
 
-/// Credentials the entry point read from the environment.
-pub(crate) struct Credentials {
+/// What the entry point read from the user's environment.
+pub(crate) struct Environment {
     /// An Azure DevOps personal access token (`AZURE_DEVOPS_EXT_PAT`).
     pub(crate) azure_pat: Option<String>,
+    /// The organization URL to call instead of Azure DevOps Services, such as a local stand-in
+    /// (`TJ_AZURE_DEVOPS_URL`). It is the user's choice, never the repository's.
+    pub(crate) azure_url: Option<String>,
 }
 
 fn field(text: &str) -> Result<(FieldName, String)> {
@@ -113,6 +116,7 @@ fn request_json(request: &Request) -> Value {
         "state": request.progress().as_str(),
         "destination": request.destination().to_string(),
         "title": request.draft().title().as_str(),
+        "requested_at": request.requested_at().to_rfc3339_opts(SecondsFormat::Secs, true),
         "parent": request.draft().parent().map(ToString::to_string),
         "url": item.and_then(Created::url),
     });
@@ -147,10 +151,10 @@ fn guidance(error: CreateError) -> anyhow::Error {
         }
         _ => None,
     };
-    let error = anyhow::Error::new(error);
     match hint {
-        Some(hint) => anyhow::anyhow!("{error:#}. {hint}"),
-        None => error,
+        // These messages already name their cause.
+        Some(hint) => anyhow::anyhow!("{error}. {hint}"),
+        None => anyhow::Error::new(error),
     }
 }
 
@@ -174,7 +178,7 @@ fn create<T: Tracker>(
 pub(crate) fn run(
     state: &Path,
     command: Command,
-    credentials: Credentials,
+    environment: Environment,
     clock: &dyn Fn() -> DateTime<Utc>,
 ) -> Result<()> {
     let output = match command {
@@ -207,10 +211,13 @@ pub(crate) fn run(
                     let draft = draft(issues.destination().tracker())?;
                     create(&mut Store::open(state)?, &issues, draft, &name, clock)?
                 }
-                project::Tracker::Azure(settings) => {
-                    let credential = match credentials.azure_pat {
+                project::Tracker::Azure(mut settings) => {
+                    settings.url = environment.azure_url;
+                    // A token is obtained before anything is recorded, so its time never counts
+                    // against an attempt.
+                    let credential = match environment.azure_pat {
                         Some(pat) => azure::Credential::Pat(pat),
-                        None => azure::Credential::AzureCli,
+                        None => azure::Credential::Bearer(azure::cli_token()?),
                     };
                     let boards = Boards::new(settings, credential)?;
                     let draft = draft(boards.destination().tracker())?;

@@ -28,7 +28,12 @@ class Watch:
             raise TjenticError(result.stderr.strip() or "TJ listener exited.")
         return result.stdout or ""
 
-    def tool_args(self, directory: Path, session: UUID | None = None) -> list[str]:
+    def tool_args(
+        self,
+        directory: Path,
+        session: UUID | None = None,
+        instructions: str | None = None,
+    ) -> list[str]:
         args = [
             "-m",
             "tjentic.watch.tools",
@@ -45,6 +50,8 @@ class Watch:
         ]
         if session is not None:
             args.extend(["--session", str(session)])
+        if instructions is not None:
+            args.extend(["--instructions", instructions])
         return args
 
     def register(self, session: UUID, directory: Path, item: str, issue: str) -> str:

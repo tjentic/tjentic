@@ -1,6 +1,10 @@
 //! `SQLite` persistence for linked PR waits and their delivery receipts.
 
+/// One-time import of TJ Agents' Agent Store database.
+pub mod legacy;
 mod rows;
+/// Native sessions, TJ launches, tracker links and worktree claims.
+pub mod sessions;
 
 use crate::{
     domain::{
@@ -23,6 +27,8 @@ const BASE: &str = include_str!("../../src/tjentic/workflows/schema.sql");
 const ITEM_IDS: &str = include_str!("../../src/tjentic/workflows/item_ids.sql");
 const FIRST: &str = include_str!("schema.sql");
 const DELIVERY: &str = include_str!("sqlite/002-delivery.sql");
+const SESSIONS: &str = include_str!("sqlite/003-sessions.sql");
+const VERSION: i64 = 3;
 
 /// A storage operation may fail on a conflicting record, an unsupported number or a database error.
 #[derive(Debug, Error)]
@@ -63,6 +69,9 @@ pub enum OpenError {
     /// The database requires another schema version.
     #[error("unsupported workflow schema version {0}")]
     Version(i64),
+    /// The database could not be copied before upgrading its schema.
+    #[error("cannot back up the workflow database before upgrading it")]
+    Backup(#[source] rusqlite::Error),
 }
 
 /// Stored workflow records must satisfy the same invariants as newly registered data.
@@ -172,6 +181,19 @@ impl Store {
             .map_err(StorageError::from)?;
         db.pragma_update(None, "foreign_keys", true)
             .map_err(StorageError::from)?;
+        let found: i64 = db
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .map_err(StorageError::from)?;
+        if (1..VERSION).contains(&found) {
+            // Returning to the build that wrote this schema is then a file restore.
+            let copy = state.join(format!("workflows.sqlite3.v{found}.bak"));
+            if !copy.exists() {
+                let mut target = Connection::open(&copy).map_err(OpenError::Backup)?;
+                rusqlite::backup::Backup::new(&db, &mut target)
+                    .and_then(|b| b.run_to_completion(256, Duration::ZERO, None))
+                    .map_err(OpenError::Backup)?;
+            }
+        }
         // Retain the preview's rollback journal; do not change journal mode under another client.
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -197,12 +219,17 @@ impl Store {
                 ).map_err(StorageError::from)?;
                 tx.execute_batch(FIRST).map_err(StorageError::from)?;
             }
-            1 | 2 => {}
+            1..=VERSION => {}
             other => return Err(OpenError::Version(other)),
         }
         if version < 2 {
             tx.execute_batch(DELIVERY).map_err(StorageError::from)?;
-            tx.pragma_update(None, "user_version", 2)
+        }
+        if version < 3 {
+            tx.execute_batch(SESSIONS).map_err(StorageError::from)?;
+        }
+        if version < VERSION {
+            tx.pragma_update(None, "user_version", VERSION)
                 .map_err(StorageError::from)?;
         }
         tx.commit().map_err(StorageError::from)?;

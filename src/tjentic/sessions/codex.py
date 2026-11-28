@@ -1,8 +1,10 @@
 import asyncio
 import json
+import logging
 import re
 import subprocess
 import tempfile
+import time
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -18,8 +20,10 @@ from tjentic.errors import TjenticError
 from tjentic.hosts.codex.watch import options
 from tjentic.hosts.host import Host
 from tjentic.sessions.launch import ModelSettings as ModelSettings
+from tjentic.sessions.lease import Lease, lease
 from tjentic.watch.native import Watch
-from tjentic.workspaces import Workspace
+
+_log = logging.getLogger(__name__)
 
 
 class Model(StrEnum):
@@ -206,48 +210,6 @@ class Codex:
         except (OSError, ValueError) as error:
             raise TjenticError(f"Could not read Codex {method}: {error}") from error
         raise TjenticError(f"Codex exited before answering {method}.")
-
-    async def search(
-        self, query: str, workspace: Workspace | None, limit: int
-    ) -> list[Session]:
-        method = "thread/search" if query else "thread/list"
-        params: dict[str, object] = {
-            "currentAccountOnly": True,
-            "limit": 50,
-            "sortKey": "updated_at",
-            "sortDirection": "desc",
-        }
-        if query:
-            params["searchTerm"] = query
-        else:
-            params["modelProviders"] = []
-        sessions: list[Session] = []
-        cursors: set[str] = set()
-        seen: set[UUID] = set()
-        while True:
-            result = await self.request(method, params)
-            rows = result.get("data")
-            if not isinstance(rows, list):
-                raise TjenticError(f"Codex returned an invalid page for {method}.")
-            for row in rows:
-                thread = row.get("thread") if query and isinstance(row, dict) else row
-                session = Session.from_thread(thread)
-                if session.id in seen:
-                    continue
-                seen.add(session.id)
-                if workspace is None or workspace.contains(session.directory):
-                    sessions.append(session)
-                    if len(sessions) == limit:
-                        return sessions
-            cursor = result.get("nextCursor")
-            if cursor is None:
-                return sessions
-            if not isinstance(cursor, str) or not cursor or cursor in cursors:
-                raise TjenticError(
-                    "Codex returned an invalid or repeated history cursor."
-                )
-            cursors.add(cursor)
-            params["cursor"] = cursor
 
     async def find(self, session_id: UUID, *, workflow: bool = False) -> Session:
         params: dict[str, object] = {
@@ -534,64 +496,115 @@ async def terminal(
     identity: UUID | None,
     environment: Mapping[str, str],
     *,
-    watch: Watch | None = None,
+    watch: Watch,
 ) -> int:
-    directory = Path.cwd()
-    async with connect(command, environment=environment) as codex:
-        if identity is not None:
-            directory = (await codex.find(identity, workflow=True)).directory
-            # Codex can replay the original startup instructions on exact resume.
-            # Place the capability in the resumed context without starting a model turn.
-            try:
-                await codex.acquire(identity, directory.resolve())
-            except TjenticError as error:
-                # A managed TUI can attach to its already-loaded daemon thread.
-                # A second app-server process cannot acquire that thread's writer.
-                if watch is None or "already has an active writer" not in str(error):
-                    raise
+    """Open a managed Codex terminal; a resumed one opens where Codex recorded it."""
+    start = None if identity else Path.cwd()
+    started = int(time.time())
+    with lease(watch, identity, environment, directory=start, codex=command) as held:
+        directory = held.directory
+
+        async with connect(command, environment=environment) as codex:
+            if identity is not None:
+                # Codex can replay the original startup instructions on exact resume.
+                # Place the capability in the resumed context without a model turn.
+                try:
+                    await codex.acquire(identity, directory.resolve())
+                except TjenticError as error:
+                    # A managed TUI can attach to its already-loaded daemon thread.
+                    # A second app-server process cannot acquire that thread's writer.
+                    if "already has an active writer" not in str(error):
+                        raise
+                    if not held.previously_managed:
+                        # Codex 0.172 never submits from a TUI attached with TJ's
+                        # options to a thread another client loaded without them.
+                        raise TjenticError(
+                            f"Codex already has session {identity} loaded, in another "
+                            "Codex terminal or in its app-server daemon after that "
+                            "terminal closed. Close the other terminal. If none is "
+                            "open, run codex app-server daemon restart once no other "
+                            "Codex work is running, then retry."
+                        ) from error
+                else:
+                    await codex.request(
+                        "thread/inject_items",
+                        {
+                            "threadId": str(identity),
+                            "items": [
+                                {
+                                    "type": "message",
+                                    "role": "developer",
+                                    "content": [
+                                        {"type": "input_text", "text": _HANDOFF_HINT}
+                                    ],
+                                }
+                            ],
+                        },
+                    )
+                args = ["resume"]
             else:
-                await codex.request(
-                    "thread/inject_items",
-                    {
-                        "threadId": str(identity),
-                        "items": [
-                            {
-                                "type": "message",
-                                "role": "developer",
-                                "content": [
-                                    {"type": "input_text", "text": _HANDOFF_HINT}
-                                ],
-                            }
-                        ],
-                    },
+                await asyncio.to_thread(
+                    standards.verify, Host.CODEX, directory, environment
                 )
-            args = ["resume"]
-        else:
-            await asyncio.to_thread(
-                standards.verify, Host.CODEX, directory, environment
-            )
-            response = await codex.request("config/read", {"cwd": str(directory)})
-            config = response.get("config")
-            if not isinstance(config, dict):
-                raise TjenticError("Missing Codex configuration.")
-            existing = config.get("developer_instructions") or ""
-            if not isinstance(existing, str):
-                raise TjenticError("Invalid Codex developer instructions.")
-            instructions = (existing + "\n\n" + _HANDOFF_HINT).strip()
-            args = [
-                "-c",
-                "developer_instructions="
-                + json.dumps(instructions, ensure_ascii=False),
-            ]
-    if watch is None:
-        args.append("--no-daemon")
-    args.extend(["--cd", str(directory)])
-    if identity is not None:
-        args.append(str(identity))
-    if watch is not None:
-        args = [*options(watch, directory), *args]
-    process = await asyncio.create_subprocess_exec(
-        *command, *args, cwd=directory, env={**environment, "TJ_HOST": Host.CODEX}
-    )
-    result = await process.wait()
+                response = await codex.request("config/read", {"cwd": str(directory)})
+                config = response.get("config")
+                if not isinstance(config, dict):
+                    raise TjenticError("Missing Codex configuration.")
+                existing = config.get("developer_instructions") or ""
+                if not isinstance(existing, str):
+                    raise TjenticError("Invalid Codex developer instructions.")
+                instructions = (existing + "\n\n" + _HANDOFF_HINT).strip()
+                args = [
+                    "-c",
+                    "developer_instructions="
+                    + json.dumps(instructions, ensure_ascii=False),
+                ]
+        args.extend(["--cd", str(directory)])
+        if identity is not None:
+            args.append(str(identity))
+        process = await asyncio.create_subprocess_exec(
+            *command,
+            *options(watch, directory),
+            *args,
+            cwd=directory,
+            env=Host.CODEX.child_environment(environment),
+        )
+        result = await process.wait()
+        if identity is None:
+            await _bind_new_thread(command, environment, watch, held, started)
     return result if result >= 0 else 128 - result
+
+
+async def _bind_new_thread(
+    command: Sequence[str],
+    environment: Mapping[str, str],
+    watch: Watch,
+    held: Lease,
+    started: int,
+) -> None:
+    """Record the thread a new terminal created, when exactly one is unambiguous."""
+    try:
+        async with connect(command, environment=environment) as codex:
+            page = await codex.request(
+                "thread/list",
+                {
+                    "currentAccountOnly": True,
+                    "modelProviders": [],
+                    "limit": 20,
+                    "sortKey": "updated_at",
+                    "sortDirection": "desc",
+                },
+            )
+        rows = page.get("data")
+        if not isinstance(rows, list):
+            raise TjenticError("Codex returned an invalid thread list.")
+        created = [
+            session.id
+            for session in map(Session.from_thread, rows)
+            if session.directory == held.directory
+            and session.updated_at.timestamp() >= started
+        ]
+        if len(created) == 1:
+            held.bind(watch, created[0])
+    except (OSError, TjenticError) as error:
+        _log.warning("could not record the new Codex thread: %s", error)

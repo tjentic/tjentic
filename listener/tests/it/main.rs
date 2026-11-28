@@ -3,7 +3,11 @@
 #[cfg(test)]
 mod dispatch;
 #[cfg(test)]
+mod import;
+#[cfg(test)]
 mod migrations;
+#[cfg(test)]
+mod sessions;
 #[cfg(test)]
 mod waits;
 

@@ -1,3 +1,6 @@
+mod recover;
+mod sessions;
+
 use crate::hosts::{Transport, claude::watch::Monitor, codex::watch::Queue};
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand};
@@ -57,6 +60,11 @@ enum Action {
         #[arg(long)]
         directory: PathBuf,
     },
+    /// Find saved Claude and Codex conversations, or resolve one exactly.
+    Recover(recover::Recover),
+    /// Record and query TJ launches, native sessions, tracker links and worktree claims.
+    #[command(subcommand)]
+    Sessions(sessions::Command),
     #[command(flatten)]
     Workflow(Workflow),
 }
@@ -383,12 +391,17 @@ fn describe(directory: &Path) -> Result<()> {
 
 pub(crate) fn run() -> Result<()> {
     let args = Cli::parse();
+    let state = || {
+        args.state
+            .clone()
+            .context("--state is required for workflow commands")
+    };
     match args.command {
         Action::Worktree { directory } => describe(&directory),
+        Action::Recover(recover) => recover::run(&state()?, &recover, &std::env::current_dir()?),
+        Action::Sessions(command) => sessions::run(&state()?, command, chrono::Utc::now()),
         Action::Workflow(command) => {
-            let state = args
-                .state
-                .context("--state is required for workflow commands")?;
+            let state = state()?;
             let python = match args.python {
                 Some(python) => python,
                 None => std::env::current_exe()?

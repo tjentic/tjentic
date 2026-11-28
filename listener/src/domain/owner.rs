@@ -36,6 +36,13 @@ impl Host {
             Self::Codex => "codex",
         }
     }
+    /// The product name shown to people.
+    pub fn provider(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::Codex => "Codex",
+        }
+    }
 }
 
 impl FromStr for Host {

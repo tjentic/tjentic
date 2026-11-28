@@ -5,6 +5,24 @@ from pathlib import Path
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def private_state(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    """Keep every test away from the developer's TJ state and native profiles.
+
+    The native component migrates the workflow database it opens, so a test that
+    reached the real state directory would upgrade live data. Returns the root that
+    holds `xdg_state_home` and the `claude` and `codex` profiles.
+    """
+    root = tmp_path_factory.mktemp("private")
+    for name in ("XDG_STATE_HOME", "LOCALAPPDATA", "XDG_CONFIG_HOME", "APPDATA"):
+        monkeypatch.setenv(name, str(root / name.lower()))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(root / "claude"))
+    monkeypatch.setenv("CODEX_HOME", str(root / "codex"))
+    return root
+
+
 @pytest.fixture
 def editorial(tmp_path: Path) -> Path:
     project = tmp_path / "project"

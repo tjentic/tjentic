@@ -29,7 +29,12 @@ _TOOL = {
 
 
 def response(
-    request: dict[str, object], watch: Watch, directory: Path, session: UUID | None
+    request: dict[str, object],
+    watch: Watch,
+    directory: Path,
+    session: UUID | None,
+    *,
+    instructions: str | None = None,
 ) -> dict[str, object] | None:
     if "id" not in request:
         return None
@@ -47,6 +52,9 @@ def response(
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "tj-watch", "version": "1"},
             }
+            if instructions:
+                # The host reads these on every start, including a resumed session.
+                result["instructions"] = instructions
         case "ping":
             result = {}
         case "tools/list":
@@ -91,6 +99,7 @@ def main() -> None:
     parser.add_argument("--listener", type=Path, required=True)
     parser.add_argument("--directory", type=Path, required=True)
     parser.add_argument("--session", type=UUID)
+    parser.add_argument("--instructions")
     args = parser.parse_args()
     if args.host == Host.CLAUDE and args.session is None:
         parser.error("Claude requires its launch session ID")
@@ -100,7 +109,13 @@ def main() -> None:
             message = json.loads(line)
             if not isinstance(message, dict):
                 raise ValueError("invalid request")
-            reply = response(message, watch, args.directory, args.session)
+            reply = response(
+                message,
+                watch,
+                args.directory,
+                args.session,
+                instructions=args.instructions,
+            )
         except ValueError:
             reply = {
                 "jsonrpc": "2.0",

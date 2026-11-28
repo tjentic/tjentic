@@ -11,6 +11,7 @@ from tjentic import standards
 from tjentic.errors import TjenticError
 from tjentic.hosts.claude.watch import options
 from tjentic.hosts.host import Host
+from tjentic.sessions.lease import lease
 from tjentic.watch.native import Watch
 
 
@@ -25,20 +26,8 @@ class SavedSession:
     transcript: Path
 
 
-HANDOFF_HINT = (
-    "When the user asks to hand off a task, run tj handoff 'TASK'. "
-    "For a tracked item run tj handoff ITEM --next ACTION. "
-    "Continue the user's other work here."
-)
-
-
 def arguments(session: UUID, *, resume: bool) -> list[str]:
-    return [
-        "--resume" if resume else "--session-id",
-        str(session),
-        "--append-system-prompt",
-        HANDOFF_HINT,
-    ]
+    return ["--resume" if resume else "--session-id", str(session)]
 
 
 def launch(
@@ -46,25 +35,27 @@ def launch(
     session_id: UUID | None,
     environment: Mapping[str, str],
     *,
-    watch: Watch | None = None,
+    watch: Watch,
 ) -> int:
-    directory = Path.cwd()
-    standards.verify(Host.CLAUDE, directory, environment)
+    """Open a managed Claude terminal; a resumed one opens where Claude recorded it."""
     identity = session_id or uuid4()
-    result = subprocess.run(
-        [
-            *command,
-            *arguments(identity, resume=session_id is not None),
-            *(options(watch, directory, identity) if watch else []),
-        ],
-        cwd=directory,
-        env={
-            **environment,
-            "TJ_HOST": Host.CLAUDE,
-            Host.CLAUDE.session_variable: str(identity),
-        },
-        check=False,
-    )
+    start = None if session_id else Path.cwd()
+    with lease(watch, identity, environment, directory=start) as held:
+        directory = held.directory
+        standards.verify(Host.CLAUDE, directory, environment)
+        result = subprocess.run(
+            [
+                *command,
+                *arguments(identity, resume=session_id is not None),
+                *options(watch, directory, identity),
+            ],
+            cwd=directory,
+            env={
+                **Host.CLAUDE.child_environment(environment),
+                Host.CLAUDE.session_variable: str(identity),
+            },
+            check=False,
+        )
     return result.returncode if result.returncode >= 0 else 128 - result.returncode
 
 

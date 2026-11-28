@@ -14,9 +14,8 @@ from tjentic.errors import TjenticError
 from tjentic.hosts.host import Host
 from tjentic.hosts.terminal import NATIVE
 from tjentic.listener import listener_path
-from tjentic.sessions.codex import Session, connect
+from tjentic.sessions.lease import profiles
 from tjentic.watch.native import Watch
-from tjentic.workspaces import Workspace
 
 
 def _display(value: str) -> str:
@@ -31,78 +30,63 @@ def _product_file(parent: Path, name: str) -> Path:
     return current
 
 
-def _show(sessions: list[Session], json_output: bool) -> None:
-    if json_output:
-        print(
-            json.dumps(
-                [
-                    {
-                        "provider": "codex",
-                        "id": str(session.id),
-                        "cwd": str(session.directory),
-                        "title": session.title,
-                        "updated_at": int(session.updated_at.timestamp()),
-                        "directory_exists": session.directory.is_dir(),
-                    }
-                    for session in sessions
-                ]
-            )
-        )
-        return
-    if not sessions:
-        print("No matching Codex sessions.")
-        return
-    for session in sessions:
-        when = session.updated_at.strftime("%Y-%m-%d %H:%MZ")
-        directory = _display(str(session.directory))
-        missing = "" if session.directory.is_dir() else " [directory missing]"
-        title = " ".join(_display(session.title).split())[:120] or "(untitled)"
-        print(f"codex  {session.id}  {when}  {title}\n  {directory}{missing}")
-    print("\nResume one with: tj recover --resume SESSION_ID")
-
-
-async def _lookup(
-    command: Sequence[str],
-    args: argparse.Namespace,
-    directory: Path,
-    environment: Mapping[str, str],
-) -> list[Session]:
-    async with connect(command, environment=environment) as codex:
-        if args.resume:
-            return [await codex.find(args.resume)]
-        scope = None if args.all else Workspace.discover(directory)
-        return await codex.search(args.query or "", scope, args.limit or 20)
+def _codex_command(codex_command: Sequence[str] | None) -> Sequence[str] | None:
+    """The Codex command for reading history, or None if Codex is not installed."""
+    if codex_command is not None:
+        return codex_command
+    try:
+        return Host.CODEX.command()
+    except TjenticError:
+        return None
 
 
 def recover(
     args: argparse.Namespace,
-    command: Sequence[str],
-    directory: Path,
+    codex_command: Sequence[str] | None,
+    state: Path,
     environment: Mapping[str, str],
 ) -> int:
-    sessions = asyncio.run(_lookup(command, args, directory, environment))
-    if not args.resume:
-        _show(sessions, args.json)
-        return 0
-    session = sessions[0]
-    if not session.directory.is_dir():
-        raise TjenticError(f"Recorded directory is missing: {session.directory}")
-    standards.verify(Host.CODEX, session.directory, environment)
-    # An independent native client must acquire Codex's exclusive thread writer lock.
-    result = subprocess.run(
-        [
-            *command,
-            "resume",
-            "--no-daemon",
-            "--cd",
-            str(session.directory),
-            str(session.id),
-        ],
-        cwd=session.directory,
+    """Search saved conversations, or resume one exactly in its managed launcher."""
+    codex = _codex_command(codex_command)
+    native = [str(listener_path()), "--state", str(state), "recover"]
+    native.extend(profiles(environment, codex))
+    if args.resume is None:
+        native.extend(["--limit", str(args.limit or 20)])
+        native.extend(
+            flag for flag, on in (("--all", args.all), ("--json", args.json)) if on
+        )
+        if args.query is not None:
+            native.extend(["--", args.query])
+        return subprocess.run(native, env=environment, check=False).returncode
+    found = subprocess.run(
+        [*native, "--resolve", str(args.resume)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
         env=environment,
         check=False,
     )
-    return result.returncode if result.returncode >= 0 else 128 - result.returncode
+    if found.returncode:
+        raise TjenticError(found.stderr.strip() or "Could not find the session.")
+    host = Host(json.loads(found.stdout)["provider"])
+    watch = Watch(host, state, host.profile(environment), listener_path())
+    watch.call("ensure")
+    command = (codex if host is Host.CODEX else None) or host.command()
+    return NATIVE[host].launch(command, args.resume, environment, watch=watch)
+
+
+def sessions(
+    operation: Sequence[str],
+    codex_command: Sequence[str] | None,
+    state: Path,
+    environment: Mapping[str, str],
+) -> int:
+    """Run a session store command against this user's TJ state."""
+    native = [str(listener_path()), "--state", str(state), "sessions", *operation]
+    if operation[:1] == ["link"]:
+        # A native session found outside TJ is recorded from its host's history first.
+        native.extend(profiles(environment, _codex_command(codex_command)))
+    return subprocess.run(native, env=environment, check=False).returncode
 
 
 def _command_override(
@@ -121,7 +105,8 @@ def main(
     commands = parser.add_subparsers(dest="command", required=True)
     standards.add_command(commands)
     recovery = commands.add_parser(
-        "recover", help="find a saved Codex conversation or resume its exact session"
+        "recover",
+        help="find a saved Claude or Codex conversation or resume its exact session",
     )
     recovery.add_argument("query", nargs="?", help="text from the conversation")
     recovery.add_argument("--all", action="store_true", help="search across projects")
@@ -165,6 +150,12 @@ def main(
         choices=list(Host),
         help="provider when starting a handoff from the shell",
     )
+    store = commands.add_parser(
+        "sessions",
+        help="link a session to a tracker item, show sessions, or import TJ Agents",
+        add_help=False,
+    )
+    store.add_argument("operation", nargs=argparse.REMAINDER)
     managed = commands.add_parser(
         "workflow", help="run an opt-in local check in a bound Codex session"
     )
@@ -337,9 +328,10 @@ def main(
                 )
             except sqlite3.Error as error:
                 raise TjenticError(str(error)) from error
-        return recover(
-            args, codex_command or Host.CODEX.command(), Path.cwd(), os.environ
-        )
+        workflow_state.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if args.command == "sessions":
+            return sessions(args.operation, codex_command, workflow_state, os.environ)
+        return recover(args, codex_command, workflow_state, os.environ)
     except (OSError, TjenticError) as error:
         print(f"tj: {_display(str(error))}", file=sys.stderr)
         return 1

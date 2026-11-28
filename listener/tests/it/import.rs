@@ -1,0 +1,305 @@
+use rusqlite::{Connection, params};
+use serde_json::Value;
+use std::{fs, path::Path, process::Command};
+
+use super::{ISSUE, PR, SHA, THREAD, sql};
+
+const CODEX: &str = "01a1c269-0000-7000-8000-000000000001";
+const LATER: &str = "01a1c269-0000-7000-8000-000000000002";
+
+/// Agent Store 0.2.x, as installed on the maintainer's machine in November 2026.
+const V0_2: &str = r#"
+CREATE TABLE "seaql_migrations" ( "version" varchar NOT NULL PRIMARY KEY, "applied_at" integer NOT NULL );
+CREATE TABLE "work_item_references" ( "id" integer NOT NULL PRIMARY KEY AUTOINCREMENT, "provider" varchar NOT NULL, "scope" varchar NOT NULL, "native_id" varchar NOT NULL, UNIQUE ("provider", "scope", "native_id") );
+CREATE TABLE "sessions" ( "id" integer NOT NULL PRIMARY KEY AUTOINCREMENT, "host" varchar NOT NULL, "native_id" varchar NOT NULL, "cwd" varchar NOT NULL, "worktree_path" varchar NULL, "terminal_kind" varchar NULL, "terminal_id" varchar NULL, "wrapper_pid" integer NULL, "wrapper_started_at" timestamp_with_timezone_text NULL, "started_at" timestamp_with_timezone_text NOT NULL, "closing_requested_at" timestamp_with_timezone_text NULL, "ended_at" timestamp_with_timezone_text NULL, "end_reason" varchar NULL, "title" varchar NULL, "parent" varchar NULL, "launch_id" varchar NULL, UNIQUE ("host", "native_id") );
+CREATE TABLE "session_links" ( "session_id" integer NOT NULL, "reference_id" integer NOT NULL, "role" varchar NOT NULL, "linked_at" timestamp_with_timezone_text NOT NULL, PRIMARY KEY ("session_id", "reference_id"), FOREIGN KEY ("session_id") REFERENCES "sessions" ("id") ON DELETE CASCADE, FOREIGN KEY ("reference_id") REFERENCES "work_item_references" ("id") ON DELETE CASCADE );
+CREATE TABLE "launches" ( "id" integer NOT NULL PRIMARY KEY AUTOINCREMENT, "launch_id" varchar NOT NULL UNIQUE, "host" varchar NOT NULL, "title" varchar NOT NULL, "cwd" varchar NOT NULL, "worktree_path" varchar NULL, "terminal_kind" varchar NULL, "terminal_id" varchar NULL, "wrapper_pid" integer NOT NULL, "wrapper_started_at" timestamp_with_timezone_text NOT NULL, "reference_id" integer NULL, "parent" varchar NULL, "created_at" timestamp_with_timezone_text NOT NULL, "session_id" integer NULL, "closing_requested_at" timestamp_with_timezone_text NULL, "ended_at" timestamp_with_timezone_text NULL, "end_reason" varchar NULL, FOREIGN KEY ("reference_id") REFERENCES "work_item_references" ("id") ON DELETE SET NULL, FOREIGN KEY ("session_id") REFERENCES "sessions" ("id") ON DELETE SET NULL );
+INSERT INTO seaql_migrations VALUES ('m20261108_000001_create_link_store', 1794261630), ('m20261108_000002_add_launches', 1794261630);
+"#;
+
+/// Agent Store 0.6.1 at e74cf48: open markers, worktree ownership and resume receipts.
+const V0_6: &str = r#"
+CREATE TABLE "seaql_migrations" ( "version" varchar NOT NULL PRIMARY KEY, "applied_at" integer NOT NULL );
+CREATE TABLE "work_item_references" ( "id" integer NOT NULL PRIMARY KEY AUTOINCREMENT, "provider" varchar NOT NULL, "scope" varchar NOT NULL, "native_id" varchar NOT NULL, UNIQUE ("provider", "scope", "native_id") );
+CREATE TABLE "sessions" ( "id" integer NOT NULL PRIMARY KEY AUTOINCREMENT, "host" varchar NOT NULL, "native_id" varchar NOT NULL, "cwd" varchar NOT NULL, "worktree_path" varchar NULL, "terminal_kind" varchar NULL, "terminal_id" varchar NULL, "wrapper_pid" bigint NULL, "wrapper_started_at" timestamp_with_timezone_text NULL, "started_at" timestamp_with_timezone_text NOT NULL, "closing_requested_at" timestamp_with_timezone_text NULL, "ended_at" timestamp_with_timezone_text NULL, "end_reason" varchar NULL, "title" varchar NULL, "parent" varchar NULL, "launch_id" varchar NULL, UNIQUE ("host", "native_id") );
+CREATE TABLE "session_links" ( "session_id" bigint NOT NULL, "reference_id" bigint NOT NULL, "role" varchar NOT NULL, "linked_at" timestamp_with_timezone_text NOT NULL, PRIMARY KEY ("session_id", "reference_id"), FOREIGN KEY ("session_id") REFERENCES "sessions" ("id") ON DELETE CASCADE, FOREIGN KEY ("reference_id") REFERENCES "work_item_references" ("id") ON DELETE CASCADE );
+CREATE TABLE "launches" ( "id" integer NOT NULL PRIMARY KEY AUTOINCREMENT, "launch_id" varchar NOT NULL UNIQUE, "host" varchar NOT NULL, "title" varchar NOT NULL, "cwd" varchar NOT NULL, "worktree_path" varchar NULL, "terminal_kind" varchar NULL, "terminal_id" varchar NULL, "wrapper_pid" bigint NOT NULL, "wrapper_started_at" timestamp_with_timezone_text NOT NULL, "reference_id" bigint NULL, "parent" varchar NULL, "created_at" timestamp_with_timezone_text NOT NULL, "session_id" bigint NULL, "closing_requested_at" timestamp_with_timezone_text NULL, "ended_at" timestamp_with_timezone_text NULL, "end_reason" varchar NULL, "open" boolean NOT NULL DEFAULT FALSE, FOREIGN KEY ("reference_id") REFERENCES "work_item_references" ("id") ON DELETE SET NULL, FOREIGN KEY ("session_id") REFERENCES "sessions" ("id") ON DELETE SET NULL );
+CREATE TABLE "worktree_ownerships" ( "path" varchar NOT NULL PRIMARY KEY, "session_id" bigint NOT NULL, "launch_id" varchar NULL, "claimed_at" timestamp_with_timezone_text NOT NULL, FOREIGN KEY ("session_id") REFERENCES "sessions" ("id"), FOREIGN KEY ("launch_id") REFERENCES "launches" ("launch_id") );
+CREATE TABLE "session_resumes" ( "session_id" bigint NOT NULL, "source_launch_id" varchar NOT NULL, "destination_launch_id" varchar NOT NULL, PRIMARY KEY ("session_id", "source_launch_id", "destination_launch_id"), FOREIGN KEY ("session_id") REFERENCES "sessions" ("id"), FOREIGN KEY ("source_launch_id") REFERENCES "launches" ("launch_id"), FOREIGN KEY ("destination_launch_id") REFERENCES "launches" ("launch_id") );
+INSERT INTO seaql_migrations VALUES ('m20261112_000001_create_store', 1794700000), ('m20261118_000001_record_resumes', 1795000000);
+"#;
+
+fn legacy(path: &Path, schema: &str) -> Connection {
+    let db = Connection::open(path).unwrap();
+    db.execute_batch(schema).unwrap();
+    db.execute_batch(&format!(
+        "INSERT INTO work_item_references VALUES (1,'github','github.com/tj-agents/personal','95'), (2,'url','https','//tracker.example/items/APP-12');
+        INSERT INTO sessions(id,host,native_id,cwd,worktree_path,started_at,ended_at,end_reason,title)
+          VALUES (3,'codex','{CODEX}','/home/dev/project','/home/dev/project','2026-11-10T00:07:45.309187182+00:00',NULL,NULL,'TJ onboarding'),
+                 (9,'codex','{LATER}','/home/dev','','2026-11-10T00:09:33.217910011+00:00','2026-11-10T01:00:00+00:00','closed',NULL);
+        INSERT INTO session_links VALUES (3,1,'owner','2026-11-10T00:07:45.309187182+00:00'), (9,2,'reviewer','2026-11-10T00:09:33.217910011+00:00');"
+    ))
+    .unwrap();
+    db
+}
+
+/// A `TJentic` workflow database at schema 2 holding a workflow item and its listener receipts.
+fn workflow(state: &Path) -> Connection {
+    fs::create_dir_all(state).unwrap();
+    let db = sql(state);
+    db.execute_batch(include_str!("../../../src/tjentic/workflows/schema.sql"))
+        .unwrap();
+    db.execute_batch(include_str!("../../src/schema.sql"))
+        .unwrap();
+    db.execute_batch(include_str!("../../src/sqlite/002-delivery.sql"))
+        .unwrap();
+    db.pragma_update(None, "user_version", 2).unwrap();
+    db.execute("INSERT INTO items(id,name,thread,directory,worktree,git_dir,command,phase,host) VALUES('one','existing',?1,'/w','/w','/w/.git','[]','assigned','codex')", params![THREAD]).unwrap();
+    db.execute("INSERT INTO pr_waits(item,issue,pr,revision,host,profile,thread) VALUES('one',?,?,?,'codex','/p',?)", params![ISSUE, PR, SHA, THREAD]).unwrap();
+    db.execute("INSERT INTO pr_decisions(item,pr,revision,host,profile,thread,generation,kind,reason,delivery) VALUES('one',?,?,'codex','/p',?,1,'review','checks failed','delivered')", params![PR, SHA, THREAD]).unwrap();
+    db
+}
+
+fn receipts(db: &Connection) -> Vec<String> {
+    let mut statement = db
+        .prepare("SELECT item||':'||kind||':'||delivery||':'||reason FROM pr_decisions UNION ALL SELECT name||':'||phase FROM items")
+        .unwrap();
+    statement
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+fn import(state: &Path, source: &Path, extra: &[&str]) -> (bool, String, Value) {
+    let output = Command::new(env!("CARGO_BIN_EXE_tj-listener"))
+        .arg("--state")
+        .arg(state)
+        .args(["sessions", "import", "--from"])
+        .arg(source)
+        .args(extra)
+        .output()
+        .unwrap();
+    let report = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
+    (
+        output.status.success(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+        report,
+    )
+}
+
+#[test]
+fn the_installed_v0_2_store_imports_once_beside_existing_workflow_receipts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    let before = receipts(&workflow(&state));
+    let source = tmp.path().join("agent-store.db");
+    drop(legacy(&source, V0_2));
+    let original = fs::read(&source).unwrap();
+
+    let (dry, error, preview) = import(&state, &source, &["--dry-run"]);
+    assert!(dry, "{error}");
+    assert_eq!(preview["sessions"], 2);
+    let db = sql(&state);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM sessions", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+
+    let (ok, error, report) = import(&state, &source, &[]);
+    assert!(ok, "{error}");
+    assert_eq!(
+        (report["sessions"].as_u64(), report["links"].as_u64()),
+        (Some(2), Some(2))
+    );
+    assert_eq!(
+        report["migrations"][0],
+        "m20261108_000001_create_link_store"
+    );
+    let backup = Connection::open(report["backup"].as_str().unwrap()).unwrap();
+    assert_eq!(receipts(&backup), before);
+    assert_eq!(receipts(&db), before);
+    assert_eq!(
+        fs::read(&source).unwrap(),
+        original,
+        "the legacy file must not change"
+    );
+    let (title, ended): (String, Option<String>) = db
+        .query_row(
+            &format!("SELECT coalesce(title,''), ended_at FROM sessions WHERE native_id='{CODEX}'"),
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((title.as_str(), ended), ("TJ onboarding", None));
+    let link: String = db
+        .query_row("SELECT r.provider||':'||r.scope||':'||r.native_id||'='||l.role FROM session_links l JOIN tracker_references r ON r.id=l.reference JOIN sessions s ON s.id=l.session WHERE s.native_id=?", [LATER], |r| r.get(0))
+        .unwrap();
+    assert_eq!(link, "url:https://tracker.example/items/APP-12=reviewer");
+
+    // Repeating the import changes nothing and keeps TJentic's own records.
+    let (again, error, repeat) = import(&state, &source, &[]);
+    assert!(again, "{error}");
+    assert_eq!(
+        (
+            repeat["sessions"].as_u64(),
+            repeat["sessions_present"].as_u64()
+        ),
+        (Some(0), Some(2))
+    );
+    assert_eq!(repeat["links"], 0);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM sessions", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        3
+    );
+}
+
+#[test]
+fn the_pinned_v0_6_store_brings_launches_claims_and_receipts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    drop(workflow(&state));
+    let source = tmp.path().join("agent-store.db");
+    let db = legacy(&source, V0_6);
+    // A claim path is absolute on the platform that recorded it.
+    let claimed = tmp.path().join("project.worktrees").join("Fix-Parser");
+    let claimed = claimed.to_str().unwrap();
+    db.execute_batch(
+        "INSERT INTO launches(id,launch_id,host,title,cwd,worktree_path,wrapper_pid,wrapper_started_at,reference_id,created_at,session_id,open)
+             VALUES (1,'run-1','codex','core 95','/home/dev/project','/home/dev/project',4242,'2026-11-08T10:00:00Z',1,'2026-11-08T10:00:00Z',3,0),
+                    (2,'run-2','codex','core 95','/home/dev/project','/home/dev/project',9000,'2026-11-09T11:00:00Z',1,'2026-11-09T11:00:00Z',3,1);
+           UPDATE sessions SET launch_id='run-2', wrapper_pid=9000, wrapper_started_at='2026-11-09T11:00:00Z' WHERE id=3;
+           INSERT INTO session_resumes VALUES (3,'run-1','run-2');",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO worktree_ownerships VALUES (?,3,'run-2','2026-11-08T10:05:00Z')",
+        [claimed],
+    )
+    .unwrap();
+    drop(db);
+    let (ok, error, report) = import(&state, &source, &[]);
+    assert!(ok, "{error}");
+    assert_eq!(
+        (
+            report["launches"].as_u64(),
+            report["claims"].as_u64(),
+            report["resumes"].as_u64()
+        ),
+        (Some(2), Some(1), Some(1))
+    );
+    let shown = Command::new(env!("CARGO_BIN_EXE_tj-listener"))
+        .arg("--state")
+        .arg(&state)
+        .args([
+            "sessions",
+            "claims",
+            "--session",
+            &format!("codex:{CODEX}"),
+            "--launch-id",
+            "run-2",
+        ])
+        .output()
+        .unwrap();
+    let claims: Value = serde_json::from_slice(&shown.stdout).unwrap();
+    assert_eq!(claims["worktrees"][0]["path"], claimed);
+    let open: bool = sql(&state)
+        .query_row(
+            "SELECT open FROM launches WHERE launch_id='run-2'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(open);
+}
+
+#[test]
+fn an_unrepresentable_row_or_unknown_schema_imports_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    drop(workflow(&state));
+    let source = tmp.path().join("agent-store.db");
+    let db = legacy(&source, V0_2);
+    db.execute(
+        "INSERT INTO sessions(host,native_id,cwd,started_at) VALUES('gemini','x','/w','2026-11-10T00:00:00Z')",
+        [],
+    )
+    .unwrap();
+    let (ok, error, _) = import(&state, &source, &[]);
+    assert!(!ok);
+    assert!(error.contains("sessions row"), "{error}");
+    assert!(error.contains("nothing was imported"), "{error}");
+    let count = |table: &str| {
+        sql(&state)
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+    };
+    assert_eq!((count("sessions"), count("tracker_references")), (0, 0));
+    db.execute("DELETE FROM sessions WHERE host='gemini'", [])
+        .unwrap();
+    db.execute(
+        "INSERT INTO seaql_migrations VALUES('m20270101_000001_future',0)",
+        [],
+    )
+    .unwrap();
+    let (ok, error, _) = import(&state, &source, &[]);
+    assert!(!ok);
+    assert!(
+        error.contains("unsupported Agent Store migration"),
+        "{error}"
+    );
+    assert_eq!(count("sessions"), 0);
+}
+
+#[test]
+fn a_failed_session_schema_upgrade_leaves_version_two_and_its_receipts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    let db = workflow(&state);
+    let before = receipts(&db);
+    // A table in the way makes the version 3 migration fail part-way.
+    db.execute_batch("CREATE TABLE worktree_claims(path TEXT);")
+        .unwrap();
+    let init = || {
+        Command::new(env!("CARGO_BIN_EXE_tj-listener"))
+            .arg("--state")
+            .arg(&state)
+            .arg("init")
+            .output()
+            .unwrap()
+    };
+    assert!(!init().status.success());
+    let version: i64 = db
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 2);
+    let added: i64 = db
+        .query_row("SELECT count(*) FROM sqlite_master WHERE name IN ('sessions','launches','tracker_references')", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(added, 0);
+    assert_eq!(receipts(&db), before);
+    db.execute_batch("DROP TABLE worktree_claims;").unwrap();
+    assert!(init().status.success());
+    assert_eq!(receipts(&db), before);
+    let saved = Connection::open(state.join("workflows.sqlite3.v2.bak")).unwrap();
+    assert_eq!(
+        saved
+            .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+    assert_eq!(receipts(&saved), before);
+    let version: i64 = db
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 3);
+}

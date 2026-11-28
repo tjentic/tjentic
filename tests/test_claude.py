@@ -1,5 +1,6 @@
 import asyncio
 import json
+import sqlite3
 import subprocess
 import sys
 from functools import partial
@@ -21,27 +22,79 @@ from tjentic.workflows.runner import bind_worktree
 from tjentic.workflows.store import database
 
 
+def environment(private: Path) -> dict[str, str]:
+    return {
+        "XDG_STATE_HOME": str(private / "xdg_state_home"),
+        "CLAUDE_CONFIG_DIR": str(private / "claude"),
+    }
+
+
+def managed(tmp_path: Path, private: Path) -> Watch:
+    return Watch(Host.CLAUDE, tmp_path / "state", private / "claude", listener_path())
+
+
+def save_transcript(private: Path, identity: UUID, directory: Path) -> None:
+    projects = private / "claude" / "projects" / "saved"
+    projects.mkdir(parents=True)
+    record = {
+        "type": "user",
+        "sessionId": str(identity),
+        "cwd": str(directory),
+        "message": {"content": "Fix the parser"},
+    }
+    (projects / f"{identity}.jsonl").write_text(json.dumps(record) + "\n")
+
+
 @pytest.mark.parametrize(
     "session_id", [None, UUID("019a0000-0000-7000-8000-000000000001")]
 )
-def test_launch_keeps_the_project_and_forwards_native_resume(
+def test_launch_resumes_in_the_recorded_directory_with_tools_and_identity(
     session_id: UUID | None,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capfd: pytest.CaptureFixture[str],
+    private_state: Path,
 ) -> None:
-    monkeypatch.chdir(tmp_path)
+    recorded = tmp_path / "recorded"
+    elsewhere = tmp_path / "elsewhere"
+    recorded.mkdir()
+    elsewhere.mkdir()
+    if session_id is not None:
+        save_transcript(private_state, session_id, recorded)
+    monkeypatch.chdir(elsewhere if session_id else recorded)
     script = (
         "import json, os, sys; print(json.dumps([os.getcwd(), sys.argv[1:], "
-        "os.getenv('CLAUDE_CODE_SESSION_ID'), os.getenv('TJ_HOST')])); "
-        "sys.exit(23)"
+        "os.getenv('CLAUDE_CODE_SESSION_ID'), os.getenv('TJ_HOST'), "
+        "os.getenv('CODEX_THREAD_ID')])); sys.exit(23)"
     )
-    assert launch([sys.executable, "-c", script], session_id, {}) == 23
-    directory, arguments, caller, host = json.loads(capfd.readouterr().out)
-    assert directory == str(tmp_path)
-    assert host == Host.CLAUDE
+    inherited = {**environment(private_state), "CODEX_THREAD_ID": "parent"}
+    watch = managed(tmp_path, private_state)
+    assert (
+        launch([sys.executable, "-c", script], session_id, inherited, watch=watch) == 23
+    )
+    directory, arguments, caller, host, parent = json.loads(capfd.readouterr().out)
+    assert directory == str(recorded)
+    assert (host, parent) == (Host.CLAUDE, None)
     assert UUID(caller) == (session_id or UUID(arguments[1]))
     assert arguments[:2] == ["--resume" if session_id else "--session-id", caller]
+    assert "--mcp-config" in arguments
+    with sqlite3.connect(tmp_path / "state" / "workflows.sqlite3") as db:
+        rows = db.execute(
+            "SELECT s.native_id, s.cwd, l.end_reason FROM launches l"
+            " JOIN sessions s ON s.id=l.session"
+        ).fetchall()
+    assert rows == [(caller, str(recorded), "closed")]
+
+
+def test_resume_refuses_a_missing_directory_before_opening_claude(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, private_state: Path
+) -> None:
+    identity = UUID("019a0000-0000-7000-8000-000000000001")
+    save_transcript(private_state, identity, tmp_path / "deleted")
+    monkeypatch.chdir(tmp_path)
+    watch = managed(tmp_path, private_state)
+    with pytest.raises(TjenticError, match="Recorded directory is missing"):
+        launch(["must-not-run"], identity, environment(private_state), watch=watch)
 
 
 @pytest.mark.parametrize(
@@ -51,13 +104,17 @@ def test_launch_refuses_incomplete_project_standards_before_opening_claude(
     session_id: UUID | None,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    private_state: Path,
 ) -> None:
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     (tmp_path / ".tjentic").mkdir()
     (tmp_path / ".tjentic" / "standards.toml").write_text("", encoding="utf-8")
+    if session_id is not None:
+        save_transcript(private_state, session_id, tmp_path)
     monkeypatch.chdir(tmp_path)
+    watch = managed(tmp_path, private_state)
     with pytest.raises(TjenticError, match=r"standards\.toml"):
-        launch(["must-not-run"], session_id, {})
+        launch(["must-not-run"], session_id, environment(private_state), watch=watch)
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])

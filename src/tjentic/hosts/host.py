@@ -47,6 +47,15 @@ class Host(StrEnum):
             return cls(managed)
         raise TjenticError("Both Claude and Codex session markers are present.")
 
+    def child_environment(self, inherited: Mapping[str, str]) -> dict[str, str]:
+        """Start this host without a parent session's identity, marked as managed."""
+        identities = {host.session_variable for host in Host} | {"CLAUDECODE"}
+        child = {
+            name: value for name, value in inherited.items() if name not in identities
+        }
+        child["TJ_HOST"] = self.value
+        return child
+
     def command(self) -> list[str]:
         executable = shutil.which(
             f"{self.value}.exe" if os.name == "nt" else self.value

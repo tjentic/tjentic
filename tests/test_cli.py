@@ -1,5 +1,6 @@
 import argparse
 import json
+import sqlite3
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -8,7 +9,6 @@ from pathlib import Path
 import pytest
 
 from tjentic.cli import main
-from tjentic.watch.native import Watch
 from tjentic.workflows import runner
 from tjentic.workflows.runner import bind_worktree
 from tjentic.workflows.store import database
@@ -107,6 +107,8 @@ def test_search_across_linked_worktrees_paginates_native_results(
             "title": "Review widgets",
             "updated_at": 1735689600,
             "directory_exists": True,
+            "interrupted": False,
+            "links": [],
         }
     ]
     assert [row["method"] for row in messages(scenario)] == [
@@ -132,29 +134,87 @@ def test_default_listing_never_resumes_and_cleans_terminal_text(tmp_path: Path) 
     ]
 
 
-def test_resume_hands_exact_id_and_directory_to_native_writer(tmp_path: Path) -> None:
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_recover_resumes_through_the_managed_terminal_in_the_recorded_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, private_state: Path
+) -> None:
     recorded = tmp_path / "work tree"
     recorded.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.setenv("CODEX_THREAD_ID", SECOND)
     scenario = tmp_path / "resume.json"
     result = run_recovery(
-        tmp_path,
+        elsewhere,
         scenario,
         {"pages": [[thread(FIRST, recorded)]], "exit_code": 23},
         "--resume",
         FIRST,
     )
     assert result.returncode == 23, result.stderr
-    commands = messages(scenario)
-    assert commands[-2]["params"] == {
-        "currentAccountOnly": True,
-        "modelProviders": [],
-        "includedThreadIds": [FIRST],
-        "limit": 1,
+    log = messages(scenario)
+    resumed = [row for row in log if "argv" in row]
+    assert len(resumed) == 1
+    terminal = resumed[0]
+    argv = terminal["argv"]
+    assert isinstance(argv, list)
+    assert terminal["cwd"] == str(recorded)
+    assert argv[-4:] == ["resume", "--cd", str(recorded), FIRST]
+    assert any("mcp_servers.tj_watch" in arg for arg in argv)
+    assert "--no-daemon" not in argv
+    assert (terminal["host"], terminal["inherited_thread"]) == ("codex", None)
+    methods = [row["method"] for row in log if "method" in row]
+    assert "thread/resume" in methods
+    assert "thread/inject_items" in methods
+    state = private_state / "xdg_state_home" / "tjentic"
+    with sqlite3.connect(state / "workflows.sqlite3") as db:
+        ended = db.execute(
+            "SELECT l.ended_at IS NOT NULL, s.native_id, s.cwd FROM launches l"
+            " JOIN sessions s ON s.id=l.session"
+        ).fetchall()
+    assert ended == [(1, FIRST, str(recorded))]
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_new_codex_terminal_records_the_thread_it_created(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, private_state: Path
+) -> None:
+    project = tmp_path / "project"
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
+    created = thread(FIRST, project)
+    created["updatedAt"] = 4_102_444_800
+    scenario = tmp_path / "new.json"
+    scenario.write_text(json.dumps({"pages": [[created]]}), encoding="utf-8")
+    monkeypatch.chdir(project)
+    assert (
+        main(["codex"], codex_command=[sys.executable, str(FAKE), str(scenario)]) == 0
+    )
+    state = private_state / "xdg_state_home" / "tjentic"
+    with sqlite3.connect(state / "workflows.sqlite3") as db:
+        bound = db.execute(
+            "SELECT s.native_id, s.cwd, l.end_reason FROM launches l"
+            " JOIN sessions s ON s.id=l.session"
+        ).fetchall()
+    assert bound == [(FIRST, str(project), "closed")]
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_codex_session_still_loaded_elsewhere_is_refused_not_attached(
+    tmp_path: Path,
+) -> None:
+    recorded = tmp_path / "recorded"
+    recorded.mkdir()
+    scenario = tmp_path / "loaded.json"
+    loaded = f"thread {FIRST} already has an active writer"
+    config: dict[str, object] = {
+        "pages": [[thread(FIRST, recorded)]],
+        "resume_error": loaded,
     }
-    assert commands[-1] == {
-        "argv": ["resume", "--no-daemon", "--cd", str(recorded), FIRST],
-        "cwd": str(recorded),
-    }
+    result = run_recovery(tmp_path, scenario, config, "--resume", FIRST)
+    assert result.returncode == 1
+    assert "Codex already has session" in result.stderr
+    assert "codex app-server daemon restart" in result.stderr
+    assert not [row for row in messages(scenario) if "argv" in row]
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
@@ -177,8 +237,6 @@ def test_native_launch_checks_its_checkout_before_acquiring_a_writer(
         json.dumps({"pages": [[thread(FIRST, recorded)]]}), encoding="utf-8"
     )
     monkeypatch.chdir(tmp_path if resume else recorded)
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-    monkeypatch.setattr(Watch, "call", lambda *_args: "")
     assert (
         main(
             [command, *(["--resume", FIRST] if resume else [])],

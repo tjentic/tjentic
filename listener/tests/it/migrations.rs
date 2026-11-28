@@ -42,7 +42,7 @@ fn simultaneous_upgrade_preserves_v1_bindings_and_quarantines_an_unknown_deliver
         assert!(a.join().unwrap().status.success());
         assert!(b.join().unwrap().status.success());
     });
-    assert_eq!(version(&db), 2);
+    assert_eq!(version(&db), 3);
     let saved:(String,String,String,String)=db.query_row("SELECT i.name,w.thread,d.delivery,d.reason FROM items i JOIN pr_waits w ON w.item=i.id JOIN pr_decisions d ON d.item=w.item",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
     assert_eq!(
         saved,
@@ -90,7 +90,7 @@ fn failed_upgrade_does_not_modify_v1_data_or_advance_its_version() {
     db.execute_batch("DROP TRIGGER simulate_disk_failure;")
         .unwrap();
     assert!(init(root).status.success());
-    assert_eq!(version(&db), 2);
+    assert_eq!(version(&db), 3);
 }
 
 #[test]

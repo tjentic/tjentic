@@ -1,5 +1,7 @@
 import json
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -30,7 +32,10 @@ def test_each_host_uses_its_enabled_publisher_from_the_checkout(
         ("claude", "voice", "2" * 40),
         ("codex", "captions", "1" * 40),
     ]:
-        assert main(["plugins", "update", "--host", host, "--dry-run"]) == 0
+        monkeypatch.setenv("TJ_HOST", host)
+        for provider in Host:
+            monkeypatch.setenv(provider.session_variable, "session")
+        assert main(["plugins", "update", "--dry-run"]) == 0
         assert capsys.readouterr().out.splitlines() == [f"{name}@editorial {pin}"]
 
 
@@ -96,6 +101,43 @@ def test_old_selection_reports_migration_without_rewriting_notes(
         "standards = []", encoding="utf-8"
     )
     monkeypatch.chdir(tmp_path)
-    assert main(["plugins", "update"]) == 1
+    assert main(["plugins", "update", "--host", "codex"]) == 1
     assert "Migrate" in capsys.readouterr().err
     assert not (tmp_path / "AGENTS.md").exists()
+
+
+@pytest.mark.parametrize("action", ["update", "check"])
+def test_plugins_require_a_host_before_touching_a_profile_outside_a_session(
+    editorial: Path, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    launcher = shutil.which("tj", path=str(Path(sys.executable).parent))
+    assert launcher is not None
+    profiles = editorial.parent / "profiles"
+    for host in Host:
+        monkeypatch.delenv(host.session_variable, raising=False)
+        monkeypatch.setenv(host.profile_variable, str(profiles / host.value))
+    monkeypatch.delenv("CLAUDECODE", raising=False)
+
+    def invoke() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [launcher, "plugins", action],
+            cwd=editorial,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+
+    for marker in ("", "codex", "claude"):
+        monkeypatch.setenv("TJ_HOST", marker)
+        result = invoke()
+        assert result.returncode == 1
+        assert "--host" in result.stderr
+        assert not profiles.exists()
+    monkeypatch.delenv("TJ_HOST")
+    for host in Host:
+        monkeypatch.setenv(host.session_variable, "inherited")
+    result = invoke()
+    assert result.returncode == 1
+    assert "Both Claude and Codex" in result.stderr
+    assert not profiles.exists()

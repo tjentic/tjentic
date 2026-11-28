@@ -89,6 +89,16 @@ def sessions(
     return subprocess.run(native, env=environment, check=False).returncode
 
 
+def items(operation: Sequence[str], state: Path, directory: Path) -> int:
+    """Create or resolve tracker items for the project containing `directory`."""
+    native = [str(listener_path()), "--state", str(state), "items", *operation]
+    if operation[:1] == ["create"] and not any(
+        word == "--directory" or word.startswith("--directory=") for word in operation
+    ):
+        native.append(f"--directory={directory}")
+    return subprocess.run(native, check=False).returncode
+
+
 def _command_override(
     host: Host | None, codex_command: Sequence[str] | None
 ) -> Sequence[str] | None:
@@ -156,6 +166,12 @@ def main(
         add_help=False,
     )
     store.add_argument("operation", nargs=argparse.REMAINDER)
+    tracked = commands.add_parser(
+        "item",
+        help="create a tracker item once in the tracker this project selects",
+        add_help=False,
+    )
+    tracked.add_argument("operation", nargs=argparse.REMAINDER)
     managed = commands.add_parser(
         "workflow", help="run an opt-in local check in a bound Codex session"
     )
@@ -331,6 +347,8 @@ def main(
         workflow_state.mkdir(mode=0o700, parents=True, exist_ok=True)
         if args.command == "sessions":
             return sessions(args.operation, codex_command, workflow_state, os.environ)
+        if args.command == "item":
+            return items(args.operation, workflow_state, Path.cwd())
         return recover(args, codex_command, workflow_state, os.environ)
     except (OSError, TjenticError) as error:
         print(f"tj: {_display(str(error))}", file=sys.stderr)

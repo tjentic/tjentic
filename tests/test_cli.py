@@ -477,3 +477,21 @@ def test_session_command_without_a_host_does_not_start_the_listener(
     assert main(arguments) == 1
     assert diagnostic in capsys.readouterr().err
     assert not state.exists()
+
+
+def test_item_create_reports_a_missing_selection_from_the_current_directory(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    private_state: Path,
+) -> None:
+    project = tmp_path / "project"
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
+    (project / "src").mkdir()
+    monkeypatch.chdir(project / "src")
+    assert main(["item", "create", "--title", "Fix the login"]) == 1
+    error = capfd.readouterr().err
+    assert "this project selects no tracker" in error
+    assert ".tjentic" in error
+    state = private_state / "xdg_state_home" / "tjentic"
+    assert not (state / "workflows.sqlite3").exists()

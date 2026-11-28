@@ -25,16 +25,19 @@ from native_terminal import expect_refusal, submit
 PROMPT = "Verify the project's startup standards."
 
 
+def installed_python(env: dict[str, str]) -> str:
+    launcher = shutil.which("tj", path=env["PATH"])
+    if not launcher:
+        raise RuntimeError("Install the candidate wheel in the fixture environment")
+    return str(Path(launcher).resolve().with_name("python"))
+
+
 def publisher_reference(
     project: Path, env: dict[str, str], host: str, *args: str
 ) -> str:
     """Read project selection or capture its publishers' startup text."""
-    launcher = shutil.which("tj", path=env["PATH"])
-    if not launcher:
-        raise RuntimeError("Install the candidate wheel in the fixture environment")
-    python = Path(launcher).resolve().with_name("python")
     reference = Path(__file__).with_name("capture_publisher_context.py")
-    return run(project, env, str(python), str(reference), host, *args).stdout
+    return run(project, env, installed_python(env), str(reference), host, *args).stdout
 
 
 def occurrences(value: object, text: str) -> int:
@@ -107,13 +110,15 @@ def check_request(
     rules: dict[str, str],
     expected: int,
     excluded: dict[str, str] | None = None,
+    *,
+    command: tuple[str, ...] | None = None,
 ) -> None:
     server.requests.clear()
     server.field = host.messages_field
     server.prompt = f"{PROMPT} {uuid4().hex}"
     server.first = None
     server.received.clear()
-    submit(host, project, env, server.prompt, server.received)
+    submit(host, project, env, server.prompt, server.received, command=command)
     counts = {name: occurrences(server.first, rule) for name, rule in rules.items()}
     if any(count != expected for count in counts.values()):
         raise AssertionError(
@@ -127,6 +132,40 @@ def check_request(
     print(
         f"{host.name} in {project.name}: {len(rules)} rules, {expected} copies each, "
         f"{len(excluded or {})} other rules absent"
+    )
+
+
+def check_claude_routing(
+    host: Fixture, project: Path, env: dict[str, str], server: Capture
+) -> None:
+    policy = run(
+        project,
+        env,
+        installed_python(env),
+        "-c",
+        "from tjentic.sessions.launch import ROUTING_POLICY; print(ROUTING_POLICY)",
+    ).stdout.strip()
+    expected = {"TJ routing policy": policy}
+    check_request(host, project, env, server, expected, 1)
+    # Start outside TJ, then submit the very first managed turn to the same UUID.
+    identity = str(uuid4())
+    check_request(
+        host,
+        project,
+        env,
+        server,
+        expected,
+        0,
+        command=("claude", "--session-id", identity),
+    )
+    check_request(
+        host,
+        project,
+        env,
+        server,
+        expected,
+        1,
+        command=("tj", "claude", "--resume", identity),
     )
 
 
@@ -228,6 +267,7 @@ def verify(root: Path, temp: Path, server: Capture, search_path: str) -> None:
             )
         check_request(host, project, env, server, rules, 1)
         check_request(host, control, env, server, rules, 0)
+    check_claude_routing(Client.CLAUDE.fixture(), control, env, server)
     verify_project_switches(
         temp,
         env,

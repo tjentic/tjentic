@@ -123,6 +123,7 @@ def response(
     session: UUID | None,
     *,
     environment: Mapping[str, str] | None = None,
+    instructions: str | None = None,
 ) -> dict[str, object] | None:
     if "id" not in request:
         return None
@@ -140,6 +141,8 @@ def response(
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "tj-watch", "version": "1"},
             }
+            if instructions:
+                result["instructions"] = instructions
         case "ping":
             result = {}
         case "tools/list":
@@ -181,6 +184,7 @@ def main() -> None:
     parser.add_argument("--listener", type=Path, required=True)
     parser.add_argument("--directory", type=Path, required=True)
     parser.add_argument("--session", type=UUID)
+    parser.add_argument("--instructions")
     parser.add_argument("--lanes", type=Path)
     parser.add_argument("--terminal", type=json.loads)
     args = parser.parse_args()
@@ -206,7 +210,12 @@ def main() -> None:
             if not isinstance(message, dict):
                 raise ValueError("invalid request")
             reply = response(
-                message, watch, args.directory, args.session, environment=environment
+                message,
+                watch,
+                args.directory,
+                args.session,
+                environment=environment,
+                instructions=args.instructions,
             )
         except ValueError:
             reply = {

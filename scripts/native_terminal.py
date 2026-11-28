@@ -7,10 +7,16 @@ import pexpect
 from native_hosts.registry import Fixture
 
 
-def _terminal(host: Fixture, project: Path, env: dict[str, str]) -> pexpect.spawn[str]:
+def _terminal(
+    host: Fixture,
+    project: Path,
+    env: dict[str, str],
+    command: tuple[str, ...] | None = None,
+) -> pexpect.spawn[str]:
+    executable, *args = command or ("tj", host.name)
     return pexpect.spawn(
-        "tj",
-        [host.name],
+        executable,
+        args,
         cwd=str(project),
         env=env,
         encoding="utf-8",
@@ -20,9 +26,15 @@ def _terminal(host: Fixture, project: Path, env: dict[str, str]) -> pexpect.spaw
 
 
 def submit(
-    host: Fixture, project: Path, env: dict[str, str], prompt: str, received: Event
+    host: Fixture,
+    project: Path,
+    env: dict[str, str],
+    prompt: str,
+    received: Event,
+    *,
+    command: tuple[str, ...] | None = None,
 ) -> None:
-    with _terminal(host, project, env) as terminal:
+    with _terminal(host, project, env, command) as terminal:
         terminal.expect_exact(host.prompt_marker)
         terminal.send(prompt)
         terminal.expect_exact(prompt.split()[-1])

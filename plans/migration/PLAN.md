@@ -17,6 +17,8 @@ The [handoff assessment](https://github.com/tjentic/tjentic/pull/8) and [termina
 
 A later Claude handoff should evaluate the Claude model and effort for each lane. Tommy prefers Opus 5.5 and wants to consider Fable for the highest lane. Verify the available model IDs and effort settings in the native account at the time of evaluation. Replay representative TJ assignments, including consequential design review and routine implementation, and record quality, latency and usage before proposing defaults. Check which choices belong in personal lane configuration.
 
+The old `local/tjentic-preview` checkout still has a lane rubric edit. Its text matches the checked-in rubric in this PR. The `feature/agent-workflows` prototype has an uncommitted experiment in host selection. The current implementation resolves hosts through the shared registry and separate Claude and Codex adapters. Some older preview, intake and recovery checkouts also have local CI or contributor-guide edits. Preserve those worktrees for comparison before archival. [Lane rubric](../../src/tjentic/workflows/lanes.py) · [Host registry](../../src/tjentic/hosts/terminal.py)
+
 ### How to continue a capability
 
 Trace one real action through the old entry point, its tests and any relevant incident. Compare the outcome with the supported host today. Record whether to reuse, redesign, defer or retire the capability and why. Discuss a material trade-off if it is unclear who relies on the behavior. Keep a common operation such as `tj watch` and resolve the host once. When implementations diverge, give each host a matching module behind that operation.

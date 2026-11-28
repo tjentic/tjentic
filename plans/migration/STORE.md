@@ -110,6 +110,8 @@ Automated tests reproduce both formats (`listener/tests/it/import.rs`). No live 
 
 On Arch Linux, with Codex 0.172.0 and Claude Code 2.1.332, every step passed (exit 0) at `ce26857` and again on each reviewed build. The CI job passed the same run on Ubuntu with Claude Code 2.1.296. Windows native recovery is unverified, because the harness needs a POSIX terminal. Rust and Python tests run on Windows in CI. Acceptance on Windows means the same six steps under ConPTY with a Windows profile.
 
+A separate Linux handoff check used the installed wheel, Codex 0.172.0, Claude Code 2.1.332, and a scripted loopback model. Each native recipient accepted its transfer in the recorded directory. Its first request contained the selected project standard and TJ instructions, and a concurrent `tj recover --resume` of its UUID refused a second writer. Codex advertised the deferred TJ namespace on its first request and listed `watch_pull_request` in `/mcp verbose`. Claude exposed the tool after its MCP connection completed. Both hosts called it with a malformed issue URL. Their next native requests carried the Rust listener’s validation error, `expected https://github.com/OWNER/REPO/issues/NUMBER`. Codex used one-time native approval and the disposable Claude profile allowed this specific tool.
+
 ## Follow-ups
 
 - Recheck recipient routing when combining the explicit destination-host change. Recipient tabs now start the prepared native invocation through the same exclusive lease and process launcher as recovery. A retried offer reuses its recorded session and reconciles an existing native prompt before resubmission. The portable regression holds each recipient open, attempts a second writer, and checks its accepted receipt and closed launch.

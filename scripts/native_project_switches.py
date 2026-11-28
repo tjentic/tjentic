@@ -12,6 +12,9 @@ if TYPE_CHECKING:
 type Run = Callable[..., subprocess.CompletedProcess[str]]
 type Rules = dict[str, str]
 type Request = Callable[[str, Path, dict[str, str], "Capture", Rules, int, Rules], None]
+type Blocked = Callable[
+    [str, Path, dict[str, str], "Capture", subprocess.CompletedProcess[str]], None
+]
 
 
 def _write(path: Path, body: str) -> None:
@@ -164,6 +167,8 @@ def verify_project_switches(
     run: Run,
     review_hooks: Callable[[Path, dict[str, str]], None],
     check_request: Request,
+    *,
+    check_blocked: Blocked | None = None,
 ) -> None:
     first, shipping = _project(
         temp,
@@ -204,6 +209,26 @@ def verify_project_switches(
             (first, shipping, personal),
             (control, {}, shipping | personal),
         ):
+            if host == "claude" and repo == second:
+                # Keep the native installation receipt intact while losing its hook.
+                session = env | {"CLAUDECODE": "1"}
+                (identity,) = selected
+                listing = run(repo, session, "claude", "plugin", "list", "--json")
+                (install,) = (
+                    row
+                    for row in json.loads(listing.stdout)
+                    if row["id"] == identity and row.get("projectPath") == str(repo)
+                )
+                (Path(install["installPath"]) / "hooks/hooks.json").unlink()
+                result = run(repo, session, "tj", "plugins", "check", check=False)
+                if (
+                    not result.returncode
+                    or "Incomplete installed plugin" not in result.stderr
+                ):
+                    raise AssertionError(f"Missing Claude startup hook: {result}")
+                if check_blocked is not None:
+                    check_blocked(host, repo, env, server, result)
+                run(repo, session, "tj", "plugins", "update")
             if repo != control:
                 run(repo, env, "tj", "plugins", "check", "--host", host)
             check_request(

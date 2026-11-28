@@ -13,6 +13,7 @@ from tjterm.errors import TjtermError
 from tjterm.sessions import claude
 from tjterm.sessions.codex import Session, connect, terminal
 from tjterm.sessions.hosts import Host
+from tjterm.watch.native import Watch, listener_path
 from tjterm.workspaces import Workspace
 
 
@@ -113,6 +114,12 @@ def main(
     ):
         launcher = commands.add_parser(name, help=description)
         launcher.add_argument("--resume", type=UUID, metavar="SESSION_ID")
+    watch_parser = commands.add_parser(
+        "watch", help="receive actionable events for this native session"
+    )
+    watch_parser.add_argument(
+        "--once", action="store_true", help="return after the first event"
+    )
     transfer = commands.add_parser("handoff", help="give a task to a new agent tab")
     target = transfer.add_mutually_exclusive_group(required=True)
     target.add_argument("item", nargs="?", metavar="TASK")
@@ -187,23 +194,57 @@ def main(
                 "--resume takes an exact session ID and cannot be combined with search"
             )
     try:
-        if args.command == "claude":
-            return claude.launch(Host.CLAUDE.command(), args.resume, os.environ)
-        if args.command == "codex":
+        if os.name == "nt":
+            state = os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local"
+            config = os.environ.get("APPDATA") or Path.home() / "AppData/Roaming"
+        else:
+            state = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state"
+            config = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
+        if args.command in {"codex", "claude", "watch"}:
+            host = (
+                Host.current(os.environ)
+                if args.command == "watch"
+                else Host(args.command)
+            )
+            state_dir = Path(state) / "tjterm"
+            state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            watch = Watch(host, state_dir, host.profile(os.environ), listener_path())
+            watch.call("ensure")
+            if args.command == "watch":
+                try:
+                    owner = UUID(os.environ.get(host.session_variable, ""))
+                except ValueError as error:
+                    raise TjtermError(
+                        "Run tj watch inside a managed native session."
+                    ) from error
+                watch.call(
+                    "watch",
+                    "--host",
+                    host,
+                    "--profile",
+                    str(watch.profile),
+                    "--thread",
+                    str(owner),
+                    *(["--once"] if args.once else []),
+                )
+                return 0
+            if host == Host.CLAUDE:
+                return claude.launch(
+                    host.command(), args.resume, os.environ, watch=watch
+                )
             return asyncio.run(
-                terminal(codex_command or Host.CODEX.command(), args.resume, os.environ)
+                terminal(
+                    codex_command or host.command(),
+                    args.resume,
+                    os.environ,
+                    watch=watch,
+                )
             )
         if args.command in {"workflow", "handoff"}:
             import sqlite3
 
             from tjterm.workflows.runner import workflow
 
-            if os.name == "nt":
-                state = os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local"
-                config = os.environ.get("APPDATA") or Path.home() / "AppData/Roaming"
-            else:
-                state = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state"
-                config = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
             lanes = Path(config) / "tjterm" / "lanes.toml"
             try:
                 if args.command == "handoff":

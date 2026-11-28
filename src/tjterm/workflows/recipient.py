@@ -10,6 +10,7 @@ from pathlib import Path
 from tjterm.errors import TjtermError
 from tjterm.sessions.history import SubmittedPrompt
 from tjterm.sessions.hosts import Host
+from tjterm.watch.native import Watch, listener_path
 from tjterm.workflows.checks import verify_tree, worktree
 from tjterm.workflows.handoff import assign_recipient, transfer
 from tjterm.workflows.store import claim, database, item
@@ -46,6 +47,10 @@ def run(
             submitted = prompt.visible()
             # A previous launch can leave a valid receipt before TJ could record it.
             argv = command[:-2] if submitted else command
+            watch = Watch(
+                provider, state, provider.profile(environment), listener_path()
+            )
+            watch.call("ensure")
             with subprocess.Popen(argv, cwd=directory, env=env) as child:
                 while not submitted:
                     try:
@@ -61,7 +66,12 @@ def run(
                         )
                 with db:
                     assign_recipient(
-                        db, request, request["receiver"], directory, provider
+                        db,
+                        request,
+                        request["receiver"],
+                        directory,
+                        provider,
+                        watch.profile,
                     )
                 return child.wait()
         except (OSError, TjtermError) as error:

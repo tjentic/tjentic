@@ -5,6 +5,7 @@ import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 if TYPE_CHECKING:
     from verify_native_startup import Capture
@@ -96,6 +97,7 @@ def _project(
             url,
         )
         # The consumer has only native settings. The publisher hosts its catalog.
+        _write(publisher / ".gitattributes", "read_rule.py text eol=crlf\n")
         _write(
             publisher / ".claude-plugin/marketplace.json",
             json.dumps(
@@ -203,32 +205,42 @@ def verify_project_switches(
             run(repo, env, "tj", "plugins", "update", "--host", host)
             if host == "codex":
                 review_hooks(repo, env)
+        if host == "codex":
+            repo = first
+            session = env | {"CODEX_THREAD_ID": str(uuid4())}
+            (document,) = Path(env["CODEX_HOME"]).rglob("dispatch/shift-card.note")
+            document.unlink()
+            diagnostic = "differ from its Git revision"
+        else:
+            repo = second
+            session = env | {"CLAUDECODE": "1"}
+            (identity,) = personal
+            listing = run(repo, session, "claude", "plugin", "list", "--json")
+            (install,) = (
+                row
+                for row in json.loads(listing.stdout)
+                if row["id"] == identity and row.get("projectPath") == str(repo)
+            )
+            package = Path(install["installPath"])
+            if b"\r\n" not in (package / "read_rule.py").read_bytes():
+                raise AssertionError(
+                    "Claude did not install the publisher's CRLF script"
+                )
+            (package / "hooks/hooks.json").unlink()
+            diagnostic = "Incomplete installed plugin"
+        # Keep each native installation receipt intact while losing a selected file.
+        result = run(repo, session, "tj", "plugins", "check", check=False)
+        if not result.returncode or diagnostic not in result.stderr:
+            raise AssertionError(f"{host} damaged installation: {result}")
+        if check_blocked is not None:
+            check_blocked(host, repo, env, server, result)
+        run(repo, session, "tj", "plugins", "update")
         for repo, selected, excluded in (
             (first, shipping, personal),
             (second, personal, shipping),
             (first, shipping, personal),
             (control, {}, shipping | personal),
         ):
-            if host == "claude" and repo == second:
-                # Keep the native installation receipt intact while losing its hook.
-                session = env | {"CLAUDECODE": "1"}
-                (identity,) = selected
-                listing = run(repo, session, "claude", "plugin", "list", "--json")
-                (install,) = (
-                    row
-                    for row in json.loads(listing.stdout)
-                    if row["id"] == identity and row.get("projectPath") == str(repo)
-                )
-                (Path(install["installPath"]) / "hooks/hooks.json").unlink()
-                result = run(repo, session, "tj", "plugins", "check", check=False)
-                if (
-                    not result.returncode
-                    or "Incomplete installed plugin" not in result.stderr
-                ):
-                    raise AssertionError(f"Missing Claude startup hook: {result}")
-                if check_blocked is not None:
-                    check_blocked(host, repo, env, server, result)
-                run(repo, session, "tj", "plugins", "update")
             if repo != control:
                 run(repo, env, "tj", "plugins", "check", "--host", host)
             check_request(

@@ -368,6 +368,8 @@ def test_check_startup_rejects_modified_codex_package(
     manifest.write_text("{}", encoding="utf-8")
     with pytest.raises(TjenticError, match="differ from its Git revision"):
         verify(Host.CODEX, checkout, environment(checkout))
+    with codex_server(checkout, environment(checkout)) as server:
+        assert codex.installed_revision(server, checkout, IDENTITY) is None
 
 
 def repin(checkout: Path) -> None:

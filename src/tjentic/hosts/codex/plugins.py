@@ -258,7 +258,7 @@ def _codex_installation(
     if changed.returncode or (
         changed.stdout and not _marketplace_receipt(root, changed.stdout, revision)
     ):
-        raise StartupError(
+        raise TreeError(
             f"Installed files of {identity} differ from its Git revision at {root}."
         )
     return Installation(root, revision)

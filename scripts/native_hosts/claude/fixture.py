@@ -2,13 +2,27 @@
 
 import json
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from native_hosts.process import run, write
 from native_hosts.registry import BlockedLaunch, Client, Damage, Project
 
+if TYPE_CHECKING:
+    import pexpect
+
 name = Client.CLAUDE
 prompt_marker = "\N{HEAVY RIGHT-POINTING ANGLE QUOTATION MARK ORNAMENT}"
 messages_field = "messages"
+
+
+def wait_for_tj_tools(terminal: "pexpect.spawn[str]") -> None:
+    terminal.send("/mcp")
+    terminal.expect_exact("/mcp")
+    terminal.send("\r")
+    terminal.expect_exact("tj_watch")
+    terminal.expect(r"\d+ tools?")
+    terminal.send("\x1b")
+    terminal.expect_exact(prompt_marker)
 
 
 def profile_record(env: dict[str, str]) -> Path:

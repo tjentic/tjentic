@@ -17,10 +17,11 @@ from pathlib import Path
 from uuid import uuid4
 
 from compression import zstd
+from native_hosts.claude.fixture import wait_for_tj_tools
 from native_hosts.process import run
 from native_hosts.registry import Client, Fixture
 from native_project_switches import verify_project_switches
-from native_terminal import expect_refusal, submit
+from native_terminal import BeforeSubmit, expect_refusal, submit
 
 PROMPT = "Verify the project's startup standards."
 
@@ -112,13 +113,22 @@ def check_request(
     excluded: dict[str, str] | None = None,
     *,
     command: tuple[str, ...] | None = None,
+    before_submit: BeforeSubmit | None = None,
 ) -> None:
     server.requests.clear()
     server.field = host.messages_field
     server.prompt = f"{PROMPT} {uuid4().hex}"
     server.first = None
     server.received.clear()
-    submit(host, project, env, server.prompt, server.received, command=command)
+    submit(
+        host,
+        project,
+        env,
+        server.prompt,
+        server.received,
+        command=command,
+        before_submit=before_submit,
+    )
     counts = {name: occurrences(server.first, rule) for name, rule in rules.items()}
     if any(count != expected for count in counts.values()):
         raise AssertionError(
@@ -132,6 +142,12 @@ def check_request(
     print(
         f"{host.name} in {project.name}: {len(rules)} rules, {expected} copies each, "
         f"{len(excluded or {})} other rules absent"
+    )
+
+
+def declares_handoff(packet: object) -> bool:
+    return isinstance(packet, dict) and any(
+        tool.get("name") == "mcp__tj_watch__handoff" for tool in packet.get("tools", [])
     )
 
 
@@ -158,10 +174,7 @@ def check_claude_routing(
         0,
         command=("claude", "--session-id", identity),
     )
-    if not isinstance(server.first, dict) or any(
-        tool.get("name") == "mcp__tj_watch__handoff"
-        for tool in server.first.get("tools", [])
-    ):
+    if declares_handoff(server.first):
         raise AssertionError("native Claude control unexpectedly exposes TJ handoff")
     check_request(
         host,
@@ -172,6 +185,12 @@ def check_claude_routing(
         1,
         command=("tj", "claude", "--resume", identity),
     )
+    # The native /mcp screen reports its connected server before we submit a prompt.
+    check_request(
+        host, project, env, server, expected, 1, before_submit=wait_for_tj_tools
+    )
+    if not declares_handoff(server.first):
+        raise AssertionError("connected Claude did not declare TJ handoff to its model")
 
 
 def check_blocked(

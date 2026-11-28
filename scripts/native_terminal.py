@@ -1,10 +1,13 @@
 """Exercise the installed TJ launchers in disposable native terminals."""
 
+from collections.abc import Callable
 from pathlib import Path
 from threading import Event
 
 import pexpect
 from native_hosts.registry import Fixture
+
+type BeforeSubmit = Callable[[pexpect.spawn[str]], None]
 
 
 def _terminal(
@@ -33,9 +36,12 @@ def submit(
     received: Event,
     *,
     command: tuple[str, ...] | None = None,
+    before_submit: BeforeSubmit | None = None,
 ) -> None:
     with _terminal(host, project, env, command) as terminal:
         terminal.expect_exact(host.prompt_marker)
+        if before_submit:
+            before_submit(terminal)
         terminal.send(prompt)
         terminal.expect_exact(prompt.split()[-1])
         terminal.send("\r")

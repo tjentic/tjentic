@@ -67,7 +67,12 @@ Claude rebuilds its native system prompt on managed launch and resume, so even
 a conversation started outside TJ gets the current guidance on its first managed
 turn. TJ asks Claude to load the handoff tool up front. Claude can still accept
 a prompt before the server connects. Its native startup wait is capped at five
-seconds. The routing guidance is already present during that interval.
+seconds. The routing guidance is already present during that interval. With
+Claude Code 2.1.332, native `ToolSearch` can discover `mcp__tj_watch__handoff`
+as the server connects. On 2.1.296 an immediate first request can lack both
+tools. Once Claude shows `tj_watch` connected in `/mcp`, the handoff tool is
+available. You can also run `tj handoff --host HOST "TASK"` in the item's Kitty
+terminal.
 [Claude Code MCP startup and tool search](https://code.claude.com/docs/en/mcp#configure-mcp-tool-search)
 
 On an exact Codex resume, TJ adds the current guidance if the thread needs it.

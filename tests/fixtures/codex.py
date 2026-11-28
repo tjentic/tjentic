@@ -1,6 +1,7 @@
 """A local Codex process double for history pages and native resume arguments."""
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -9,13 +10,33 @@ def main() -> int:
     scenario = Path(sys.argv[1])
     config = json.loads(scenario.read_text(encoding="utf-8"))
     log = scenario.with_suffix(".log")
-    if sys.argv[2] == "resume":
+    if sys.argv[2:] != ["app-server"]:
+        # The interactive terminal: record how TJ started it.
         with log.open("a", encoding="utf-8") as stream:
-            print(
-                json.dumps({"argv": sys.argv[2:], "cwd": str(Path.cwd())}), file=stream
+            launch = {
+                "argv": sys.argv[2:],
+                "cwd": str(Path.cwd()),
+                "host": os.environ.get("TJ_HOST"),
+                "inherited_thread": os.environ.get("CODEX_THREAD_ID"),
+            }
+            print(json.dumps(launch), file=stream)
+        for path, roles in config.get("rollouts", {}).items():
+            option = next(
+                arg for arg in sys.argv if arg.startswith("developer_instructions=")
             )
+            instructions = json.loads(option.split("=", 1)[1])
+            with Path(path).open("w", encoding="utf-8") as rollout:
+                for role in roles:
+                    message = {
+                        "type": "message",
+                        "role": role,
+                        "content": [{"type": "input_text", "text": instructions}],
+                    }
+                    print(
+                        json.dumps({"type": "response_item", "payload": message}),
+                        file=rollout,
+                    )
         return int(config.get("exit_code", 0))
-    assert sys.argv[2:] == ["app-server"]
     for line in sys.stdin:
         msg = json.loads(line)
         method = msg["method"]
@@ -27,9 +48,22 @@ def main() -> int:
         payload: dict[str, object]
         if method == "initialize":
             payload = {"result": {"userAgent": "synthetic"}}
+        elif method == "thread/resume" and "resume_error" in config:
+            payload = {"error": {"code": -32600, "message": config["resume_error"]}}
+        elif method == "thread/resume":
+            thread = {"id": params["threadId"]}
+            payload = {"result": {"thread": thread, "cwd": params["cwd"]}}
+        elif method in {"thread/inject_items", "config/read"}:
+            payload = {"result": {"config": config.get("config", {})}}
         elif method == "thread/read":
             assert set(params) == {"threadId"}
             payload = {"result": {"thread": config["thread"]}}
+        elif method == "thread/list" and "cwd" in params:
+            assert params["sourceKinds"] == ["cli"]
+            pages = config.get("created_pages", [[]])
+            index = int(params.get("cursor", 0))
+            cursor = str(index + 1) if index + 1 < len(pages) else None
+            payload = {"result": {"data": pages[index], "nextCursor": cursor}}
         elif "error" in config:
             payload = {"error": {"code": -32601, "message": config["error"]}}
         else:

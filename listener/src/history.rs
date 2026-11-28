@@ -1,0 +1,82 @@
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, Utc};
+
+use crate::domain::session::Handle;
+
+/// Claude Code transcripts and its live-session records.
+pub mod claude;
+/// Codex threads through the local app server.
+pub mod codex;
+
+/// A saved native conversation and where it ran.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Conversation {
+    handle: Handle,
+    directory: PathBuf,
+    title: String,
+    updated_at: DateTime<Utc>,
+}
+
+impl Conversation {
+    pub(crate) fn new(
+        handle: Handle,
+        directory: PathBuf,
+        title: String,
+        updated_at: DateTime<Utc>,
+    ) -> Self {
+        Self {
+            handle,
+            directory,
+            title,
+            updated_at,
+        }
+    }
+
+    /// The native conversation.
+    pub fn handle(&self) -> Handle {
+        self.handle
+    }
+
+    /// The working directory the host recorded for the conversation.
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    /// The host's name for the conversation, or its first prompt.
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// When the conversation last changed.
+    pub fn updated_at(&self) -> DateTime<Utc> {
+        self.updated_at
+    }
+}
+
+/// Text to find in a conversation, compared without regard to case.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Query {
+    text: String,
+    folded: String,
+}
+
+impl Query {
+    /// A non-empty search phrase.
+    pub fn new(text: &str) -> Option<Self> {
+        let text = text.trim();
+        (!text.is_empty()).then(|| Self {
+            text: text.to_owned(),
+            folded: text.to_lowercase(),
+        })
+    }
+
+    /// Borrow the phrase as typed, for the native host's own search.
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    pub(crate) fn matches(&self, text: &str) -> bool {
+        text.to_lowercase().contains(&self.folded)
+    }
+}

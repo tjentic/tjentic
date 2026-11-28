@@ -1,5 +1,8 @@
 import asyncio
 import json
+import os
+import signal
+import sqlite3
 import subprocess
 import sys
 from functools import partial
@@ -12,7 +15,7 @@ from tjentic.errors import TjenticError
 from tjentic.hosts.claude import terminal
 from tjentic.hosts.host import Host
 from tjentic.listener import listener_path
-from tjentic.sessions.claude import launch
+from tjentic.sessions.claude import HANDOFF_HINT, launch
 from tjentic.sessions.history import SubmittedPrompt
 from tjentic.sessions.launch import ModelSettings, RecipientLaunch
 from tjentic.watch.native import Watch
@@ -21,27 +24,104 @@ from tjentic.workflows.runner import bind_worktree
 from tjentic.workflows.store import database
 
 
+def environment(private: Path) -> dict[str, str]:
+    return {
+        "XDG_STATE_HOME": str(private / "xdg_state_home"),
+        "CLAUDE_CONFIG_DIR": str(private / "claude"),
+    }
+
+
+def managed(tmp_path: Path, private: Path) -> Watch:
+    return Watch(Host.CLAUDE, tmp_path / "state", private / "claude", listener_path())
+
+
+def save_transcript(private: Path, identity: UUID, directory: Path) -> None:
+    projects = private / "claude" / "projects" / "saved"
+    projects.mkdir(parents=True)
+    record = {
+        "type": "user",
+        "sessionId": str(identity),
+        "cwd": str(directory),
+        "message": {"content": "Fix the parser"},
+    }
+    (projects / f"{identity}.jsonl").write_text(json.dumps(record) + "\n")
+
+
 @pytest.mark.parametrize(
     "session_id", [None, UUID("019a0000-0000-7000-8000-000000000001")]
 )
-def test_launch_keeps_the_project_and_forwards_native_resume(
+def test_launch_resumes_in_the_recorded_directory_with_tools_and_identity(
     session_id: UUID | None,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capfd: pytest.CaptureFixture[str],
+    private_state: Path,
 ) -> None:
-    monkeypatch.chdir(tmp_path)
+    recorded = tmp_path / "recorded"
+    elsewhere = tmp_path / "elsewhere"
+    recorded.mkdir()
+    elsewhere.mkdir()
+    if session_id is not None:
+        save_transcript(private_state, session_id, recorded)
+    monkeypatch.chdir(elsewhere if session_id else recorded)
     script = (
         "import json, os, sys; print(json.dumps([os.getcwd(), sys.argv[1:], "
-        "os.getenv('CLAUDE_CODE_SESSION_ID'), os.getenv('TJ_HOST')])); "
-        "sys.exit(23)"
+        "os.getenv('CLAUDE_CODE_SESSION_ID'), os.getenv('TJ_HOST'), "
+        "os.getenv('CODEX_THREAD_ID')])); sys.exit(23)"
     )
-    assert launch([sys.executable, "-c", script], session_id, {}) == 23
-    directory, arguments, caller, host = json.loads(capfd.readouterr().out)
-    assert directory == str(tmp_path)
-    assert host == Host.CLAUDE
+    inherited = {**environment(private_state), "CODEX_THREAD_ID": "parent"}
+    watch = managed(tmp_path, private_state)
+    assert (
+        launch([sys.executable, "-c", script], session_id, inherited, watch=watch) == 23
+    )
+    directory, arguments, caller, host, parent = json.loads(capfd.readouterr().out)
+    assert directory == str(recorded)
+    assert (host, parent) == (Host.CLAUDE, None)
     assert UUID(caller) == (session_id or UUID(arguments[1]))
     assert arguments[:2] == ["--resume" if session_id else "--session-id", caller]
+    assert arguments[arguments.index("--system-prompt-snapshot") + 1] == "off"
+    assert arguments[arguments.index("--append-system-prompt") + 1] == HANDOFF_HINT
+    config = json.loads(arguments[arguments.index("--mcp-config") + 1])
+    server = config["mcpServers"]["tj_watch"]
+    assert server["alwaysLoad"] is True
+    assert "--instructions" not in server["args"]
+    with sqlite3.connect(tmp_path / "state" / "workflows.sqlite3") as db:
+        rows = db.execute(
+            "SELECT s.native_id, s.cwd, l.end_reason FROM launches l"
+            " JOIN sessions s ON s.id=l.session"
+        ).fetchall()
+    assert rows == [(caller, str(recorded), "closed")]
+
+
+def test_missing_claude_executable_ends_its_lease_as_not_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, private_state: Path
+) -> None:
+    identity = uuid4()
+    save_transcript(private_state, identity, tmp_path)
+    monkeypatch.chdir(tmp_path)
+    watch = managed(tmp_path, private_state)
+    with pytest.raises(FileNotFoundError, match=r".+"):
+        launch(
+            [str(tmp_path / "missing-claude")],
+            identity,
+            environment(private_state),
+            watch=watch,
+        )
+    with sqlite3.connect(watch.state / "workflows.sqlite3") as db:
+        assert db.execute("SELECT end_reason FROM launches").fetchall() == [
+            ("not-started",)
+        ]
+
+
+def test_resume_refuses_a_missing_directory_before_opening_claude(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, private_state: Path
+) -> None:
+    identity = UUID("019a0000-0000-7000-8000-000000000001")
+    save_transcript(private_state, identity, tmp_path / "deleted")
+    monkeypatch.chdir(tmp_path)
+    watch = managed(tmp_path, private_state)
+    with pytest.raises(TjenticError, match="Recorded directory is missing"):
+        launch(["must-not-run"], identity, environment(private_state), watch=watch)
 
 
 @pytest.mark.parametrize(
@@ -51,13 +131,17 @@ def test_launch_refuses_incomplete_project_standards_before_opening_claude(
     session_id: UUID | None,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    private_state: Path,
 ) -> None:
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     (tmp_path / ".tjentic").mkdir()
     (tmp_path / ".tjentic" / "standards.toml").write_text("", encoding="utf-8")
+    if session_id is not None:
+        save_transcript(private_state, session_id, tmp_path)
     monkeypatch.chdir(tmp_path)
+    watch = managed(tmp_path, private_state)
     with pytest.raises(TjenticError, match=r"standards\.toml"):
-        launch(["must-not-run"], session_id, {})
+        launch(["must-not-run"], session_id, environment(private_state), watch=watch)
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
@@ -147,7 +231,7 @@ def test_handoff_discovers_late_native_history_and_replays_old_launch_rows(
 
 
 def test_wrong_live_receipt_stops_the_child_and_releases_the_offer(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     tree, other = tmp_path / "tree", tmp_path / "other"
     for directory in (tree, other):
@@ -170,8 +254,6 @@ def test_wrong_live_receipt_stops_the_child_and_releases_the_offer(
             "INSERT INTO recipient_launches VALUES(?,?,?,?,?)",
             (handoff, "claude", assignment, str(tree), str(profile / "projects")),
         )
-    # Only the native process lifecycle and its on-disk receipt are under test.
-    monkeypatch.setattr(Watch, "call", lambda *args, **kwargs: "")
     data = json.dumps(
         {
             "type": "user",
@@ -180,11 +262,22 @@ def test_wrong_live_receipt_stops_the_child_and_releases_the_offer(
             "message": {"role": "user", "content": assignment},
         }
     )
-    script = (
-        "import sys,time; from pathlib import Path; "
-        "Path(sys.argv[1]).write_bytes((sys.argv[2] + chr(10)).encode()); "
-        "time.sleep(6); Path(sys.argv[3]).touch()"
-    )
+    script = """
+import signal
+import sys
+import time
+from pathlib import Path
+
+def close(signum, frame):
+    Path(sys.argv[3]).write_bytes(b"terminated")
+    sys.exit(0)
+
+signal.signal(signal.SIGTERM, close)
+Path(sys.argv[1]).write_bytes((sys.argv[2] + chr(10)).encode())
+time.sleep(6)
+Path(sys.argv[3]).write_bytes(b"still running")
+"""
+
     with pytest.raises(TjenticError, match="different worktree"):
         run_recipient(
             state,
@@ -192,7 +285,11 @@ def test_wrong_live_receipt_stops_the_child_and_releases_the_offer(
             [sys.executable, "-c", script, str(history), data, str(marker)],
             {"CLAUDE_CONFIG_DIR": str(profile)},
         )
-    assert not marker.exists()
+    if os.name == "posix":
+        assert marker.read_bytes() == b"terminated"
+    else:
+        # Windows terminates the process directly.
+        assert not marker.exists()
     with database(state) as db:
         row = db.execute(
             "SELECT state,detail FROM transfers WHERE id=?", (handoff,)
@@ -200,3 +297,46 @@ def test_wrong_live_receipt_stops_the_child_and_releases_the_offer(
         assert row["state"] == "offered"
         assert "different worktree" in row["detail"]
         assert db.execute("SELECT 1 FROM recipient_launches").fetchone() is None
+
+
+# Windows has no SIGHUP, and its type stubs say so.
+HANG_UP: int | None = getattr(signal, "SIGHUP", None)
+
+
+@pytest.mark.skipif(HANG_UP is None, reason="POSIX tab hang-up")
+def test_closing_the_tab_still_records_that_the_terminal_ran(
+    tmp_path: Path, private_state: Path
+) -> None:
+    recorded = tmp_path / "recorded"
+    recorded.mkdir()
+    state = tmp_path / "state"
+    # The host's terminal closes: the launcher receives SIGHUP while the host runs.
+    hang_up = (
+        "import os, signal, time; os.kill(os.getppid(), signal.SIGHUP); time.sleep(9)"
+    )
+    launcher = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from tjentic.hosts.host import Host\n"
+        "from tjentic.listener import listener_path\n"
+        "from tjentic.sessions.claude import launch\n"
+        "from tjentic.watch.native import Watch\n"
+        "state, profile = Path(sys.argv[1]), Path(sys.argv[2])\n"
+        "watch = Watch(Host.CLAUDE, state, profile, listener_path())\n"
+        "host = [sys.executable, '-c', sys.argv[3]]\n"
+        "launch(host, None, {'CLAUDE_CONFIG_DIR': sys.argv[2]}, watch=watch)\n"
+    )
+    profile = str(private_state / "claude")
+    result = subprocess.run(
+        [sys.executable, "-c", launcher, str(state), profile, hang_up],
+        cwd=recorded,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert HANG_UP is not None
+    assert result.returncode == 128 + HANG_UP, result.stderr
+    with sqlite3.connect(state / "workflows.sqlite3") as db:
+        ended = db.execute("SELECT end_reason FROM launches").fetchall()
+    assert ended == [("closed",)]

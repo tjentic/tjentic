@@ -1,8 +1,10 @@
 import asyncio
 import json
+import logging
 import re
 import subprocess
 import tempfile
+import time
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -15,11 +17,14 @@ from uuid import UUID
 
 from tjentic import standards
 from tjentic.errors import TjenticError
-from tjentic.hosts.codex.watch import options
+from tjentic.hosts.codex.options import interactive_options
 from tjentic.hosts.host import Host
 from tjentic.sessions.launch import ModelSettings as ModelSettings
+from tjentic.sessions.lease import Lease, lease
 from tjentic.watch.native import Watch
-from tjentic.workspaces import Workspace
+
+_log = logging.getLogger(__name__)
+_LAUNCH_LABEL = "TJ managed launch"
 
 
 class Model(StrEnum):
@@ -207,48 +212,6 @@ class Codex:
             raise TjenticError(f"Could not read Codex {method}: {error}") from error
         raise TjenticError(f"Codex exited before answering {method}.")
 
-    async def search(
-        self, query: str, workspace: Workspace | None, limit: int
-    ) -> list[Session]:
-        method = "thread/search" if query else "thread/list"
-        params: dict[str, object] = {
-            "currentAccountOnly": True,
-            "limit": 50,
-            "sortKey": "updated_at",
-            "sortDirection": "desc",
-        }
-        if query:
-            params["searchTerm"] = query
-        else:
-            params["modelProviders"] = []
-        sessions: list[Session] = []
-        cursors: set[str] = set()
-        seen: set[UUID] = set()
-        while True:
-            result = await self.request(method, params)
-            rows = result.get("data")
-            if not isinstance(rows, list):
-                raise TjenticError(f"Codex returned an invalid page for {method}.")
-            for row in rows:
-                thread = row.get("thread") if query and isinstance(row, dict) else row
-                session = Session.from_thread(thread)
-                if session.id in seen:
-                    continue
-                seen.add(session.id)
-                if workspace is None or workspace.contains(session.directory):
-                    sessions.append(session)
-                    if len(sessions) == limit:
-                        return sessions
-            cursor = result.get("nextCursor")
-            if cursor is None:
-                return sessions
-            if not isinstance(cursor, str) or not cursor or cursor in cursors:
-                raise TjenticError(
-                    "Codex returned an invalid or repeated history cursor."
-                )
-            cursors.add(cursor)
-            params["cursor"] = cursor
-
     async def find(self, session_id: UUID, *, workflow: bool = False) -> Session:
         params: dict[str, object] = {
             "currentAccountOnly": True,
@@ -317,6 +280,21 @@ class Codex:
         if isinstance(recorded, str) and Path(recorded).is_absolute():
             return Path(recorded)
         raise TjenticError("Codex did not report the recipient's local transcript.")
+
+    async def inject_handoff(self, identity: UUID) -> None:
+        await self.request(
+            "thread/inject_items",
+            {
+                "threadId": str(identity),
+                "items": [
+                    {
+                        "type": "message",
+                        "role": "developer",
+                        "content": [{"type": "input_text", "text": _HANDOFF_HINT}],
+                    }
+                ],
+            },
+        )
 
     async def terminal_launch(
         self,
@@ -534,64 +512,171 @@ async def terminal(
     identity: UUID | None,
     environment: Mapping[str, str],
     *,
-    watch: Watch | None = None,
+    watch: Watch,
 ) -> int:
-    directory = Path.cwd()
-    async with connect(command, environment=environment) as codex:
-        if identity is not None:
-            directory = (await codex.find(identity, workflow=True)).directory
-            # Codex can replay the original startup instructions on exact resume.
-            # Place the capability in the resumed context without starting a model turn.
-            try:
-                await codex.acquire(identity, directory.resolve())
-            except TjenticError as error:
-                # A managed TUI can attach to its already-loaded daemon thread.
-                # A second app-server process cannot acquire that thread's writer.
-                if watch is None or "already has an active writer" not in str(error):
-                    raise
+    """Open a managed Codex terminal; a resumed one opens where Codex recorded it."""
+    start = None if identity else Path.cwd()
+    started = int(time.time())
+    with lease(watch, identity, environment, directory=start, codex=command) as held:
+        directory = held.directory
+
+        async with connect(command, environment=environment) as codex:
+            if identity is not None:
+                # Codex can replay the original startup instructions on exact resume.
+                # Place the capability in the resumed context without a model turn.
+                try:
+                    await codex.acquire(identity, directory.resolve())
+                except TjenticError as error:
+                    if "already has an active writer" not in str(error):
+                        raise
+                    # Codex reports the writer, but cannot tell whether a native TUI
+                    # has reattached through its picker without changing the thread.
+                    raise TjenticError(
+                        f"Codex already has session {identity} loaded, in another "
+                        "Codex terminal or in its app-server daemon after that "
+                        "terminal closed. Close the other terminal. If none is "
+                        "open, run codex app-server daemon stop once no other "
+                        "Codex work is running, then retry."
+                    ) from error
+                await codex.inject_handoff(identity)
+                args = ["resume"]
             else:
-                await codex.request(
-                    "thread/inject_items",
-                    {
-                        "threadId": str(identity),
-                        "items": [
-                            {
-                                "type": "message",
-                                "role": "developer",
-                                "content": [
-                                    {"type": "input_text", "text": _HANDOFF_HINT}
-                                ],
-                            }
-                        ],
-                    },
+                await asyncio.to_thread(
+                    standards.verify, Host.CODEX, directory, environment
                 )
-            args = ["resume"]
-        else:
-            await asyncio.to_thread(
-                standards.verify, Host.CODEX, directory, environment
+                response = await codex.request("config/read", {"cwd": str(directory)})
+                config = response.get("config")
+                if not isinstance(config, dict):
+                    raise TjenticError("Missing Codex configuration.")
+                existing = config.get("developer_instructions") or ""
+                if not isinstance(existing, str):
+                    raise TjenticError("Invalid Codex developer instructions.")
+                instructions = "\n\n".join(
+                    part
+                    for part in (
+                        existing,
+                        f"{_LAUNCH_LABEL} {held.launch}",
+                        _HANDOFF_HINT,
+                    )
+                    if part
+                )
+                args = [
+                    "-c",
+                    "developer_instructions="
+                    + json.dumps(instructions, ensure_ascii=False),
+                ]
+        args.extend(["--cd", str(directory)])
+        if identity is not None:
+            args.append(str(identity))
+        with held.terminal(
+            [*command, *interactive_options(watch, directory), *args],
+            Host.CODEX.child_environment(environment),
+        ) as process:
+            result = await asyncio.to_thread(process.wait)
+        if identity is None:
+            await _bind_new_thread(
+                command, environment, watch, held, started, instructions
             )
-            response = await codex.request("config/read", {"cwd": str(directory)})
-            config = response.get("config")
-            if not isinstance(config, dict):
-                raise TjenticError("Missing Codex configuration.")
-            existing = config.get("developer_instructions") or ""
-            if not isinstance(existing, str):
-                raise TjenticError("Invalid Codex developer instructions.")
-            instructions = (existing + "\n\n" + _HANDOFF_HINT).strip()
-            args = [
-                "-c",
-                "developer_instructions="
-                + json.dumps(instructions, ensure_ascii=False),
-            ]
-    if watch is None:
-        args.append("--no-daemon")
-    args.extend(["--cd", str(directory)])
-    if identity is not None:
-        args.append(str(identity))
-    if watch is not None:
-        args = [*options(watch, directory), *args]
-    process = await asyncio.create_subprocess_exec(
-        *command, *args, cwd=directory, env={**environment, "TJ_HOST": Host.CODEX}
-    )
-    result = await process.wait()
     return result if result >= 0 else 128 - result
+
+
+def _has_launch_receipt(path: Path, instructions: str) -> bool:
+    """Codex writes the launch's configured developer message to its own rollout."""
+    label = _LAUNCH_LABEL.encode()
+    try:
+        with path.open("rb") as transcript:
+            for line in transcript:
+                if label not in line:
+                    continue
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                match record:
+                    case {
+                        "type": "response_item",
+                        "payload": {
+                            "type": "message",
+                            "role": "developer",
+                            "content": list(blocks),
+                        },
+                    }:
+                        if any(
+                            isinstance(part, dict)
+                            and part.get("type") == "input_text"
+                            and part.get("text") == instructions
+                            for part in blocks
+                        ):
+                            return True
+                    case _:
+                        continue
+    except (ValueError, OSError):
+        pass
+    return False
+
+
+async def _attested_thread(
+    codex: Codex, directory: Path, started: int, instructions: str
+) -> UUID | None:
+    params: dict[str, object] = {
+        "currentAccountOnly": True,
+        "modelProviders": [],
+        "sourceKinds": ["cli"],
+        "cwd": [str(directory)],
+        "limit": 50,
+        "sortKey": "created_at",
+        "sortDirection": "desc",
+    }
+    match = None
+    cursors: set[str] = set()
+    while True:
+        page = await codex.request("thread/list", params)
+        rows = page.get("data")
+        if not isinstance(rows, list):
+            raise TjenticError("Codex returned an invalid thread list.")
+        for row in rows:
+            if not isinstance(row, dict) or type(row.get("createdAt")) is not int:
+                continue
+            if row["createdAt"] < started:
+                return match
+            # Forks and subagents can inherit their parent's developer messages.
+            if row.get("forkedFromId") or row.get("parentThreadId"):
+                continue
+            try:
+                session = Session.from_thread(row)
+            except TjenticError:
+                continue
+            path = row.get("path")
+            if session.directory != directory or not isinstance(path, str):
+                continue
+            rollout = Path(path)
+            if rollout.is_absolute() and _has_launch_receipt(rollout, instructions):
+                if match is not None and match != session.id:
+                    return None
+                match = session.id
+        cursor = page.get("nextCursor")
+        if cursor is None:
+            return match
+        if not isinstance(cursor, str) or not cursor or cursor in cursors:
+            raise TjenticError("Invalid Codex thread list cursor.")
+        cursors.add(cursor)
+        params["cursor"] = cursor
+
+
+async def _bind_new_thread(
+    command: Sequence[str],
+    environment: Mapping[str, str],
+    watch: Watch,
+    held: Lease,
+    started: int,
+    instructions: str,
+) -> None:
+    try:
+        async with connect(command, environment=environment) as codex:
+            thread = await _attested_thread(
+                codex, held.directory, started, instructions
+            )
+        if thread is not None:
+            held.bind(watch, thread)
+    except (OSError, TjenticError) as error:
+        _log.warning("could not record the new Codex thread: %s", error)

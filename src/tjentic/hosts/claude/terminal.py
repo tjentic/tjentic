@@ -14,6 +14,12 @@ from tjentic.workflows.checks import worktree
 HOST = Host.CLAUDE
 
 
+def recipient_environment(
+    environment: Mapping[str, str], session: UUID
+) -> dict[str, str]:
+    return HOST.child_environment(environment, session)
+
+
 def history_path(location: Path, identity: UUID, root: Path) -> Path | None:
     # Older handoffs stored a predicted filename. Keep the original native profile.
     projects = location.parent.parent if location.suffix == ".jsonl" else location

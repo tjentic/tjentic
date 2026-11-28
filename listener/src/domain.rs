@@ -1,4 +1,4 @@
-//! Values and transitions for an owned wait on one linked pull request.
+//! Values and transitions for linked-PR waits, native sessions and tracker links.
 
 /// Notifications recorded for an exact native session.
 pub mod delivery;
@@ -8,5 +8,11 @@ pub mod forge;
 pub mod id;
 /// The native session responsible for an item.
 pub mod owner;
+/// Native sessions, TJ launches, tracker links and worktree claims.
+pub mod session;
+/// Short lowercase names shared by providers, roles and reasons.
+pub mod slug;
+/// Provider-scoped tracker work item references.
+pub mod tracker;
 /// Decisions made while observing one accepted candidate.
 pub mod wait;

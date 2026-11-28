@@ -1,14 +1,16 @@
 import argparse
 import json
+import os
+import sqlite3
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
 from tjentic.cli import main
-from tjentic.watch.native import Watch
 from tjentic.workflows import runner
 from tjentic.workflows.runner import bind_worktree
 from tjentic.workflows.store import database
@@ -16,6 +18,12 @@ from tjentic.workflows.store import database
 FIRST = "019a0000-0000-7000-8000-000000000001"
 SECOND = "019a0000-0000-7000-8000-000000000002"
 FAKE = Path(__file__).parent / "fixtures" / "codex.py"
+
+
+@pytest.fixture
+def session_id() -> str:
+    """The native writer check sees processes across all pytest workspaces."""
+    return str(uuid4())
 
 
 def thread(session_id: str, cwd: Path) -> dict[str, object]:
@@ -26,6 +34,13 @@ def thread(session_id: str, cwd: Path) -> dict[str, object]:
         "preview": "First prompt",
         "updatedAt": 1735689600,
     }
+
+
+def workflow_state(private: Path) -> Path:
+    """Where TJ keeps its workflow database under the test's private state."""
+    return (
+        private / ("localappdata" if os.name == "nt" else "xdg_state_home") / "tjentic"
+    )
 
 
 def run_recovery(
@@ -107,6 +122,8 @@ def test_search_across_linked_worktrees_paginates_native_results(
             "title": "Review widgets",
             "updated_at": 1735689600,
             "directory_exists": True,
+            "interrupted": False,
+            "links": [],
         }
     ]
     assert [row["method"] for row in messages(scenario)] == [
@@ -132,29 +149,188 @@ def test_default_listing_never_resumes_and_cleans_terminal_text(tmp_path: Path) 
     ]
 
 
-def test_resume_hands_exact_id_and_directory_to_native_writer(tmp_path: Path) -> None:
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_recover_resumes_through_the_managed_terminal_in_the_recorded_directory(
+    session_id: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    private_state: Path,
+) -> None:
+    other_session = str(uuid4())
     recorded = tmp_path / "work tree"
     recorded.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.setenv("CODEX_THREAD_ID", other_session)
     scenario = tmp_path / "resume.json"
     result = run_recovery(
-        tmp_path,
+        elsewhere,
         scenario,
-        {"pages": [[thread(FIRST, recorded)]], "exit_code": 23},
+        {"pages": [[thread(session_id, recorded)]], "exit_code": 23},
         "--resume",
-        FIRST,
+        session_id,
     )
     assert result.returncode == 23, result.stderr
-    commands = messages(scenario)
-    assert commands[-2]["params"] == {
-        "currentAccountOnly": True,
-        "modelProviders": [],
-        "includedThreadIds": [FIRST],
-        "limit": 1,
+    log = messages(scenario)
+    resumed = [row for row in log if "argv" in row]
+    assert len(resumed) == 1
+    terminal = resumed[0]
+    argv = terminal["argv"]
+    assert isinstance(argv, list)
+    assert terminal["cwd"] == str(recorded)
+    assert argv[-4:] == ["resume", "--cd", str(recorded), session_id]
+    assert any("mcp_servers.tj_watch" in arg for arg in argv)
+    assert argv.count("--no-daemon") == 1
+    assert (terminal["host"], terminal["inherited_thread"]) == ("codex", None)
+    methods = [row["method"] for row in log if "method" in row]
+    assert "thread/resume" in methods
+    assert "thread/inject_items" in methods
+    state = workflow_state(private_state)
+    with sqlite3.connect(state / "workflows.sqlite3") as db:
+        ended = db.execute(
+            "SELECT l.ended_at IS NOT NULL, s.native_id, s.cwd FROM launches l"
+            " JOIN sessions s ON s.id=l.session"
+        ).fetchall()
+    assert ended == [(1, session_id, str(recorded))]
+
+
+def launches(private: Path) -> list[tuple[str | None, str]]:
+    with sqlite3.connect(workflow_state(private) / "workflows.sqlite3") as db:
+        return db.execute(
+            "SELECT s.native_id, l.end_reason FROM launches l"
+            " LEFT JOIN sessions s ON s.id=l.session ORDER BY l.id"
+        ).fetchall()
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.parametrize(
+    ("first_roles", "second_roles", "second_fork", "expected_index"),
+    [
+        (["user"], [], False, None),
+        (["user"], ["developer", "developer"], False, 1),
+        (["developer"], ["developer"], False, None),
+        (["developer"], ["developer"], True, 0),
+    ],
+    ids=[
+        "idle-with-native-quote",
+        "one-attested-thread",
+        "ambiguous",
+        "inherited-fork",
+    ],
+)
+def test_new_codex_terminal_records_only_the_thread_it_created(
+    first_roles: list[str],
+    second_roles: list[str],
+    second_fork: bool,
+    expected_index: int | None,
+    session_id: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    private_state: Path,
+) -> None:
+    sessions = (session_id, str(uuid4()))
+    project = tmp_path / "project"
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
+    rows = [
+        {
+            **thread(identity, project),
+            "createdAt": 4_102_444_800,
+            "path": str(tmp_path / identity),
+        }
+        for identity in sessions
+    ]
+    if second_fork:
+        rows[1]["forkedFromId"] = sessions[0]
+    configured = "Keep the repository's existing developer instructions."
+    scenario = tmp_path / "new.json"
+    scenario.write_text(
+        json.dumps(
+            {
+                "config": {"developer_instructions": configured},
+                "created_pages": [[rows[0]], [rows[1]]],
+                "rollouts": {
+                    str(tmp_path / sessions[0]): first_roles,
+                    str(tmp_path / sessions[1]): second_roles,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(project)
+    assert (
+        main(["codex"], codex_command=[sys.executable, str(FAKE), str(scenario)]) == 0
+    )
+    argv = next(row["argv"] for row in messages(scenario) if "argv" in row)
+    assert isinstance(argv, list)
+    assert argv.count("--no-daemon") == 1
+    option = next(arg for arg in argv if arg.startswith("developer_instructions="))
+    instructions = json.loads(option.split("=", 1)[1])
+    existing, marker, policy = instructions.split("\n\n", 2)
+    assert existing == configured
+    assert "tj handoff" in policy
+    with sqlite3.connect(workflow_state(private_state) / "workflows.sqlite3") as db:
+        (launch,) = db.execute("SELECT launch_id FROM launches").fetchone()
+    assert marker == f"TJ managed launch {launch}"
+    expected = sessions[expected_index] if expected_index is not None else None
+    assert launches(private_state) == [(expected, "closed")]
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_codex_session_still_held_elsewhere_stays_refused_on_retry(
+    session_id: str, tmp_path: Path, private_state: Path
+) -> None:
+    recorded = tmp_path / "recorded"
+    recorded.mkdir()
+    scenario = tmp_path / "loaded.json"
+    loaded = f"thread {session_id} already has an active writer"
+    config: dict[str, object] = {
+        "pages": [[thread(session_id, recorded)]],
+        "resume_error": loaded,
     }
-    assert commands[-1] == {
-        "argv": ["resume", "--no-daemon", "--cd", str(recorded), FIRST],
-        "cwd": str(recorded),
-    }
+    for _ in range(2):
+        result = run_recovery(tmp_path, scenario, config, "--resume", session_id)
+        assert result.returncode == 1
+        assert "Codex already has session" in result.stderr
+        assert "codex app-server daemon stop" in result.stderr
+    assert not [row for row in messages(scenario) if "argv" in row]
+    assert launches(private_state) == [(session_id, "not-started")] * 2
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.parametrize("changed_since", [False, True])
+def test_previously_managed_codex_requires_the_native_writer_to_be_released(
+    session_id: str, changed_since: bool, tmp_path: Path
+) -> None:
+    recorded = tmp_path / "recorded"
+    recorded.mkdir()
+    scenario = tmp_path / "managed.json"
+    first = run_recovery(
+        tmp_path,
+        scenario,
+        {"pages": [[thread(session_id, recorded)]]},
+        "--resume",
+        session_id,
+    )
+    assert first.returncode == 0, first.stderr
+    later = thread(session_id, recorded)
+    if changed_since:
+        later["updatedAt"] = 4_102_444_800
+    loaded = f"thread {session_id} already has an active writer"
+    second = run_recovery(
+        tmp_path,
+        scenario,
+        {"pages": [[later]], "resume_error": loaded},
+        "--resume",
+        session_id,
+    )
+    assert second.returncode == 1, second.stderr
+    assert "Codex already has session" in second.stderr
+    assert len([row for row in messages(scenario) if "argv" in row]) == 1
+    # Once the native writer is released, this same UUID can resume normally.
+    released = run_recovery(
+        tmp_path, scenario, {"pages": [[later]]}, "--resume", session_id
+    )
+    assert released.returncode == 0, released.stderr
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
@@ -162,6 +338,7 @@ def test_resume_hands_exact_id_and_directory_to_native_writer(tmp_path: Path) ->
     ("command", "resume"), [("codex", False), ("codex", True), ("recover", True)]
 )
 def test_native_launch_checks_its_checkout_before_acquiring_a_writer(
+    session_id: str,
     command: str,
     resume: bool,
     tmp_path: Path,
@@ -174,14 +351,12 @@ def test_native_launch_checks_its_checkout_before_acquiring_a_writer(
     (recorded / ".tjentic" / "standards.toml").write_text("", encoding="utf-8")
     scenario = tmp_path / "resume.json"
     scenario.write_text(
-        json.dumps({"pages": [[thread(FIRST, recorded)]]}), encoding="utf-8"
+        json.dumps({"pages": [[thread(session_id, recorded)]]}), encoding="utf-8"
     )
     monkeypatch.chdir(tmp_path if resume else recorded)
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-    monkeypatch.setattr(Watch, "call", lambda *_args: "")
     assert (
         main(
-            [command, *(["--resume", FIRST] if resume else [])],
+            [command, *(["--resume", session_id] if resume else [])],
             codex_command=[sys.executable, str(FAKE), str(scenario)],
         )
         == 1

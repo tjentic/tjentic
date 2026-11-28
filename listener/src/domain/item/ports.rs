@@ -117,8 +117,8 @@ pub trait Tracker {
     /// Send one create request.
     fn create(&self, draft: &Draft) -> Result<Created, SendError>;
 
-    /// Items at the destination matching the draft that were created at or after `since`: the
-    /// tracker's own evidence of whether an interrupted attempt created one.
+    /// Find items with matching content at the destination created at or after `since`.
+    /// These are candidates to inspect when the outcome of a create request is unknown.
     fn find(&self, draft: &Draft, since: DateTime<Utc>) -> Result<Vec<Created>, FindError>;
 
     /// Make `parent` the parent of `item`. Succeeds when the link already exists.

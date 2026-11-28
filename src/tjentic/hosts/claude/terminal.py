@@ -14,6 +14,17 @@ from tjentic.workflows.checks import worktree
 HOST = Host.CLAUDE
 
 
+def history_path(location: Path, identity: UUID, root: Path) -> Path | None:
+    # Older handoffs stored a predicted filename. Keep the original native profile.
+    projects = location.parent.parent if location.suffix == ".jsonl" else location
+    saved = claude.find_session(projects, identity, writing=True)
+    if saved is None:
+        return None
+    if worktree(saved.directory) != root:
+        raise TjenticError("The recipient is in a different worktree.")
+    return saved.transcript
+
+
 async def recipient(
     command: Sequence[str],
     root: Path,
@@ -27,22 +38,21 @@ async def recipient(
 ) -> RecipientLaunch:
     target = receiver or requested
     identity = UUID(target) if target else uuid4()
-    directory = root
-    history = claude.transcript(root, identity, environment)
-    resume = history.is_file()
-    if requested:
-        saved = claude.saved_session(identity, environment)
-        if worktree(saved.directory) != root:
-            raise TjenticError("The recipient is in a different worktree.")
-        directory, history, resume = saved.directory, saved.transcript, True
+    projects = HOST.profile(environment) / "projects"
+    saved = claude.find_session(projects, identity)
+    if requested and saved is None:
+        raise TjenticError(f"No unique saved Claude session matches {identity}.")
+    directory = saved.directory if saved else root
+    if saved and worktree(directory) != root:
+        raise TjenticError("The recipient is in a different worktree.")
     return RecipientLaunch(
         identity,
         directory,
-        history,
+        projects,
         settings,
         (
             *options(watch, directory, identity),
-            *claude.arguments(identity, resume=resume),
+            *claude.arguments(identity, resume=saved is not None),
             "--model",
             settings.model,
             "--effort",

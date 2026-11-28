@@ -57,7 +57,7 @@ An item is a GitHub or Azure Boards URL, any other absolute URL, or `provider:sc
 
 ## Move TJ Agents sessions into TJ
 
-TJ keeps sessions, tracker links, managed launches and worktree claims in its workflow database. The first run of this version upgrades that database and keeps a copy of the previous one beside it as `workflows.sqlite3.v2.bak`. To return to the previous TJ build, install it and restore that copy.
+TJ keeps sessions, tracker links, managed launches and worktree claims in its workflow database. The first run of this version upgrades that database and keeps a copy of the previous one beside it as `workflows.sqlite3.vN.bak`, where N is the previous schema version (including 0 for the original workflow schema). To return to the previous TJ build, install it and restore that copy.
 
 To bring over TJ Agents' Agent Store records, preview the import, then run it once:
 

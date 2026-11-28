@@ -180,7 +180,7 @@ def test_recover_resumes_through_the_managed_terminal_in_the_recorded_directory(
     assert terminal["cwd"] == str(recorded)
     assert argv[-4:] == ["resume", "--cd", str(recorded), session_id]
     assert any("mcp_servers.tj_watch" in arg for arg in argv)
-    assert "--no-daemon" not in argv
+    assert argv.count("--no-daemon") == 1
     assert (terminal["host"], terminal["inherited_thread"]) == ("codex", None)
     methods = [row["method"] for row in log if "method" in row]
     assert "thread/resume" in methods
@@ -262,6 +262,7 @@ def test_new_codex_terminal_records_only_the_thread_it_created(
     )
     argv = next(row["argv"] for row in messages(scenario) if "argv" in row)
     assert isinstance(argv, list)
+    assert argv.count("--no-daemon") == 1
     option = next(arg for arg in argv if arg.startswith("developer_instructions="))
     instructions = json.loads(option.split("=", 1)[1])
     existing, marker, policy = instructions.split("\n\n", 2)

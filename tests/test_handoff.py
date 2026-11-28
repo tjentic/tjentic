@@ -110,6 +110,7 @@ def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
     command = terminal.open_tab.call_args.args[2]
     assert command[2] == "tjentic.workflows.recipient"
     assert command[5] == "codex"
+    assert command.count("--no-daemon") == 1
     assert any(arg.startswith("mcp_servers.tj_watch.command=") for arg in command)
     assert command[-2:] == ["resume", str(RECEIVER)]
     host.create.assert_awaited_once()

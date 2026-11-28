@@ -4,7 +4,7 @@ from pathlib import Path
 from uuid import UUID
 
 from tjentic.errors import TjenticError
-from tjentic.hosts.codex.watch import options
+from tjentic.hosts.codex.options import interactive_options
 from tjentic.hosts.host import Host
 from tjentic.sessions import codex
 from tjentic.sessions.launch import ModelSettings, RecipientLaunch
@@ -73,5 +73,5 @@ async def recipient(
         directory,
         history,
         invocation.settings,
-        (*options(watch, directory), *invocation.arguments),
+        (*interactive_options(watch, directory), *invocation.arguments),
     )

@@ -17,7 +17,7 @@ from uuid import UUID
 
 from tjentic import standards
 from tjentic.errors import TjenticError
-from tjentic.hosts.codex.watch import options
+from tjentic.hosts.codex.options import interactive_options
 from tjentic.hosts.host import Host
 from tjentic.sessions.launch import ModelSettings as ModelSettings
 from tjentic.sessions.lease import Lease, lease
@@ -569,7 +569,7 @@ async def terminal(
         if identity is not None:
             args.append(str(identity))
         with held.terminal(
-            [*command, *options(watch, directory), *args],
+            [*command, *interactive_options(watch, directory), *args],
             Host.CODEX.child_environment(environment),
         ) as process:
             result = await asyncio.to_thread(process.wait)

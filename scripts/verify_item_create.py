@@ -148,7 +148,19 @@ def managed(
 
 def verify(temp: Path, search_path: str, model: Model, boards: Boards) -> None:
     home, fixture = temp / "user", temp / "bin"
-    home.mkdir()
+    # Claude's auto-mode classifier is a second model. Approve only the fixture tool
+    # in its disposable profile so the check can run entirely on loopback.
+    write(
+        home / ".claude" / "settings.json",
+        json.dumps(
+            {
+                "permissions": {
+                    "defaultMode": "default",
+                    "allow": ["mcp__tj_watch__create_item"],
+                }
+            }
+        ),
+    )
     fixture.mkdir()
     source = Path(__file__).resolve().parents[1] / "listener"
     subprocess.run(

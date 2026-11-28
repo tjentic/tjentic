@@ -23,7 +23,7 @@ use crate::domain::{
 const TRACKER: &str = "GitHub";
 const TITLE_LIMIT: usize = 256;
 /// Longest a single GitHub request may run before its outcome is treated as unknown.
-const TIMEOUT: Duration = Duration::from_secs(60);
+const TIMEOUT: Duration = Duration::from_mins(1);
 
 /// The repository is not `owner/name`.
 #[derive(Debug, Error, PartialEq, Eq)]

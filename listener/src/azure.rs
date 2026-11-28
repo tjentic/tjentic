@@ -187,7 +187,7 @@ impl Boards {
                     .root_certs(RootCerts::PlatformVerifier)
                     .build(),
             )
-            .timeout_global(Some(Duration::from_secs(60)))
+            .timeout_global(Some(Duration::from_mins(1)))
             .http_status_as_error(false)
             .max_redirects(0)
             .max_redirects_will_error(false);

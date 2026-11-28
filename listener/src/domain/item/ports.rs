@@ -92,14 +92,10 @@ pub struct FindError {
 
 /// The new item could not be linked to its parent; it remains recorded and the link is retried.
 #[derive(Debug, Error, PartialEq, Eq)]
-#[error("could not link {item} to its parent {parent} in {tracker}: {message}")]
+#[error("could not link it to its parent in {tracker}: {message}")]
 pub struct LinkError {
     /// The tracker.
     pub tracker: &'static str,
-    /// The new item.
-    pub item: Reference,
-    /// Its parent.
-    pub parent: Reference,
     /// What failed.
     pub message: String,
 }

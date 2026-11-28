@@ -84,6 +84,8 @@ class Handler(BaseHTTPRequestHandler):
                 body = gzip.decompress(body)
             case "zstd":
                 body = zstd.decompress(body)
+            case _:
+                pass
         if self.path.partition("?")[0].endswith(("/messages", "/responses")):
             packet = json.loads(body)
             self.server.requests.append(packet)

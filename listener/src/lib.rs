@@ -1,6 +1,8 @@
 //! `TJentic`'s native component: linked-PR waits and their delivery receipts, the native session
 //! store, and recovery of saved Claude and Codex conversations.
 
+/// Azure Boards work items through the Azure DevOps REST API.
+pub mod azure;
 /// Values and transitions shared by the native adapters.
 pub mod domain;
 /// GitHub's closing pull-request links.
@@ -9,6 +11,8 @@ pub mod github;
 pub mod history;
 /// The operating system's process table.
 pub mod processes;
+/// The trackers a project selects for new items.
+pub mod project;
 /// The SQLite repository shared with managed terminal sessions.
 pub mod sqlite;
 /// A project's registered Git worktrees.

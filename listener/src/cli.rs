@@ -1,3 +1,4 @@
+mod items;
 mod recover;
 mod sessions;
 
@@ -65,6 +66,9 @@ enum Action {
     /// Record and query TJ launches, native sessions, tracker links and worktree claims.
     #[command(subcommand)]
     Sessions(sessions::Command),
+    /// Create tracker items once, in the tracker the project selects.
+    #[command(subcommand)]
+    Items(items::Command),
     #[command(flatten)]
     Workflow(Workflow),
 }
@@ -400,6 +404,17 @@ pub(crate) fn run() -> Result<()> {
         Action::Worktree { directory } => describe(&directory),
         Action::Recover(recover) => recover::run(&state()?, &recover, &std::env::current_dir()?),
         Action::Sessions(command) => sessions::run(&state()?, command, chrono::Utc::now()),
+        Action::Items(command) => items::run(
+            &state()?,
+            command,
+            items::Credentials {
+                organization_url: std::env::var("TJ_AZURE_DEVOPS_ORGANIZATION_URL").ok(),
+                azure_pat: std::env::var("AZURE_DEVOPS_EXT_PAT")
+                    .ok()
+                    .filter(|pat| !pat.is_empty()),
+            },
+            &chrono::Utc::now,
+        ),
         Action::Workflow(command) => {
             let state = state()?;
             let python = match args.python {

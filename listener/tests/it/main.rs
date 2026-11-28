@@ -1,15 +1,23 @@
 //! Listener integration tests against native subprocesses and real `SQLite` databases.
 
 #[cfg(test)]
+mod azure;
+#[cfg(test)]
 mod dispatch;
 #[cfg(test)]
+mod github;
+#[cfg(test)]
 mod import;
+#[cfg(test)]
+mod items;
 #[cfg(test)]
 mod migrations;
 #[cfg(test)]
 mod sessions;
 #[cfg(test)]
 mod waits;
+#[cfg(test)]
+mod write_outcomes;
 
 use rusqlite::Connection;
 use std::path::Path;

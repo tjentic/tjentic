@@ -1,0 +1,110 @@
+"""Create tracker items once through the installed listener."""
+
+import subprocess
+from collections.abc import Mapping
+from pathlib import Path
+
+from tjentic.errors import TjenticError
+
+_PROPERTIES: dict[str, object] = {
+    "title": {"type": "string", "minLength": 1},
+    "description": {"type": "string", "description": "Plain text"},
+    "request_id": {
+        "type": "string",
+        "format": "uuid",
+        "description": "A UUID for a separate item with identical content. "
+        "Reuse it on every retry of that item.",
+    },
+    "tracker": {
+        "type": "string",
+        "description": "The project's name for the destination, "
+        "when it selects several",
+    },
+    "fields": {
+        "type": "object",
+        "additionalProperties": {"type": "string"},
+        "description": "Values for fields the destination requires",
+    },
+    "parent": {
+        "type": "string",
+        "description": "The item to create this one under: "
+        "an id, #id, URL or provider:scope:id",
+    },
+}
+
+CREATE_TOOL = {
+    "name": "create_item",
+    "description": (
+        "Create one tracker item when the user asks for a new issue or work item. "
+        "It goes to the GitHub repository or Azure Boards project that this "
+        "project selects in .tjentic/tracker.toml. Repeating the same request "
+        "returns its recorded result. If a write was interrupted, the tool "
+        "reports how to check its outcome before retrying."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": _PROPERTIES,
+        "required": ["title"],
+        "additionalProperties": False,
+    },
+}
+
+
+def _text(request: Mapping[str, object], name: str) -> str | None:
+    value = request.get(name)
+    if value is not None and not isinstance(value, str):
+        raise TjenticError(f"Expected text for {name}.")
+    return value
+
+
+def create_arguments(
+    directory: Path, request: Mapping[str, object]
+) -> tuple[list[str], str]:
+    """The listener's create arguments for a tool request, and its description.
+
+    Values use the `--name=value` form so text starting with `-` stays a value.
+    """
+    unknown = set(request) - set(_PROPERTIES)
+    if unknown:
+        raise TjenticError(f"Unknown item properties: {', '.join(sorted(unknown))}.")
+    title = _text(request, "title")
+    if title is None:
+        raise TjenticError("An item needs a title.")
+    arguments = [
+        "items",
+        "create",
+        f"--directory={directory}",
+        f"--title={title}",
+        "--description-file=-",
+    ]
+    for name in ("tracker", "parent", "request_id"):
+        value = _text(request, name)
+        if value is not None:
+            arguments.append(f"--{name.replace('_', '-')}={value}")
+    fields = request.get("fields", {})
+    if not isinstance(fields, Mapping):
+        raise TjenticError("Expected fields as names and text values.")
+    for name, value in fields.items():
+        if not isinstance(name, str) or not isinstance(value, str):
+            raise TjenticError("Expected fields as names and text values.")
+        arguments.append(f"--field={name}={value}")
+    return arguments, _text(request, "description") or ""
+
+
+def create(
+    listener: Path, state: Path, directory: Path, request: Mapping[str, object]
+) -> str:
+    """Create the requested item, returning the listener's JSON account of it."""
+    arguments, description = create_arguments(directory, request)
+    result = subprocess.run(
+        [listener, "--state", state, *arguments],
+        # A pipe, never the caller's stdin: the tool server reads its requests there.
+        input=description,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    if result.returncode:
+        raise TjenticError(result.stderr.strip() or "TJ listener exited.")
+    return result.stdout.strip()

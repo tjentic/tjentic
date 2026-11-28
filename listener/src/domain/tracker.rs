@@ -32,6 +32,67 @@ impl Provider {
     }
 }
 
+/// An Azure DevOps Server collection or an Azure DevOps Services organization URL.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Collection(Url);
+
+impl Collection {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        let mut url = Url::parse(text).ok()?;
+        if !matches!(url.scheme(), "https" | "http")
+            || !url.has_host()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return None;
+        }
+        while url.path().len() > 1 && url.path().ends_with('/') {
+            url.path_segments_mut().ok()?.pop_if_empty();
+        }
+        Some(Self(url))
+    }
+
+    pub(crate) fn url(&self) -> &Url {
+        &self.0
+    }
+
+    fn cloud_organization(&self) -> Option<&str> {
+        let url = self.url();
+        if url.scheme() != "https" || url.port().is_some() {
+            return None;
+        }
+        let host = url.host_str()?;
+        if host == "dev.azure.com" {
+            let org = url.path().strip_prefix('/')?;
+            return (!org.is_empty() && !org.contains('/')).then_some(org);
+        }
+        let org = host.strip_suffix(".visualstudio.com")?;
+        (url.path() == "/" && !org.is_empty() && !org.contains('.')).then_some(org)
+    }
+
+    pub(crate) fn is_cloud(&self, organization: &str) -> bool {
+        self.cloud_organization()
+            .is_some_and(|org| org.eq_ignore_ascii_case(organization))
+    }
+
+    fn work_item_id<'a>(&self, item: &'a Url) -> Option<&'a str> {
+        if self.0.origin() != item.origin() {
+            return None;
+        }
+        let suffix = item
+            .path()
+            .strip_prefix(self.0.path().trim_end_matches('/'))?
+            .strip_prefix('/')?;
+        let segments: Vec<_> = suffix.split('/').collect();
+        match segments.as_slice() {
+            ["_workitems", "edit", id] | [_, "_workitems", "edit", id] => Some(id),
+            _ => None,
+        }
+    }
+}
+
 /// Where a provider's ids are unique, or the scheme of a generic URL reference.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Scope(String);
@@ -69,6 +130,27 @@ impl Selection {
             provider: reference.provider,
             scope: reference.scope,
         })
+    }
+
+    /// The selected tracker.
+    pub fn provider(&self) -> &Provider {
+        &self.provider
+    }
+
+    /// Where the selected tracker's ids are unique.
+    pub fn scope(&self) -> &Scope {
+        &self.scope
+    }
+
+    /// Whether a reference names an item in this tracker scope.
+    pub fn contains(&self, item: &Reference) -> bool {
+        item.provider == self.provider && item.scope == self.scope
+    }
+}
+
+impl fmt::Display for Selection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}", self.provider.as_str(), self.scope.as_str())
     }
 }
 
@@ -127,7 +209,15 @@ impl Reference {
     /// Build a reference from its stored fields, canonicalising known providers.
     pub fn new(provider: &str, scope: &str, native_id: &str) -> Result<Self, ParseError> {
         let provider = Provider::parse(provider).map_err(ParseError::Provider)?;
-        let scope = if provider.is_known() {
+        let collection = (provider.as_str() == Provider::AZURE_DEVOPS && is_network_url(scope))
+            .then(|| Collection::parse(scope))
+            .flatten();
+        let scope = if let Some(collection) = &collection {
+            collection.cloud_organization().map_or_else(
+                || collection.url().as_str().to_owned(),
+                |org| format!("dev.azure.com/{}", org.to_ascii_lowercase()),
+            )
+        } else if provider.is_known() {
             scope.to_ascii_lowercase()
         } else {
             scope.to_owned()
@@ -147,7 +237,10 @@ impl Reference {
             let segments = scope.as_str().split('/').filter(|s| !s.is_empty()).count();
             let shaped = match provider.as_str() {
                 Provider::GITHUB => scope.as_str().starts_with("github.com/") && segments == 3,
-                _ => scope.as_str().starts_with("dev.azure.com/") && segments == 2,
+                _ => {
+                    collection.is_some()
+                        || (scope.as_str().starts_with("dev.azure.com/") && segments == 2)
+                }
             };
             if !shaped {
                 return Err(ParseError::ScopeShape {
@@ -174,7 +267,15 @@ impl Reference {
             return Self::new(tracker.provider.as_str(), tracker.scope.as_str(), bare);
         }
         if is_network_url(text) {
-            return parse_url(text);
+            let url = Url::parse(text).map_err(ParseError::Url)?;
+            if let Some(selection) = tracker
+                && selection.provider.as_str() == Provider::AZURE_DEVOPS
+                && let Some(collection) = Collection::parse(selection.scope.as_str())
+                && let Some(id) = collection.work_item_id(&url)
+            {
+                return Self::new(Provider::AZURE_DEVOPS, selection.scope.as_str(), id);
+            }
+            return parse_url(&url);
         }
         if let Some(url) = text.strip_prefix("url:")
             && is_network_url(url)
@@ -189,7 +290,7 @@ impl Reference {
             return Self::new(provider, scope, id);
         }
         if text.contains(':') && !text.starts_with("url:") {
-            return parse_url(text);
+            return parse_url(&Url::parse(text).map_err(ParseError::Url)?);
         }
         Err(ParseError::Unrecognised(text.to_owned()))
     }
@@ -222,9 +323,9 @@ impl fmt::Display for Reference {
     }
 }
 
-fn parse_url(text: &str) -> Result<Reference, ParseError> {
-    let url = Url::parse(text).map_err(ParseError::Url)?;
+fn parse_url(url: &Url) -> Result<Reference, ParseError> {
     let segments: Vec<&str> = url.path().split('/').filter(|s| !s.is_empty()).collect();
+    let azure_cloud = url.scheme() == "https" && url.port().is_none();
     match (url.host_str().unwrap_or_default(), segments.as_slice()) {
         ("github.com", [owner, repo, "issues" | "pull", id, ..]) => {
             Reference::new(Provider::GITHUB, &format!("github.com/{owner}/{repo}"), id)
@@ -232,8 +333,15 @@ fn parse_url(text: &str) -> Result<Reference, ParseError> {
         (
             "dev.azure.com",
             [org, "_workitems", "edit", id, ..] | [org, _, "_workitems", "edit", id, ..],
-        ) => Reference::new(Provider::AZURE_DEVOPS, &format!("dev.azure.com/{org}"), id),
-        (host, [.., "_workitems", "edit", id]) if host.ends_with(".visualstudio.com") => {
+        ) if azure_cloud => {
+            Reference::new(Provider::AZURE_DEVOPS, &format!("dev.azure.com/{org}"), id)
+        }
+        (host, [.., "_workitems", "edit", id])
+            if azure_cloud
+                && host
+                    .strip_suffix(".visualstudio.com")
+                    .is_some_and(|org| !org.is_empty() && !org.contains('.')) =>
+        {
             let org = host.trim_end_matches(".visualstudio.com");
             Reference::new(Provider::AZURE_DEVOPS, &format!("dev.azure.com/{org}"), id)
         }
@@ -345,6 +453,51 @@ mod tests {
                 reference
             );
             assert_eq!(Reference::new("url", scheme, remainder).unwrap(), reference);
+        }
+    }
+
+    #[test]
+    fn azure_server_references_keep_the_collection_authority_and_path() {
+        let scope = "https://tfs.example:8443/tfs/Contoso";
+        let tracker = Selection::new(Provider::AZURE_DEVOPS, scope).unwrap();
+        let item = Reference::parse("42", Some(&tracker)).unwrap();
+        let explicit = format!("azure-devops:{scope}:42");
+        assert_eq!(item.to_string(), explicit);
+        assert_eq!(Reference::parse(&explicit, None).unwrap(), item);
+        let local = format!("{scope}/Project/_workitems/edit/42");
+        assert_eq!(Reference::parse(&local, Some(&tracker)).unwrap(), item);
+        for cloud in [
+            "https://dev.azure.com/Contoso",
+            "https://contoso.visualstudio.com",
+        ] {
+            assert_eq!(
+                Reference::new(Provider::AZURE_DEVOPS, cloud, "42")
+                    .unwrap()
+                    .to_string(),
+                "azure-devops:dev.azure.com/contoso:42"
+            );
+        }
+        let custom_port = "https://dev.azure.com:8443/Contoso/Project/_workitems/edit/42";
+        assert_eq!(
+            Reference::parse(custom_port, None)
+                .unwrap()
+                .provider()
+                .as_str(),
+            Provider::URL
+        );
+        for other in [
+            "https://other.example:8443/tfs/Contoso",
+            "https://tfs.example/tfs/Contoso",
+            "https://tfs.example:8443/tfs/contoso",
+            "https://tfs.example:8443/other/Contoso",
+            "http://tfs.example:8443/tfs/Contoso",
+        ] {
+            assert_ne!(
+                Reference::new(Provider::AZURE_DEVOPS, other, "42").unwrap(),
+                item
+            );
+            let url = format!("{other}/Project/_workitems/edit/42");
+            assert_ne!(Reference::parse(&url, Some(&tracker)).unwrap(), item);
         }
     }
 

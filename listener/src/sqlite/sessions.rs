@@ -193,7 +193,7 @@ pub(super) fn invalid(
     }
 }
 
-fn time(field: &'static str, text: &str) -> Result<DateTime<Utc>, ReadError> {
+pub(super) fn time(field: &'static str, text: &str) -> Result<DateTime<Utc>, ReadError> {
     DateTime::parse_from_rfc3339(text)
         .map(|time| time.with_timezone(&Utc))
         .map_err(|e| invalid(field, e))
@@ -277,11 +277,15 @@ fn title(text: Option<String>) -> Result<Option<Title>, ReadError> {
         .transpose()
 }
 
-fn reference(provider: &str, scope: &str, native_id: &str) -> Result<Reference, ReadError> {
+pub(super) fn reference(
+    provider: &str,
+    scope: &str,
+    native_id: &str,
+) -> Result<Reference, ReadError> {
     Reference::new(provider, scope, native_id).map_err(|e| invalid("tracker reference", e))
 }
 
-fn reference_id(db: &Connection, item: &Reference) -> Result<i64, StorageError> {
+pub(super) fn reference_id(db: &Connection, item: &Reference) -> Result<i64, StorageError> {
     Ok(db.query_row(
         "INSERT INTO tracker_references(provider,scope,native_id) VALUES(?,?,?)
          ON CONFLICT(provider,scope,native_id) DO UPDATE SET provider=excluded.provider

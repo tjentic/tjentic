@@ -345,9 +345,9 @@ pub struct Request {
 
 impl Request {
     /// A new request that has not contacted the tracker.
-    pub fn new(destination: Destination, draft: Draft, now: DateTime<Utc>) -> Self {
+    pub fn new(id: RequestId, destination: Destination, draft: Draft, now: DateTime<Utc>) -> Self {
         Self {
-            id: RequestId::of(&destination, &draft),
+            id,
             destination,
             draft,
             requested_at: now,
@@ -355,15 +355,16 @@ impl Request {
         }
     }
 
-    /// Rebuild a stored request. Its id is recomputed from the stored content.
+    /// Rebuild a request with the identity assigned before its first tracker write.
     pub fn restore(
+        id: RequestId,
         destination: Destination,
         draft: Draft,
         requested_at: DateTime<Utc>,
         progress: Progress,
     ) -> Self {
         Self {
-            id: RequestId::of(&destination, &draft),
+            id,
             destination,
             draft,
             requested_at,
@@ -595,9 +596,20 @@ mod tests {
         assert!(FieldName::parse("a=b").is_err());
     }
 
+    fn request(parent: Option<&str>) -> Request {
+        let draft = draft(parent);
+        let destination = destination();
+        Request::new(
+            RequestId::of(&destination, &draft),
+            destination,
+            draft,
+            now(),
+        )
+    }
+
     #[test]
     fn an_attempt_is_recorded_before_its_outcome_and_a_refusal_allows_another() {
-        let mut request = Request::new(destination(), draft(None), now());
+        let mut request = request(None);
         request.attempt(now()).unwrap();
         assert!(request.attempt(now()).is_err());
         request.refused("HTTP 403").unwrap();
@@ -629,11 +641,7 @@ mod tests {
 
     #[test]
     fn a_parent_keeps_the_request_open_until_it_is_linked() {
-        let mut request = Request::new(
-            destination(),
-            draft(Some("github:github.com/paper/widget:1")),
-            now(),
-        );
+        let mut request = request(Some("github:github.com/paper/widget:1"));
         request.attempt(now()).unwrap();
         request.created(item("9")).unwrap();
         request.stalled("HTTP 502").unwrap();
@@ -650,7 +658,7 @@ mod tests {
 
     #[test]
     fn an_item_outside_the_destination_scope_is_never_recorded() {
-        let mut request = Request::new(destination(), draft(None), now());
+        let mut request = request(None);
         let elsewhere = Created::new(
             Reference::new("github", "github.com/paper/other", "3").unwrap(),
             None,

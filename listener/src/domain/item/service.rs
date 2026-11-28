@@ -110,6 +110,9 @@ pub enum CreateError {
     /// The draft does not meet the destination's rules; nothing was recorded or sent.
     #[error(transparent)]
     Check(#[from] CheckError),
+    /// The caller reused a request ID for a different destination or draft.
+    #[error("item request {0} already identifies a different destination or draft")]
+    ConflictingRequest(RequestId),
     /// The request record could not be read or written.
     #[error(transparent)]
     Store(#[from] StoreError),
@@ -165,16 +168,20 @@ pub fn create<R: Requests, T: Tracker>(
     requests: &mut R,
     tracker: &T,
     draft: Draft,
+    request_id: Option<RequestId>,
     clock: &dyn Fn() -> DateTime<Utc>,
 ) -> Result<Outcome, CreateError> {
     tracker.check(&draft)?;
     let destination = tracker.destination().clone();
-    let id = RequestId::of(&destination, &draft);
+    let id = request_id.unwrap_or_else(|| RequestId::of(&destination, &draft));
     let _guard = requests.exclusive()?;
     let (mut request, mut source) = match requests.request(id)? {
+        Some(request) if request.destination() != &destination || request.draft() != &draft => {
+            return Err(CreateError::ConflictingRequest(id));
+        }
         Some(request) => (request, Source::Recorded),
         None => {
-            let request = Request::new(destination, draft, clock());
+            let request = Request::new(id, destination, draft, clock());
             requests.record(&request)?;
             (request, Source::Created)
         }
@@ -281,6 +288,9 @@ pub enum ResolveError {
         /// The request that recorded it.
         owner: RequestId,
     },
+    /// The caller reused a request ID for a different destination or draft.
+    #[error("item request {0} already identifies a different destination or draft")]
+    ConflictingRequest(RequestId),
     /// The request record could not be read or written.
     #[error(transparent)]
     Store(#[from] StoreError),

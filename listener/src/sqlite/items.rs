@@ -19,13 +19,6 @@ use crate::domain::{
     tracker::{Reference, Selection},
 };
 
-/// A stored request's content no longer produces its id.
-#[derive(Debug, Error)]
-#[error("stored item request {stored} does not match its content")]
-pub struct IdentityError {
-    stored: String,
-}
-
 /// A stored request has an inconsistent state.
 #[derive(Debug, Error)]
 #[error("stored item request has an inconsistent state `{0}`")]
@@ -111,17 +104,14 @@ fn read(row: &Row<'_>) -> Result<Request, ReadError> {
         ("complete", None, Some(item)) => Progress::Complete { item },
         _ => return Err(invalid("item state", ProgressError(state))),
     };
-    let request = Request::restore(
+    let id = RequestId::parse(&get("id")?).map_err(|error| invalid("request ID", error))?;
+    Ok(Request::restore(
+        id,
         destination,
         draft,
         time("requested_at", &get("requested_at")?)?,
         progress,
-    );
-    let stored = get("id")?;
-    if request.id().to_string() != stored {
-        return Err(invalid("item request", IdentityError { stored }));
-    }
-    Ok(request)
+    ))
 }
 
 impl Store {

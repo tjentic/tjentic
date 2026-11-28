@@ -8,15 +8,19 @@ import gzip
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 import threading
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from uuid import uuid4
 
 from compression import zstd
 from native_hosts.process import run
 from native_hosts.registry import Client, Fixture
 from native_project_switches import verify_project_switches
+from native_terminal import expect_refusal, submit
 
 PROMPT = "Verify the project's startup standards."
 
@@ -43,11 +47,30 @@ def occurrences(value: object, text: str) -> int:
     return 0
 
 
+def is_user_request(packet: object, field: str, prompt: str) -> bool:
+    if not isinstance(packet, dict):
+        return False
+    # Titles can quote the prompt. Only a complete user text block starts the test turn.
+    for message in packet.get(field, []):
+        if not isinstance(message, dict) or message.get("role") != "user":
+            continue
+        content = message.get("content", [])
+        if content == prompt or any(
+            isinstance(part, dict) and part.get("text") == prompt for part in content
+        ):
+            return True
+    return False
+
+
 class Capture(ThreadingHTTPServer):
     """Capture only model requests and stop each CLI before it can take any action."""
 
     def __init__(self) -> None:
         self.requests: list[object] = []
+        self.prompt = ""
+        self.field = ""
+        self.first: object = None
+        self.received = threading.Event()
         super().__init__(("127.0.0.1", 0), Handler)
 
 
@@ -62,7 +85,13 @@ class Handler(BaseHTTPRequestHandler):
             case "zstd":
                 body = zstd.decompress(body)
         if self.path.partition("?")[0].endswith(("/messages", "/responses")):
-            self.server.requests.append(json.loads(body))
+            packet = json.loads(body)
+            self.server.requests.append(packet)
+            if self.server.first is None and is_user_request(
+                packet, self.server.field, self.server.prompt
+            ):
+                self.server.first = packet
+                self.server.received.set()
         self.send_response(400)
         self.end_headers()
         self.wfile.write(b'{"error":{"message":"end of local test"}}')
@@ -78,19 +107,18 @@ def check_request(
     excluded: dict[str, str] | None = None,
 ) -> None:
     server.requests.clear()
-    response = run(project, env, *host.prompt_command(PROMPT), check=False)
-    packets = [packet for packet in server.requests if occurrences(packet, PROMPT)]
-    if not packets:
-        raise RuntimeError(
-            f"{host.name} sent no user request from {project.name}: {response.stderr}"
-        )
-    counts = {name: occurrences(packets[0], rule) for name, rule in rules.items()}
+    server.field = host.messages_field
+    server.prompt = f"{PROMPT} {uuid4().hex}"
+    server.first = None
+    server.received.clear()
+    submit(host, project, env, server.prompt, server.received)
+    counts = {name: occurrences(server.first, rule) for name, rule in rules.items()}
     if any(count != expected for count in counts.values()):
         raise AssertionError(
             f"{project.name} {host.name}: expected {expected} copies, got {counts}"
         )
     for name, rule in (excluded or {}).items():
-        if occurrences(packets[0], rule):
+        if occurrences(server.first, rule):
             raise AssertionError(
                 f"{project.name} {host.name}: unexpected rule from {name}"
             )
@@ -98,6 +126,23 @@ def check_request(
         f"{host.name} in {project.name}: {len(rules)} rules, {expected} copies each, "
         f"{len(excluded or {})} other rules absent"
     )
+
+
+def check_blocked(
+    host: Fixture,
+    project: Path,
+    env: dict[str, str],
+    server: Capture,
+    result: subprocess.CompletedProcess[str],
+) -> None:
+    if not result.returncode or not result.stderr.strip():
+        raise AssertionError(f"{host.name} accepted the incomplete installation")
+    server.requests.clear()
+    expect_refusal(host, project, env, result.stderr)
+    if server.requests:
+        raise AssertionError(
+            f"tj {host.name} contacted the model during a blocked launch"
+        )
 
 
 def verify(root: Path, temp: Path, server: Capture, search_path: str) -> None:
@@ -160,10 +205,12 @@ def verify(root: Path, temp: Path, server: Capture, search_path: str) -> None:
             check_request(host, control, env, server, {"AGENTS.md": rationale}, 0)
             continue
         command = ("tj", "plugins", "check", "--host", host.name)
-        if run(project, env, *command, check=False).returncode == 0:
-            raise AssertionError(f"{host.name} accepted missing standards")
+        status = run(project, env, *command, check=False)
+        check_blocked(host, project, env, server, status)
         run(project, env, "tj", "plugins", "update", "--host", host.name)
-        authorized = host.authorize(project, env)
+        authorized = host.authorize(
+            project, env, partial(check_blocked, host, project, env, server)
+        )
         run(project, env, *command)
         rules = json.loads(publisher_reference(project, env, host.name))
         if rules and not authorized:
@@ -187,6 +234,7 @@ def verify(root: Path, temp: Path, server: Capture, search_path: str) -> None:
         project_rules,
         hosts,
         check_request,
+        check_blocked=check_blocked,
     )
 
 

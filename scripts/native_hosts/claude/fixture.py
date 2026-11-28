@@ -4,9 +4,11 @@ import json
 from pathlib import Path
 
 from native_hosts.process import run, write
-from native_hosts.registry import Client, Damage, Project
+from native_hosts.registry import BlockedLaunch, Client, Damage, Project
 
 name = Client.CLAUDE
+prompt_marker = "\N{HEAVY RIGHT-POINTING ANGLE QUOTATION MARK ORNAMENT}"
+messages_field = "messages"
 
 
 def profile_record(env: dict[str, str]) -> Path:
@@ -28,7 +30,20 @@ def configure(home: Path, url: str, env: dict[str, str]) -> None:
 
 
 def trust_projects(env: dict[str, str], *projects: Path) -> None:
-    """Claude accepts its project-scoped install in this noninteractive profile."""
+    # Register this batch of fixture roots before launching its native terminals.
+    profile = Path(env["CLAUDE_CONFIG_DIR"]) / ".claude.json"
+    settings = (
+        json.loads(profile.read_text(encoding="utf-8")) if profile.exists() else {}
+    )
+    settings.update(
+        hasCompletedOnboarding=True,
+        theme="dark",
+        customApiKeyResponses={"approved": [env["ANTHROPIC_API_KEY"][-20:]]},
+    )
+    trusted = settings.setdefault("projects", {})
+    for project in projects:
+        trusted.setdefault(str(project), {})["hasTrustDialogAccepted"] = True
+    write(profile, json.dumps(settings))
 
 
 def select(case: Project, publisher: Path, external_url: str | None) -> None:
@@ -50,11 +65,9 @@ def select(case: Project, publisher: Path, external_url: str | None) -> None:
     write(case.root / ".claude/settings.json", json.dumps(settings))
 
 
-def prompt_command(prompt: str) -> list[str]:
-    return ["claude", "-p", "--model", "claude-sonnet-4-5", "--max-turns", "1", prompt]
-
-
-def authorize(project: Path, env: dict[str, str]) -> bool:
+def authorize(
+    project: Path, env: dict[str, str], on_blocked: BlockedLaunch | None = None
+) -> bool:
     """Claude enables the selected hooks with its native project install."""
     return True
 

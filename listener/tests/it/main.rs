@@ -12,6 +12,8 @@ mod migrations;
 mod sessions;
 #[cfg(test)]
 mod waits;
+#[cfg(test)]
+mod write_outcomes;
 
 use rusqlite::Connection;
 use std::path::Path;

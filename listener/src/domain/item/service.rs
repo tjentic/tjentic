@@ -8,10 +8,6 @@ use super::{
     ports::{CheckError, FindError, LinkError, Requests, SendError, StoreError, Tracker},
 };
 
-/// How long after an interrupted attempt started the tracker may still create its item. Until
-/// then, finding no matching item cannot establish that the attempt created nothing.
-pub const SETTLE: TimeDelta = TimeDelta::minutes(3);
-
 /// How far before an attempt the tracker is searched, for a tracker clock behind this machine's.
 pub const SKEW: TimeDelta = TimeDelta::minutes(5);
 
@@ -22,8 +18,6 @@ pub enum Source {
     Created,
     /// An earlier call had already recorded it.
     Recorded,
-    /// The tracker's records showed that an interrupted attempt created it.
-    Recovered,
 }
 
 impl Source {
@@ -32,7 +26,6 @@ impl Source {
         match self {
             Self::Created => "created",
             Self::Recorded => "recorded",
-            Self::Recovered => "recovered",
         }
     }
 }
@@ -49,18 +42,13 @@ pub struct Outcome {
 /// Why an attempt's outcome could not be established.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Unresolved {
-    /// No matching item exists yet, but the interrupted attempt could still create one.
-    Settling {
+    /// Inspect the tracker to decide which item this attempt created, if any.
+    Inspect {
         /// When the attempt started.
         attempted: DateTime<Utc>,
-        /// When finding nothing will establish that the attempt created nothing.
-        retry_after: DateTime<Utc>,
         /// What interrupted it.
         detail: Option<String>,
-    },
-    /// Several items match the request.
-    Ambiguous {
-        /// The matching items no other request recorded.
+        /// Items with matching content that no other request has recorded.
         candidates: Vec<Created>,
     },
     /// The tracker could not be searched.
@@ -70,34 +58,26 @@ pub enum Unresolved {
 impl fmt::Display for Unresolved {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Settling {
+            Self::Inspect {
                 attempted,
-                retry_after,
                 detail,
+                candidates,
             } => {
-                write!(
-                    f,
-                    "an attempt at {attempted} may still create the item and no matching item exists yet; retry after {retry_after}"
-                )?;
+                write!(f, "the outcome of the attempt at {attempted} is unknown")?;
                 if let Some(detail) = detail {
                     write!(f, " ({detail})")?;
                 }
+                if candidates.is_empty() {
+                    return write!(f, ". No matching items were found");
+                }
+                write!(f, ". Inspect")?;
+                for item in candidates {
+                    write!(f, " {}", item.reference())?;
+                    if let Some(url) = item.url() {
+                        write!(f, " <{url}>")?;
+                    }
+                }
                 Ok(())
-            }
-            Self::Ambiguous { candidates } => {
-                let found: Vec<String> = candidates
-                    .iter()
-                    .map(|item| match item.url() {
-                        Some(url) => format!("{} <{url}>", item.reference()),
-                        None => item.reference().to_string(),
-                    })
-                    .collect();
-                write!(
-                    f,
-                    "{} items match the request: {}",
-                    found.len(),
-                    found.join(", ")
-                )
             }
             Self::Search(error) => error.fmt(f),
         }
@@ -148,22 +128,12 @@ pub enum CreateError {
     },
 }
 
-fn record_item<R: Requests>(
-    requests: &mut R,
-    request: &mut Request,
-    item: Created,
-) -> Result<(), CreateError> {
-    request.created(item)?;
-    requests.record(request)?;
-    Ok(())
-}
-
-/// Create the draft at the tracker's destination exactly once.
+/// Create the draft at the tracker's destination and retain an interrupted attempt for resolution.
 ///
 /// The request is recorded before the tracker is contacted, and the returned reference before
 /// any later step. Repeating the same request, from a restart or another caller, waits for any
 /// caller already working on it, then returns the recorded item, finishes a remaining step, or
-/// establishes an interrupted attempt's outcome from the tracker's records before sending again.
+/// reports matching items for inspection. Only an explicit resolution can settle an unknown write.
 pub fn create<R: Requests, T: Tracker>(
     requests: &mut R,
     tracker: &T,
@@ -193,7 +163,10 @@ pub fn create<R: Requests, T: Tracker>(
                 requests.record(&request)?;
                 source = Source::Created;
                 match tracker.create(request.draft()) {
-                    Ok(item) => record_item(requests, &mut request, item)?,
+                    Ok(item) => {
+                        request.created(item)?;
+                        requests.record(&request)?;
+                    }
                     Err(error @ SendError::Unknown { .. }) => {
                         // Keep the attempt; the next pass consults the tracker's records.
                         request.interrupted(&error.to_string())?;
@@ -226,24 +199,11 @@ pub fn create<R: Requests, T: Tracker>(
                         candidates.push(item);
                     }
                 }
-                match candidates.len() {
-                    1 => {
-                        record_item(requests, &mut request, candidates.remove(0))?;
-                        source = Source::Recovered;
-                    }
-                    0 if clock() >= at + SETTLE => {
-                        request.absent()?;
-                        requests.record(&request)?;
-                    }
-                    0 => {
-                        return Err(unresolved(Unresolved::Settling {
-                            attempted: at,
-                            retry_after: at + SETTLE,
-                            detail,
-                        }));
-                    }
-                    _ => return Err(unresolved(Unresolved::Ambiguous { candidates })),
-                }
+                return Err(unresolved(Unresolved::Inspect {
+                    attempted: at,
+                    detail,
+                    candidates,
+                }));
             }
             Progress::Created { item, .. } => {
                 if let Some(parent) = request.draft().parent().cloned() {

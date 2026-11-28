@@ -24,11 +24,13 @@ jobs:
       - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
           version: "0.13.7"
-      - name: Check contributor instructions and migration plan
+      - name: Check the tracked migration handoff in the checkout
         run: |
-          git grep -q '^@AGENTS[.]md$' HEAD -- CLAUDE.md
-          test -s AGENTS.md
-          test -s plans/migration/PLAN.md
+          git grep -Fqx '@AGENTS.md' HEAD -- CLAUDE.md
+          git grep -Fq '(plans/migration/PLAN.md#current-checkpoint)' HEAD -- AGENTS.md
+          git grep -Fqx '## Current checkpoint' HEAD -- plans/migration/PLAN.md
+          git grep -Fq '(SOURCES.md)' HEAD -- plans/migration/PLAN.md
+          git grep -q '^# ' HEAD -- plans/migration/SOURCES.md
       - run: uv sync --locked
       - run: uv run --locked ruff format --check
       - run: uv run --locked ruff check

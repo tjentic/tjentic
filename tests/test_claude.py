@@ -260,7 +260,11 @@ def test_wrong_live_receipt_stops_the_child_and_releases_the_offer(
         assert db.execute("SELECT 1 FROM recipient_launches").fetchone() is None
 
 
-@pytest.mark.skipif(not hasattr(signal, "SIGHUP"), reason="POSIX tab hang-up")
+# Windows has no SIGHUP, and its type stubs say so.
+HANG_UP: int | None = getattr(signal, "SIGHUP", None)
+
+
+@pytest.mark.skipif(HANG_UP is None, reason="POSIX tab hang-up")
 def test_closing_the_tab_still_records_that_the_terminal_ran(
     tmp_path: Path, private_state: Path
 ) -> None:
@@ -292,7 +296,8 @@ def test_closing_the_tab_still_records_that_the_terminal_ran(
         timeout=60,
         check=False,
     )
-    assert result.returncode == 128 + signal.SIGHUP, result.stderr
+    assert HANG_UP is not None
+    assert result.returncode == 128 + HANG_UP, result.stderr
     with sqlite3.connect(state / "workflows.sqlite3") as db:
         ended = db.execute("SELECT end_reason FROM launches").fetchall()
     assert ended == [("closed",)]

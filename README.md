@@ -5,7 +5,7 @@ TJentic opens Claude Code and Codex in your terminal. You can resume a conversat
 With TJentic and your preferred native CLI installed, run `tj claude` or `tj codex` from your project. The native session opens in that directory with TJentic's workflow tools.
 
 - [Install TJentic and open or resume a session](docs/sessions/README.md)
-- [Find a past Codex conversation](docs/sessions/README.md#find-a-past-codex-conversation)
+- [Find and resume a past conversation](docs/sessions/README.md#find-a-past-conversation)
 - [Run a local check or hand off a task](docs/workflows/README.md)
 - [Wait for a linked pull request](docs/workflows/README.md#wait-for-a-linked-pull-request)
 - [Set up contributor plugins](docs/project-standards/README.md)

@@ -1,0 +1,94 @@
+# Session store and recovery
+
+This record covers the move of TJ Agents' Agent Store and session recovery into TJentic. It compares the whole of [`tj-agents/agent-store` at `e74cf48`](https://github.com/tj-agents/agent-store/tree/e74cf48e45b24ef165f7281a984d60cfe8204032) (0.6.1), its callers in [`tj-agents/agent` at `fe0b3cb`](https://github.com/tj-agents/agent/tree/fe0b3cb82693e2b231f9cb0dbdc505db8ef32a9) and the recovery code in [`tj-agents/cli` at `7d650f8`](https://github.com/tj-agents/cli/tree/7d650f875704613e5296f35af9c7c680752ec85b) with TJentic `main` at `a3a440b`. The [migration plan](PLAN.md#current-checkpoint) holds the checkpoint.
+
+## Standards evidence
+
+Before the first edit in each language, this session had received the checkout-selected publishers in full: Rust [`rust-standards@35878ff`](https://github.com/tjentic/rust-standards/tree/35878ff95e48b7677e54f59e14e23049e54897ec) (all eight conventions at session start, plus the adoption and generator documents read through `rust:conventions`) and Python [`python-standards@d052afb`](https://github.com/tjentic/python-standards/tree/d052afb82f6a400efe81d96dbced98f3ca985156) (all twelve conventions at session start). The pinned `check-python-standards` passes on the branch. The branch also selects [`agent-standards@c1c087c`](https://github.com/tjentic/agent-standards/tree/c1c087c8e2fb4c8d6da12a86213957db4f57da66) (also proposed alone in [PR #10](https://github.com/tjentic/tjentic/pull/10)) after research was delegated without choosing a capability lane. It was not loaded while this work was authored.
+
+## One owner for each operation
+
+The Rust `tj-listener` binary now owns the session store, the legacy import and conversation discovery, as it already owned the workflow database schema. Python keeps the terminal. Every TJ-opened or TJ-recovered terminal runs through one managed launcher per host.
+
+| Operation | Single implementation |
+| --- | --- |
+| Schema and its upgrade, with a pre-upgrade copy | `listener/src/sqlite.rs` (`Store::open`, schema 3 in `sqlite/003-sessions.sql`) |
+| Record a launch, bind or take over its session, refuse a live duplicate | `Store::open_launch` (`tj-listener sessions open`), used by `tj claude`, `tj codex` and `tj recover --resume` |
+| Bind a new Codex thread once it exists; end a launch | `Store::bind_launch`, `Store::end_launch` |
+| Link a session to a tracker item; list links | `Store::link`, `Store::linked`, `Store::items` (`tj sessions …`) |
+| Claim, release and list worktrees | `Store::claim`, `Store::release`, `Store::claims` |
+| Import an Agent Store database | `Store::import_legacy` (`tj sessions import`) |
+| List, search and resolve saved conversations | `listener/src/history/{claude,codex}.rs` and `tj-listener recover` |
+| Start the native host in the recorded directory | `tjentic.sessions.lease.lease`, then the host's launcher in `sessions/claude.py` and `sessions/codex.py` |
+
+The Python `Codex.search`, `Workspace` and raw `codex resume --no-daemon` path were removed with this change. Python's Codex app-server client remains for workflow turns and writer acquisition.
+
+## Kept, redesigned and retired
+
+| Agent Store capability | Decision | Reason |
+| --- | --- | --- |
+| Provider-scoped tracker references (`provider:scope:id`, GitHub and Azure URL parsing, opaque URLs, any lowercase provider) | **Kept** as `domain::tracker::Reference` with every legacy parsing test | Tracker selection stays explicit. Remote item creation (a later task) will reuse it. `RepositoryScope::from_remote_url` was **retired**: no caller remains, and a Git remote must not choose the tracker ([agent-store#26](https://github.com/tj-agents/agent-store/pull/26)). |
+| Sessions and tracker items independent, many-to-many links with an advisory role | **Kept** | A session can exist with no item and an item with no session. Relinking changes only the role. |
+| Session host | **Redesigned** to the closed set Claude and Codex, native id a UUID | TJentic supports these two hosts. The import refuses, naming the row, rather than silently dropping any other host. |
+| Managed launches (launch id, wrapper PID and start time, terminal, title, item, parent, open marker) | **Kept**, recorded by the launcher before the native host starts | The wrapper is the TJ process holding the terminal. A reused PID is distinguished by its start time. |
+| Separate `launch` / `register --launch-id --require-unowned` / `resume` commands | **Redesigned** as one atomic `sessions open` | TJ, not a host hook, starts every managed terminal, so the launcher knows the session id (or, for a new Codex thread, binds it on exit). Takeover still compares recorded identities, moves exactly the previous launch's claims, records a receipt and closes the old open marker in one transaction. An exact retry with the same launch and wrapper returns the same binding. |
+| Guarded resume liveness | **Redesigned** inside the store transaction | The store reads the previous wrapper's PID and start time while it holds the write lock. An unreadable process table refuses the takeover rather than treating the owner as stopped ([agent#126](https://github.com/tj-agents/agent/issues/126)). Claude's own `sessions/<pid>.json` record refuses a session open outside TJ. Codex's writer lock and the rule below cover Codex. |
+| Worktree claims | **Kept** with the exact active-binding rule, idempotent claim, owner-only release and takeover transfer | Claims survive ending and re-registration. TJ has no cleanup command yet. Any later cleanup must consult them ([cli#95](https://github.com/tj-agents/cli/issues/95)). |
+| Closing state (`mark-closing`) and `set-open` | Closing state **kept** for imported data, which still blocks takeover. The commands were **retired**. | No TJentic caller asks a wrapper to close. The open marker is written by the launcher. |
+| `sessions --title`, unique titles | **Retired** | Only `tj start` used them. TJ addresses sessions by id. |
+| SessionStart/SessionEnd registration hooks | **Retired** | The managed launcher records launches, and native history finds sessions started outside TJ. Ending on tab close hid sessions from recovery ([agent#160](https://github.com/tj-agents/agent/issues/160)); TJ lists ended sessions. |
+| JSON CLI with schema version and exit codes 0–5 | **Redesigned** as `tj-listener sessions …` and `tj sessions …`, one JSON document on success and one plain-text line on failure | The only consumer is TJ itself. |
+| Separate SeaORM database | **Retired**, merged into `workflows.sqlite3` schema 3 | One database and one migration chain beside the listener's waits and receipts. The installed Agent Store 0.2.1 database cannot be opened by the 0.6.1 build ([agent-store#18](https://github.com/tj-agents/agent-store/pull/18) renamed its migrations), so the importer reads both formats directly. |
+| `cr` transcript search (CLI) | **Redesigned** in `history/claude.rs` and through Codex's own `thread/list` and `thread/search` | It reads the profile the host uses, keeps a torn last line incomplete rather than failing, skips subagent transcripts, prefers a custom or AI title, and limits results to the project's registered worktrees unless `--all`. A missing directory is reported, never replaced by the caller's ([cli recovery](https://github.com/tj-agents/cli/blob/7d650f875704613e5296f35af9c7c680752ec85b/src/cr/mod.rs#L347-L368) fell back silently). |
+
+## Native behavior found while proving recovery
+
+- **Claude keeps a resumed session's original system prompt.** Claude Code 2.1.332 ignored `--append-system-prompt` when resuming a conversation started without it, so a natively started session resumed by TJ lacked TJ's handoff instructions. TJ now supplies them as the `tj_watch` server's MCP `instructions`, which every start reads. One copy arrives on a new session, a TJ-started resume and a native resume.
+- **Codex hangs a terminal attached with `-c` options to a thread another client loaded.** In Codex 0.172.0, after a plain `codex` terminal exits, its daemon keeps the thread loaded. A resume with any `-c` option then accepts input but never submits, while `--cd` alone works. TJ needs `-c` to add its tool. When Codex reports another writer for a session TJ has never opened, TJ now refuses with instructions instead of hanging. A session TJ opened before, now bound when its first terminal exits, reattaches as before. After a restart, or `codex app-server daemon restart`, the resume works.
+- **Trust stays with each host.** TJ writes no trust record. With trust revoked, Claude resumed without asking and the record stayed revoked. Codex's own `codex resume` re-trusted the directory, with or without TJ. TJ's writer check alone left it untrusted.
+
+## Incidents and their regression tests
+
+| Incident | Test |
+| --- | --- |
+| A second native session took over a bound launch ([agent-store#21](https://github.com/tj-agents/agent-store/issues/21)); concurrent first bindings ([#28](https://github.com/tj-agents/agent-store/pull/28)) | `sessions::concurrent_resumes_of_one_session_bind_exactly_one_terminal`; `bind` conflict in `sessions::a_new_codex_launch_binds_its_thread_once_known_and_later_resumes_as_managed` |
+| Recovery left claims on the old launch ([#27](https://github.com/tj-agents/agent-store/pull/27)); open marker written separately | `sessions::a_live_tj_terminal_refuses_a_second_resume_and_a_stopped_one_hands_over_its_claims` |
+| An ended owner could not be replaced ([#23](https://github.com/tj-agents/agent-store/pull/23)) | `domain::session::tests::a_cleanly_ended_session_can_reopen_from_a_still_running_wrapper`, `ending_a_terminal_keeps_the_session_resumable_and_listed` |
+| A failed liveness probe was read as "dead" ([agent#126](https://github.com/tj-agents/agent/issues/126)) | `domain::session::tests::unknown_liveness_never_counts_as_stopped` |
+| A reused PID counted as the old process | `processes::tests::this_process_is_running_and_a_shifted_start_time_is_not`, `history::claude::tests::a_live_record_counts_only_for_its_original_process` |
+| A child inherited its parent's session identity ([cli#99](https://github.com/tj-agents/cli/issues/99), [agent#173](https://github.com/tj-agents/agent/issues/173), [agent#212](https://github.com/tj-agents/agent/issues/212)) | `Host.child_environment`; `test_recover_resumes_through_the_managed_terminal_in_the_recorded_directory`, `test_launch_resumes_in_the_recorded_directory_with_tools_and_identity` |
+| Ending on close hid sessions from recovery ([agent#160](https://github.com/tj-agents/agent/issues/160)) | `sessions::ending_a_terminal_keeps_the_session_resumable_and_listed`, `a_terminal_stopped_by_shutdown_is_listed_as_interrupted` |
+| A missing worktree fell back to the caller's directory | `sessions::a_missing_directory_or_unknown_session_launches_nothing`, `test_resume_refuses_a_missing_directory_before_opening_claude`, native harness |
+| Worktree ownership competition and release after the directory is gone ([agent-store#16](https://github.com/tj-agents/agent-store/pull/16)) | `sessions::claims_require_the_exact_active_binding_and_resist_competitors` |
+| Bare ids guessed the tracker from Git ([#26](https://github.com/tj-agents/agent-store/pull/26)) | `domain::tracker::tests::bare_id_without_a_selected_tracker_is_refused` and the reference suite |
+| An upgrade could not open an older database; renamed migrations ([#18](https://github.com/tj-agents/agent-store/pull/18)) | `import::the_installed_v0_2_store_imports_once_beside_existing_workflow_receipts`, `import::the_pinned_v0_6_store_brings_launches_claims_and_receipts` |
+| A failing migration must leave the previous schema | `import::a_failed_session_schema_upgrade_leaves_version_two_and_its_receipts`, existing `migrations::*` |
+| A live older Codex frontend was proposed for resume ([agent#207](https://github.com/tj-agents/agent/issues/207)) | `test_codex_session_still_loaded_elsewhere_is_refused_not_attached`, native harness |
+
+## Data migration rehearsal
+
+Both formats were rehearsed on disposable copies before any live cutover. The live databases were copied with SQLite's backup API.
+
+- **Live Agent Store 0.2.1 and TJ workflow schema 2** (this machine, 28 November 2026). `sessions import --dry-run` reported 20 sessions, 3 links and 3 references and wrote none. The import then added all 20, with identical host, id, directory and title, plus the 3 links. A second run added nothing and wrote its own backup. All 11 workflow tables, including the listener's waits and decision receipts, matched the pre-upgrade copy row for row. The legacy file's bytes were unchanged. `tj workflow status` read an existing item from the upgraded copy. The installed 0.0.0 listener refused the schema 3 copy, and restoring `workflows.sqlite3.v2.bak` let it open again.
+- **Agent Store 0.6.1 as written by the `e74cf48` binary.** The legacy CLI created a launch, a guarded registration, a claim, a resume to a second launch, two links and an ended Claude session. The import brought over both launches with their open markers, the claim under the new launch, the takeover receipt, the links with their roles and the ended state. The workflow rows were unchanged.
+
+Automated tests reproduce both formats (`listener/tests/it/import.rs`). No live database was changed by the rehearsal. During development, an unisolated smoke test briefly upgraded the live workflow database. It was reverted the same minute from a backup taken just before, and a dump comparison confirmed the result was identical. The test suite now isolates all state and profiles (`tests/conftest.py`). The cutover remains a decision for review.
+
+## Installed acceptance
+
+`scripts/verify_native_recovery.py` installs nothing itself. CI installs the candidate wheel and pinned clients. It drives real `codex` and `claude` terminals against a loopback model endpoint with disposable profiles:
+
+1. Start a Codex session with `tj codex` in a linked worktree, a Codex session with plain `codex` in another repository, and a Claude session with plain `claude` in a second linked worktree. None has a tracker item.
+2. Kill every TJ, Codex and Claude process and the Codex daemon.
+3. From an unrelated directory, find all three with `tj recover --all`, by phrase, and by project scope.
+4. Resume each with `tj recover --resume`. The first model request must name the original directory, offer `watch_pull_request`, carry TJ's handoff instructions, and contain every selected standard. A project without a selection must contain none.
+5. Refuse a duplicate resume of each, one of two concurrent resumes, a Claude session open outside TJ, a native Codex session Codex still holds, and a deleted worktree, each before anything starts.
+6. Revoke trust and resume again. TJ must not grant trust itself.
+
+At `ce26857` on Arch Linux, with Codex 0.172.0 and Claude Code 2.1.332, every step passed (exit 0). Windows native recovery is unverified, because the harness needs a POSIX terminal. Rust and Python tests run on Windows in CI. Acceptance on Windows means the same six steps under ConPTY with a Windows profile.
+
+## Follow-ups
+
+- Handoff recipient tabs still build their own invocation in `tjentic.workflows.recipient` rather than using the lease. Converge them after the explicit `--host` handoff fix on `fix/handoff-destination-host` lands, which owns the recorded Codex-to-Claude handoff incident.
+- A new Codex session binds to its launch only when its terminal exits. A killed `tj codex` terminal leaves its thread unbound until its first resume.
+- Report the two native behaviors above upstream if they persist in newer Codex and Claude releases. Re-run the harness on each client update.

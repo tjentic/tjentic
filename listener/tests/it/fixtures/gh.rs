@@ -1,11 +1,11 @@
 //! A GitHub CLI stand-in serving GitHub's issue and sub-issue REST endpoints from files, for the
-//! item creation tests. `once-create` or `once-link` in `TJ_FIXTURE_DIR` makes the next request
+//! item creation tests. `once-create` or `once-link` beside the executable makes the next request
 //! of that kind `deny`, `fail` (HTTP 502), `lose` (create, then lose the reply) or `pause`.
 
 use std::{
     env, fs,
     io::{Read, Write},
-    path::{Path, PathBuf},
+    path::Path,
     process, thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -123,7 +123,8 @@ fn issues(directory: &Path) -> Vec<(u64, String)> {
 }
 
 fn main() {
-    let directory = PathBuf::from(env::var_os("TJ_FIXTURE_DIR").expect("fixture directory"));
+    let executable = env::current_exe().unwrap();
+    let directory = executable.parent().unwrap();
     let args: Vec<String> = env::args().skip(1).collect();
     let mut method = "GET".to_owned();
     let mut path = String::new();
@@ -157,18 +158,18 @@ fn main() {
         .unwrap_or("1");
     match (method.as_str(), segments.as_slice()) {
         ("POST", ["repos", owner, repo, "issues"]) => {
-            let mode = once(&directory, "create");
+            let mode = once(directory, "create");
             match mode.as_deref() {
                 Some("deny") => respond(
                     "403 Forbidden",
                     r#"{"message":"Resource not accessible by integration"}"#,
                 ),
                 Some("fail") => respond("502 Bad Gateway", r#"{"message":"Server Error"}"#),
-                Some("pause") => pause(&directory),
+                Some("pause") => pause(directory),
                 _ => {}
             }
             fs::create_dir_all(directory.join("issues")).unwrap();
-            let number = issues(&directory).first().map_or(1, |(n, _)| n + 1);
+            let number = issues(directory).first().map_or(1, |(n, _)| n + 1);
             let title = string_field(&input, "title").expect("a title");
             let body = string_field(&input, "body").unwrap_or_default();
             let issue = format!(
@@ -192,7 +193,7 @@ fn main() {
             if page != "1" {
                 respond("200 OK", "[]");
             }
-            let all: Vec<String> = issues(&directory).into_iter().map(|(_, i)| i).collect();
+            let all: Vec<String> = issues(directory).into_iter().map(|(_, i)| i).collect();
             respond("200 OK", &format!("[{}]", all.join(",")))
         }
         ("GET", ["repos", _, _, "issues", number]) => {
@@ -212,7 +213,7 @@ fn main() {
             respond("200 OK", &format!("[{}]", list.join(",")))
         }
         ("POST", ["repos", _, _, "issues", number, "sub_issues"]) => {
-            if once(&directory, "link").as_deref() == Some("fail") {
+            if once(directory, "link").as_deref() == Some("fail") {
                 respond("502 Bad Gateway", r#"{"message":"Server Error"}"#);
             }
             let id = number_field(&input, "sub_issue_id").expect("a sub-issue id");

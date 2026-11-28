@@ -65,19 +65,27 @@ def is_user_request(packet: object, field: str, prompt: str) -> bool:
 class Capture(ThreadingHTTPServer):
     """Capture only model requests and stop each CLI before it can take any action."""
 
-    def __init__(self) -> None:
+    def __init__(self, handler: type[BaseHTTPRequestHandler] | None = None) -> None:
         self.requests: list[object] = []
         self.prompt = ""
         self.field = ""
         self.first: object = None
         self.received = threading.Event()
-        super().__init__(("127.0.0.1", 0), Handler)
+        super().__init__(("127.0.0.1", 0), handler or Handler)
+
+    def observe(self, packet: object) -> bool:
+        self.requests.append(packet)
+        wanted = bool(self.prompt) and is_user_request(packet, self.field, self.prompt)
+        if wanted and self.first is None:
+            self.first = packet
+            self.received.set()
+        return wanted
 
 
 class Handler(BaseHTTPRequestHandler):
     server: Capture
 
-    def do_POST(self) -> None:
+    def read_packet(self) -> object:
         body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
         match self.headers.get("Content-Encoding"):
             case "gzip":
@@ -86,14 +94,11 @@ class Handler(BaseHTTPRequestHandler):
                 body = zstd.decompress(body)
             case _:
                 pass
+        return json.loads(body) if body else {}
+
+    def do_POST(self) -> None:
         if self.path.partition("?")[0].endswith(("/messages", "/responses")):
-            packet = json.loads(body)
-            self.server.requests.append(packet)
-            if self.server.first is None and is_user_request(
-                packet, self.server.field, self.server.prompt
-            ):
-                self.server.first = packet
-                self.server.received.set()
+            self.server.observe(self.read_packet())
         self.send_response(400)
         self.end_headers()
         self.wfile.write(b'{"error":{"message":"end of local test"}}')

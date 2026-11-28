@@ -32,7 +32,15 @@ jobs:
         run: uv run --locked --python 3.14 --script scripts/verify_native_startup.py
 
   recovery:
-    name: Native session recovery
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Native session recovery
+            script: verify_native_recovery.py
+          - name: Native item creation
+            script: verify_item_create.py
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -51,4 +59,8 @@ jobs:
           echo "$RUNNER_TEMP/clients/node_modules/.bin" >> "$GITHUB_PATH"
           echo "$RUNNER_TEMP/tj/bin" >> "$GITHUB_PATH"
       - name: Recover Claude and Codex sessions after every process stops
+        if: matrix.script == 'verify_native_recovery.py'
         run: uv run --locked --python 3.14 --script scripts/verify_native_recovery.py
+      - name: Create tracker items from the installed CLI and both managed hosts
+        if: matrix.script == 'verify_item_create.py'
+        run: uv run --locked --python 3.14 --script scripts/verify_item_create.py

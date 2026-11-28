@@ -284,6 +284,7 @@ impl Profile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::collections::HashMap;
 
     const ID: &str = "019a0000-0000-7000-8000-000000000001";
@@ -313,26 +314,28 @@ mod tests {
     #[test]
     fn reads_directory_title_and_search_text_and_tolerates_a_torn_line() {
         let (root, profile) = profile();
+        // A recorded directory is absolute on the platform that wrote it.
+        let cwd = root.path().join("work");
+        let lines = [
+            json!({"type": "permission-mode", "sessionId": ID}),
+            json!({"type": "user", "isMeta": true, "sessionId": ID, "cwd": cwd,
+                   "message": {"content": "<local-command-caveat>"}}),
+            json!({"type": "user", "sessionId": ID, "cwd": cwd,
+                   "message": {"content": [{"type": "text", "text": "Fix the parser"}]}}),
+            json!({"type": "assistant", "sessionId": ID, "cwd": cwd,
+                   "message": {"content": [{"type": "text", "text": "Found the Widget bug"}]}}),
+        ];
+        let mut body = lines.map(|line| line.to_string() + "\n").concat();
+        let torn =
+            json!({"type": "user", "sessionId": ID, "cwd": cwd, "message": {"content": "torn"}});
+        body.push_str(&torn.to_string()[..40]);
         write(
-            &root.path().join(format!("projects/-work-a/{ID}.jsonl")),
-            &format!(
-                concat!(
-                    r#"{{"type":"permission-mode","sessionId":"{id}"}}"#,
-                    "\n",
-                    r#"{{"type":"user","isMeta":true,"sessionId":"{id}","cwd":"/work/a","message":{{"content":"<local-command-caveat>"}}}}"#,
-                    "\n",
-                    r#"{{"type":"user","sessionId":"{id}","cwd":"/work/a","message":{{"content":[{{"type":"text","text":"Fix the parser"}}]}}}}"#,
-                    "\n",
-                    r#"{{"type":"assistant","sessionId":"{id}","cwd":"/work/a","message":{{"content":[{{"type":"text","text":"Found the Widget bug"}}]}}}}"#,
-                    "\n",
-                    r#"{{"type":"user","sessionId":"{id}","cwd":"/work/a","message":{{"content":"tor"#
-                ),
-                id = ID
-            ),
+            &root.path().join(format!("projects/-work/{ID}.jsonl")),
+            &body,
         );
         let id = Uuid::parse_str(ID).unwrap();
         let found = profile.find(id).unwrap().unwrap();
-        assert_eq!(found.directory(), Path::new("/work/a"));
+        assert_eq!(found.directory(), cwd);
         assert_eq!(found.title(), "Fix the parser");
         let query = Query::new("widget BUG").unwrap();
         assert_eq!(profile.conversations(Some(&query)).unwrap().len(), 1);
@@ -343,17 +346,12 @@ mod tests {
     #[test]
     fn a_named_conversation_prefers_its_custom_title_and_subagents_are_ignored() {
         let (root, profile) = profile();
-        let body = format!(
-            concat!(
-                r#"{{"type":"user","sessionId":"{id}","cwd":"/w","message":{{"content":"first"}}}}"#,
-                "\n",
-                r#"{{"type":"ai-title","aiTitle":"Generated","sessionId":"{id}"}}"#,
-                "\n",
-                r#"{{"type":"custom-title","customTitle":"Chosen","sessionId":"{id}"}}"#,
-                "\n"
-            ),
-            id = ID
-        );
+        let lines = [
+            json!({"type": "user", "sessionId": ID, "cwd": root.path(), "message": {"content": "first"}}),
+            json!({"type": "ai-title", "aiTitle": "Generated", "sessionId": ID}),
+            json!({"type": "custom-title", "customTitle": "Chosen", "sessionId": ID}),
+        ];
+        let body = lines.map(|line| line.to_string() + "\n").concat();
         write(&root.path().join(format!("projects/-w/{ID}.jsonl")), &body);
         write(
             &root

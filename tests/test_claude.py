@@ -64,7 +64,9 @@ def test_launch_refuses_incomplete_project_standards_before_opening_claude(
 def test_handoff_discovers_late_native_history_and_replays_old_launch_rows(
     tmp_path: Path,
 ) -> None:
-    tree = tmp_path.joinpath(*("checkout-" + letter * 65 for letter in "abc"))
+    # Exercise shortened transcript names within the Git for Windows path limit.
+    checkout_name = "checkout".ljust(205 - len(str(tmp_path)) - 1, "x")
+    tree = tmp_path / checkout_name
     subprocess.run(["git", "init", "-q", str(tree)], check=True)
     profile = tmp_path / "claude"
     env = {"CLAUDE_CONFIG_DIR": str(profile)}

@@ -1,5 +1,8 @@
 //! Read the closing pull requests of a GitHub issue through the authenticated GitHub CLI.
 
+/// GitHub Issues as an item tracker.
+pub mod issues;
+
 use std::{io, process::Command};
 
 use serde::Deserialize;

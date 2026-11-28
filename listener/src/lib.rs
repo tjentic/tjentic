@@ -11,6 +11,8 @@ pub mod github;
 pub mod history;
 /// The operating system's process table.
 pub mod processes;
+/// The trackers a project selects for new items.
+pub mod project;
 /// The SQLite repository shared with managed terminal sessions.
 pub mod sqlite;
 /// A project's registered Git worktrees.

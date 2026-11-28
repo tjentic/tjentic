@@ -1,14 +1,20 @@
 # Working on TJentic
 
-Start each new context at the checkpoint in the migration plan. Check the named change and its verification results. At each major merge, record what passed, what failed, what was removed and the next authorised action. [Migration plan](plans/migration/PLAN.md)
+Keep shared contributor instructions here. The root `CLAUDE.md` imports this file with `@AGENTS.md`.
 
-This file is the shared source of contributor instructions. Keep `CLAUDE.md` as a relative symlink to `AGENTS.md`.
+## Migrating from TJ Agents
 
-## Python
+At the start of a migration task, read the current checkpoint and the handoff for the assigned capability in `~/Documents/tjterm/PLAN.md`. On a machine without the private plan, use the portable decisions in the [repository plan](plans/migration/PLAN.md) and the checkpoint supplied with the assignment. Include the current decision, legacy comparison and acceptance case when handing work to another agent.
 
-Use Python 3.12 or newer and manage dependencies with uv. Commit `uv.lock` when changing dependencies. Follow the pinned contributor standards for authored Python, including host adapters and scripts. The project uses their Ruff, mypy and pytest settings. [Python standards](https://github.com/tjentic/python-standards/tree/8a3bf5a435227cfbc681d20e4a0286e7d8d30887/standards)
+TJ Agents coupled terminal lifecycle and machine setup to optional plugins. That made basic session operations depend on which plugins happened to be installed. TJentic owns terminal launch, session identity and injected workflow tools. Publishers own their optional standards and each project selects what it uses.
 
-Validate authored Python with these commands.
+Before changing a capability, trace the same user action through TJ Agents, its tests and known failures. Compare it with the current native host and the intended TJentic experience. Reuse working behavior and code where they fit. Record why anything was redesigned or retired, and one before-and-after check through the installed command. At a major merge, update the checkpoint with the result and next action.
+
+Keep host selection in one place. When Claude and Codex implement the same operation differently, put the implementations in matching files under their host directories. Share the caller and the observable acceptance case across hosts.
+
+## Verify a contribution
+
+Run the checks from the TJentic checkout.
 
 ```sh
 uv sync --locked
@@ -18,9 +24,10 @@ uv run --locked mypy
 uv run --locked pytest
 uv build --wheel
 uv run --locked tj plugins update --help
-uv tool run --isolated --python 3.12 \
-  --from git+https://github.com/tjentic/python-standards.git@8a3bf5a435227cfbc681d20e4a0286e7d8d30887 \
-  check-python-standards --root .
 ```
 
-Verify the installed entry point when a change affects a provider or a user's terminal. [House checker](https://github.com/tjentic/python-standards/blob/8a3bf5a435227cfbc681d20e4a0286e7d8d30887/standards/tool/check-python-standards.md)
+Verify the installed entry point when a change affects a provider or a user’s terminal.
+
+When implementing a generic requirement, treat named examples as test cases. During review, trace each restriction to the requirement or an upstream contract and exercise a valid case the request never named.
+
+For standards discovery, open two unrelated repositories with different plugin selections using the same native profile. Check the first request from the installed command against each repository’s selected publisher content.

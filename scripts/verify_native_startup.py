@@ -1,0 +1,211 @@
+# /// script
+# requires-python = ">=3.14"
+# dependencies = ["pexpect==4.9.0"]
+# ///
+"""Verify standards delivery in a linked checkout with disposable native profiles."""
+
+import gzip
+import json
+import os
+import shutil
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from compression import zstd
+from native_hosts.process import run
+from native_hosts.registry import Client, Fixture
+from native_project_switches import verify_project_switches
+
+PROMPT = "Verify the project's startup standards."
+
+
+def publisher_reference(
+    project: Path, env: dict[str, str], host: str, *args: str
+) -> str:
+    """Read project selection or capture its publishers' startup text."""
+    launcher = shutil.which("tj", path=env["PATH"])
+    if not launcher:
+        raise RuntimeError("Install the candidate wheel in the fixture environment")
+    python = Path(launcher).resolve().with_name("python")
+    reference = Path(__file__).with_name("capture_publisher_context.py")
+    return run(project, env, str(python), str(reference), host, *args).stdout
+
+
+def occurrences(value: object, text: str) -> int:
+    if isinstance(value, str):
+        return value.count(text)
+    if isinstance(value, list):
+        return sum(occurrences(item, text) for item in value)
+    if isinstance(value, dict):
+        return sum(occurrences(item, text) for item in value.values())
+    return 0
+
+
+class Capture(ThreadingHTTPServer):
+    """Capture only model requests and stop each CLI before it can take any action."""
+
+    def __init__(self) -> None:
+        self.requests: list[object] = []
+        super().__init__(("127.0.0.1", 0), Handler)
+
+
+class Handler(BaseHTTPRequestHandler):
+    server: Capture
+
+    def do_POST(self) -> None:
+        body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        match self.headers.get("Content-Encoding"):
+            case "gzip":
+                body = gzip.decompress(body)
+            case "zstd":
+                body = zstd.decompress(body)
+            case _:
+                pass
+        if self.path.partition("?")[0].endswith(("/messages", "/responses")):
+            self.server.requests.append(json.loads(body))
+        self.send_response(400)
+        self.end_headers()
+        self.wfile.write(b'{"error":{"message":"end of local test"}}')
+
+
+def check_request(
+    host: Fixture,
+    project: Path,
+    env: dict[str, str],
+    server: Capture,
+    rules: dict[str, str],
+    expected: int,
+    excluded: dict[str, str] | None = None,
+) -> None:
+    server.requests.clear()
+    response = run(project, env, *host.prompt_command(PROMPT), check=False)
+    packets = [packet for packet in server.requests if occurrences(packet, PROMPT)]
+    if not packets:
+        raise RuntimeError(
+            f"{host.name} sent no user request from {project.name}: {response.stderr}"
+        )
+    counts = {name: occurrences(packets[0], rule) for name, rule in rules.items()}
+    if any(count != expected for count in counts.values()):
+        raise AssertionError(
+            f"{project.name} {host.name}: expected {expected} copies, got {counts}"
+        )
+    for name, rule in (excluded or {}).items():
+        if occurrences(packets[0], rule):
+            raise AssertionError(
+                f"{project.name} {host.name}: unexpected rule from {name}"
+            )
+    print(
+        f"{host.name} in {project.name}: {len(rules)} rules, {expected} copies each, "
+        f"{len(excluded or {})} other rules absent"
+    )
+
+
+def verify(root: Path, temp: Path, server: Capture, search_path: str) -> None:
+    source, project, control = temp / "primary", temp / "linked", temp / "control"
+    home = temp / "user"
+    url = f"http://127.0.0.1:{server.server_port}"
+    env = {
+        "HOME": str(home),
+        "TMPDIR": str(temp),
+        "PATH": search_path,
+        "LANG": "C.UTF-8",
+        "TERM": "xterm-256color",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_CONFIG_NOSYSTEM": "1",
+    }
+    hosts = [client.fixture() for client in Client]
+    for host in hosts:
+        host.configure(home, url, env)
+    # Copy the committed candidate into a real registered sibling worktree.
+    revision = run(root, env, "git", "rev-parse", "HEAD").stdout.strip()
+    run(
+        temp,
+        env,
+        "git",
+        "clone",
+        "-c",
+        "core.symlinks=false",
+        "--quiet",
+        "--no-hardlinks",
+        str(root),
+        str(source),
+    )
+    run(
+        source,
+        env,
+        "git",
+        "worktree",
+        "add",
+        "--quiet",
+        "--detach",
+        str(project),
+        revision,
+    )
+    run(temp, env, "git", "init", "--quiet", str(control))
+    instructions = (project / "AGENTS.md").read_text(encoding="utf-8")
+    _, title, remainder = instructions.partition("## Migrating from TJ Agents\n")
+    rationale = remainder.partition("\n## ")[0].strip()
+    if not title or not rationale:
+        raise AssertionError(
+            "Missing portable TJ Agents migration guidance in AGENTS.md"
+        )
+    project_rules = {"AGENTS.md": rationale}
+    for host in hosts:
+        host.trust_projects(env, source, project, control)
+        selected = json.loads(
+            publisher_reference(project, env, host.name, "--selected")
+        )
+        if not selected:
+            check_request(host, project, env, server, {"AGENTS.md": rationale}, 1)
+            check_request(host, control, env, server, {"AGENTS.md": rationale}, 0)
+            continue
+        command = ("tj", "plugins", "check", "--host", host.name)
+        if run(project, env, *command, check=False).returncode == 0:
+            raise AssertionError(f"{host.name} accepted missing standards")
+        run(project, env, "tj", "plugins", "update", "--host", host.name)
+        authorized = host.authorize(project, env)
+        run(project, env, *command)
+        rules = json.loads(publisher_reference(project, env, host.name))
+        if rules and not authorized:
+            raise AssertionError(f"{host.name} accepted unreviewed startup hooks")
+        rules["AGENTS.md"] = rationale
+        project_rules.update(rules)
+        profile_record = host.profile_record(env)
+        before = profile_record.read_bytes()
+        run(project, env, "tj", "plugins", "update", "--host", host.name)
+        if profile_record.read_bytes() != before:
+            raise AssertionError(
+                f"{host.name} changed its configuration on repeated update"
+            )
+        check_request(host, project, env, server, rules, 1)
+        check_request(host, control, env, server, rules, 0)
+    verify_project_switches(
+        temp,
+        env,
+        server,
+        control,
+        project_rules,
+        hosts,
+        check_request,
+    )
+
+
+def main() -> None:
+    root = Path(__file__).resolve().parents[1]
+    with (
+        tempfile.TemporaryDirectory(prefix="tj-startup-") as directory,
+        Capture() as server,
+    ):
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            verify(root, Path(directory), server, os.environ["PATH"])
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+if __name__ == "__main__":
+    main()

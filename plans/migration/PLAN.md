@@ -66,9 +66,11 @@ Once item creation is usable, bring the following cases to that backlog review. 
 
 Evaluate whether publish/subscribe is needed to deliver these events to several observers. A subscription can wake a listener after a change. On reconnect it must also recover the recorded outcome. Compare the [legacy orchestration cases](https://github.com/tj-agents/docs/blob/cdc67ed22a4eebd1ec1537431aea7910c4cee71d/plans/agent-orchestration/GAMEPLAN.md) and TJentic's existing linked-PR wait before choosing another transport.
 
-### Future workflow delegation
+### Choosing between local work, a subagent and a handoff
 
-Evaluate delegation in TJentic's workflow runtime. A managed session in any repository should be able to assign independent work that needs separate context to native subagents and collect their results. The parent retains the item and verifies the integrated outcome. Test the decision in a checkout with no project instructions or plugins. Two independent investigations should run separately, while a second step that depends on the first should wait for its result. Exercise the same case on both hosts before enabling automatic dispatch.
+Managed Claude and Codex sessions in [PR #11](https://github.com/tjentic/tjentic/pull/11) receive the same guidance. The current session keeps dependent work. It can delegate a bounded task to a native subagent and integrate the result, or transfer an independent assignment to a named host through TJ’s injected handoff tool. A recorded receipt establishes that the recipient got the assignment. The work item can stay open after that receipt.
+
+The [native routing cases](../../scripts/routing-eval/README.md) exercise those choices in disposable projects with no repository instructions. Repeat them when changing routing or upgrading either host, including a draft request that should open no terminal. Keep the [session status and completion cases](#next-claude-handoff) for the item backlog.
 
 ### Future discussion about work and personal projects
 

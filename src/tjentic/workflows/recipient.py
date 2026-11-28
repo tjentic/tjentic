@@ -15,6 +15,7 @@ from tjentic.hosts.host import Host
 from tjentic.hosts.terminal import NATIVE
 from tjentic.listener import listener_path
 from tjentic.sessions.history import SubmittedPrompt
+from tjentic.terminal import Kitty
 from tjentic.watch.native import Watch
 from tjentic.workflows.checks import verify_tree, worktree
 from tjentic.workflows.handoff import assign_recipient, transfer
@@ -37,7 +38,13 @@ def _wait_for_prompt(child: subprocess.Popen[bytes], prompt: SubmittedPrompt) ->
 
 
 def run(
-    state: Path, identity: str, command: Sequence[str], environment: Mapping[str, str]
+    state: Path,
+    identity: str,
+    command: Sequence[str],
+    environment: Mapping[str, str],
+    *,
+    native_prefix: int = 0,
+    lanes: Path | None = None,
 ) -> int:
     with database(state) as db, claim(state, "recipient/" + identity):
         request = transfer(db, identity)
@@ -78,8 +85,18 @@ def run(
             # A previous launch can leave a valid receipt before TJ could record it.
             argv = command[:-2] if submitted else command
             watch = Watch(
-                provider, state, provider.profile(environment), listener_path()
+                provider,
+                state,
+                provider.profile(environment),
+                listener_path(),
+                lanes,
+                Kitty.from_environment(environment),
             )
+            if native_prefix:
+                options = NATIVE[provider].options(
+                    watch, directory, UUID(request["receiver"])
+                )
+                argv = [*argv[:native_prefix], *options, *argv[native_prefix:]]
             watch.call("ensure")
             with subprocess.Popen(argv, cwd=directory, env=env) as child:
                 try:
@@ -120,7 +137,18 @@ def run(
 def main() -> int:
     state, identity, *command = sys.argv[1:]
     try:
-        result = run(Path(state), identity, command, os.environ)
+        if command[:1] == ["--native-command"]:
+            _, count, lanes, *command = command
+            result = run(
+                Path(state),
+                identity,
+                command,
+                os.environ,
+                native_prefix=int(count),
+                lanes=Path(lanes),
+            )
+        else:
+            result = run(Path(state), identity, command, os.environ)
     except (OSError, TjenticError, sqlite3.Error) as error:
         print(f"tj: {error}", file=sys.stderr)
         return 1

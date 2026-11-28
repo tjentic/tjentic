@@ -3,12 +3,12 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 from tjentic.errors import TjenticError
-from tjentic.hosts.claude.watch import options
+from tjentic.hosts.claude.watch import caller as caller
+from tjentic.hosts.claude.watch import options as options
 from tjentic.hosts.host import Host
 from tjentic.sessions import claude
 from tjentic.sessions.claude import launch as launch
 from tjentic.sessions.launch import ModelSettings, RecipientLaunch
-from tjentic.watch.native import Watch
 from tjentic.workflows.checks import worktree
 
 HOST = Host.CLAUDE
@@ -43,7 +43,6 @@ async def recipient(
     receiver: str | None,
     requested: str | None,
     environment: Mapping[str, str],
-    watch: Watch,
 ) -> RecipientLaunch:
     target = receiver or requested
     identity = UUID(target) if target else uuid4()
@@ -60,7 +59,6 @@ async def recipient(
         projects,
         settings,
         (
-            *options(watch, directory, identity),
             *claude.arguments(identity, resume=saved is not None),
             "--model",
             settings.model,

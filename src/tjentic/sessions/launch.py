@@ -4,12 +4,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
 
-HANDOFF_HINT = (
-    "When the user asks you to hand off work, run tj handoff 'TASK' --host HOST, "
-    "or tj handoff ITEM --next 'ACTION' --host HOST for a tracked item. "
-    "Use the requested recipient (claude or codex). Ask which host only if the "
-    "destination is unclear. Continue the user's other work here. "
-    "Retry an interrupted transfer with tj handoff --retry TRANSFER_ID."
+ROUTING_POLICY = (
+    "Follow the user's requested action and recipient. For discussion or drafting, "
+    "answer or draft without launching work. Keep dependent work and decisions that "
+    "need this conversation's context here. Use an available native subagent for "
+    "bounded, separable research, review or implementation. Give it a clear scope "
+    "and integrate its result here. For an independent assignment that needs its "
+    "own session and durable ownership, use TJ's handoff tool. Pass the requested "
+    "Claude or Codex host and the assignment, including the item when already "
+    "tracked. Ask which host only when the destination is unclear. Carry out "
+    "authorized work without asking again. Report a handoff as accepted only "
+    "after TJ records the recipient's receipt."
 )
 
 

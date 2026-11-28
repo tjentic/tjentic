@@ -4,7 +4,8 @@ from pathlib import Path
 from uuid import UUID
 
 from tjentic.errors import SessionNotFoundError, TjenticError
-from tjentic.hosts.codex.watch import options
+from tjentic.hosts.codex.watch import caller as caller
+from tjentic.hosts.codex.watch import options as options
 from tjentic.hosts.host import Host
 from tjentic.sessions import codex
 from tjentic.sessions.launch import ModelSettings, RecipientLaunch
@@ -50,7 +51,6 @@ async def recipient(
     receiver: str | None,
     requested: str | None,
     environment: Mapping[str, str],
-    watch: Watch,
 ) -> RecipientLaunch:
     target = receiver or requested
     directory = root
@@ -77,10 +77,7 @@ async def recipient(
             await client.name(session.id, name[:64])
             model = opened.settings.model
         history = await client.transcript(session.id)
-        if receiver:
-            await client.inject_handoff(session.id, prepared_history=history)
-        else:
-            await client.inject_handoff(session.id)
+        await client.ensure_routing_policy(session.id, history)
         invocation = await client.terminal_launch(
             directory, model, settings.effort, assignment, session.id
         )
@@ -89,5 +86,5 @@ async def recipient(
         directory,
         history,
         invocation.settings,
-        (*options(watch, directory), *invocation.arguments),
+        invocation.arguments,
     )

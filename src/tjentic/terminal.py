@@ -2,6 +2,7 @@ import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Self
 
 from tjentic.errors import TjenticError
 
@@ -11,6 +12,29 @@ class Kitty:
     socket: str
     window: str
     environment: Mapping[str, str]
+
+    @classmethod
+    def from_environment(cls, environment: Mapping[str, str]) -> Self | None:
+        socket = environment.get("KITTY_LISTEN_ON")
+        window = environment.get("KITTY_WINDOW_ID")
+        if not socket or not window or not window.isdecimal():
+            return None
+        names = (
+            "PATH",
+            "HOME",
+            "USERPROFILE",
+            "CODEX_HOME",
+            "CLAUDE_CONFIG_DIR",
+            "XDG_CONFIG_HOME",
+            "XDG_STATE_HOME",
+            "LOCALAPPDATA",
+            "APPDATA",
+        )
+        return cls(
+            socket,
+            window,
+            {key: environment[key] for key in names if key in environment},
+        )
 
     def open_tab(
         self, directory: Path, title: str, command: Sequence[str], handoff: str

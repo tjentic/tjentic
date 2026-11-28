@@ -4,17 +4,15 @@ import sqlite3
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID, uuid4
 
 from tjentic.errors import TjenticError
 from tjentic.hosts.host import Host
 from tjentic.hosts.terminal import NATIVE, SessionLocation
-from tjentic.listener import listener_path
 from tjentic.sessions.codex import connect
-from tjentic.sessions.launch import HANDOFF_HINT
 from tjentic.terminal import Kitty
-from tjentic.watch.native import Watch
 from tjentic.workflows.assignment import launch_assignment
 from tjentic.workflows.checks import verify_tree, worktree
 from tjentic.workflows.delivery import deliver_to
@@ -205,7 +203,7 @@ def record_decision(
                 f"TJ assignment {action}\nTransfer {identity} accepted. "
                 f"You own only item {owner['name']} in {owner['worktree']}.\n"
                 f"Carry out this next action: {request['next_action']}\n"
-                f"Report the result here. {HANDOFF_HINT}"
+                "Report the result here."
             )
             db.execute(
                 "INSERT INTO deliveries(id,thread,directory,prompt) VALUES(?,?,?,?)",
@@ -251,7 +249,6 @@ async def open_recipient(
         f"TJ handoff {identity}\nItem: {name}\nWorktree: {root}\n\n"
         f"Assignment:\n{request['next_action']}"
     )
-    watch = Watch(host, state, host.profile(environment), listener_path())
     launch = await NATIVE[host].recipient(
         command,
         root,
@@ -261,7 +258,6 @@ async def open_recipient(
         request["receiver"],
         request["requested_thread"],
         environment,
-        watch,
     )
     with db:
         record_launch(db, identity, lane, launch.settings, str(launch.session))
@@ -293,6 +289,9 @@ async def open_recipient(
                 "tjentic.workflows.recipient",
                 str(state),
                 identity,
+                "--native-command",
+                str(len(command)),
+                str(config),
                 *command,
                 *launch.arguments,
             ],
@@ -414,6 +413,32 @@ async def accept_recipient(
         )
 
 
+@dataclass(frozen=True, slots=True)
+class HandoffResult:
+    transfer_id: str
+    state: str
+    item: str
+    recipient_host: Host
+    message: str
+    exit_code: int = 0
+    cli_output: str | None = None
+
+    def structured(self) -> dict[str, str]:
+        return {
+            "transfer_id": self.transfer_id,
+            "state": self.state,
+            "item": self.item,
+            "recipient_host": self.recipient_host.value,
+            "message": self.message,
+        }
+
+
+class HandoffLaunchError(TjenticError):
+    def __init__(self, outcome: HandoffResult) -> None:
+        super().__init__(outcome.message)
+        self.outcome = outcome
+
+
 async def handoff(
     args: argparse.Namespace,
     command: Callable[[Host], Sequence[str]],
@@ -426,6 +451,40 @@ async def handoff(
     *,
     environment: Mapping[str, str],
 ) -> int:
+    def report(identity: str) -> None:
+        print(f"TJ transfer {identity}", file=sys.stderr, flush=True)
+
+    result = await run_handoff(
+        args,
+        command,
+        state,
+        caller,
+        config,
+        terminal,
+        ticket,
+        current,
+        directory=Path.cwd(),
+        environment=environment,
+        on_offer=report,
+    )
+    print(result.cli_output or result.message)
+    return result.exit_code
+
+
+async def run_handoff(
+    args: argparse.Namespace,
+    command: Callable[[Host], Sequence[str]],
+    state: Path,
+    caller: str | None,
+    config: Path,
+    terminal: Kitty | None,
+    ticket: str | None,
+    current: Host | None,
+    *,
+    directory: Path,
+    environment: Mapping[str, str],
+    on_offer: Callable[[str], None] | None = None,
+) -> HandoffResult:
     saved = args.retry or args.cancel or args.accept
     if not saved:
         if args.host is None:
@@ -439,7 +498,7 @@ async def handoff(
             owner = item(db, transfer(db, str(saved))["item"])
             name, root = owner["name"], Path(owner["worktree"])
         else:
-            name, root = args.item, worktree(Path.cwd())
+            name, root = args.item, worktree(directory)
         with claim_item(state, root, name):
             if saved:
                 request = transfer(db, str(saved))
@@ -455,8 +514,13 @@ async def handoff(
                         current,
                         environment=environment,
                     )
-                    print(f"Accepted {name}.\n\n{request['next_action']}")
-                    return 0
+                    return HandoffResult(
+                        request["id"],
+                        "accepted",
+                        name,
+                        recipient_host,
+                        f"Accepted {name}.\n\n{request['next_action']}",
+                    )
                 if caller is not None and (
                     caller != request["sender"]
                     or current != (request["sender_host"] or owner["host"])
@@ -470,7 +534,7 @@ async def handoff(
                 existing = find_item(db, root, name)
                 sender_host = current or getattr(args, "from_host", None)
                 if existing is None:
-                    directory = Path.cwd().resolve()
+                    directory = directory.resolve()
                     if caller:
                         sender = await SessionLocation.locate(
                             UUID(caller), sender_host, root, command, environment
@@ -509,9 +573,15 @@ async def handoff(
                     db.execute(
                         "UPDATE transfers SET state='cancelled' WHERE id=?", (identity,)
                     )
-                print(json.dumps(dict(transfer(db, identity))))
-                return 0
-            print(f"TJ transfer {identity}", file=sys.stderr, flush=True)
+                return HandoffResult(
+                    identity,
+                    "cancelled",
+                    name,
+                    recipient_host,
+                    json.dumps(dict(transfer(db, identity))),
+                )
+            if on_offer:
+                on_offer(identity)
             try:
                 legacy_tab = db.execute(
                     "SELECT 1 FROM terminal_offers WHERE id=?", (identity,)
@@ -530,19 +600,27 @@ async def handoff(
                             environment=environment,
                         )
                     elif legacy_tab:
-                        print(f"The older recipient tab is still open for {name}.")
-                        return 0
+                        return HandoffResult(
+                            identity,
+                            "offered",
+                            name,
+                            recipient_host,
+                            f"The older recipient tab is still open for {name}.",
+                        )
                     else:
                         queued = db.execute(
                             "SELECT 1 FROM recipient_launches WHERE transfer=?",
                             (identity,),
                         ).fetchone()
                         if queued and not args.retry:
-                            print(
+                            return HandoffResult(
+                                identity,
+                                "offered",
+                                name,
+                                recipient_host,
                                 f"Waiting for the recipient of {name} "
-                                "to submit the assignment."
+                                "to submit the assignment.",
                             )
-                            return 0
                         with claim(state, "recipient/" + identity):
                             pass
                         if terminal is None:
@@ -557,18 +635,32 @@ async def handoff(
                             recipient_host,
                             environment,
                         )
-                        print(
-                            f"Opened the recipient tab for {name}. "
+                        status = transfer(db, identity)["state"]
+                        message = (
+                            f"The recipient accepted {name}."
+                            if status == "accepted"
+                            else f"Opened the recipient tab for {name}. "
                             "Waiting for the assignment to reach it."
                         )
-                        return 0
+                        return HandoffResult(
+                            identity, status, name, recipient_host, message
+                        )
             except (TjenticError, OSError, ValueError) as error:
                 with db:
                     db.execute(
                         "UPDATE transfers SET detail=? WHERE id=?",
                         (str(error), identity),
                     )
-                raise TjenticError(str(error)) from error
+                raise HandoffLaunchError(
+                    HandoffResult(
+                        identity,
+                        transfer(db, identity)["state"],
+                        name,
+                        recipient_host,
+                        str(error),
+                        1,
+                    )
+                ) from error
             result = transfer(db, identity)
             if (
                 result["state"] == "accepted"
@@ -590,5 +682,12 @@ async def handoff(
             ).fetchone()
             if lane:
                 receipt["lane"] = dict(lane)
-            print(json.dumps(receipt))
-            return 0 if result["state"] == "accepted" else 1
+            return HandoffResult(
+                identity,
+                result["state"],
+                name,
+                recipient_host,
+                result["detail"] or f"Transfer {result['state']}.",
+                0 if result["state"] == "accepted" else 1,
+                json.dumps(receipt),
+            )

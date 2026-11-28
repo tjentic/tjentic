@@ -24,7 +24,7 @@ from tjentic.sessions.codex import (
     Session,
     TerminalLaunch,
 )
-from tjentic.sessions.launch import HANDOFF_HINT
+from tjentic.sessions.launch import ROUTING_POLICY
 from tjentic.terminal import Kitty
 from tjentic.watch.native import Watch
 from tjentic.workflows.handoff import dispatch, handoff, offer, transfer
@@ -125,14 +125,11 @@ def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
         host.unsubmitted_recipient.assert_awaited_once_with(RECEIVER)
     command = terminal.open_tab.call_args.args[2]
     assert command[2] == "tjentic.workflows.recipient"
-    assert command[5] == "codex"
-    assert any(arg.startswith("mcp_servers.tj_watch.command=") for arg in command)
+    assert command[5:9] == ["--native-command", "1", str(config), "codex"]
     assert command[-2:] == ["resume", str(RECEIVER)]
     host.create.assert_awaited_once()
     host.name.assert_awaited_once_with(RECEIVER, task)
-    host.inject_handoff.assert_any_await(RECEIVER)
-    if fail_first:
-        host.inject_handoff.assert_awaited_with(RECEIVER, prepared_history=history)
+    host.ensure_routing_policy.assert_awaited_with(RECEIVER, history)
     prompt = host.terminal_launch.await_args.args[3]
     assert prompt.endswith(f"Assignment:\n{task}")
     assert "--accept" not in prompt
@@ -452,12 +449,14 @@ def test_handoff_opens_selected_recipient_and_moves_ownership_after_receipt(
     assert (UUID(SENDER) in lookups) == (origin is Host.CODEX)
     directory, _, argv, identity = tab.call_args.args
     assert directory == handoff_tree
-    assert argv[5] == destination
+    assert argv[5:9] == ["--native-command", "1", str(config), destination]
     assert str(RECEIVER) in argv
     if destination is Host.CLAUDE:
-        assert argv[argv.index("--append-system-prompt") + 1] == HANDOFF_HINT
+        assert argv[argv.index("--append-system-prompt") + 1] == ROUTING_POLICY
     else:
-        codex.inject_handoff.assert_awaited_once_with(RECEIVER)
+        codex.ensure_routing_policy.assert_awaited_once_with(
+            RECEIVER, codex.transcript.return_value
+        )
     (codex.assess if destination is Host.CODEX else claude_assess).assert_awaited_once()
     (claude_assess if destination is Host.CODEX else codex.assess).assert_not_awaited()
     with database(state) as db:

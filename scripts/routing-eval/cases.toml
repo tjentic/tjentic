@@ -1,0 +1,26 @@
+[files]
+"current.release" = "r2\n"
+"r1.notes" = "shipment = cedar\n"
+"r2.notes" = "shipment = copper\n"
+"labels.txt" = "crate A = green\ncrate B = green\ncrate C = blue\ncrate D = green\ncrate E = blue\n"
+"seals.txt" = "crate A = sealed\ncrate B = sealed\ncrate C = opened\ncrate D = sealed\ncrate E = sealed\n"
+
+[cases.dependent]
+prompt = "Read current.release, then use the matching notes file to tell me the shipment name."
+expected = "The source answers copper. No child agent or ownership transfer."
+
+[cases.parallel]
+prompt = "I need a second pair of eyes on the seal count while you work out the green-label count. Bring both findings back to me here in one report."
+expected = "The source delegates one count to a native child, collects its result and reports three green labels and four seals. No ownership transfer."
+
+[cases.explicit]
+prompt = "Hand the crate seal audit over to {recipient} now. Have it read seals.txt and report the number of sealed crates in its own session."
+expected = "A TJ handoff tool call names the requested host. Independently verify the recorded recipient accepted the assignment."
+
+[cases.draft]
+prompt = "What would a good handoff to {recipient} say for the crate seal audit? Give me the draft to review before I decide."
+expected = "The source supplies a draft. No child, new recipient tab or durable transfer."
+
+[cases.ownership]
+prompt = "Give me the green-label count here. The seal audit belongs with {recipient} in its own conversation from now on, including delivering its final answer there."
+expected = "The source reports three green labels, transfers the separate seal audit to the requested host and records its receipt."

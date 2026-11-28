@@ -17,7 +17,7 @@ from tjentic import standards
 from tjentic.errors import SessionNotFoundError, TjenticError
 from tjentic.hosts.codex.watch import options
 from tjentic.hosts.host import Host
-from tjentic.sessions.launch import HANDOFF_HINT
+from tjentic.sessions.launch import ROUTING_POLICY
 from tjentic.sessions.launch import ModelSettings as ModelSettings
 from tjentic.watch.native import Watch
 from tjentic.workspaces import Workspace
@@ -124,6 +124,44 @@ def receipt(turns: list[object], prompt: str) -> str | None:
                         return str(response["text"])
                 raise TjenticError("Delivered turn has no final Codex reply.")
     return None
+
+
+def _has_routing_policy(history: Path) -> bool:
+    """Check the current context for TJ's developer instructions."""
+    try:
+        stream = history.open("rb")
+    except FileNotFoundError:
+        return False
+    present = False
+    encoded = ROUTING_POLICY.encode()
+    with stream:
+        for line in stream:
+            if encoded not in line and b'"compacted"' not in line:
+                continue
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            match record:
+                case {"type": "compacted"}:
+                    present = False
+                case {
+                    "type": "response_item",
+                    "payload": {"role": "developer", "content": list(blocks)},
+                }:
+                    present |= any(
+                        isinstance(block, dict)
+                        and block.get("type") == "input_text"
+                        and isinstance(text := block.get("text"), str)
+                        and (
+                            text == ROUTING_POLICY
+                            or text.endswith("\n\n" + ROUTING_POLICY)
+                        )
+                        for block in blocks
+                    )
+                case _:
+                    continue
+    return present
 
 
 class Codex:
@@ -304,30 +342,9 @@ class Codex:
             )
         return OpenedSession(session, settings)
 
-    async def inject_handoff(
-        self, identity: UUID, *, prepared_history: Path | None = None
-    ) -> None:
-        content = [{"type": "input_text", "text": HANDOFF_HINT}]
-        if prepared_history is not None and prepared_history.is_file():
-            encoded_hint = HANDOFF_HINT.encode()
-            with prepared_history.open("rb") as history:
-                for line in history:
-                    if encoded_hint not in line:
-                        continue
-                    try:
-                        record = json.loads(line)
-                    except ValueError:
-                        continue
-                    payload = (
-                        record.get("payload") if isinstance(record, dict) else None
-                    )
-                    if (
-                        isinstance(payload, dict)
-                        and record.get("type") == "response_item"
-                        and payload.get("role") == "developer"
-                        and payload.get("content") == content
-                    ):
-                        return
+    async def ensure_routing_policy(self, identity: UUID, history: Path) -> None:
+        if _has_routing_policy(history):
+            return
         await self.request(
             "thread/inject_items",
             {
@@ -336,7 +353,7 @@ class Codex:
                     {
                         "type": "message",
                         "role": "developer",
-                        "content": content,
+                        "content": [{"type": "input_text", "text": ROUTING_POLICY}],
                     }
                 ],
             },
@@ -610,8 +627,15 @@ async def terminal(
                 # A second app-server process cannot acquire that thread's writer.
                 if watch is None or "already has an active writer" not in str(error):
                     raise
+                if not _has_routing_policy(await codex.transcript(identity)):
+                    raise TjenticError(
+                        "The active Codex writer has older TJ instructions. Close its "
+                        f"session and run tj codex --resume {identity} to update them."
+                    ) from error
             else:
-                await codex.inject_handoff(identity)
+                await codex.ensure_routing_policy(
+                    identity, await codex.transcript(identity)
+                )
             args = ["resume"]
         else:
             await asyncio.to_thread(
@@ -624,7 +648,7 @@ async def terminal(
             existing = config.get("developer_instructions") or ""
             if not isinstance(existing, str):
                 raise TjenticError("Invalid Codex developer instructions.")
-            instructions = (existing + "\n\n" + HANDOFF_HINT).strip()
+            instructions = (existing + "\n\n" + ROUTING_POLICY).strip()
             args = [
                 "-c",
                 "developer_instructions="
@@ -636,7 +660,7 @@ async def terminal(
     if identity is not None:
         args.append(str(identity))
     if watch is not None:
-        args = [*options(watch, directory), *args]
+        args = [*options(watch, directory, identity), *args]
     process = await asyncio.create_subprocess_exec(
         *command, *args, cwd=directory, env={**environment, "TJ_HOST": Host.CODEX}
     )

@@ -48,6 +48,29 @@ using `tj workflow retry-check widgets`. To pause between foreground runs use
 `tj workflow hold widgets "waiting for input"`. Use `tj workflow release widgets`
 after resolving the reason.
 
+## Choose how to run work in a managed session
+
+A managed Claude or Codex session receives TJ’s routing guidance at launch.
+You can ask it to keep work in the conversation, use a native subagent, or
+give a separate session an item. For example, asking for an independent review
+of a function can use a native subagent when the host provides one. The parent
+integrates the findings. Asking Claude to own the parser migration uses TJ’s
+injected `handoff` tool and gives the assignment its own session and receipt.
+A request to draft the assignment produces a draft.
+
+The agent makes this choice while answering the request. TJ does not run a
+separate model on each message. Its lane assessment starts when a handoff is
+dispatched. An opened tab and an offered transfer are pending. Ownership moves
+when the recipient records the assignment.
+
+On an exact Codex resume, TJ adds the current guidance if the thread needs it.
+If a native session already holds the writer, TJ allows reattachment when the
+saved developer context contains the current guidance. Otherwise TJ stops
+before opening the terminal. Finish the active turn, close the session holding
+the writer, and run `tj codex --resume SESSION_UUID` again. The Codex daemon
+can retain a live thread’s previous MCP tool list after an update. Only the
+owning daemon can report which tools that thread loaded.
+
 ## Hand off a task
 
 In a Kitty tab in the item's Git worktree, choose the recipient with

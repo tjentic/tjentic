@@ -11,10 +11,9 @@ import pytest
 from tjentic.errors import TjenticError
 from tjentic.hosts.claude import terminal
 from tjentic.hosts.host import Host
-from tjentic.listener import listener_path
 from tjentic.sessions.claude import launch
 from tjentic.sessions.history import SubmittedPrompt
-from tjentic.sessions.launch import ModelSettings, RecipientLaunch
+from tjentic.sessions.launch import ROUTING_POLICY, ModelSettings, RecipientLaunch
 from tjentic.watch.native import Watch
 from tjentic.workflows.recipient import run as run_recipient
 from tjentic.workflows.runner import bind_worktree
@@ -42,6 +41,7 @@ def test_launch_keeps_the_project_and_forwards_native_resume(
     assert host == Host.CLAUDE
     assert UUID(caller) == (session_id or UUID(arguments[1]))
     assert arguments[:2] == ["--resume" if session_id else "--session-id", caller]
+    assert arguments[arguments.index("--append-system-prompt") + 1] == ROUTING_POLICY
 
 
 @pytest.mark.parametrize(
@@ -70,14 +70,13 @@ def test_handoff_discovers_late_native_history_and_replays_old_launch_rows(
     subprocess.run(["git", "init", "-q", str(tree)], check=True)
     profile = tmp_path / "claude"
     env = {"CLAUDE_CONFIG_DIR": str(profile)}
-    watch = Watch(Host.CLAUDE, tmp_path / "state", profile, listener_path())
     assignment = "Inspect the parser."
     settings = ModelSettings("sonnet", "low")
 
     def prepare(receiver: str | None, requested: str | None) -> RecipientLaunch:
         return asyncio.run(
             terminal.recipient(
-                [], tree, "item", settings, assignment, receiver, requested, env, watch
+                [], tree, "item", settings, assignment, receiver, requested, env
             )
         )
 

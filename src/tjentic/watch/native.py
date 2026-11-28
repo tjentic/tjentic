@@ -1,3 +1,4 @@
+import json
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -6,6 +7,7 @@ from uuid import UUID
 
 from tjentic.errors import TjenticError
 from tjentic.hosts.host import Host
+from tjentic.terminal import Kitty
 
 
 @dataclass(frozen=True, slots=True)
@@ -14,6 +16,8 @@ class Watch:
     state: Path
     profile: Path
     listener: Path
+    lanes: Path | None = None
+    terminal: Kitty | None = None
 
     def call(self, *args: str, capture: bool = False) -> str:
         result = subprocess.run(
@@ -43,6 +47,21 @@ class Watch:
             "--listener",
             str(self.listener),
         ]
+        if self.lanes is not None:
+            args.extend(["--lanes", str(self.lanes)])
+        if self.terminal is not None:
+            args.extend(
+                [
+                    "--terminal",
+                    json.dumps(
+                        {
+                            **self.terminal.environment,
+                            "KITTY_LISTEN_ON": self.terminal.socket,
+                            "KITTY_WINDOW_ID": self.terminal.window,
+                        }
+                    ),
+                ]
+            )
         if session is not None:
             args.extend(["--session", str(session)])
         return args

@@ -10,8 +10,9 @@ import pytest
 from tjentic.errors import SessionNotFoundError, TjenticError
 from tjentic.hosts.codex import terminal
 from tjentic.hosts.host import Host
+from tjentic.sessions import codex
 from tjentic.sessions.codex import Codex, Model, Session, connect, receipt
-from tjentic.sessions.launch import HANDOFF_HINT, ModelSettings
+from tjentic.sessions.launch import ROUTING_POLICY, ModelSettings
 from tjentic.watch.native import Watch
 
 
@@ -162,7 +163,6 @@ def test_explicit_codex_recipient_must_be_in_active_native_history(
                 identity if previous_launch else None,
                 identity,
                 {},
-                Watch(Host.CODEX, tmp_path, tmp_path, tmp_path / "unused"),
             )
         )
     log = scenario.with_suffix(".log").read_text(encoding="utf-8")
@@ -171,26 +171,108 @@ def test_explicit_codex_recipient_must_be_in_active_native_history(
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
-@pytest.mark.parametrize("role", ["developer", "user"])
-def test_retry_injects_the_handoff_hint_once_as_a_developer_message(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, role: str
+@pytest.mark.parametrize(
+    "case", ["developer", "combined", "user", "stale", "compacted"]
+)
+def test_retry_checks_the_current_developer_routing_policy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     identity = UUID(int=1)
     client = Codex(MagicMock(), MagicMock(), {})
     request = AsyncMock()
     monkeypatch.setattr(client, "request", request)
-    content = [{"type": "input_text", "text": HANDOFF_HINT}]
-    message = {"type": "message", "role": role, "content": content}
+    content = [{"type": "input_text", "text": ROUTING_POLICY}]
+    supplied = {
+        "stale": "Earlier TJ policy",
+        "combined": "Project guidance.\n\n" + ROUTING_POLICY,
+    }.get(case, ROUTING_POLICY)
+    message = {
+        "type": "message",
+        "role": "user" if case == "user" else "developer",
+        "content": [{"type": "input_text", "text": supplied}],
+    }
     history = tmp_path / "history.jsonl"
     history.write_text(
         json.dumps({"type": "response_item", "payload": message}) + "\n",
         encoding="utf-8",
     )
-    asyncio.run(client.inject_handoff(identity, prepared_history=history))
-    if role == "developer":
+    if case == "compacted":
+        with history.open("a", encoding="utf-8") as stream:
+            print(json.dumps({"type": "compacted", "payload": {}}), file=stream)
+    asyncio.run(client.ensure_routing_policy(identity, history))
+    if case in {"developer", "combined"}:
         request.assert_not_awaited()
     else:
         request.assert_awaited_once_with(
             "thread/inject_items",
-            {"threadId": str(identity), "items": [{**message, "role": "developer"}]},
+            {
+                "threadId": str(identity),
+                "items": [{**message, "role": "developer", "content": content}],
+            },
         )
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.parametrize("launch", ["fresh", "resume", "busy-current", "busy-old"])
+def test_managed_codex_launch_delivers_the_current_routing_policy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, launch: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    identity = UUID(int=3)
+    native = AsyncMock(spec=Codex)
+    native.find.return_value.directory = tmp_path
+    native.request.return_value = {
+        "config": {"developer_instructions": "Workspace instructions."}
+    }
+    history = tmp_path / "rollout.jsonl"
+    native.transcript.return_value = history
+    server = MagicMock()
+    server.return_value.__aenter__.return_value = native
+    monkeypatch.setattr(codex, "connect", server)
+    terminal_start = AsyncMock()
+    terminal_start.return_value.wait.return_value = 0
+    monkeypatch.setattr("asyncio.create_subprocess_exec", terminal_start)
+    if launch.startswith("busy-"):
+        native.acquire.side_effect = TjenticError(
+            "This thread already has an active writer"
+        )
+    if launch == "busy-current":
+        history.write_text(
+            json.dumps(
+                {
+                    "type": "response_item",
+                    "payload": {
+                        "role": "developer",
+                        "content": [{"type": "input_text", "text": ROUTING_POLICY}],
+                    },
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+    invocation = codex.terminal(
+        ["codex"],
+        None if launch == "fresh" else identity,
+        {},
+        watch=Watch(Host.CODEX, tmp_path, tmp_path, tmp_path / "listener"),
+    )
+    if launch == "busy-old":
+        with pytest.raises(TjenticError, match=f"tj codex --resume {identity}"):
+            asyncio.run(invocation)
+        terminal_start.assert_not_awaited()
+        return
+    assert asyncio.run(invocation) == 0
+    assert terminal_start.await_args is not None
+    args = terminal_start.await_args.args
+    if launch == "fresh":
+        setting = next(a for a in args if a.startswith("developer_instructions="))
+        assert (
+            json.loads(setting.split("=", 1)[1])
+            == "Workspace instructions.\n\n" + ROUTING_POLICY
+        )
+    else:
+        assert str(identity) == args[-1]
+    if launch == "resume":
+        native.ensure_routing_policy.assert_awaited_once_with(identity, history)
+    else:
+        native.ensure_routing_policy.assert_not_awaited()

@@ -15,6 +15,7 @@ from tjentic.hosts.host import Host
 from tjentic.hosts.terminal import NATIVE
 from tjentic.listener import listener_path
 from tjentic.sessions.codex import Session, connect
+from tjentic.terminal import Kitty
 from tjentic.watch.native import Watch
 from tjentic.workspaces import Workspace
 
@@ -239,6 +240,7 @@ def main(
             state = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state"
             config = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
         workflow_state = _product_file(Path(state), "workflows.sqlite3").parent
+        lanes = _product_file(Path(config), "lanes.toml")
         if args.command in {"codex", "claude", "watch"}:
             owner = None
             if args.command == "watch":
@@ -255,7 +257,12 @@ def main(
                 host = Host(args.command)
             workflow_state.mkdir(mode=0o700, parents=True, exist_ok=True)
             watch = Watch(
-                host, workflow_state, host.profile(os.environ), listener_path()
+                host,
+                workflow_state,
+                host.profile(os.environ),
+                listener_path(),
+                lanes,
+                Kitty.from_environment(os.environ),
             )
             watch.call("ensure")
             if owner is not None:
@@ -281,10 +288,8 @@ def main(
 
             from tjentic.workflows.runner import workflow
 
-            lanes = _product_file(Path(config), "lanes.toml")
             try:
                 if args.command == "handoff":
-                    from tjentic.terminal import Kitty
                     from tjentic.workflows.handoff import handoff
 
                     current = Host.current(os.environ)
@@ -297,29 +302,6 @@ def main(
                         raise TjenticError("The sender does not match this session.")
                     if caller and args.sender and str(args.sender) != caller:
                         raise TjenticError("The sender does not match this session.")
-                    socket = os.environ.get("KITTY_LISTEN_ON")
-                    window = os.environ.get("KITTY_WINDOW_ID")
-                    terminal_target = (
-                        Kitty(
-                            socket,
-                            window,
-                            {
-                                key: os.environ[key]
-                                for key in (
-                                    "PATH",
-                                    "CODEX_HOME",
-                                    "CLAUDE_CONFIG_DIR",
-                                    "XDG_CONFIG_HOME",
-                                    "XDG_STATE_HOME",
-                                    "LOCALAPPDATA",
-                                    "APPDATA",
-                                )
-                                if key in os.environ
-                            },
-                        )
-                        if socket and window and window.isdecimal()
-                        else None
-                    )
                     return asyncio.run(
                         handoff(
                             args,
@@ -330,7 +312,7 @@ def main(
                             workflow_state,
                             caller or (str(args.sender) if args.sender else None),
                             lanes,
-                            terminal_target,
+                            Kitty.from_environment(os.environ),
                             os.environ.get("TJ_HANDOFF"),
                             current,
                             environment=os.environ,

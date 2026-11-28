@@ -17,6 +17,10 @@ from tjentic.watch.native import Watch
 class Terminal(Protocol):
     HOST: Host
 
+    def caller(self, pinned: UUID | None, metadata: object) -> UUID: ...
+
+    def options(self, watch: Watch, directory: Path, session: UUID) -> list[str]: ...
+
     async def session_directory(
         self,
         identity: UUID,
@@ -48,7 +52,6 @@ class Terminal(Protocol):
         receiver: str | None,
         requested: str | None,
         environment: Mapping[str, str],
-        watch: Watch,
     ) -> RecipientLaunch: ...
 
 

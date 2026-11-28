@@ -5,8 +5,10 @@ from pathlib import Path
 from tjentic.watch.native import Watch
 
 
-def options(watch: Watch, directory: Path) -> list[str]:
+def interactive_options(watch: Watch, directory: Path) -> list[str]:
+    """Keep the native writer with the terminal and inject its TJ tools."""
     return [
+        "--no-daemon",
         "-c",
         "mcp_servers.tj_watch.command=" + json.dumps(sys.executable),
         "-c",

@@ -433,8 +433,6 @@ def verify(
         print(f"duplicate resume of {name} refused: {duplicate.stderr.strip()}")
         leave(terminal)
 
-    # Release the native writer from the previous round before racing two resumes.
-    run(elsewhere, env, "codex", "app-server", "daemon", "restart")
     # Two resumes at once: exactly one opens the session.
     target = sessions["native codex"]
     racers = [
@@ -458,7 +456,7 @@ def verify(
     for racer in racers:
         leave(racer)
 
-    # Closing the tab ends its launch. The daemon can still hold the native writer.
+    # Both closing a managed tab and exiting it normally release the native writer.
     managed_session = sessions["managed codex"]
     tab = open_terminal(
         "tj", ["recover", "--resume", managed_session.id], elsewhere, env
@@ -468,16 +466,36 @@ def verify(
     shown = tj(elsewhere, env, "sessions", "show", f"codex:{managed_session.id}")
     if json.loads(shown.stdout)["session"]["end_reason"] != "closed":
         raise AssertionError(f"closing the tab left the launch open: {shown.stdout}")
-    retained = tj(elsewhere, env, "recover", "--resume", managed_session.id)
-    if retained.returncode == 0 or "Codex already has session" not in retained.stderr:
-        raise AssertionError(f"reopened a thread still held by Codex: {retained}")
+    again = open_terminal(
+        "tj", ["recover", "--resume", managed_session.id], elsewhere, env
+    )
+    packet = ask(again, codex, server, "Orders: after closing the managed tab.")
+    check_resumed(managed_session, packet, rules[codex.name], env, elsewhere, logs)
+    # A plain TUI can paint an input prompt before it discovers another owner.
+    rival = open_terminal("codex", ["resume", "--last"], managed_session.directory, env)
+    try:
+        rival.expect_exact("This conversation is open in another app", timeout=60)
+    finally:
+        rival.send("q")
+        leave(rival)
+    leave(again)
+    again.close()
+    if again.exitstatus != 0:
+        raise AssertionError("managed Codex did not exit normally")
+    after_exit = open_terminal(
+        "tj", ["recover", "--resume", managed_session.id], elsewhere, env
+    )
+    packet = ask(after_exit, codex, server, "Orders: after ordinary managed exit.")
+    check_resumed(managed_session, packet, rules[codex.name], env, elsewhere, logs)
+    leave(after_exit)
+    print("managed exit released the native writer; the original UUID reopened")
 
     # The picker resolves --last internally, leaving no thread ID on its command line.
     for selector in (managed_session.id, "--last"):
         beside = open_terminal(
             "codex", ["resume", selector], managed_session.directory, env
         )
-        beside.expect_exact(codex.prompt_marker, timeout=90)
+        ask(beside, codex, server, f"Plain Codex holding the session via {selector}.")
         joined = tj(elsewhere, env, "recover", "--resume", managed_session.id)
         expected = (
             "already open in process"

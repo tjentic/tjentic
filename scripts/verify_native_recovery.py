@@ -488,16 +488,34 @@ def verify(
 
     # A native Codex session still held by Codex after an ordinary exit is refused.
     before = {str(row["id"]) for row in listing(elsewhere, env, "--all")}
+    idle = open_terminal("tj", ["codex"], inventory, env)
+    idle.expect_exact(codex.prompt_marker, timeout=90)
     loaded = open_terminal("codex", [], inventory, env)
     ask(loaded, codex, server, "Inventory: a session Codex keeps loaded.")
     leave(loaded)
     held = new_id(listing(elsewhere, env, "--all"), before, "codex")
+    leave(idle)
+    native = tj(elsewhere, env, "sessions", "show", f"codex:{held}")
+    if not native.returncode or "is not registered" not in native.stderr:
+        raise AssertionError(f"idle TJ terminal claimed a plain Codex thread: {native}")
     refusal = tj(elsewhere, env, "recover", "--resume", held)
     if not refusal.returncode or "Codex already has session" not in refusal.stderr:
         raise AssertionError(f"resume of a session Codex still holds: {refusal.stderr}")
     print(
         f"native Codex session still loaded by Codex refused: {refusal.stderr.strip()}"
     )
+
+    fresh = open_terminal("tj", ["codex"], inventory, env)
+    ask(fresh, codex, server, "Inventory: this terminal owns its new session.")
+    leave(fresh)
+    owned = new_id(listing(elsewhere, env, "--all"), before | {held}, "codex")
+    recorded = tj(elsewhere, env, "sessions", "show", f"codex:{owned}")
+    if (
+        recorded.returncode
+        or json.loads(recorded.stdout)["session"]["end_reason"] != "closed"
+    ):
+        raise AssertionError(f"TJ did not bind its own Codex thread: {recorded}")
+    print("fresh TJ Codex terminals bound only their own native threads")
 
     # Claude open natively outside TJ: TJ refuses instead of forking the transcript.
     claude_session = sessions["native claude"]

@@ -203,34 +203,75 @@ def launches(private: Path) -> list[tuple[str | None, str]]:
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
-@pytest.mark.parametrize("created", [True, False])
+@pytest.mark.parametrize(
+    ("first_roles", "second_roles", "second_fork", "expected_index"),
+    [
+        (["user"], [], False, None),
+        (["user"], ["developer", "developer"], False, 1),
+        (["developer"], ["developer"], False, None),
+        (["developer"], ["developer"], True, 0),
+    ],
+    ids=[
+        "idle-with-native-quote",
+        "one-attested-thread",
+        "ambiguous",
+        "inherited-fork",
+    ],
+)
 def test_new_codex_terminal_records_only_the_thread_it_created(
+    first_roles: list[str],
+    second_roles: list[str],
+    second_fork: bool,
+    expected_index: int | None,
     session_id: str,
-    created: bool,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     private_state: Path,
 ) -> None:
-    other_session = str(uuid4())
+    sessions = (session_id, str(uuid4()))
     project = tmp_path / "project"
     subprocess.run(["git", "init", "-q", str(project)], check=True)
-    # Another terminal already had a thread here and kept using it.
-    existing = thread(other_session, project)
-    existing["createdAt"] = 1_700_000_000
-    existing["updatedAt"] = 4_102_444_800
-    new = thread(session_id, project)
-    new["createdAt"] = 4_102_444_800
-    after = [new, existing] if created else [existing]
+    rows = [
+        {
+            **thread(identity, project),
+            "createdAt": 4_102_444_800,
+            "path": str(tmp_path / identity),
+        }
+        for identity in sessions
+    ]
+    if second_fork:
+        rows[1]["forkedFromId"] = sessions[0]
+    configured = "Keep the repository's existing developer instructions."
     scenario = tmp_path / "new.json"
     scenario.write_text(
-        json.dumps({"pages": [[]], "before": [existing], "after": after}),
+        json.dumps(
+            {
+                "config": {"developer_instructions": configured},
+                "created_pages": [[rows[0]], [rows[1]]],
+                "rollouts": {
+                    str(tmp_path / sessions[0]): first_roles,
+                    str(tmp_path / sessions[1]): second_roles,
+                },
+            }
+        ),
         encoding="utf-8",
     )
     monkeypatch.chdir(project)
     assert (
         main(["codex"], codex_command=[sys.executable, str(FAKE), str(scenario)]) == 0
     )
-    assert launches(private_state) == [(session_id if created else None, "closed")]
+    argv = next(row["argv"] for row in messages(scenario) if "argv" in row)
+    assert isinstance(argv, list)
+    option = next(arg for arg in argv if arg.startswith("developer_instructions="))
+    instructions = json.loads(option.split("=", 1)[1])
+    existing, marker, policy = instructions.split("\n\n", 2)
+    assert existing == configured
+    assert "tj handoff" in policy
+    with sqlite3.connect(workflow_state(private_state) / "workflows.sqlite3") as db:
+        (launch,) = db.execute("SELECT launch_id FROM launches").fetchone()
+    assert marker == f"TJ managed launch {launch}"
+    expected = sessions[expected_index] if expected_index is not None else None
+    assert launches(private_state) == [(expected, "closed")]
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])

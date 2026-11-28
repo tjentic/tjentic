@@ -16,9 +16,9 @@ use chrono::{DateTime, TimeDelta, Utc};
 use tj_listener::{
     domain::{
         item::{
-            Created, Destination, Draft, FieldName, Progress, Request, Title,
+            Created, Destination, Draft, FieldName, Progress, Request, RequestId, Title,
             ports::{CheckError, FindError, LinkError, Requests, SendError, Tracker},
-            service::{self, CreateError, Resolution, SETTLE, Source, Unresolved},
+            service::{self, CreateError, Resolution, Source, Unresolved},
         },
         tracker::{Reference, Selection},
     },
@@ -206,20 +206,103 @@ fn an_item_is_created_once_and_repeating_the_request_returns_it() {
     let state = tempfile::tempdir().unwrap();
     let board = Arc::new(Board::default());
     let fake = Fake::new(&board);
-    let first = service::create(&mut open(state.path()), &fake, draft("Fix", None), &|| {
-        at(0)
-    })
+    let first = service::create(
+        &mut open(state.path()),
+        &fake,
+        draft("Fix", None),
+        None,
+        &|| at(0),
+    )
     .unwrap();
     assert_eq!(first.source, Source::Created);
-    let again = service::create(&mut open(state.path()), &fake, draft("Fix", None), &|| {
-        at(9)
-    })
+    let again = service::create(
+        &mut open(state.path()),
+        &fake,
+        draft("Fix", None),
+        None,
+        &|| at(9),
+    )
     .unwrap();
     assert_eq!(again.source, Source::Recorded);
     assert_eq!(again.request.id(), first.request.id());
     assert_eq!(again.request.progress(), first.request.progress());
     assert_eq!(board.creates.load(Ordering::SeqCst), 1);
     assert_eq!(board.remote_count(), 1);
+}
+
+#[test]
+fn separate_request_ids_can_create_identical_items_and_retry_each_independently() {
+    let state = tempfile::tempdir().unwrap();
+    let board = Arc::new(Board::default());
+    let fake = Fake::new(&board);
+    let keys = [
+        RequestId::parse("bdad00c3-2cb6-45da-ad44-9995fdf85de1").unwrap(),
+        RequestId::parse("39c30633-4202-42d6-bf8b-be37ba07c377").unwrap(),
+    ];
+    for (expected, time) in [(Source::Created, 0), (Source::Recorded, 1)] {
+        for (index, key) in keys.into_iter().enumerate() {
+            let outcome = service::create(
+                &mut open(state.path()),
+                &fake,
+                draft("Fix", None),
+                Some(key),
+                &|| at(time),
+            )
+            .unwrap();
+            assert_eq!(outcome.source, expected);
+            assert_eq!(outcome.request.id(), key);
+            assert_eq!(
+                outcome.request.progress().item(),
+                Some(&Fake::created(index + 1))
+            );
+        }
+    }
+    assert_eq!(board.creates.load(Ordering::SeqCst), 2);
+    assert_eq!(board.remote_count(), 2);
+}
+
+#[test]
+fn a_request_id_cannot_be_reused_for_a_changed_draft_or_another_tracker_scope() {
+    let state = tempfile::tempdir().unwrap();
+    let board = Arc::new(Board::default());
+    let original = Fake::new(&board);
+    let key = RequestId::parse("c90c449c-5005-485d-877b-b2afdace5335").unwrap();
+    service::create(
+        &mut open(state.path()),
+        &original,
+        draft("Fix", None),
+        Some(key),
+        &|| at(0),
+    )
+    .unwrap();
+
+    let other_board = Arc::new(Board::default());
+    let other = Fake {
+        board: Arc::clone(&other_board),
+        destination: Destination::new(
+            Selection::new("github", "github.com/paper/other").unwrap(),
+            "paper/other",
+        ),
+    };
+    for (tracker, title) in [(&original, "Different title"), (&other, "Fix")] {
+        let error = service::create(
+            &mut open(state.path()),
+            tracker,
+            draft(title, None),
+            Some(key),
+            &|| at(1),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, CreateError::ConflictingRequest(id) if id == key),
+            "{error}"
+        );
+    }
+    assert_eq!(board.creates.load(Ordering::SeqCst), 1);
+    assert_eq!(other_board.creates.load(Ordering::SeqCst), 0);
+    let stored = open(state.path()).request(key).unwrap().unwrap();
+    assert_eq!(stored.draft(), &draft("Fix", None));
+    assert_eq!(stored.destination(), original.destination());
 }
 
 #[test]
@@ -235,7 +318,7 @@ fn a_draft_the_destination_rejects_records_nothing() {
     .unwrap();
     let mut store = open(state.path());
     assert!(matches!(
-        service::create(&mut store, &Fake::new(&board), fields, &|| at(0)),
+        service::create(&mut store, &Fake::new(&board), fields, None, &|| at(0)),
         Err(CreateError::Check(_))
     ));
     assert_eq!(store.open_requests().unwrap().len(), 0);
@@ -248,9 +331,13 @@ fn a_denied_write_creates_nothing_and_a_later_retry_creates_one() {
     let board = Arc::new(Board::default());
     board.replies.lock().unwrap().push_back(Reply::Deny);
     let fake = Fake::new(&board);
-    let error = service::create(&mut open(state.path()), &fake, draft("Fix", None), &|| {
-        at(0)
-    })
+    let error = service::create(
+        &mut open(state.path()),
+        &fake,
+        draft("Fix", None),
+        None,
+        &|| at(0),
+    )
     .unwrap_err();
     assert!(
         matches!(
@@ -268,16 +355,20 @@ fn a_denied_write_creates_nothing_and_a_later_retry_creates_one() {
         Progress::Requested { refusal: Some(_) }
     ));
     assert_eq!(board.remote_count(), 0);
-    let created = service::create(&mut open(state.path()), &fake, draft("Fix", None), &|| {
-        at(1)
-    })
+    let created = service::create(
+        &mut open(state.path()),
+        &fake,
+        draft("Fix", None),
+        None,
+        &|| at(1),
+    )
     .unwrap();
     assert_eq!(created.source, Source::Created);
     assert_eq!(board.remote_count(), 1);
 }
 
 #[test]
-fn a_lost_reply_is_recovered_from_the_trackers_records_without_a_second_create() {
+fn a_lost_reply_with_one_candidate_waits_for_explicit_resolution() {
     let state = tempfile::tempdir().unwrap();
     let board = Arc::new(Board::default());
     board
@@ -286,27 +377,28 @@ fn a_lost_reply_is_recovered_from_the_trackers_records_without_a_second_create()
         .unwrap()
         .push_back(Reply::LoseAfterCreating);
     let fake = Fake::new(&board);
-    let outcome = service::create(&mut open(state.path()), &fake, draft("Fix", None), &|| {
-        at(0)
-    })
-    .unwrap();
-    assert_eq!(outcome.source, Source::Recovered);
-    assert_eq!(
-        outcome
-            .request
-            .progress()
-            .item()
-            .unwrap()
-            .reference()
-            .to_string(),
-        format!("github:{SCOPE}:1")
-    );
+    let mut store = open(state.path());
+    let error =
+        service::create(&mut store, &fake, draft("Fix", None), None, &|| at(0)).unwrap_err();
+    let CreateError::Unresolved {
+        request,
+        reason: Unresolved::Inspect { candidates, .. },
+    } = error
+    else {
+        panic!("expected a candidate for inspection, got {error}");
+    };
+    assert_eq!(candidates, [Fake::created(1)]);
+    assert_eq!(store.open_requests().unwrap().len(), 1);
+    service::resolve(&mut store, request, Resolution::Created(Fake::created(1))).unwrap();
+    let outcome = service::create(&mut store, &fake, draft("Fix", None), None, &|| at(1)).unwrap();
+    assert_eq!(outcome.source, Source::Recorded);
+    assert_eq!(outcome.request.progress().item(), Some(&Fake::created(1)));
     assert_eq!(board.creates.load(Ordering::SeqCst), 1);
     assert_eq!(board.remote_count(), 1);
 }
 
 #[test]
-fn an_unknown_outcome_waits_until_the_attempt_settles_before_sending_again() {
+fn an_unknown_outcome_stays_pending_until_an_operator_confirms_absence() {
     let state = tempfile::tempdir().unwrap();
     let board = Arc::new(Board::default());
     board
@@ -315,30 +407,26 @@ fn an_unknown_outcome_waits_until_the_attempt_settles_before_sending_again() {
         .unwrap()
         .push_back(Reply::LoseWithoutCreating);
     let fake = Fake::new(&board);
-    let error = service::create(&mut open(state.path()), &fake, draft("Fix", None), &|| {
-        at(0)
-    })
-    .unwrap_err();
-    let CreateError::Unresolved {
-        reason: Unresolved::Settling { retry_after, .. },
-        ..
-    } = &error
-    else {
-        panic!("expected an unresolved attempt, got {error}");
-    };
-    assert_eq!(*retry_after, at(0) + SETTLE);
-    // A retry before the attempt settles still sends nothing.
-    assert!(matches!(
-        service::create(&mut open(state.path()), &fake, draft("Fix", None), &|| at(
-            2
-        )),
-        Err(CreateError::Unresolved { .. })
-    ));
-    assert_eq!(board.creates.load(Ordering::SeqCst), 1);
-    let created = service::create(&mut open(state.path()), &fake, draft("Fix", None), &|| {
-        at(0) + SETTLE
-    })
-    .unwrap();
+    for minutes in [0, 2, 60] {
+        let error = service::create(
+            &mut open(state.path()),
+            &fake,
+            draft("Fix", None),
+            None,
+            &|| at(minutes),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, CreateError::Unresolved {reason: Unresolved::Inspect { attempted, ref candidates, .. }, ..} if attempted == at(0) && candidates.is_empty()),
+            "{error}"
+        );
+        assert_eq!(board.creates.load(Ordering::SeqCst), 1);
+        assert_eq!(board.remote_count(), 0);
+    }
+    let mut store = open(state.path());
+    let request = store.open_requests().unwrap().pop().unwrap();
+    service::resolve(&mut store, request.id(), Resolution::Absent).unwrap();
+    let created = service::create(&mut store, &fake, draft("Fix", None), None, &|| at(61)).unwrap();
     assert_eq!(created.source, Source::Created);
     assert_eq!(board.creates.load(Ordering::SeqCst), 2);
     assert_eq!(board.remote_count(), 1);
@@ -353,7 +441,9 @@ fn stopped_at(
     board: &Board,
 ) -> Request {
     let fake = Fake::new(&Arc::new(Board::default()));
-    let mut request = Request::new(fake.destination().clone(), draft(title, parent), at(0));
+    let draft = draft(title, parent);
+    let id = RequestId::of(fake.destination(), &draft);
+    let mut request = Request::new(id, fake.destination().clone(), draft, at(0));
     if step != "recorded" {
         request.attempt(at(0)).unwrap();
     }
@@ -382,14 +472,36 @@ fn a_restart_after_each_boundary_ends_with_one_item_and_one_link() {
     for step in ["recorded", "attempted", "sent", "created", "linked"] {
         let state = tempfile::tempdir().unwrap();
         let board = Arc::new(Board::default());
-        stopped_at(state.path(), "Fix", Some(PARENT), step, &board);
+        let stopped = stopped_at(state.path(), "Fix", Some(PARENT), step, &board);
         let fake = Fake::new(&board);
-        // After a stop before sending, only the settled attempt may send again.
+        // Only the operator knows whether the interrupted attempt reached the tracker.
+        if matches!(step, "attempted" | "sent") {
+            let error = service::create(
+                &mut open(state.path()),
+                &fake,
+                draft("Fix", Some(PARENT)),
+                None,
+                &|| at(30),
+            )
+            .unwrap_err();
+            assert!(
+                matches!(error, CreateError::Unresolved { .. }),
+                "{step}: {error}"
+            );
+            assert_eq!(board.creates.load(Ordering::SeqCst), 0, "{step}");
+            let resolution = if step == "sent" {
+                Resolution::Created(Fake::created(1))
+            } else {
+                Resolution::Absent
+            };
+            service::resolve(&mut open(state.path()), stopped.id(), resolution).unwrap();
+        }
         let outcome = service::create(
             &mut open(state.path()),
             &fake,
             draft("Fix", Some(PARENT)),
-            &|| at(0) + SETTLE,
+            None,
+            &|| at(31),
         )
         .unwrap_or_else(|error| panic!("{step}: {error}"));
         assert_eq!(board.remote_count(), 1, "{step}");
@@ -423,6 +535,7 @@ fn a_failed_parent_link_keeps_the_item_and_the_retry_only_links() {
         &mut open(state.path()),
         &fake,
         draft("Fix", Some(PARENT)),
+        None,
         &|| at(0),
     )
     .unwrap_err();
@@ -432,6 +545,7 @@ fn a_failed_parent_link_keeps_the_item_and_the_retry_only_links() {
         &mut open(state.path()),
         &fake,
         draft("Fix", Some(PARENT)),
+        None,
         &|| at(1),
     )
     .unwrap();
@@ -455,6 +569,7 @@ fn concurrent_callers_of_the_same_request_create_one_item() {
                 &mut Store::open(&state).unwrap(),
                 &Fake::new(&board),
                 draft("Fix", None),
+                None,
                 &|| at(0),
             )
         })
@@ -484,13 +599,17 @@ fn several_matching_items_are_returned_for_inspection_and_resolved_explicitly() 
     board.add("Fix", "Steps to reproduce", at(0));
     let chosen = board.add("Fix", "Steps to reproduce", at(0));
     let fake = Fake::new(&board);
-    let error = service::create(&mut open(state.path()), &fake, draft("Fix", None), &|| {
-        at(1)
-    })
+    let error = service::create(
+        &mut open(state.path()),
+        &fake,
+        draft("Fix", None),
+        None,
+        &|| at(1),
+    )
     .unwrap_err();
     let CreateError::Unresolved {
         request: id,
-        reason: Unresolved::Ambiguous { candidates },
+        reason: Unresolved::Inspect { candidates, .. },
     } = &error
     else {
         panic!("expected ambiguous candidates, got {error}");
@@ -509,9 +628,13 @@ fn several_matching_items_are_returned_for_inspection_and_resolved_explicitly() 
     )
     .unwrap();
     assert_eq!(resolved.progress().item().unwrap().reference(), &chosen);
-    let outcome = service::create(&mut open(state.path()), &fake, draft("Fix", None), &|| {
-        at(2)
-    })
+    let outcome = service::create(
+        &mut open(state.path()),
+        &fake,
+        draft("Fix", None),
+        None,
+        &|| at(2),
+    )
     .unwrap();
     assert_eq!(outcome.source, Source::Recorded);
     assert_eq!(board.creates.load(Ordering::SeqCst), 0);
@@ -534,15 +657,23 @@ fn an_inspected_absence_allows_the_request_to_be_sent_again() {
     let request = stopped_at(state.path(), "Fix", None, "attempted", &board);
     let fake = Fake::new(&board);
     assert!(matches!(
-        service::create(&mut open(state.path()), &fake, draft("Fix", None), &|| at(
-            1
-        )),
+        service::create(
+            &mut open(state.path()),
+            &fake,
+            draft("Fix", None),
+            None,
+            &|| at(1)
+        ),
         Err(CreateError::Unresolved { .. })
     ));
     service::resolve(&mut open(state.path()), request.id(), Resolution::Absent).unwrap();
-    let outcome = service::create(&mut open(state.path()), &fake, draft("Fix", None), &|| {
-        at(1)
-    })
+    let outcome = service::create(
+        &mut open(state.path()),
+        &fake,
+        draft("Fix", None),
+        None,
+        &|| at(1),
+    )
     .unwrap();
     assert_eq!(outcome.source, Source::Created);
     assert_eq!(board.remote_count(), 1);
@@ -563,19 +694,23 @@ fn an_item_recorded_by_another_request_is_never_adopted() {
         Some(Reference::parse("github:github.com/paper/widget:5", None).unwrap()),
     )
     .unwrap();
-    service::create(&mut open(state.path()), &fake, other, &|| at(0)).unwrap();
+    service::create(&mut open(state.path()), &fake, other, None, &|| at(0)).unwrap();
     let request = stopped_at(state.path(), "Fix", None, "attempted", &board);
-    let error = service::create(&mut open(state.path()), &fake, draft("Fix", None), &|| {
-        at(1)
-    })
+    let error = service::create(
+        &mut open(state.path()),
+        &fake,
+        draft("Fix", None),
+        None,
+        &|| at(1),
+    )
     .unwrap_err();
     assert!(
         matches!(
             error,
             CreateError::Unresolved {
-                reason: Unresolved::Settling { .. },
+                reason: Unresolved::Inspect { ref candidates, .. },
                 ..
-            }
+            } if candidates.is_empty()
         ),
         "{error}"
     );

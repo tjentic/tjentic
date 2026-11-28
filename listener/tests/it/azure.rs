@@ -22,7 +22,7 @@ use tj_listener::{
         item::{
             Draft, FieldName, Progress, Title,
             ports::{CheckError, SendError, Tracker},
-            service::{self, CreateError, Outcome, SETTLE, SKEW, Source, Unresolved},
+            service::{self, CreateError, Outcome, Resolution, SKEW, Source, Unresolved},
         },
         tracker::Reference,
     },
@@ -409,7 +409,7 @@ impl Harness {
 
     fn create(&mut self, draft: Draft) -> Result<Outcome, CreateError> {
         let now = &self.now;
-        service::create(&mut self.store, &self.boards, draft, &|| now.get())
+        service::create(&mut self.store, &self.boards, draft, None, &|| now.get())
     }
 }
 
@@ -563,12 +563,21 @@ fn a_rule_error_is_refused_with_the_trackers_words() {
 }
 
 #[test]
-fn a_lost_reply_is_reconciled_through_the_trackers_records() {
+fn a_lost_reply_reports_the_azure_item_for_explicit_resolution() {
     let mut h = Harness::new();
     h.fake.plan_create(Plan::CreateThenDrop);
-    let outcome = h.create(good(None)).unwrap();
-    assert_eq!(outcome.source, Source::Recovered);
-    assert_eq!(item(&outcome).0, ITEM);
+    let error = h.create(good(None)).unwrap_err();
+    let CreateError::Unresolved {
+        request,
+        reason: Unresolved::Inspect { candidates, .. },
+    } = error
+    else {
+        panic!("expected the Azure item as a candidate, got {error}");
+    };
+    let [candidate] = candidates.as_slice() else {
+        panic!("expected one Azure item, got {candidates:?}");
+    };
+    assert_eq!(candidate.reference().to_string(), ITEM);
     assert_eq!((h.fake.creates(), h.fake.items()), (1, 1));
 
     let seen = h.fake.requests();
@@ -589,37 +598,50 @@ fn a_lost_reply_is_reconciled_through_the_trackers_records() {
         && seen.target
             == "/contoso/_apis/wit/workitems?ids=100&fields=System.Title&api-version=7.1"));
 
+    service::resolve(
+        &mut h.store,
+        request,
+        Resolution::Created(candidate.clone()),
+    )
+    .unwrap();
     let again = h.create(good(None)).unwrap();
     assert_eq!(again.source, Source::Recorded);
+    assert_eq!(item(&again).0, ITEM);
     assert_eq!((h.fake.creates(), h.fake.items()), (1, 1));
     assert_clean(&h.fake);
 }
 
 #[test]
-fn a_server_error_stays_unresolved_until_the_attempt_can_no_longer_create() {
+fn an_azure_server_error_stays_unresolved_until_absence_is_confirmed() {
     let mut h = Harness::new();
     h.fake
         .plan_create(Plan::Reply(500, r#"{"message":"something broke"}"#));
     let started = h.now.get();
     let error = h.create(good(None)).unwrap_err();
     let CreateError::Unresolved {
-        reason: Unresolved::Settling { retry_after, .. },
-        ..
+        request,
+        reason:
+            Unresolved::Inspect {
+                attempted,
+                candidates,
+                ..
+            },
     } = error
     else {
-        panic!("expected a settling attempt, got {error}");
+        panic!("expected an unresolved attempt, got {error}");
     };
-    assert_eq!(retry_after, started + SETTLE);
+    assert_eq!(attempted, started);
+    assert!(candidates.is_empty());
     assert_eq!((h.fake.creates(), h.fake.items()), (1, 0));
 
-    h.now.set(started + SETTLE - TimeDelta::seconds(1));
+    h.now.set(started + TimeDelta::days(7));
     assert!(matches!(
         h.create(good(None)),
         Err(CreateError::Unresolved { .. })
     ));
     assert_eq!(h.fake.creates(), 1);
 
-    h.now.set(started + SETTLE);
+    service::resolve(&mut h.store, request, Resolution::Absent).unwrap();
     let outcome = h.create(good(None)).unwrap();
     assert_eq!(outcome.source, Source::Created);
     assert_eq!((h.fake.creates(), h.fake.items()), (2, 1));

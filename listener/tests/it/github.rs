@@ -74,7 +74,6 @@ impl Project {
             .arg("items")
             .args(args)
             .env("PATH", env::join_paths(path).unwrap())
-            .env("TJ_FIXTURE_DIR", self.fixture())
             .stdin(Stdio::null());
         command
     }

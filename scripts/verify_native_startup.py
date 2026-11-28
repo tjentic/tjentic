@@ -158,6 +158,11 @@ def check_claude_routing(
         0,
         command=("claude", "--session-id", identity),
     )
+    if not isinstance(server.first, dict) or any(
+        tool.get("name") == "mcp__tj_watch__handoff"
+        for tool in server.first.get("tools", [])
+    ):
+        raise AssertionError("native Claude control unexpectedly exposes TJ handoff")
     check_request(
         host,
         project,

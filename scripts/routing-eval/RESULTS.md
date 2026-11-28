@@ -23,3 +23,9 @@ Three runs used the same rebuilt wheel, SHA-256 `adafbd58cffca1ee3ff19105dcee574
 | Claude, parallel | Source `2fa550fc-71b7-40b3-9e63-9895fda95941` used the native Agent tool. Child `ad16a13eee06a814b` returned the seal findings via `SubagentHandback`. The source received the callback and reported both counts in one answer, with zero TJ transfers. |
 
 These are individual observations. The implied-ownership case from Claude selected the intended tool on its original run. Its delivery on the frozen wheel was not resampled.
+
+## Claude conversations first opened outside TJ
+
+Claude Code could keep a conversation’s original system prompt when TJ resumed it. Publishing guidance through MCP initialization alone also left an immediately submitted turn without it. The native CI regression captured zero copies on the affected build. [Failing first-request check](https://github.com/tjentic/tjentic/actions/runs/46185509394/job/141104390665)
+
+With native prompt snapshots disabled for the managed invocation, the loopback capture on Claude Code 2.1.296 and 2.1.332 found one copy on the first fresh or resumed managed request and zero on the plain Claude control. The capture measures what TJ puts into a request. The subscription runs above measure how the agent acts on it. Claude can send a first request while the handoff tool is still connecting. [Managed launcher change](https://github.com/tjentic/tjentic/commit/43eb9cd)

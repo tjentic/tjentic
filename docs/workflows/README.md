@@ -63,6 +63,13 @@ separate model on each message. Its lane assessment starts when a handoff is
 dispatched. An opened tab and an offered transfer are pending. Ownership moves
 when the recipient records the assignment.
 
+Claude rebuilds its native system prompt on managed launch and resume, so even
+a conversation started outside TJ gets the current guidance on its first managed
+turn. TJ asks Claude to load the handoff tool up front. Claude can still accept
+a prompt before the server connects. Its native startup wait is capped at five
+seconds. The routing guidance is already present during that interval.
+[Claude Code MCP startup and tool search](https://code.claude.com/docs/en/mcp#configure-mcp-tool-search)
+
 On an exact Codex resume, TJ adds the current guidance if the thread needs it.
 If a native session already holds the writer, TJ allows reattachment when the
 saved developer context contains the current guidance. Codex can show the

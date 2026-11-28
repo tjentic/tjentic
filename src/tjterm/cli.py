@@ -2,7 +2,6 @@ import argparse
 import asyncio
 import json
 import os
-import shutil
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -13,21 +12,12 @@ from uuid import UUID
 from tjterm.errors import TjtermError
 from tjterm.sessions import claude
 from tjterm.sessions.codex import Session, connect, terminal
+from tjterm.sessions.hosts import Host
 from tjterm.workspaces import Workspace
 
 
 def _display(value: str) -> str:
     return "".join(character if character.isprintable() else " " for character in value)
-
-
-def _native_command(name: str) -> list[str]:
-    executable = shutil.which(f"{name}.exe" if os.name == "nt" else name)
-    if executable is None:
-        provider = "Claude Code" if name == "claude" else "Codex"
-        raise TjtermError(
-            f"Install the native {provider} CLI and make it available on PATH."
-        )
-    return [str(Path(executable).resolve())]
 
 
 def _show(sessions: list[Session], json_output: bool) -> None:
@@ -123,7 +113,7 @@ def main(
     ):
         launcher = commands.add_parser(name, help=description)
         launcher.add_argument("--resume", type=UUID, metavar="SESSION_ID")
-    transfer = commands.add_parser("handoff", help="give a task to a new Codex tab")
+    transfer = commands.add_parser("handoff", help="give a task to a new agent tab")
     target = transfer.add_mutually_exclusive_group(required=True)
     target.add_argument("item", nargs="?", metavar="TASK")
     target.add_argument("--retry", type=UUID, metavar="TRANSFER_ID")
@@ -134,6 +124,12 @@ def main(
     )
     transfer.add_argument(
         "--next", metavar="ACTION", help="the recipient's next action"
+    )
+    transfer.add_argument(
+        "--host",
+        type=Host,
+        choices=list(Host),
+        help="provider when starting a handoff from the shell",
     )
     managed = commands.add_parser(
         "workflow", help="run an opt-in local check in a bound Codex session"
@@ -160,7 +156,7 @@ def main(
         "--from",
         dest="sender",
         type=UUID,
-        help="sender for an ad hoc item outside Codex",
+        help="sender for an ad hoc item from the shell",
     )
     args = parser.parse_args(argv)
     if args.command == "workflow":
@@ -178,7 +174,7 @@ def main(
         ):
             transfer.error("supply --next ACTION with the item")
         if (args.retry or args.cancel or args.accept) and (
-            args.to or args.next or args.sender
+            args.to or args.next or args.sender or args.host
         ):
             transfer.error("retry or cancel takes the saved transfer ID alone")
     if args.command == "recover":
@@ -192,11 +188,11 @@ def main(
             )
     try:
         if args.command == "claude":
-            return claude.launch(_native_command("claude"), args.resume)
-        if codex_command is None:
-            codex_command = _native_command("codex")
+            return claude.launch(Host.CLAUDE.command(), args.resume, os.environ)
         if args.command == "codex":
-            return asyncio.run(terminal(codex_command, args.resume))
+            return asyncio.run(
+                terminal(codex_command or Host.CODEX.command(), args.resume, os.environ)
+            )
         if args.command in {"workflow", "handoff"}:
             import sqlite3
 
@@ -214,11 +210,15 @@ def main(
                     from tjterm.terminal import Kitty
                     from tjterm.workflows.handoff import handoff
 
-                    caller = os.environ.get("CODEX_THREAD_ID")
-                    if caller and args.sender and str(args.sender) != caller:
+                    current = Host.current(os.environ)
+                    caller = os.environ.get(current.session_variable)
+                    host = args.host or current
+                    if caller and host is not current:
                         raise TjtermError(
-                            "The sender does not match this Codex thread."
+                            "Start the handoff using the sender's provider."
                         )
+                    if caller and args.sender and str(args.sender) != caller:
+                        raise TjtermError("The sender does not match this session.")
                     socket = os.environ.get("KITTY_LISTEN_ON")
                     window = os.environ.get("KITTY_WINDOW_ID")
                     terminal_target = (
@@ -230,6 +230,7 @@ def main(
                                 for key in (
                                     "PATH",
                                     "CODEX_HOME",
+                                    "CLAUDE_CONFIG_DIR",
                                     "XDG_CONFIG_HOME",
                                     "XDG_STATE_HOME",
                                     "LOCALAPPDATA",
@@ -244,20 +245,29 @@ def main(
                     return asyncio.run(
                         handoff(
                             args,
-                            codex_command,
+                            codex_command if host is Host.CODEX else None,
                             Path(state) / "tjterm",
                             caller or (str(args.sender) if args.sender else None),
                             lanes,
                             terminal_target,
                             os.environ.get("TJ_HANDOFF"),
+                            host,
+                            environment=os.environ,
                         )
                     )
                 return asyncio.run(
-                    workflow(args, codex_command, Path(state) / "tjterm", lanes)
+                    workflow(
+                        args,
+                        []
+                        if args.operation == "status"
+                        else (codex_command or Host.CODEX.command()),
+                        Path(state) / "tjterm",
+                        lanes,
+                    )
                 )
             except sqlite3.Error as error:
                 raise TjtermError(str(error)) from error
-        return recover(args, codex_command, Path.cwd())
+        return recover(args, codex_command or Host.CODEX.command(), Path.cwd())
     except (OSError, TjtermError) as error:
         print(f"tj: {_display(str(error))}", file=sys.stderr)
         return 1

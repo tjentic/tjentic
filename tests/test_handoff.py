@@ -1,7 +1,9 @@
 import argparse
 import asyncio
+import json
 import sqlite3
 import subprocess
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -20,7 +22,8 @@ from tjterm.sessions.codex import (
 )
 from tjterm.terminal import Kitty
 from tjterm.workflows.handoff import dispatch, handoff, offer, transfer
-from tjterm.workflows.store import database, item
+from tjterm.workflows.recipient import run as run_recipient
+from tjterm.workflows.store import database, find_item, item
 
 SENDER = "019a0000-0000-7000-8000-000000000001"
 RECEIVER = UUID("019a0000-0000-7000-8000-000000000002")
@@ -49,7 +52,8 @@ def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
         session, ModelSettings("gpt-6.2-sol", "low")
     )
     host.find.return_value = session
-    host.received.return_value = None
+    history = tmp_path / "codex.jsonl"
+    host.transcript.return_value = history
     host.terminal_launch.return_value = TerminalLaunch(
         ("resume", str(RECEIVER)), ModelSettings("gpt-6.2-sol", "low")
     )
@@ -72,21 +76,18 @@ def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
                 pending = db.execute("SELECT * FROM transfers").fetchone()
                 assert pending["state"] == "offered"
                 assert pending["receiver"] == str(RECEIVER)
-                assert not item(db, task)["thread"]
+                assert not item(db, pending["item"])["thread"]
             terminal.open_tab.side_effect = None
         for _ in range(2):
             assert (
                 await handoff(args, ["codex"], state, None, config, terminal, None) == 0
             )
-        with database(state) as db:
-            saved = db.execute("SELECT * FROM transfers").fetchone()
-            assert saved["state"] == "accepted"
-            assert item(db, task)["thread"] == str(RECEIVER)
-            assert not saved["action_delivery"]
 
     asyncio.run(run())
     assert terminal.open_tab.call_count == (2 if fail_first else 1)
-    assert terminal.open_tab.call_args.args[2] == ["codex", "resume", str(RECEIVER)]
+    command = terminal.open_tab.call_args.args[2]
+    assert command[2] == "tjterm.workflows.recipient"
+    assert command[5:] == ["codex", "resume", str(RECEIVER)]
     host.create.assert_awaited_once()
     host.name.assert_awaited_once_with(RECEIVER, task)
     prompt = host.terminal_launch.await_args.args[3]
@@ -94,6 +95,58 @@ def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
     assert "--accept" not in prompt
     host.send.assert_not_awaited()
     assert task in capsys.readouterr().out
+    identity = command[4]
+    with database(state) as db:
+        pending = transfer(db, identity)
+        assert pending["state"] == "offered"
+        assert not item(db, pending["item"])["thread"]
+    with pytest.raises(TjtermError, match="closed before submitting"):
+        run_recipient(
+            state, identity, [sys.executable, "-c", "raise SystemExit(1)"], {}
+        )
+    with database(state) as db:
+        pending = transfer(db, identity)
+        assert pending["state"] == "offered"
+        assert not item(db, pending["item"])["thread"]
+    assert (
+        asyncio.run(handoff(args, ["codex"], state, None, config, terminal, None)) == 0
+    )
+    message = {
+        "type": "response_item",
+        "payload": {
+            "role": "user",
+            "content": [{"type": "input_text", "text": prompt}],
+        },
+    }
+    script = (
+        "from pathlib import Path; import sys; "
+        "Path(sys.argv[1]).write_text(sys.argv[2] + '\\n', encoding='utf-8')"
+    )
+    assert (
+        run_recipient(
+            state,
+            identity,
+            [sys.executable, "-c", script, str(history), json.dumps(message)],
+            {},
+        )
+        == 0
+    )
+    with database(state) as db:
+        saved = transfer(db, identity)
+        assert saved["state"] == "accepted"
+        assert item(db, saved["item"])["thread"] == str(RECEIVER)
+    another = tmp_path / "other"
+    subprocess.run(["git", "init", "-q", str(another)], check=True)
+    monkeypatch.chdir(another)
+    assert (
+        asyncio.run(handoff(args, ["codex"], state, None, config, terminal, None)) == 0
+    )
+    with database(state) as db:
+        separate = find_item(db, another.resolve(), task)
+        assert separate is not None
+        assert separate["id"] != saved["item"]
+        assert not separate["thread"]
+    assert terminal.open_tab.call_args.args[0] == another.resolve()
 
 
 # asyncio uses a local socket pair to wake its event loop.
@@ -138,8 +191,10 @@ def test_retry_reconciles_the_receiver_reply_and_only_moves_one_item(
         with db:
             for name in ("X", "Y"):
                 db.execute(
-                    "INSERT INTO items VALUES(?,?,?,?,?,'[]','assigned',NULL,NULL)",
-                    (name, SENDER, str(repo), str(repo), str(repo / ".git")),
+                    "INSERT INTO items(id,name,thread,directory,worktree,git_dir,"
+                    "command,phase) "
+                    "VALUES(?,?,?,?,?,?,'[]','assigned')",
+                    (name, name, SENDER, str(repo), str(repo), str(repo / ".git")),
                 )
         request = offer(db, item(db, "X"), args, SENDER)
         identity = request["id"]

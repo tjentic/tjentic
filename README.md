@@ -79,9 +79,12 @@ In a Kitty tab in your Git worktree, run:
 tj handoff "Review the parser change"
 ```
 
-The receiving Codex conversation opens in another tab in the same window.
-TJ transfers ownership and sends the assignment as the recipient's first prompt.
-You can keep using your original tab.
+The receiving Claude Code or Codex conversation opens in another tab in the
+same window, in the item's worktree. TJ sends the assignment as the first prompt
+and transfers ownership when the native session records it.
+You can keep using your original tab while the recipient starts.
 
 For an existing item, use `tj handoff ITEM --next "Review the parser change"`.
-See the recipient and lane with `tj workflow status ITEM`.
+From the shell use `--host claude` to select Claude Code. See the recipient and
+lane with `tj workflow status ITEM` in the item's worktree. If the recipient
+closes before receiving the task, use `tj handoff --retry TRANSFER_ID`.

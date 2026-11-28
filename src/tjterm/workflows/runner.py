@@ -8,10 +8,10 @@ from uuid import UUID, uuid4
 from tjterm.errors import TjtermError
 from tjterm.sessions.codex import connect
 from tjterm.workflows.assignment import launch_assignment
-from tjterm.workflows.checks import git, run_check, verify_tree
+from tjterm.workflows.checks import git, run_check, verify_tree, worktree
 from tjterm.workflows.delivery import deliver, deliver_to
 from tjterm.workflows.lanes import bind_launch, recorded, select
-from tjterm.workflows.store import claim, database, item, latest_check
+from tjterm.workflows.store import claim_item, database, find_item, item, latest_check
 
 
 async def bind(
@@ -20,15 +20,15 @@ async def bind(
     thread: UUID,
     check: list[str],
     command: Sequence[str],
-) -> None:
+) -> sqlite3.Row:
     async with connect(command) as codex:
         session = await codex.find(thread, workflow=True)
     directory = session.directory.resolve()
-    root = Path(git(directory, "rev-parse", "--show-toplevel")).resolve()
-    if Path(git(Path.cwd(), "rev-parse", "--show-toplevel")).resolve() != root:
+    root = worktree(directory)
+    if worktree(Path.cwd()) != root:
         raise TjtermError("Start the item from its Codex session's worktree.")
     with db:
-        _bind(
+        return _bind(
             db,
             name,
             str(session.id),
@@ -39,10 +39,17 @@ async def bind(
         )
 
 
-def bind_worktree(db: sqlite3.Connection, name: str, directory: Path) -> None:
-    root = Path(git(directory, "rev-parse", "--show-toplevel")).resolve()
+def bind_worktree(
+    db: sqlite3.Connection,
+    name: str,
+    directory: Path,
+    *,
+    thread: str = "",
+    host: str = "codex",
+) -> sqlite3.Row:
+    root = worktree(directory)
     with db:
-        _bind(db, name, "", root, root, [], "assigned")
+        return _bind(db, name, thread, directory, root, [], "assigned", host=host)
 
 
 def _bind(
@@ -53,13 +60,18 @@ def _bind(
     root: Path,
     check: list[str],
     phase: str,
-) -> None:
+    *,
+    host: str = "codex",
+) -> sqlite3.Row:
     git_dir = git(root, "rev-parse", "--absolute-git-dir")
     metadata = Path(git_dir).stat()
+    identity = str(uuid4())
     cursor = db.execute(
-        "INSERT INTO items VALUES(?,?,?,?,?,?,?,NULL,NULL) "
-        "ON CONFLICT(name) DO NOTHING",
+        "INSERT INTO items(id,name,thread,directory,worktree,git_dir,"
+        "command,phase,host) "
+        "VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(worktree,name) DO NOTHING",
         (
+            identity,
             name,
             thread,
             str(directory),
@@ -67,14 +79,16 @@ def _bind(
             git_dir,
             json.dumps(check),
             phase,
+            host,
         ),
     )
     if not cursor.rowcount:
         raise TjtermError(f"Item {name!r} already exists. Use workflow resume.")
     db.execute(
         "INSERT INTO worktree_ids VALUES(?,?,?)",
-        (name, str(metadata.st_dev), str(metadata.st_ino)),
+        (identity, str(metadata.st_dev), str(metadata.st_ino)),
     )
+    return item(db, identity)
 
 
 async def _begin(
@@ -82,13 +96,12 @@ async def _begin(
     args: argparse.Namespace,
     command: Sequence[str],
     config: Path,
-) -> None:
+) -> sqlite3.Row:
     name = args.item
-    if db.execute("SELECT 1 FROM items WHERE name=?", (name,)).fetchone():
+    root = worktree(Path.cwd())
+    if find_item(db, root, name) is not None:
         raise TjtermError(f"Item {name!r} already exists. Use workflow resume.")
-    root = Path(git(Path.cwd(), "rev-parse", "--show-toplevel")).resolve()
-    key = "item:" + name
-    lane = await select(db, key, command, root, args.task, config)
+    lane = await select(db, "", command, root, args.task, config)
     delivery = str(uuid4())
     prompt = (
         f"TJ implementation {delivery}\nItem: {name}\nWorktree: {root}\n"
@@ -105,20 +118,23 @@ async def _begin(
         session = opened.session
         thread = str(session.id)
         with db:
-            _bind(db, name, thread, root, root, args.check, "implement")
+            row = _bind(db, name, thread, root, root, args.check, "implement")
             db.execute(
                 "INSERT INTO deliveries(id,thread,directory,prompt) VALUES(?,?,?,?)",
                 (delivery, thread, str(root), prompt),
             )
-            db.execute("INSERT INTO intakes VALUES(?,?,?)", (name, args.task, delivery))
-            bind_launch(db, key, lane, opened)
+            db.execute(
+                "INSERT INTO intakes VALUES(?,?,?)", (row["id"], args.task, delivery)
+            )
+            bind_launch(db, "item:" + row["id"], lane, opened)
         await deliver_to(db, codex, delivery, new_thread=True)
+    return row
 
 
 async def _implemented(
     db: sqlite3.Connection, row: sqlite3.Row, root: Path, command: Sequence[str]
 ) -> None:
-    name = row["name"]
+    name = row["id"]
     delivery = db.execute(
         "SELECT d.id,d.state FROM deliveries d "
         "JOIN intakes i ON i.delivery=d.id WHERE i.name=?",
@@ -135,7 +151,7 @@ async def _implemented(
             )
             thread = str(opened.session.id)
             with db:
-                db.execute("UPDATE items SET thread=? WHERE name=?", (thread, name))
+                db.execute("UPDATE items SET thread=? WHERE id=?", (thread, name))
                 bind_launch(db, key, lane, opened)
                 db.execute(
                     "UPDATE deliveries SET thread=? WHERE id=?", (thread, identity)
@@ -147,7 +163,7 @@ async def _implemented(
     if reply.strip() != f"TJ IMPLEMENTED {identity}":
         hold = reply.strip() or "The implementer did not report a completed change."
     with db:
-        db.execute("UPDATE items SET phase='check',hold=? WHERE name=?", (hold, name))
+        db.execute("UPDATE items SET phase='check',hold=? WHERE id=?", (hold, name))
 
 
 async def advance(db: sqlite3.Connection, name: str, command: Sequence[str]) -> None:
@@ -191,7 +207,7 @@ async def advance(db: sqlite3.Connection, name: str, command: Sequence[str]) -> 
                     hold = "Automatic repair limit reached."
         with db:
             db.execute(
-                "UPDATE items SET phase=?, hold=? WHERE name=?", (phase, hold, name)
+                "UPDATE items SET phase=?, hold=? WHERE id=?", (phase, hold, name)
             )
 
 
@@ -218,7 +234,9 @@ def status(db: sqlite3.Connection, name: str) -> dict[str, object]:
     last_transfer = db.execute(
         "SELECT * FROM transfers WHERE item=? ORDER BY rowid DESC LIMIT 1", (name,)
     ).fetchone()
-    result["last_transfer"] = dict(last_transfer) if last_transfer else None
+    result["last_transfer"] = (
+        {**dict(last_transfer), "item": row["name"]} if last_transfer else None
+    )
     if last_transfer and last_transfer["action_delivery"]:
         action = db.execute(
             "SELECT state,reply FROM deliveries WHERE id=?",
@@ -236,19 +254,32 @@ def status(db: sqlite3.Connection, name: str) -> dict[str, object]:
 async def workflow(
     args: argparse.Namespace, command: Sequence[str], state: Path, config: Path
 ) -> int:
+    root = worktree(Path.cwd())
     with database(state) as db:
         if args.operation == "status":
-            print(json.dumps(status(db, args.item)))
+            existing = find_item(db, root, args.item)
+            if existing is None:
+                raise TjtermError(
+                    f"Unknown workflow item {args.item!r} in this worktree."
+                )
+            print(json.dumps(status(db, existing["id"])))
             return 0
-        with claim(state, args.item):
+        with claim_item(state, root, args.item):
             if args.operation == "start":
-                await bind(db, args.item, args.thread, args.check, command)
-            if args.operation == "run":
-                await _begin(db, args, command, config)
-            row = item(db, args.item)
+                row = await bind(db, args.item, args.thread, args.check, command)
+            elif args.operation == "run":
+                row = await _begin(db, args, command, config)
+            else:
+                existing = find_item(db, root, args.item)
+                if existing is None:
+                    raise TjtermError(
+                        f"Unknown workflow item {args.item!r} in this worktree."
+                    )
+                row = existing
+            key = row["id"]
             pending = db.execute(
                 "SELECT id FROM transfers WHERE item=? AND state='offered'",
-                (args.item,),
+                (key,),
             ).fetchone()
             if pending:
                 raise TjtermError(
@@ -256,43 +287,37 @@ async def workflow(
                 )
             if args.operation == "hold":
                 with db:
-                    db.execute(
-                        "UPDATE items SET hold=? WHERE name=?", (args.reason, args.item)
-                    )
+                    db.execute("UPDATE items SET hold=? WHERE id=?", (args.reason, key))
             elif args.operation == "release":
                 with db:
-                    db.execute("UPDATE items SET hold=NULL WHERE name=?", (args.item,))
+                    db.execute("UPDATE items SET hold=NULL WHERE id=?", (key,))
             elif args.operation == "retry-check":
                 if row["phase"] != "checking":
                     raise TjtermError("Only an interrupted check can be retried.")
                 with db:
-                    db.execute(
-                        "UPDATE items SET phase='check' WHERE name=?", (args.item,)
-                    )
+                    db.execute("UPDATE items SET phase='check' WHERE id=?", (key,))
             active = db.execute(
                 "SELECT t.* FROM transfers t JOIN deliveries d "
                 "ON t.action_delivery=d.id "
                 "WHERE t.item=? AND t.receiver=? AND t.state='accepted' "
                 "AND d.state!='done'",
-                (args.item, row["thread"]),
+                (key, row["thread"]),
             ).fetchone()
-            if active and not item(db, args.item)["hold"]:
+            if active and not item(db, key)["hold"]:
                 launch_assignment(db, state, active, command)
-                print(json.dumps(status(db, args.item)))
+                print(json.dumps(status(db, key)))
                 return 0
             try:
-                await advance(db, args.item, command)
+                await advance(db, key, command)
             except (TjtermError, OSError, ValueError) as error:
                 with db:
                     db.execute(
-                        "UPDATE items SET last_error=? WHERE name=?",
-                        (str(error), args.item),
+                        "UPDATE items SET last_error=? WHERE id=?",
+                        (str(error), key),
                     )
                 raise TjtermError(str(error)) from error
             with db:
-                db.execute(
-                    "UPDATE items SET last_error=NULL WHERE name=?", (args.item,)
-                )
-            result = status(db, args.item)
+                db.execute("UPDATE items SET last_error=NULL WHERE id=?", (key,))
+            result = status(db, key)
             print(json.dumps(result))
             return 1 if result["hold"] else 0

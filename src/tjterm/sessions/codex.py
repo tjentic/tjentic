@@ -3,7 +3,7 @@ import json
 import re
 import subprocess
 import tempfile
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -14,6 +14,7 @@ from typing import Self
 from uuid import UUID
 
 from tjterm.errors import TjtermError
+from tjterm.sessions.hosts import Host
 from tjterm.workspaces import Workspace
 
 
@@ -294,6 +295,15 @@ class Codex:
             "thread/name/set", {"threadId": str(identity), "name": title}
         )
 
+    async def transcript(self, identity: UUID) -> Path:
+        data = await self.request("thread/read", {"threadId": str(identity)})
+        thread = data.get("thread")
+        if isinstance(thread, dict) and thread.get("id") == str(identity):
+            recorded = thread.get("path")
+            if isinstance(recorded, str) and Path(recorded).is_absolute():
+                return Path(recorded)
+        raise TjtermError("Codex did not report the recipient's local transcript.")
+
     async def terminal_launch(
         self,
         directory: Path,
@@ -495,7 +505,9 @@ _HANDOFF_HINT = (
 )
 
 
-async def terminal(command: Sequence[str], identity: UUID | None) -> int:
+async def terminal(
+    command: Sequence[str], identity: UUID | None, environment: Mapping[str, str]
+) -> int:
     directory = Path.cwd()
     async with connect(command) as codex:
         if identity is not None:
@@ -534,6 +546,8 @@ async def terminal(command: Sequence[str], identity: UUID | None) -> int:
     args.extend(["--no-daemon", "--cd", str(directory)])
     if identity is not None:
         args.append(str(identity))
-    process = await asyncio.create_subprocess_exec(*command, *args, cwd=directory)
+    process = await asyncio.create_subprocess_exec(
+        *command, *args, cwd=directory, env={**environment, "TJ_HOST": Host.CODEX}
+    )
     result = await process.wait()
     return result if result >= 0 else 128 - result

@@ -82,16 +82,17 @@ class Model(Capture):
                     f"{host.name} did not return {tool}: {terminal.before!r}"
                 )
             # Terminal cursor escapes split some phrases in the native approval dialog.
+            # Claude 2.1.296 also presents a notice for the local model endpoint
+            # the first time a session uses a tool.
             choice = terminal.expect(
                 [
-                    r"Yes(,? (allow|proceed))?",
-                    "Allow once",
-                    "Run the tool and continue",
+                    r"Yes(,? (allow|proceed))?|Allow once|Run the tool and continue"
+                    r"|Enter to continue · Esc to cancel",
                     pexpect.TIMEOUT,
                 ],
                 timeout=0.5,
             )
-            if choice < 3:
+            if choice == 0:
                 terminal.send("\r")
         return turn.result
 

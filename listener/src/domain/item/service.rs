@@ -206,16 +206,16 @@ pub fn create<R: Requests, T: Tracker>(
                 }));
             }
             Progress::Created { item, .. } => {
-                if let Some(parent) = request.draft().parent().cloned() {
-                    if let Err(error) = tracker.link_parent(item.reference(), &parent) {
-                        request.stalled(&error.to_string())?;
-                        requests.record(&request)?;
-                        return Err(CreateError::Link {
-                            request: id,
-                            item: item.reference().to_string(),
-                            source: error,
-                        });
-                    }
+                if let Some(parent) = request.draft().parent().cloned()
+                    && let Err(error) = tracker.link_parent(item.reference(), &parent)
+                {
+                    request.stalled(&error.to_string())?;
+                    requests.record(&request)?;
+                    return Err(CreateError::Link {
+                        request: id,
+                        item: item.reference().to_string(),
+                        source: error,
+                    });
                 }
                 request.complete()?;
                 requests.record(&request)?;

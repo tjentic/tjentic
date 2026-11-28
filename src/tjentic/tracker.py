@@ -9,6 +9,12 @@ from tjentic.errors import TjenticError
 _PROPERTIES: dict[str, object] = {
     "title": {"type": "string", "minLength": 1},
     "description": {"type": "string", "description": "Plain text"},
+    "request_id": {
+        "type": "string",
+        "format": "uuid",
+        "description": "An optional UUID to distinguish a new item with identical content. "
+        "Reuse it on every retry of that item.",
+    },
     "tracker": {
         "type": "string",
         "description": "The project's name for the destination, "
@@ -32,8 +38,8 @@ CREATE_TOOL = {
         "Create one tracker item when the user asks for a new issue or work item. "
         "It goes to the GitHub repository or Azure Boards project that this "
         "project selects in .tjentic/tracker.toml. Repeating the same request "
-        "returns the item it created instead of another. Returns the item's "
-        "scoped reference and URL, or why nothing was created."
+        "returns its recorded result. If a write was interrupted, the tool "
+        "reports how to check its outcome before retrying."
     ),
     "inputSchema": {
         "type": "object",
@@ -71,10 +77,10 @@ def create_arguments(
         f"--title={title}",
         "--description-file=-",
     ]
-    for name in ("tracker", "parent"):
+    for name in ("tracker", "parent", "request_id"):
         value = _text(request, name)
         if value is not None:
-            arguments.append(f"--{name}={value}")
+            arguments.append(f"--{name.replace('_', '-')}={value}")
     fields = request.get("fields", {})
     if not isinstance(fields, Mapping):
         raise TjenticError("Expected fields as names and text values.")

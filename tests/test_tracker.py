@@ -18,6 +18,7 @@ def test_create_arguments_keep_dash_values_and_send_the_description_separately(
             "description": "Steps:\n--verbose",
             "tracker": "boards",
             "parent": "#7",
+            "request_id": "d963e766-4cf3-4f22-97c3-a975374935df",
             "fields": {"attribution": "TechOps", "area": "Web=Front"},
         },
     )
@@ -29,6 +30,7 @@ def test_create_arguments_keep_dash_values_and_send_the_description_separately(
         "--description-file=-",
         "--tracker=boards",
         "--parent=#7",
+        "--request-id=d963e766-4cf3-4f22-97c3-a975374935df",
         "--field=attribution=TechOps",
         "--field=area=Web=Front",
     ]

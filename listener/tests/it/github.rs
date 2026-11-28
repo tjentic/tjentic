@@ -107,12 +107,20 @@ impl Project {
 
     /// An issue that already exists with this number.
     fn seed(&self, number: u64) {
+        self.seed_at(
+            number,
+            &format!("https://github.com/paper/widget/issues/{number}"),
+        );
+    }
+
+    /// An issue this number reaches, at `url`.
+    fn seed_at(&self, number: u64, url: &str) {
         let issues = self.fixture().join("issues");
         fs::create_dir_all(&issues).unwrap();
         fs::write(
             issues.join(format!("{number}.json")),
             format!(
-                r#"{{"number":{number},"id":{},"html_url":"https://github.com/paper/widget/issues/{number}","title":"Parent","body":null,"created_at":"2026-11-27T12:00:00Z"}}"#,
+                r#"{{"number":{number},"id":{},"html_url":"{url}","title":"Parent","body":null,"created_at":"2026-11-27T12:00:00Z"}}"#,
                 1000 + number
             ),
         )
@@ -358,11 +366,90 @@ fn a_missing_parent_is_refused_before_anything_is_recorded_or_created() {
 #[test]
 fn a_signed_out_cli_sends_nothing_and_the_same_request_then_creates_one_issue() {
     let project = Project::new(Some(SELECTION));
-    project.once("create", "signed-out");
+    // Larger than any pipe buffer, so the write fails when the CLI exits without reading it.
+    let long = project.root.path().join("trace.txt");
+    fs::write(&long, "x".repeat(1 << 20)).unwrap();
+    let create = || {
+        let directory = project.checkout();
+        project
+            .command(&[
+                "create",
+                "--directory",
+                directory.to_str().unwrap(),
+                "--title",
+                "Attach the trace",
+                "--description-file",
+                long.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap()
+    };
+    fs::write(project.fixture().join("signed-out"), "").unwrap();
+    for _ in 0..2 {
+        let error = failure(&create());
+        assert!(error.contains("gh auth login"), "{error}");
+        assert!(error.contains("Nothing was created"), "{error}");
+    }
     let error = failure(&project.create(&[]));
-    assert!(error.contains("gh auth login"), "{error}");
     assert!(error.contains("Nothing was created"), "{error}");
-    let created = json(&project.create(&[]));
+    fs::remove_file(project.fixture().join("signed-out")).unwrap();
+    assert_eq!(json(&create())["outcome"], "created");
+    assert_eq!(json(&project.create(&[]))["outcome"], "created");
+    assert_eq!(project.issues(), 2);
+}
+
+#[test]
+fn a_moved_parent_is_refused_before_anything_is_created() {
+    let project = Project::new(Some(SELECTION));
+    // GitHub redirects a transferred issue; the CLI follows it to the new repository.
+    project.seed_at(5, "https://github.com/elsewhere/archive/issues/40");
+    let error = failure(&project.create(&["--parent", "#5"]));
+    assert!(
+        error.contains("has moved to https://github.com/elsewhere/archive/issues/40"),
+        "{error}"
+    );
+    assert_eq!(project.calls(POST), 0);
+}
+
+#[test]
+fn a_recorded_item_is_returned_even_after_its_parent_is_gone() {
+    let project = Project::new(Some(SELECTION));
+    project.seed(3);
+    let created = json(&project.create(&["--parent", "#3"]));
+    assert_eq!(created["state"], "complete");
+    fs::remove_file(project.fixture().join("issues/3.json")).unwrap();
+    // The checks guard a send, so a request already sent repeats without them.
+    let again = json(&project.create(&["--parent", "#3"]));
+    assert_eq!(again["outcome"], "recorded");
+    assert_eq!(again["ref"], created["ref"]);
+    assert_eq!(project.calls(POST), 1);
+}
+
+#[test]
+fn a_windows_description_keeps_one_request_through_a_refusal_and_retry() {
+    let project = Project::new(Some(SELECTION));
+    let directory = project.checkout();
+    // CRLF text that a text-mode pipe on Windows translated once more.
+    let create = || {
+        project
+            .command(&[
+                "create",
+                "--directory",
+                directory.to_str().unwrap(),
+                "--title",
+                "Fix the login",
+                "--description",
+                "Steps:\r\r\n1. Sign in\r\r\n",
+            ])
+            .output()
+            .unwrap()
+    };
+    project.once("create", "deny");
+    let refused = failure(&create());
+    assert!(refused.contains("Nothing was created"), "{refused}");
+    let created = json(&create());
     assert_eq!(created["outcome"], "created");
+    assert_eq!(json(&create())["outcome"], "recorded");
+    assert_eq!(project.calls(POST), 2);
     assert_eq!(project.issues(), 1);
 }

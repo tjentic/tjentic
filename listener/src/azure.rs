@@ -4,7 +4,7 @@ use std::{
     fmt,
     io::{self, Read},
     process::{Command, Stdio},
-    sync::{Mutex, PoisonError},
+    sync::{Mutex, PoisonError, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -695,13 +695,17 @@ fn is_loopback(url: &Url) -> bool {
     }
 }
 
-fn collect(mut stream: impl Read + Send + 'static) -> thread::JoinHandle<Vec<u8>> {
+/// Everything `stream` delivers, from a reader that stops waiting at the deadline even if a
+/// grandchild, such as the Python behind `az.cmd`, keeps the pipe open.
+fn collect(mut stream: impl Read + Send + 'static) -> mpsc::Receiver<Vec<u8>> {
+    let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
         let mut bytes = Vec::new();
         // A read error leaves what arrived; the exit status decides the outcome.
         let _ = stream.read_to_end(&mut bytes);
-        bytes
-    })
+        let _ = sender.send(bytes);
+    });
+    receiver
 }
 
 /// A token the Azure CLI issues; it is read from the CLI's output, never passed on a command line.
@@ -731,23 +735,31 @@ fn azure_cli_token() -> Result<String, String> {
         let stdout = collect(child.stdout.take().expect("stdout is piped"));
         let stderr = collect(child.stderr.take().expect("stderr is piped"));
         let deadline = Instant::now() + TOKEN_TIMEOUT;
+        let late = || {
+            format!(
+                "the Azure CLI issued no token within {} seconds",
+                TOKEN_TIMEOUT.as_secs()
+            )
+        };
         let status = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break status,
                 Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
-                Ok(None) => {
+                outcome => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(format!(
-                        "the Azure CLI issued no token within {} seconds",
-                        TOKEN_TIMEOUT.as_secs()
-                    ));
+                    return Err(match outcome {
+                        Err(error) => format!("could not run the Azure CLI: {error}"),
+                        _ => late(),
+                    });
                 }
-                Err(error) => return Err(format!("could not run the Azure CLI: {error}")),
             }
         };
-        let stdout = String::from_utf8_lossy(&stdout.join().unwrap_or_default()).into_owned();
-        let stderr = String::from_utf8_lossy(&stderr.join().unwrap_or_default()).into_owned();
+        let left = || deadline.saturating_duration_since(Instant::now());
+        let stdout = stdout.recv_timeout(left()).map_err(|_| late())?;
+        let stderr = stderr.recv_timeout(left()).unwrap_or_default();
+        let stdout = String::from_utf8_lossy(&stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&stderr).into_owned();
         if !status.success() {
             return Err(format!(
                 "the Azure CLI could not issue a token: {}",

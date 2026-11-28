@@ -134,15 +134,12 @@ fn api(args: &[&str], input: Option<&str>) -> Result<Response, Failure> {
         .stderr(Stdio::piped())
         .spawn()
         .map_err(Failure::Start)?;
+    let mut unwritten = None;
     if let Some(input) = input {
         let mut stdin = child.stdin.take().expect("stdin is piped");
-        if let Err(error) = stdin.write_all(input.as_bytes()) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(Failure::NoResponse(format!(
-                "could not send the request to the GitHub CLI: {error}"
-            )));
-        }
+        // A CLI that stops reading early, such as a signed-out one, fails this write. Its exit
+        // status then says whether it could have sent anything; dropping stdin closes it.
+        unwritten = stdin.write_all(input.as_bytes()).err();
     }
     let stdout = collect(child.stdout.take().expect("stdout is piped"));
     let stderr = collect(child.stderr.take().expect("stderr is piped"));
@@ -154,8 +151,19 @@ fn api(args: &[&str], input: Option<&str>) -> Result<Response, Failure> {
     let Some(status) = finished else {
         return Err(Failure::Timeout);
     };
-    if let Some(response) = parse_response(&stdout) {
+    let printed = parse_response(&stdout);
+    let responded = printed.is_some();
+    if unwritten.is_none()
+        && let Some(response) = printed
+    {
         return Ok(response);
+    }
+    if let Some(error) = unwritten
+        && (status.code() != Some(4) || responded)
+    {
+        return Err(Failure::NoResponse(format!(
+            "could not send the request to the GitHub CLI: {error}"
+        )));
     }
     // The CLI exits with 4 when authentication is required, before it sends anything.
     if status.code() == Some(4) {
@@ -346,13 +354,30 @@ impl Tracker for Issues {
         match response.status {
             200 => {
                 #[derive(Deserialize)]
-                struct Kind {
+                struct Found {
+                    html_url: String,
                     pull_request: Option<serde_json::Value>,
                 }
-                let kind: Kind = serde_json::from_str(&response.body)
+                let found: Found = serde_json::from_str(&response.body)
                     .map_err(|error| unconfirmed(format!("invalid GitHub issue: {error}")))?;
-                if kind.pull_request.is_some() {
+                if found.pull_request.is_some() {
                     return Err(refused());
+                }
+                // The CLI follows the redirect from a transferred issue or renamed repository, so
+                // the issue found may not be the one named.
+                let here = Reference::parse(&found.html_url, None).is_ok_and(|actual| {
+                    actual.provider() == parent.provider()
+                        && actual
+                            .scope()
+                            .as_str()
+                            .eq_ignore_ascii_case(parent.scope().as_str())
+                        && actual.native_id() == parent.native_id()
+                });
+                if !here {
+                    return Err(unconfirmed(format!(
+                        "{parent} has moved to {}; use its current reference",
+                        found.html_url
+                    )));
                 }
                 Ok(())
             }

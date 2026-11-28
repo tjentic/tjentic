@@ -14,6 +14,7 @@ use std::{
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
+use diesel::{Connection, RunQueryDsl, dsl, sql_types::BigInt, sqlite::SqliteConnection};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tj_listener::{
@@ -83,6 +84,8 @@ impl Seen {
 #[derive(Default)]
 struct State {
     items: Vec<Work>,
+    /// Work items that existed before the test, such as parents.
+    existing: Vec<u64>,
     seen: Vec<Seen>,
     creates: VecDeque<Plan>,
     patches: VecDeque<Plan>,
@@ -147,6 +150,11 @@ impl Fake {
 
     fn items(&self) -> usize {
         self.state().items.len()
+    }
+
+    /// A work item that already exists, such as a parent.
+    fn existing(&self, id: u64) {
+        self.state().existing.push(id);
     }
 
     fn plan_create(&self, plan: Plan) {
@@ -316,6 +324,13 @@ fn serve(stream: &TcpStream, state: &Mutex<State>, port: u16) {
         ("GET", ["_apis", "wit", "workitems", id]) => {
             match state.items.iter().find(|work| work.id.to_string() == *id) {
                 Some(work) => json_reply(stream, 200, &work_json(work, port)),
+                None if state.existing.iter().any(|known| known.to_string() == *id) => {
+                    json_reply(
+                        stream,
+                        200,
+                        &json!({ "id": id.parse::<u64>().unwrap(), "rev": 3 }),
+                    );
+                }
                 None => json_reply(stream, 404, &json!({ "message": "no such work item" })),
             }
         }
@@ -671,6 +686,7 @@ fn an_azure_server_error_stays_unresolved_until_absence_is_confirmed() {
 #[test]
 fn a_failed_parent_link_is_retried_without_creating_again() {
     let mut h = Harness::new();
+    h.fake.existing(99);
     h.fake
         .plan_patch(Plan::Reply(500, r#"{"message":"try later"}"#));
     let error = h.create(good(Some(&h.reference(99)))).unwrap_err();
@@ -750,4 +766,122 @@ fn a_parent_outside_the_organization_is_refused_before_any_request() {
         "{error}"
     );
     assert!(h.fake.requests().is_empty());
+}
+
+#[test]
+fn a_missing_parent_is_refused_before_anything_is_recorded_or_created() {
+    let mut h = Harness::new();
+    let error = h.create(good(Some(&h.reference(98)))).unwrap_err();
+    assert!(
+        matches!(error, CreateError::Check(CheckError::Parent { .. })),
+        "{error}"
+    );
+    assert_eq!(h.fake.creates(), 0);
+    let seen = h.fake.requests();
+    assert_eq!(seen.len(), 1, "only the parent was read");
+    assert_eq!(
+        seen[0].target,
+        "/contoso/_apis/wit/workitems/98?fields=System.Id&api-version=7.1"
+    );
+    assert_clean(&h.fake);
+}
+
+#[test]
+fn an_unreachable_parent_check_records_and_sends_nothing() {
+    let mut h = Harness::new();
+    let parent = h.reference(99);
+    // The organization stops answering before the parent can be read.
+    drop(std::mem::replace(&mut h.fake, Fake::start()));
+    let error = h.create(good(Some(&parent))).unwrap_err();
+    assert!(
+        matches!(error, CreateError::Check(CheckError::Unconfirmed { .. })),
+        "{error}"
+    );
+    assert_eq!(h.fake.creates(), 0);
+}
+
+/// An Azure CLI stand-in that cannot issue a token, as when nobody has run `az login`.
+const SIGNED_OUT_AZ: &str = r#"
+fn main() {
+    eprintln!("ERROR: Please run 'az login' to setup account.");
+    std::process::exit(1);
+}
+"#;
+
+#[test]
+fn a_missing_azure_credential_is_reported_before_anything_is_recorded_or_sent() {
+    let root = tempfile::tempdir().unwrap();
+    let bin = root.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let source = root.path().join("az.rs");
+    std::fs::write(&source, SIGNED_OUT_AZ).unwrap();
+    assert!(
+        std::process::Command::new("rustc")
+            .arg("--edition=2024")
+            .arg(&source)
+            .arg("-o")
+            .arg(bin.join(format!("az{}", std::env::consts::EXE_SUFFIX)))
+            .status()
+            .unwrap()
+            .success()
+    );
+    let checkout = root.path().join("checkout");
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .arg(&checkout)
+            .status()
+            .unwrap()
+            .success()
+    );
+    // A closed loopback port: if the credential check regressed, nothing leaves this machine.
+    let url = "http://127.0.0.1:9/contoso";
+    std::fs::create_dir(checkout.join(".tjentic")).unwrap();
+    std::fs::write(
+        checkout.join(".tjentic/tracker.toml"),
+        format!(
+            "[trackers.boards]\nprovider = \"azure-devops\"\norganization = \"contoso\"\n\
+             project = \"Web App\"\nwork_item_type = \"Task\"\nurl = \"{url}\"\n\
+             create = \"allow\"\n"
+        ),
+    )
+    .unwrap();
+    let state = root.path().join("state");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_tj-listener"))
+        .arg("--state")
+        .arg(&state)
+        .args([
+            "items",
+            "create",
+            "--title",
+            "Rotate the key",
+            "--directory",
+        ])
+        .arg(&checkout)
+        .env("PATH", {
+            let mut path = vec![bin.clone()];
+            path.extend(std::env::split_paths(
+                &std::env::var_os("PATH").unwrap_or_default(),
+            ));
+            std::env::join_paths(path).unwrap()
+        })
+        .env("TJ_AZURE_DEVOPS_ORGANIZATION_URL", url)
+        .env_remove("AZURE_DEVOPS_EXT_PAT")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{error}");
+    assert!(
+        error.contains("no Azure Boards credential is available"),
+        "{error}"
+    );
+    assert!(error.contains("az login"), "{error}");
+    assert!(error.contains("Nothing was recorded or sent"), "{error}");
+    let mut db =
+        SqliteConnection::establish(state.join("workflows.sqlite3").to_str().unwrap()).unwrap();
+    let recorded: i64 = dsl::sql::<BigInt>("SELECT count(*) FROM item_requests")
+        .get_result(&mut db)
+        .unwrap();
+    assert_eq!(recorded, 0);
 }

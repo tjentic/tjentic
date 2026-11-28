@@ -1,10 +1,12 @@
 //! Azure Boards work items through the Azure DevOps REST API.
 
 use std::{
-    fmt, io,
+    fmt,
+    io::{self, Read},
     process::{Command, Stdio},
     sync::{Mutex, PoisonError},
-    time::Duration,
+    thread,
+    time::{Duration, Instant},
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -41,6 +43,8 @@ const JSON: &str = "application/json";
 /// Azure DevOps reads at most this many ids in one work item request.
 const BATCH: usize = 200;
 const LIMIT: usize = 500;
+/// Longest the Azure CLI may take to issue a token.
+const TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A field the destination requires, with the values it accepts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -414,15 +418,43 @@ impl Tracker for Boards {
                 limit: TITLE_LIMIT,
             });
         }
+        let refused = |parent: &Reference| CheckError::Parent {
+            tracker: TRACKER,
+            parent: parent.clone(),
+        };
         if let Some(parent) = draft.parent()
             && !self.destination.tracker().contains(parent)
         {
-            return Err(CheckError::Parent {
-                tracker: TRACKER,
-                parent: parent.clone(),
-            });
+            return Err(refused(parent));
         }
-        Ok(())
+        // The credential is obtained before anything is recorded, so a slow or signed-out Azure
+        // CLI never holds the item lock or delays an attempt.
+        self.authorization()
+            .map_err(|message| CheckError::Credential {
+                tracker: TRACKER,
+                message,
+            })?;
+        let Some(parent) = draft.parent() else {
+            return Ok(());
+        };
+        // A mistyped parent would otherwise surface only after the work item exists.
+        let url = self.endpoint(
+            false,
+            &["_apis", "wit", "workitems", parent.native_id().as_str()],
+            &format!("fields=System.Id&{API_VERSION}"),
+        );
+        let unconfirmed = |message| CheckError::Unconfirmed {
+            tracker: TRACKER,
+            message,
+        };
+        let reply = self
+            .get(&url)
+            .map_err(|failure| unconfirmed(failure.into_message()))?;
+        match reply.status {
+            status if success(status) => Ok(()),
+            404 => Err(refused(parent)),
+            _ => Err(unconfirmed(reply.message())),
+        }
     }
 
     fn create(&self, draft: &Draft) -> Result<Created, SendError> {
@@ -663,10 +695,20 @@ fn is_loopback(url: &Url) -> bool {
     }
 }
 
+fn collect(mut stream: impl Read + Send + 'static) -> thread::JoinHandle<Vec<u8>> {
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        // A read error leaves what arrived; the exit status decides the outcome.
+        let _ = stream.read_to_end(&mut bytes);
+        bytes
+    })
+}
+
 /// A token the Azure CLI issues; it is read from the CLI's output, never passed on a command line.
+/// The CLI is stopped after [`TOKEN_TIMEOUT`].
 fn azure_cli_token() -> Result<String, String> {
     for program in ["az", "az.cmd"] {
-        let output = match Command::new(program)
+        let mut child = match Command::new(program)
             .args([
                 "account",
                 "get-access-token",
@@ -678,24 +720,45 @@ fn azure_cli_token() -> Result<String, String> {
                 "tsv",
             ])
             .stdin(Stdio::null())
-            .output()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
         {
-            Ok(output) => output,
+            Ok(child) => child,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(format!("could not run the Azure CLI: {error}")),
         };
-        if !output.status.success() {
-            let reason = String::from_utf8_lossy(&output.stderr);
+        let stdout = collect(child.stdout.take().expect("stdout is piped"));
+        let stderr = collect(child.stderr.take().expect("stderr is piped"));
+        let deadline = Instant::now() + TOKEN_TIMEOUT;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
+                Ok(None) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!(
+                        "the Azure CLI issued no token within {} seconds",
+                        TOKEN_TIMEOUT.as_secs()
+                    ));
+                }
+                Err(error) => return Err(format!("could not run the Azure CLI: {error}")),
+            }
+        };
+        let stdout = String::from_utf8_lossy(&stdout.join().unwrap_or_default()).into_owned();
+        let stderr = String::from_utf8_lossy(&stderr.join().unwrap_or_default()).into_owned();
+        if !status.success() {
             return Err(format!(
                 "the Azure CLI could not issue a token: {}",
-                brief(&reason)
+                brief(&stderr)
             ));
         }
-        let token = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        let token = stdout.trim();
         if token.is_empty() {
             return Err("the Azure CLI returned no token".to_owned());
         }
-        return Ok(token);
+        return Ok(token.to_owned());
     }
     Err("neither AZURE_DEVOPS_EXT_PAT nor the Azure CLI (`az`) is available".to_owned())
 }
@@ -1014,7 +1077,7 @@ mod tests {
                 fields: vec![any],
                 ..settings()
             },
-            Credential::AzureCli,
+            Credential::Pat("secret".to_owned()),
             None,
         )
         .unwrap();
@@ -1062,16 +1125,8 @@ mod tests {
                 ))
                 .is_ok()
         );
+        // A parent in the organization is confirmed over the network (tests/it/azure.rs).
         let fields = [("attribution", "TechOps")];
-        assert!(
-            boards
-                .check(&draft(
-                    "t",
-                    &fields,
-                    Some("azure-devops:dev.azure.com/contoso:7")
-                ))
-                .is_ok()
-        );
         for other in [
             "azure-devops:dev.azure.com/fabrikam:7",
             "github:github.com/paper/widget:7",

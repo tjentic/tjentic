@@ -33,13 +33,29 @@ pub enum CheckError {
         /// Its limit.
         limit: usize,
     },
-    /// The parent is not an item this destination can link.
+    /// The parent is not an item this destination can link, or does not exist.
     #[error("{parent} cannot be the parent of a new {tracker} item in this destination")]
     Parent {
         /// The tracker.
         tracker: &'static str,
         /// The rejected parent.
         parent: Reference,
+    },
+    /// The tracker could not be asked whether the parent exists; nothing was recorded or sent.
+    #[error("could not confirm the parent in {tracker}: {message}")]
+    Unconfirmed {
+        /// The tracker.
+        tracker: &'static str,
+        /// Why.
+        message: String,
+    },
+    /// No credential for the tracker could be obtained; nothing was recorded or sent.
+    #[error("no {tracker} credential is available: {message}")]
+    Credential {
+        /// The tracker.
+        tracker: &'static str,
+        /// Why.
+        message: String,
     },
 }
 

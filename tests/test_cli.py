@@ -6,6 +6,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
@@ -17,6 +18,12 @@ from tjentic.workflows.store import database
 FIRST = "019a0000-0000-7000-8000-000000000001"
 SECOND = "019a0000-0000-7000-8000-000000000002"
 FAKE = Path(__file__).parent / "fixtures" / "codex.py"
+
+
+@pytest.fixture
+def session_id() -> str:
+    """The native writer check sees processes across all pytest workspaces."""
+    return str(uuid4())
 
 
 def thread(session_id: str, cwd: Path) -> dict[str, object]:
@@ -144,20 +151,24 @@ def test_default_listing_never_resumes_and_cleans_terminal_text(tmp_path: Path) 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
 def test_recover_resumes_through_the_managed_terminal_in_the_recorded_directory(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, private_state: Path
+    session_id: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    private_state: Path,
 ) -> None:
+    other_session = str(uuid4())
     recorded = tmp_path / "work tree"
     recorded.mkdir()
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
-    monkeypatch.setenv("CODEX_THREAD_ID", SECOND)
+    monkeypatch.setenv("CODEX_THREAD_ID", other_session)
     scenario = tmp_path / "resume.json"
     result = run_recovery(
         elsewhere,
         scenario,
-        {"pages": [[thread(FIRST, recorded)]], "exit_code": 23},
+        {"pages": [[thread(session_id, recorded)]], "exit_code": 23},
         "--resume",
-        FIRST,
+        session_id,
     )
     assert result.returncode == 23, result.stderr
     log = messages(scenario)
@@ -167,7 +178,7 @@ def test_recover_resumes_through_the_managed_terminal_in_the_recorded_directory(
     argv = terminal["argv"]
     assert isinstance(argv, list)
     assert terminal["cwd"] == str(recorded)
-    assert argv[-4:] == ["resume", "--cd", str(recorded), FIRST]
+    assert argv[-4:] == ["resume", "--cd", str(recorded), session_id]
     assert any("mcp_servers.tj_watch" in arg for arg in argv)
     assert "--no-daemon" not in argv
     assert (terminal["host"], terminal["inherited_thread"]) == ("codex", None)
@@ -180,7 +191,7 @@ def test_recover_resumes_through_the_managed_terminal_in_the_recorded_directory(
             "SELECT l.ended_at IS NOT NULL, s.native_id, s.cwd FROM launches l"
             " JOIN sessions s ON s.id=l.session"
         ).fetchall()
-    assert ended == [(1, FIRST, str(recorded))]
+    assert ended == [(1, session_id, str(recorded))]
 
 
 def launches(private: Path) -> list[tuple[str | None, str]]:
@@ -194,18 +205,20 @@ def launches(private: Path) -> list[tuple[str | None, str]]:
 @pytest.mark.allow_hosts(["127.0.0.1"])
 @pytest.mark.parametrize("created", [True, False])
 def test_new_codex_terminal_records_only_the_thread_it_created(
+    session_id: str,
     created: bool,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     private_state: Path,
 ) -> None:
+    other_session = str(uuid4())
     project = tmp_path / "project"
     subprocess.run(["git", "init", "-q", str(project)], check=True)
     # Another terminal already had a thread here and kept using it.
-    existing = thread(SECOND, project)
+    existing = thread(other_session, project)
     existing["createdAt"] = 1_700_000_000
     existing["updatedAt"] = 4_102_444_800
-    new = thread(FIRST, project)
+    new = thread(session_id, project)
     new["createdAt"] = 4_102_444_800
     after = [new, existing] if created else [existing]
     scenario = tmp_path / "new.json"
@@ -217,52 +230,56 @@ def test_new_codex_terminal_records_only_the_thread_it_created(
     assert (
         main(["codex"], codex_command=[sys.executable, str(FAKE), str(scenario)]) == 0
     )
-    assert launches(private_state) == [(FIRST if created else None, "closed")]
+    assert launches(private_state) == [(session_id if created else None, "closed")]
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
 def test_codex_session_still_held_elsewhere_stays_refused_on_retry(
-    tmp_path: Path, private_state: Path
+    session_id: str, tmp_path: Path, private_state: Path
 ) -> None:
     recorded = tmp_path / "recorded"
     recorded.mkdir()
     scenario = tmp_path / "loaded.json"
-    loaded = f"thread {FIRST} already has an active writer"
+    loaded = f"thread {session_id} already has an active writer"
     config: dict[str, object] = {
-        "pages": [[thread(FIRST, recorded)]],
+        "pages": [[thread(session_id, recorded)]],
         "resume_error": loaded,
     }
     for _ in range(2):
-        result = run_recovery(tmp_path, scenario, config, "--resume", FIRST)
+        result = run_recovery(tmp_path, scenario, config, "--resume", session_id)
         assert result.returncode == 1
         assert "Codex already has session" in result.stderr
         assert "codex app-server daemon restart" in result.stderr
     assert not [row for row in messages(scenario) if "argv" in row]
-    assert launches(private_state) == [(FIRST, "not-started")] * 2
+    assert launches(private_state) == [(session_id, "not-started")] * 2
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
 @pytest.mark.parametrize("changed_since", [False, True])
 def test_codex_resume_requires_a_free_writer_or_a_supported_managed_reattach(
-    changed_since: bool, tmp_path: Path
+    session_id: str, changed_since: bool, tmp_path: Path
 ) -> None:
     recorded = tmp_path / "recorded"
     recorded.mkdir()
     scenario = tmp_path / "managed.json"
     first = run_recovery(
-        tmp_path, scenario, {"pages": [[thread(FIRST, recorded)]]}, "--resume", FIRST
+        tmp_path,
+        scenario,
+        {"pages": [[thread(session_id, recorded)]]},
+        "--resume",
+        session_id,
     )
     assert first.returncode == 0, first.stderr
-    later = thread(FIRST, recorded)
+    later = thread(session_id, recorded)
     if changed_since:
         later["updatedAt"] = 4_102_444_800
-    loaded = f"thread {FIRST} already has an active writer"
+    loaded = f"thread {session_id} already has an active writer"
     second = run_recovery(
         tmp_path,
         scenario,
         {"pages": [[later]], "resume_error": loaded},
         "--resume",
-        FIRST,
+        session_id,
     )
     attached = sys.platform != "win32" and not changed_since
     assert (second.returncode == 0) is attached, second.stderr
@@ -270,7 +287,9 @@ def test_codex_resume_requires_a_free_writer_or_a_supported_managed_reattach(
         2 if attached else 1
     )
     # Once the native writer is released, this same UUID can resume normally.
-    released = run_recovery(tmp_path, scenario, {"pages": [[later]]}, "--resume", FIRST)
+    released = run_recovery(
+        tmp_path, scenario, {"pages": [[later]]}, "--resume", session_id
+    )
     assert released.returncode == 0, released.stderr
 
 
@@ -279,6 +298,7 @@ def test_codex_resume_requires_a_free_writer_or_a_supported_managed_reattach(
     ("command", "resume"), [("codex", False), ("codex", True), ("recover", True)]
 )
 def test_native_launch_checks_its_checkout_before_acquiring_a_writer(
+    session_id: str,
     command: str,
     resume: bool,
     tmp_path: Path,
@@ -291,12 +311,12 @@ def test_native_launch_checks_its_checkout_before_acquiring_a_writer(
     (recorded / ".tjentic" / "standards.toml").write_text("", encoding="utf-8")
     scenario = tmp_path / "resume.json"
     scenario.write_text(
-        json.dumps({"pages": [[thread(FIRST, recorded)]]}), encoding="utf-8"
+        json.dumps({"pages": [[thread(session_id, recorded)]]}), encoding="utf-8"
     )
     monkeypatch.chdir(tmp_path if resume else recorded)
     assert (
         main(
-            [command, *(["--resume", FIRST] if resume else [])],
+            [command, *(["--resume", session_id] if resume else [])],
             codex_command=[sys.executable, str(FAKE), str(scenario)],
         )
         == 1

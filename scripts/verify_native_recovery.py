@@ -82,6 +82,7 @@ def ask(
     words: str,
     *,
     ready: bool = False,
+    immediate: bool = False,
 ) -> object:
     """Submit a prompt at the host's input and return its first model request."""
     if not ready:
@@ -94,8 +95,9 @@ def ask(
     terminal.send(server.prompt)
     terminal.expect_exact(server.prompt.split()[-1])
     # Codex reads a keypress right after fast typing as part of a paste; Enter again.
-    for _ in range(3):
-        time.sleep(1)
+    for attempt in range(3):
+        if attempt or not immediate:
+            time.sleep(1)
         terminal.send("\r")
         if server.received.wait(timeout=20):
             return main_request(server)
@@ -406,6 +408,18 @@ def verify(
             f"missing worktree resume: {missing.returncode} {missing.stderr}"
         )
     print(f"missing worktree refused: {missing.stderr.strip()}")
+
+    # Submit before the local MCP server has had any extra time to connect.
+    early = sessions["native claude"]
+    tab = open_terminal("tj", ["recover", "--resume", early.id], elsewhere, env)
+    try:
+        packet = ask(tab, early.host, server, "Immediate managed turn.", immediate=True)
+        if occurrences(packet, IDENTITY[Client.CLAUDE]) != 1:
+            raise AssertionError(
+                "first recovered Claude turn must carry TJ guidance once"
+            )
+    finally:
+        leave(tab)
 
     for name, session in sessions.items():
         terminal = open_terminal(

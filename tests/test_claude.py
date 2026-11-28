@@ -92,6 +92,26 @@ def test_launch_resumes_in_the_recorded_directory_with_tools_and_identity(
     assert rows == [(caller, str(recorded), "closed")]
 
 
+def test_missing_claude_executable_ends_its_lease_as_not_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, private_state: Path
+) -> None:
+    identity = uuid4()
+    save_transcript(private_state, identity, tmp_path)
+    monkeypatch.chdir(tmp_path)
+    watch = managed(tmp_path, private_state)
+    with pytest.raises(FileNotFoundError, match=r".+"):
+        launch(
+            [str(tmp_path / "missing-claude")],
+            identity,
+            environment(private_state),
+            watch=watch,
+        )
+    with sqlite3.connect(watch.state / "workflows.sqlite3") as db:
+        assert db.execute("SELECT end_reason FROM launches").fetchall() == [
+            ("not-started",)
+        ]
+
+
 def test_resume_refuses_a_missing_directory_before_opening_claude(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, private_state: Path
 ) -> None:

@@ -15,6 +15,20 @@ def test_nested_repository_keeps_its_own_sessions(tmp_path: Path) -> None:
     assert not workspace.contains(inner / "component")
 
 
+def test_nested_bare_repository_keeps_its_own_sessions(tmp_path: Path) -> None:
+    subprocess.run(["git", "init", "-q", tmp_path], check=True)
+    mirror = tmp_path / "mirror"
+    subprocess.run(["git", "init", "-q", "--bare", mirror], check=True)
+    ordinary = tmp_path / "notes.git"
+    ordinary.mkdir()
+    (ordinary / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+
+    workspace = Workspace.discover(tmp_path)
+    assert workspace.contains(ordinary)
+    assert not workspace.contains(mirror)
+    assert not workspace.contains(mirror / "objects")
+
+
 def test_plain_directory_matches_its_own_sessions(tmp_path: Path) -> None:
     workspace = Workspace.discover(tmp_path)
     assert workspace.contains(tmp_path)

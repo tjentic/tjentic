@@ -328,11 +328,10 @@ def assign_recipient(
 
 async def accept_recipient(
     db: sqlite3.Connection,
-    command: Sequence[str],
+    codex_command: Sequence[str] | None,
     request: sqlite3.Row,
     caller: str | None,
     ticket: str | None,
-    profile: Path | None = None,
     *,
     environment: Mapping[str, str],
 ) -> None:
@@ -355,13 +354,22 @@ async def accept_recipient(
         raise TjenticError("This assignment is no longer open.")
     row = item(db, request["item"])
     root = verify_tree(db, row)
-    async with connect(command, directory=root, environment=environment) as codex:
+    async with connect(
+        codex_command or Host.CODEX.command(), directory=root, environment=environment
+    ) as codex:
         receiver = await codex.find(UUID(caller), workflow=True)
     directory = receiver.directory.resolve()
     if worktree(directory) != root:
         raise TjenticError("The recipient is in a different worktree.")
     with db:
-        assign_recipient(db, request, str(receiver.id), directory, Host.CODEX, profile)
+        assign_recipient(
+            db,
+            request,
+            str(receiver.id),
+            directory,
+            Host.CODEX,
+            Host.CODEX.profile(environment),
+        )
 
 
 async def handoff(
@@ -403,11 +411,10 @@ async def handoff(
                 if args.accept:
                     await accept_recipient(
                         db,
-                        command or Host.CODEX.command(),
+                        command,
                         request,
                         caller,
                         ticket,
-                        Host.CODEX.profile(environment),
                         environment=environment,
                     )
                     print(f"Accepted {name}.\n\n{request['next_action']}")

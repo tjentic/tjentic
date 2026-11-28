@@ -8,12 +8,15 @@ from tjentic.errors import TjenticError
 
 
 def _git_output(directory: Path, *args: str) -> bytes | None:
-    result = subprocess.run(
-        ["git", "-C", str(directory), *args],
-        capture_output=True,
-        check=False,
-        timeout=10,
-    )
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(directory), *args],
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise TjenticError(f"Git timed out while inspecting {directory}.") from error
     return result.stdout if result.returncode == 0 else None
 
 
@@ -68,7 +71,7 @@ class Workspace:
                 return cls(directory, _registered_roots(directory, listing))
         except FileNotFoundError:
             return cls(directory, frozenset())
-        except (OSError, subprocess.TimeoutExpired) as error:
+        except OSError as error:
             raise TjenticError(f"Could not discover Git worktrees: {error}") from error
         if any((path / ".git").exists() for path in (directory, *directory.parents)):
             raise TjenticError("Git could not list this project's worktrees.")
@@ -85,4 +88,11 @@ class Workspace:
                 return True
             if (path / ".git").exists():
                 return False
+            if (path / "HEAD").is_file():
+                # Ask Git about this directory explicitly so it cannot find a parent.
+                bare = _git_output(
+                    path, "--git-dir=.", "rev-parse", "--is-bare-repository"
+                )
+                if bare is not None and bare.strip() == b"true":
+                    return False
         return False

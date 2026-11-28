@@ -221,6 +221,18 @@ fn an_ambiguous_failure_is_returned_unresolved_with_the_request_to_inspect() {
 }
 
 #[test]
+fn an_accepted_write_without_an_issue_receipt_stays_pending_on_retry() {
+    let project = Project::new(Some(SELECTION));
+    project.once("create", "accepted");
+    for _ in 0..2 {
+        let error = failure(&project.create(&[]));
+        assert!(error.contains("unresolved"), "{error}");
+    }
+    assert_eq!(project.calls(POST), 1);
+    assert_eq!(project.issues(), 1);
+}
+
+#[test]
 fn a_missing_or_ambiguous_selection_is_reported_before_any_tracker_request() {
     let none = Project::new(None);
     let error = failure(&none.create(&[]));

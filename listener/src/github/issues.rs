@@ -222,6 +222,13 @@ impl Issues {
             &issue.number.to_string(),
         )
         .map_err(|e| e.to_string())?;
+        let returned =
+            Reference::parse(&issue.html_url, None).map_err(|error| error.to_string())?;
+        if issue.pull_request.is_some() || returned != reference {
+            return Err(format!(
+                "GitHub returned a different issue than {reference}"
+            ));
+        }
         Ok(Created::new(reference, Some(issue.html_url.clone())))
     }
 }
@@ -332,12 +339,8 @@ impl Tracker for Issues {
                 message: failure.message(),
             },
         })?;
-        let refused = |message| SendError::Refused {
-            tracker: TRACKER,
-            message,
-        };
         match response.status {
-            200 | 201 => {
+            201 => {
                 let issue: Issue = serde_json::from_str(&response.body).map_err(|e| {
                     // The issue exists, but its number cannot be read from this reply.
                     SendError::Unknown {
@@ -354,11 +357,14 @@ impl Tracker for Issues {
                 tracker: TRACKER,
                 message: explain(&response),
             }),
-            500..=599 => Err(SendError::Unknown {
+            400..=499 if response.status != 408 => Err(SendError::Refused {
                 tracker: TRACKER,
                 message: explain(&response),
             }),
-            _ => Err(refused(explain(&response))),
+            _ => Err(SendError::Unknown {
+                tracker: TRACKER,
+                message: explain(&response),
+            }),
         }
     }
 

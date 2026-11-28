@@ -183,6 +183,9 @@ fn main() {
                 eprintln!("connection reset by peer");
                 process::exit(1);
             }
+            if mode.as_deref() == Some("accepted") {
+                respond("202 Accepted", "{}");
+            }
             respond("201 Created", &issue)
         }
         ("GET", ["repos", _, _, "issues"]) => {

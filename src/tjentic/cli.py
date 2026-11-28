@@ -9,16 +9,24 @@ from importlib.metadata import version
 from pathlib import Path
 from uuid import UUID
 
-from tjterm import standards
-from tjterm.errors import TjtermError
-from tjterm.sessions import claude
-from tjterm.sessions.codex import Session, connect, terminal
-from tjterm.sessions.hosts import Host
-from tjterm.workspaces import Workspace
+from tjentic import standards
+from tjentic.errors import TjenticError
+from tjentic.sessions import claude
+from tjentic.sessions.codex import Session, connect, terminal
+from tjentic.sessions.hosts import Host
+from tjentic.workspaces import Workspace
 
 
 def _display(value: str) -> str:
     return "".join(character if character.isprintable() else " " for character in value)
+
+
+def _product_file(parent: Path, name: str) -> Path:
+    current = parent / "tjentic" / name
+    previous = parent / "tjterm" / name
+    if not current.exists() and previous.is_file():
+        return previous
+    return current
 
 
 def _show(sessions: list[Session], json_output: bool) -> None:
@@ -68,7 +76,7 @@ def recover(args: argparse.Namespace, command: Sequence[str], directory: Path) -
         return 0
     session = sessions[0]
     if not session.directory.is_dir():
-        raise TjtermError(f"Recorded directory is missing: {session.directory}")
+        raise TjenticError(f"Recorded directory is missing: {session.directory}")
     # An independent native client must acquire Codex's exclusive thread writer lock.
     result = subprocess.run(
         [
@@ -90,7 +98,7 @@ def main(
 ) -> int:
     parser = argparse.ArgumentParser(prog="tj", description="TJentic")
     parser.add_argument(
-        "--version", action="version", version=f"tj {version('tjterm')}"
+        "--version", action="version", version=f"tj {version('tjentic')}"
     )
     commands = parser.add_subparsers(dest="command", required=True)
     standards.add_command(commands)
@@ -203,7 +211,7 @@ def main(
         if args.command in {"workflow", "handoff"}:
             import sqlite3
 
-            from tjterm.workflows.runner import workflow
+            from tjentic.workflows.runner import workflow
 
             if os.name == "nt":
                 state = os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local"
@@ -211,21 +219,22 @@ def main(
             else:
                 state = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state"
                 config = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
-            lanes = Path(config) / "tjterm" / "lanes.toml"
+            lanes = _product_file(Path(config), "lanes.toml")
+            workflow_state = _product_file(Path(state), "workflows.sqlite3").parent
             try:
                 if args.command == "handoff":
-                    from tjterm.terminal import Kitty
-                    from tjterm.workflows.handoff import handoff
+                    from tjentic.terminal import Kitty
+                    from tjentic.workflows.handoff import handoff
 
                     current = Host.current(os.environ)
                     caller = os.environ.get(current.session_variable)
                     host = args.host or current
                     if caller and host is not current:
-                        raise TjtermError(
+                        raise TjenticError(
                             "Start the handoff using the sender's provider."
                         )
                     if caller and args.sender and str(args.sender) != caller:
-                        raise TjtermError("The sender does not match this session.")
+                        raise TjenticError("The sender does not match this session.")
                     socket = os.environ.get("KITTY_LISTEN_ON")
                     window = os.environ.get("KITTY_WINDOW_ID")
                     terminal_target = (
@@ -253,7 +262,7 @@ def main(
                         handoff(
                             args,
                             codex_command if host is Host.CODEX else None,
-                            Path(state) / "tjterm",
+                            workflow_state,
                             caller or (str(args.sender) if args.sender else None),
                             lanes,
                             terminal_target,
@@ -268,14 +277,14 @@ def main(
                         []
                         if args.operation == "status"
                         else (codex_command or Host.CODEX.command()),
-                        Path(state) / "tjterm",
+                        workflow_state,
                         lanes,
                     )
                 )
             except sqlite3.Error as error:
-                raise TjtermError(str(error)) from error
+                raise TjenticError(str(error)) from error
         return recover(args, codex_command or Host.CODEX.command(), Path.cwd())
-    except (OSError, TjtermError) as error:
+    except (OSError, TjenticError) as error:
         print(f"tj: {_display(str(error))}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

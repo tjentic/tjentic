@@ -4,8 +4,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from tjterm.errors import TjtermError
-from tjterm.sessions.codex import Codex, Model, Session, receipt
+from tjentic.errors import TjenticError
+from tjentic.sessions.codex import Codex, Model, Session, receipt
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
@@ -68,7 +68,7 @@ def test_invalid_history_dates_are_reported(tmp_path: Path, value: object) -> No
         "cwd": str(tmp_path),
         "updatedAt": value,
     }
-    with pytest.raises(TjtermError, match="timestamp"):
+    with pytest.raises(TjenticError, match="timestamp"):
         Session.from_thread(metadata)
 
 
@@ -78,5 +78,5 @@ def test_delivery_requires_matching_user_turn_and_completed_reply() -> None:
     items = [user, reply]
     assert receipt([{"status": "completed", "items": items}], "check A") == "check B"
     assert receipt([{"status": "completed", "items": items}], "check B") is None
-    with pytest.raises(TjtermError, match="interrupted"):
+    with pytest.raises(TjenticError, match="interrupted"):
         receipt([{"status": "interrupted", "items": items}], "check A")

@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from tjterm.workspaces import Workspace
+from tjentic.workspaces import Workspace
 
 
 def test_nested_repository_keeps_its_own_sessions(tmp_path: Path) -> None:

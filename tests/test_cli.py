@@ -1,11 +1,16 @@
+import argparse
 import json
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
 
-from tjterm.cli import main
+from tjentic.cli import main
+from tjentic.workflows import runner
+from tjentic.workflows.runner import bind_worktree
+from tjentic.workflows.store import database
 
 FIRST = "019a0000-0000-7000-8000-000000000001"
 SECOND = "019a0000-0000-7000-8000-000000000002"
@@ -27,7 +32,7 @@ def run_recovery(
 ) -> subprocess.CompletedProcess[str]:
     scenario.write_text(json.dumps(config), encoding="utf-8")
     launcher = (
-        "import sys; from tjterm.cli import main; "
+        "import sys; from tjentic.cli import main; "
         "sys.exit(main(sys.argv[3:], codex_command=[sys.executable, *sys.argv[1:3]]))"
     )
     return subprocess.run(
@@ -176,6 +181,51 @@ def test_failed_recovery_never_launches_a_session(tmp_path: Path, case: str) -> 
 def test_invalid_uuid_is_refused_before_contacting_codex() -> None:
     with pytest.raises(SystemExit, match="2"):
         main(["recover", "--resume", "--last"])
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_workflow_status_reuses_the_previous_preview_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    worktree = tmp_path / "worktree"
+    subprocess.run(["git", "init", "-q", str(worktree)], check=True)
+    monkeypatch.chdir(worktree)
+    state = tmp_path / "state"
+    monkeypatch.setenv("XDG_STATE_HOME", str(state))
+    monkeypatch.setenv("LOCALAPPDATA", str(state))
+    with database(state / "tjterm") as db:
+        bind_worktree(db, "existing item", worktree)
+
+    assert main(["workflow", "status", "existing item"]) == 0
+    assert json.loads(capsys.readouterr().out)["name"] == "existing item"
+    assert not (state / "tjentic").exists()
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_workflow_uses_the_available_lane_configuration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    seen: list[Path] = []
+
+    async def capture_configuration(
+        args: argparse.Namespace, command: Sequence[str], state: Path, config: Path
+    ) -> int:
+        seen.append(config)
+        return 0
+
+    monkeypatch.setattr(runner, "workflow", capture_configuration)
+    previous = tmp_path / "tjterm" / "lanes.toml"
+    current = tmp_path / "tjentic" / "lanes.toml"
+    assert main(["workflow", "status", "some item"]) == 0
+    previous.parent.mkdir()
+    previous.touch()
+    assert main(["workflow", "status", "some item"]) == 0
+    current.parent.mkdir()
+    current.touch()
+    assert main(["workflow", "status", "some item"]) == 0
+    assert seen == [current, previous, current]
 
 
 @pytest.mark.parametrize(

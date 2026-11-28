@@ -13,9 +13,9 @@ from pathlib import Path
 from typing import Self
 from uuid import UUID
 
-from tjterm.errors import TjtermError
-from tjterm.sessions.hosts import Host
-from tjterm.workspaces import Workspace
+from tjentic.errors import TjenticError
+from tjentic.sessions.hosts import Host
+from tjentic.workspaces import Workspace
 
 
 class Model(StrEnum):
@@ -47,26 +47,26 @@ class Session:
     @classmethod
     def from_thread(cls, thread: object) -> Self:
         if not isinstance(thread, dict):
-            raise TjtermError("Codex returned invalid thread metadata.")
+            raise TjenticError("Codex returned invalid thread metadata.")
         identity, cwd = thread.get("id"), thread.get("cwd")
         updated = thread.get("updatedAt")
         if not isinstance(identity, str) or not isinstance(cwd, str):
-            raise TjtermError(
+            raise TjenticError(
                 "Codex returned a thread without an ID or working directory."
             )
         directory = Path(cwd)
         if "\x00" in cwd or not directory.is_absolute() or type(updated) is not int:
-            raise TjtermError(
+            raise TjenticError(
                 "Codex returned an invalid working directory or timestamp."
             )
         try:
             session_id = UUID(identity)
         except ValueError as error:
-            raise TjtermError("Codex returned an invalid session ID.") from error
+            raise TjenticError("Codex returned an invalid session ID.") from error
         try:
             updated_at = datetime.fromtimestamp(updated, UTC)
         except (OSError, OverflowError, ValueError) as error:
-            raise TjtermError(
+            raise TjenticError(
                 "Codex returned a timestamp outside the supported range."
             ) from error
         name = thread.get("name") or thread.get("preview")
@@ -90,16 +90,16 @@ class TerminalLaunch:
 def _message(line: bytes) -> dict[str, object]:
     reply = json.loads(line)
     if not isinstance(reply, dict):
-        raise TjtermError("Codex returned an invalid protocol message.")
+        raise TjenticError("Codex returned an invalid protocol message.")
     if "method" in reply and "id" in reply:
-        raise TjtermError(f"Codex needs developer input for {reply['method']}.")
+        raise TjenticError(f"Codex needs developer input for {reply['method']}.")
     return reply
 
 
 def receipt(turns: list[object], prompt: str) -> str | None:
     for turn in reversed(turns):
         if not isinstance(turn, dict) or not isinstance(turn.get("items"), list):
-            raise TjtermError("Cannot reconcile incomplete Codex history.")
+            raise TjenticError("Cannot reconcile incomplete Codex history.")
         items = turn["items"]
         for entry in items:
             if not isinstance(entry, dict) or entry.get("type") != "userMessage":
@@ -112,7 +112,7 @@ def receipt(turns: list[object], prompt: str) -> str | None:
                 for part in content
             ):
                 if turn.get("status") != "completed":
-                    raise TjtermError(
+                    raise TjenticError(
                         f"Delivery found in a {turn.get('status')} Codex turn."
                     )
                 for response in reversed(items):
@@ -123,7 +123,7 @@ def receipt(turns: list[object], prompt: str) -> str | None:
                         and isinstance(response.get("text"), str)
                     ):
                         return str(response["text"])
-                raise TjtermError("Delivered turn has no final Codex reply.")
+                raise TjenticError("Delivered turn has no final Codex reply.")
     return None
 
 
@@ -148,7 +148,7 @@ class Codex:
             if candidate is not None and candidate > version:
                 selected, version = slug, candidate
         if selected is None:
-            raise TjtermError(f"Codex did not report a versioned {family} model.")
+            raise TjenticError(f"Codex did not report a versioned {family} model.")
         return selected
 
     async def _read_catalog(self) -> list[str]:
@@ -159,7 +159,7 @@ class Codex:
             page = await self.request("model/list", params)
             entries = page.get("data")
             if not isinstance(entries, list):
-                raise TjtermError("Codex returned an invalid model catalog.")
+                raise TjenticError("Codex returned an invalid model catalog.")
             models.extend(
                 entry["model"]
                 for entry in entries
@@ -169,7 +169,7 @@ class Codex:
             if cursor is None:
                 return models
             if not isinstance(cursor, str) or not cursor or cursor in cursors:
-                raise TjtermError("Invalid Codex model catalog cursor.")
+                raise TjenticError("Invalid Codex model catalog cursor.")
             cursors.add(cursor)
             params["cursor"] = cursor
 
@@ -188,20 +188,20 @@ class Codex:
                         continue
                     error = reply.get("error")
                     if isinstance(error, dict):
-                        raise TjtermError(
+                        raise TjenticError(
                             f"Codex {method}: {error.get('message', 'failed')}"
                         )
                     result = reply.get("result")
                     if not isinstance(result, dict):
-                        raise TjtermError(
+                        raise TjenticError(
                             f"Codex returned an invalid result for {method}."
                         )
                     return result
         except TimeoutError as error:
-            raise TjtermError(f"Codex timed out during {method}.") from error
+            raise TjenticError(f"Codex timed out during {method}.") from error
         except (OSError, ValueError) as error:
-            raise TjtermError(f"Could not read Codex {method}: {error}") from error
-        raise TjtermError(f"Codex exited before answering {method}.")
+            raise TjenticError(f"Could not read Codex {method}: {error}") from error
+        raise TjenticError(f"Codex exited before answering {method}.")
 
     async def search(
         self, query: str, workspace: Workspace | None, limit: int
@@ -224,7 +224,7 @@ class Codex:
             result = await self.request(method, params)
             rows = result.get("data")
             if not isinstance(rows, list):
-                raise TjtermError(f"Codex returned an invalid page for {method}.")
+                raise TjenticError(f"Codex returned an invalid page for {method}.")
             for row in rows:
                 thread = row.get("thread") if query and isinstance(row, dict) else row
                 session = Session.from_thread(thread)
@@ -239,7 +239,7 @@ class Codex:
             if cursor is None:
                 return sessions
             if not isinstance(cursor, str) or not cursor or cursor in cursors:
-                raise TjtermError(
+                raise TjenticError(
                     "Codex returned an invalid or repeated history cursor."
                 )
             cursors.add(cursor)
@@ -257,12 +257,12 @@ class Codex:
         result = await self.request("thread/list", params)
         rows = result.get("data")
         if not isinstance(rows, list) or len(rows) != 1:
-            raise TjtermError(
+            raise TjenticError(
                 f"No unique active-history Codex session matches {session_id}."
             )
         session = Session.from_thread(rows[0])
         if session.id != session_id:
-            raise TjtermError(
+            raise TjenticError(
                 "Codex returned a different session for the requested ID."
             )
         return session
@@ -284,10 +284,12 @@ class Codex:
             settings.model,
             settings.effort,
         ):
-            raise TjtermError("Codex did not apply the requested model and effort.")
+            raise TjenticError("Codex did not apply the requested model and effort.")
         session = Session.from_thread(result.get("thread"))
         if session.directory.resolve() != directory:
-            raise TjtermError("Codex created a session outside the requested worktree.")
+            raise TjenticError(
+                "Codex created a session outside the requested worktree."
+            )
         return OpenedSession(session, settings)
 
     async def name(self, identity: UUID, title: str) -> None:
@@ -302,7 +304,7 @@ class Codex:
             recorded = thread.get("path")
             if isinstance(recorded, str) and Path(recorded).is_absolute():
                 return Path(recorded)
-        raise TjtermError("Codex did not report the recipient's local transcript.")
+        raise TjenticError("Codex did not report the recipient's local transcript.")
 
     async def terminal_launch(
         self,
@@ -372,7 +374,7 @@ class Codex:
                     async with asyncio.timeout(180):
                         await proc.communicate(prompt.encode())
                 except TimeoutError as error:
-                    raise TjtermError("Codex lane assessment timed out.") from error
+                    raise TjenticError("Codex lane assessment timed out.") from error
                 finally:
                     if proc.returncode is None:
                         proc.kill()
@@ -381,14 +383,14 @@ class Codex:
                 with errors.open("rb") as stderr:
                     stderr.seek(max(0, errors.stat().st_size - 1000))
                     detail = stderr.read().decode(errors="replace").strip()
-                raise TjtermError(f"Codex lane assessment failed. {detail}")
+                raise TjenticError(f"Codex lane assessment failed. {detail}")
             return result.read_text(encoding="utf-8")
 
     async def acquire(self, identity: UUID, directory: Path) -> None:
         """Acquire the native writer before inspecting history or submitting a turn."""
         session = await self.find(identity, workflow=True)
         if session.directory.resolve() != directory or not directory.is_dir():
-            raise TjtermError(
+            raise TjenticError(
                 f"Codex session {identity} has a different or missing directory."
             )
         result = await self.request(
@@ -397,9 +399,9 @@ class Codex:
         )
         thread = result.get("thread")
         if not isinstance(thread, dict) or thread.get("id") != str(identity):
-            raise TjtermError("Codex resumed a different thread.")
+            raise TjenticError("Codex resumed a different thread.")
         if Path(str(result.get("cwd"))).resolve() != directory:
-            raise TjtermError("The resumed Codex working directory has changed.")
+            raise TjenticError("The resumed Codex working directory has changed.")
 
     async def send(
         self,
@@ -418,7 +420,7 @@ class Codex:
         reply = await self.request("turn/start", params)
         turn = reply.get("turn")
         if not isinstance(turn, dict) or not isinstance(turn.get("id"), str):
-            raise TjtermError("Missing Codex turn ID.")
+            raise TjenticError("Missing Codex turn ID.")
         while line := await self.reader.readline():
             msg = _message(line)
             if msg.get("method") == "turn/completed":
@@ -430,7 +432,7 @@ class Codex:
                         and completed.get("id") == turn["id"]
                     ):
                         return
-        raise TjtermError("Codex closed during the assignment.")
+        raise TjenticError("Codex closed during the assignment.")
 
     async def received(self, identity: UUID, prompt: str) -> str | None:
         params: dict[str, object] = {
@@ -444,7 +446,7 @@ class Codex:
             page = await self.request("thread/turns/list", params)
             turns = page.get("data")
             if not isinstance(turns, list):
-                raise TjtermError("Missing Codex turns.")
+                raise TjenticError("Missing Codex turns.")
             reply = receipt(turns, prompt)
             if reply is not None:
                 return reply
@@ -452,7 +454,7 @@ class Codex:
             if cursor is None:
                 return None
             if not isinstance(cursor, str) or not cursor or cursor in cursors:
-                raise TjtermError("Invalid Codex turn history cursor.")
+                raise TjenticError("Invalid Codex turn history cursor.")
             params["cursor"] = cursor
             cursors.add(cursor)
 
@@ -477,9 +479,9 @@ async def connect(
             "initialize",
             {
                 "clientInfo": {
-                    "name": "tjterm",
-                    "title": "TJ Term",
-                    "version": version("tjterm"),
+                    "name": "tjentic",
+                    "title": "TJentic",
+                    "version": version("tjentic"),
                 },
                 "capabilities": {"experimentalApi": True},
             },
@@ -533,10 +535,10 @@ async def terminal(
             response = await codex.request("config/read", {"cwd": str(directory)})
             config = response.get("config")
             if not isinstance(config, dict):
-                raise TjtermError("Missing Codex configuration.")
+                raise TjenticError("Missing Codex configuration.")
             existing = config.get("developer_instructions") or ""
             if not isinstance(existing, str):
-                raise TjtermError("Invalid Codex developer instructions.")
+                raise TjenticError("Invalid Codex developer instructions.")
             instructions = (existing + "\n\n" + _HANDOFF_HINT).strip()
             args = [
                 "-c",

@@ -7,17 +7,17 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from uuid import UUID, uuid4
 
-from tjterm.errors import TjtermError
-from tjterm.sessions import claude
-from tjterm.sessions.codex import connect
-from tjterm.sessions.hosts import Host
-from tjterm.terminal import Kitty
-from tjterm.workflows.assignment import launch_assignment
-from tjterm.workflows.checks import verify_tree, worktree
-from tjterm.workflows.delivery import deliver_to
-from tjterm.workflows.lanes import bind_launch, record_launch, select
-from tjterm.workflows.runner import bind, bind_worktree
-from tjterm.workflows.store import (
+from tjentic.errors import TjenticError
+from tjentic.sessions import claude
+from tjentic.sessions.codex import connect
+from tjentic.sessions.hosts import Host
+from tjentic.terminal import Kitty
+from tjentic.workflows.assignment import launch_assignment
+from tjentic.workflows.checks import verify_tree, worktree
+from tjentic.workflows.delivery import deliver_to
+from tjentic.workflows.lanes import bind_launch, record_launch, select
+from tjentic.workflows.runner import bind, bind_worktree
+from tjentic.workflows.store import (
     claim,
     claim_item,
     database,
@@ -32,7 +32,7 @@ def transfer(db: sqlite3.Connection, identity: str) -> sqlite3.Row:
         "SELECT * FROM transfers WHERE id=?", (identity,)
     ).fetchone()
     if row is None:
-        raise TjtermError(f"Unknown transfer {identity}.")
+        raise TjenticError(f"Unknown transfer {identity}.")
     return row
 
 
@@ -55,21 +55,21 @@ def offer(
     ) and (caller is None or caller == last["sender"]):
         return last
     if caller is not None and caller != row["thread"]:
-        raise TjtermError("This conversation does not own the named item.")
+        raise TjenticError("This conversation does not own the named item.")
     if last and last["state"] == "offered":
-        raise TjtermError(f"Item has an outstanding transfer {last['id']}.")
+        raise TjenticError(f"Item has an outstanding transfer {last['id']}.")
     if last and last["action_delivery"]:
         action = db.execute(
             "SELECT state FROM deliveries WHERE id=?", (last["action_delivery"],)
         ).fetchone()
         if action["state"] != "done":
-            raise TjtermError(
+            raise TjenticError(
                 "The previous recipient's assignment is still outstanding."
             )
     if row["phase"] in {"implement", "deliver", "checking"}:
-        raise TjtermError("Resolve the active phase before handing off the item.")
+        raise TjenticError("Resolve the active phase before handing off the item.")
     if target == row["thread"]:
-        raise TjtermError("The recipient already owns this item.")
+        raise TjenticError("The recipient already owns this item.")
     identity = str(uuid4())
     with db:
         db.execute(
@@ -111,7 +111,7 @@ async def dispatch(
                 receiver = opened.session
             directory = receiver.directory.resolve()
             if worktree(directory) != root:
-                raise TjtermError(
+                raise TjenticError(
                     "The receiving conversation must be in the item's worktree."
                 )
             check = latest_check(db, row["id"])
@@ -153,7 +153,7 @@ def record_decision(db: sqlite3.Connection, request: sqlite3.Row, reply: str) ->
                 (identity, identity, key, request["sender"]),
             )
             if cursor.rowcount != 1:
-                raise TjtermError("Item ownership changed before acceptance.")
+                raise TjenticError("Item ownership changed before acceptance.")
             action = str(uuid4())
             owner = item(db, key)
             prompt = (
@@ -216,7 +216,7 @@ async def open_recipient(
         if request["requested_thread"]:
             saved = claude.saved_session(recipient, environment)
             if worktree(saved.directory) != root:
-                raise TjtermError("The recipient is in a different worktree.")
+                raise TjenticError("The recipient is in a different worktree.")
             directory, history, resume = saved.directory, saved.transcript, True
         settings = lane.settings
         arguments = [
@@ -234,7 +234,7 @@ async def open_recipient(
                 receiver = await codex.find(UUID(target), workflow=True)
                 directory = receiver.directory.resolve()
                 if worktree(directory) != root:
-                    raise TjtermError("The recipient is in a different worktree.")
+                    raise TjenticError("The recipient is in a different worktree.")
                 await codex.acquire(receiver.id, directory)
                 model = lane.settings.model
             else:
@@ -273,7 +273,7 @@ async def open_recipient(
             [
                 sys.executable,
                 "-m",
-                "tjterm.workflows.recipient",
+                "tjentic.workflows.recipient",
                 str(state),
                 identity,
                 *command,
@@ -282,10 +282,10 @@ async def open_recipient(
             identity,
         )
     except subprocess.TimeoutExpired as error:
-        raise TjtermError(
+        raise TjenticError(
             "Kitty did not confirm the recipient tab. Check it before retrying."
         ) from error
-    except (OSError, TjtermError):
+    except (OSError, TjenticError):
         with db:
             db.execute("DELETE FROM recipient_launches WHERE transfer=?", (identity,))
         raise
@@ -304,14 +304,14 @@ def assign_recipient(
         (receiver, str(directory), host.value, request["item"], request["sender"]),
     )
     if cursor.rowcount != 1:
-        raise TjtermError("Item ownership changed before acceptance.")
+        raise TjenticError("Item ownership changed before acceptance.")
     decided = db.execute(
         "UPDATE transfers SET receiver=?,state='accepted',detail=? "
         "WHERE id=? AND state='offered'",
         (receiver, "Recipient received the assignment.", identity),
     )
     if decided.rowcount != 1:
-        raise TjtermError("This assignment is no longer open.")
+        raise TjenticError("This assignment is no longer open.")
     db.execute("UPDATE lane_decisions SET thread=? WHERE id=?", (receiver, identity))
 
 
@@ -329,7 +329,7 @@ async def accept_recipient(
         or caller == request["sender"]
         or request["requested_thread"] not in {None, caller}
     ):
-        raise TjtermError("Accept the assignment from its recipient tab.")
+        raise TjenticError("Accept the assignment from its recipient tab.")
     if request["state"] == "accepted" and request["receiver"] == caller:
         return
     if (
@@ -338,14 +338,14 @@ async def accept_recipient(
             "SELECT 1 FROM terminal_offers WHERE id=?", (identity,)
         ).fetchone()
     ):
-        raise TjtermError("This assignment is no longer open.")
+        raise TjenticError("This assignment is no longer open.")
     row = item(db, request["item"])
     root = verify_tree(db, row)
     async with connect(command, directory=root) as codex:
         receiver = await codex.find(UUID(caller), workflow=True)
     directory = receiver.directory.resolve()
     if worktree(directory) != root:
-        raise TjtermError("The recipient is in a different worktree.")
+        raise TjenticError("The recipient is in a different worktree.")
     with db:
         assign_recipient(db, request, str(receiver.id), directory, Host.CODEX)
 
@@ -363,7 +363,7 @@ async def handoff(
     environment: Mapping[str, str] | None = None,
 ) -> int:
     if not (args.retry or args.cancel or args.accept) and terminal is None:
-        raise TjtermError("Run `tj handoff` in a Kitty terminal.")
+        raise TjenticError("Run `tj handoff` in a Kitty terminal.")
     with database(state) as db:
         saved = args.retry or args.cancel or args.accept
         if saved:
@@ -371,7 +371,7 @@ async def handoff(
             name, root = owner["name"], Path(owner["worktree"])
             saved_host = Host(owner["host"])
             if caller is not None and saved_host is not host and not args.accept:
-                raise TjtermError("The originating session uses a different provider.")
+                raise TjenticError("The originating session uses a different provider.")
             if saved_host is not host:
                 host, command = saved_host, None
         else:
@@ -386,7 +386,7 @@ async def handoff(
                     print(f"Accepted {name}.\n\n{request['next_action']}")
                     return 0
                 if caller and caller != request["sender"]:
-                    raise TjtermError(
+                    raise TjenticError(
                         "Only the originating conversation can retry this transfer."
                     )
             else:
@@ -403,7 +403,7 @@ async def handoff(
                                 UUID(caller), environment or {}
                             )
                             if worktree(sender.directory) != root:
-                                raise TjtermError(
+                                raise TjenticError(
                                     "The sending session is in a different worktree."
                                 )
                             directory = sender.directory
@@ -415,7 +415,7 @@ async def handoff(
                             host=host,
                         )
                 elif host != existing["host"]:
-                    raise TjtermError("This item belongs to a different provider.")
+                    raise TjenticError("This item belongs to a different provider.")
                 request = offer(db, existing, args, caller)
             identity = request["id"]
             if args.cancel:
@@ -425,7 +425,7 @@ async def handoff(
                 if request["state"] != "offered" or (
                     sent and sent["state"] != "pending"
                 ):
-                    raise TjtermError("Only an unsent offer can be cancelled.")
+                    raise TjenticError("Only an unsent offer can be cancelled.")
                 with claim(state, "recipient/" + identity), db:
                     db.execute(
                         "UPDATE transfers SET state='cancelled' WHERE id=?", (identity,)
@@ -460,7 +460,7 @@ async def handoff(
                         with claim(state, "recipient/" + identity):
                             pass
                         if terminal is None:
-                            raise TjtermError("Run `tj handoff` in a Kitty terminal.")
+                            raise TjenticError("Run `tj handoff` in a Kitty terminal.")
                         await open_recipient(
                             db,
                             state,
@@ -476,13 +476,13 @@ async def handoff(
                             "Waiting for the assignment to reach it."
                         )
                         return 0
-            except (TjtermError, OSError, ValueError) as error:
+            except (TjenticError, OSError, ValueError) as error:
                 with db:
                     db.execute(
                         "UPDATE transfers SET detail=? WHERE id=?",
                         (str(error), identity),
                     )
-                raise TjtermError(str(error)) from error
+                raise TjenticError(str(error)) from error
             result = transfer(db, identity)
             if (
                 result["state"] == "accepted"

@@ -3,8 +3,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from uuid import UUID
 
-from tjterm.errors import TjtermError
-from tjterm.sessions.codex import Codex, ModelSettings, connect
+from tjentic.errors import TjenticError
+from tjentic.sessions.codex import Codex, ModelSettings, connect
 
 
 async def deliver(db: sqlite3.Connection, command: Sequence[str], delivery: str) -> str:
@@ -25,7 +25,7 @@ async def deliver_to(
     if row["state"] == "dispatching":
         reply = await codex.received(identity, row["prompt"])
         if reply is None:
-            raise TjtermError(
+            raise TjenticError(
                 "Delivery unconfirmed in native history. Inspect the bound thread."
             )
     else:
@@ -44,7 +44,7 @@ async def deliver_to(
         await codex.send(identity, delivery, row["prompt"], settings)
         reply = await codex.received(identity, row["prompt"])
         if reply is None:
-            raise TjtermError("Codex completed without a matching delivery receipt.")
+            raise TjenticError("Codex completed without a matching delivery receipt.")
     with db:
         db.execute(
             "UPDATE deliveries SET state='done', reply=? WHERE id=?",

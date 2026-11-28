@@ -5,7 +5,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Self
 
-from tjterm.errors import TjtermError
+from tjentic.errors import TjenticError
 
 
 class Host(StrEnum):
@@ -34,7 +34,7 @@ class Host(StrEnum):
         )
         if executable is None:
             provider = "Claude Code" if self is Host.CLAUDE else "Codex"
-            raise TjtermError(
+            raise TjenticError(
                 f"Install the native {provider} CLI and make it available on PATH."
             )
         return [str(Path(executable).resolve())]

@@ -3,7 +3,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from tjterm.errors import TjtermError
+from tjentic.errors import TjenticError
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +47,6 @@ class Kitty:
             timeout=10,
         )
         if launch.returncode or not launch.stdout.strip().isdecimal():
-            raise TjtermError(
+            raise TjenticError(
                 launch.stderr.strip() or "Kitty could not open the recipient tab."
             )

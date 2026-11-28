@@ -7,10 +7,10 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from tjterm.errors import TjtermError
-from tjterm.workflows.checks import verify_tree
-from tjterm.workflows.delivery import deliver
-from tjterm.workflows.store import claim, database, item
+from tjentic.errors import TjenticError
+from tjentic.workflows.checks import verify_tree
+from tjentic.workflows.delivery import deliver
+from tjentic.workflows.store import claim, database, item
 
 
 def launch_assignment(
@@ -25,7 +25,7 @@ def launch_assignment(
         [
             sys.executable,
             "-m",
-            "tjterm.workflows.assignment",
+            "tjentic.workflows.assignment",
             str(state),
             row["id"],
             *command,
@@ -43,17 +43,17 @@ async def execute(state: Path, identity: str, command: Sequence[str]) -> None:
             "SELECT * FROM transfers WHERE id=? AND state='accepted'", (identity,)
         ).fetchone()
         if row is None:
-            raise TjtermError("No accepted assignment.")
+            raise TjenticError("No accepted assignment.")
         with claim(state, "assignment/" + identity):
             owner = item(db, row["item"])
             if owner["thread"] != row["receiver"]:
-                raise TjtermError("Assignment no longer owns the item.")
+                raise TjenticError("Assignment no longer owns the item.")
             try:
                 if owner["hold"]:
                     return
                 verify_tree(db, owner)
                 await deliver(db, command, row["action_delivery"])
-            except (TjtermError, OSError, ValueError) as error:
+            except (TjenticError, OSError, ValueError) as error:
                 with db:
                     db.execute(
                         "UPDATE transfers SET action_error=? WHERE id=?",
@@ -70,7 +70,7 @@ def main() -> int:
     state, identity, *command = sys.argv[1:]
     try:
         asyncio.run(execute(Path(state), identity, command))
-    except (TjtermError, OSError, ValueError, sqlite3.Error):
+    except (TjenticError, OSError, ValueError, sqlite3.Error):
         return 1
     return 0
 

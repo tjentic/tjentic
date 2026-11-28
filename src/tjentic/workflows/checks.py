@@ -5,8 +5,8 @@ import tempfile
 from pathlib import Path
 from uuid import uuid4
 
-from tjterm.errors import TjtermError
-from tjterm.workflows.store import latest_check
+from tjentic.errors import TjenticError
+from tjentic.workflows.store import latest_check
 
 
 def git(directory: Path, *args: str) -> str:
@@ -14,7 +14,7 @@ def git(directory: Path, *args: str) -> str:
         ["git", "-C", str(directory), *args], capture_output=True, check=False
     )
     if result.returncode:
-        raise TjtermError(f"Could not read Git worktree at {directory}.")
+        raise TjenticError(f"Could not read Git worktree at {directory}.")
     return result.stdout.decode(errors="replace").rstrip("\n")
 
 
@@ -28,7 +28,7 @@ def verify_tree(db: sqlite3.Connection, row: sqlite3.Row) -> Path:
         worktree(root) != root
         or git(root, "rev-parse", "--absolute-git-dir") != row["git_dir"]
     ):
-        raise TjtermError(f"The registered Git worktree at {root} changed.")
+        raise TjenticError(f"The registered Git worktree at {root} changed.")
     identity = db.execute(
         "SELECT * FROM worktree_ids WHERE item=?", (row["id"],)
     ).fetchone()
@@ -38,7 +38,7 @@ def verify_tree(db: sqlite3.Connection, row: sqlite3.Row) -> Path:
             identity["device"],
             identity["inode"],
         ):
-            raise TjtermError(f"The registered Git directory for {root} was replaced.")
+            raise TjenticError(f"The registered Git directory for {root} was replaced.")
     return root
 
 

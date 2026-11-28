@@ -7,12 +7,12 @@ import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from tjterm.errors import TjtermError
-from tjterm.sessions.history import SubmittedPrompt
-from tjterm.sessions.hosts import Host
-from tjterm.workflows.checks import verify_tree, worktree
-from tjterm.workflows.handoff import assign_recipient, transfer
-from tjterm.workflows.store import claim, database, item
+from tjentic.errors import TjenticError
+from tjentic.sessions.history import SubmittedPrompt
+from tjentic.sessions.hosts import Host
+from tjentic.workflows.checks import verify_tree, worktree
+from tjentic.workflows.handoff import assign_recipient, transfer
+from tjentic.workflows.store import claim, database, item
 
 
 def run(
@@ -24,10 +24,10 @@ def run(
             "SELECT * FROM recipient_launches WHERE transfer=?", (identity,)
         ).fetchone()
         if request["state"] != "offered" or row is None:
-            raise TjtermError("This handoff is no longer waiting for a recipient.")
+            raise TjenticError("This handoff is no longer waiting for a recipient.")
         directory = Path(row["directory"])
         if worktree(directory) != verify_tree(db, item(db, request["item"])):
-            raise TjtermError("The recipient is in a different worktree.")
+            raise TjenticError("The recipient is in a different worktree.")
         provider = Host(row["host"])
         prompt = SubmittedPrompt(
             provider, Path(row["history"]), request["receiver"], row["prompt"]
@@ -55,7 +55,7 @@ def run(
                         continue
                     submitted = prompt.visible()
                     if not submitted:
-                        raise TjtermError(
+                        raise TjenticError(
                             "The recipient closed before submitting the assignment. "
                             "Retry the handoff from the sender."
                         )
@@ -64,7 +64,7 @@ def run(
                         db, request, request["receiver"], directory, provider
                     )
                 return child.wait()
-        except (OSError, TjtermError) as error:
+        except (OSError, TjenticError) as error:
             with db:
                 db.execute(
                     "UPDATE transfers SET detail=? WHERE id=? AND state='offered'",
@@ -82,7 +82,7 @@ def main() -> int:
     state, identity, *command = sys.argv[1:]
     try:
         result = run(Path(state), identity, command, os.environ)
-    except (OSError, TjtermError, sqlite3.Error) as error:
+    except (OSError, TjenticError, sqlite3.Error) as error:
         print(f"tj: {error}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

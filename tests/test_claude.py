@@ -5,8 +5,8 @@ from uuid import UUID
 
 import pytest
 
-from tjterm.sessions.claude import launch
-from tjterm.sessions.hosts import Host
+from tjentic.sessions.claude import launch
+from tjentic.sessions.hosts import Host
 
 
 @pytest.mark.parametrize(

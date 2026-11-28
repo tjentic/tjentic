@@ -11,8 +11,8 @@ from uuid import UUID
 
 import pytest
 
-from tjterm.errors import TjtermError
-from tjterm.sessions.codex import (
+from tjentic.errors import TjenticError
+from tjentic.sessions.codex import (
     Codex,
     Model,
     ModelSettings,
@@ -20,10 +20,10 @@ from tjterm.sessions.codex import (
     Session,
     TerminalLaunch,
 )
-from tjterm.terminal import Kitty
-from tjterm.workflows.handoff import dispatch, handoff, offer, transfer
-from tjterm.workflows.recipient import run as run_recipient
-from tjterm.workflows.store import database, find_item, item
+from tjentic.terminal import Kitty
+from tjentic.workflows.handoff import dispatch, handoff, offer, transfer
+from tjentic.workflows.recipient import run as run_recipient
+from tjentic.workflows.store import database, find_item, item
 
 SENDER = "019a0000-0000-7000-8000-000000000001"
 RECEIVER = UUID("019a0000-0000-7000-8000-000000000002")
@@ -59,8 +59,8 @@ def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
     )
     connection = MagicMock()
     connection.return_value.__aenter__.return_value = host
-    monkeypatch.setattr("tjterm.workflows.handoff.connect", connection)
-    monkeypatch.setattr("tjterm.workflows.lanes.codex.connect", connection)
+    monkeypatch.setattr("tjentic.workflows.handoff.connect", connection)
+    monkeypatch.setattr("tjentic.workflows.lanes.codex.connect", connection)
     terminal = MagicMock(spec=Kitty)
     task = "Review the parser change"
     args = argparse.Namespace(
@@ -69,8 +69,8 @@ def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
 
     async def run() -> None:
         if fail_first:
-            terminal.open_tab.side_effect = TjtermError("Kitty launch failed.")
-            with pytest.raises(TjtermError, match="Kitty launch failed"):
+            terminal.open_tab.side_effect = TjenticError("Kitty launch failed.")
+            with pytest.raises(TjenticError, match="Kitty launch failed"):
                 await handoff(args, ["codex"], state, None, config, terminal, None)
             with database(state) as db:
                 pending = db.execute("SELECT * FROM transfers").fetchone()
@@ -86,7 +86,7 @@ def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
     asyncio.run(run())
     assert terminal.open_tab.call_count == (2 if fail_first else 1)
     command = terminal.open_tab.call_args.args[2]
-    assert command[2] == "tjterm.workflows.recipient"
+    assert command[2] == "tjentic.workflows.recipient"
     assert command[5:] == ["codex", "resume", str(RECEIVER)]
     host.create.assert_awaited_once()
     host.name.assert_awaited_once_with(RECEIVER, task)
@@ -100,7 +100,7 @@ def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
         pending = transfer(db, identity)
         assert pending["state"] == "offered"
         assert not item(db, pending["item"])["thread"]
-    with pytest.raises(TjtermError, match="closed before submitting"):
+    with pytest.raises(TjenticError, match="closed before submitting"):
         run_recipient(
             state, identity, [sys.executable, "-c", "raise SystemExit(1)"], {}
         )
@@ -176,9 +176,9 @@ def test_retry_reconciles_the_receiver_reply_and_only_moves_one_item(
     )
     connection = MagicMock()
     connection.return_value.__aenter__.return_value = host
-    monkeypatch.setattr("tjterm.workflows.handoff.connect", connection)
-    monkeypatch.setattr("tjterm.workflows.lanes.codex.connect", connection)
-    config = tmp_path / "tjterm"
+    monkeypatch.setattr("tjentic.workflows.handoff.connect", connection)
+    monkeypatch.setattr("tjentic.workflows.lanes.codex.connect", connection)
+    config = tmp_path / "tjentic"
     config.mkdir()
     presets = config / "lanes.toml"
     presets.write_text(
@@ -236,7 +236,7 @@ def test_retry_reconciles_the_receiver_reply_and_only_moves_one_item(
         assert item(db, "Y")["thread"] == SENDER
         if accept:
             assert offer(db, item(db, "X"), args, SENDER)["id"] == identity
-            with pytest.raises(TjtermError, match="does not own"):
+            with pytest.raises(TjenticError, match="does not own"):
                 offer(
                     db,
                     item(db, "X"),

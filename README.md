@@ -1,6 +1,6 @@
-# TJ Term
+# TJentic
 
-TJ Term opens Claude Code or Codex in your terminal. This preview also finds saved Codex conversations and can hand a task to another Codex session.
+TJentic opens Claude Code or Codex in your terminal. This preview also finds saved Codex conversations and can hand a task to another Codex session.
 
 ## Open a session
 
@@ -43,7 +43,7 @@ critical design, L2 for high-stakes judgment, L3 for investigation, L4 for
 specified implementation, L5 for mechanical work, or L6 for clerical work.
 The assessment saves the selected model, effort and reason before launch.
 Configure each rung from L1 to L6 under `[codex.L1]` through `[codex.L6]` in
-`~/.config/tjterm/lanes.toml` (or under `$XDG_CONFIG_HOME` or `%APPDATA%`).
+`~/.config/tjentic/lanes.toml` (or under `$XDG_CONFIG_HOME` or `%APPDATA%`).
 Each section sets `effort` and can set a preferred `tier` (`astra`, `sol`, `terra`
 or `luna`). TJ reads Codex's current model catalog before each new selection.
 Within the requested family it chooses the newest model. Existing items retry
@@ -60,8 +60,10 @@ The check runs at the worktree root. TJ records its exit code, revision, Git
 status and the last 16 KiB of output. A failure asks the bound conversation to
 repair the work and request another check. A pass leaves the item ready for
 local review. Use `status` for the bound session, phase, latest result and hold
-reason. The state lives under `$XDG_STATE_HOME/tjterm` (normally
-`~/.local/state/tjterm` on Linux).
+reason. The state lives under `$XDG_STATE_HOME/tjentic` (normally
+`~/.local/state/tjentic` on Linux).
+`tj` also reads a database or lane configuration from the TJ Term preview when
+the corresponding TJentic file is absent.
 
 If the native terminal owns the target thread, finish that session and use
 `resume` after it releases the writer lock. An interrupted delivery checks

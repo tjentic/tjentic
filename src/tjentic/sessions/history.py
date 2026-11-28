@@ -2,7 +2,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from tjterm.sessions.hosts import Host
+from tjentic.sessions.hosts import Host
 
 
 @dataclass(slots=True)

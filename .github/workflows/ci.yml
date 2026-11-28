@@ -42,5 +42,5 @@ jobs:
       - name: Check the project against its pinned Python standards
         run: >-
           uv tool run --isolated --python 3.12
-          --from git+https://github.com/tjdevkit/python-standards.git@8a3bf5a435227cfbc681d20e4a0286e7d8d30887
+          --from git+https://github.com/tjentic/python-standards.git@8a3bf5a435227cfbc681d20e4a0286e7d8d30887
           check-python-standards --root .

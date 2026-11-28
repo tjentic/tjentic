@@ -5,13 +5,13 @@ from collections.abc import Sequence
 from pathlib import Path
 from uuid import UUID, uuid4
 
-from tjterm.errors import TjtermError
-from tjterm.sessions.codex import connect
-from tjterm.workflows.assignment import launch_assignment
-from tjterm.workflows.checks import git, run_check, verify_tree, worktree
-from tjterm.workflows.delivery import deliver, deliver_to
-from tjterm.workflows.lanes import bind_launch, recorded, select
-from tjterm.workflows.store import claim_item, database, find_item, item, latest_check
+from tjentic.errors import TjenticError
+from tjentic.sessions.codex import connect
+from tjentic.workflows.assignment import launch_assignment
+from tjentic.workflows.checks import git, run_check, verify_tree, worktree
+from tjentic.workflows.delivery import deliver, deliver_to
+from tjentic.workflows.lanes import bind_launch, recorded, select
+from tjentic.workflows.store import claim_item, database, find_item, item, latest_check
 
 
 async def bind(
@@ -26,7 +26,7 @@ async def bind(
     directory = session.directory.resolve()
     root = worktree(directory)
     if worktree(Path.cwd()) != root:
-        raise TjtermError("Start the item from its Codex session's worktree.")
+        raise TjenticError("Start the item from its Codex session's worktree.")
     with db:
         return _bind(
             db,
@@ -83,7 +83,7 @@ def _bind(
         ),
     )
     if not cursor.rowcount:
-        raise TjtermError(f"Item {name!r} already exists. Use workflow resume.")
+        raise TjenticError(f"Item {name!r} already exists. Use workflow resume.")
     db.execute(
         "INSERT INTO worktree_ids VALUES(?,?,?)",
         (identity, str(metadata.st_dev), str(metadata.st_ino)),
@@ -100,7 +100,7 @@ async def _begin(
     name = args.item
     root = worktree(Path.cwd())
     if find_item(db, root, name) is not None:
-        raise TjtermError(f"Item {name!r} already exists. Use workflow resume.")
+        raise TjenticError(f"Item {name!r} already exists. Use workflow resume.")
     lane = await select(db, "", command, root, args.task, config)
     delivery = str(uuid4())
     prompt = (
@@ -172,7 +172,7 @@ async def advance(db: sqlite3.Connection, name: str, command: Sequence[str]) -> 
         if row["hold"] or row["phase"] in {"ready", "assigned"}:
             return
         if row["phase"] == "checking":
-            raise TjtermError(
+            raise TjenticError(
                 "Check interrupted. Inspect the worktree and use workflow retry-check."
             )
         root = verify_tree(db, row)
@@ -259,7 +259,7 @@ async def workflow(
         if args.operation == "status":
             existing = find_item(db, root, args.item)
             if existing is None:
-                raise TjtermError(
+                raise TjenticError(
                     f"Unknown workflow item {args.item!r} in this worktree."
                 )
             print(json.dumps(status(db, existing["id"])))
@@ -272,7 +272,7 @@ async def workflow(
             else:
                 existing = find_item(db, root, args.item)
                 if existing is None:
-                    raise TjtermError(
+                    raise TjenticError(
                         f"Unknown workflow item {args.item!r} in this worktree."
                     )
                 row = existing
@@ -282,7 +282,7 @@ async def workflow(
                 (key,),
             ).fetchone()
             if pending:
-                raise TjtermError(
+                raise TjenticError(
                     f"Outstanding handoff {pending['id']}. Retry or cancel the offer."
                 )
             if args.operation == "hold":
@@ -293,7 +293,7 @@ async def workflow(
                     db.execute("UPDATE items SET hold=NULL WHERE id=?", (key,))
             elif args.operation == "retry-check":
                 if row["phase"] != "checking":
-                    raise TjtermError("Only an interrupted check can be retried.")
+                    raise TjenticError("Only an interrupted check can be retried.")
                 with db:
                     db.execute("UPDATE items SET phase='check' WHERE id=?", (key,))
             active = db.execute(
@@ -309,13 +309,13 @@ async def workflow(
                 return 0
             try:
                 await advance(db, key, command)
-            except (TjtermError, OSError, ValueError) as error:
+            except (TjenticError, OSError, ValueError) as error:
                 with db:
                     db.execute(
                         "UPDATE items SET last_error=? WHERE id=?",
                         (str(error), key),
                     )
-                raise TjtermError(str(error)) from error
+                raise TjenticError(str(error)) from error
             with db:
                 db.execute("UPDATE items SET last_error=NULL WHERE id=?", (key,))
             result = status(db, key)

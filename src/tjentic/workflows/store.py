@@ -6,7 +6,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from tjterm.errors import TjtermError
+from tjentic.errors import TjenticError
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS items(
@@ -60,7 +60,7 @@ CREATE TABLE IF NOT EXISTS intakes(
 @contextmanager
 def database(path: Path) -> Iterator[sqlite3.Connection]:
     if not path.is_absolute():
-        raise TjtermError("The workflow state directory must be absolute.")
+        raise TjenticError("The workflow state directory must be absolute.")
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
     db = sqlite3.connect(path / "workflows.sqlite3")
     try:
@@ -108,7 +108,7 @@ def claim(path: Path, name: str) -> Iterator[None]:
 
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as error:
-            raise TjtermError(f"Workflow item {name!r} is busy.") from error
+            raise TjenticError(f"Workflow item {name!r} is busy.") from error
         yield
 
 
@@ -123,7 +123,7 @@ def item(db: sqlite3.Connection, identity: str) -> sqlite3.Row:
         "SELECT * FROM items WHERE id=?", (identity,)
     ).fetchone()
     if row is None:
-        raise TjtermError(f"Unknown workflow item {identity!r}.")
+        raise TjenticError(f"Unknown workflow item {identity!r}.")
     return row
 
 

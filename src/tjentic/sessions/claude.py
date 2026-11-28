@@ -8,8 +8,8 @@ from enum import StrEnum
 from pathlib import Path
 from uuid import UUID, uuid4
 
-from tjterm.errors import TjtermError
-from tjterm.sessions.hosts import Host
+from tjentic.errors import TjenticError
+from tjentic.sessions.hosts import Host
 
 
 class Model(StrEnum):
@@ -82,7 +82,7 @@ def saved_session(identity: UUID, environment: Mapping[str, str]) -> SavedSessio
                 cwd = record.get("cwd")
                 if isinstance(cwd, str) and Path(cwd).is_absolute():
                     return SavedSession(Path(cwd).resolve(), history)
-    raise TjtermError(f"No unique saved Claude session matches {identity}.")
+    raise TjenticError(f"No unique saved Claude session matches {identity}.")
 
 
 async def assess(
@@ -122,17 +122,17 @@ async def assess(
             process.communicate(prompt.encode()), timeout=90
         )
     except TimeoutError as error:
-        raise TjtermError("Claude lane assessment timed out.") from error
+        raise TjenticError("Claude lane assessment timed out.") from error
     finally:
         if process.returncode is None:
             process.kill()
             await process.wait()
     if process.returncode:
         detail = stderr.decode(errors="replace")[-500:].strip()
-        raise TjtermError(f"Claude lane assessment failed. {detail}")
+        raise TjenticError(f"Claude lane assessment failed. {detail}")
     result: object = json.loads(stdout)
     if not isinstance(result, dict) or not isinstance(
         result.get("structured_output"), dict
     ):
-        raise TjtermError("Claude returned an invalid lane assessment.")
+        raise TjenticError("Claude returned an invalid lane assessment.")
     return json.dumps(result["structured_output"])

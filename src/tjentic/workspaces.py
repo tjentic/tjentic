@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Self
 
-from tjterm.errors import TjtermError
+from tjentic.errors import TjenticError
 
 
 def _git_output(directory: Path, *args: str) -> bytes | None:
@@ -29,7 +29,7 @@ def _registered_roots(directory: Path, listing: bytes) -> frozenset[Path]:
     identity = ("rev-parse", "--path-format=absolute", "--git-common-dir")
     common_dir = _git_output(directory, *identity)
     if common_dir is None:
-        raise TjtermError("Git could not identify this project's repository.")
+        raise TjenticError("Git could not identify this project's repository.")
     roots: set[Path] = set()
     for entry in listing.split(b"\0\0"):
         location, *attributes = entry.split(b"\0")
@@ -69,9 +69,9 @@ class Workspace:
         except FileNotFoundError:
             return cls(directory, frozenset())
         except (OSError, subprocess.TimeoutExpired) as error:
-            raise TjtermError(f"Could not discover Git worktrees: {error}") from error
+            raise TjenticError(f"Could not discover Git worktrees: {error}") from error
         if any((path / ".git").exists() for path in (directory, *directory.parents)):
-            raise TjtermError("Git could not list this project's worktrees.")
+            raise TjenticError("Git could not list this project's worktrees.")
         return cls(directory, frozenset())
 
     def contains(self, directory: Path) -> bool:

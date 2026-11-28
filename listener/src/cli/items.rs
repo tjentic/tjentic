@@ -12,8 +12,8 @@ use tj_listener::{
     domain::{
         item::{
             Created, Draft, FieldName, Progress, Request, RequestId, Title,
-            ports::Tracker,
-            service::{self, CreateError, Outcome, Resolution, Unresolved},
+            ports::{Requests, Tracker},
+            service::{self, CreateError, Outcome, Resolution, ResolveError, Unresolved},
         },
         tracker::Reference,
     },
@@ -245,13 +245,17 @@ pub(crate) fn run(
             absent,
         } => {
             let id = RequestId::parse(&request)?;
+            let mut store = Store::open(state)?;
             let resolution = match (created, absent) {
                 (Some(text), false) => {
-                    Resolution::Created(Created::new(Reference::parse(&text, None)?, None))
+                    let saved = store.request(id)?.ok_or(ResolveError::Unknown(id))?;
+                    let reference = Reference::parse(&text, Some(saved.destination().tracker()))?;
+                    let url = text.starts_with("https://") || text.starts_with("http://");
+                    Resolution::Created(Created::new(reference, url.then_some(text)))
                 }
                 _ => Resolution::Absent,
             };
-            let request = service::resolve(&mut Store::open(state)?, id, resolution)?;
+            let request = service::resolve(&mut store, id, resolution)?;
             let mut value = request_json(&request);
             if matches!(request.progress(), Progress::Created { .. })
                 && let Value::Object(fields) = &mut value

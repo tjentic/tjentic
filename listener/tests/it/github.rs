@@ -158,7 +158,7 @@ fn a_github_issue_is_created_once_with_its_scoped_reference_and_url() {
 }
 
 #[test]
-fn a_lost_github_reply_can_be_resolved_with_its_scoped_reference() {
+fn a_lost_github_reply_can_be_resolved_in_its_original_tracker_scope() {
     let project = Project::new(Some(SELECTION));
     project.once("create", "lose");
     let error = failure(&project.create(&[]));
@@ -169,7 +169,7 @@ fn a_lost_github_reply_can_be_resolved_with_its_scoped_reference() {
     assert!(still_pending.contains(request), "{still_pending}");
     let resolved = json(
         &project
-            .command(&["resolve", request, "--created", candidate])
+            .command(&["resolve", request, "--created", "#1"])
             .output()
             .unwrap(),
     );

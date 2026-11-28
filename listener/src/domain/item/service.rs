@@ -248,9 +248,6 @@ pub enum ResolveError {
         /// The request that recorded it.
         owner: RequestId,
     },
-    /// The caller reused a request ID for a different destination or draft.
-    #[error("item request {0} already identifies a different destination or draft")]
-    ConflictingRequest(RequestId),
     /// The request record could not be read or written.
     #[error(transparent)]
     Store(#[from] StoreError),

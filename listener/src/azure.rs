@@ -25,7 +25,7 @@ use crate::domain::{
         Created, Destination, Draft, FieldName,
         ports::{CheckError, FindError, LinkError, SendError, Tracker},
     },
-    tracker::{ParseError, Provider, Reference, Selection},
+    tracker::{Collection, ParseError, Provider, Reference, Selection},
 };
 
 /// How errors name this tracker.
@@ -127,12 +127,16 @@ pub enum SettingsError {
     /// The URL would send the credential unencrypted.
     #[error("the Azure DevOps URL must use https (http is accepted only for localhost)")]
     Insecure,
+    /// A custom URL was selected without the operator authorizing the same collection.
+    #[error(
+        "custom Azure DevOps URL is not authorized; set TJ_AZURE_DEVOPS_ORGANIZATION_URL to the exact trusted organization or collection URL"
+    )]
+    Untrusted,
 }
 
 /// Azure Boards work items in one project, created as one work item type.
 pub struct Boards {
     destination: Destination,
-    scope: String,
     base: Url,
     project: String,
     work_item_type: String,
@@ -153,8 +157,12 @@ impl fmt::Debug for Boards {
 }
 
 impl Boards {
-    /// Validate the settings and prepare the HTTP client; nothing is sent.
-    pub fn new(settings: Settings, credential: Credential) -> Result<Self, SettingsError> {
+    /// Prepare the client. Only the operator may supply the trusted custom organization URL.
+    pub fn new(
+        settings: Settings,
+        credential: Credential,
+        trusted_organization_url: Option<&str>,
+    ) -> Result<Self, SettingsError> {
         let Settings {
             organization,
             project,
@@ -172,14 +180,22 @@ impl Boards {
                 return Err(SettingsError::Empty(name));
             }
         }
-        let scope = format!("dev.azure.com/{organization}");
-        let selection = Selection::new(Provider::AZURE_DEVOPS, &scope).map_err(|source| {
-            SettingsError::Organization {
-                organization: organization.clone(),
-                source,
-            }
-        })?;
-        let base = organization_url(url.as_deref(), &organization)?;
+        let select = |scope: &str| {
+            Selection::new(Provider::AZURE_DEVOPS, scope).map_err(|source| {
+                SettingsError::Organization {
+                    organization: organization.clone(),
+                    source,
+                }
+            })
+        };
+        let cloud = select(&format!("dev.azure.com/{organization}"))?;
+        let collection = organization_url(url.as_deref(), &organization, trusted_organization_url)?;
+        let selection = if collection.is_cloud(&organization) {
+            cloud
+        } else {
+            select(collection.url().as_str())?
+        };
+        let base = collection.url().clone();
         let loopback = base.scheme() == "http";
         let mut config = Config::builder()
             .tls_config(
@@ -187,7 +203,7 @@ impl Boards {
                     .root_certs(RootCerts::PlatformVerifier)
                     .build(),
             )
-            .timeout_global(Some(Duration::from_secs(60)))
+            .timeout_global(Some(Duration::from_mins(1)))
             .http_status_as_error(false)
             .max_redirects(0)
             .max_redirects_will_error(false);
@@ -196,7 +212,6 @@ impl Boards {
         }
         Ok(Self {
             destination: Destination::new(selection, &format!("{project}/{work_item_type}")),
-            scope,
             base,
             project,
             work_item_type,
@@ -209,7 +224,11 @@ impl Boards {
     }
 
     fn reference(&self, id: u64) -> Result<Reference, ParseError> {
-        Reference::new(Provider::AZURE_DEVOPS, &self.scope, &id.to_string())
+        Reference::new(
+            Provider::AZURE_DEVOPS,
+            self.destination.tracker().scope().as_str(),
+            &id.to_string(),
+        )
     }
 
     /// `{base}[/{project}]/{tail}?{query}`, with each segment percent-encoded.
@@ -242,6 +261,50 @@ impl Boards {
             .and_then(|links| links.html.as_ref())
             .map_or_else(|| self.page(id), |link| link.href.clone());
         Ok(Created::new(self.reference(id)?, Some(url)))
+    }
+
+    /// Existing parent links must name the same collection as the new item's reference.
+    fn points_at(&self, href: &str, id: &str) -> bool {
+        let Ok(mut url) = Url::parse(href) else {
+            return false;
+        };
+        let Some((collection_path, resource)) =
+            url.path().trim_end_matches('/').rsplit_once("/_apis/")
+        else {
+            return false;
+        };
+        let Some((resource, found)) = resource.rsplit_once('/') else {
+            return false;
+        };
+        if found != id || !resource.eq_ignore_ascii_case("wit/workitems") {
+            return false;
+        }
+        let collection_path = collection_path.to_owned();
+        url.set_query(None);
+        url.set_fragment(None);
+        // Azure may include a project after the collection in an API resource URL.
+        for path in [
+            Some(collection_path.as_str()),
+            collection_path.rsplit_once('/').map(|(base, _)| base),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            url.set_path(path);
+            if let Some(candidate) = Collection::parse(url.as_str())
+                && (candidate.url() == &self.base
+                    || self
+                        .destination
+                        .tracker()
+                        .scope()
+                        .as_str()
+                        .strip_prefix("dev.azure.com/")
+                        .is_some_and(|organization| candidate.is_cloud(organization)))
+            {
+                return true;
+            }
+        }
+        false
     }
 
     fn authorization(&self) -> Result<String, String> {
@@ -489,7 +552,7 @@ impl Tracker for Boards {
         let wanted = parent.native_id().as_str();
         if parents
             .iter()
-            .any(|relation| points_at(&relation.url, wanted))
+            .any(|relation| self.points_at(&relation.url, wanted))
         {
             return Ok(());
         }
@@ -569,41 +632,26 @@ fn literal(text: &str) -> String {
     text.replace('\'', "''")
 }
 
-/// Whether a relation's URL names work item `id`, whatever its host or letter case.
-fn points_at(url: &str, id: &str) -> bool {
-    url.trim_end_matches('/')
-        .rsplit_once('/')
-        .is_some_and(|(prefix, last)| {
-            last == id && prefix.to_ascii_lowercase().ends_with("/workitems")
-        })
-}
-
 /// The organization's base URL, validated.
-fn organization_url(url: Option<&str>, organization: &str) -> Result<Url, SettingsError> {
-    let base = if let Some(text) = url {
-        Url::parse(text).map_err(|_| SettingsError::Url)?
-    } else {
-        let mut base = Url::parse("https://dev.azure.com/").expect("a constant URL");
-        base.path_segments_mut()
-            .expect("an https URL has a path")
-            .pop_if_empty()
-            .push(organization);
-        base
-    };
-    if base.cannot_be_a_base()
-        || !base.username().is_empty()
-        || base.password().is_some()
-        || base.query().is_some()
-        || base.fragment().is_some()
+fn organization_url(
+    url: Option<&str>,
+    organization: &str,
+    trusted: Option<&str>,
+) -> Result<Collection, SettingsError> {
+    let cloud_url = format!("https://dev.azure.com/{organization}");
+    let collection = Collection::parse(url.unwrap_or(&cloud_url)).ok_or(SettingsError::Url)?;
+    let base = collection.url();
+    if base.scheme() == "http" && !is_loopback(base) {
+        return Err(SettingsError::Insecure);
+    }
+    if !collection.is_cloud(organization)
+        && !trusted
+            .and_then(Collection::parse)
+            .is_some_and(|approved| approved == collection)
     {
-        return Err(SettingsError::Url);
+        return Err(SettingsError::Untrusted);
     }
-    match base.scheme() {
-        "https" => Ok(base),
-        "http" if is_loopback(&base) => Ok(base),
-        "http" => Err(SettingsError::Insecure),
-        _ => Err(SettingsError::Url),
-    }
+    Ok(collection)
 }
 
 fn is_loopback(url: &Url) -> bool {
@@ -884,7 +932,7 @@ mod tests {
     }
 
     fn boards() -> Boards {
-        Boards::new(settings(), Credential::Pat("secret".to_owned())).unwrap()
+        Boards::new(settings(), Credential::Pat("secret".to_owned()), None).unwrap()
     }
 
     fn draft(title: &str, fields: &[(&str, &str)], parent: Option<&str>) -> Draft {
@@ -967,6 +1015,7 @@ mod tests {
                 ..settings()
             },
             Credential::AzureCli,
+            None,
         )
         .unwrap();
         assert!(
@@ -1046,26 +1095,64 @@ mod tests {
     #[test]
     fn urls_default_to_the_organization_and_must_be_secure() {
         assert_eq!(boards().base.as_str(), "https://dev.azure.com/Contoso");
-        let with = |url: &str| {
+        let with = |url: &str, trusted: Option<&str>| {
             Boards::new(
                 Settings {
                     url: Some(url.to_owned()),
                     ..settings()
                 },
-                Credential::AzureCli,
+                Credential::Pat("fixture-only".to_owned()),
+                trusted,
             )
-            .map(|_| ())
+            .map(|board| board.destination.tracker().scope().as_str().to_owned())
         };
-        assert_eq!(with("https://devops.example.com/tfs/Contoso"), Ok(()));
-        for loopback in [
+        for cloud in [
+            "https://dev.azure.com/contoso/",
+            "https://Contoso.visualstudio.com/",
+        ] {
+            assert_eq!(with(cloud, None).unwrap(), "dev.azure.com/contoso");
+        }
+        for custom in [
+            "https://devops.example.com:8443/tfs/Contoso",
+            "https://devops.example.com/tfs/OtherCollection",
             "http://127.0.0.1:8080/contoso",
             "http://[::1]:8080/contoso",
             "http://localhost/contoso",
         ] {
-            assert_eq!(with(loopback), Ok(()), "{loopback}");
+            assert_eq!(with(custom, None), Err(SettingsError::Untrusted));
+            assert_eq!(
+                with(custom, Some("https://dev.azure.com/contoso")),
+                Err(SettingsError::Untrusted)
+            );
+            assert_eq!(with(custom, Some(custom)).unwrap(), custom);
         }
+        let trusted = Some("https://devops.example.com/tfs/Contoso/");
+        for unapproved in [
+            "https://devops.example.com.evil.invalid/tfs/Contoso",
+            "https://devops.example.com/tfs/contoso",
+            "https://devops.example.com:8443/tfs/Contoso",
+            "https://devops.example.com/tfs/Contoso/other",
+            "https://dev.azure.com/another-organization",
+            "https://another.visualstudio.com",
+            "https://contoso.visualstudio.com:444",
+            "http://127.0.0.1/contoso",
+        ] {
+            assert_eq!(
+                with(unapproved, trusted),
+                Err(SettingsError::Untrusted),
+                "{unapproved}"
+            );
+        }
+        assert_eq!(
+            with("https://devops.example.com/tfs/Contoso", trusted).unwrap(),
+            "https://devops.example.com/tfs/Contoso"
+        );
         for remote in ["http://dev.azure.com/contoso", "http://10.0.0.1/contoso"] {
-            assert_eq!(with(remote), Err(SettingsError::Insecure), "{remote}");
+            assert_eq!(
+                with(remote, Some(remote)),
+                Err(SettingsError::Insecure),
+                "{remote}"
+            );
         }
         for bad in [
             "not a url",
@@ -1073,13 +1160,41 @@ mod tests {
             "https://user:pass@dev.azure.com/contoso",
             "https://dev.azure.com/contoso?x=1",
         ] {
-            assert_eq!(with(bad), Err(SettingsError::Url), "{bad}");
+            assert_eq!(with(bad, Some(bad)), Err(SettingsError::Url), "{bad}");
         }
     }
 
     #[test]
+    fn same_named_organizations_on_two_servers_keep_distinct_work_item_references() {
+        let on = |url: &str| {
+            Boards::new(
+                Settings {
+                    url: Some(url.to_owned()),
+                    ..settings()
+                },
+                Credential::Pat("fixture-only".to_owned()),
+                Some(url),
+            )
+            .unwrap()
+        };
+        let a = on("https://engineering.example/tfs/Contoso");
+        let b = on("https://operations.example:8443/tfs/Contoso");
+        for board in [&a, &b] {
+            let local = board.reference(42).unwrap();
+            assert_eq!(Reference::parse(&local.to_string(), None).unwrap(), local);
+            assert_eq!(
+                Reference::parse(&board.page(42), Some(board.destination().tracker())).unwrap(),
+                local
+            );
+        }
+        assert_ne!(a.reference(42).unwrap(), b.reference(42).unwrap());
+        assert_ne!(a.reference(42).unwrap(), boards().reference(42).unwrap());
+    }
+
+    #[test]
     fn settings_must_name_an_organization_project_and_type() {
-        let with = |settings: Settings| Boards::new(settings, Credential::AzureCli).map(|_| ());
+        let with =
+            |settings: Settings| Boards::new(settings, Credential::AzureCli, None).map(|_| ());
         for (broken, what) in [
             (
                 Settings {
@@ -1206,14 +1321,22 @@ mod tests {
     }
 
     #[test]
-    fn parent_relations_match_by_work_item_id_whatever_the_case() {
-        assert!(points_at(
+    fn parent_relations_match_only_in_the_same_collection() {
+        let boards = boards();
+        for url in [
             "https://dev.azure.com/contoso/_apis/wit/workItems/7",
-            "7"
-        ));
-        assert!(points_at("http://x/_apis/wit/workitems/7", "7"));
-        assert!(!points_at("https://x/_apis/wit/workItems/17", "7"));
-        assert!(!points_at("https://x/_apis/wit/attachments/7", "7"));
+            "https://contoso.visualstudio.com/Project/_apis/wit/workitems/7",
+        ] {
+            assert!(boards.points_at(url, "7"));
+        }
+        for url in [
+            "https://other.example/_apis/wit/workitems/7",
+            "https://dev.azure.com/other/_apis/wit/workitems/7",
+            "https://dev.azure.com/contoso/_apis/wit/workItems/17",
+            "https://dev.azure.com/contoso/_apis/wit/attachments/7",
+        ] {
+            assert!(!boards.points_at(url, "7"));
+        }
     }
 
     #[test]

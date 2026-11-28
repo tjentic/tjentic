@@ -30,8 +30,6 @@ use tj_listener::{
 };
 
 const PAT: &str = "fake-personal-access-token";
-const PARENT: &str = "azure-devops:dev.azure.com/contoso:99";
-const ITEM: &str = "azure-devops:dev.azure.com/contoso:100";
 const CREATE_PATH: &str = "/contoso/Web%20App/_apis/wit/workitems/$Task?api-version=7.1";
 const WIQL_PATH: &str = "/contoso/Web%20App/_apis/wit/wiql?api-version=7.1&timePrecision=true";
 
@@ -380,13 +378,14 @@ fn good(parent: Option<&str>) -> Draft {
 impl Harness {
     fn new() -> Self {
         let fake = Fake::start();
+        let organization_url = format!("http://127.0.0.1:{}/contoso", fake.port);
         let boards = Boards::new(
             Settings {
                 organization: "contoso".to_owned(),
                 project: "Web App".to_owned(),
                 work_item_type: "Task".to_owned(),
                 area_path: Some("Web App\\Ops".to_owned()),
-                url: Some(format!("http://127.0.0.1:{}/contoso", fake.port)),
+                url: Some(organization_url.clone()),
                 fields: vec![Field {
                     name: FieldName::parse("attribution").unwrap(),
                     path: "Custom.Attribution".to_owned(),
@@ -394,6 +393,7 @@ impl Harness {
                 }],
             },
             Credential::Pat(PAT.to_owned()),
+            Some(&organization_url),
         )
         .unwrap();
         let state = tempfile::tempdir().unwrap();
@@ -405,6 +405,13 @@ impl Harness {
             now: Cell::new(Utc.with_ymd_and_hms(2030, 1, 1, 12, 0, 0).unwrap()),
             _state: state,
         }
+    }
+
+    fn reference(&self, id: u64) -> String {
+        format!(
+            "azure-devops:http://127.0.0.1:{}/contoso:{id}",
+            self.fake.port
+        )
     }
 
     fn create(&mut self, draft: Draft) -> Result<Outcome, CreateError> {
@@ -447,7 +454,7 @@ fn creates_once_and_a_repeat_returns_the_recorded_item() {
     assert_eq!(
         item(&first),
         (
-            ITEM.to_owned(),
+            h.reference(100),
             Some(format!(
                 "http://127.0.0.1:{}/contoso/Web%20App/_workitems/edit/100",
                 h.fake.port
@@ -568,7 +575,7 @@ fn a_lost_reply_is_reconciled_through_the_trackers_records() {
     h.fake.plan_create(Plan::CreateThenDrop);
     let outcome = h.create(good(None)).unwrap();
     assert_eq!(outcome.source, Source::Recovered);
-    assert_eq!(item(&outcome).0, ITEM);
+    assert_eq!(item(&outcome).0, h.reference(100));
     assert_eq!((h.fake.creates(), h.fake.items()), (1, 1));
 
     let seen = h.fake.requests();
@@ -631,14 +638,14 @@ fn a_failed_parent_link_is_retried_without_creating_again() {
     let mut h = Harness::new();
     h.fake
         .plan_patch(Plan::Reply(500, r#"{"message":"try later"}"#));
-    let error = h.create(good(Some(PARENT))).unwrap_err();
+    let error = h.create(good(Some(&h.reference(99)))).unwrap_err();
     assert!(matches!(error, CreateError::Link { .. }), "{error}");
     assert_eq!(
         (h.fake.creates(), h.fake.items(), h.fake.patches()),
         (1, 1, 1)
     );
 
-    let outcome = h.create(good(Some(PARENT))).unwrap();
+    let outcome = h.create(good(Some(&h.reference(99)))).unwrap();
     assert!(matches!(
         outcome.request.progress(),
         Progress::Complete { .. }
@@ -676,24 +683,21 @@ fn a_failed_parent_link_is_retried_without_creating_again() {
     );
 
     // The relation exists now: linking again sends no PATCH, and a different parent is refused.
-    let child = Reference::parse(ITEM, None).unwrap();
+    let child = Reference::parse(&h.reference(100), None).unwrap();
     h.boards
-        .link_parent(&child, &Reference::parse(PARENT, None).unwrap())
+        .link_parent(&child, &Reference::parse(&h.reference(99), None).unwrap())
         .unwrap();
     assert_eq!(h.fake.patches(), 2);
     let error = h
         .boards
-        .link_parent(
-            &child,
-            &Reference::parse("azure-devops:dev.azure.com/contoso:98", None).unwrap(),
-        )
+        .link_parent(&child, &Reference::parse(&h.reference(98), None).unwrap())
         .unwrap_err();
     assert!(error.message.contains("different parent"), "{error}");
     assert_eq!(h.fake.patches(), 2);
 
     // Repeating the whole request neither creates nor links.
     assert_eq!(
-        h.create(good(Some(PARENT))).unwrap().source,
+        h.create(good(Some(&h.reference(99)))).unwrap().source,
         Source::Recorded
     );
     assert_eq!((h.fake.creates(), h.fake.patches()), (1, 2));

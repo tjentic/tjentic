@@ -159,8 +159,9 @@ pub struct Opened {
     pub launch: Launch,
     /// The bound session.
     pub session: Option<Session>,
-    /// Whether an earlier TJ launch had already owned the session.
-    pub previously_managed: bool,
+    /// When the last TJ launch that ran this session's host ended, if one did. A host that
+    /// still holds the session from then holds it with TJ's options.
+    pub managed_until: Option<DateTime<Utc>>,
 }
 
 /// A finished launch and the session it still owned, if any.
@@ -515,6 +516,23 @@ fn save_session(db: &Connection, session: &Session) -> Result<i64, WriteError> {
     Ok(id)
 }
 
+/// A launch that ends this way never started its native host.
+pub const NOT_STARTED: &str = "not-started";
+
+/// When the last TJ launch that actually ran this session's host ended.
+fn managed_until(db: &Connection, handle: Handle) -> Result<Option<DateTime<Utc>>, ReadError> {
+    let ended: Option<String> = db
+        .query_row(
+            "SELECT max(l.ended_at) FROM launches l JOIN sessions s ON s.id=l.session
+             WHERE s.host=?1 AND s.native_id=?2 AND l.ended_at IS NOT NULL
+               AND l.end_reason != ?3",
+            params![handle.host().as_str(), handle.id().to_string(), NOT_STARTED],
+            |r| r.get(0),
+        )
+        .map_err(StorageError::from)?;
+    ended.map(|text| time("ended_at", &text)).transpose()
+}
+
 fn insert_launch(db: &Connection, launch: &Launch) -> Result<(), WriteError> {
     let placement = launch.placement();
     let reference = placement
@@ -596,10 +614,14 @@ impl Store {
             if !retry {
                 return Err(OpenError::LaunchExists(launch.id().clone()));
             }
+            let managed_until = session
+                .map(|h| managed_until(&tx, h))
+                .transpose()?
+                .flatten();
             return Ok(Opened {
                 launch: existing,
                 session: bound,
-                previously_managed: true,
+                managed_until,
             });
         }
         insert_launch(&tx, &launch)?;
@@ -609,15 +631,15 @@ impl Store {
             return Ok(Opened {
                 launch,
                 session: None,
-                previously_managed: false,
+                managed_until: None,
             });
         };
-        let (session, source, previously_managed) = match find_session(&tx, handle)? {
-            None => (Session::begin(handle, &launch, now), None, false),
+        let managed_until = managed_until(&tx, handle)?;
+        let (session, source) = match find_session(&tx, handle)? {
+            None => (Session::begin(handle, &launch, now), None),
             Some((_, mut current)) => {
-                let managed = current.launch().is_some();
                 let source = current.take_over(&launch, processes, now)?;
-                (current, source, managed)
+                (current, source)
             }
         };
         let row = save_session(&tx, &session)?;
@@ -653,7 +675,7 @@ impl Store {
         Ok(Opened {
             launch,
             session: Some(session),
-            previously_managed,
+            managed_until,
         })
     }
 

@@ -8,7 +8,7 @@ import time
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from importlib.metadata import version
 from pathlib import Path
@@ -24,6 +24,8 @@ from tjentic.sessions.lease import Lease, lease
 from tjentic.watch.native import Watch
 
 _log = logging.getLogger(__name__)
+# Codex records thread times in whole seconds.
+_CLOCK_SLACK = timedelta(seconds=2)
 
 
 class Model(StrEnum):
@@ -515,9 +517,13 @@ async def terminal(
                     # A second app-server process cannot acquire that thread's writer.
                     if "already has an active writer" not in str(error):
                         raise
-                    if not held.previously_managed:
+                    session = await codex.find(identity, workflow=True)
+                    if held.managed_until is None or (
+                        session.updated_at > held.managed_until + _CLOCK_SLACK
+                    ):
                         # Codex 0.172 never submits from a TUI attached with TJ's
-                        # options to a thread another client loaded without them.
+                        # options to a thread another client loaded without them,
+                        # and another live writer must keep it to itself.
                         raise TjenticError(
                             f"Codex already has session {identity} loaded, in another "
                             "Codex terminal or in its app-server daemon after that "
@@ -546,6 +552,7 @@ async def terminal(
                 await asyncio.to_thread(
                     standards.verify, Host.CODEX, directory, environment
                 )
+                known = await _created_in(codex, directory)
                 response = await codex.request("config/read", {"cwd": str(directory)})
                 config = response.get("config")
                 if not isinstance(config, dict):
@@ -562,6 +569,7 @@ async def terminal(
         args.extend(["--cd", str(directory)])
         if identity is not None:
             args.append(str(identity))
+        held.started = True
         process = await asyncio.create_subprocess_exec(
             *command,
             *options(watch, directory),
@@ -571,8 +579,33 @@ async def terminal(
         )
         result = await process.wait()
         if identity is None:
-            await _bind_new_thread(command, environment, watch, held, started)
+            await _bind_new_thread(command, environment, watch, held, started, known)
     return result if result >= 0 else 128 - result
+
+
+async def _created_in(codex: Codex, directory: Path) -> dict[UUID, int]:
+    """Each thread Codex recorded in exactly this directory, with its creation time."""
+    page = await codex.request(
+        "thread/list",
+        {
+            "currentAccountOnly": True,
+            "modelProviders": [],
+            "cwd": [str(directory)],
+            "limit": 50,
+            "sortKey": "created_at",
+            "sortDirection": "desc",
+        },
+    )
+    rows = page.get("data")
+    if not isinstance(rows, list):
+        raise TjenticError("Codex returned an invalid thread list.")
+    created: dict[UUID, int] = {}
+    for row in rows:
+        session = Session.from_thread(row)
+        stamp = row.get("createdAt") if isinstance(row, dict) else None
+        if session.directory == directory and type(stamp) is int:
+            created[session.id] = stamp
+    return created
 
 
 async def _bind_new_thread(
@@ -581,28 +614,16 @@ async def _bind_new_thread(
     watch: Watch,
     held: Lease,
     started: int,
+    known: Mapping[UUID, int],
 ) -> None:
-    """Record the thread a new terminal created, when exactly one is unambiguous."""
+    """Record the one thread this terminal created, never one that existed before it."""
     try:
         async with connect(command, environment=environment) as codex:
-            page = await codex.request(
-                "thread/list",
-                {
-                    "currentAccountOnly": True,
-                    "modelProviders": [],
-                    "limit": 20,
-                    "sortKey": "updated_at",
-                    "sortDirection": "desc",
-                },
-            )
-        rows = page.get("data")
-        if not isinstance(rows, list):
-            raise TjenticError("Codex returned an invalid thread list.")
+            after = await _created_in(codex, held.directory)
         created = [
-            session.id
-            for session in map(Session.from_thread, rows)
-            if session.directory == held.directory
-            and session.updated_at.timestamp() >= started
+            thread
+            for thread, stamp in after.items()
+            if thread not in known and stamp >= started
         ]
         if len(created) == 1:
             held.bind(watch, created[0])

@@ -26,15 +26,24 @@ impl Processes for Table {
         ) {
             return Ok(None);
         }
-        let started = i64::try_from(process.start_time())
-            .ok()
-            .and_then(|seconds| DateTime::from_timestamp(seconds, 0));
-        started.map(Some).ok_or_else(|| {
-            ProcessTableError(Box::new(std::io::Error::other(
-                "invalid process start time",
-            )))
-        })
+        started_at(process.start_time()).map(Some)
     }
+}
+
+/// The start time sysinfo reports, where zero means the process could not be inspected.
+fn started_at(seconds: u64) -> Result<DateTime<Utc>, ProcessTableError> {
+    let unknown = || {
+        ProcessTableError(Box::new(std::io::Error::other(
+            "unknown process start time",
+        )))
+    };
+    if seconds == 0 {
+        return Err(unknown());
+    }
+    i64::try_from(seconds)
+        .ok()
+        .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
+        .ok_or_else(unknown)
 }
 
 #[cfg(test)]
@@ -50,5 +59,11 @@ mod tests {
         assert!(me.is_running(&Table).unwrap());
         let reused = Wrapper::new(me.pid(), me.started_at() - chrono::TimeDelta::minutes(5));
         assert!(!reused.is_running(&Table).unwrap());
+    }
+
+    #[test]
+    fn an_uninspectable_process_is_unknown_not_stopped() {
+        assert!(started_at(0).is_err());
+        assert!(started_at(1_800_000_000).is_ok());
     }
 }

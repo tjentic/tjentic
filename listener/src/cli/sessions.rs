@@ -301,6 +301,17 @@ fn canonical(path: &Path) -> Result<PathBuf> {
 }
 
 pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<()> {
+    if let Command::Import {
+        from,
+        dry_run: true,
+    } = &command
+    {
+        // A preview must leave the workflow database exactly as the installed build left it.
+        let mut copy = Store::snapshot(state)?;
+        let report = copy.import_legacy(from, Path::new(""), true)?;
+        println!("{}", json!(report));
+        return Ok(());
+    }
     let mut store = Store::open(state)?;
     let output = match command {
         Command::Open {
@@ -351,7 +362,7 @@ pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<
                 "directory": opened.launch.placement().cwd,
                 "launch": launch_json(&opened.launch),
                 "session": opened.session.as_ref().map(session_json),
-                "previously_managed": opened.previously_managed,
+                "managed_until": opened.managed_until,
             })
         }
         Command::Bind { launch_id, session } => {

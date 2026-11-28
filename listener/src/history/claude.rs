@@ -210,8 +210,12 @@ impl Profile {
     pub fn conversations(&self, query: Option<&Query>) -> Result<Vec<Conversation>, ReadError> {
         let mut found = Vec::new();
         for (id, path) in self.transcripts()? {
-            if let Some(conversation) = Self::conversation(id, &path, query)? {
-                found.push(conversation);
+            match Self::conversation(id, &path, query) {
+                Ok(Some(conversation)) => found.push(conversation),
+                Ok(None) => {}
+                // Claude can remove a transcript between listing and reading it.
+                Err(ReadError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
             }
         }
         Ok(found)

@@ -101,11 +101,10 @@ fn the_installed_v0_2_store_imports_once_beside_existing_workflow_receipts() {
     assert!(dry, "{error}");
     assert_eq!(preview["sessions"], 2);
     let db = sql(&state);
-    assert_eq!(
-        db.query_row("SELECT count(*) FROM sessions", [], |r| r.get::<_, i64>(0))
-            .unwrap(),
-        0
-    );
+    let version: i64 = db
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 2, "a preview must not upgrade the database");
 
     let (ok, error, report) = import(&state, &source, &[]);
     assert!(ok, "{error}");
@@ -302,4 +301,88 @@ fn a_failed_session_schema_upgrade_leaves_version_two_and_its_receipts() {
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
     assert_eq!(version, 3);
+}
+
+fn upgrade(state: &Path) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_tj-listener"))
+        .arg("--state")
+        .arg(state)
+        .arg("init")
+        .output()
+        .unwrap()
+}
+
+fn saved_version(path: &Path) -> i64 {
+    Connection::open(path)
+        .unwrap()
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap()
+}
+
+#[test]
+fn concurrent_upgrades_of_a_large_database_keep_a_schema_two_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    let db = workflow(&state);
+    // Several megabytes make a copy slow enough for another opener to overtake it.
+    let filler = "x".repeat(4096);
+    let tx = db.unchecked_transaction().unwrap();
+    for n in 0..2000 {
+        tx.execute(
+            "INSERT INTO deliveries(id,thread,directory,prompt,state) VALUES(?,?,'/w',?,'done')",
+            params![format!("filler-{n}"), THREAD, filler],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+    let before = receipts(&db);
+    drop(db);
+    std::thread::scope(|scope| {
+        let runs: Vec<_> = (0..8).map(|_| scope.spawn(|| upgrade(&state))).collect();
+        for run in runs {
+            let output = run.join().unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    });
+    let copy = state.join("workflows.sqlite3.v2.bak");
+    assert_eq!(saved_version(&copy), 2);
+    assert_eq!(receipts(&Connection::open(&copy).unwrap()), before);
+    assert_eq!(saved_version(&state.join("workflows.sqlite3")), 3);
+}
+
+#[test]
+fn an_empty_copy_left_by_an_interrupted_upgrade_is_replaced() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    let before = receipts(&workflow(&state));
+    fs::write(state.join("workflows.sqlite3.v2.bak"), "").unwrap();
+    fs::write(state.join("workflows.sqlite3.v2.bak.partial"), "torn").unwrap();
+    assert!(upgrade(&state).status.success());
+    let copy = state.join("workflows.sqlite3.v2.bak");
+    assert_eq!(saved_version(&copy), 2);
+    assert_eq!(receipts(&Connection::open(&copy).unwrap()), before);
+    assert!(!state.join("workflows.sqlite3.v2.bak.partial").exists());
+}
+
+#[test]
+fn a_dry_run_leaves_the_workflow_database_untouched() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    drop(workflow(&state));
+    let file = state.join("workflows.sqlite3");
+    let original = fs::read(&file).unwrap();
+    let source = tmp.path().join("agent-store.db");
+    drop(legacy(&source, V0_2));
+    let (ok, error, report) = import(&state, &source, &["--dry-run"]);
+    assert!(ok, "{error}");
+    assert_eq!(
+        (report["sessions"].as_u64(), report["links"].as_u64()),
+        (Some(2), Some(2))
+    );
+    assert_eq!(fs::read(&file).unwrap(), original);
+    assert!(!state.join("workflows.sqlite3.v2.bak").exists());
 }

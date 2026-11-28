@@ -228,6 +228,8 @@ impl AppServer {
                 "currentAccountOnly": true,
                 "modelProviders": [],
                 "includedThreadIds": [id.to_string()],
+                // Handoffs and workflows create threads through the app server or exec.
+                "sourceKinds": ["cli", "vscode", "exec", "appServer"],
                 "limit": 1,
             }),
         )?;

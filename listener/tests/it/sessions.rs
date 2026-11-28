@@ -599,11 +599,8 @@ fn a_new_codex_launch_binds_its_thread_once_known_and_later_resumes_as_managed()
     start.extend(profiles.iter().map(String::as_str));
     let opened = bench.ok(&start);
     assert_eq!(
-        (
-            opened["session"].clone(),
-            opened["previously_managed"].clone()
-        ),
-        (Value::Null, json!(false))
+        (opened["session"].clone(), opened["managed_until"].clone()),
+        (Value::Null, Value::Null)
     );
     let bound = bench.ok(&[
         "sessions",
@@ -640,15 +637,41 @@ fn a_new_codex_launch_binds_its_thread_once_known_and_later_resumes_as_managed()
             .contains("already bound")
     );
     let resumed = stdout(&bench.open("again", "codex", wrapper, CODEX));
-    assert_eq!(resumed["previously_managed"], true);
+    assert!(resumed["managed_until"].is_string(), "{resumed}");
 }
 
 #[test]
-fn a_native_session_first_opened_by_tj_is_not_previously_managed() {
+fn only_a_terminal_that_ran_its_host_counts_as_managing_the_session() {
     let mut bench = Bench::new();
     let work = workspace(&bench, "codex-work");
     bench.thread(CODEX, &work, "Native", 1_800_000_000);
     let wrapper = bench.process();
-    let opened = stdout(&bench.open("first", "codex", wrapper, CODEX));
-    assert_eq!(opened["previously_managed"], false);
+    let first = stdout(&bench.open("first", "codex", wrapper, CODEX));
+    assert_eq!(first["managed_until"], Value::Null);
+    bench.ok(&[
+        "sessions",
+        "end",
+        "--launch-id",
+        "first",
+        "--reason",
+        "not-started",
+    ]);
+    let refused = stdout(&bench.open("second", "codex", wrapper, CODEX));
+    assert_eq!(refused["managed_until"], Value::Null);
+    bench.ok(&["sessions", "end", "--launch-id", "second"]);
+    let ran = stdout(&bench.open("third", "codex", wrapper, CODEX));
+    let ended = bench.ok(&["sessions", "show", &format!("codex:{CODEX}")]);
+    assert!(ran["managed_until"].is_string(), "{ran}");
+    assert_eq!(ended["session"]["launch_id"], "third");
+}
+
+#[test]
+fn threads_created_through_the_app_server_resolve_exactly() {
+    let mut bench = Bench::new();
+    let work = workspace(&bench, "handoff");
+    bench.thread(CODEX, &work, "Handoff recipient", 1_800_000_000);
+    fs::write(bench.path(&format!("app-server-{CODEX}")), "").unwrap();
+    let wrapper = bench.process();
+    let opened = stdout(&bench.open("one", "codex", wrapper, CODEX));
+    assert_eq!(opened["directory"], json!(work));
 }

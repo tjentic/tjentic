@@ -42,6 +42,11 @@ def main() -> int:
         elif method == "thread/read":
             assert set(params) == {"threadId"}
             payload = {"result": {"thread": config["thread"]}}
+        elif method == "thread/list" and "cwd" in params:
+            # Threads recorded in one directory, before or after the terminal ran.
+            launched = any('"argv"' in line for line in log.read_text().splitlines())
+            rows = config.get("after" if launched else "before", [])
+            payload = {"result": {"data": rows, "nextCursor": None}}
         elif "error" in config:
             payload = {"error": {"code": -32601, "message": config["error"]}}
         else:

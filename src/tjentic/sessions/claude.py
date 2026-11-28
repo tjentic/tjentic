@@ -43,6 +43,7 @@ def launch(
     with lease(watch, identity, environment, directory=start) as held:
         directory = held.directory
         standards.verify(Host.CLAUDE, directory, environment)
+        held.started = True
         result = subprocess.run(
             [
                 *command,

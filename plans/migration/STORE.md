@@ -12,7 +12,7 @@ The Rust `tj-listener` binary now owns the session store, the legacy import and 
 
 | Operation | Single implementation |
 | --- | --- |
-| Schema and its upgrade, with a pre-upgrade copy | `listener/src/sqlite.rs` (`Store::open`, schema 3 in `sqlite/003-sessions.sql`) |
+| Schema and its upgrade, with a verified pre-upgrade copy, one upgrader at a time | `listener/src/sqlite.rs` (`Store::open`, schema 3 in `sqlite/003-sessions.sql`); `Store::snapshot` for previews |
 | Record a launch, bind or take over its session, refuse a live duplicate | `Store::open_launch` (`tj-listener sessions open`), used by `tj claude`, `tj codex` and `tj recover --resume` |
 | Bind a new Codex thread once it exists; end a launch | `Store::bind_launch`, `Store::end_launch` |
 | Link a session to a tracker item; list links | `Store::link`, `Store::linked`, `Store::items` (`tj sessions …`) |
@@ -32,7 +32,7 @@ The Python `Codex.search`, `Workspace` and raw `codex resume --no-daemon` path w
 | Session host | **Redesigned** to the closed set Claude and Codex, native id a UUID | TJentic supports these two hosts. The import refuses, naming the row, rather than silently dropping any other host. |
 | Managed launches (launch id, wrapper PID and start time, terminal, title, item, parent, open marker) | **Kept**, recorded by the launcher before the native host starts | The wrapper is the TJ process holding the terminal. A reused PID is distinguished by its start time. |
 | Separate `launch` / `register --launch-id --require-unowned` / `resume` commands | **Redesigned** as one atomic `sessions open` | TJ, not a host hook, starts every managed terminal, so the launcher knows the session id (or, for a new Codex thread, binds it on exit). Takeover still compares recorded identities, moves exactly the previous launch's claims, records a receipt and closes the old open marker in one transaction. An exact retry with the same launch and wrapper returns the same binding. |
-| Guarded resume liveness | **Redesigned** inside the store transaction | The store reads the previous wrapper's PID and start time while it holds the write lock. An unreadable process table refuses the takeover rather than treating the owner as stopped ([agent#126](https://github.com/tj-agents/agent/issues/126)). Claude's own `sessions/<pid>.json` record refuses a session open outside TJ. Codex's writer lock and the rule below cover Codex. |
+| Guarded resume liveness | **Redesigned** inside the store transaction | The store reads the previous wrapper's PID and start time while it holds the write lock. An unreadable process table, or a process whose start time cannot be read, refuses the takeover rather than treating the owner as stopped ([agent#126](https://github.com/tj-agents/agent/issues/126)). Claude's own `sessions/<pid>.json` record refuses a session open outside TJ. For Codex, see the attach rule below. |
 | Worktree claims | **Kept** with the exact active-binding rule, idempotent claim, owner-only release and takeover transfer | Claims survive ending and re-registration. TJ has no cleanup command yet. Any later cleanup must consult them ([cli#95](https://github.com/tj-agents/cli/issues/95)). |
 | Closing state (`mark-closing`) and `set-open` | Closing state **kept** for imported data, which still blocks takeover. The commands were **retired**. | No TJentic caller asks a wrapper to close. The open marker is written by the launcher. |
 | `sessions --title`, unique titles | **Retired** | Only `tj start` used them. TJ addresses sessions by id. |
@@ -44,7 +44,7 @@ The Python `Codex.search`, `Workspace` and raw `codex resume --no-daemon` path w
 ## Native behavior found while proving recovery
 
 - **Claude keeps a resumed session's original system prompt.** Claude Code 2.1.332 ignored `--append-system-prompt` when resuming a conversation started without it, so a natively started session resumed by TJ lacked TJ's handoff instructions. TJ now supplies them as the `tj_watch` server's MCP `instructions`, which every start reads. One copy arrives on a new session, a TJ-started resume and a native resume.
-- **Codex hangs a terminal attached with `-c` options to a thread another client loaded.** In Codex 0.172.0, after a plain `codex` terminal exits, its daemon keeps the thread loaded. A resume with any `-c` option then accepts input but never submits, while `--cd` alone works. TJ needs `-c` to add its tool. When Codex reports another writer for a session TJ has never opened, TJ now refuses with instructions instead of hanging. A session TJ opened before, now bound when its first terminal exits, reattaches as before. After a restart, or `codex app-server daemon restart`, the resume works.
+- **Codex hangs a terminal attached with `-c` options to a thread another client loaded.** In Codex 0.172.0, after a plain `codex` terminal exits, its daemon keeps the thread loaded. A resume with any `-c` option then accepts input but never submits, while `--cd` alone works. TJ needs `-c` to add its tool. When Codex reports another writer, TJ attaches only if the last TJ terminal that actually ran the session has ended and Codex has not updated the thread since (`managed_until`). Otherwise it refuses with instructions instead of hanging, and that refusal holds on every retry because a launch refused before its host started ends as `not-started` and never counts. A new `tj codex` thread is bound when its terminal exits, and only a thread that was absent from that directory's listing before launch and was created afterwards is bound. After a restart, or `codex app-server daemon restart`, the resume works. A native terminal that reopened a TJ session without changing it is the remaining case this rule cannot see.
 - **Trust stays with each host.** TJ writes no trust record. With trust revoked, Claude resumed without asking and the record stayed revoked. Codex's own `codex resume` re-trusted the directory, with or without TJ. TJ's writer check alone left it untrusted.
 
 ## Incidents and their regression tests
@@ -65,11 +65,24 @@ The Python `Codex.search`, `Workspace` and raw `codex resume --no-daemon` path w
 | A failing migration must leave the previous schema | `import::a_failed_session_schema_upgrade_leaves_version_two_and_its_receipts`, existing `migrations::*` |
 | A live older Codex frontend was proposed for resume ([agent#207](https://github.com/tj-agents/agent/issues/207)) | `test_codex_session_still_loaded_elsewhere_is_refused_not_attached`, native harness |
 
+## Independent review
+
+An L2 review (Opus, xhigh) of the first pushed revision found one blocker and four important issues. All were fixed, each with a regression test, before this was marked ready:
+
+| Finding | Fix |
+| --- | --- |
+| The Codex writer refusal turned off after the first refused attempt, and for any session TJ had ever opened (blocker) | `managed_until` and `not-started` launches (above). `test_codex_session_still_held_elsewhere_stays_refused_on_retry`, `test_codex_reattaches_only_to_what_its_last_tj_terminal_left_loaded`, `only_a_terminal_that_ran_its_host_counts_as_managing_the_session` |
+| The pre-upgrade copy was not serialised: under eight concurrent openers it held schema 3 in 20 of 20 trials at 8 MB, and a failed copy disabled it for good | One upgrade lock around check, copy and migrate. The copy is staged, its schema checked, then renamed. The reviewer's reproduction now reports 0 of 20. `concurrent_upgrades_of_a_large_database_keep_a_schema_two_copy`, `an_empty_copy_left_by_an_interrupted_upgrade_is_replaced` |
+| Exact lookup ignored Codex threads created through the app server or `exec` (handoffs, workflows) | `sourceKinds` on `find`. `threads_created_through_the_app_server_resolve_exactly` |
+| A new terminal could bind another terminal's thread | Directory snapshot before launch; bind only a new thread created after it. `test_new_codex_terminal_records_only_the_thread_it_created` |
+| `import --dry-run` upgraded the real file | The dry run imports into a migrated in-memory copy. `a_dry_run_leaves_the_workflow_database_untouched` |
+| Minor: zero start time read as stopped on Windows; one vanished transcript or a broken Codex failed a listing | Zero is unknown; a vanished transcript is skipped; Codex errors are reported and Claude results still listed |
+
 ## Data migration rehearsal
 
 Both formats were rehearsed on disposable copies before any live cutover. The live databases were copied with SQLite's backup API.
 
-- **Live Agent Store 0.2.1 and TJ workflow schema 2** (this machine, 28 November 2026). `sessions import --dry-run` reported 20 sessions, 3 links and 3 references and wrote none. The import then added all 20, with identical host, id, directory and title, plus the 3 links. A second run added nothing and wrote its own backup. All 11 workflow tables, including the listener's waits and decision receipts, matched the pre-upgrade copy row for row. The legacy file's bytes were unchanged. `tj workflow status` read an existing item from the upgraded copy. The installed 0.0.0 listener refused the schema 3 copy, and restoring `workflows.sqlite3.v2.bak` let it open again.
+- **Live Agent Store 0.2.1 and TJ workflow schema 2** (this machine, 28 November 2026, repeated on the reviewed build). `sessions import --dry-run` reported 20 sessions, 3 links and 3 references and left the workflow file byte-identical at schema 2. The import then added all 20, with identical host, id, directory and title, plus the 3 links. A second run added nothing and wrote its own backup. All 11 workflow tables, including the listener's waits and decision receipts, matched the pre-upgrade copy row for row. The legacy file's bytes were unchanged. `tj workflow status` read an existing item from the upgraded copy. The installed 0.0.0 listener refused the schema 3 copy, and restoring `workflows.sqlite3.v2.bak` let it open again.
 - **Agent Store 0.6.1 as written by the `e74cf48` binary.** The legacy CLI created a launch, a guarded registration, a claim, a resume to a second launch, two links and an ended Claude session. The import brought over both launches with their open markers, the claim under the new launch, the takeover receipt, the links with their roles and the ended state. The workflow rows were unchanged.
 
 Automated tests reproduce both formats (`listener/tests/it/import.rs`). No live database was changed by the rehearsal. During development, an unisolated smoke test briefly upgraded the live workflow database. It was reverted the same minute from a backup taken just before, and a dump comparison confirmed the result was identical. The test suite now isolates all state and profiles (`tests/conftest.py`). The cutover remains a decision for review.
@@ -85,7 +98,7 @@ Automated tests reproduce both formats (`listener/tests/it/import.rs`). No live 
 5. Refuse a duplicate resume of each, one of two concurrent resumes, a Claude session open outside TJ, a native Codex session Codex still holds, and a deleted worktree, each before anything starts.
 6. Revoke trust and resume again. TJ must not grant trust itself.
 
-At `ce26857` on Arch Linux, with Codex 0.172.0 and Claude Code 2.1.332, every step passed (exit 0). Windows native recovery is unverified, because the harness needs a POSIX terminal. Rust and Python tests run on Windows in CI. Acceptance on Windows means the same six steps under ConPTY with a Windows profile.
+On Arch Linux, with Codex 0.172.0 and Claude Code 2.1.332, every step passed (exit 0) at `ce26857` and again on the reviewed build. The CI job passed the same run on Ubuntu with Claude Code 2.1.296. Windows native recovery is unverified, because the harness needs a POSIX terminal. Rust and Python tests run on Windows in CI. Acceptance on Windows means the same six steps under ConPTY with a Windows profile.
 
 ## Follow-ups
 

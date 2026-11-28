@@ -36,7 +36,7 @@ Claude conversations are read from your Claude profile (`CLAUDE_CONFIG_DIR`, nor
 - the recorded directory no longer exists;
 - another TJ terminal still has the session open;
 - Claude still has the session open in a process outside TJ;
-- Codex still has a session loaded that TJ has never opened, either in another Codex terminal or in its app-server daemon after that terminal closed. Close the other terminal. If none is open, run `codex app-server daemon restart` when no other Codex work is running, then retry. A Codex session that TJ has opened before reattaches normally.
+- Codex still has the session loaded and it was not left that way by TJ's own last terminal, for example in another Codex terminal or in Codex's app-server daemon after a plain `codex` terminal closed. Close the other terminal. If none is open, run `codex app-server daemon restart` when no other Codex work is running, then retry. A session that TJ's last terminal left loaded, unchanged since, reattaches normally.
 
 TJ does not change your hosts' trust settings. Each host applies its own decision when the session opens: Claude Code 2.1.332 resumed without asking in a directory whose trust had been revoked, and Codex 0.172.0's own `codex resume` re-trusted the directory, with or without TJ.
 
@@ -66,4 +66,4 @@ tj sessions import --from ~/.local/share/agent-store/agent-store.db --dry-run
 tj sessions import --from ~/.local/share/agent-store/agent-store.db
 ```
 
-The import reads Agent Store 0.2 and 0.6 databases without changing them. It copies the workflow database first and reports where. Records TJ already has are kept. If any record cannot be represented, nothing is imported and the message names the row. Running it again adds nothing.
+The import reads Agent Store 0.2 and 0.6 databases without changing them. The preview leaves TJ's own database untouched. The import copies the workflow database first and reports where. Records TJ already has are kept. If any record cannot be represented, nothing is imported and the message names the row. Running it again adds nothing.

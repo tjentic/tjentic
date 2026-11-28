@@ -53,8 +53,15 @@ fn main() {
                 Some(at) => {
                     let start = at + "\"includedThreadIds\":[\"".len();
                     let thread = &line[start..start + 36];
-                    fs::read_to_string(directory.join(format!("find-{thread}.json")))
-                        .unwrap_or_else(|_| r#"{"data":[]}"#.to_owned())
+                    // Codex lists only interactive threads unless asked for other sources.
+                    let hidden = directory.join(format!("app-server-{thread}")).exists()
+                        && !line.contains("\"appServer\"");
+                    if hidden {
+                        r#"{"data":[]}"#.to_owned()
+                    } else {
+                        fs::read_to_string(directory.join(format!("find-{thread}.json")))
+                            .unwrap_or_else(|_| r#"{"data":[]}"#.to_owned())
+                    }
                 }
                 None => fs::read_to_string(directory.join("list.json"))
                     .unwrap_or_else(|_| r#"{"data":[]}"#.to_owned()),

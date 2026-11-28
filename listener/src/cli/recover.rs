@@ -115,22 +115,16 @@ fn show(rows: &[Value]) {
 }
 
 fn resolve(profiles: &Profiles, id: Uuid) -> Result<Value> {
-    let mut found = Vec::new();
+    // Each host assigns its own UUIDs, so the first host that has the id owns it.
     if let Some(conversation) = profiles.claude().find(id)? {
-        found.push(conversation);
+        return Ok(row(&conversation, None, false));
     }
     if let Some(mut server) = profiles.codex()?
         && let Some(conversation) = server.find(id)?
     {
-        found.push(conversation);
+        return Ok(row(&conversation, None, false));
     }
-    match found.as_slice() {
-        [] => bail!("No saved Claude or Codex conversation matches {id}."),
-        [conversation] => Ok(row(conversation, None, false)),
-        _ => bail!(
-            "Both Claude and Codex have a conversation with id {id}; open it with tj claude or tj codex."
-        ),
-    }
+    bail!("No saved Claude or Codex conversation matches {id}.")
 }
 
 pub(crate) fn run(state: &Path, args: &Recover, directory: &Path) -> Result<()> {
@@ -159,11 +153,21 @@ pub(crate) fn run(state: &Path, args: &Recover, directory: &Path) -> Result<()> 
         .into_iter()
         .filter(|c| within(c))
         .collect();
-    match args.profiles.codex()? {
-        Some(mut server) => {
-            conversations.extend(server.conversations(query.as_ref(), args.limit, within)?);
+    // Claude's results still help when Codex cannot answer.
+    let codex = args.profiles.codex().and_then(|server| match server {
+        Some(mut server) => Ok(Some(server.conversations(
+            query.as_ref(),
+            args.limit,
+            within,
+        )?)),
+        None => Ok(None),
+    });
+    match codex {
+        Ok(Some(found)) => conversations.extend(found),
+        Ok(None) => eprintln!("tj: Codex is not installed; listing Claude conversations only."),
+        Err(error) => {
+            eprintln!("tj: Codex history is unavailable ({error:#}); listing Claude only.");
         }
-        None => eprintln!("tj: Codex is not installed; listing Claude conversations only."),
     }
     conversations.sort_by_key(|c| std::cmp::Reverse(c.updated_at()));
     conversations.truncate(args.limit);

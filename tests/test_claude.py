@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import signal
 import sqlite3
 import subprocess
@@ -14,7 +15,7 @@ from tjentic.errors import TjenticError
 from tjentic.hosts.claude import terminal
 from tjentic.hosts.host import Host
 from tjentic.listener import listener_path
-from tjentic.sessions.claude import launch
+from tjentic.sessions.claude import HANDOFF_HINT, launch
 from tjentic.sessions.history import SubmittedPrompt
 from tjentic.sessions.launch import ModelSettings, RecipientLaunch
 from tjentic.watch.native import Watch
@@ -78,13 +79,38 @@ def test_launch_resumes_in_the_recorded_directory_with_tools_and_identity(
     assert (host, parent) == (Host.CLAUDE, None)
     assert UUID(caller) == (session_id or UUID(arguments[1]))
     assert arguments[:2] == ["--resume" if session_id else "--session-id", caller]
-    assert "--mcp-config" in arguments
+    assert arguments[arguments.index("--system-prompt-snapshot") + 1] == "off"
+    assert arguments[arguments.index("--append-system-prompt") + 1] == HANDOFF_HINT
+    config = json.loads(arguments[arguments.index("--mcp-config") + 1])
+    server = config["mcpServers"]["tj_watch"]
+    assert server["alwaysLoad"] is True
+    assert "--instructions" not in server["args"]
     with sqlite3.connect(tmp_path / "state" / "workflows.sqlite3") as db:
         rows = db.execute(
             "SELECT s.native_id, s.cwd, l.end_reason FROM launches l"
             " JOIN sessions s ON s.id=l.session"
         ).fetchall()
     assert rows == [(caller, str(recorded), "closed")]
+
+
+def test_missing_claude_executable_ends_its_lease_as_not_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, private_state: Path
+) -> None:
+    identity = uuid4()
+    save_transcript(private_state, identity, tmp_path)
+    monkeypatch.chdir(tmp_path)
+    watch = managed(tmp_path, private_state)
+    with pytest.raises(FileNotFoundError, match=r".+"):
+        launch(
+            [str(tmp_path / "missing-claude")],
+            identity,
+            environment(private_state),
+            watch=watch,
+        )
+    with sqlite3.connect(watch.state / "workflows.sqlite3") as db:
+        assert db.execute("SELECT end_reason FROM launches").fetchall() == [
+            ("not-started",)
+        ]
 
 
 def test_resume_refuses_a_missing_directory_before_opening_claude(
@@ -205,7 +231,7 @@ def test_handoff_discovers_late_native_history_and_replays_old_launch_rows(
 
 
 def test_wrong_live_receipt_stops_the_child_and_releases_the_offer(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     tree, other = tmp_path / "tree", tmp_path / "other"
     for directory in (tree, other):
@@ -228,8 +254,6 @@ def test_wrong_live_receipt_stops_the_child_and_releases_the_offer(
             "INSERT INTO recipient_launches VALUES(?,?,?,?,?)",
             (handoff, "claude", assignment, str(tree), str(profile / "projects")),
         )
-    # Only the native process lifecycle and its on-disk receipt are under test.
-    monkeypatch.setattr(Watch, "call", lambda *args, **kwargs: "")
     data = json.dumps(
         {
             "type": "user",
@@ -238,11 +262,22 @@ def test_wrong_live_receipt_stops_the_child_and_releases_the_offer(
             "message": {"role": "user", "content": assignment},
         }
     )
-    script = (
-        "import sys,time; from pathlib import Path; "
-        "Path(sys.argv[1]).write_bytes((sys.argv[2] + chr(10)).encode()); "
-        "time.sleep(6); Path(sys.argv[3]).touch()"
-    )
+    script = """
+import signal
+import sys
+import time
+from pathlib import Path
+
+def close(signum, frame):
+    Path(sys.argv[3]).write_bytes(b"terminated")
+    sys.exit(0)
+
+signal.signal(signal.SIGTERM, close)
+Path(sys.argv[1]).write_bytes((sys.argv[2] + chr(10)).encode())
+time.sleep(6)
+Path(sys.argv[3]).write_bytes(b"still running")
+"""
+
     with pytest.raises(TjenticError, match="different worktree"):
         run_recipient(
             state,
@@ -250,7 +285,11 @@ def test_wrong_live_receipt_stops_the_child_and_releases_the_offer(
             [sys.executable, "-c", script, str(history), data, str(marker)],
             {"CLAUDE_CONFIG_DIR": str(profile)},
         )
-    assert not marker.exists()
+    if os.name == "posix":
+        assert marker.read_bytes() == b"terminated"
+    else:
+        # Windows terminates the process directly.
+        assert not marker.exists()
     with database(state) as db:
         row = db.execute(
             "SELECT state,detail FROM transfers WHERE id=?", (handoff,)

@@ -82,6 +82,7 @@ def ask(
     words: str,
     *,
     ready: bool = False,
+    immediate: bool = False,
 ) -> object:
     """Submit a prompt at the host's input and return its first model request."""
     if not ready:
@@ -94,8 +95,9 @@ def ask(
     terminal.send(server.prompt)
     terminal.expect_exact(server.prompt.split()[-1])
     # Codex reads a keypress right after fast typing as part of a paste; Enter again.
-    for _ in range(3):
-        time.sleep(1)
+    for attempt in range(3):
+        if attempt or not immediate:
+            time.sleep(1)
         terminal.send("\r")
         if server.received.wait(timeout=20):
             return main_request(server)
@@ -407,6 +409,18 @@ def verify(
         )
     print(f"missing worktree refused: {missing.stderr.strip()}")
 
+    # Submit before the local MCP server has had any extra time to connect.
+    early = sessions["native claude"]
+    tab = open_terminal("tj", ["recover", "--resume", early.id], elsewhere, env)
+    try:
+        packet = ask(tab, early.host, server, "Immediate managed turn.", immediate=True)
+        if occurrences(packet, IDENTITY[Client.CLAUDE]) != 1:
+            raise AssertionError(
+                "first recovered Claude turn must carry TJ guidance once"
+            )
+    finally:
+        leave(tab)
+
     for name, session in sessions.items():
         terminal = open_terminal(
             "tj", ["recover", "--resume", session.id], elsewhere, env
@@ -442,8 +456,7 @@ def verify(
     for racer in racers:
         leave(racer)
 
-    # Closing a tab hangs up its TJ launcher. Codex's daemon keeps the thread with TJ's
-    # options, and TJ reattaches to what its own terminal left.
+    # Both closing a managed tab and exiting it normally release the native writer.
     managed_session = sessions["managed codex"]
     tab = open_terminal(
         "tj", ["recover", "--resume", managed_session.id], elsewhere, env
@@ -456,34 +469,82 @@ def verify(
     again = open_terminal(
         "tj", ["recover", "--resume", managed_session.id], elsewhere, env
     )
-    packet = ask(again, codex, server, "Orders: after closing the tab.")
+    packet = ask(again, codex, server, "Orders: after closing the managed tab.")
     check_resumed(managed_session, packet, rules[codex.name], env, elsewhere, logs)
-    print("closed tab: TJ recorded its end and reattached to the loaded thread")
+    # A plain TUI can paint an input prompt before it discovers another owner.
+    rival = open_terminal("codex", ["resume", "--last"], managed_session.directory, env)
+    try:
+        rival.expect_exact("This conversation is open in another app", timeout=60)
+    finally:
+        rival.send("q")
+        leave(rival)
     leave(again)
-
-    # A plain `codex resume` holding the session is refused, not joined.
-    beside = open_terminal(
-        "codex", ["resume", managed_session.id], managed_session.directory, env
+    again.close()
+    if again.exitstatus != 0:
+        raise AssertionError("managed Codex did not exit normally")
+    after_exit = open_terminal(
+        "tj", ["recover", "--resume", managed_session.id], elsewhere, env
     )
-    beside.expect_exact(codex.prompt_marker, timeout=90)
-    joined = tj(elsewhere, env, "recover", "--resume", managed_session.id)
-    if not joined.returncode or "already open in process" not in joined.stderr:
-        raise AssertionError(f"resume beside a plain codex resume: {joined.stderr}")
-    print(f"plain codex resume holding the session refused: {joined.stderr.strip()}")
-    leave(beside)
+    packet = ask(after_exit, codex, server, "Orders: after ordinary managed exit.")
+    check_resumed(managed_session, packet, rules[codex.name], env, elsewhere, logs)
+    leave(after_exit)
+    print("managed exit released the native writer; the original UUID reopened")
+
+    # The picker resolves --last internally, leaving no thread ID on its command line.
+    for selector in (managed_session.id, "--last"):
+        beside = open_terminal(
+            "codex", ["resume", selector], managed_session.directory, env
+        )
+        ask(beside, codex, server, f"Plain Codex holding the session via {selector}.")
+        joined = tj(elsewhere, env, "recover", "--resume", managed_session.id)
+        expected = (
+            "already open in process"
+            if selector == managed_session.id
+            else "Codex already has session"
+        )
+        if not joined.returncode or expected not in joined.stderr:
+            raise AssertionError(f"resume beside codex resume {selector}: {joined}")
+        leave(beside)
+
+    run(elsewhere, env, "codex", "app-server", "daemon", "restart")
+    again = open_terminal(
+        "tj", ["recover", "--resume", managed_session.id], elsewhere, env
+    )
+    packet = ask(again, codex, server, "Orders: after the native writer was released.")
+    check_resumed(managed_session, packet, rules[codex.name], env, elsewhere, logs)
+    leave(again)
+    print("held native writers refused; released thread recovered with its original ID")
 
     # A native Codex session still held by Codex after an ordinary exit is refused.
     before = {str(row["id"]) for row in listing(elsewhere, env, "--all")}
+    idle = open_terminal("tj", ["codex"], inventory, env)
+    idle.expect_exact(codex.prompt_marker, timeout=90)
     loaded = open_terminal("codex", [], inventory, env)
     ask(loaded, codex, server, "Inventory: a session Codex keeps loaded.")
     leave(loaded)
     held = new_id(listing(elsewhere, env, "--all"), before, "codex")
+    leave(idle)
+    native = tj(elsewhere, env, "sessions", "show", f"codex:{held}")
+    if not native.returncode or "is not registered" not in native.stderr:
+        raise AssertionError(f"idle TJ terminal claimed a plain Codex thread: {native}")
     refusal = tj(elsewhere, env, "recover", "--resume", held)
     if not refusal.returncode or "Codex already has session" not in refusal.stderr:
         raise AssertionError(f"resume of a session Codex still holds: {refusal.stderr}")
     print(
         f"native Codex session still loaded by Codex refused: {refusal.stderr.strip()}"
     )
+
+    fresh = open_terminal("tj", ["codex"], inventory, env)
+    ask(fresh, codex, server, "Inventory: this terminal owns its new session.")
+    leave(fresh)
+    owned = new_id(listing(elsewhere, env, "--all"), before | {held}, "codex")
+    recorded = tj(elsewhere, env, "sessions", "show", f"codex:{owned}")
+    if (
+        recorded.returncode
+        or json.loads(recorded.stdout)["session"]["end_reason"] != "closed"
+    ):
+        raise AssertionError(f"TJ did not bind its own Codex thread: {recorded}")
+    print("fresh TJ Codex terminals bound only their own native threads")
 
     # Claude open natively outside TJ: TJ refuses instead of forking the transcript.
     claude_session = sessions["native claude"]

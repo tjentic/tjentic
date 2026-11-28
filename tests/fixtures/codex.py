@@ -20,6 +20,22 @@ def main() -> int:
                 "inherited_thread": os.environ.get("CODEX_THREAD_ID"),
             }
             print(json.dumps(launch), file=stream)
+        for path, roles in config.get("rollouts", {}).items():
+            option = next(
+                arg for arg in sys.argv if arg.startswith("developer_instructions=")
+            )
+            instructions = json.loads(option.split("=", 1)[1])
+            with Path(path).open("w", encoding="utf-8") as rollout:
+                for role in roles:
+                    message = {
+                        "type": "message",
+                        "role": role,
+                        "content": [{"type": "input_text", "text": instructions}],
+                    }
+                    print(
+                        json.dumps({"type": "response_item", "payload": message}),
+                        file=rollout,
+                    )
         return int(config.get("exit_code", 0))
     for line in sys.stdin:
         msg = json.loads(line)
@@ -38,15 +54,16 @@ def main() -> int:
             thread = {"id": params["threadId"]}
             payload = {"result": {"thread": thread, "cwd": params["cwd"]}}
         elif method in {"thread/inject_items", "config/read"}:
-            payload = {"result": {"config": {}}}
+            payload = {"result": {"config": config.get("config", {})}}
         elif method == "thread/read":
             assert set(params) == {"threadId"}
             payload = {"result": {"thread": config["thread"]}}
         elif method == "thread/list" and "cwd" in params:
-            # Threads recorded in one directory, before or after the terminal ran.
-            launched = any('"argv"' in line for line in log.read_text().splitlines())
-            rows = config.get("after" if launched else "before", [])
-            payload = {"result": {"data": rows, "nextCursor": None}}
+            assert params["sourceKinds"] == ["cli"]
+            pages = config.get("created_pages", [[]])
+            index = int(params.get("cursor", 0))
+            cursor = str(index + 1) if index + 1 < len(pages) else None
+            payload = {"result": {"data": pages[index], "nextCursor": cursor}}
         elif "error" in config:
             payload = {"error": {"code": -32601, "message": config["error"]}}
         else:

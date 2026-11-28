@@ -200,7 +200,7 @@ fn version(db: &Connection) -> Result<i64, OpenError> {
 /// Copy the database beside itself before upgrading it, so returning to the build that
 /// wrote this schema is a file restore. The copy is checked before it replaces any earlier,
 /// possibly partial, one.
-fn preserve(db: &Connection, state: &Path, found: i64) -> Result<(), OpenError> {
+fn preserve(state: &Path, found: i64) -> Result<(), OpenError> {
     let copy = state.join(format!("workflows.sqlite3.v{found}.bak"));
     let staging = state.join(format!("workflows.sqlite3.v{found}.bak.partial"));
     match fs::remove_file(&staging) {
@@ -209,8 +209,14 @@ fn preserve(db: &Connection, state: &Path, found: i64) -> Result<(), OpenError> 
         Err(error) => return Err(OpenError::BackupFile(error)),
     }
     {
+        // SQLite's backup API needs a source connection outside the upgrade's write transaction.
+        let source = Connection::open_with_flags(
+            state.join("workflows.sqlite3"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .map_err(OpenError::Backup)?;
         let mut target = Connection::open(&staging).map_err(OpenError::Backup)?;
-        rusqlite::backup::Backup::new(db, &mut target)
+        rusqlite::backup::Backup::new(&source, &mut target)
             .and_then(|b| b.run_to_completion(256, Duration::ZERO, None))
             .map_err(OpenError::Backup)?;
     }
@@ -223,7 +229,7 @@ fn preserve(db: &Connection, state: &Path, found: i64) -> Result<(), OpenError> 
     fs::rename(&staging, &copy).map_err(OpenError::BackupFile)
 }
 
-fn migrate(db: &mut Connection) -> Result<(), OpenError> {
+fn migrate(db: &mut Connection, preserve_at: Option<&Path>) -> Result<(), OpenError> {
     // Retain the preview's rollback journal; do not change journal mode under another client.
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -231,6 +237,22 @@ fn migrate(db: &mut Connection) -> Result<(), OpenError> {
     let version: i64 = tx
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .map_err(StorageError::from)?;
+    if let Some(state) = preserve_at {
+        // The write reservation keeps older clients from changing data between copy and upgrade.
+        let needs_backup = match version {
+            // Both fresh databases and the original Python workflow schema report version zero.
+            0 => tx
+                .query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema)", [], |row| {
+                    row.get(0)
+                })
+                .map_err(StorageError::from)?,
+            1..VERSION => true,
+            _ => false,
+        };
+        if needs_backup {
+            preserve(state, version)?;
+        }
+    }
     match version {
         0 => {
             tx.execute_batch(BASE).map_err(StorageError::from)?;
@@ -294,11 +316,7 @@ impl Store {
                 .open(state.join("workflows.sqlite3.upgrade.lock"))
                 .map_err(OpenError::Lock)?;
             lock.lock().map_err(OpenError::Lock)?;
-            let found = version(&db)?;
-            if (1..VERSION).contains(&found) {
-                preserve(&db, state, found)?;
-            }
-            migrate(&mut db)?;
+            migrate(&mut db, Some(state))?;
         }
         Ok(Self(db))
     }
@@ -323,7 +341,7 @@ impl Store {
         if version(&copy)? > VERSION {
             return Err(OpenError::Version(version(&copy)?));
         }
-        migrate(&mut copy)?;
+        migrate(&mut copy, None)?;
         Ok(Self(copy))
     }
 

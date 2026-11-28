@@ -15,6 +15,10 @@ from tjentic.watch.native import Watch
 class Terminal(Protocol):
     HOST: Host
 
+    def recipient_environment(
+        self, environment: Mapping[str, str], session: UUID
+    ) -> dict[str, str]: ...
+
     def history_path(self, location: Path, identity: UUID, root: Path) -> Path | None:
         """Locate the recipient transcript as the native host writes it."""
         ...

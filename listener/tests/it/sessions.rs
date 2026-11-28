@@ -591,7 +591,7 @@ fn recovery_lists_both_hosts_across_directories_and_resolves_exact_ids() {
 }
 
 #[test]
-fn a_new_codex_launch_binds_its_thread_once_known_and_later_resumes_as_managed() {
+fn a_new_codex_launch_binds_its_thread_once_known_and_resumes_by_native_id() {
     let mut bench = Bench::new();
     let work = workspace(&bench, "codex-work");
     bench.thread(CODEX, &work, "Review widgets", 1_800_000_000);
@@ -612,10 +612,7 @@ fn a_new_codex_launch_binds_its_thread_once_known_and_later_resumes_as_managed()
     let profiles = bench.profiles();
     start.extend(profiles.iter().map(String::as_str));
     let opened = bench.ok(&start);
-    assert_eq!(
-        (opened["session"].clone(), opened["managed_until"].clone()),
-        (Value::Null, Value::Null)
-    );
+    assert_eq!(opened["session"], Value::Null);
     let bound = bench.ok(&[
         "sessions",
         "bind",
@@ -658,39 +655,7 @@ fn a_new_codex_launch_binds_its_thread_once_known_and_later_resumes_as_managed()
             .contains("already bound")
     );
     let resumed = stdout(&bench.open("again", "codex", wrapper, CODEX));
-    assert!(resumed["managed_until"].is_string(), "{resumed}");
-}
-
-#[test]
-fn only_a_terminal_that_ran_its_host_counts_as_managing_the_session() {
-    let mut bench = Bench::new();
-    let work = workspace(&bench, "codex-work");
-    bench.thread(CODEX, &work, "Native", 1_800_000_000);
-    let wrapper = bench.process();
-    let first = stdout(&bench.open("first", "codex", wrapper, CODEX));
-    assert_eq!(first["managed_until"], Value::Null);
-    bench.ok(&[
-        "sessions",
-        "end",
-        "--launch-id",
-        "first",
-        "--reason",
-        "not-started",
-    ]);
-    let refused = stdout(&bench.open("second", "codex", wrapper, CODEX));
-    assert_eq!(refused["managed_until"], Value::Null);
-    bench.ok(&[
-        "sessions",
-        "end",
-        "--launch-id",
-        "second",
-        "--reason",
-        "closed",
-    ]);
-    let ran = stdout(&bench.open("third", "codex", wrapper, CODEX));
-    let ended = bench.ok(&["sessions", "show", &format!("codex:{CODEX}")]);
-    assert!(ran["managed_until"].is_string(), "{ran}");
-    assert_eq!(ended["session"]["launch_id"], "third");
+    assert_eq!(resumed["session"]["launch_id"], "again");
 }
 
 #[test]
@@ -708,21 +673,21 @@ fn threads_created_through_the_app_server_resolve_exactly() {
 #[cfg(unix)]
 #[test]
 fn a_plain_codex_terminal_resuming_the_session_is_refused() {
-    // Its own id, so the stand-in cannot hold a session another test resumes in parallel.
-    let held = "019a0000-0000-7000-8000-0000000c0de5";
+    // The stand-in is visible even to a test binary running in another checkout.
+    let held = uuid::Uuid::from_u128(u128::from(std::process::id())).to_string();
     let mut bench = Bench::new();
     let work = workspace(&bench, "codex-work");
-    bench.thread(held, &work, "Native", 1_800_000_000);
+    bench.thread(&held, &work, "Native", 1_800_000_000);
     // A stand-in for `codex resume <id>` started outside TJ.
     let codex = bench.path(&executable("codex-stand-in"));
-    fs::copy(&bench.fixture, &codex).unwrap();
+    std::os::unix::fs::symlink(&bench.fixture, &codex).unwrap();
     let mut native = Command::new(&codex)
-        .args(["wait", "resume", held])
+        .args(["wait", "resume", &held])
         .stdin(Stdio::null())
         .spawn()
         .unwrap();
     let wrapper = bench.process();
-    let refused = bench.open("one", "codex", wrapper, held);
+    let refused = bench.open("one", "codex", wrapper, &held);
     assert!(
         stderr(&refused).contains(&format!("already open in process {}", native.id())),
         "{}",
@@ -731,11 +696,11 @@ fn a_plain_codex_terminal_resuming_the_session_is_refused() {
     assert_eq!(bench.count("SELECT count(*) FROM launches"), 0);
     native.kill().unwrap();
     native.wait().unwrap();
-    stdout(&bench.open("one", "codex", wrapper, held));
+    stdout(&bench.open("one", "codex", wrapper, &held));
 }
 
 #[test]
-fn imported_launches_never_count_as_tj_managing_a_session() {
+fn resuming_preserves_imported_and_previously_refused_launch_history() {
     let mut bench = Bench::new();
     let work = workspace(&bench, "codex-work");
     bench.thread(CODEX, &work, "Native", 1_800_000_000);
@@ -767,7 +732,15 @@ fn imported_launches_never_count_as_tj_managing_a_session() {
     )
     .unwrap();
     let opened = stdout(&bench.open("next", "codex", wrapper, CODEX));
-    assert_eq!(opened["managed_until"], Value::Null);
+    assert_eq!(opened["session"]["launch_id"], "next");
+    assert_eq!(
+        bench.count("SELECT count(*) FROM launches WHERE launch_id='legacy' AND origin='agent-store' AND end_reason='closed'"),
+        1
+    );
+    assert_eq!(
+        bench.count("SELECT count(*) FROM launches WHERE launch_id='old-spelling' AND end_reason='not_started'"),
+        1
+    );
 }
 
 #[test]

@@ -4,7 +4,7 @@ from pathlib import Path
 from uuid import UUID
 
 from tjentic.errors import TjenticError
-from tjentic.hosts.codex.watch import options
+from tjentic.hosts.codex.options import interactive_options
 from tjentic.hosts.host import Host
 from tjentic.sessions import codex
 from tjentic.sessions.launch import ModelSettings, RecipientLaunch
@@ -12,6 +12,12 @@ from tjentic.watch.native import Watch
 from tjentic.workflows.checks import worktree
 
 HOST = Host.CODEX
+
+
+def recipient_environment(
+    environment: Mapping[str, str], session: UUID
+) -> dict[str, str]:
+    return HOST.child_environment(environment)
 
 
 def history_path(location: Path, identity: UUID, root: Path) -> Path:
@@ -57,6 +63,7 @@ async def recipient(
             # An empty Codex thread becomes durable when it receives a name.
             await client.name(session.id, name[:64])
             model = opened.settings.model
+        await client.inject_handoff(session.id)
         history = await client.transcript(session.id)
         invocation = await client.terminal_launch(
             directory, model, settings.effort, assignment, session.id
@@ -66,5 +73,5 @@ async def recipient(
         directory,
         history,
         invocation.settings,
-        (*options(watch, directory), *invocation.arguments),
+        (*interactive_options(watch, directory), *invocation.arguments),
     )

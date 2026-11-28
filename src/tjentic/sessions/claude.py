@@ -14,6 +14,12 @@ from tjentic.hosts.host import Host
 from tjentic.sessions.lease import lease
 from tjentic.watch.native import Watch
 
+HANDOFF_HINT = (
+    "When the user asks to hand off a task, run tj handoff 'TASK'. "
+    "For a tracked item run tj handoff ITEM --next ACTION. "
+    "Continue the user's other work here."
+)
+
 
 class Model(StrEnum):
     OPUS = "opus"
@@ -27,7 +33,15 @@ class SavedSession:
 
 
 def arguments(session: UUID, *, resume: bool) -> list[str]:
-    return ["--resume" if resume else "--session-id", str(session)]
+    return [
+        "--resume" if resume else "--session-id",
+        str(session),
+        # Rebuild the prompt even when Claude originally opened the conversation.
+        "--system-prompt-snapshot",
+        "off",
+        "--append-system-prompt",
+        HANDOFF_HINT,
+    ]
 
 
 def launch(
@@ -43,21 +57,16 @@ def launch(
     with lease(watch, identity, environment, directory=start) as held:
         directory = held.directory
         standards.verify(Host.CLAUDE, directory, environment)
-        held.started = True
-        result = subprocess.run(
+        with held.terminal(
             [
                 *command,
                 *arguments(identity, resume=session_id is not None),
                 *options(watch, directory, identity),
             ],
-            cwd=directory,
-            env={
-                **Host.CLAUDE.child_environment(environment),
-                Host.CLAUDE.session_variable: str(identity),
-            },
-            check=False,
-        )
-    return result.returncode if result.returncode >= 0 else 128 - result.returncode
+            Host.CLAUDE.child_environment(environment, identity),
+        ) as process:
+            result = process.wait()
+    return result if result >= 0 else 128 - result
 
 
 def find_session(

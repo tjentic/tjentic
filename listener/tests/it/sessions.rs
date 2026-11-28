@@ -708,21 +708,21 @@ fn threads_created_through_the_app_server_resolve_exactly() {
 #[cfg(unix)]
 #[test]
 fn a_plain_codex_terminal_resuming_the_session_is_refused() {
-    // Its own id, so the stand-in cannot hold a session another test resumes in parallel.
-    let held = "019a0000-0000-7000-8000-0000000c0de5";
+    // The stand-in is visible even to a test binary running in another checkout.
+    let held = uuid::Uuid::from_u128(u128::from(std::process::id())).to_string();
     let mut bench = Bench::new();
     let work = workspace(&bench, "codex-work");
-    bench.thread(held, &work, "Native", 1_800_000_000);
+    bench.thread(&held, &work, "Native", 1_800_000_000);
     // A stand-in for `codex resume <id>` started outside TJ.
     let codex = bench.path(&executable("codex-stand-in"));
     fs::copy(&bench.fixture, &codex).unwrap();
     let mut native = Command::new(&codex)
-        .args(["wait", "resume", held])
+        .args(["wait", "resume", &held])
         .stdin(Stdio::null())
         .spawn()
         .unwrap();
     let wrapper = bench.process();
-    let refused = bench.open("one", "codex", wrapper, held);
+    let refused = bench.open("one", "codex", wrapper, &held);
     assert!(
         stderr(&refused).contains(&format!("already open in process {}", native.id())),
         "{}",
@@ -731,7 +731,7 @@ fn a_plain_codex_terminal_resuming_the_session_is_refused() {
     assert_eq!(bench.count("SELECT count(*) FROM launches"), 0);
     native.kill().unwrap();
     native.wait().unwrap();
-    stdout(&bench.open("one", "codex", wrapper, held));
+    stdout(&bench.open("one", "codex", wrapper, &held));
 }
 
 #[test]

@@ -88,6 +88,8 @@ pub(crate) enum Command {
 
 /// Credentials the entry point read from the environment.
 pub(crate) struct Credentials {
+    /// A custom Azure collection explicitly trusted by the operator.
+    pub(crate) organization_url: Option<String>,
     /// An Azure DevOps personal access token (`AZURE_DEVOPS_EXT_PAT`).
     pub(crate) azure_pat: Option<String>,
 }
@@ -220,7 +222,11 @@ pub(crate) fn run(
                         Some(pat) => azure::Credential::Pat(pat),
                         None => azure::Credential::AzureCli,
                     };
-                    let boards = Boards::new(settings, credential)?;
+                    let boards = Boards::new(
+                        settings,
+                        credential,
+                        credentials.organization_url.as_deref(),
+                    )?;
                     let draft = draft(boards.destination().tracker())?;
                     create(
                         &mut Store::open(state)?,

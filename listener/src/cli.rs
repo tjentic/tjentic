@@ -408,6 +408,7 @@ pub(crate) fn run() -> Result<()> {
             &state()?,
             command,
             items::Credentials {
+                organization_url: std::env::var("TJ_AZURE_DEVOPS_ORGANIZATION_URL").ok(),
                 azure_pat: std::env::var("AZURE_DEVOPS_EXT_PAT")
                     .ok()
                     .filter(|pat| !pat.is_empty()),

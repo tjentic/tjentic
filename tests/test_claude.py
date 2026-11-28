@@ -14,7 +14,7 @@ from tjentic.errors import TjenticError
 from tjentic.hosts.claude import terminal
 from tjentic.hosts.host import Host
 from tjentic.listener import listener_path
-from tjentic.sessions.claude import launch
+from tjentic.sessions.claude import HANDOFF_HINT, launch
 from tjentic.sessions.history import SubmittedPrompt
 from tjentic.sessions.launch import ModelSettings, RecipientLaunch
 from tjentic.watch.native import Watch
@@ -78,7 +78,12 @@ def test_launch_resumes_in_the_recorded_directory_with_tools_and_identity(
     assert (host, parent) == (Host.CLAUDE, None)
     assert UUID(caller) == (session_id or UUID(arguments[1]))
     assert arguments[:2] == ["--resume" if session_id else "--session-id", caller]
-    assert "--mcp-config" in arguments
+    assert arguments[arguments.index("--system-prompt-snapshot") + 1] == "off"
+    assert arguments[arguments.index("--append-system-prompt") + 1] == HANDOFF_HINT
+    config = json.loads(arguments[arguments.index("--mcp-config") + 1])
+    server = config["mcpServers"]["tj_watch"]
+    assert server["alwaysLoad"] is True
+    assert "--instructions" not in server["args"]
     with sqlite3.connect(tmp_path / "state" / "workflows.sqlite3") as db:
         rows = db.execute(
             "SELECT s.native_id, s.cwd, l.end_reason FROM launches l"

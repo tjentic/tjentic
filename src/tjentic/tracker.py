@@ -102,12 +102,12 @@ def create(
     result = subprocess.run(
         [listener, "--state", state, *arguments],
         # A pipe, never the caller's stdin: the tool server reads its requests there.
-        input=description,
+        # Bytes, so Windows does not turn the description's newlines into CRLF.
+        input=description.encode("utf-8"),
         capture_output=True,
-        text=True,
-        encoding="utf-8",
         check=False,
     )
     if result.returncode:
-        raise TjenticError(result.stderr.strip() or "TJ listener exited.")
-    return result.stdout.strip()
+        message = result.stderr.decode("utf-8", errors="replace").strip()
+        raise TjenticError(message or "TJ listener exited.")
+    return result.stdout.decode("utf-8").strip()

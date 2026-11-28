@@ -70,6 +70,27 @@ impl Selection {
             scope: reference.scope,
         })
     }
+
+    /// The selected tracker.
+    pub fn provider(&self) -> &Provider {
+        &self.provider
+    }
+
+    /// Where the selected tracker's ids are unique.
+    pub fn scope(&self) -> &Scope {
+        &self.scope
+    }
+
+    /// Whether a reference names an item in this tracker scope.
+    pub fn contains(&self, item: &Reference) -> bool {
+        item.provider == self.provider && item.scope == self.scope
+    }
+}
+
+impl fmt::Display for Selection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}", self.provider.as_str(), self.scope.as_str())
+    }
 }
 
 /// A provider-scoped tracker work item: `provider:scope:native_id`.

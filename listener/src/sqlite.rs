@@ -1,5 +1,7 @@
 //! `SQLite` persistence for linked PR waits and their delivery receipts.
 
+/// Requests to create tracker items.
+pub mod items;
 /// One-time import of TJ Agents' Agent Store database.
 pub mod legacy;
 mod rows;
@@ -28,7 +30,8 @@ const ITEM_IDS: &str = include_str!("../../src/tjentic/workflows/item_ids.sql");
 const FIRST: &str = include_str!("schema.sql");
 const DELIVERY: &str = include_str!("sqlite/002-delivery.sql");
 const SESSIONS: &str = include_str!("sqlite/003-sessions.sql");
-const VERSION: i64 = 3;
+const ITEMS: &str = include_str!("sqlite/004-items.sql");
+const VERSION: i64 = 4;
 
 /// A storage operation may fail on a conflicting record, an unsupported number or a database error.
 #[derive(Debug, Error)]
@@ -255,6 +258,9 @@ fn migrate(db: &mut Connection) -> Result<(), OpenError> {
     }
     if version < 3 {
         tx.execute_batch(SESSIONS).map_err(StorageError::from)?;
+    }
+    if version < 4 {
+        tx.execute_batch(ITEMS).map_err(StorageError::from)?;
     }
     if version < VERSION {
         tx.pragma_update(None, "user_version", VERSION)

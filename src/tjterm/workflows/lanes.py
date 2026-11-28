@@ -108,8 +108,12 @@ def recorded(db: sqlite3.Connection, key: str) -> LaneDecision:
     )
 
 
-def bind_launch(
-    db: sqlite3.Connection, key: str, lane: LaneDecision, opened: OpenedSession
+def record_launch(
+    db: sqlite3.Connection,
+    key: str,
+    lane: LaneDecision,
+    settings: ModelSettings,
+    thread: str | None,
 ) -> None:
     db.execute(
         "INSERT INTO lane_decisions(id,lane,model,effort,reason,input_hash,thread) "
@@ -117,13 +121,19 @@ def bind_launch(
         (
             key,
             lane.lane,
-            opened.settings.model,
-            opened.settings.effort,
+            settings.model,
+            settings.effort,
             lane.reason,
             lane.input_hash,
-            str(opened.session.id),
+            thread,
         ),
     )
+
+
+def bind_launch(
+    db: sqlite3.Connection, key: str, lane: LaneDecision, opened: OpenedSession
+) -> None:
+    record_launch(db, key, lane, opened.settings, str(opened.session.id))
 
 
 async def select(

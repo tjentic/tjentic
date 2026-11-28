@@ -16,12 +16,73 @@ from tjterm.sessions.codex import (
     ModelSettings,
     OpenedSession,
     Session,
+    TerminalLaunch,
 )
-from tjterm.workflows.handoff import dispatch, offer, transfer
+from tjterm.terminal import Kitty
+from tjterm.workflows.handoff import dispatch, handoff, offer, transfer
 from tjterm.workflows.store import database, item
 
 SENDER = "019a0000-0000-7000-8000-000000000001"
 RECEIVER = UUID("019a0000-0000-7000-8000-000000000002")
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_handoff_opens_one_interactive_recipient_and_waits_for_its_acceptance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    monkeypatch.chdir(repo)
+    config = tmp_path / "lanes.toml"
+    config.write_text(
+        "".join(f'[codex.L{i}]\neffort="low"\n' for i in range(1, 7)), encoding="utf-8"
+    )
+    state = tmp_path / "state"
+    host = AsyncMock(spec=Codex)
+    host.assess.return_value = '{"kind":"investigation","reason":"Inspect parser."}'
+    host.terminal_launch.return_value = TerminalLaunch(
+        ("--", "accept"), ModelSettings("gpt-6.2-sol", "low")
+    )
+    host.find.return_value = Session(
+        RECEIVER, repo.resolve(), "", datetime(2026, 1, 1, tzinfo=UTC)
+    )
+    connection = MagicMock()
+    connection.return_value.__aenter__.return_value = host
+    monkeypatch.setattr("tjterm.workflows.handoff.connect", connection)
+    monkeypatch.setattr("tjterm.workflows.lanes.codex.connect", connection)
+    terminal = MagicMock(spec=Kitty)
+    task = "Review the parser change"
+    args = argparse.Namespace(
+        item=task, next=task, accept=None, retry=None, cancel=None, to=None
+    )
+
+    async def run() -> None:
+        for _ in range(2):
+            assert (
+                await handoff(args, ["codex"], state, None, config, terminal, None) == 0
+            )
+        with database(state) as db:
+            pending = db.execute("SELECT * FROM transfers").fetchone()
+            assert pending["state"] == "offered"
+            assert not item(db, task)["thread"]
+        identity = pending["id"]
+        args.accept = UUID(identity)
+        with pytest.raises(TjtermError, match="recipient tab"):
+            await handoff(args, ["codex"], state, str(RECEIVER), config, None, "other")
+        assert (
+            await handoff(args, ["codex"], state, str(RECEIVER), config, None, identity)
+            == 0
+        )
+        with database(state) as db:
+            assert transfer(db, identity)["state"] == "accepted"
+            assert item(db, task)["thread"] == str(RECEIVER)
+            assert not transfer(db, identity)["action_delivery"]
+
+    asyncio.run(run())
+    terminal.open_tab.assert_called_once()
+    assert terminal.open_tab.call_args.args[2] == ["codex", "--", "accept"]
+    host.send.assert_not_awaited()
+    assert task in capsys.readouterr().out
 
 
 # asyncio uses a local socket pair to wake its event loop.

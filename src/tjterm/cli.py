@@ -123,13 +123,12 @@ def main(
     ):
         launcher = commands.add_parser(name, help=description)
         launcher.add_argument("--resume", type=UUID, metavar="SESSION_ID")
-    transfer = commands.add_parser(
-        "handoff", help="offer one workflow item to a Codex receiver"
-    )
+    transfer = commands.add_parser("handoff", help="give a task to a new Codex tab")
     target = transfer.add_mutually_exclusive_group(required=True)
-    target.add_argument("item", nargs="?")
+    target.add_argument("item", nargs="?", metavar="TASK")
     target.add_argument("--retry", type=UUID, metavar="TRANSFER_ID")
     target.add_argument("--cancel", type=UUID, metavar="TRANSFER_ID")
+    target.add_argument("--accept", type=UUID, help=argparse.SUPPRESS)
     transfer.add_argument(
         "--to", type=UUID, metavar="THREAD", help="existing recipient in this worktree"
     )
@@ -172,11 +171,15 @@ def main(
         if args.operation == "run" and not args.task.strip():
             run.error("--task requires an assignment")
     if args.command == "handoff":
+        if args.item is not None and args.next is None:
+            args.next = args.item
         if args.item is not None and (
             not args.item.strip() or not (args.next or "").strip()
         ):
             transfer.error("supply --next ACTION with the item")
-        if (args.retry or args.cancel) and (args.to or args.next or args.sender):
+        if (args.retry or args.cancel or args.accept) and (
+            args.to or args.next or args.sender
+        ):
             transfer.error("retry or cancel takes the saved transfer ID alone")
     if args.command == "recover":
         if args.limit is not None and args.limit < 1:
@@ -208,6 +211,7 @@ def main(
             lanes = Path(config) / "tjterm" / "lanes.toml"
             try:
                 if args.command == "handoff":
+                    from tjterm.terminal import Kitty
                     from tjterm.workflows.handoff import handoff
 
                     caller = os.environ.get("CODEX_THREAD_ID")
@@ -215,6 +219,28 @@ def main(
                         raise TjtermError(
                             "The sender does not match this Codex thread."
                         )
+                    socket = os.environ.get("KITTY_LISTEN_ON")
+                    window = os.environ.get("KITTY_WINDOW_ID")
+                    terminal_target = (
+                        Kitty(
+                            socket,
+                            window,
+                            {
+                                key: os.environ[key]
+                                for key in (
+                                    "PATH",
+                                    "CODEX_HOME",
+                                    "XDG_CONFIG_HOME",
+                                    "XDG_STATE_HOME",
+                                    "LOCALAPPDATA",
+                                    "APPDATA",
+                                )
+                                if key in os.environ
+                            },
+                        )
+                        if socket and window and window.isdecimal()
+                        else None
+                    )
                     return asyncio.run(
                         handoff(
                             args,
@@ -222,6 +248,8 @@ def main(
                             Path(state) / "tjterm",
                             caller or (str(args.sender) if args.sender else None),
                             lanes,
+                            terminal_target,
+                            os.environ.get("TJ_HANDOFF"),
                         )
                     )
                 return asyncio.run(

@@ -6,7 +6,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 from tjterm.errors import TjtermError
-from tjterm.sessions.codex import Session, connect
+from tjterm.sessions.codex import connect
 from tjterm.workflows.assignment import launch_assignment
 from tjterm.workflows.checks import git, run_check, verify_tree
 from tjterm.workflows.delivery import deliver, deliver_to
@@ -28,13 +28,28 @@ async def bind(
     if Path(git(Path.cwd(), "rev-parse", "--show-toplevel")).resolve() != root:
         raise TjtermError("Start the item from its Codex session's worktree.")
     with db:
-        _bind(db, name, session, root, check, "check" if check else "assigned")
+        _bind(
+            db,
+            name,
+            str(session.id),
+            directory,
+            root,
+            check,
+            "check" if check else "assigned",
+        )
+
+
+def bind_worktree(db: sqlite3.Connection, name: str, directory: Path) -> None:
+    root = Path(git(directory, "rev-parse", "--show-toplevel")).resolve()
+    with db:
+        _bind(db, name, "", root, root, [], "assigned")
 
 
 def _bind(
     db: sqlite3.Connection,
     name: str,
-    session: Session,
+    thread: str,
+    directory: Path,
     root: Path,
     check: list[str],
     phase: str,
@@ -46,8 +61,8 @@ def _bind(
         "ON CONFLICT(name) DO NOTHING",
         (
             name,
-            str(session.id),
-            str(session.directory.resolve()),
+            thread,
+            str(directory),
             str(root),
             git_dir,
             json.dumps(check),
@@ -90,7 +105,7 @@ async def _begin(
         session = opened.session
         thread = str(session.id)
         with db:
-            _bind(db, name, session, root, args.check, "implement")
+            _bind(db, name, thread, root, root, args.check, "implement")
             db.execute(
                 "INSERT INTO deliveries(id,thread,directory,prompt) VALUES(?,?,?,?)",
                 (delivery, thread, str(root), prompt),

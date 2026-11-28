@@ -71,36 +71,16 @@ using `tj workflow retry-check widgets`. To pause between foreground runs use
 `tj workflow hold widgets "waiting for input"`. Use `tj workflow release widgets`
 after resolving the reason.
 
-## Hand off one task and keep working
+## Hand off a task
 
-Open `tj codex` in a Git worktree. In the Codex conversation, for example,
-say “Hand off X and keep this terminal on Y. X is to review the parser change.
-For Y, update the usage example here.” A fresh assignment can start directly
-from that request. The sender and receiver share the item's worktree.
-Codex applies its usual permissions when it runs the command.
-
-TJ assesses a fresh recipient's assignment and launches the selected Codex model
-and effort. The receipt records the lane and the reason. Retrying the transfer
-uses the same selection.
-
-The same operation is available from the shell. Use a unique local name for a
-new item. From outside Codex, `--from SENDER_UUID` identifies its originating
-conversation. An existing item already has a recorded sender.
+In a Kitty tab in your Git worktree, run:
 
 ```sh
-tj handoff X --next "Review the parser change"
-tj workflow status X
-tj handoff --retry TRANSFER_UUID
+tj handoff "Review the parser change"
 ```
 
-TJ creates a new Codex conversation by default. Use `--to RECEIVER_UUID` to
-select an existing conversation in the item's worktree. It must release its
-native writer before TJ can deliver the offer. The original conversation owns
-the item until the recipient replies to that specific offer. Acceptance saves
-the new owner and queues the next action together. A local process delivers
-that action to the receiver while the sending terminal stays available.
+The receiving Codex conversation opens in another tab in the same window.
+It accepts the task in that conversation. You can keep using your original tab.
 
-Status includes the transfer ID, receiver, acknowledgement and assignment
-result. Retry uses the same ID and reconciles outstanding delivery against
-native history. Use `tj handoff --cancel TRANSFER_UUID` to withdraw an unsent
-offer. Use `tj codex --resume RECEIVER_UUID` to reopen an idle recipient.
+For an existing item, use `tj handoff ITEM --next "Review the parser change"`.
+See the recipient and lane with `tj workflow status ITEM`.

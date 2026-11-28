@@ -80,6 +80,12 @@ class OpenedSession:
     settings: ModelSettings
 
 
+@dataclass(frozen=True, slots=True)
+class TerminalLaunch:
+    arguments: tuple[str, ...]
+    settings: ModelSettings
+
+
 def _message(line: bytes) -> dict[str, object]:
     reply = json.loads(line)
     if not isinstance(reply, dict):
@@ -283,6 +289,28 @@ class Codex:
             raise TjtermError("Codex created a session outside the requested worktree.")
         return OpenedSession(session, settings)
 
+    async def terminal_launch(
+        self,
+        directory: Path,
+        model: Model | str,
+        effort: str,
+        prompt: str,
+        recipient: UUID | None = None,
+    ) -> TerminalLaunch:
+        model_id = await self._model(model)
+        args: tuple[str, ...] = (
+            "--no-daemon",
+            "--cd",
+            str(directory),
+            "--model",
+            model_id,
+            "-c",
+            f"model_reasoning_effort={json.dumps(effort)}",
+        )
+        if recipient is not None:
+            args = ("resume", *args, str(recipient))
+        return TerminalLaunch((*args, "--", prompt), ModelSettings(model_id, effort))
+
     async def assess(
         self,
         command: Sequence[str],
@@ -453,9 +481,8 @@ async def connect(
 
 _HANDOFF_HINT = (
     "This TJ-enabled terminal supports task handoff. When the user asks to hand off "
-    "a task, even a new one, run tj handoff ITEM --next ACTION (quote each argument "
-    "for the shell). Use the user's exact item name, including for a new assignment. "
-    "Omit --to to create a receiving Codex conversation. An accepted "
+    "a new task, run tj handoff 'TASK'. For an existing tracked item run "
+    "tj handoff ITEM --next 'ACTION'. An accepted "
     "receipt transfers only ITEM. Continue the user's other work here. For an "
     "interrupted offer use tj handoff --retry TRANSFER_ID."
 )

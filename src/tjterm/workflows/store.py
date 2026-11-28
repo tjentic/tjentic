@@ -35,6 +35,9 @@ CREATE TABLE IF NOT EXISTS transfers(
     action_delivery TEXT REFERENCES deliveries(id), action_error TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS one_offer ON transfers(item) WHERE state='offered';
+CREATE TABLE IF NOT EXISTS terminal_offers(
+    id TEXT PRIMARY KEY REFERENCES transfers(id)
+);
 CREATE TABLE IF NOT EXISTS lane_decisions(
     id TEXT PRIMARY KEY, lane TEXT NOT NULL, model TEXT NOT NULL,
     effort TEXT NOT NULL, reason TEXT NOT NULL, input_hash TEXT NOT NULL, thread TEXT

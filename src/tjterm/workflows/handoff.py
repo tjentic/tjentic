@@ -8,11 +8,12 @@ from uuid import UUID, uuid4
 
 from tjterm.errors import TjtermError
 from tjterm.sessions.codex import connect
+from tjterm.terminal import Kitty
 from tjterm.workflows.assignment import launch_assignment
 from tjterm.workflows.checks import git, verify_tree
 from tjterm.workflows.delivery import deliver_to
-from tjterm.workflows.lanes import bind_launch, select
-from tjterm.workflows.runner import bind
+from tjterm.workflows.lanes import bind_launch, record_launch, select
+from tjterm.workflows.runner import bind, bind_worktree
 from tjterm.workflows.store import claim, database, item, latest_check
 
 
@@ -168,19 +169,113 @@ def record_decision(db: sqlite3.Connection, request: sqlite3.Row, reply: str) ->
         )
 
 
+async def open_recipient(
+    db: sqlite3.Connection,
+    command: Sequence[str],
+    request: sqlite3.Row,
+    config: Path,
+    terminal: Kitty,
+) -> None:
+    identity = request["id"]
+    row = item(db, request["item"])
+    root = verify_tree(db, row)
+    lane = await select(db, identity, command, root, request["next_action"], config)
+    prompt = (
+        f"TJ handoff for item {row['name']} in {root}. "
+        f"Run `tj handoff --accept {identity}` in this session before working. "
+        "Carry out the assignment printed by that command. "
+        "You can hand off a new task with `tj handoff 'TASK'` if requested."
+    )
+    target = UUID(request["requested_thread"]) if request["requested_thread"] else None
+    directory = root
+    async with connect(command, directory=root) as codex:
+        if target is not None:
+            receiver = await codex.find(target, workflow=True)
+            directory = receiver.directory.resolve()
+            if Path(git(directory, "rev-parse", "--show-toplevel")).resolve() != root:
+                raise TjtermError("The recipient is in a different worktree.")
+        launch = await codex.terminal_launch(
+            directory, lane.settings.model, lane.settings.effort, prompt, target
+        )
+    with db:
+        record_launch(db, identity, lane, launch.settings, None)
+        db.execute("INSERT INTO terminal_offers VALUES (?)", (identity,))
+    try:
+        terminal.open_tab(
+            directory, row["name"][:64], [*command, *launch.arguments], identity
+        )
+    except (OSError, TjtermError):
+        with db:
+            db.execute("DELETE FROM terminal_offers WHERE id=?", (identity,))
+        raise
+
+
+async def accept_recipient(
+    db: sqlite3.Connection,
+    command: Sequence[str],
+    request: sqlite3.Row,
+    caller: str | None,
+    ticket: str | None,
+) -> None:
+    identity = request["id"]
+    if (
+        not caller
+        or ticket != identity
+        or caller == request["sender"]
+        or request["requested_thread"] not in {None, caller}
+    ):
+        raise TjtermError("Accept the assignment from its recipient tab.")
+    if request["state"] == "accepted" and request["receiver"] == caller:
+        return
+    if (
+        request["state"] != "offered"
+        or not db.execute(
+            "SELECT 1 FROM terminal_offers WHERE id=?", (identity,)
+        ).fetchone()
+    ):
+        raise TjtermError("This assignment is no longer open.")
+    row = item(db, request["item"])
+    root = verify_tree(db, row)
+    async with connect(command, directory=root) as codex:
+        receiver = await codex.find(UUID(caller), workflow=True)
+    directory = receiver.directory.resolve()
+    if Path(git(directory, "rev-parse", "--show-toplevel")).resolve() != root:
+        raise TjtermError("The recipient is in a different worktree.")
+    with db:
+        cursor = db.execute(
+            "UPDATE items SET thread=?, directory=? WHERE name=? AND thread=?",
+            (caller, str(directory), row["name"], request["sender"]),
+        )
+        if cursor.rowcount != 1:
+            raise TjtermError("Item ownership changed before acceptance.")
+        db.execute(
+            "UPDATE transfers SET receiver=?,state='accepted',detail=? WHERE id=?",
+            (caller, f"TJ ACCEPT {identity}", identity),
+        )
+        db.execute("UPDATE lane_decisions SET thread=? WHERE id=?", (caller, identity))
+
+
 async def handoff(
     args: argparse.Namespace,
     command: Sequence[str],
     state: Path,
     caller: str | None,
     config: Path,
+    terminal: Kitty | None,
+    ticket: str | None,
 ) -> int:
+    if not (args.retry or args.cancel or args.accept) and terminal is None:
+        raise TjtermError("Run `tj handoff` in a Kitty terminal.")
     with database(state) as db:
-        saved = args.retry or args.cancel
+        saved = args.retry or args.cancel or args.accept
         name = transfer(db, str(saved))["item"] if saved else args.item
         with claim(state, name):
             if saved:
                 request = transfer(db, str(saved))
+                if args.accept:
+                    await accept_recipient(db, command, request, caller, ticket)
+                    print(f"Accepted {name}.\n\n{request['next_action']}")
+                    return 0
                 if caller and caller != request["sender"]:
                     raise TjtermError(
                         "Only the originating conversation can retry this transfer."
@@ -189,11 +284,10 @@ async def handoff(
                 if not db.execute(
                     "SELECT 1 FROM items WHERE name=?", (name,)
                 ).fetchone():
-                    if not caller:
-                        raise TjtermError(
-                            "Use a TJ terminal or --from THREAD for a new item."
-                        )
-                    await bind(db, name, UUID(caller), [], command)
+                    if caller:
+                        await bind(db, name, UUID(caller), [], command)
+                    else:
+                        bind_worktree(db, name, Path.cwd())
                 request = offer(db, item(db, name), args, caller)
             identity = request["id"]
             if args.cancel:
@@ -212,7 +306,24 @@ async def handoff(
                 return 0
             print(f"TJ transfer {identity}", file=sys.stderr, flush=True)
             try:
-                await dispatch(db, command, request, config)
+                tab_opened = db.execute(
+                    "SELECT 1 FROM terminal_offers WHERE id=?", (identity,)
+                ).fetchone()
+                if request["state"] == "offered":
+                    delivery = db.execute(
+                        "SELECT 1 FROM deliveries WHERE id=?", (identity,)
+                    ).fetchone()
+                    if delivery:
+                        await dispatch(db, command, request, config)
+                    elif not tab_opened:
+                        if terminal is None:
+                            raise TjtermError("Run `tj handoff` in a Kitty terminal.")
+                        await open_recipient(db, command, request, config, terminal)
+                    if not delivery:
+                        print(f"Recipient tab opened for {name}.")
+                        return 0
+                else:
+                    await dispatch(db, command, request, config)
             except (TjtermError, OSError, ValueError) as error:
                 with db:
                     db.execute(

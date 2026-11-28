@@ -1,25 +1,15 @@
 # Tracker item creation
 
-This records how `tj item create` creates a tracker item exactly once, why it is built this way, and what was verified. It continues the [tracker item creation](PLAN.md#tracker-item-creation) row of the migration plan. It builds on PR #12's session store at `395dfd3`, and it followed the handoff in PR #11 at `bccaf42`.
+This records how `tj item create` records a tracker create request and its outcome, why it is built this way, and what was verified. It continues the [tracker item creation](PLAN.md#tracker-item-creation) row of the migration plan. It builds on the session store from PR #12 and followed the handoff in PR #11 at `bccaf42`. [Session store decisions](STORE.md)
 
 ## The operation
 
 A developer in a terminal and an agent in `tj claude` or `tj codex` reach the same operation:
 
-- **Terminal:** `tj item create --title TITLE [--description TEXT | --description-file PATH|-] [--field NAME=VALUE]... [--parent REF] [--tracker NAME]`. It runs in the current directory's project and needs no session.
-- **Managed hosts:** the injected `create_item` tool takes `title`, `description`, `fields`, `parent` and `tracker`. It runs in the session's directory and needs no tracker item or session link.
+- **Terminal:** `tj item create --title TITLE [--description TEXT | --description-file PATH|-] [--field NAME=VALUE]... [--parent REF] [--tracker NAME] [--request-id UUID]`. It runs in the current directory's project and needs no session.
+- **Managed hosts:** the injected `create_item` tool takes `title`, `description`, `fields`, `parent`, `tracker` and optional `request_id`. It runs in the session's directory and needs no tracker item or session link.
 
-Both call `tj-listener items create`. That command prints JSON with:
-- `ref`, the scoped reference (`provider:scope:id`), plus its parts;
-- `url`;
-- `state`;
-- `request`, the request's identity;
-- `outcome`, one of:
-  - `created`: this call created the item;
-  - `recorded`: an earlier call already had;
-  - `recovered`: an interrupted attempt created it, as the tracker's own records showed.
-
-A failure exits non-zero. Its message says whether anything was created and what to do next. Linking the new item to a session stays a separate step (`tj sessions link`), so either can exist without the other.
+Both call `tj-listener items create`. Successful JSON includes the scoped `ref` and its parts, the `url` when available, the request UUID, and its state. The `outcome` is `created` for the call that created the item or `recorded` for a previously recorded reference. A failure exits non-zero and reports whether the write was refused, is unresolved, or still needs its parent link. Session association is a separate operation, `tj sessions link`.
 
 ### Selecting a tracker
 
@@ -46,7 +36,8 @@ field = "Custom.Attribution"
 values = ["TechOps", "Product"]        # optional list of accepted values
 ```
 
-Everything below is reported before any request is recorded or sent:
+TJ checks these conditions before recording or sending a create request.
+
 - a missing file, or one that lists no tracker;
 - unknown keys;
 - several trackers with no default and no `--tracker`;
@@ -55,22 +46,18 @@ Everything below is reported before any request is recorded or sent:
 - an undeclared field;
 - a missing or unaccepted field value;
 - a title over the tracker's limit;
-- a parent the destination cannot link.
+- a parent outside the allowed provider or scope.
 
-The one exception is a parent from another provider. TJ Agents folded such a parent into the description; TJentic rejects it, so a link is always a real tracker relation.
+TJ Agents folded a parent from another provider into the description. TJentic rejects it before creation. GitHub accepts a parent in another repository under the same owner. For a custom Azure collection, the operator authorizes the exact URL independently of the checkout. [Azure Boards organizations and credentials](../../docs/items/azure.md)
 
-## Creating once
+## Request identity and retries
 
-The tracker cannot deduplicate for us. Neither GitHub nor Azure Boards accepts a client idempotency key on create. TJentic therefore records each request and establishes an interrupted attempt's outcome from the tracker's records before it sends again.
+Neither tracker accepts a client idempotency key on create. TJ uses its local workflow database to coordinate attempts and record confirmed results.
 
-1. **Identity.** A request's identity is a UUID v5 over the destination and the whole draft: title, description, fields and parent, each length-prefixed. Repeating the same request from the terminal, from either host, or after a restart resolves to the same record. A changed draft is a different request.
+1. **Identity.** By default TJ derives a UUID v5 from the destination and draft, including title, description, fields and parent. Callers sharing one store reuse that record after a restart. An explicit `--request-id UUID` or tool `request_id` lets two identical drafts represent separate intents. Reusing the same UUID with a different draft or destination is rejected. A Git clone on another machine carries the tracker configuration but has separate request history unless it uses the same store.
 2. **Order.** The request is recorded (`requested`) before anything is sent. The attempt time is recorded (`attempted`) before the create call. The returned reference is recorded (`created`) before the parent link. `complete` follows the link. Each step is one SQLite write in `item_requests` (schema 4).
 3. **One caller at a time.** Every caller holds an exclusive lock on `workflows.sqlite3.items.lock` from reading the record until it finishes. The operating system releases the lock when a process stops. A second caller with the same request waits, then finds the first caller's result.
-4. **Unknown outcome.** Only a reply that may have been lost after reaching the tracker counts as unknown: a 5xx, a timeout, a dropped connection, or no response from `gh`. In that case the request stays `attempted`. The next pass searches the destination for items with the same title and description, created from five minutes before the attempt (`SKEW`, for a tracker clock behind ours), and excludes items another request recorded.
-   - **One match:** recorded as `recovered`.
-   - **No match, three minutes or more after the attempt (`SETTLE`):** the request is sent again.
-   - **No match, sooner:** the request is returned unresolved with the time to retry.
-   - **Several matches:** they are returned for inspection. `tj item resolve REQUEST --created REF` or `--absent` records what the user established. A reference another request owns is refused.
+4. **Unknown outcome.** A lost reply or an unverified creation receipt leaves the request `attempted`. Repeating the request searches the original destination for candidates. Zero, one or several matches all require inspection. Elapsed time never authorizes another POST. After checking the tracker, use `tj item resolve REQUEST --created REF` (or a bare ID in the original scope) to record the item. Use `--absent` only after confirming that nothing was created. Only then can repeating the request send another create. A reference already recorded by a different request is refused.
 5. **Nothing created.** A denied write (401 or 403, or Azure's 203 sign-in page), a rejected item (4xx), or a request that never left this machine records the refusal. The next call sends again.
 6. **Parent link.** A failed link leaves the item recorded. The next call retries only the link, and links that already exist are left alone.
 
@@ -78,7 +65,7 @@ TJ Agents' adapters posted the issue or work item first, then set its board stat
 
 ## Where the code lives
 
-The domain takes time and adapters as arguments. Each tracker owns its API, required fields and scoped reference:
+The domain takes time and adapters as arguments. Each tracker owns its API, required fields and scoped reference.
 
 | Part | Responsibility |
 | --- | --- |
@@ -86,13 +73,13 @@ The domain takes time and adapters as arguments. Each tracker owns its API, requ
 | `listener/src/domain/item/ports.rs` | The `Tracker` port (check, create, find, link parent) and the `Requests` store port, each with its own errors |
 | `listener/src/domain/item/service.rs` | `create` and `resolve`: the sequence above |
 | `listener/src/sqlite/items.rs`, `004-items.sql` | The request record, its lock and the schema 4 migration |
-| `listener/src/github/issues.rs` | GitHub Issues through `gh api` with the agent's GitHub identity. Uses `POST /repos/{o}/{r}/issues`, `GET …/issues?state=all&since=` for recovery, and sub-issues for parents (by the child's internal id). |
-| `listener/src/azure.rs` | Azure Boards through the REST API 7.1. Uses JSON Patch create on `…/_apis/wit/workitems/$Type`, a WIQL search with `timePrecision=true` for recovery, and a `System.LinkTypes.Hierarchy-Reverse` relation for parents. Credentials come from `AZURE_DEVOPS_EXT_PAT`, otherwise `az account get-access-token`. Redirects are not followed, so a credential cannot leave the organization. |
+| `listener/src/github/issues.rs` | GitHub Issues through `gh api` with the agent's GitHub identity. Uses `POST /repos/{o}/{r}/issues`, `GET …/issues?state=all&since=` for candidate inspection, and sub-issues for parents (by the child's internal id). |
+| `listener/src/azure.rs` | Azure Boards through the REST API 7.1. Uses JSON Patch create on `…/_apis/wit/workitems/$Type`, a WIQL search with `timePrecision=true` for candidate inspection, and a `System.LinkTypes.Hierarchy-Reverse` relation for parents. Credentials come from `AZURE_DEVOPS_EXT_PAT`, otherwise `az account get-access-token`. Redirects are not followed, so a credential cannot leave the organization. |
 | `listener/src/project.rs` | The tracker selection |
 | `listener/src/cli/items.rs` | `tj-listener items create|resolve`, JSON output and guidance |
 | `src/tjentic/tracker.py`, `watch/tools.py`, `cli.py` | `tj item`, and the `create_item` tool both hosts load |
 
-Codex gives the tool server only allow-listed environment variables, so TJ adds `AZURE_DEVOPS_EXT_PAT` and `AZURE_CONFIG_DIR` to that list. Claude passes its environment through.
+Codex gives the tool server only allow-listed environment variables, including `AZURE_DEVOPS_EXT_PAT`, `AZURE_CONFIG_DIR` and the independently authorized `TJ_AZURE_DEVOPS_ORGANIZATION_URL`. Claude passes its environment through.
 
 ## Differences from TJ Agents
 
@@ -112,18 +99,21 @@ See the PR description for the final revision. Every run used isolated state and
   - the domain transitions;
   - every restart boundary (recorded, attempted, sent, created, linked), each ending with one remote item and one link;
   - two threads, and two `tj-listener` processes against a `gh` stand-in, each sending one create;
-  - a lost reply recovered with no second create;
+  - a lost reply with one matching item, held for explicit resolution without a second create;
   - a denied write;
-  - an unresolved attempt resolved as absent, then sent again;
-  - ambiguous candidates resolved explicitly;
+  - zero matches after time has passed, followed by confirmed absence and an authorized retry;
+  - several candidates resolved explicitly, and two explicit request UUIDs for identical drafts;
   - another request's item never adopted;
   - a failed parent link retried alone;
   - the selection errors;
   - Azure's REST shapes, status classification, required fields and parent relation against a local server;
   - the schema 3 to 4 upgrade keeping sessions and links with a `.v3.bak` copy, and a failed upgrade leaving schema 3.
 - **Python:** the full gate in `AGENTS.md` and the pinned standards checker. These cover argument translation (values starting with `-` stay values, and the description goes through a pipe, never the tool server's stdin), both hosts offering `create_item` without a session, and the installed listener reporting a missing or denied selection before writing.
-- **Installed wheel and native tools:** `scripts/verify_item_create.py`, run in CI by the native workflow. Results are recorded below.
 
-### Live and fixture-only coverage
+### Installed wheel and native tools
 
-No live tracker write was made. The agent's GitHub App cannot create repositories, and no disposable GitHub repository or Azure Boards project was authorized. This machine has no Azure CLI or Azure DevOps credential. GitHub Issues and Azure Boards are therefore verified against stand-ins only: a `gh` executable serving GitHub's REST shapes, and a local HTTP server serving Azure DevOps'. A live check needs a disposable repository and project. It should create one item from the terminal and one through each host, repeat each request, and count remote items.
+On Linux, Claude Code 2.1.332 and Codex 0.172.0 each called the injected `create_item` twice against each tracker. A scripted loopback model drove the actual terminals. The GitHub fixture recorded its `gh api` requests and the Azure fixture served its REST API at an independently authorized loopback URL. Across eight native tool calls the fixtures counted four create POSTs. In each host/tracker pair, the second call returned `recorded` with the first call’s request UUID and scoped item reference.
+
+The installed store and recovery checks separately verified both hosts could resume an exact session UUID in its recorded worktree with TJ identity and selected standards, including sessions originally opened natively. [Recovery evidence](STORE.md#installed-acceptance)
+
+Live GitHub Issues and Azure Boards writes remain unverified. Those checks require an authorized disposable repository and Azure Boards project.

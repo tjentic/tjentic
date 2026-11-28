@@ -155,7 +155,6 @@ def verify(temp: Path, search_path: str, model: Model, boards: Boards) -> None:
         json.dumps(
             {
                 "permissions": {
-                    "defaultMode": "default",
                     "allow": ["mcp__tj_watch__create_item"],
                 }
             }

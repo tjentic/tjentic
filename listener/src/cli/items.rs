@@ -54,12 +54,13 @@ impl Description {
 pub(crate) enum Command {
     /// Create an item once in the tracker the project at --directory selects.
     Create {
-        /// A directory in the project's Git worktree.
+        /// A directory in the project's Git worktree (`tj item` passes the current one).
         #[arg(long)]
         directory: PathBuf,
         /// The project's name for the destination, when it selects several.
         #[arg(long)]
         tracker: Option<String>,
+        /// The item's title.
         #[arg(long)]
         title: String,
         #[command(flatten)]
@@ -73,6 +74,7 @@ pub(crate) enum Command {
     },
     /// Record what inspecting the tracker established about an unresolved request.
     Resolve {
+        /// The unresolved request's id, as the failed create reported it.
         request: String,
         /// The request created this item.
         #[arg(long, required_unless_present = "absent", conflicts_with = "absent")]

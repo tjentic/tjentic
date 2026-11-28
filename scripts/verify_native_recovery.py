@@ -506,7 +506,17 @@ def verify(
             raise AssertionError(f"resume beside codex resume {selector}: {joined}")
         leave(beside)
 
-    run(elsewhere, env, "codex", "app-server", "daemon", "restart")
+    # Plain Codex can leave the writer in this disposable profile's shared daemon.
+    retained = tj(elsewhere, env, "recover", "--resume", managed_session.id)
+    if not retained.returncode or "Codex already has session" not in retained.stderr:
+        raise AssertionError(
+            f"expected the native daemon to retain its writer: {retained}"
+        )
+    stopped = run(elsewhere, env, "codex", "app-server", "daemon", "stop")
+    if json.loads(stopped.stdout).get("status") != "stopped":
+        raise AssertionError(
+            f"native daemon did not confirm stopping: {stopped.stdout}"
+        )
     again = open_terminal(
         "tj", ["recover", "--resume", managed_session.id], elsewhere, env
     )

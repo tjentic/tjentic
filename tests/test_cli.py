@@ -291,7 +291,7 @@ def test_codex_session_still_held_elsewhere_stays_refused_on_retry(
         result = run_recovery(tmp_path, scenario, config, "--resume", session_id)
         assert result.returncode == 1
         assert "Codex already has session" in result.stderr
-        assert "codex app-server daemon restart" in result.stderr
+        assert "codex app-server daemon stop" in result.stderr
     assert not [row for row in messages(scenario) if "argv" in row]
     assert launches(private_state) == [(session_id, "not-started")] * 2
 

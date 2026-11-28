@@ -27,6 +27,7 @@ from tjentic.watch.native import Watch
 _log = logging.getLogger(__name__)
 # Codex records thread times in whole seconds.
 _CLOCK_SLACK = timedelta(seconds=2)
+_LAUNCH_LABEL = "TJ managed launch"
 
 
 class Model(StrEnum):
@@ -557,7 +558,6 @@ async def terminal(
                 await asyncio.to_thread(
                     standards.verify, Host.CODEX, directory, environment
                 )
-                known = await _created_in(codex, directory)
                 response = await codex.request("config/read", {"cwd": str(directory)})
                 config = response.get("config")
                 if not isinstance(config, dict):
@@ -565,7 +565,15 @@ async def terminal(
                 existing = config.get("developer_instructions") or ""
                 if not isinstance(existing, str):
                     raise TjenticError("Invalid Codex developer instructions.")
-                instructions = (existing + "\n\n" + _HANDOFF_HINT).strip()
+                instructions = "\n\n".join(
+                    part
+                    for part in (
+                        existing,
+                        f"{_LAUNCH_LABEL} {held.launch}",
+                        _HANDOFF_HINT,
+                    )
+                    if part
+                )
                 args = [
                     "-c",
                     "developer_instructions="
@@ -584,37 +592,93 @@ async def terminal(
         )
         result = await process.wait()
         if identity is None:
-            await _bind_new_thread(command, environment, watch, held, started, known)
+            await _bind_new_thread(
+                command, environment, watch, held, started, instructions
+            )
     return result if result >= 0 else 128 - result
 
 
-async def _created_in(codex: Codex, directory: Path) -> dict[UUID, int]:
-    """Each thread Codex recorded in exactly this directory, with its creation time."""
-    page = await codex.request(
-        "thread/list",
-        {
-            "currentAccountOnly": True,
-            "modelProviders": [],
-            "cwd": [str(directory)],
-            "limit": 50,
-            "sortKey": "created_at",
-            "sortDirection": "desc",
-        },
-    )
-    rows = page.get("data")
-    if not isinstance(rows, list):
-        raise TjenticError("Codex returned an invalid thread list.")
-    created: dict[UUID, int] = {}
-    for row in rows:
-        try:
-            session = Session.from_thread(row)
-        except TjenticError:
-            # A malformed thread is not this terminal's and must not block the launch.
-            continue
-        stamp = row.get("createdAt") if isinstance(row, dict) else None
-        if session.directory == directory and type(stamp) is int:
-            created[session.id] = stamp
-    return created
+def _has_launch_receipt(path: Path, instructions: str) -> bool:
+    """Codex writes the launch's configured developer message to its own rollout."""
+    label = _LAUNCH_LABEL.encode()
+    try:
+        with path.open("rb") as transcript:
+            for line in transcript:
+                if label not in line:
+                    continue
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                match record:
+                    case {
+                        "type": "response_item",
+                        "payload": {
+                            "type": "message",
+                            "role": "developer",
+                            "content": list(blocks),
+                        },
+                    }:
+                        if any(
+                            isinstance(part, dict)
+                            and part.get("type") == "input_text"
+                            and part.get("text") == instructions
+                            for part in blocks
+                        ):
+                            return True
+                    case _:
+                        continue
+    except (ValueError, OSError):
+        pass
+    return False
+
+
+async def _attested_thread(
+    codex: Codex, directory: Path, started: int, instructions: str
+) -> UUID | None:
+    params: dict[str, object] = {
+        "currentAccountOnly": True,
+        "modelProviders": [],
+        "sourceKinds": ["cli"],
+        "cwd": [str(directory)],
+        "limit": 50,
+        "sortKey": "created_at",
+        "sortDirection": "desc",
+    }
+    match = None
+    cursors: set[str] = set()
+    while True:
+        page = await codex.request("thread/list", params)
+        rows = page.get("data")
+        if not isinstance(rows, list):
+            raise TjenticError("Codex returned an invalid thread list.")
+        for row in rows:
+            if not isinstance(row, dict) or type(row.get("createdAt")) is not int:
+                continue
+            if row["createdAt"] < started:
+                return match
+            # Forks and subagents can inherit their parent's developer messages.
+            if row.get("forkedFromId") or row.get("parentThreadId"):
+                continue
+            try:
+                session = Session.from_thread(row)
+            except TjenticError:
+                continue
+            path = row.get("path")
+            if session.directory != directory or not isinstance(path, str):
+                continue
+            rollout = Path(path)
+            if rollout.is_absolute() and _has_launch_receipt(rollout, instructions):
+                if match is not None and match != session.id:
+                    return None
+                match = session.id
+        cursor = page.get("nextCursor")
+        if cursor is None:
+            return match
+        if not isinstance(cursor, str) or not cursor or cursor in cursors:
+            raise TjenticError("Invalid Codex thread list cursor.")
+        cursors.add(cursor)
+        params["cursor"] = cursor
 
 
 async def _bind_new_thread(
@@ -623,18 +687,14 @@ async def _bind_new_thread(
     watch: Watch,
     held: Lease,
     started: int,
-    known: Mapping[UUID, int],
+    instructions: str,
 ) -> None:
-    """Record the one thread this terminal created, never one that existed before it."""
     try:
         async with connect(command, environment=environment) as codex:
-            after = await _created_in(codex, held.directory)
-        created = [
-            thread
-            for thread, stamp in after.items()
-            if thread not in known and stamp >= started
-        ]
-        if len(created) == 1:
-            held.bind(watch, created[0])
+            thread = await _attested_thread(
+                codex, held.directory, started, instructions
+            )
+        if thread is not None:
+            held.bind(watch, thread)
     except (OSError, TjenticError) as error:
         _log.warning("could not record the new Codex thread: %s", error)

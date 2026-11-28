@@ -14,6 +14,12 @@ from tjentic.workflows.checks import worktree
 HOST = Host.CODEX
 
 
+def recipient_environment(
+    environment: Mapping[str, str], session: UUID
+) -> dict[str, str]:
+    return HOST.child_environment(environment)
+
+
 def history_path(location: Path, identity: UUID, root: Path) -> Path:
     return location
 
@@ -57,6 +63,7 @@ async def recipient(
             # An empty Codex thread becomes durable when it receives a name.
             await client.name(session.id, name[:64])
             model = opened.settings.model
+        await client.inject_handoff(session.id)
         history = await client.transcript(session.id)
         invocation = await client.terminal_launch(
             directory, model, settings.effort, assignment, session.id

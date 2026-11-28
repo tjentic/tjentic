@@ -26,9 +26,9 @@ jobs:
           version: "0.13.7"
       - name: Check the tracked migration handoff in the checkout
         run: |
-          git grep -Fqx '@AGENTS.md' HEAD -- CLAUDE.md
+          git grep -q '^@AGENTS[.]md$' HEAD -- CLAUDE.md
           git grep -Fq '(plans/migration/PLAN.md#current-checkpoint)' HEAD -- AGENTS.md
-          git grep -Fqx '## Current checkpoint' HEAD -- plans/migration/PLAN.md
+          git grep -q '^## Current checkpoint$' HEAD -- plans/migration/PLAN.md
           git grep -Fq '(SOURCES.md)' HEAD -- plans/migration/PLAN.md
           git grep -q '^# ' HEAD -- plans/migration/SOURCES.md
       - run: uv sync --locked

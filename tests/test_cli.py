@@ -306,6 +306,7 @@ def test_launcher_finds_its_own_provider(
     assert f"Install the native {provider} CLI" in capsys.readouterr().err
 
 
+@pytest.mark.allow_hosts(["127.0.0.1"])
 @pytest.mark.parametrize(
     ("arguments", "diagnostic"),
     [

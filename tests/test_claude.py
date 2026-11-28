@@ -228,8 +228,6 @@ def test_wrong_live_receipt_stops_the_child_and_releases_the_offer(
             "INSERT INTO recipient_launches VALUES(?,?,?,?,?)",
             (handoff, "claude", assignment, str(tree), str(profile / "projects")),
         )
-    # Only the native process lifecycle and its on-disk receipt are under test.
-    monkeypatch.setattr(Watch, "call", lambda *args, **kwargs: "")
     data = json.dumps(
         {
             "type": "user",

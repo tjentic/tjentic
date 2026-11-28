@@ -282,6 +282,21 @@ class Codex:
             return Path(recorded)
         raise TjenticError("Codex did not report the recipient's local transcript.")
 
+    async def inject_handoff(self, identity: UUID) -> None:
+        await self.request(
+            "thread/inject_items",
+            {
+                "threadId": str(identity),
+                "items": [
+                    {
+                        "type": "message",
+                        "role": "developer",
+                        "content": [{"type": "input_text", "text": _HANDOFF_HINT}],
+                    }
+                ],
+            },
+        )
+
     async def terminal_launch(
         self,
         directory: Path,
@@ -532,21 +547,7 @@ async def terminal(
                             "Codex work is running, then retry."
                         ) from error
                 else:
-                    await codex.request(
-                        "thread/inject_items",
-                        {
-                            "threadId": str(identity),
-                            "items": [
-                                {
-                                    "type": "message",
-                                    "role": "developer",
-                                    "content": [
-                                        {"type": "input_text", "text": _HANDOFF_HINT}
-                                    ],
-                                }
-                            ],
-                        },
-                    )
+                    await codex.inject_handoff(identity)
                 args = ["resume"]
             else:
                 await asyncio.to_thread(

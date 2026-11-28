@@ -49,10 +49,7 @@ def launch(
                 *arguments(identity, resume=session_id is not None),
                 *options(watch, directory, identity),
             ],
-            {
-                **Host.CLAUDE.child_environment(environment),
-                Host.CLAUDE.session_variable: str(identity),
-            },
+            Host.CLAUDE.child_environment(environment, identity),
         ) as process:
             result = process.wait()
     return result if result >= 0 else 128 - result

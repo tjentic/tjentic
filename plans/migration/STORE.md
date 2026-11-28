@@ -112,7 +112,7 @@ On Arch Linux, with Codex 0.172.0 and Claude Code 2.1.332, every step passed (ex
 
 ## Follow-ups
 
-- Handoff recipient tabs still build their own invocation in `tjentic.workflows.recipient` rather than using the lease. Converge them after the explicit `--host` handoff fix on `fix/handoff-destination-host` lands, which owns the recorded Codex-to-Claude handoff incident.
+- Recheck recipient routing when combining the explicit destination-host change. Recipient tabs now start the prepared native invocation through the same exclusive lease and process launcher as recovery. A retried offer reuses its recorded session and reconciles an existing native prompt before resubmission. The portable regression holds each recipient open, attempts a second writer, and checks its accepted receipt and closed launch.
 - A new Codex session binds to its launch only when its terminal exits. A killed `tj codex` terminal leaves its thread unbound until its first resume. If that terminal sent nothing while a plain `codex` in the same directory created a thread, the plain thread can be bound.
 - Codex sessions resumed from the interactive `/resume` picker of a plain `codex` are not visible to process inspection; Codex's own writer lock and the attach rule remain the guard.
 - On Windows, process inspection did not see a stand-in `codex resume <id>` in CI, so that refusal is verified on Linux only (`a_plain_codex_terminal_resuming_the_session_is_refused` runs on Unix). Check sysinfo's command-line access on Windows before relying on it there.

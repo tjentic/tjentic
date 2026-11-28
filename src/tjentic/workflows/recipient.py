@@ -15,6 +15,7 @@ from tjentic.hosts.host import Host
 from tjentic.hosts.terminal import NATIVE
 from tjentic.listener import listener_path
 from tjentic.sessions.history import SubmittedPrompt
+from tjentic.sessions.lease import lease
 from tjentic.watch.native import Watch
 from tjentic.workflows.checks import verify_tree, worktree
 from tjentic.workflows.handoff import assign_recipient, transfer
@@ -51,58 +52,43 @@ def run(
         if worktree(directory) != root:
             raise TjenticError("The recipient is in a different worktree.")
         provider = Host(row["host"])
+        receiver = UUID(request["receiver"])
+        native = NATIVE[provider]
         prompt = SubmittedPrompt(
             provider,
             partial(
-                NATIVE[provider].history_path,
+                native.history_path,
                 Path(row["history"]),
-                UUID(request["receiver"]),
+                receiver,
                 root,
             ),
             request["receiver"],
             row["prompt"],
         )
-        env = dict(environment)
-        for name in (
-            "CLAUDECODE",
-            Host.CLAUDE.session_variable,
-            Host.CODEX.session_variable,
-        ):
-            env.pop(name, None)
-        env["TJ_HOST"] = provider.value
-        if provider is Host.CLAUDE:
-            env[provider.session_variable] = request["receiver"]
+        env = native.recipient_environment(environment, receiver)
         try:
-            standards.verify(provider, directory, env)
-            submitted = prompt.visible()
-            # A previous launch can leave a valid receipt before TJ could record it.
-            argv = command[:-2] if submitted else command
             watch = Watch(
                 provider, state, provider.profile(environment), listener_path()
             )
             watch.call("ensure")
-            with subprocess.Popen(argv, cwd=directory, env=env) as child:
-                try:
+            with lease(watch, receiver, env, directory=directory) as held:
+                standards.verify(provider, held.directory, env)
+                submitted = prompt.visible()
+                # A previous launch can leave a valid receipt before TJ could record it.
+                argv = command[:-2] if submitted else command
+                with held.terminal(argv, env) as child:
                     if not submitted:
                         _wait_for_prompt(child, prompt)
                     with db:
                         assign_recipient(
                             db,
                             request,
-                            request["receiver"],
-                            directory,
+                            str(receiver),
+                            held.directory,
                             provider,
                             watch.profile,
                         )
-                except (OSError, TjenticError, sqlite3.Error):
-                    if child.poll() is None:
-                        child.terminate()
-                        try:
-                            child.wait(timeout=2)
-                        except subprocess.TimeoutExpired:
-                            child.kill()
-                    raise
-                return child.wait()
+                    return child.wait()
         except (OSError, TjenticError) as error:
             with db:
                 db.execute(

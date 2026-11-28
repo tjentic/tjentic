@@ -38,20 +38,22 @@ pub struct Issues {
     destination: Destination,
 }
 
+fn repository_parts(repository: &str) -> Option<(&str, &str)> {
+    let (owner, name) = repository.split_once('/')?;
+    let valid = |part: &str| {
+        !matches!(part, "" | "." | "..")
+            && part
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+    };
+    (valid(owner) && valid(name)).then_some((owner, name))
+}
+
 impl Issues {
     /// Create issues in `owner/name` on github.com.
     pub fn new(repository: &str) -> Result<Self, RepositoryError> {
         let invalid = || RepositoryError(repository.to_owned());
-        let (owner, name) = repository.split_once('/').ok_or_else(invalid)?;
-        for part in [owner, name] {
-            if matches!(part, "" | "." | "..")
-                || !part
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
-            {
-                return Err(invalid());
-            }
-        }
+        let (owner, name) = repository_parts(repository).ok_or_else(invalid)?;
         let tracker = Selection::new(Provider::GITHUB, &format!("github.com/{owner}/{name}"))
             .map_err(|_| invalid())?;
         Ok(Self {
@@ -227,7 +229,7 @@ impl Issues {
 /// The owner, repository and number of a GitHub issue reference.
 fn located(item: &Reference) -> Option<(&str, &str, &str)> {
     let scope = item.scope().as_str().strip_prefix("github.com/")?;
-    let (owner, name) = scope.split_once('/')?;
+    let (owner, name) = repository_parts(scope)?;
     Some((owner, name, item.native_id().as_str()))
 }
 
@@ -522,6 +524,10 @@ mod tests {
         ));
         assert!(matches!(
             issues.check(&draft(vec![], Some("azure-devops:dev.azure.com/c:1"))),
+            Err(CheckError::Parent { .. })
+        ));
+        assert!(matches!(
+            issues.check(&draft(vec![], Some("github:github.com/paper/bad?name:1"))),
             Err(CheckError::Parent { .. })
         ));
         assert!(

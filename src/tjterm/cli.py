@@ -189,7 +189,7 @@ def main(
                 "--resume takes an exact session ID and cannot be combined with search"
             )
     try:
-        if args.command == "standards":
+        if args.command == "plugins":
             standards.run_sync(Path.cwd(), apply=args.apply, environment=os.environ)
             return 0
         if args.command == "claude":

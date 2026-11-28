@@ -42,7 +42,7 @@ fn simultaneous_upgrade_preserves_v1_bindings_and_quarantines_an_unknown_deliver
         assert!(a.join().unwrap().status.success());
         assert!(b.join().unwrap().status.success());
     });
-    assert_eq!(version(&db), 3);
+    assert_eq!(version(&db), 4);
     let saved:(String,String,String,String)=db.query_row("SELECT i.name,w.thread,d.delivery,d.reason FROM items i JOIN pr_waits w ON w.item=i.id JOIN pr_decisions d ON d.item=w.item",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
     assert_eq!(
         saved,
@@ -90,7 +90,7 @@ fn failed_upgrade_does_not_modify_v1_data_or_advance_its_version() {
     db.execute_batch("DROP TRIGGER simulate_disk_failure;")
         .unwrap();
     assert!(init(root).status.success());
-    assert_eq!(version(&db), 3);
+    assert_eq!(version(&db), 4);
 }
 
 #[test]
@@ -224,4 +224,81 @@ fn signed_preview_issues_reconcile_and_invalid_records_only_block_their_own_item
         )
         .unwrap();
     assert!(cleared);
+}
+
+fn version_three(root: &Path) -> Connection {
+    let db = version_one(root);
+    db.execute_batch(include_str!("../../src/sqlite/002-delivery.sql"))
+        .unwrap();
+    db.execute_batch(include_str!("../../src/sqlite/003-sessions.sql"))
+        .unwrap();
+    db.pragma_update(None, "user_version", 3).unwrap();
+    db.execute(
+        "INSERT INTO tracker_references(provider,scope,native_id) VALUES('github','github.com/paper/widget','7')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO sessions(host,native_id,cwd,started_at) VALUES('codex',?1,'/w','2026-11-28T12:00:00Z')",
+        params![THREAD],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO session_links(session,reference,role,linked_at) VALUES(1,1,'working','2026-11-28T12:00:00Z')",
+        [],
+    )
+    .unwrap();
+    db
+}
+
+fn sessions_and_links(db: &Connection) -> (String, String) {
+    db.query_row(
+        "SELECT s.native_id, r.provider||':'||r.scope||':'||r.native_id FROM sessions s JOIN session_links l ON l.session=s.id JOIN tracker_references r ON r.id=l.reference",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .unwrap()
+}
+
+fn has_item_requests(db: &Connection) -> bool {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='item_requests')",
+        [],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+#[test]
+fn the_item_request_upgrade_keeps_sessions_links_and_a_schema_three_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let db = version_three(root);
+    let before = sessions_and_links(&db);
+    assert!(init(root).status.success());
+    assert_eq!(version(&db), 4);
+    assert!(has_item_requests(&db));
+    assert_eq!(sessions_and_links(&db), before);
+    let copy = Connection::open(root.join("workflows.sqlite3.v3.bak")).unwrap();
+    assert_eq!(version(&copy), 3);
+    assert!(!has_item_requests(&copy));
+    assert_eq!(sessions_and_links(&copy), before);
+}
+
+#[test]
+fn a_failed_item_request_upgrade_leaves_schema_three() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let db = version_three(root);
+    let before = sessions_and_links(&db);
+    // A table in the way makes the version 4 migration fail.
+    db.execute_batch("CREATE TABLE item_requests(id TEXT);")
+        .unwrap();
+    assert!(!init(root).status.success());
+    assert_eq!(version(&db), 3);
+    assert_eq!(sessions_and_links(&db), before);
+    db.execute_batch("DROP TABLE item_requests;").unwrap();
+    assert!(init(root).status.success());
+    assert_eq!(version(&db), 4);
+    assert!(has_item_requests(&db));
 }

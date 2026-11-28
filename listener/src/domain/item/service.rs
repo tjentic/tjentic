@@ -171,13 +171,12 @@ pub fn create<R: Requests, T: Tracker>(
     let destination = tracker.destination().clone();
     let id = RequestId::of(&destination, &draft);
     let _guard = requests.exclusive()?;
-    let (mut request, mut source) = match requests.request(id)? {
-        Some(request) => (request, Source::Recorded),
-        None => {
-            let request = Request::new(destination, draft, clock());
-            requests.record(&request)?;
-            (request, Source::Created)
-        }
+    let (mut request, mut source) = if let Some(request) = requests.request(id)? {
+        (request, Source::Recorded)
+    } else {
+        let request = Request::new(destination, draft, clock());
+        requests.record(&request)?;
+        (request, Source::Created)
     };
     loop {
         match request.progress().clone() {
@@ -239,16 +238,16 @@ pub fn create<R: Requests, T: Tracker>(
                 }
             }
             Progress::Created { item, .. } => {
-                if let Some(parent) = request.draft().parent().cloned() {
-                    if let Err(error) = tracker.link_parent(item.reference(), &parent) {
-                        request.stalled(&error.to_string())?;
-                        requests.record(&request)?;
-                        return Err(CreateError::Link {
-                            request: id,
-                            item: item.reference().to_string(),
-                            source: error,
-                        });
-                    }
+                if let Some(parent) = request.draft().parent().cloned()
+                    && let Err(error) = tracker.link_parent(item.reference(), &parent)
+                {
+                    request.stalled(&error.to_string())?;
+                    requests.record(&request)?;
+                    return Err(CreateError::Link {
+                        request: id,
+                        item: item.reference().to_string(),
+                        source: error,
+                    });
                 }
                 request.complete()?;
                 requests.record(&request)?;

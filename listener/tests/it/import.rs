@@ -156,7 +156,7 @@ fn the_installed_v0_2_store_imports_once_beside_existing_workflow_receipts() {
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        3
+        4
     );
 }
 
@@ -300,7 +300,7 @@ fn a_failed_session_schema_upgrade_leaves_version_two_and_its_receipts() {
     let version: i64 = db
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
 }
 
 fn upgrade(state: &Path) -> std::process::Output {
@@ -351,7 +351,7 @@ fn concurrent_upgrades_of_a_large_database_keep_a_schema_two_copy() {
     let copy = state.join("workflows.sqlite3.v2.bak");
     assert_eq!(saved_version(&copy), 2);
     assert_eq!(receipts(&Connection::open(&copy).unwrap()), before);
-    assert_eq!(saved_version(&state.join("workflows.sqlite3")), 3);
+    assert_eq!(saved_version(&state.join("workflows.sqlite3")), 4);
 }
 
 #[test]

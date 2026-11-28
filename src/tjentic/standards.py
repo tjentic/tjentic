@@ -65,7 +65,10 @@ def add_command(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -
     )
     for action in (update, check):
         action.add_argument(
-            "--host", type=Host, choices=list(Host), help="native client"
+            "--host",
+            type=Host,
+            choices=list(Host),
+            help="select a host (required outside a session)",
         )
 
 
@@ -85,6 +88,10 @@ def run(
     args: argparse.Namespace, directory: Path, environment: Mapping[str, str]
 ) -> None:
     host = args.host or Host.current(environment)
+    if host is None:
+        raise TjenticError(
+            "Outside a host session, pass --host codex or --host claude."
+        )
     adapter = _ADAPTERS[host]
     catalog, plugins = checked_selection(directory, host, adapter.selected, environment)
     if catalog is None:
@@ -109,7 +116,8 @@ def run(
                 catalog, directory.resolve(), environment, refresh=True
             )
             adapter.update(catalog, directory.resolve(), plugins, environment)
-        print(f"Run tj plugins check --host {host} before starting a new session.")
+        option = f" --host {host}" if args.host else ""
+        print(f"Run tj plugins check{option} before starting a new session.")
     else:
         catalog = adapter.resolve(
             catalog, directory.resolve(), environment, refresh=False

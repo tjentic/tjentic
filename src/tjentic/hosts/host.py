@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import os
 import shutil
 from collections.abc import Mapping
@@ -30,17 +32,20 @@ class Host(StrEnum):
         )
 
     @classmethod
-    def current(cls, environment: Mapping[str, str]) -> Self:
-        explicit = environment.get("TJ_HOST")
-        if explicit and explicit in cls:
-            return cls(explicit)
-        if environment.get(cls.CODEX.session_variable):
-            return cls.CODEX
-        if environment.get(cls.CLAUDE.session_variable) or environment.get(
-            "CLAUDECODE"
-        ):
-            return cls.CLAUDE
-        return cls.CODEX
+    def current(cls, environment: Mapping[str, str]) -> Host | None:
+        """Identify the active native session, if the caller is inside one."""
+        active: set[Host] = {
+            host for host in cls if environment.get(host.session_variable)
+        }
+        if environment.get("CLAUDECODE"):
+            active.add(cls.CLAUDE)
+        if len(active) < 2:
+            return next(iter(active), None)
+        # A TJ launcher identifies the inner host when a parent session ID survives.
+        managed = environment.get("TJ_HOST")
+        if managed in active:
+            return cls(managed)
+        raise TjenticError("Both Claude and Codex session markers are present.")
 
     def command(self) -> list[str]:
         executable = shutil.which(

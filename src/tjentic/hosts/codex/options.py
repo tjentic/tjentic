@@ -13,7 +13,8 @@ def interactive_options(watch: Watch, directory: Path) -> list[str]:
         "mcp_servers.tj_watch.command=" + json.dumps(sys.executable),
         "-c",
         'mcp_servers.tj_watch.env_vars=["PATH","GH_CONFIG_DIR",'
-        '"GH_TOKEN","GITHUB_TOKEN","XDG_CONFIG_HOME"]',
+        '"GH_TOKEN","GITHUB_TOKEN","XDG_CONFIG_HOME",'
+        '"AZURE_DEVOPS_EXT_PAT","AZURE_CONFIG_DIR"]',
         "-c",
         "mcp_servers.tj_watch.args=" + json.dumps(watch.tool_args(directory)),
     ]

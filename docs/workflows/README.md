@@ -65,8 +65,9 @@ when the recipient records the assignment.
 
 On an exact Codex resume, TJ adds the current guidance if the thread needs it.
 If a native session already holds the writer, TJ allows reattachment when the
-saved developer context contains the current guidance. Otherwise TJ stops
-before opening the terminal. Finish the active turn, close the session holding
+saved developer context contains the current guidance. Codex can show the
+conversation read-only until its original writer closes. If the saved guidance
+is stale, TJ stops before opening the terminal. Finish the active turn, close the session holding
 the writer, and run `tj codex --resume SESSION_UUID` again. The Codex daemon
 can retain a live thread’s previous MCP tool list after an update. Only the
 owning daemon can report which tools that thread loaded.

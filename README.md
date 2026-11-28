@@ -97,7 +97,7 @@ and transfers ownership when the native session records it.
 You can keep using your original tab while the recipient starts.
 
 For an existing item, use `tj handoff ITEM --next "Review the parser change"`.
-From the shell use `--host claude` to select Claude Code. See the recipient and
+From a plain shell, supply `--host claude` or `--host codex` when starting a handoff. See the recipient and
 lane with `tj workflow status ITEM` in the item's worktree. If the recipient
 closes before receiving the task, use `tj handoff --retry TRANSFER_ID`.
 

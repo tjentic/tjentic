@@ -12,6 +12,7 @@ from uuid import UUID
 import pytest
 
 from tjentic.errors import TjenticError
+from tjentic.hosts.host import Host
 from tjentic.sessions.codex import (
     Codex,
     Model,
@@ -72,7 +73,15 @@ def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
             terminal.open_tab.side_effect = TjenticError("Kitty launch failed.")
             with pytest.raises(TjenticError, match="Kitty launch failed"):
                 await handoff(
-                    args, ["codex"], state, None, config, terminal, None, environment={}
+                    args,
+                    ["codex"],
+                    state,
+                    None,
+                    config,
+                    terminal,
+                    None,
+                    Host.CODEX,
+                    environment={},
                 )
             with database(state) as db:
                 pending = db.execute("SELECT * FROM transfers").fetchone()
@@ -83,7 +92,15 @@ def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
         for _ in range(2):
             assert (
                 await handoff(
-                    args, ["codex"], state, None, config, terminal, None, environment={}
+                    args,
+                    ["codex"],
+                    state,
+                    None,
+                    config,
+                    terminal,
+                    None,
+                    Host.CODEX,
+                    environment={},
                 )
                 == 0
             )
@@ -123,7 +140,15 @@ def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
         selection.unlink()
         asyncio.run(
             handoff(
-                args, ["codex"], state, None, config, terminal, None, environment={}
+                args,
+                ["codex"],
+                state,
+                None,
+                config,
+                terminal,
+                None,
+                Host.CODEX,
+                environment={},
             )
         )
     with pytest.raises(TjenticError, match="closed before submitting"):
@@ -137,7 +162,15 @@ def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
     assert (
         asyncio.run(
             handoff(
-                args, ["codex"], state, None, config, terminal, None, environment={}
+                args,
+                ["codex"],
+                state,
+                None,
+                config,
+                terminal,
+                None,
+                Host.CODEX,
+                environment={},
             )
         )
         == 0
@@ -172,7 +205,15 @@ def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
     assert (
         asyncio.run(
             handoff(
-                args, ["codex"], state, None, config, terminal, None, environment={}
+                args,
+                ["codex"],
+                state,
+                None,
+                config,
+                terminal,
+                None,
+                Host.CODEX,
+                environment={},
             )
         )
         == 0

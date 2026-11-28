@@ -263,6 +263,7 @@ def verify(root: Path, temp: Path, server: Capture, search_path: str) -> None:
         run,
         review_fixture_hooks,
         check_request,
+        check_blocked=check_blocked,
     )
 
 

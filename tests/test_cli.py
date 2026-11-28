@@ -304,3 +304,32 @@ def test_launcher_finds_its_own_provider(
     monkeypatch.setenv("PATH", str(tmp_path))
     assert main([command]) == 1
     assert f"Install the native {provider} CLI" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("arguments", "diagnostic"),
+    [
+        (["watch", "--once"], "inside a managed native session"),
+        (["handoff", "inspect"], "--host"),
+    ],
+)
+def test_session_command_without_a_host_does_not_start_the_listener(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    arguments: list[str],
+    diagnostic: str,
+) -> None:
+    for variable in (
+        "CODEX_THREAD_ID",
+        "CLAUDE_CODE_SESSION_ID",
+        "CLAUDECODE",
+        "TJ_HOST",
+    ):
+        monkeypatch.delenv(variable, raising=False)
+    state = tmp_path / "state"
+    monkeypatch.setenv("XDG_STATE_HOME", str(state))
+    monkeypatch.setenv("LOCALAPPDATA", str(state))
+    assert main(arguments) == 1
+    assert diagnostic in capsys.readouterr().err
+    assert not state.exists()

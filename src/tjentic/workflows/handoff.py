@@ -405,14 +405,19 @@ async def handoff(
     config: Path,
     terminal: Kitty | None,
     ticket: str | None,
-    host: Host = Host.CODEX,
+    host: Host | None,
     *,
     environment: Mapping[str, str],
 ) -> int:
-    if not (args.retry or args.cancel or args.accept) and terminal is None:
-        raise TjenticError("Run `tj handoff` in a Kitty terminal.")
+    saved = args.retry or args.cancel or args.accept
+    if not saved:
+        if host is None:
+            raise TjenticError(
+                "Outside a host session, pass --host codex or --host claude."
+            )
+        if terminal is None:
+            raise TjenticError("Run `tj handoff` in a Kitty terminal.")
     with database(state) as db:
-        saved = args.retry or args.cancel or args.accept
         if saved:
             owner = item(db, transfer(db, str(saved))["item"])
             name, root = owner["name"], Path(owner["worktree"])
@@ -420,9 +425,11 @@ async def handoff(
             if caller is not None and saved_host is not host and not args.accept:
                 raise TjenticError("The originating session uses a different provider.")
             if saved_host is not host:
-                host, command = saved_host, None
+                command = None
+            host = saved_host
         else:
             name, root = args.item, worktree(Path.cwd())
+        assert host is not None
         with claim_item(state, root, name):
             if saved:
                 request = transfer(db, str(saved))

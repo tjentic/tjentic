@@ -535,7 +535,7 @@ async def terminal(
                         f"Codex already has session {identity} loaded, in another "
                         "Codex terminal or in its app-server daemon after that "
                         "terminal closed. Close the other terminal. If none is "
-                        "open, run codex app-server daemon restart once no other "
+                        "open, run codex app-server daemon stop once no other "
                         "Codex work is running, then retry."
                     ) from error
                 await codex.inject_handoff(identity)

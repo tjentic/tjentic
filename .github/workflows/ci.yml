@@ -18,9 +18,6 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Enable Git symlinks on the Windows runner
-        if: runner.os == 'Windows'
-        run: git config --global core.symlinks true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -29,8 +26,7 @@ jobs:
           version: "0.13.7"
       - name: Check contributor instructions and migration plan
         run: |
-          test -L CLAUDE.md
-          test "$(readlink CLAUDE.md)" = AGENTS.md
+          git grep -q '^@AGENTS[.]md$' HEAD -- CLAUDE.md
           test -s AGENTS.md
           test -s plans/migration/PLAN.md
       - run: uv sync --locked

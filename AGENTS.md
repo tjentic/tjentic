@@ -2,7 +2,7 @@
 
 Start each new context at the checkpoint in the migration plan. Check the named change and its verification results. At each major merge, record what passed, what failed, what was removed and the next authorised action. [Migration plan](plans/migration/PLAN.md)
 
-This file is the shared source of contributor instructions. Keep `CLAUDE.md` as a relative symlink to `AGENTS.md`.
+Keep shared contributor instructions here. The root `CLAUDE.md` imports this file with `@AGENTS.md`.
 
 ## Verify a contribution
 

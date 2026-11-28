@@ -172,7 +172,18 @@ def verify(root: Path, temp: Path, server: Capture, search_path: str) -> None:
     }
     # Copy the committed candidate into a real registered sibling worktree.
     revision = run(root, env, "git", "rev-parse", "HEAD").stdout.strip()
-    run(temp, env, "git", "clone", "--quiet", "--no-hardlinks", str(root), str(source))
+    run(
+        temp,
+        env,
+        "git",
+        "clone",
+        "-c",
+        "core.symlinks=false",
+        "--quiet",
+        "--no-hardlinks",
+        str(root),
+        str(source),
+    )
     run(
         source,
         env,
@@ -197,10 +208,16 @@ def verify(root: Path, temp: Path, server: Capture, search_path: str) -> None:
         ),
         encoding="utf-8",
     )
-    project_rules = {}
+    project_instruction = "Record the fixture checkout under its registered berth."
+    with (project / "AGENTS.md").open("a", encoding="utf-8") as instructions:
+        instructions.write(f"\n{project_instruction}\n")
+    project_rules = {"AGENTS.md": project_instruction}
     for host in ("codex", "claude"):
         selected = json.loads(publisher_reference(project, env, host, "--selected"))
         if not selected:
+            check_request(
+                host, project, env, server, {"AGENTS.md": project_instruction}, 1
+            )
             continue
         command = ("tj", "plugins", "check", "--host", host)
         if run(project, env, *command, check=False).returncode == 0:
@@ -218,6 +235,7 @@ def verify(root: Path, temp: Path, server: Capture, search_path: str) -> None:
         rules = json.loads(publisher_reference(project, env, host))
         if host == "codex" and rules and not reviewed:
             raise AssertionError("Codex accepted unreviewed startup hooks")
+        rules["AGENTS.md"] = project_instruction
         project_rules.update(rules)
         profile_record = (
             codex_home / "config.toml"

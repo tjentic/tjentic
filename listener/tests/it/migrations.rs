@@ -50,7 +50,7 @@ fn an_unversioned_workflow_database_can_be_restored_after_concurrent_first_use()
         assert!(a.join().unwrap().status.success());
         assert!(b.join().unwrap().status.success());
     });
-    assert_eq!(version(&db), 3);
+    assert_eq!(version(&db), 4);
     let saved = Connection::open_with_flags(
         root.join("workflows.sqlite3.v0.bak"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,

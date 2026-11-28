@@ -57,7 +57,7 @@ impl Issues {
         Ok(Self {
             owner: owner.to_owned(),
             name: name.to_owned(),
-            destination: Destination::new(tracker, &format!("{owner}/{name}")),
+            destination: Destination::new(tracker, ""),
         })
     }
 
@@ -456,6 +456,10 @@ mod tests {
         assert_eq!(
             issues.destination().tracker().to_string(),
             "github:github.com/paper/widget.rs"
+        );
+        assert_eq!(
+            issues.destination(),
+            Issues::new("paper/widget.rs").unwrap().destination()
         );
         for bad in [
             "paper",

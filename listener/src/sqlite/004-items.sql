@@ -1,5 +1,5 @@
--- Requests to create tracker items, recorded before the tracker is contacted. The id is derived
--- from the destination and content, so repeating a request finds its record.
+-- Before contacting a tracker, persist the caller's request UUID or the default UUID
+-- derived from the destination and content. A retry reuses that identity.
 CREATE TABLE item_requests(
     id TEXT PRIMARY KEY,
     provider TEXT NOT NULL, scope TEXT NOT NULL, destination TEXT NOT NULL,

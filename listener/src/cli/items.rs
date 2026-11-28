@@ -62,6 +62,9 @@ pub(crate) enum Command {
         tracker: Option<String>,
         #[arg(long)]
         title: String,
+        /// Reuse this UUID for retries. A different UUID allows an identical second item.
+        #[arg(long)]
+        request_id: Option<String>,
         #[command(flatten)]
         description: Description,
         /// A field the destination declares, as NAME=VALUE.
@@ -130,11 +133,8 @@ fn guidance(error: CreateError) -> anyhow::Error {
             Some("Nothing was created; repeat the same request once the cause is fixed.".to_owned())
         }
         CreateError::Unresolved { request, reason } => Some(match reason {
-            Unresolved::Settling { retry_after, .. } => format!(
-                "Repeat the same request after {retry_after}. If you have checked that the tracker has no such item, run `tj item resolve {request} --absent`."
-            ),
-            Unresolved::Ambiguous { .. } => format!(
-                "Check the tracker, then run `tj item resolve {request} --created <ref>` with the item this request created."
+            Unresolved::Inspect { .. } => format!(
+                "Check the tracker. Run `tj item resolve {request} --created <ref>` if the item exists, or `tj item resolve {request} --absent` after confirming the original write created nothing."
             ),
             Unresolved::Search(_) => {
                 "Repeat the same request once the tracker can be reached.".to_owned()
@@ -157,10 +157,11 @@ fn create<T: Tracker>(
     tracker: &T,
     draft: Draft,
     selected: &str,
+    request_id: Option<RequestId>,
     clock: &dyn Fn() -> DateTime<Utc>,
 ) -> Result<Value> {
     let Outcome { request, source } =
-        service::create(store, tracker, draft, clock).map_err(guidance)?;
+        service::create(store, tracker, draft, request_id, clock).map_err(guidance)?;
     let mut value = request_json(&request);
     if let Value::Object(fields) = &mut value {
         fields.insert("outcome".to_owned(), source.as_str().into());
@@ -180,6 +181,7 @@ pub(crate) fn run(
             directory,
             tracker,
             title,
+            request_id,
             description,
             fields,
             parent,
@@ -191,6 +193,7 @@ pub(crate) fn run(
                 .map(|text| field(text))
                 .collect::<Result<Vec<_>>>()?;
             let title = Title::parse(&title)?;
+            let request_id = request_id.as_deref().map(RequestId::parse).transpose()?;
             let description = description.read()?;
             let draft = |selection| -> Result<Draft> {
                 let parent = parent
@@ -203,7 +206,14 @@ pub(crate) fn run(
                 project::Tracker::GitHub { repository } => {
                     let issues = Issues::new(&repository)?;
                     let draft = draft(issues.destination().tracker())?;
-                    create(&mut Store::open(state)?, &issues, draft, &name, clock)?
+                    create(
+                        &mut Store::open(state)?,
+                        &issues,
+                        draft,
+                        &name,
+                        request_id,
+                        clock,
+                    )?
                 }
                 project::Tracker::Azure(settings) => {
                     let credential = match credentials.azure_pat {
@@ -212,7 +222,14 @@ pub(crate) fn run(
                     };
                     let boards = Boards::new(settings, credential)?;
                     let draft = draft(boards.destination().tracker())?;
-                    create(&mut Store::open(state)?, &boards, draft, &name, clock)?
+                    create(
+                        &mut Store::open(state)?,
+                        &boards,
+                        draft,
+                        &name,
+                        request_id,
+                        clock,
+                    )?
                 }
             }
         }

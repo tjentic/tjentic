@@ -180,6 +180,7 @@ def test_recover_resumes_through_the_managed_terminal_in_the_recorded_directory(
     assert terminal["cwd"] == str(recorded)
     assert argv[-4:] == ["resume", "--cd", str(recorded), session_id]
     assert any("mcp_servers.tj_watch" in arg for arg in argv)
+    assert "mcp_servers.tj_watch.tool_timeout_sec=300" in argv
     assert argv.count("--no-daemon") == 1
     assert (terminal["host"], terminal["inherited_thread"]) == ("codex", None)
     methods = [row["method"] for row in log if "method" in row]

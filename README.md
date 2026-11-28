@@ -80,7 +80,8 @@ tj handoff "Review the parser change"
 ```
 
 The receiving Codex conversation opens in another tab in the same window.
-It accepts the task in that conversation. You can keep using your original tab.
+TJ transfers ownership and sends the assignment as the recipient's first prompt.
+You can keep using your original tab.
 
 For an existing item, use `tj handoff ITEM --next "Review the parser change"`.
 See the recipient and lane with `tj workflow status ITEM`.

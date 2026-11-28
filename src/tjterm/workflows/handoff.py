@@ -7,7 +7,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 from tjterm.errors import TjtermError
-from tjterm.sessions.codex import connect
+from tjterm.sessions.codex import Session, connect
 from tjterm.terminal import Kitty
 from tjterm.workflows.assignment import launch_assignment
 from tjterm.workflows.checks import git, verify_tree
@@ -180,34 +180,67 @@ async def open_recipient(
     row = item(db, request["item"])
     root = verify_tree(db, row)
     lane = await select(db, identity, command, root, request["next_action"], config)
-    prompt = (
-        f"TJ handoff for item {row['name']} in {root}. "
-        f"Run `tj handoff --accept {identity}` in this session before working. "
-        "Carry out the assignment printed by that command. "
-        "You can hand off a new task with `tj handoff 'TASK'` if requested."
+    name = row["name"]
+    assignment = (
+        f"TJ handoff {identity}\nItem: {name}\nWorktree: {root}\n\n"
+        f"Assignment:\n{request['next_action']}"
     )
-    target = UUID(request["requested_thread"]) if request["requested_thread"] else None
-    directory = root
+    prompt: str | None = assignment
+    target = request["receiver"] or request["requested_thread"]
     async with connect(command, directory=root) as codex:
-        if target is not None:
-            receiver = await codex.find(target, workflow=True)
+        if target:
+            receiver = await codex.find(UUID(target), workflow=True)
             directory = receiver.directory.resolve()
             if Path(git(directory, "rev-parse", "--show-toplevel")).resolve() != root:
                 raise TjtermError("The recipient is in a different worktree.")
+            await codex.acquire(receiver.id, directory)
+            if (
+                request["receiver"]
+                and await codex.received(receiver.id, assignment) is not None
+            ):
+                prompt = None
+            model = lane.settings.model
+        else:
+            opened = await codex.create(
+                root, lane.settings.model, effort=lane.settings.effort
+            )
+            receiver = opened.session
+            # Naming the empty thread makes it durable before the first model turn.
+            await codex.name(receiver.id, name[:64])
+            directory = root
+            model = opened.settings.model
         launch = await codex.terminal_launch(
-            directory, lane.settings.model, lane.settings.effort, prompt, target
+            directory, model, lane.settings.effort, prompt, receiver.id
         )
     with db:
-        record_launch(db, identity, lane, launch.settings, None)
+        record_launch(db, identity, lane, launch.settings, str(receiver.id))
+        db.execute(
+            "UPDATE transfers SET receiver=? WHERE id=?", (str(receiver.id), identity)
+        )
+    with db:
+        assign_recipient(db, request, receiver)
         db.execute("INSERT INTO terminal_offers VALUES (?)", (identity,))
-    try:
         terminal.open_tab(
             directory, row["name"][:64], [*command, *launch.arguments], identity
         )
-    except (OSError, TjtermError):
-        with db:
-            db.execute("DELETE FROM terminal_offers WHERE id=?", (identity,))
-        raise
+
+
+def assign_recipient(
+    db: sqlite3.Connection, request: sqlite3.Row, receiver: Session
+) -> None:
+    identity = request["id"]
+    caller = str(receiver.id)
+    cursor = db.execute(
+        "UPDATE items SET thread=?, directory=? WHERE name=? AND thread=?",
+        (caller, str(receiver.directory.resolve()), request["item"], request["sender"]),
+    )
+    if cursor.rowcount != 1:
+        raise TjtermError("Item ownership changed before acceptance.")
+    db.execute(
+        "UPDATE transfers SET receiver=?,state='accepted',detail=? WHERE id=?",
+        (caller, f"TJ ACCEPT {identity}", identity),
+    )
+    db.execute("UPDATE lane_decisions SET thread=? WHERE id=?", (caller, identity))
 
 
 async def accept_recipient(
@@ -242,17 +275,7 @@ async def accept_recipient(
     if Path(git(directory, "rev-parse", "--show-toplevel")).resolve() != root:
         raise TjtermError("The recipient is in a different worktree.")
     with db:
-        cursor = db.execute(
-            "UPDATE items SET thread=?, directory=? WHERE name=? AND thread=?",
-            (caller, str(directory), row["name"], request["sender"]),
-        )
-        if cursor.rowcount != 1:
-            raise TjtermError("Item ownership changed before acceptance.")
-        db.execute(
-            "UPDATE transfers SET receiver=?,state='accepted',detail=? WHERE id=?",
-            (caller, f"TJ ACCEPT {identity}", identity),
-        )
-        db.execute("UPDATE lane_decisions SET thread=? WHERE id=?", (caller, identity))
+        assign_recipient(db, request, receiver)
 
 
 async def handoff(
@@ -319,11 +342,11 @@ async def handoff(
                         if terminal is None:
                             raise TjtermError("Run `tj handoff` in a Kitty terminal.")
                         await open_recipient(db, command, request, config, terminal)
-                    if not delivery:
-                        print(f"Recipient tab opened for {name}.")
+                        print(f"Handed off {name} in a new tab.")
                         return 0
-                else:
-                    await dispatch(db, command, request, config)
+                    if not delivery:
+                        print(f"Recipient tab already opened for {name}.")
+                        return 0
             except (TjtermError, OSError, ValueError) as error:
                 with db:
                     db.execute(
@@ -332,7 +355,11 @@ async def handoff(
                     )
                 raise TjtermError(str(error)) from error
             result = transfer(db, identity)
-            if result["state"] == "accepted" and not item(db, name)["hold"]:
+            if (
+                result["state"] == "accepted"
+                and result["action_delivery"]
+                and not item(db, name)["hold"]
+            ):
                 launch_assignment(db, state, result, command)
             receipt = dict(result)
             lane = db.execute(

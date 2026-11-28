@@ -289,12 +289,17 @@ class Codex:
             raise TjtermError("Codex created a session outside the requested worktree.")
         return OpenedSession(session, settings)
 
+    async def name(self, identity: UUID, title: str) -> None:
+        await self.request(
+            "thread/name/set", {"threadId": str(identity), "name": title}
+        )
+
     async def terminal_launch(
         self,
         directory: Path,
         model: Model | str,
         effort: str,
-        prompt: str,
+        prompt: str | None,
         recipient: UUID | None = None,
     ) -> TerminalLaunch:
         model_id = await self._model(model)
@@ -309,7 +314,9 @@ class Codex:
         )
         if recipient is not None:
             args = ("resume", *args, str(recipient))
-        return TerminalLaunch((*args, "--", prompt), ModelSettings(model_id, effort))
+        if prompt is not None:
+            args = (*args, "--", prompt)
+        return TerminalLaunch(args, ModelSettings(model_id, effort))
 
     async def assess(
         self,

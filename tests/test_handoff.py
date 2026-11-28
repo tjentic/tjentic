@@ -27,8 +27,12 @@ RECEIVER = UUID("019a0000-0000-7000-8000-000000000002")
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
-def test_handoff_opens_one_interactive_recipient_and_waits_for_its_acceptance(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("fail_first", [False, True])
+def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    fail_first: bool,
 ) -> None:
     repo = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
@@ -40,11 +44,14 @@ def test_handoff_opens_one_interactive_recipient_and_waits_for_its_acceptance(
     state = tmp_path / "state"
     host = AsyncMock(spec=Codex)
     host.assess.return_value = '{"kind":"investigation","reason":"Inspect parser."}'
-    host.terminal_launch.return_value = TerminalLaunch(
-        ("--", "accept"), ModelSettings("gpt-6.2-sol", "low")
+    session = Session(RECEIVER, repo, "", datetime(2026, 1, 1, tzinfo=UTC))
+    host.create.return_value = OpenedSession(
+        session, ModelSettings("gpt-6.2-sol", "low")
     )
-    host.find.return_value = Session(
-        RECEIVER, repo.resolve(), "", datetime(2026, 1, 1, tzinfo=UTC)
+    host.find.return_value = session
+    host.received.return_value = None
+    host.terminal_launch.return_value = TerminalLaunch(
+        ("resume", str(RECEIVER)), ModelSettings("gpt-6.2-sol", "low")
     )
     connection = MagicMock()
     connection.return_value.__aenter__.return_value = host
@@ -57,30 +64,34 @@ def test_handoff_opens_one_interactive_recipient_and_waits_for_its_acceptance(
     )
 
     async def run() -> None:
+        if fail_first:
+            terminal.open_tab.side_effect = TjtermError("Kitty launch failed.")
+            with pytest.raises(TjtermError, match="Kitty launch failed"):
+                await handoff(args, ["codex"], state, None, config, terminal, None)
+            with database(state) as db:
+                pending = db.execute("SELECT * FROM transfers").fetchone()
+                assert pending["state"] == "offered"
+                assert pending["receiver"] == str(RECEIVER)
+                assert not item(db, task)["thread"]
+            terminal.open_tab.side_effect = None
         for _ in range(2):
             assert (
                 await handoff(args, ["codex"], state, None, config, terminal, None) == 0
             )
         with database(state) as db:
-            pending = db.execute("SELECT * FROM transfers").fetchone()
-            assert pending["state"] == "offered"
-            assert not item(db, task)["thread"]
-        identity = pending["id"]
-        args.accept = UUID(identity)
-        with pytest.raises(TjtermError, match="recipient tab"):
-            await handoff(args, ["codex"], state, str(RECEIVER), config, None, "other")
-        assert (
-            await handoff(args, ["codex"], state, str(RECEIVER), config, None, identity)
-            == 0
-        )
-        with database(state) as db:
-            assert transfer(db, identity)["state"] == "accepted"
+            saved = db.execute("SELECT * FROM transfers").fetchone()
+            assert saved["state"] == "accepted"
             assert item(db, task)["thread"] == str(RECEIVER)
-            assert not transfer(db, identity)["action_delivery"]
+            assert not saved["action_delivery"]
 
     asyncio.run(run())
-    terminal.open_tab.assert_called_once()
-    assert terminal.open_tab.call_args.args[2] == ["codex", "--", "accept"]
+    assert terminal.open_tab.call_count == (2 if fail_first else 1)
+    assert terminal.open_tab.call_args.args[2] == ["codex", "resume", str(RECEIVER)]
+    host.create.assert_awaited_once()
+    host.name.assert_awaited_once_with(RECEIVER, task)
+    prompt = host.terminal_launch.await_args.args[3]
+    assert prompt.endswith(f"Assignment:\n{task}")
+    assert "--accept" not in prompt
     host.send.assert_not_awaited()
     assert task in capsys.readouterr().out
 

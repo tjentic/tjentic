@@ -12,7 +12,7 @@ _PROPERTIES: dict[str, object] = {
     "request_id": {
         "type": "string",
         "format": "uuid",
-        "description": "An optional UUID to distinguish a new item with identical content. "
+        "description": "A UUID for a separate item with identical content. "
         "Reuse it on every retry of that item.",
     },
     "tracker": {

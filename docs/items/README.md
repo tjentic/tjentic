@@ -49,7 +49,7 @@ By default the destination and draft identify the request. Repeating it in the s
 
 Use the outcome TJ reports to decide whether to retry.
 
-- **Nothing was created**, for example when the tracker denied the write. Fix the cause and run the same command again.
+- **Nothing was created**, for example when the tracker denied the write, `gh` is not signed in, or the parent does not exist. Fix the cause and run the same command again. A different parent is a new request.
 - **The parent link failed.** The item exists. Run the same command again to retry only the link.
 - **Unresolved.** The tracker may have created the item before the reply was lost. Repeating the request can list candidates for inspection. It stays pending until you check the tracker and resolve it, even if there is one match or time has passed.
 

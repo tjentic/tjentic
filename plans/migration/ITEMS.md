@@ -46,7 +46,8 @@ TJ checks these conditions before recording or sending a create request.
 - an undeclared field;
 - a missing or unaccepted field value;
 - a title over the tracker's limit;
-- a parent outside the allowed provider or scope.
+- a parent outside the allowed provider or scope, or one the tracker reports does not exist. The adapter reads the parent first, so a mistyped parent never leaves an item whose link can only fail. If the tracker cannot be asked, nothing is recorded and the same request can be repeated;
+- no Azure credential: without `AZURE_DEVOPS_EXT_PAT`, the `az` token is obtained here, within 30 seconds, so a slow or signed-out Azure CLI never holds the item lock or delays an attempt.
 
 TJ Agents folded a parent from another provider into the description. TJentic rejects it before creation. GitHub accepts a parent in another repository under the same owner. For a custom Azure collection, the operator authorizes the exact URL independently of the checkout. [Azure Boards organizations and credentials](../../docs/items/azure.md)
 
@@ -54,11 +55,11 @@ TJ Agents folded a parent from another provider into the description. TJentic re
 
 Neither tracker accepts a client idempotency key on create. TJ uses its local workflow database to coordinate attempts and record confirmed results.
 
-1. **Identity.** By default TJ derives a UUID v5 from the destination and draft, including title, description, fields and parent. Callers sharing one store reuse that record after a restart. An explicit `--request-id UUID` or tool `request_id` lets two identical drafts represent separate intents. Reusing the same UUID with a different draft or destination is rejected. A Git clone on another machine carries the tracker configuration but has separate request history unless it uses the same store.
+1. **Identity.** By default TJ derives a UUID v5 from the destination and draft, including title, description, fields and parent. Windows line endings in the description become `\n` first; otherwise the tool's text-mode pipe on Windows would give the same draft a different identity from the terminal's. Callers sharing one store reuse that record after a restart. An explicit `--request-id UUID` or tool `request_id` lets two identical drafts represent separate intents. Reusing the same UUID with a different draft or destination is rejected. A Git clone on another machine carries the tracker configuration but has separate request history unless it uses the same store.
 2. **Order.** The request is recorded (`requested`) before anything is sent. The attempt time is recorded (`attempted`) before the create call. The returned reference is recorded (`created`) before the parent link. `complete` follows the link. Each step is one SQLite write in `item_requests` (schema 4).
 3. **One caller at a time.** Every caller holds an exclusive lock on `workflows.sqlite3.items.lock` from reading the record until it finishes. The operating system releases the lock when a process stops. A second caller with the same request waits, then finds the first caller's result.
 4. **Unknown outcome.** A lost reply or an unverified creation receipt leaves the request `attempted`. Repeating the request searches the original destination for candidates. Zero, one or several matches all require inspection. Elapsed time never authorizes another create POST. After checking the tracker, use `tj item resolve REQUEST --created REF` (or a bare ID in the original scope) to record the item. Use `--absent` only after confirming that nothing was created. Only then can repeating the request send another create. A reference already recorded by a different request is refused.
-5. **Nothing created.** A denied write (401 or 403, or Azure's 203 sign-in page), a validation rejection (such as HTTP 422), or a request that never left this machine records the refusal. The next call sends again.
+5. **Nothing created.** A denied write (401 or 403, or Azure's 203 sign-in page), a validation rejection (such as HTTP 422), or a request that never left this machine records the refusal. That includes a `gh` that is not signed in: it exits with status 4 before sending. The next call sends again.
 6. **Parent link.** A failed link leaves the item recorded. The next call retries only the link, and links that already exist are left alone.
 
 TJ Agents' adapters posted the issue or work item first, then set its board status and parent. A failure after the first write left an item on the tracker, and a retry created another. TJentic keeps the scoped reference from the first write. Board status is left for the status story.
@@ -79,7 +80,7 @@ The domain takes time and adapters as arguments. Each tracker owns its API, requ
 | `listener/src/cli/items.rs` | `tj-listener items create|resolve`, JSON output and guidance |
 | `src/tjentic/tracker.py`, `watch/tools.py`, `cli.py` | `tj item`, and the `create_item` tool both hosts load |
 
-Codex gives the tool server only allow-listed environment variables, including `AZURE_DEVOPS_EXT_PAT`, `AZURE_CONFIG_DIR` and the independently authorized `TJ_AZURE_DEVOPS_ORGANIZATION_URL`. Claude passes its environment through.
+Codex gives the tool server only allow-listed environment variables, including `AZURE_DEVOPS_EXT_PAT`, `AZURE_CONFIG_DIR` and the independently authorized `TJ_AZURE_DEVOPS_ORGANIZATION_URL`. It also allows the tool 300 seconds instead of Codex's default 60, because a create can wait for another caller's create and then for its own tracker requests. Claude passes its environment through.
 
 ## Differences from TJ Agents
 
@@ -100,7 +101,10 @@ See the PR description for the final revision. Every run used isolated state and
   - every restart boundary (recorded, attempted, sent, created, linked), each ending with one remote item and one link;
   - two threads, and two `tj-listener` processes against a `gh` stand-in, each sending one create;
   - a lost reply with one matching item, held for explicit resolution without a second create;
-  - a denied write;
+  - a denied write, and a signed-out `gh` that sends nothing;
+  - a missing parent refused before anything is recorded, and an unreachable tracker during that check;
+  - a missing Azure credential reported before a request is recorded;
+  - Windows line endings keeping one request identity;
   - zero matches after time has passed, followed by confirmed absence and an authorized retry;
   - several candidates resolved explicitly, and two explicit request UUIDs for identical drafts;
   - another request's item never adopted;

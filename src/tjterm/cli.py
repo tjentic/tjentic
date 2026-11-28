@@ -9,6 +9,7 @@ from importlib.metadata import version
 from pathlib import Path
 from uuid import UUID
 
+from tjterm import standards
 from tjterm.errors import TjtermError
 from tjterm.sessions import claude
 from tjterm.sessions.codex import Session, connect, terminal
@@ -87,11 +88,12 @@ def recover(args: argparse.Namespace, command: Sequence[str], directory: Path) -
 def main(
     argv: Sequence[str] | None = None, *, codex_command: Sequence[str] | None = None
 ) -> int:
-    parser = argparse.ArgumentParser(prog="tj", description="TJ Term")
+    parser = argparse.ArgumentParser(prog="tj", description="TJentic")
     parser.add_argument(
         "--version", action="version", version=f"tj {version('tjterm')}"
     )
     commands = parser.add_subparsers(dest="command", required=True)
+    standards.add_command(commands)
     recovery = commands.add_parser(
         "recover", help="find a saved Codex conversation or resume its exact session"
     )
@@ -187,6 +189,9 @@ def main(
                 "--resume takes an exact session ID and cannot be combined with search"
             )
     try:
+        if args.command == "standards":
+            standards.run_sync(Path.cwd(), apply=args.apply, environment=os.environ)
+            return 0
         if args.command == "claude":
             return claude.launch(Host.CLAUDE.command(), args.resume, os.environ)
         if args.command == "codex":

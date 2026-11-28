@@ -797,7 +797,7 @@ fn an_unreachable_parent_check_records_and_sends_nothing() {
         matches!(error, CreateError::Check(CheckError::Unconfirmed { .. })),
         "{error}"
     );
-    assert_eq!(h.fake.creates(), 0);
+    assert_eq!(h.store.open_requests().unwrap().len(), 0);
 }
 
 /// An Azure CLI stand-in that cannot issue a token, as when nobody has run `az login`.
@@ -877,7 +877,7 @@ fn a_missing_azure_credential_is_reported_before_anything_is_recorded_or_sent() 
         "{error}"
     );
     assert!(error.contains("az login"), "{error}");
-    assert!(error.contains("Nothing was recorded or sent"), "{error}");
+    assert!(error.contains("Nothing was sent"), "{error}");
     let mut db =
         SqliteConnection::establish(state.join("workflows.sqlite3").to_str().unwrap()).unwrap();
     let recorded: i64 = dsl::sql::<BigInt>("SELECT count(*) FROM item_requests")

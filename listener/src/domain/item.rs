@@ -129,9 +129,10 @@ pub struct Draft {
 pub struct DuplicateFieldError(pub FieldName);
 
 impl Draft {
-    /// Describe an item; the destination's adapter checks fields and limits. Windows line endings
-    /// in the description become `\n`, so a request's identity does not depend on the platform or
-    /// the path that supplied the text.
+    /// Describe an item; the destination's adapter checks fields and limits. Carriage returns
+    /// ending a line of the description are dropped, so a request's identity does not depend on
+    /// the platform or the path that supplied the text. A stored draft is rebuilt here, so this
+    /// must leave already normalised text unchanged.
     pub fn new(
         title: Title,
         description: &str,
@@ -147,7 +148,11 @@ impl Draft {
         }
         Ok(Self {
             title,
-            description: description.replace("\r\n", "\n"),
+            description: description
+                .split('\n')
+                .map(|line| line.trim_end_matches('\r'))
+                .collect::<Vec<_>>()
+                .join("\n"),
             fields: collected,
             parent,
         })
@@ -556,14 +561,17 @@ mod tests {
         let text = |description: &str| {
             Draft::new(Title::parse("Fix").unwrap(), description, [], None).unwrap()
         };
-        let windows = text("one\r\ntwo\r\n");
-        assert_eq!(windows.description(), "one\ntwo\n");
-        assert_eq!(
-            RequestId::of(&destination(), &windows),
-            RequestId::of(&destination(), &text("one\ntwo\n"))
-        );
-        // A lone carriage return is text, not a line ending this normalises.
-        assert_eq!(text("a\rb").description(), "a\rb");
+        let unix = RequestId::of(&destination(), &text("one\ntwo\n"));
+        // Windows text, and Windows text through a pipe that translates `\n` again.
+        for windows in ["one\r\ntwo\r\n", "one\r\r\ntwo\r\r\n"] {
+            let draft = text(windows);
+            assert_eq!(draft.description(), "one\ntwo\n");
+            assert_eq!(RequestId::of(&destination(), &draft), unix);
+            // Rebuilding a stored draft leaves it unchanged.
+            assert_eq!(text(draft.description()), draft);
+        }
+        // A carriage return inside a line is text.
+        assert_eq!(text("a\rb\r").description(), "a\rb");
     }
 
     #[test]

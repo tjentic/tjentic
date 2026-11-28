@@ -147,10 +147,9 @@ fn guidance(error: CreateError) -> anyhow::Error {
         CreateError::Link { .. } => {
             Some("Repeat the same request to retry only the parent link.".to_owned())
         }
-        CreateError::Check(CheckError::Unconfirmed { .. } | CheckError::Credential { .. }) => Some(
-            "Nothing was recorded or sent; repeat the same request once the cause is fixed."
-                .to_owned(),
-        ),
+        CreateError::Check(CheckError::Unconfirmed { .. } | CheckError::Credential { .. }) => {
+            Some("Nothing was sent; repeat the same request once the cause is fixed.".to_owned())
+        }
         _ => None,
     };
     match hint {

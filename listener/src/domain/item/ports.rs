@@ -6,7 +6,8 @@ use thiserror::Error;
 use super::{Created, Destination, Draft, Request, RequestId};
 use crate::domain::tracker::Reference;
 
-/// The draft does not meet the destination's rules, so nothing was recorded or sent.
+/// The draft cannot be sent: it breaks the destination's rules, its parent is missing or
+/// unconfirmed, or no credential is available. Nothing was sent.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum CheckError {
     /// Declared fields are missing or have values the destination does not accept.
@@ -122,8 +123,9 @@ pub trait Tracker {
     /// Where this adapter creates items.
     fn destination(&self) -> &Destination;
 
-    /// Check the draft against the destination's declared fields and limits, before anything is
-    /// recorded or sent.
+    /// Check the draft against the destination's declared fields and limits before it is sent. It
+    /// may read the parent from the tracker and obtain a credential, so a request that cannot
+    /// succeed is refused before an attempt is recorded.
     fn check(&self, draft: &Draft) -> Result<(), CheckError>;
 
     /// Send one create request.

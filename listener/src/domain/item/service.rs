@@ -87,7 +87,8 @@ impl fmt::Display for Unresolved {
 /// An item request could not be completed.
 #[derive(Debug, Error)]
 pub enum CreateError {
-    /// The draft does not meet the destination's rules; nothing was recorded or sent.
+    /// The draft does not meet the destination's rules, or the tracker could not confirm its
+    /// parent or issue a credential; nothing was sent.
     #[error(transparent)]
     Check(#[from] CheckError),
     /// The caller reused a request ID for a different destination or draft.
@@ -141,9 +142,17 @@ pub fn create<R: Requests, T: Tracker>(
     request_id: Option<RequestId>,
     clock: &dyn Fn() -> DateTime<Utc>,
 ) -> Result<Outcome, CreateError> {
-    tracker.check(&draft)?;
     let destination = tracker.destination().clone();
     let id = request_id.unwrap_or_else(|| RequestId::of(&destination, &draft));
+    // The checks guard a send and can read from the tracker. A request already past its send
+    // repeats without them, so its recorded result needs neither the network nor a credential.
+    // A request recorded between this read and the lock was checked by its own caller.
+    let sent = requests
+        .request(id)?
+        .is_some_and(|request| !matches!(request.progress(), Progress::Requested { .. }));
+    if !sent {
+        tracker.check(&draft)?;
+    }
     let _guard = requests.exclusive()?;
     let (mut request, mut source) = match requests.request(id)? {
         Some(request) if request.destination() != &destination || request.draft() != &draft => {

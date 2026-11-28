@@ -62,6 +62,8 @@ struct Board {
     /// When set, each create reports that it started and waits to be released.
     gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
     now: Mutex<Option<DateTime<Utc>>>,
+    /// When set, the tracker cannot be asked to confirm a draft.
+    unreachable: std::sync::atomic::AtomicBool,
 }
 
 impl Board {
@@ -107,6 +109,12 @@ impl Tracker for Fake {
     }
 
     fn check(&self, draft: &Draft) -> Result<(), CheckError> {
+        if self.board.unreachable.load(Ordering::SeqCst) {
+            return Err(CheckError::Unconfirmed {
+                tracker: "Fake",
+                message: "unreachable".to_owned(),
+            });
+        }
         if draft.fields().is_empty() {
             Ok(())
         } else {
@@ -723,4 +731,35 @@ fn an_item_recorded_by_another_request_is_never_adopted() {
             .as_str(),
         "attempted"
     );
+}
+
+#[test]
+fn checks_guard_a_send_so_a_sent_request_repeats_without_the_tracker() {
+    let state = tempfile::tempdir().unwrap();
+    let board = Arc::new(Board::default());
+    board.replies.lock().unwrap().push_back(Reply::Deny);
+    let fake = Fake::new(&board);
+    let create = |title: &str| {
+        service::create(
+            &mut open(state.path()),
+            &fake,
+            draft(title, None),
+            None,
+            &|| at(0),
+        )
+    };
+    assert!(matches!(
+        create("Refused"),
+        Err(CreateError::NotCreated { .. })
+    ));
+    assert_eq!(create("Done").unwrap().source, Source::Created);
+    board.unreachable.store(true, Ordering::SeqCst);
+    // A refused request will be sent again, so it is checked again.
+    assert!(matches!(
+        create("Refused"),
+        Err(CreateError::Check(CheckError::Unconfirmed { .. }))
+    ));
+    // A completed one returns its recorded result without asking the tracker.
+    assert_eq!(create("Done").unwrap().source, Source::Recorded);
+    assert_eq!(board.creates.load(Ordering::SeqCst), 2);
 }

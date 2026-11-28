@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 
 from tjentic import standards
 from tjentic.errors import TjenticError
+from tjentic.hosts.claude.watch import options
 from tjentic.hosts.host import Host
 from tjentic.watch.native import Watch
 
@@ -55,7 +56,7 @@ def launch(
         [
             *command,
             *arguments(identity, resume=session_id is not None),
-            *(watch.claude_config(directory, identity) if watch else []),
+            *(options(watch, directory, identity) if watch else []),
         ],
         cwd=directory,
         env={

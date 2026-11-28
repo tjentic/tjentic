@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 
 from tjentic.errors import TjenticError
 from tjentic.hosts.host import Host
+from tjentic.hosts.terminal import NATIVE
 from tjentic.listener import listener_path
 from tjentic.sessions import claude
 from tjentic.sessions.codex import connect
@@ -227,74 +228,41 @@ async def open_recipient(
         f"TJ handoff {identity}\nItem: {name}\nWorktree: {root}\n\n"
         f"Assignment:\n{request['next_action']}"
     )
-    target = request["receiver"] or request["requested_thread"]
-    directory = root
-    if host is Host.CLAUDE:
-        recipient = UUID(target) if target else uuid4()
-        history = claude.transcript(root, recipient, environment)
-        resume = history.is_file()
-        if request["requested_thread"]:
-            saved = claude.saved_session(recipient, environment)
-            if worktree(saved.directory) != root:
-                raise TjenticError("The recipient is in a different worktree.")
-            directory, history, resume = saved.directory, saved.transcript, True
-        settings = lane.settings
-        arguments = [
-            *claude.arguments(recipient, resume=resume),
-            "--model",
-            settings.model,
-            "--effort",
-            settings.effort,
-            "--",
-            assignment,
-        ]
-    else:
-        async with connect(command, directory=root, environment=environment) as codex:
-            if target:
-                receiver = await codex.find(UUID(target), workflow=True)
-                directory = receiver.directory.resolve()
-                if worktree(directory) != root:
-                    raise TjenticError("The recipient is in a different worktree.")
-                await codex.acquire(receiver.id, directory)
-                model = lane.settings.model
-            else:
-                opened = await codex.create(
-                    root, lane.settings.model, effort=lane.settings.effort
-                )
-                receiver = opened.session
-                # Naming the empty thread makes it durable before the first model turn.
-                await codex.name(receiver.id, name[:64])
-                model = opened.settings.model
-            recipient = receiver.id
-            history = await codex.transcript(recipient)
-            launch = await codex.terminal_launch(
-                directory, model, lane.settings.effort, assignment, recipient
-            )
-        settings = launch.settings
-        arguments = list(launch.arguments)
+    watch = Watch(host, state, host.profile(environment), listener_path())
+    launch = await NATIVE[host].recipient(
+        command,
+        root,
+        name,
+        lane.settings,
+        assignment,
+        request["receiver"],
+        request["requested_thread"],
+        environment,
+        watch,
+    )
     with db:
-        record_launch(db, identity, lane, settings, str(recipient))
+        record_launch(db, identity, lane, launch.settings, str(launch.session))
         db.execute(
             "UPDATE transfers SET receiver=?,detail=? WHERE id=?",
             (
-                str(recipient),
+                str(launch.session),
                 "Waiting for the recipient to submit the assignment.",
                 identity,
             ),
         )
         db.execute(
             "INSERT OR REPLACE INTO recipient_launches VALUES(?,?,?,?,?)",
-            (identity, host.value, assignment, str(directory), str(history)),
+            (
+                identity,
+                host.value,
+                assignment,
+                str(launch.directory),
+                str(launch.transcript),
+            ),
         )
-    watch = Watch(host, state, host.profile(environment), listener_path())
-    options = (
-        watch.claude_config(directory, recipient)
-        if host is Host.CLAUDE
-        else watch.codex_config(directory)
-    )
     try:
         terminal.open_tab(
-            directory,
+            launch.directory,
             name[:64],
             [
                 sys.executable,
@@ -303,8 +271,7 @@ async def open_recipient(
                 str(state),
                 identity,
                 *command,
-                *options,
-                *arguments,
+                *launch.arguments,
             ],
             identity,
         )

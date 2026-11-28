@@ -1,0 +1,63 @@
+import asyncio
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from uuid import UUID
+
+from tjentic.errors import TjenticError
+from tjentic.hosts.codex.watch import options
+from tjentic.sessions import codex
+from tjentic.sessions.launch import ModelSettings, RecipientLaunch
+from tjentic.watch.native import Watch
+from tjentic.workflows.checks import worktree
+
+
+def launch(
+    command: Sequence[str],
+    session_id: UUID | None,
+    environment: Mapping[str, str],
+    *,
+    watch: Watch,
+) -> int:
+    return asyncio.run(codex.terminal(command, session_id, environment, watch=watch))
+
+
+async def recipient(
+    command: Sequence[str],
+    root: Path,
+    name: str,
+    settings: ModelSettings,
+    assignment: str,
+    receiver: str | None,
+    requested: str | None,
+    environment: Mapping[str, str],
+    watch: Watch,
+) -> RecipientLaunch:
+    target = receiver or requested
+    directory = root
+    async with codex.connect(
+        command, directory=root, environment=environment
+    ) as client:
+        if target:
+            session = await client.find(UUID(target), workflow=True)
+            directory = session.directory.resolve()
+            if worktree(directory) != root:
+                raise TjenticError("The recipient is in a different worktree.")
+            await client.acquire(session.id, directory)
+            model = settings.model
+        else:
+            opened = await client.create(root, settings.model, effort=settings.effort)
+            session = opened.session
+            # An empty Codex thread becomes durable when it receives a name.
+            await client.name(session.id, name[:64])
+            model = opened.settings.model
+        history = await client.transcript(session.id)
+        invocation = await client.terminal_launch(
+            directory, model, settings.effort, assignment, session.id
+        )
+    return RecipientLaunch(
+        session.id,
+        directory,
+        history,
+        invocation.settings,
+        (*options(watch, directory), *invocation.arguments),
+    )

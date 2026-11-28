@@ -15,7 +15,9 @@ from uuid import UUID
 
 from tjentic import standards
 from tjentic.errors import TjenticError
+from tjentic.hosts.codex.watch import options
 from tjentic.hosts.host import Host
+from tjentic.sessions.launch import ModelSettings as ModelSettings
 from tjentic.watch.native import Watch
 from tjentic.workspaces import Workspace
 
@@ -31,12 +33,6 @@ class Model(StrEnum):
         if match is None:
             return None
         return tuple(int(part) for part in match[1].split("."))
-
-
-@dataclass(frozen=True, slots=True)
-class ModelSettings:
-    model: Model | str
-    effort: str
 
 
 @dataclass(frozen=True)
@@ -593,7 +589,7 @@ async def terminal(
     if identity is not None:
         args.append(str(identity))
     if watch is not None:
-        args = [*watch.codex_config(directory), *args]
+        args = [*options(watch, directory), *args]
     process = await asyncio.create_subprocess_exec(
         *command, *args, cwd=directory, env={**environment, "TJ_HOST": Host.CODEX}
     )

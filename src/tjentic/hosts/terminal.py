@@ -1,0 +1,39 @@
+"""Select the session host for a managed launch or a terminal handoff."""
+
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Protocol
+from uuid import UUID
+
+from tjentic.hosts.claude import terminal as claude
+from tjentic.hosts.codex import terminal as codex
+from tjentic.hosts.host import Host
+from tjentic.sessions.launch import ModelSettings, RecipientLaunch
+from tjentic.watch.native import Watch
+
+
+class Terminal(Protocol):
+    def launch(
+        self,
+        command: Sequence[str],
+        session_id: UUID | None,
+        environment: Mapping[str, str],
+        *,
+        watch: Watch,
+    ) -> int: ...
+
+    async def recipient(
+        self,
+        command: Sequence[str],
+        root: Path,
+        name: str,
+        settings: ModelSettings,
+        assignment: str,
+        receiver: str | None,
+        requested: str | None,
+        environment: Mapping[str, str],
+        watch: Watch,
+    ) -> RecipientLaunch: ...
+
+
+NATIVE: Mapping[Host, Terminal] = {Host.CLAUDE: claude, Host.CODEX: codex}

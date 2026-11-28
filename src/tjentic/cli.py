@@ -12,9 +12,9 @@ from uuid import UUID
 from tjentic import standards
 from tjentic.errors import TjenticError
 from tjentic.hosts.host import Host
+from tjentic.hosts.terminal import NATIVE
 from tjentic.listener import listener_path
-from tjentic.sessions import claude
-from tjentic.sessions.codex import Session, connect, terminal
+from tjentic.sessions.codex import Session, connect
 from tjentic.watch.native import Watch
 from tjentic.workspaces import Workspace
 
@@ -225,6 +225,7 @@ def main(
             state = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state"
             config = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
         workflow_state = _product_file(Path(state), "workflows.sqlite3").parent
+        overrides: dict[Host, Sequence[str] | None] = {Host.CODEX: codex_command}
         if args.command in {"codex", "claude", "watch"}:
             owner = None
             if args.command == "watch":
@@ -256,17 +257,11 @@ def main(
                     *(["--once"] if args.once else []),
                 )
                 return 0
-            if host == Host.CLAUDE:
-                return claude.launch(
-                    host.command(), args.resume, os.environ, watch=watch
-                )
-            return asyncio.run(
-                terminal(
-                    codex_command or host.command(),
-                    args.resume,
-                    os.environ,
-                    watch=watch,
-                )
+            return NATIVE[host].launch(
+                overrides.get(host) or host.command(),
+                args.resume,
+                os.environ,
+                watch=watch,
             )
         if args.command in {"workflow", "handoff"}:
             import sqlite3
@@ -316,7 +311,7 @@ def main(
                     return asyncio.run(
                         handoff(
                             args,
-                            codex_command if host is Host.CODEX else None,
+                            overrides.get(host) if host is not None else None,
                             workflow_state,
                             caller or (str(args.sender) if args.sender else None),
                             lanes,

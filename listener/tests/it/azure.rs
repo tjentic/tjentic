@@ -619,6 +619,19 @@ fn a_lost_reply_reports_the_azure_item_for_explicit_resolution() {
 }
 
 #[test]
+fn an_azure_accepted_operation_id_does_not_identify_a_created_work_item() {
+    let mut h = Harness::new();
+    h.fake.plan_create(Plan::Reply(202, r#"{"id":777}"#));
+    for _ in 0..2 {
+        assert!(matches!(
+            h.create(good(None)),
+            Err(CreateError::Unresolved { .. })
+        ));
+    }
+    assert_eq!((h.fake.creates(), h.fake.items()), (1, 0));
+}
+
+#[test]
 fn an_azure_server_error_stays_unresolved_until_absence_is_confirmed() {
     let mut h = Harness::new();
     h.fake

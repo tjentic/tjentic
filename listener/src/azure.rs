@@ -440,7 +440,7 @@ impl Tracker for Boards {
         let reply = self
             .call(Method::POST, &url, Some((PATCH, body)))
             .map_err(Failure::into_send)?;
-        if !reply.ok() {
+        if reply.status != 200 {
             return Err(reply.into_send());
         }
         let lost = |message: &str| SendError::Unknown {
@@ -829,12 +829,12 @@ impl Reply {
     }
 }
 
-/// How a failed create reply classifies: only a server error can have created the item.
+/// Classify a create response that did not return the documented work item receipt.
 fn send_error(status: u16, message: String) -> SendError {
     let tracker = TRACKER;
     match status {
         203 | 401 | 403 => SendError::Denied { tracker, message },
-        300..=499 => SendError::Refused { tracker, message },
+        400..=499 if status != 408 => SendError::Refused { tracker, message },
         _ => SendError::Unknown { tracker, message },
     }
 }
@@ -1259,10 +1259,10 @@ mod tests {
         for status in [203, 401, 403] {
             assert_eq!(class(status), "denied", "{status}");
         }
-        for status in [302, 400, 404, 409, 412, 422, 429, 418] {
+        for status in [400, 404, 409, 412, 422, 429, 418] {
             assert_eq!(class(status), "refused", "{status}");
         }
-        for status in [500, 502, 503, 504] {
+        for status in [202, 204, 302, 408, 500, 502, 503, 504] {
             assert_eq!(class(status), "unknown", "{status}");
         }
         assert!(success(200) && success(201) && success(204));

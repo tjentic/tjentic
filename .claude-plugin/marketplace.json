@@ -4,6 +4,14 @@
   "description": "Contributor plugins selected by the TJentic project.",
   "plugins": [
     {
+      "name": "agent",
+      "source": {
+        "source": "url",
+        "url": "https://github.com/tjentic/agent-standards.git",
+        "sha": "c1c087c8e2fb4c8d6da12a86213957db4f57da66"
+      }
+    },
+    {
       "name": "python",
       "source": {
         "source": "url",

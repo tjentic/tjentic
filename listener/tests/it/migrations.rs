@@ -32,6 +32,84 @@ fn version(db: &Connection) -> i64 {
 }
 
 #[test]
+fn an_unversioned_workflow_database_can_be_restored_after_concurrent_first_use() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let db = sql(root);
+    db.execute_batch(include_str!("../../../src/tjentic/workflows/schema.sql"))
+        .unwrap();
+    db.execute(
+        "INSERT INTO deliveries(id, thread, directory, prompt) VALUES('receipt', ?1, '/w', 'review')",
+        [THREAD],
+    )
+    .unwrap();
+    assert_eq!(version(&db), 0);
+    thread::scope(|scope| {
+        let a = scope.spawn(|| init(root));
+        let b = scope.spawn(|| init(root));
+        assert!(a.join().unwrap().status.success());
+        assert!(b.join().unwrap().status.success());
+    });
+    assert_eq!(version(&db), 3);
+    let saved = Connection::open_with_flags(
+        root.join("workflows.sqlite3.v0.bak"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    assert_eq!(version(&saved), 0);
+    assert_eq!(
+        saved
+            .query_row(
+                "SELECT prompt FROM deliveries WHERE id='receipt'",
+                [],
+                |row| row.get::<_, String>(0)
+            )
+            .unwrap(),
+        "review"
+    );
+}
+
+#[test]
+fn an_outstanding_legacy_writer_must_finish_before_the_upgrade_can_take_its_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut db = sql(root);
+    db.execute_batch(include_str!("../../../src/tjentic/workflows/schema.sql"))
+        .unwrap();
+    let pending = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    pending.execute(
+        "INSERT INTO deliveries(id, thread, directory, prompt) VALUES('latest', ?1, '/w', 'finish')",
+        [THREAD],
+    ).unwrap();
+    // The old Python writer only holds SQLite's lock. Let the upgrader time out on it.
+    assert!(!init(root).status.success());
+    assert!(!root.join("workflows.sqlite3.v0.bak").exists());
+    pending.commit().unwrap();
+    assert_eq!(version(&db), 0);
+    assert!(init(root).status.success());
+    let saved = Connection::open(root.join("workflows.sqlite3.v0.bak")).unwrap();
+    assert_eq!(
+        saved
+            .query_row(
+                "SELECT thread FROM deliveries WHERE id='latest'",
+                [],
+                |row| row.get::<_, String>(0)
+            )
+            .unwrap(),
+        THREAD
+    );
+}
+
+#[test]
+fn a_new_database_needs_no_version_zero_backup() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(init(tmp.path()).status.success());
+    assert!(!tmp.path().join("workflows.sqlite3.v0.bak").exists());
+}
+
+#[test]
 fn simultaneous_upgrade_preserves_v1_bindings_and_quarantines_an_unknown_delivery() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

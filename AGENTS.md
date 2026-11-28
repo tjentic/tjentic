@@ -10,6 +10,8 @@ For migration work, start with the [current checkpoint](plans/migration/PLAN.md#
 
 ## Verify a contribution
 
+Keep shared fixes and project configuration in Git. When a change requires machine setup, ship the steps through the repo’s installer (`install.sh` on Unix and `install.ps1` on Windows). Verify from a fresh clone with a clean user profile.
+
 Run the checks from the TJentic checkout.
 
 ```sh

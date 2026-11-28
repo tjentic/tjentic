@@ -3,6 +3,7 @@ import json
 import logging
 import re
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import AsyncIterator, Mapping, Sequence
@@ -518,8 +519,12 @@ async def terminal(
                     if "already has an active writer" not in str(error):
                         raise
                     session = await codex.find(identity, workflow=True)
-                    if held.managed_until is None or (
-                        session.updated_at > held.managed_until + _CLOCK_SLACK
+                    if (
+                        # On Windows the listener cannot reliably identify a plain
+                        # Codex terminal that re-opened this thread without a turn.
+                        sys.platform == "win32"
+                        or held.managed_until is None
+                        or session.updated_at > held.managed_until + _CLOCK_SLACK
                     ):
                         # Codex 0.172 never submits from a TUI attached with TJ's
                         # options to a thread another client loaded without them,

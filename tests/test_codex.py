@@ -94,9 +94,7 @@ def test_missing_codex_terminal_after_successful_preflight_ends_as_not_started(
     monkeypatch.chdir(tmp_path)
     server = MagicMock()
     client = server.return_value.__aenter__.return_value
-    client.request = AsyncMock(
-        side_effect=[{"data": [], "nextCursor": None}, {"config": {}}]
-    )
+    client.request = AsyncMock(return_value={"config": {}})
     monkeypatch.setattr(codex, "connect", server)
     watch = Watch(
         Host.CODEX, tmp_path / "state", private_state / "codex", listener_path()
@@ -105,6 +103,7 @@ def test_missing_codex_terminal_after_successful_preflight_ends_as_not_started(
         asyncio.run(
             codex.terminal([str(tmp_path / "missing-codex")], None, {}, watch=watch)
         )
+    client.request.assert_awaited_once_with("config/read", {"cwd": str(tmp_path)})
     with sqlite3.connect(watch.state / "workflows.sqlite3") as db:
         assert db.execute("SELECT end_reason FROM launches").fetchall() == [
             ("not-started",)

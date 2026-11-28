@@ -5,10 +5,13 @@ from uuid import UUID
 
 from tjentic.errors import TjenticError
 from tjentic.hosts.codex.watch import options
+from tjentic.hosts.host import Host
 from tjentic.sessions import codex
 from tjentic.sessions.launch import ModelSettings, RecipientLaunch
 from tjentic.watch.native import Watch
 from tjentic.workflows.checks import worktree
+
+HOST = Host.CODEX
 
 
 def launch(

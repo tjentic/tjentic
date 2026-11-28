@@ -105,6 +105,12 @@ def recover(
     return result.returncode if result.returncode >= 0 else 128 - result.returncode
 
 
+def _command_override(
+    host: Host | None, codex_command: Sequence[str] | None
+) -> Sequence[str] | None:
+    return codex_command if host is Host.CODEX else None
+
+
 def main(
     argv: Sequence[str] | None = None, *, codex_command: Sequence[str] | None = None
 ) -> int:
@@ -225,7 +231,6 @@ def main(
             state = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state"
             config = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
         workflow_state = _product_file(Path(state), "workflows.sqlite3").parent
-        overrides: dict[Host, Sequence[str] | None] = {Host.CODEX: codex_command}
         if args.command in {"codex", "claude", "watch"}:
             owner = None
             if args.command == "watch":
@@ -258,7 +263,7 @@ def main(
                 )
                 return 0
             return NATIVE[host].launch(
-                overrides.get(host) or host.command(),
+                _command_override(host, codex_command) or host.command(),
                 args.resume,
                 os.environ,
                 watch=watch,
@@ -311,7 +316,7 @@ def main(
                     return asyncio.run(
                         handoff(
                             args,
-                            overrides.get(host) if host is not None else None,
+                            _command_override(host, codex_command),
                             workflow_state,
                             caller or (str(args.sender) if args.sender else None),
                             lanes,

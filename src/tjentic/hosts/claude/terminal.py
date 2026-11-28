@@ -4,11 +4,14 @@ from uuid import UUID, uuid4
 
 from tjentic.errors import TjenticError
 from tjentic.hosts.claude.watch import options
+from tjentic.hosts.host import Host
 from tjentic.sessions import claude
 from tjentic.sessions.claude import launch as launch
 from tjentic.sessions.launch import ModelSettings, RecipientLaunch
 from tjentic.watch.native import Watch
 from tjentic.workflows.checks import worktree
+
+HOST = Host.CLAUDE
 
 
 async def recipient(

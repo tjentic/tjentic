@@ -13,6 +13,8 @@ from tjentic.watch.native import Watch
 
 
 class Terminal(Protocol):
+    HOST: Host
+
     def launch(
         self,
         command: Sequence[str],
@@ -36,4 +38,5 @@ class Terminal(Protocol):
     ) -> RecipientLaunch: ...
 
 
-NATIVE: Mapping[Host, Terminal] = {Host.CLAUDE: claude, Host.CODEX: codex}
+_TERMINALS: tuple[Terminal, ...] = (claude, codex)
+NATIVE: Mapping[Host, Terminal] = {adapter.HOST: adapter for adapter in _TERMINALS}

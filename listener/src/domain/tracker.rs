@@ -325,6 +325,7 @@ impl fmt::Display for Reference {
 
 fn parse_url(url: &Url) -> Result<Reference, ParseError> {
     let segments: Vec<&str> = url.path().split('/').filter(|s| !s.is_empty()).collect();
+    let azure_cloud = url.scheme() == "https" && url.port().is_none();
     match (url.host_str().unwrap_or_default(), segments.as_slice()) {
         ("github.com", [owner, repo, "issues" | "pull", id, ..]) => {
             Reference::new(Provider::GITHUB, &format!("github.com/{owner}/{repo}"), id)
@@ -332,8 +333,15 @@ fn parse_url(url: &Url) -> Result<Reference, ParseError> {
         (
             "dev.azure.com",
             [org, "_workitems", "edit", id, ..] | [org, _, "_workitems", "edit", id, ..],
-        ) => Reference::new(Provider::AZURE_DEVOPS, &format!("dev.azure.com/{org}"), id),
-        (host, [.., "_workitems", "edit", id]) if host.ends_with(".visualstudio.com") => {
+        ) if azure_cloud => {
+            Reference::new(Provider::AZURE_DEVOPS, &format!("dev.azure.com/{org}"), id)
+        }
+        (host, [.., "_workitems", "edit", id])
+            if azure_cloud
+                && host
+                    .strip_suffix(".visualstudio.com")
+                    .is_some_and(|org| !org.is_empty() && !org.contains('.')) =>
+        {
             let org = host.trim_end_matches(".visualstudio.com");
             Reference::new(Provider::AZURE_DEVOPS, &format!("dev.azure.com/{org}"), id)
         }
@@ -469,6 +477,14 @@ mod tests {
                 "azure-devops:dev.azure.com/contoso:42"
             );
         }
+        let custom_port = "https://dev.azure.com:8443/Contoso/Project/_workitems/edit/42";
+        assert_eq!(
+            Reference::parse(custom_port, None)
+                .unwrap()
+                .provider()
+                .as_str(),
+            Provider::URL
+        );
         for other in [
             "https://other.example:8443/tfs/Contoso",
             "https://tfs.example/tfs/Contoso",

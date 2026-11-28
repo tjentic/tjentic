@@ -190,7 +190,9 @@ def main(
             )
     try:
         if args.command == "plugins":
-            standards.run_sync(Path.cwd(), apply=args.apply, environment=os.environ)
+            standards.run_sync(
+                Path.cwd(), apply=not args.dry_run, environment=os.environ
+            )
             return 0
         if args.command == "claude":
             return claude.launch(Host.CLAUDE.command(), args.resume, os.environ)

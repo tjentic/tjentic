@@ -304,7 +304,9 @@ impl Tracker for Issues {
             });
         }
         if let Some(parent) = draft.parent()
-            && (parent.provider().as_str() != Provider::GITHUB || located(parent).is_none())
+            && (parent.provider().as_str() != Provider::GITHUB
+                || located(parent)
+                    .is_none_or(|(owner, _, _)| !self.owner.eq_ignore_ascii_case(owner)))
         {
             return Err(CheckError::Parent {
                 tracker: TRACKER,
@@ -530,9 +532,13 @@ mod tests {
             issues.check(&draft(vec![], Some("github:github.com/paper/bad?name:1"))),
             Err(CheckError::Parent { .. })
         ));
+        assert!(matches!(
+            issues.check(&draft(vec![], Some("github:github.com/another/other:1"))),
+            Err(CheckError::Parent { .. })
+        ));
         assert!(
             issues
-                .check(&draft(vec![], Some("github:github.com/paper/other:1")))
+                .check(&draft(vec![], Some("github:github.com/PAPER/other:1")))
                 .is_ok()
         );
     }

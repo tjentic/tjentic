@@ -442,6 +442,36 @@ def verify(
     for racer in racers:
         leave(racer)
 
+    # Closing a tab hangs up its TJ launcher. Codex's daemon keeps the thread with TJ's
+    # options, and TJ reattaches to what its own terminal left.
+    managed_session = sessions["managed codex"]
+    tab = open_terminal(
+        "tj", ["recover", "--resume", managed_session.id], elsewhere, env
+    )
+    ask(tab, codex, server, "Orders: before closing the tab.")
+    tab.close(force=False)
+    shown = tj(elsewhere, env, "sessions", "show", f"codex:{managed_session.id}")
+    if json.loads(shown.stdout)["session"]["end_reason"] != "closed":
+        raise AssertionError(f"closing the tab left the launch open: {shown.stdout}")
+    again = open_terminal(
+        "tj", ["recover", "--resume", managed_session.id], elsewhere, env
+    )
+    packet = ask(again, codex, server, "Orders: after closing the tab.")
+    check_resumed(managed_session, packet, rules[codex.name], env, elsewhere, logs)
+    print("closed tab: TJ recorded its end and reattached to the loaded thread")
+    leave(again)
+
+    # A plain `codex resume` holding the session is refused, not joined.
+    beside = open_terminal(
+        "codex", ["resume", managed_session.id], managed_session.directory, env
+    )
+    beside.expect_exact(codex.prompt_marker, timeout=90)
+    joined = tj(elsewhere, env, "recover", "--resume", managed_session.id)
+    if not joined.returncode or "already open in process" not in joined.stderr:
+        raise AssertionError(f"resume beside a plain codex resume: {joined.stderr}")
+    print(f"plain codex resume holding the session refused: {joined.stderr.strip()}")
+    leave(beside)
+
     # A native Codex session still held by Codex after an ordinary exit is refused.
     before = {str(row["id"]) for row in listing(elsewhere, env, "--all")}
     loaded = open_terminal("codex", [], inventory, env)

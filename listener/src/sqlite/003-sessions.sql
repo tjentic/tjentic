@@ -37,6 +37,8 @@ CREATE TABLE launches(
     session INTEGER REFERENCES sessions(id),
     closing_requested_at TEXT, ended_at TEXT, end_reason TEXT,
     open INTEGER NOT NULL DEFAULT 0 CHECK(open IN (0,1)),
+    -- Launches imported from TJ Agents ran its hosts with its own options, not TJentic's.
+    origin TEXT NOT NULL DEFAULT 'tjentic' CHECK(origin IN ('tjentic','agent-store')),
     CHECK((ended_at IS NULL) = (end_reason IS NULL)),
     CHECK(closing_requested_at IS NULL OR ended_at IS NULL)
 );

@@ -44,7 +44,7 @@ The Python `Codex.search`, `Workspace` and raw `codex resume --no-daemon` path w
 ## Native behavior found while proving recovery
 
 - **Claude keeps a resumed session's original system prompt.** Claude Code 2.1.332 ignored `--append-system-prompt` when resuming a conversation started without it, so a natively started session resumed by TJ lacked TJ's handoff instructions. TJ now supplies them as the `tj_watch` server's MCP `instructions`, which every start reads. One copy arrives on a new session, a TJ-started resume and a native resume.
-- **Codex hangs a terminal attached with `-c` options to a thread another client loaded.** In Codex 0.172.0, after a plain `codex` terminal exits, its daemon keeps the thread loaded. A resume with any `-c` option then accepts input but never submits, while `--cd` alone works. TJ needs `-c` to add its tool. When Codex reports another writer, TJ attaches only if the last TJ terminal that actually ran the session has ended and Codex has not updated the thread since (`managed_until`). Otherwise it refuses with instructions instead of hanging, and that refusal holds on every retry because a launch refused before its host started ends as `not-started` and never counts. A new `tj codex` thread is bound when its terminal exits, and only a thread that was absent from that directory's listing before launch and was created afterwards is bound. After a restart, or `codex app-server daemon restart`, the resume works. A native terminal that reopened a TJ session without changing it is the remaining case this rule cannot see.
+- **Codex hangs a terminal attached with `-c` options to a thread another client loaded.** In Codex 0.172.0, after a plain `codex` terminal exits, its daemon keeps the thread loaded. A resume with any `-c` option then accepts input but never submits, while `--cd` alone works. TJ needs `-c` to add its tool. When Codex reports another writer, TJ attaches only if the last TJ terminal that actually ran the session has ended and Codex has not updated the thread since (`managed_until`). Otherwise it refuses with instructions instead of hanging, and that refusal holds on every retry because a launch refused before its host started ends as `not-started` and never counts. A launch imported from TJ Agents, or ended by hand, never counts. Closing a TJ tab hangs up the launcher, which still records its end as `closed` (SIGHUP, SIGTERM and, untested, Windows SIGBREAK), so the next resume reattaches. A running Codex process whose command line names the session, such as a plain `codex resume <id>`, is refused by process inspection before anything starts. A new `tj codex` thread is bound when its terminal exits, and only a thread that was absent from that directory's listing before launch and was created afterwards is bound. After a restart, or `codex app-server daemon restart`, the resume works.
 - **Trust stays with each host.** TJ writes no trust record. With trust revoked, Claude resumed without asking and the record stayed revoked. Codex's own `codex resume` re-trusted the directory, with or without TJ. TJ's writer check alone left it untrusted.
 
 ## Incidents and their regression tests
@@ -76,7 +76,17 @@ An L2 review (Opus, xhigh) of the first pushed revision found one blocker and fo
 | Exact lookup ignored Codex threads created through the app server or `exec` (handoffs, workflows) | `sourceKinds` on `find`. `threads_created_through_the_app_server_resolve_exactly` |
 | A new terminal could bind another terminal's thread | Directory snapshot before launch; bind only a new thread created after it. `test_new_codex_terminal_records_only_the_thread_it_created` |
 | `import --dry-run` upgraded the real file | The dry run imports into a migrated in-memory copy. `a_dry_run_leaves_the_workflow_database_untouched` |
-| Minor: zero start time read as stopped on Windows; one vanished transcript or a broken Codex failed a listing | Zero is unknown; a vanished transcript is skipped; Codex errors are reported and Claude results still listed |
+| Minor: zero start time read as stopped on Windows; one vanished transcript or a broken Codex failed a listing | Zero is unknown; a vanished transcript is skipped; Codex errors are reported and Claude results still listed. `recovery_lists_claude_when_codex_history_is_unavailable` |
+
+The reviewer then verified those fixes, confirmed that each new test fails on the earlier code, and found one more important regression and four gaps:
+
+| Finding | Resolution |
+| --- | --- |
+| Closing a `tj codex` tab killed the launcher before it recorded its end, so the next resume was refused | The launcher ends the launch on hang-up or terminate. `test_closing_the_tab_still_records_that_the_terminal_ran`; native harness closes a tab and reattaches with the daemon running |
+| A plain `codex resume` that sends nothing could sit beside a TJ terminal | Process inspection refuses it. `a_plain_codex_terminal_resuming_the_session_is_refused`; native harness |
+| Imported launches, the legacy `not_started` spelling or a hand-ended launch could count as TJ managing a session | Launch `origin`; both spellings excluded; `--reason` required. `imported_launches_never_count_as_tj_managing_a_session` |
+| One malformed thread blocked `tj codex` | Skipped before launch |
+| A new terminal that sends nothing could still bind a plain `codex` thread created at the same moment in the same directory | Not fixed: Codex records no marker of the client that created a thread. Recorded below |
 
 ## Data migration rehearsal
 
@@ -95,13 +105,14 @@ Automated tests reproduce both formats (`listener/tests/it/import.rs`). No live 
 2. Kill every TJ, Codex and Claude process and the Codex daemon.
 3. From an unrelated directory, find all three with `tj recover --all`, by phrase, and by project scope.
 4. Resume each with `tj recover --resume`. The first model request must name the original directory, offer `watch_pull_request`, carry TJ's handoff instructions, and contain every selected standard. A project without a selection must contain none.
-5. Refuse a duplicate resume of each, one of two concurrent resumes, a Claude session open outside TJ, a native Codex session Codex still holds, and a deleted worktree, each before anything starts.
+5. Refuse a duplicate resume of each, one of two concurrent resumes, a Claude session open outside TJ, a plain `codex resume` holding a session, a native Codex session Codex still holds, and a deleted worktree, each before anything starts. Close a TJ tab and reattach while Codex's daemon still holds the thread.
 6. Revoke trust and resume again. TJ must not grant trust itself.
 
-On Arch Linux, with Codex 0.172.0 and Claude Code 2.1.332, every step passed (exit 0) at `ce26857` and again on the reviewed build. The CI job passed the same run on Ubuntu with Claude Code 2.1.296. Windows native recovery is unverified, because the harness needs a POSIX terminal. Rust and Python tests run on Windows in CI. Acceptance on Windows means the same six steps under ConPTY with a Windows profile.
+On Arch Linux, with Codex 0.172.0 and Claude Code 2.1.332, every step passed (exit 0) at `ce26857` and again on each reviewed build. The CI job passed the same run on Ubuntu with Claude Code 2.1.296. Windows native recovery is unverified, because the harness needs a POSIX terminal. Rust and Python tests run on Windows in CI. Acceptance on Windows means the same six steps under ConPTY with a Windows profile.
 
 ## Follow-ups
 
 - Handoff recipient tabs still build their own invocation in `tjentic.workflows.recipient` rather than using the lease. Converge them after the explicit `--host` handoff fix on `fix/handoff-destination-host` lands, which owns the recorded Codex-to-Claude handoff incident.
-- A new Codex session binds to its launch only when its terminal exits. A killed `tj codex` terminal leaves its thread unbound until its first resume.
+- A new Codex session binds to its launch only when its terminal exits. A killed `tj codex` terminal leaves its thread unbound until its first resume. If that terminal sent nothing while a plain `codex` in the same directory created a thread, the plain thread can be bound.
+- Codex sessions resumed from the interactive `/resume` picker of a plain `codex` are not visible to process inspection; Codex's own writer lock and the attach rule remain the guard.
 - Report the two native behaviors above upstream if they persist in newer Codex and Claude releases. Re-run the harness on each client update.

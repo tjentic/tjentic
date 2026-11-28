@@ -467,8 +467,9 @@ fn import_launches(
             .execute(
                 "INSERT INTO launches(launch_id,host,title,cwd,worktree,terminal_kind,terminal_id,
                     wrapper_pid,wrapper_started_at,reference,parent,created_at,session,
-                    closing_requested_at,ended_at,end_reason,open)
-                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(launch_id) DO NOTHING",
+                    closing_requested_at,ended_at,end_reason,open,origin)
+                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'agent-store')
+                 ON CONFLICT(launch_id) DO NOTHING",
                 params![
                     launch,
                     host,

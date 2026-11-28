@@ -16,7 +16,7 @@ const ITEM: &str = "https://github.com/paper/widget/issues/7";
 /// A disposable TJ state directory, native profiles and fixture processes.
 pub(crate) struct Bench {
     pub(crate) root: TempDir,
-    fixture: PathBuf,
+    pub(crate) fixture: PathBuf,
     children: Vec<Child>,
 }
 
@@ -367,7 +367,14 @@ fn ending_a_terminal_keeps_the_session_resumable_and_listed() {
     bench.transcript(CLAUDE, &work, "Fix the parser");
     let wrapper = bench.process();
     stdout(&bench.open("one", "claude", wrapper, CLAUDE));
-    let ended = bench.ok(&["sessions", "end", "--launch-id", "one"]);
+    let ended = bench.ok(&[
+        "sessions",
+        "end",
+        "--launch-id",
+        "one",
+        "--reason",
+        "closed",
+    ]);
     assert_eq!(ended["session"]["state"], "ended");
     let mut list = vec!["recover", "--all", "--json"];
     let profiles = bench.profiles();
@@ -466,7 +473,14 @@ fn claims_require_the_exact_active_binding_and_resist_competitors() {
             .contains("is owned by")
     );
     // Ending keeps ownership; only the owner releases it, even after the directory is gone.
-    bench.ok(&["sessions", "end", "--launch-id", "one"]);
+    bench.ok(&[
+        "sessions",
+        "end",
+        "--launch-id",
+        "one",
+        "--reason",
+        "closed",
+    ]);
     fs::remove_dir(&work).unwrap();
     bench.ok(&[
         "sessions",
@@ -611,7 +625,14 @@ fn a_new_codex_launch_binds_its_thread_once_known_and_later_resumes_as_managed()
         CODEX,
     ]);
     assert_eq!(bound["session"]["launch_id"], "fresh");
-    bench.ok(&["sessions", "end", "--launch-id", "fresh"]);
+    bench.ok(&[
+        "sessions",
+        "end",
+        "--launch-id",
+        "fresh",
+        "--reason",
+        "closed",
+    ]);
     // Binding is idempotent, and the session never moves to another launch this way.
     bench.ok(&[
         "sessions",
@@ -658,7 +679,14 @@ fn only_a_terminal_that_ran_its_host_counts_as_managing_the_session() {
     ]);
     let refused = stdout(&bench.open("second", "codex", wrapper, CODEX));
     assert_eq!(refused["managed_until"], Value::Null);
-    bench.ok(&["sessions", "end", "--launch-id", "second"]);
+    bench.ok(&[
+        "sessions",
+        "end",
+        "--launch-id",
+        "second",
+        "--reason",
+        "closed",
+    ]);
     let ran = stdout(&bench.open("third", "codex", wrapper, CODEX));
     let ended = bench.ok(&["sessions", "show", &format!("codex:{CODEX}")]);
     assert!(ran["managed_until"].is_string(), "{ran}");
@@ -674,4 +702,96 @@ fn threads_created_through_the_app_server_resolve_exactly() {
     let wrapper = bench.process();
     let opened = stdout(&bench.open("one", "codex", wrapper, CODEX));
     assert_eq!(opened["directory"], json!(work));
+}
+
+#[test]
+fn a_plain_codex_terminal_resuming_the_session_is_refused() {
+    // Its own id, so the stand-in cannot hold a session another test resumes in parallel.
+    let held = "019a0000-0000-7000-8000-0000000c0de5";
+    let mut bench = Bench::new();
+    let work = workspace(&bench, "codex-work");
+    bench.thread(held, &work, "Native", 1_800_000_000);
+    // A stand-in for `codex resume <id>` started outside TJ.
+    let codex = bench.path(&executable("codex-stand-in"));
+    fs::copy(&bench.fixture, &codex).unwrap();
+    let mut native = Command::new(&codex)
+        .args(["wait", "resume", held])
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+    let wrapper = bench.process();
+    let refused = bench.open("one", "codex", wrapper, held);
+    assert!(
+        stderr(&refused).contains(&format!("already open in process {}", native.id())),
+        "{}",
+        stderr(&refused)
+    );
+    assert_eq!(bench.count("SELECT count(*) FROM launches"), 0);
+    native.kill().unwrap();
+    native.wait().unwrap();
+    stdout(&bench.open("one", "codex", wrapper, held));
+}
+
+#[test]
+fn imported_launches_never_count_as_tj_managing_a_session() {
+    let mut bench = Bench::new();
+    let work = workspace(&bench, "codex-work");
+    bench.thread(CODEX, &work, "Native", 1_800_000_000);
+    let wrapper = bench.process();
+    stdout(&bench.open("tj", "codex", wrapper, CODEX));
+    bench.ok(&[
+        "sessions",
+        "end",
+        "--launch-id",
+        "tj",
+        "--reason",
+        "not-started",
+    ]);
+    let db = bench.db();
+    db.execute(
+        "INSERT INTO launches(launch_id,host,cwd,wrapper_pid,wrapper_started_at,created_at,
+            session,ended_at,end_reason,origin)
+         SELECT 'legacy','codex',cwd,1,'2026-11-08T10:00:00Z','2026-11-08T10:00:00Z',id,
+            '2026-11-09T10:00:00Z','closed','agent-store' FROM sessions",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO launches(launch_id,host,cwd,wrapper_pid,wrapper_started_at,created_at,
+            session,ended_at,end_reason)
+         SELECT 'old-spelling','codex',cwd,1,'2026-11-08T10:00:00Z','2026-11-08T10:00:00Z',id,
+            '2026-11-10T10:00:00Z','not_started' FROM sessions",
+        [],
+    )
+    .unwrap();
+    let opened = stdout(&bench.open("next", "codex", wrapper, CODEX));
+    assert_eq!(opened["managed_until"], Value::Null);
+}
+
+#[test]
+fn recovery_lists_claude_when_codex_history_is_unavailable() {
+    let bench = Bench::new();
+    let work = workspace(&bench, "work");
+    bench.transcript(CLAUDE, &work, "Fix the parser");
+    let broken = json!([bench.path("missing-codex")]).to_string();
+    let claude_profile = bench.path("claude");
+    let output = bench.run(
+        bench.root.path(),
+        &[
+            "recover",
+            "--all",
+            "--json",
+            "--claude-profile",
+            claude_profile.to_str().unwrap(),
+            "--codex",
+            &broken,
+        ],
+    );
+    let rows = stdout(&output);
+    assert_eq!(rows[0]["id"], CLAUDE);
+    assert!(
+        stderr(&output).contains("Codex history is unavailable"),
+        "{}",
+        stderr(&output)
+    );
 }

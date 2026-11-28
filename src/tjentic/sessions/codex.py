@@ -601,7 +601,11 @@ async def _created_in(codex: Codex, directory: Path) -> dict[UUID, int]:
         raise TjenticError("Codex returned an invalid thread list.")
     created: dict[UUID, int] = {}
     for row in rows:
-        session = Session.from_thread(row)
+        try:
+            session = Session.from_thread(row)
+        except TjenticError:
+            # A malformed thread is not this terminal's and must not block the launch.
+            continue
         stamp = row.get("createdAt") if isinstance(row, dict) else None
         if session.directory == directory and type(stamp) is int:
             created[session.id] = stamp

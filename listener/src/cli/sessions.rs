@@ -98,11 +98,12 @@ pub(crate) enum Command {
         #[arg(long)]
         session: Uuid,
     },
-    /// Record that a launch's terminal finished.
+    /// Record that a launch's terminal finished: `closed` after its host ran, or
+    /// `not-started` when it was refused first.
     End {
         #[arg(long)]
         launch_id: String,
-        #[arg(long, default_value = "closed")]
+        #[arg(long)]
         reason: String,
     },
     /// Link a session to a tracker item, recording a native session found outside TJ.
@@ -339,6 +340,15 @@ pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<
             {
                 bail!(
                     "Claude session {} is already open in process {pid}.",
+                    handle.id()
+                );
+            }
+            if let Some(handle) = handle
+                && host == Host::Codex
+                && let Some(pid) = Table.codex_holding(handle.id(), wrapper_pid)?
+            {
+                bail!(
+                    "Codex session {} is already open in process {pid}.",
                     handle.id()
                 );
             }

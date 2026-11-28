@@ -2,11 +2,14 @@
 
 import json
 import os
-from collections.abc import Iterator, Mapping, Sequence
+import signal
+import threading
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from types import FrameType
 from uuid import UUID, uuid4
 
 from tjentic.hosts.host import Host
@@ -37,6 +40,33 @@ class Lease:
             str(session),
             capture=True,
         )
+
+
+type _Handler = Callable[[int, FrameType | None], object] | int | signal.Handlers | None
+
+
+def _leave(signum: int, frame: FrameType | None) -> None:
+    raise SystemExit(128 + signum)
+
+
+@contextmanager
+def _orderly_exit() -> Iterator[None]:
+    """Turn a closed tab or a terminate request into an exit that still ends the launch.
+
+    Otherwise the launch would look still open, and a later resume could not tell that
+    this terminal was what last held the session.
+    """
+    previous: dict[int, _Handler] = {}
+    if threading.current_thread() is threading.main_thread():
+        for name in ("SIGHUP", "SIGTERM", "SIGBREAK"):
+            number = getattr(signal, name, None)
+            if isinstance(number, int):
+                previous[number] = signal.signal(number, _leave)
+    try:
+        yield
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
 
 
 def profiles(environment: Mapping[str, str], codex: Sequence[str] | None) -> list[str]:
@@ -87,7 +117,8 @@ def lease(
         datetime.fromisoformat(until) if isinstance(until, str) else None,
     )
     try:
-        yield held
+        with _orderly_exit():
+            yield held
     finally:
         # A terminal refused before its host started must not count as managing it.
         reason = "closed" if held.started else "not-started"

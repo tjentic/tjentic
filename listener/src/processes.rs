@@ -1,5 +1,8 @@
+use std::collections::HashSet;
+
 use chrono::{DateTime, Utc};
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+use uuid::Uuid;
 
 use crate::domain::session::{ProcessTableError, Processes};
 
@@ -27,6 +30,55 @@ impl Processes for Table {
             return Ok(None);
         }
         started_at(process.start_time()).map(Some)
+    }
+}
+
+impl Table {
+    /// A running Codex process that names this session on its command line, such as a plain
+    /// `codex resume <id>`. TJ's own launcher, this process and their ancestors do not count.
+    pub fn codex_holding(&self, id: Uuid, launcher: u32) -> Result<Option<u32>, ProcessTableError> {
+        let mut system = System::new().map_err(|e| ProcessTableError(Box::new(e)))?;
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+        );
+        let mut ours = HashSet::new();
+        for start in [launcher, std::process::id()] {
+            let mut next = Some(Pid::from_u32(start));
+            while let Some(pid) = next {
+                if !ours.insert(pid) {
+                    break;
+                }
+                next = system.process(pid).and_then(sysinfo::Process::parent);
+            }
+        }
+        let session = id.to_string();
+        for (pid, process) in system.processes() {
+            if ours.contains(pid)
+                || matches!(
+                    process.status(),
+                    sysinfo::ProcessStatus::Zombie | sysinfo::ProcessStatus::Dead
+                )
+            {
+                continue;
+            }
+            let codex = process.name().to_string_lossy().contains("codex")
+                || process
+                    .cmd()
+                    .iter()
+                    .take(2)
+                    .any(|arg| arg.to_string_lossy().contains("codex"));
+            if codex
+                && process
+                    .cmd()
+                    .iter()
+                    .any(|arg| arg.to_string_lossy() == session)
+            {
+                return Ok(Some(pid.as_u32()));
+            }
+        }
+        Ok(None)
     }
 }
 

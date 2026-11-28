@@ -525,7 +525,7 @@ fn managed_until(db: &Connection, handle: Handle) -> Result<Option<DateTime<Utc>
         .query_row(
             "SELECT max(l.ended_at) FROM launches l JOIN sessions s ON s.id=l.session
              WHERE s.host=?1 AND s.native_id=?2 AND l.ended_at IS NOT NULL
-               AND l.end_reason != ?3",
+               AND l.origin='tjentic' AND l.end_reason NOT IN (?3, 'not_started')",
             params![handle.host().as_str(), handle.id().to_string(), NOT_STARTED],
             |r| r.get(0),
         )

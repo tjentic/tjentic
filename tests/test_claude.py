@@ -1,5 +1,6 @@
 import asyncio
 import json
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -257,3 +258,41 @@ def test_wrong_live_receipt_stops_the_child_and_releases_the_offer(
         assert row["state"] == "offered"
         assert "different worktree" in row["detail"]
         assert db.execute("SELECT 1 FROM recipient_launches").fetchone() is None
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGHUP"), reason="POSIX tab hang-up")
+def test_closing_the_tab_still_records_that_the_terminal_ran(
+    tmp_path: Path, private_state: Path
+) -> None:
+    recorded = tmp_path / "recorded"
+    recorded.mkdir()
+    state = tmp_path / "state"
+    # The host's terminal closes: the launcher receives SIGHUP while the host runs.
+    hang_up = (
+        "import os, signal, time; os.kill(os.getppid(), signal.SIGHUP); time.sleep(9)"
+    )
+    launcher = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from tjentic.hosts.host import Host\n"
+        "from tjentic.listener import listener_path\n"
+        "from tjentic.sessions.claude import launch\n"
+        "from tjentic.watch.native import Watch\n"
+        "state, profile = Path(sys.argv[1]), Path(sys.argv[2])\n"
+        "watch = Watch(Host.CLAUDE, state, profile, listener_path())\n"
+        "host = [sys.executable, '-c', sys.argv[3]]\n"
+        "launch(host, None, {'CLAUDE_CONFIG_DIR': sys.argv[2]}, watch=watch)\n"
+    )
+    profile = str(private_state / "claude")
+    result = subprocess.run(
+        [sys.executable, "-c", launcher, str(state), profile, hang_up],
+        cwd=recorded,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 128 + signal.SIGHUP, result.stderr
+    with sqlite3.connect(state / "workflows.sqlite3") as db:
+        ended = db.execute("SELECT end_reason FROM launches").fetchall()
+    assert ended == [("closed",)]

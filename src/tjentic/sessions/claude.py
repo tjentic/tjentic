@@ -1,6 +1,5 @@
 import asyncio
 import json
-import re
 import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -69,34 +68,44 @@ def launch(
     return result.returncode if result.returncode >= 0 else 128 - result.returncode
 
 
-def _projects(environment: Mapping[str, str]) -> Path:
-    config = Path(environment.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
-    return config.expanduser().resolve() / "projects"
-
-
-def transcript(directory: Path, identity: UUID, environment: Mapping[str, str]) -> Path:
-    project = re.sub(r"[^a-zA-Z0-9-]", "-", str(directory))
-    return _projects(environment) / project / f"{identity}.jsonl"
+def find_session(
+    projects: Path, identity: UUID, *, writing: bool = False
+) -> SavedSession | None:
+    # Claude owns its project directory names, including shortening long paths.
+    candidates = list(projects.glob(f"*/{identity}.jsonl"))
+    if not candidates:
+        return None
+    if len(candidates) > 1:
+        raise TjenticError(f"No unique saved Claude session matches {identity}.")
+    history = candidates[0]
+    try:
+        stream = history.open("rb")
+    except FileNotFoundError:
+        return None
+    with stream:
+        for line in stream:
+            if writing and not line.endswith(b"\n"):
+                break
+            try:
+                record: object = json.loads(line)
+            except (UnicodeDecodeError, ValueError):
+                continue
+            if not isinstance(record, dict) or record.get("sessionId") != str(identity):
+                continue
+            cwd = record.get("cwd")
+            if isinstance(cwd, str) and Path(cwd).is_absolute():
+                return SavedSession(Path(cwd).resolve(), history)
+    if writing:
+        # A live transcript can start with queue events before Claude records its cwd.
+        return None
+    raise TjenticError(f"No unique saved Claude session matches {identity}.")
 
 
 def saved_session(identity: UUID, environment: Mapping[str, str]) -> SavedSession:
-    candidates = list(_projects(environment).glob(f"*/{identity}.jsonl"))
-    if len(candidates) == 1:
-        history = candidates[0]
-        with history.open(encoding="utf-8") as stream:
-            for line in stream:
-                try:
-                    record: object = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(record, dict) or record.get("sessionId") != str(
-                    identity
-                ):
-                    continue
-                cwd = record.get("cwd")
-                if isinstance(cwd, str) and Path(cwd).is_absolute():
-                    return SavedSession(Path(cwd).resolve(), history)
-    raise TjenticError(f"No unique saved Claude session matches {identity}.")
+    session = find_session(Host.CLAUDE.profile(environment) / "projects", identity)
+    if session is None:
+        raise TjenticError(f"No unique saved Claude session matches {identity}.")
+    return session
 
 
 async def assess(

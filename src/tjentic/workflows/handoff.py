@@ -257,7 +257,7 @@ async def open_recipient(
                 host.value,
                 assignment,
                 str(launch.directory),
-                str(launch.transcript),
+                str(launch.history_location),
             ),
         )
     try:

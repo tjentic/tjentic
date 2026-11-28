@@ -14,6 +14,10 @@ from tjentic.workflows.checks import worktree
 HOST = Host.CODEX
 
 
+def history_path(location: Path, identity: UUID, root: Path) -> Path:
+    return location
+
+
 def launch(
     command: Sequence[str],
     session_id: UUID | None,

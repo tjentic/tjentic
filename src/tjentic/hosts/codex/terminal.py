@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from uuid import UUID
 
@@ -12,6 +12,19 @@ from tjentic.watch.native import Watch
 from tjentic.workflows.checks import worktree
 
 HOST = Host.CODEX
+
+
+async def session_directory(
+    identity: UUID,
+    root: Path,
+    command: Callable[[Host], Sequence[str]],
+    environment: Mapping[str, str],
+) -> Path:
+    async with codex.connect(
+        command(HOST), directory=root, environment=environment
+    ) as client:
+        session = await client.find(identity, workflow=True)
+        return session.directory.resolve()
 
 
 def history_path(location: Path, identity: UUID, root: Path) -> Path:
@@ -57,6 +70,7 @@ async def recipient(
             # An empty Codex thread becomes durable when it receives a name.
             await client.name(session.id, name[:64])
             model = opened.settings.model
+        await client.inject_handoff(session.id)
         history = await client.transcript(session.id)
         invocation = await client.terminal_launch(
             directory, model, settings.effort, assignment, session.id

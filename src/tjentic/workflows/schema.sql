@@ -24,7 +24,8 @@ CREATE TABLE IF NOT EXISTS transfers(
     sender TEXT NOT NULL, requested_thread TEXT, receiver TEXT,
     next_action TEXT NOT NULL,
     state TEXT NOT NULL DEFAULT 'offered', detail TEXT,
-    action_delivery TEXT REFERENCES deliveries(id), action_error TEXT
+    action_delivery TEXT REFERENCES deliveries(id), action_error TEXT,
+    sender_host TEXT, recipient_host TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS one_offer ON transfers(item) WHERE state='offered';
 CREATE TABLE IF NOT EXISTS terminal_offers(

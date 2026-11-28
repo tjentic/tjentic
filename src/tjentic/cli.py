@@ -163,7 +163,7 @@ def main(
         "--host",
         type=Host,
         choices=list(Host),
-        help="provider when starting a handoff from the shell",
+        help="recipient provider (required for a new handoff)",
     )
     managed = commands.add_parser(
         "workflow", help="run an opt-in local check in a bound Codex session"
@@ -192,6 +192,12 @@ def main(
         type=UUID,
         help="sender for an ad hoc item from the shell",
     )
+    transfer.add_argument(
+        "--from-host",
+        type=Host,
+        choices=list(Host),
+        help="provider of an explicit --from sender in a shell",
+    )
     args = parser.parse_args(argv)
     if args.command == "workflow":
         if args.operation == "start" and not args.check:
@@ -208,9 +214,11 @@ def main(
         ):
             transfer.error("supply --next ACTION with the item")
         if (args.retry or args.cancel or args.accept) and (
-            args.to or args.next or args.sender or args.host
+            args.to or args.next or args.sender or args.host or args.from_host
         ):
-            transfer.error("retry or cancel takes the saved transfer ID alone")
+            transfer.error("retry, cancel or accept takes the saved transfer ID alone")
+        if args.from_host and not args.sender:
+            transfer.error("--from-host requires --from THREAD")
     if args.command == "recover":
         if args.limit is not None and args.limit < 1:
             recovery.error("--limit must be positive")
@@ -283,11 +291,10 @@ def main(
                     caller = (
                         os.environ.get(current.session_variable) if current else None
                     )
-                    host = args.host or current
-                    if current and host is not current:
-                        raise TjenticError(
-                            "Start the handoff using the sender's provider."
-                        )
+                    if current and not caller:
+                        raise TjenticError("The current host has no native session ID.")
+                    if args.from_host and current and args.from_host is not current:
+                        raise TjenticError("The sender does not match this session.")
                     if caller and args.sender and str(args.sender) != caller:
                         raise TjenticError("The sender does not match this session.")
                     socket = os.environ.get("KITTY_LISTEN_ON")
@@ -316,13 +323,16 @@ def main(
                     return asyncio.run(
                         handoff(
                             args,
-                            _command_override(host, codex_command),
+                            lambda provider: (
+                                _command_override(provider, codex_command)
+                                or provider.command()
+                            ),
                             workflow_state,
                             caller or (str(args.sender) if args.sender else None),
                             lanes,
                             terminal_target,
                             os.environ.get("TJ_HANDOFF"),
-                            host,
+                            current,
                             environment=os.environ,
                         )
                     )

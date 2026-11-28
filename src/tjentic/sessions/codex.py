@@ -14,9 +14,10 @@ from typing import Self
 from uuid import UUID
 
 from tjentic import standards
-from tjentic.errors import TjenticError
+from tjentic.errors import SessionNotFoundError, TjenticError
 from tjentic.hosts.codex.watch import options
 from tjentic.hosts.host import Host
+from tjentic.sessions.launch import HANDOFF_HINT
 from tjentic.sessions.launch import ModelSettings as ModelSettings
 from tjentic.watch.native import Watch
 from tjentic.workspaces import Workspace
@@ -260,6 +261,10 @@ class Codex:
             params["sourceKinds"] = ["cli", "exec", "vscode", "appServer"]
         result = await self.request("thread/list", params)
         rows = result.get("data")
+        if rows == []:
+            raise SessionNotFoundError(
+                f"No active-history Codex session matches {session_id}."
+            )
         if not isinstance(rows, list) or len(rows) != 1:
             raise TjenticError(
                 f"No unique active-history Codex session matches {session_id}."
@@ -298,6 +303,21 @@ class Codex:
                 "Codex created a session outside the requested worktree."
             )
         return OpenedSession(session, settings)
+
+    async def inject_handoff(self, identity: UUID) -> None:
+        await self.request(
+            "thread/inject_items",
+            {
+                "threadId": str(identity),
+                "items": [
+                    {
+                        "type": "message",
+                        "role": "developer",
+                        "content": [{"type": "input_text", "text": HANDOFF_HINT}],
+                    }
+                ],
+            },
+        )
 
     async def name(self, identity: UUID, title: str) -> None:
         await self.request(
@@ -520,15 +540,6 @@ async def connect(
             await process.wait()
 
 
-_HANDOFF_HINT = (
-    "This TJ-enabled terminal supports task handoff. When the user asks to hand off "
-    "a new task, run tj handoff 'TASK'. For an existing tracked item run "
-    "tj handoff ITEM --next 'ACTION'. An accepted "
-    "receipt transfers only ITEM. Continue the user's other work here. For an "
-    "interrupted offer use tj handoff --retry TRANSFER_ID."
-)
-
-
 async def terminal(
     command: Sequence[str],
     identity: UUID | None,
@@ -550,21 +561,7 @@ async def terminal(
                 if watch is None or "already has an active writer" not in str(error):
                     raise
             else:
-                await codex.request(
-                    "thread/inject_items",
-                    {
-                        "threadId": str(identity),
-                        "items": [
-                            {
-                                "type": "message",
-                                "role": "developer",
-                                "content": [
-                                    {"type": "input_text", "text": _HANDOFF_HINT}
-                                ],
-                            }
-                        ],
-                    },
-                )
+                await codex.inject_handoff(identity)
             args = ["resume"]
         else:
             await asyncio.to_thread(
@@ -577,7 +574,7 @@ async def terminal(
             existing = config.get("developer_instructions") or ""
             if not isinstance(existing, str):
                 raise TjenticError("Invalid Codex developer instructions.")
-            instructions = (existing + "\n\n" + _HANDOFF_HINT).strip()
+            instructions = (existing + "\n\n" + HANDOFF_HINT).strip()
             args = [
                 "-c",
                 "developer_instructions="

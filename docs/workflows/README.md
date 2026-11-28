@@ -50,10 +50,12 @@ after resolving the reason.
 
 ## Hand off a task
 
-From a managed Claude or Codex session in a Kitty tab in your Git worktree, run the following command.
+In a Kitty tab in the item's Git worktree, choose the recipient with
+`--host claude` or `--host codex`. In a `tj codex` session, this command sends
+a new task to Claude.
 
 ```sh
-tj handoff "Review the parser change"
+tj handoff --host claude "Review the parser change"
 ```
 
 The receiving Claude Code or Codex conversation opens in another tab in the
@@ -61,10 +63,13 @@ same window, in the item's worktree. TJ sends the assignment as the first prompt
 and transfers ownership when the native session records it.
 You can keep using your original tab while the recipient starts.
 
-For an existing item, use `tj handoff ITEM --next "Review the parser change"`.
-From a plain shell, supply `--host claude` or `--host codex` when starting a handoff. See the recipient and
-lane with `tj workflow status ITEM` in the item's worktree. If the recipient
-closes before receiving the task, use `tj handoff --retry TRANSFER_ID`.
+To send an existing item from Claude to Codex, run
+`tj handoff --host codex ITEM --next "Review the parser change"`.
+The active conversation identifies the sender. Every new handoff requires a
+recipient host, including handoffs within the same host and from a plain shell.
+Use `tj workflow status ITEM` in the item's worktree to check who received the
+task. If the recipient closes before receiving it, use
+`tj handoff --retry TRANSFER_ID`. The retry uses the recorded destination.
 
 ## Wait for a linked pull request
 

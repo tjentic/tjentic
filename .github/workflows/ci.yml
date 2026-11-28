@@ -41,10 +41,13 @@ jobs:
       - run: uv run --locked ruff format --check
       - run: uv run --locked ruff check
       - run: uv run --locked mypy
-      - run: uv run --locked pytest
       - run: uv build
-      - run: uv run --locked tj --version
-      - run: uv run --locked tj plugins update --help
+      - name: Test the installed wheel
+        run: |
+          uv pip install --no-deps --reinstall dist/*.whl
+          uv run --no-sync pytest
+          uv run --no-sync tj --version
+          uv run --no-sync tj plugins update --help
       - name: Check the project against its pinned Python standards
         run: |
           source_spec=$(jq -er '.plugins[] | select(.name == "python") | .source | .url + "@" + .sha' .claude-plugin/marketplace.json)

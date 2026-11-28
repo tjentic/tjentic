@@ -7,7 +7,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Self
 
-from tjentic.errors import TjenticError
+from tjentic.errors import HostUnavailableError, TjenticError
 
 
 class Host(StrEnum):
@@ -52,7 +52,7 @@ class Host(StrEnum):
             f"{self.value}.exe" if os.name == "nt" else self.value
         )
         if executable is None:
-            raise TjenticError(
+            raise HostUnavailableError(
                 f"Install the native {self.provider} CLI and make it available on PATH."
             )
         return [str(Path(executable).resolve())]

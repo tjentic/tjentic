@@ -1,4 +1,4 @@
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -12,6 +12,15 @@ from tjentic.watch.native import Watch
 from tjentic.workflows.checks import worktree
 
 HOST = Host.CLAUDE
+
+
+async def session_directory(
+    identity: UUID,
+    root: Path,
+    command: Callable[[Host], Sequence[str]],
+    environment: Mapping[str, str],
+) -> Path:
+    return claude.saved_session(identity, environment).directory
 
 
 def history_path(location: Path, identity: UUID, root: Path) -> Path | None:

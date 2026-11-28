@@ -8,9 +8,10 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 from tjentic import standards
-from tjentic.errors import TjenticError
+from tjentic.errors import SessionNotFoundError, TjenticError
 from tjentic.hosts.claude.watch import options
 from tjentic.hosts.host import Host
+from tjentic.sessions.launch import HANDOFF_HINT
 from tjentic.watch.native import Watch
 
 
@@ -23,13 +24,6 @@ class Model(StrEnum):
 class SavedSession:
     directory: Path
     transcript: Path
-
-
-HANDOFF_HINT = (
-    "When the user asks to hand off a task, run tj handoff 'TASK'. "
-    "For a tracked item run tj handoff ITEM --next ACTION. "
-    "Continue the user's other work here."
-)
 
 
 def arguments(session: UUID, *, resume: bool) -> list[str]:
@@ -104,7 +98,9 @@ def find_session(
 def saved_session(identity: UUID, environment: Mapping[str, str]) -> SavedSession:
     session = find_session(Host.CLAUDE.profile(environment) / "projects", identity)
     if session is None:
-        raise TjenticError(f"No unique saved Claude session matches {identity}.")
+        raise SessionNotFoundError(
+            f"No unique saved Claude session matches {identity}."
+        )
     return session
 
 

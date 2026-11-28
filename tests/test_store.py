@@ -46,3 +46,29 @@ def test_database_upgrades_existing_items_without_losing_transfer_links(
         assert row["id"] == "task" and row["thread"] == "owner"
         assert current.execute("SELECT item FROM old_link").fetchone()["item"] == "task"
         assert not current.execute("PRAGMA foreign_key_check").fetchall()
+
+
+@pytest.mark.parametrize(("host", "sender"), [("claude", "owner"), ("codex", "")])
+def test_database_preserves_the_route_of_an_older_same_host_transfer(
+    tmp_path: Path, host: str, sender: str
+) -> None:
+    with database(tmp_path) as db, db:
+        db.execute("ALTER TABLE transfers DROP COLUMN sender_host")
+        db.execute("ALTER TABLE transfers DROP COLUMN recipient_host")
+        db.execute(
+            "INSERT INTO items(id,name,thread,directory,worktree,git_dir,"
+            "command,phase,host) "
+            "VALUES('item','item',?,'/project','/project','/project/.git','[]','assigned',?)",
+            (sender, host),
+        )
+        db.execute(
+            "INSERT INTO transfers(id,item,sender,next_action) "
+            "VALUES('old','item',?,'review')",
+            (sender,),
+        )
+    for _ in range(2):
+        with database(tmp_path) as migrated:
+            row = migrated.execute(
+                "SELECT sender_host,recipient_host FROM transfers WHERE id='old'"
+            ).fetchone()
+            assert tuple(row) == (host if sender else None, host)

@@ -37,6 +37,25 @@ def database(path: Path) -> Iterator[sqlite3.Connection]:
                     )
                     for statement in upgrade.splitlines():
                         db.execute(statement)
+        if not any(
+            column["name"] == "recipient_host"
+            for column in db.execute("PRAGMA table_info(transfers)")
+        ):
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                columns = {
+                    column["name"]
+                    for column in db.execute("PRAGMA table_info(transfers)")
+                }
+                if "recipient_host" not in columns:
+                    db.execute("ALTER TABLE transfers ADD COLUMN sender_host TEXT")
+                    db.execute("ALTER TABLE transfers ADD COLUMN recipient_host TEXT")
+                    # Previous versions could only hand off within the item's host.
+                    db.execute(
+                        "UPDATE transfers SET sender_host=CASE WHEN sender!='' "
+                        "THEN i.host END,recipient_host=i.host "
+                        "FROM items i WHERE i.id=transfers.item"
+                    )
         db.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS item_name_in_worktree "
             "ON items(worktree,name)"

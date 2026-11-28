@@ -3,23 +3,23 @@ import json
 import sqlite3
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from uuid import UUID, uuid4
 
 from tjentic.errors import TjenticError
 from tjentic.hosts.host import Host
-from tjentic.hosts.terminal import NATIVE
+from tjentic.hosts.terminal import NATIVE, SessionLocation
 from tjentic.listener import listener_path
-from tjentic.sessions import claude
 from tjentic.sessions.codex import connect
+from tjentic.sessions.launch import HANDOFF_HINT
 from tjentic.terminal import Kitty
 from tjentic.watch.native import Watch
 from tjentic.workflows.assignment import launch_assignment
 from tjentic.workflows.checks import verify_tree, worktree
 from tjentic.workflows.delivery import deliver_to
 from tjentic.workflows.lanes import bind_launch, record_launch, select
-from tjentic.workflows.runner import bind, bind_worktree
+from tjentic.workflows.runner import bind_worktree
 from tjentic.workflows.store import (
     claim,
     claim_item,
@@ -44,6 +44,9 @@ def offer(
     row: sqlite3.Row,
     args: argparse.Namespace,
     caller: str | None,
+    *,
+    sender_host: Host | None,
+    recipient_host: Host,
 ) -> sqlite3.Row:
     target = str(args.to) if args.to else None
     last: sqlite3.Row | None = db.execute(
@@ -55,9 +58,17 @@ def offer(
         and last["state"] in {"offered", "accepted"}
         and last["next_action"] == args.next
         and last["requested_thread"] == target
-    ) and (caller is None or caller == last["sender"]):
+        and recipient_host == (last["recipient_host"] or row["host"])
+        and (
+            caller is None
+            or (
+                caller == last["sender"]
+                and sender_host == (last["sender_host"] or row["host"])
+            )
+        )
+    ):
         return last
-    if caller is not None and caller != row["thread"]:
+    if caller is not None and (caller != row["thread"] or sender_host != row["host"]):
         raise TjenticError("This conversation does not own the named item.")
     if last and last["state"] == "offered":
         raise TjenticError(f"Item has an outstanding transfer {last['id']}.")
@@ -71,14 +82,22 @@ def offer(
             )
     if row["phase"] in {"implement", "deliver", "checking"}:
         raise TjenticError("Resolve the active phase before handing off the item.")
-    if target == row["thread"]:
+    if target == row["thread"] and recipient_host == row["host"]:
         raise TjenticError("The recipient already owns this item.")
     identity = str(uuid4())
     with db:
         db.execute(
-            "INSERT INTO transfers(id,item,sender,requested_thread,next_action) "
-            "VALUES(?,?,?,?,?)",
-            (identity, row["id"], row["thread"], target, args.next),
+            "INSERT INTO transfers(id,item,sender,requested_thread,next_action,"
+            "sender_host,recipient_host) VALUES(?,?,?,?,?,?,?)",
+            (
+                identity,
+                row["id"],
+                row["thread"],
+                target,
+                args.next,
+                row["host"] if row["thread"] else None,
+                recipient_host,
+            ),
         )
     return transfer(db, identity)
 
@@ -181,8 +200,7 @@ def record_decision(
                 f"TJ assignment {action}\nTransfer {identity} accepted. "
                 f"You own only item {owner['name']} in {owner['worktree']}.\n"
                 f"Carry out this next action: {request['next_action']}\n"
-                "Report the result here. This TJ session can hand off an item with "
-                "tj handoff ITEM --next ACTION when requested."
+                f"Report the result here. {HANDOFF_HINT}"
             )
             db.execute(
                 "INSERT INTO deliveries(id,thread,directory,prompt) VALUES(?,?,?,?)",
@@ -309,9 +327,23 @@ def assign_recipient(
     profile: Path | None = None,
 ) -> None:
     identity = request["id"]
+    if request["recipient_host"] not in {None, host} or request["receiver"] not in {
+        None,
+        receiver,
+    }:
+        raise TjenticError("This session is not the intended recipient.")
     cursor = db.execute(
-        "UPDATE items SET thread=?, directory=?, host=? WHERE id=? AND thread=?",
-        (receiver, str(directory), host.value, request["item"], request["sender"]),
+        "UPDATE items SET thread=?, directory=?, host=? WHERE id=? AND thread=? "
+        "AND (? IS NULL OR host=?)",
+        (
+            receiver,
+            str(directory),
+            host.value,
+            request["item"],
+            request["sender"],
+            request["sender_host"],
+            request["sender_host"],
+        ),
     )
     if cursor.rowcount != 1:
         raise TjenticError("Item ownership changed before acceptance.")
@@ -328,18 +360,25 @@ def assign_recipient(
 
 async def accept_recipient(
     db: sqlite3.Connection,
-    codex_command: Sequence[str] | None,
+    command: Callable[[Host], Sequence[str]],
     request: sqlite3.Row,
     caller: str | None,
     ticket: str | None,
+    current: Host | None,
     *,
     environment: Mapping[str, str],
 ) -> None:
     identity = request["id"]
+    row = item(db, request["item"])
+    recipient_host = Host(request["recipient_host"] or row["host"])
     if (
         not caller
+        or current is not recipient_host
         or ticket != identity
-        or caller == request["sender"]
+        or (
+            caller == request["sender"]
+            and current == (request["sender_host"] or row["host"])
+        )
         or request["requested_thread"] not in {None, caller}
     ):
         raise TjenticError("Accept the assignment from its recipient tab.")
@@ -347,48 +386,46 @@ async def accept_recipient(
         return
     if (
         request["state"] != "offered"
+        or request["receiver"] not in {None, caller}
         or not db.execute(
             "SELECT 1 FROM terminal_offers WHERE id=?", (identity,)
         ).fetchone()
     ):
         raise TjenticError("This assignment is no longer open.")
-    row = item(db, request["item"])
     root = verify_tree(db, row)
-    async with connect(
-        codex_command or Host.CODEX.command(), directory=root, environment=environment
-    ) as codex:
-        receiver = await codex.find(UUID(caller), workflow=True)
-    directory = receiver.directory.resolve()
+    directory = await NATIVE[recipient_host].session_directory(
+        UUID(caller), root, command, environment
+    )
     if worktree(directory) != root:
         raise TjenticError("The recipient is in a different worktree.")
     with db:
         assign_recipient(
             db,
             request,
-            str(receiver.id),
+            caller,
             directory,
-            Host.CODEX,
-            Host.CODEX.profile(environment),
+            recipient_host,
+            recipient_host.profile(environment),
         )
 
 
 async def handoff(
     args: argparse.Namespace,
-    command: Sequence[str] | None,
+    command: Callable[[Host], Sequence[str]],
     state: Path,
     caller: str | None,
     config: Path,
     terminal: Kitty | None,
     ticket: str | None,
-    host: Host | None,
+    current: Host | None,
     *,
     environment: Mapping[str, str],
 ) -> int:
     saved = args.retry or args.cancel or args.accept
     if not saved:
-        if host is None:
+        if args.host is None:
             raise TjenticError(
-                "Outside a host session, pass --host codex or --host claude."
+                "Choose the recipient with --host codex or --host claude."
             )
         if terminal is None:
             raise TjenticError("Run `tj handoff` in a Kitty terminal.")
@@ -396,18 +433,13 @@ async def handoff(
         if saved:
             owner = item(db, transfer(db, str(saved))["item"])
             name, root = owner["name"], Path(owner["worktree"])
-            saved_host = Host(owner["host"])
-            if caller is not None and saved_host is not host and not args.accept:
-                raise TjenticError("The originating session uses a different provider.")
-            if saved_host is not host:
-                command = None
-            host = saved_host
         else:
             name, root = args.item, worktree(Path.cwd())
-        assert host is not None
         with claim_item(state, root, name):
             if saved:
                 request = transfer(db, str(saved))
+                owner = item(db, request["item"])
+                recipient_host = Host(request["recipient_host"] or owner["host"])
                 if args.accept:
                     await accept_recipient(
                         db,
@@ -415,45 +447,52 @@ async def handoff(
                         request,
                         caller,
                         ticket,
+                        current,
                         environment=environment,
                     )
                     print(f"Accepted {name}.\n\n{request['next_action']}")
                     return 0
-                if caller and caller != request["sender"]:
+                if caller is not None and (
+                    caller != request["sender"]
+                    or current != (request["sender_host"] or owner["host"])
+                ):
                     raise TjenticError(
-                        "Only the originating conversation can retry this transfer."
+                        "Only the originating conversation can retry or cancel "
+                        "this transfer."
                     )
             else:
+                recipient_host = Host(args.host)
                 existing = find_item(db, root, name)
+                sender_host = current or getattr(args, "from_host", None)
+                if caller and sender_host is None and existing is not None:
+                    sender_host = Host(existing["host"])
                 if existing is None:
-                    if caller and host is Host.CODEX:
-                        existing = await bind(
-                            db,
-                            name,
-                            UUID(caller),
-                            [],
-                            command or host.command(),
-                            environment=environment,
+                    directory = Path.cwd().resolve()
+                    if caller:
+                        sender = await SessionLocation.locate(
+                            UUID(caller), sender_host, root, command, environment
                         )
-                    else:
-                        directory = Path.cwd().resolve()
-                        if caller:
-                            sender = claude.saved_session(UUID(caller), environment)
-                            if worktree(sender.directory) != root:
-                                raise TjenticError(
-                                    "The sending session is in a different worktree."
-                                )
-                            directory = sender.directory
-                        existing = bind_worktree(
-                            db,
-                            name,
-                            directory,
-                            thread=caller or "",
-                            host=host,
-                        )
-                elif host != existing["host"]:
-                    raise TjenticError("This item belongs to a different provider.")
-                request = offer(db, existing, args, caller)
+                        sender_host = sender.host
+                        directory = sender.directory
+                        if worktree(directory) != root:
+                            raise TjenticError(
+                                "The sending session is in a different worktree."
+                            )
+                    existing = bind_worktree(
+                        db,
+                        name,
+                        directory,
+                        thread=caller or "",
+                        host=sender_host or recipient_host,
+                    )
+                request = offer(
+                    db,
+                    existing,
+                    args,
+                    caller,
+                    sender_host=sender_host,
+                    recipient_host=recipient_host,
+                )
             identity = request["id"]
             if args.cancel:
                 sent = db.execute(
@@ -481,10 +520,10 @@ async def handoff(
                     if delivery:
                         await dispatch(
                             db,
-                            command or host.command(),
+                            command(recipient_host),
                             request,
                             config,
-                            host.profile(environment),
+                            recipient_host.profile(environment),
                             environment=environment,
                         )
                     elif legacy_tab:
@@ -508,11 +547,11 @@ async def handoff(
                         await open_recipient(
                             db,
                             state,
-                            command or host.command(),
+                            command(recipient_host),
                             request,
                             config,
                             terminal,
-                            host,
+                            recipient_host,
                             environment,
                         )
                         print(
@@ -537,7 +576,7 @@ async def handoff(
                     db,
                     state,
                     result,
-                    command or host.command(),
+                    command(recipient_host),
                     environment=environment,
                 )
             receipt = dict(result)

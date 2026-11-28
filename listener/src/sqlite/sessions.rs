@@ -159,9 +159,6 @@ pub struct Opened {
     pub launch: Launch,
     /// The bound session.
     pub session: Option<Session>,
-    /// When the last TJ launch that ran this session's host ended, if one did. A host that
-    /// still holds the session from then holds it with TJ's options.
-    pub managed_until: Option<DateTime<Utc>>,
 }
 
 /// A finished launch and the session it still owned, if any.
@@ -516,23 +513,6 @@ fn save_session(db: &Connection, session: &Session) -> Result<i64, WriteError> {
     Ok(id)
 }
 
-/// A launch that ends this way never started its native host.
-pub const NOT_STARTED: &str = "not-started";
-
-/// When the last TJ launch that actually ran this session's host ended.
-fn managed_until(db: &Connection, handle: Handle) -> Result<Option<DateTime<Utc>>, ReadError> {
-    let ended: Option<String> = db
-        .query_row(
-            "SELECT max(l.ended_at) FROM launches l JOIN sessions s ON s.id=l.session
-             WHERE s.host=?1 AND s.native_id=?2 AND l.ended_at IS NOT NULL
-               AND l.origin='tjentic' AND l.end_reason NOT IN (?3, 'not_started')",
-            params![handle.host().as_str(), handle.id().to_string(), NOT_STARTED],
-            |r| r.get(0),
-        )
-        .map_err(StorageError::from)?;
-    ended.map(|text| time("ended_at", &text)).transpose()
-}
-
 fn insert_launch(db: &Connection, launch: &Launch) -> Result<(), WriteError> {
     let placement = launch.placement();
     let reference = placement
@@ -614,14 +594,9 @@ impl Store {
             if !retry {
                 return Err(OpenError::LaunchExists(launch.id().clone()));
             }
-            let managed_until = session
-                .map(|h| managed_until(&tx, h))
-                .transpose()?
-                .flatten();
             return Ok(Opened {
                 launch: existing,
                 session: bound,
-                managed_until,
             });
         }
         insert_launch(&tx, &launch)?;
@@ -631,10 +606,8 @@ impl Store {
             return Ok(Opened {
                 launch,
                 session: None,
-                managed_until: None,
             });
         };
-        let managed_until = managed_until(&tx, handle)?;
         let (session, source) = match find_session(&tx, handle)? {
             None => (Session::begin(handle, &launch, now), None),
             Some((_, mut current)) => {
@@ -675,7 +648,6 @@ impl Store {
         Ok(Opened {
             launch,
             session: Some(session),
-            managed_until,
         })
     }
 

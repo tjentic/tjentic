@@ -94,9 +94,7 @@ def test_missing_codex_terminal_after_successful_preflight_ends_as_not_started(
     monkeypatch.chdir(tmp_path)
     server = MagicMock()
     client = server.return_value.__aenter__.return_value
-    client.request = AsyncMock(
-        side_effect=[{"data": [], "nextCursor": None}, {"config": {}}]
-    )
+    client.request = AsyncMock(return_value={"config": {}})
     monkeypatch.setattr(codex, "connect", server)
     watch = Watch(
         Host.CODEX, tmp_path / "state", private_state / "codex", listener_path()

@@ -372,7 +372,6 @@ pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<
                 "directory": opened.launch.placement().cwd,
                 "launch": launch_json(&opened.launch),
                 "session": opened.session.as_ref().map(session_json),
-                "managed_until": opened.managed_until,
             })
         }
         Command::Bind { launch_id, session } => {

@@ -13,7 +13,7 @@ from tjentic.hosts.claude import terminal
 from tjentic.hosts.host import Host
 from tjentic.sessions.claude import launch
 from tjentic.sessions.history import SubmittedPrompt
-from tjentic.sessions.launch import ModelSettings, RecipientLaunch
+from tjentic.sessions.launch import ROUTING_POLICY, ModelSettings, RecipientLaunch
 from tjentic.watch.native import Watch
 from tjentic.workflows.recipient import run as run_recipient
 from tjentic.workflows.runner import bind_worktree
@@ -41,7 +41,8 @@ def test_launch_keeps_the_project_and_forwards_native_resume(
     assert host == Host.CLAUDE
     assert UUID(caller) == (session_id or UUID(arguments[1]))
     assert arguments[:2] == ["--resume" if session_id else "--session-id", caller]
-    assert "--append-system-prompt" not in arguments
+    assert arguments[arguments.index("--system-prompt-snapshot") + 1] == "off"
+    assert arguments[arguments.index("--append-system-prompt") + 1] == ROUTING_POLICY
 
 
 @pytest.mark.parametrize(

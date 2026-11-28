@@ -11,6 +11,7 @@ from tjentic import standards
 from tjentic.errors import SessionNotFoundError, TjenticError
 from tjentic.hosts.claude.watch import options
 from tjentic.hosts.host import Host
+from tjentic.sessions.launch import ROUTING_POLICY
 from tjentic.watch.native import Watch
 
 
@@ -26,7 +27,15 @@ class SavedSession:
 
 
 def arguments(session: UUID, *, resume: bool) -> list[str]:
-    return ["--resume" if resume else "--session-id", str(session)]
+    return [
+        "--resume" if resume else "--session-id",
+        str(session),
+        # A resumed Claude session otherwise keeps its original native prompt.
+        "--system-prompt-snapshot",
+        "off",
+        "--append-system-prompt",
+        ROUTING_POLICY,
+    ]
 
 
 def launch(

@@ -24,6 +24,7 @@ from tjentic.sessions.codex import (
     Session,
     TerminalLaunch,
 )
+from tjentic.sessions.launch import ROUTING_POLICY
 from tjentic.terminal import Kitty
 from tjentic.watch.native import Watch
 from tjentic.workflows.handoff import dispatch, handoff, offer, transfer
@@ -450,7 +451,10 @@ def test_handoff_opens_selected_recipient_and_moves_ownership_after_receipt(
     assert directory == handoff_tree
     assert argv[5:9] == ["--native-command", "1", str(config), destination]
     assert str(RECEIVER) in argv
-    if destination is Host.CODEX:
+    if destination is Host.CLAUDE:
+        assert argv[argv.index("--system-prompt-snapshot") + 1] == "off"
+        assert argv[argv.index("--append-system-prompt") + 1] == ROUTING_POLICY
+    else:
         codex.ensure_routing_policy.assert_awaited_once_with(
             RECEIVER, codex.transcript.return_value
         )

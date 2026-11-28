@@ -129,7 +129,9 @@ pub struct Draft {
 pub struct DuplicateFieldError(pub FieldName);
 
 impl Draft {
-    /// Describe an item; the destination's adapter checks fields and limits.
+    /// Describe an item; the destination's adapter checks fields and limits. Windows line endings
+    /// in the description become `\n`, so a request's identity does not depend on the platform or
+    /// the path that supplied the text.
     pub fn new(
         title: Title,
         description: &str,
@@ -145,7 +147,7 @@ impl Draft {
         }
         Ok(Self {
             title,
-            description: description.to_owned(),
+            description: description.replace("\r\n", "\n"),
             fields: collected,
             parent,
         })
@@ -156,7 +158,7 @@ impl Draft {
         &self.title
     }
 
-    /// The description, as supplied.
+    /// The description, with `\n` line endings.
     pub fn description(&self) -> &str {
         &self.description
     }
@@ -547,6 +549,21 @@ mod tests {
         assert_eq!(Title::parse("  Fix it ").unwrap().as_str(), "Fix it");
         assert_eq!(Title::parse(" \t"), Err(TitleError::Empty));
         assert_eq!(Title::parse("one\ntwo"), Err(TitleError::Control));
+    }
+
+    #[test]
+    fn windows_line_endings_do_not_change_a_requests_identity() {
+        let text = |description: &str| {
+            Draft::new(Title::parse("Fix").unwrap(), description, [], None).unwrap()
+        };
+        let windows = text("one\r\ntwo\r\n");
+        assert_eq!(windows.description(), "one\ntwo\n");
+        assert_eq!(
+            RequestId::of(&destination(), &windows),
+            RequestId::of(&destination(), &text("one\ntwo\n"))
+        );
+        // A lone carriage return is text, not a line ending this normalises.
+        assert_eq!(text("a\rb").description(), "a\rb");
     }
 
     #[test]

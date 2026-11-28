@@ -37,7 +37,7 @@ class Host(StrEnum):
         active: set[Host] = {
             host for host in cls if environment.get(host.session_variable)
         }
-        if environment.get("CLAUDECODE"):
+        if environment.get("CLAUDECODE") == "1":
             active.add(cls.CLAUDE)
         if len(active) < 2:
             return next(iter(active), None)

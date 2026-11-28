@@ -10,6 +10,22 @@ from tjentic.cli import main
 from tjentic.hosts.host import Host
 
 
+@pytest.mark.parametrize(
+    ("environment", "expected"),
+    [
+        ({"CLAUDECODE": "1"}, Host.CLAUDE),
+        ({"CLAUDECODE": "0"}, None),
+        ({"CLAUDECODE": "false"}, None),
+        ({"CLAUDECODE": "0", "CODEX_THREAD_ID": "thread"}, Host.CODEX),
+        ({"CLAUDECODE": "0", "CLAUDE_CODE_SESSION_ID": "session"}, Host.CLAUDE),
+    ],
+)
+def test_current_host_uses_claudes_native_marker_value(
+    environment: dict[str, str], expected: Host | None
+) -> None:
+    assert Host.current(environment) is expected
+
+
 @pytest.mark.parametrize("host", list(Host))
 def test_managed_launcher_selects_its_host_over_inherited_session_ids(
     host: Host,

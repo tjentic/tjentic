@@ -1,0 +1,44 @@
+"""Read Codex's registered startup handlers from the installed wheel."""
+
+from pathlib import Path
+
+from native_hosts.registry import Commands
+
+from tjentic.hosts.codex import plugins
+from tjentic.hosts.codex.server import codex_server
+from tjentic.plugins.worktree import checked_selection
+
+
+def selection(project: Path, env: dict[str, str]) -> list[str]:
+    return checked_selection(project, plugins.HOST, plugins.selected, env)[1]
+
+
+def plugin_root(source: Path) -> Path:
+    for parent in source.parents:
+        if any(
+            (parent / name).is_file()
+            for name in (
+                ".codex-plugin/plugin.json",
+                ".claude-plugin/plugin.json",
+                ".cursor-plugin/plugin.json",
+                "plugin.json",
+            )
+        ):
+            return parent
+    raise ValueError(f"No publisher manifest above the registered hook {source}")
+
+
+def commands(project: Path, enabled: set[str], env: dict[str, str]) -> Commands:
+    with codex_server(project, env) as server:
+        groups = server.request("hooks/list", {"cwds": [str(project)]})["data"]
+    for group in groups:
+        for hook in group["hooks"]:
+            if hook.get("pluginId") in enabled and hook["eventName"] == "sessionStart":
+                assert hook["trustStatus"] in ("trusted", "managed") and hook["enabled"]
+                root = plugin_root(Path(hook["sourcePath"]))
+                yield (
+                    hook["pluginId"],
+                    root,
+                    hook.get("matcher") or "",
+                    hook["command"],
+                )

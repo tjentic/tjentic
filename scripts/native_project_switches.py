@@ -2,27 +2,26 @@
 
 import json
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from native_hosts.process import run, write
+from native_hosts.registry import Fixture, Project
 
 if TYPE_CHECKING:
     from verify_native_startup import Capture
 
-type Run = Callable[..., subprocess.CompletedProcess[str]]
 type Rules = dict[str, str]
-type Request = Callable[[str, Path, dict[str, str], "Capture", Rules, int, Rules], None]
+type Request = Callable[
+    [Fixture, Path, dict[str, str], "Capture", Rules, int, Rules], None
+]
 type Blocked = Callable[
-    [str, Path, dict[str, str], "Capture", subprocess.CompletedProcess[str]], None
+    [Fixture, Path, dict[str, str], "Capture", subprocess.CompletedProcess[str]], None
 ]
 
 
-def _write(path: Path, body: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(body, encoding="utf-8")
-
-
-def _commit(repo: Path, env: dict[str, str], run: Run, message: str) -> None:
+def _commit(repo: Path, env: dict[str, str], message: str) -> None:
     run(repo, env, "git", "add", ".")
     run(
         repo,
@@ -42,7 +41,7 @@ def _commit(repo: Path, env: dict[str, str], run: Run, message: str) -> None:
 def _project(
     temp: Path,
     env: dict[str, str],
-    run: Run,
+    hosts: Sequence[Fixture],
     *,
     repository: str,
     market: str,
@@ -50,17 +49,17 @@ def _project(
     document: str,
     rule: str,
     external_market: bool = False,
-) -> tuple[Path, Rules]:
+) -> Project:
     publisher = temp / (plugin + "-publisher")
     run(temp, env, "git", "init", "--quiet", str(publisher))
-    _write(
+    write(
         publisher / ".claude-plugin/plugin.json",
         json.dumps(
             {"name": plugin, "description": f"Session instructions for {plugin}"}
         ),
     )
-    _write(publisher / document, rule)
-    _write(
+    write(publisher / document, rule)
+    write(
         publisher / "read_rule.py",
         "import json\nimport sys\nfrom pathlib import Path\n"
         "body = (Path(__file__).parent / sys.argv[1]).read_text(encoding='utf-8')\n"
@@ -72,16 +71,14 @@ def _project(
         "command": f'python -I "${{CLAUDE_PLUGIN_ROOT}}/read_rule.py" "{document}"',
     }
     group = {"hooks": [hook], **({"matcher": "startup"} if external_market else {})}
-    _write(
+    write(
         publisher / "hooks/hooks.json",
         json.dumps({"hooks": {"SessionStart": [group]}}),
     )
-    identity = f"{plugin}@{market}"
     repo = temp / repository
     run(temp, env, "git", "init", "--quiet", str(repo))
     url = publisher.as_uri()
-    claude = {"enabledPlugins": {identity: True}}
-    codex = f"[plugins.{json.dumps(identity)}]\nenabled = true\n"
+    case = Project(repo, market, plugin, document, rule)
     if external_market:
         # Both native marketplace CLIs accept HTTPS Git sources. Git serves this
         # synthetic publisher from disk in the disposable user's profile.
@@ -96,48 +93,13 @@ def _project(
             url,
         )
         # The consumer has only native settings. The publisher hosts its catalog.
-        _write(
-            publisher / ".claude-plugin/marketplace.json",
-            json.dumps(
-                {
-                    "name": market,
-                    "owner": {"name": "Fixture"},
-                    "plugins": [{"name": plugin, "source": "./"}],
-                }
-            ),
-        )
-        _write(
-            publisher / ".agents/plugins/marketplace.json",
-            json.dumps(
-                {
-                    "name": market,
-                    "interface": {"displayName": market},
-                    "plugins": [
-                        {
-                            "name": plugin,
-                            "source": {"source": "local", "path": "./"},
-                            "category": "Productivity",
-                            "policy": {
-                                "installation": "AVAILABLE",
-                                "authentication": "ON_INSTALL",
-                            },
-                        }
-                    ],
-                }
-            ),
-        )
-        _write(publisher / ".codex-plugin/plugin.json", json.dumps({"name": plugin}))
-        claude["extraKnownMarketplaces"] = {
-            market: {"source": {"source": "git", "url": url}}
-        }
-        codex += (
-            f"\n[marketplaces.{json.dumps(market)}]\n"
-            f'source_type = "git"\nsource = {json.dumps(url)}\n'
-        )
-    _commit(publisher, env, run, "Publish local startup rule")
+        write(publisher / ".gitattributes", "read_rule.py text eol=crlf\n")
+    for host in hosts:
+        host.select(case, publisher, url if external_market else None)
+    _commit(publisher, env, "Publish local startup rule")
     if not external_market:
         pin = run(publisher, env, "git", "rev-parse", "HEAD").stdout.strip()
-        _write(
+        write(
             repo / ".claude-plugin/marketplace.json",
             json.dumps(
                 {
@@ -152,10 +114,8 @@ def _project(
                 }
             ),
         )
-    _write(repo / ".claude/settings.json", json.dumps(claude))
-    _write(repo / ".codex/config.toml", codex)
-    _commit(repo, env, run, "Select the project plugin")
-    return repo, {identity: rule}
+    _commit(repo, env, "Select the project plugin")
+    return case
 
 
 def verify_project_switches(
@@ -164,26 +124,25 @@ def verify_project_switches(
     server: "Capture",
     control: Path,
     previous_rules: Rules,
-    run: Run,
-    review_hooks: Callable[[Path, dict[str, str]], None],
+    hosts: Sequence[Fixture],
     check_request: Request,
     *,
     check_blocked: Blocked | None = None,
 ) -> None:
-    first, shipping = _project(
+    first = _project(
         temp,
         env,
-        run,
+        hosts,
         repository="shipping-desk",
         market="quayside",
         plugin="berth-log",
         document="dispatch/shift-card.note",
         rule="Record the berth number beside every departure entry.",
     )
-    second, personal = _project(
+    second = _project(
         temp,
         env,
-        run,
+        hosts,
         repository="letterbox",
         external_market=True,
         market="studio-tools",
@@ -191,46 +150,32 @@ def verify_project_switches(
         document="notes/house-style.txt",
         rule="Address me as Rowan and sign each letter with a sunflower.",
     )
-    with (Path(env["CODEX_HOME"]) / "config.toml").open(
-        "a", encoding="utf-8"
-    ) as config:
-        for repo in (first, second):
-            config.write(
-                f'\n[projects.{json.dumps(str(repo))}]\ntrust_level = "trusted"\n'
-            )
-    for host in ("codex", "claude"):
-        for repo in (first, second):
-            run(repo, env, "tj", "plugins", "update", "--host", host)
-            if host == "codex":
-                review_hooks(repo, env)
+    for host in hosts:
+        host.trust_projects(env, first.root, second.root)
+        for case in (first, second):
+            run(case.root, env, "tj", "plugins", "update", "--host", host.name)
+            if not host.authorize(case.root, env):
+                raise AssertionError(f"{host.name} accepted unreviewed fixture hooks")
+
+        # Keep each native install receipt intact while losing a selected file.
+        damage = host.damage(first, second, env)
+        result = run(
+            damage.project, damage.session, "tj", "plugins", "check", check=False
+        )
+        if not result.returncode or damage.diagnostic not in result.stderr:
+            raise AssertionError(f"{host.name} damaged installation: {result}")
+        if check_blocked is not None:
+            check_blocked(host, damage.project, env, server, result)
+        run(damage.project, damage.session, "tj", "plugins", "update")
+        host.authorize(damage.project, damage.session)
         for repo, selected, excluded in (
-            (first, shipping, personal),
-            (second, personal, shipping),
-            (first, shipping, personal),
-            (control, {}, shipping | personal),
+            (first.root, first.rules, second.rules),
+            (second.root, second.rules, first.rules),
+            (first.root, first.rules, second.rules),
+            (control, {}, first.rules | second.rules),
         ):
-            if host == "claude" and repo == second:
-                # Keep the native installation receipt intact while losing its hook.
-                session = env | {"CLAUDECODE": "1"}
-                (identity,) = selected
-                listing = run(repo, session, "claude", "plugin", "list", "--json")
-                (install,) = (
-                    row
-                    for row in json.loads(listing.stdout)
-                    if row["id"] == identity and row.get("projectPath") == str(repo)
-                )
-                (Path(install["installPath"]) / "hooks/hooks.json").unlink()
-                result = run(repo, session, "tj", "plugins", "check", check=False)
-                if (
-                    not result.returncode
-                    or "Incomplete installed plugin" not in result.stderr
-                ):
-                    raise AssertionError(f"Missing Claude startup hook: {result}")
-                if check_blocked is not None:
-                    check_blocked(host, repo, env, server, result)
-                run(repo, session, "tj", "plugins", "update")
             if repo != control:
-                run(repo, env, "tj", "plugins", "check", "--host", host)
+                run(repo, env, "tj", "plugins", "check", "--host", host.name)
             check_request(
                 host, repo, env, server, selected, 1, excluded | previous_rules
             )

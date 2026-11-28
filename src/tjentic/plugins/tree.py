@@ -6,6 +6,7 @@ import stat
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 from tjentic.errors import TjenticError
@@ -20,7 +21,7 @@ class _Entry:
     mode: bytes
     oid: bytes
 
-    def matches(self, path: Path) -> bool:
+    def matches(self, path: Path, checkout_matches: Callable[[], bool]) -> bool:
         metadata = path.lstat()
         mode = metadata.st_mode
         if self.mode == b"040000":
@@ -28,6 +29,7 @@ class _Entry:
         digest = hashlib.new(
             "sha1" if len(self.oid) == 40 else "sha256", usedforsecurity=False
         )
+        has_cr = False
         if self.mode == b"120000" and stat.S_ISLNK(mode):
             body = os.fsencode(path.readlink())
             digest.update(f"blob {len(body)}\0".encode("ascii"))
@@ -37,20 +39,26 @@ class _Entry:
                 self.mode == b"100755"
             ):
                 return False
-            # Hash the literal Git blob. Never run worktree filters.
+            # Most native installations contain the literal Git blob.
             digest.update(f"blob {metadata.st_size}\0".encode("ascii"))
             with path.open("rb") as stream:
                 while chunk := stream.read(262144):
                     digest.update(chunk)
+                    has_cr |= b"\r" in chunk
         else:
             return False
-        return digest.hexdigest().encode("ascii") == self.oid
+        if digest.hexdigest().encode("ascii") == self.oid:
+            return True
+        return has_cr and checkout_matches()
 
 
 @dataclass(frozen=True, slots=True)
 class PackageTree:
     revision: str
     entries: dict[str, _Entry]
+    checkout: Path
+    subdir: str
+    environment: Mapping[str, str]
 
     @classmethod
     def read(
@@ -80,10 +88,59 @@ class PackageTree:
             metadata, path = row.split(b"\t", 1)
             mode, _, oid = metadata.split()
             entries[os.fsdecode(path)] = _Entry(mode, oid)
-        return cls(revision, entries)
+        return cls(revision, entries, checkout, subdir, environment)
+
+    def _checkout_matches(
+        self, path: Path, key: str, oid: bytes, acquire: bool
+    ) -> bool:
+        # Ask Git how its own EOL rules would materialize this committed blob.
+        # Ignore external filters, including drivers configured in the user's profile.
+        source_path = f"{self.subdir}/{key}" if self.subdir else key
+        env = {
+            **self.environment,
+            "GIT_ATTR_SOURCE": self.revision,
+            "GIT_TERMINAL_PROMPT": "0",
+        }
+        if not acquire:
+            env.update(GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
+
+        def git(*args: str) -> subprocess.CompletedProcess[bytes]:
+            try:
+                return subprocess.run(
+                    ["git", "-c", "core.longpaths=true", "--no-replace-objects", *args],
+                    cwd=self.checkout,
+                    env=env,
+                    capture_output=True,
+                    check=False,
+                    timeout=90,
+                )
+            except subprocess.TimeoutExpired as error:
+                raise TreeError(f"Git timed out checking {source_path}.") from error
+
+        attr = git("check-attr", "-z", "filter", "--", source_path)
+        if attr.returncode or attr.stderr:
+            return False
+        driver = os.fsdecode(attr.stdout.split(b"\0")[2])
+        result = git(
+            "-c",
+            f"filter.{driver}.smudge=",
+            "-c",
+            f"filter.{driver}.process=",
+            "-c",
+            f"filter.{driver}.required=false",
+            "cat-file",
+            "--filters",
+            f"--path={source_path}",
+            oid.decode("ascii"),
+        )
+        return result.returncode == 0 and path.read_bytes() == result.stdout
 
     def verify(
-        self, root: Path, *, native_metadata: Callable[[Path, Path], bool] | None = None
+        self,
+        root: Path,
+        *,
+        native_metadata: Callable[[Path, Path], bool] | None = None,
+        acquire: bool = False,
     ) -> None:
         seen = set()
         try:
@@ -98,7 +155,12 @@ class PackageTree:
                         and native_metadata(root, path)
                     ):
                         continue
-                    if expected is None or not expected.matches(path):
+                    if expected is None or not expected.matches(
+                        path,
+                        partial(
+                            self._checkout_matches, path, key, expected.oid, acquire
+                        ),
+                    ):
                         raise TreeError(f"{path} differs from the selected Git tree.")
                     seen.add(key)
         except OSError as error:

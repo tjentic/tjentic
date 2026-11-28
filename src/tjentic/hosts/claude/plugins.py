@@ -129,7 +129,7 @@ def update(
             catalog, identity, installed.revision, environment, acquire=True
         )
         try:
-            tree.verify(installed.root, native_metadata=_lease)
+            tree.verify(installed.root, native_metadata=_lease, acquire=True)
         except TreeError:
             return False
         return True

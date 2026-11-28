@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 from uuid import UUID
 
+from tjentic import tracker
 from tjentic.errors import TjenticError
 from tjentic.hosts.host import Host
 from tjentic.watch.native import Watch
@@ -50,12 +51,24 @@ def response(
         case "ping":
             result = {}
         case "tools/list":
-            result = {"tools": [_TOOL]}
+            result = {"tools": [_TOOL, tracker.CREATE_TOOL]}
         case "tools/call":
             try:
                 args = params.get("arguments")
-                if params.get("name") != _TOOL["name"] or not isinstance(args, dict):
+                name = params.get("name")
+                if not isinstance(args, dict) or name not in (
+                    _TOOL["name"],
+                    tracker.CREATE_TOOL["name"],
+                ):
                     raise TjenticError("Unknown TJ tool or invalid arguments.")
+                if name == tracker.CREATE_TOOL["name"]:
+                    # An item needs no session; the project selects its tracker.
+                    text = tracker.create(watch.listener, watch.state, directory, args)
+                    content = [{"type": "text", "text": text}]
+                    return {
+                        **envelope,
+                        "result": {"content": content, "isError": False},
+                    }
                 issue = args.get("issue")
                 item = args.get("item", issue)
                 if not isinstance(issue, str) or not isinstance(item, str):

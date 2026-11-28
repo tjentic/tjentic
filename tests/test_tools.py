@@ -1,9 +1,12 @@
+import subprocess
 from pathlib import Path
 from uuid import UUID
 
 import pytest
 
+from tjentic import tracker
 from tjentic.hosts.host import Host
+from tjentic.listener import listener_path
 from tjentic.watch.native import Watch
 from tjentic.watch.tools import response
 
@@ -66,3 +69,56 @@ def test_codex_registration_without_a_native_thread_fails_before_binding(
             {"type": "text", "text": "Codex did not supply the calling thread ID."}
         ],
     }
+
+
+@pytest.mark.parametrize("host", [Host.CODEX, Host.CLAUDE])
+def test_both_hosts_offer_item_creation_without_needing_a_session(
+    host: Host, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    watch = Watch(host, tmp_path / "state", tmp_path / "profile", tmp_path / "tj")
+    listed = response({"id": 1, "method": "tools/list"}, watch, tmp_path, None)
+    assert listed is not None
+    tools = listed["result"]
+    assert isinstance(tools, dict)
+    assert [tool["name"] for tool in tools["tools"]] == [
+        "watch_pull_request",
+        "create_item",
+    ]
+    created = '{"ref":"github:github.com/paper/widget:1"}'
+
+    def create(
+        listener: Path, state: Path, directory: Path, request: dict[str, object]
+    ) -> str:
+        assert (listener, state, directory) == (watch.listener, watch.state, tmp_path)
+        assert request == {"title": "Fix the login"}
+        return created
+
+    monkeypatch.setattr(tracker, "create", create)
+    request: dict[str, object] = {
+        "id": 2,
+        "method": "tools/call",
+        "params": {"name": "create_item", "arguments": {"title": "Fix the login"}},
+    }
+    # Neither a pinned Claude session nor a Codex thread ID is required.
+    assert response(request, watch, tmp_path, None) == {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "result": {"content": [{"type": "text", "text": created}], "isError": False},
+    }
+
+
+def test_item_creation_reports_why_nothing_was_created(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
+    watch = Watch(Host.CODEX, tmp_path / "state", tmp_path, listener_path())
+    request: dict[str, object] = {
+        "id": 3,
+        "method": "tools/call",
+        "params": {"name": "create_item", "arguments": {"title": "Fix the login"}},
+    }
+    reply = response(request, watch, project, None)
+    assert reply is not None
+    result = reply["result"]
+    assert isinstance(result, dict)
+    assert result["isError"] is True
+    assert "this project selects no tracker" in result["content"][0]["text"]

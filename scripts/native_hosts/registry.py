@@ -1,10 +1,11 @@
 """Resolve each native fixture capability in the interpreter that exercises it."""
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from enum import StrEnum
 from importlib import import_module
 from pathlib import Path
+from subprocess import CompletedProcess
 from typing import Protocol, cast
 
 
@@ -32,8 +33,13 @@ class Damage:
     diagnostic: str
 
 
+type BlockedLaunch = Callable[[CompletedProcess[str]], None]
+
+
 class Fixture(Protocol):
     name: str
+    prompt_marker: str
+    messages_field: str
 
     def configure(self, home: Path, url: str, env: dict[str, str]) -> None: ...
 
@@ -46,11 +52,14 @@ class Fixture(Protocol):
         external_url: str | None,
     ) -> None: ...
 
-    def authorize(self, project: Path, env: dict[str, str]) -> bool: ...
+    def authorize(
+        self,
+        project: Path,
+        env: dict[str, str],
+        on_blocked: BlockedLaunch | None = None,
+    ) -> bool: ...
 
     def profile_record(self, env: dict[str, str]) -> Path: ...
-
-    def prompt_command(self, prompt: str) -> list[str]: ...
 
     def damage(
         self, first: Project, second: Project, env: dict[str, str]

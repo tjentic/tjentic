@@ -1,0 +1,17 @@
+import json
+import sys
+from pathlib import Path
+
+from tjentic.watch.native import Watch
+
+
+def options(watch: Watch, directory: Path) -> list[str]:
+    return [
+        "-c",
+        "mcp_servers.tj_watch.command=" + json.dumps(sys.executable),
+        "-c",
+        'mcp_servers.tj_watch.env_vars=["PATH","GH_CONFIG_DIR",'
+        '"GH_TOKEN","GITHUB_TOKEN","XDG_CONFIG_HOME"]',
+        "-c",
+        "mcp_servers.tj_watch.args=" + json.dumps(watch.tool_args(directory)),
+    ]

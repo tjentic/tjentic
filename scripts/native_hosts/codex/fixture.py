@@ -7,9 +7,11 @@ from uuid import uuid4
 import pexpect
 
 from native_hosts.process import run, write
-from native_hosts.registry import Client, Damage, Project
+from native_hosts.registry import BlockedLaunch, Client, Damage, Project
 
 name = Client.CODEX
+prompt_marker = "Ask Codex to do anything"
+messages_field = "input"
 
 
 def profile_record(env: dict[str, str]) -> Path:
@@ -69,16 +71,16 @@ def select(case: Project, publisher: Path, external_url: str | None) -> None:
     write(case.root / ".codex/config.toml", config)
 
 
-def prompt_command(prompt: str) -> list[str]:
-    return ["codex", "exec", "--json", prompt]
-
-
-def authorize(project: Path, env: dict[str, str]) -> bool:
+def authorize(
+    project: Path, env: dict[str, str], on_blocked: BlockedLaunch | None = None
+) -> bool:
     status = run(project, env, "tj", "plugins", "check", "--host", name, check=False)
     if not status.returncode:
         return False
     if not any(f"or {state}." in status.stderr for state in ("modified", "untrusted")):
         raise AssertionError(status.stderr)
+    if on_blocked is not None:
+        on_blocked(status)
     # Only this isolated profile's selected publisher hooks are reviewed.
     with pexpect.spawn(
         "codex",

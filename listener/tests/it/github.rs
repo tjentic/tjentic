@@ -125,6 +125,13 @@ fn failure(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
+fn unresolved_request(error: &str) -> &str {
+    error
+        .split_whitespace()
+        .find(|word| tj_listener::Uuid::parse_str(word).is_ok())
+        .expect("the error names the request to resolve")
+}
+
 const POST: &str = "POST repos/paper/widget/issues ";
 
 #[test]
@@ -151,12 +158,25 @@ fn a_github_issue_is_created_once_with_its_scoped_reference_and_url() {
 }
 
 #[test]
-fn a_lost_reply_is_recovered_on_the_same_call() {
+fn a_lost_github_reply_can_be_resolved_with_its_scoped_reference() {
     let project = Project::new(Some(SELECTION));
     project.once("create", "lose");
-    let recovered = json(&project.create(&[]));
-    assert_eq!(recovered["outcome"], "recovered");
-    assert_eq!(recovered["ref"], "github:github.com/paper/widget:1");
+    let error = failure(&project.create(&[]));
+    let candidate = "github:github.com/paper/widget:1";
+    assert!(error.contains(candidate), "{error}");
+    let request = unresolved_request(&error);
+    let still_pending = failure(&project.create(&[]));
+    assert!(still_pending.contains(request), "{still_pending}");
+    let resolved = json(
+        &project
+            .command(&["resolve", request, "--created", candidate])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(resolved["state"], "complete");
+    let again = json(&project.create(&[]));
+    assert_eq!(again["outcome"], "recorded");
+    assert_eq!(again["ref"], candidate);
     assert_eq!(project.calls(POST), 1);
     assert_eq!(project.issues(), 1);
 }
@@ -183,14 +203,11 @@ fn an_ambiguous_failure_is_returned_unresolved_with_the_request_to_inspect() {
     let error = failure(&project.create(&[]));
     assert!(error.contains("is unresolved"), "{error}");
     assert!(error.contains("--absent"), "{error}");
-    // The retry inside the settling window consults the tracker but does not send again.
+    // A retry consults the tracker without sending another create request.
     let retry = failure(&project.create(&[]));
     assert!(retry.contains("is unresolved"), "{retry}");
     assert_eq!(project.calls(POST), 1);
-    let request = error
-        .split_whitespace()
-        .find(|word| word.len() == 36 && word.matches('-').count() == 4)
-        .unwrap();
+    let request = unresolved_request(&error);
     let resolved = json(
         &project
             .command(&["resolve", request, "--absent"])

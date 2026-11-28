@@ -3,7 +3,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from uuid import UUID
 
-from tjentic.errors import TjenticError
+from tjentic.errors import SessionNotFoundError, TjenticError
 from tjentic.hosts.codex.watch import options
 from tjentic.hosts.host import Host
 from tjentic.sessions import codex
@@ -58,11 +58,17 @@ async def recipient(
         command, directory=root, environment=environment
     ) as client:
         if target:
-            session = await client.find(UUID(target), workflow=True)
+            identity = UUID(target)
+            try:
+                session = await client.find(identity, workflow=True)
+            except SessionNotFoundError:
+                if requested or not receiver:
+                    raise
+                session = await client.unsubmitted_recipient(identity)
             directory = session.directory.resolve()
             if worktree(directory) != root:
                 raise TjenticError("The recipient is in a different worktree.")
-            await client.acquire(session.id, directory)
+            await client.acquire_session(session, directory)
             model = settings.model
         else:
             opened = await client.create(root, settings.model, effort=settings.effort)
@@ -70,8 +76,11 @@ async def recipient(
             # An empty Codex thread becomes durable when it receives a name.
             await client.name(session.id, name[:64])
             model = opened.settings.model
-        await client.inject_handoff(session.id)
         history = await client.transcript(session.id)
+        if receiver:
+            await client.inject_handoff(session.id, prepared_history=history)
+        else:
+            await client.inject_handoff(session.id)
         invocation = await client.terminal_launch(
             directory, model, settings.effort, assignment, session.id
         )

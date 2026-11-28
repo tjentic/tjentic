@@ -14,7 +14,7 @@ from uuid import UUID
 import pytest
 
 from tjentic.cli import main
-from tjentic.errors import TjenticError
+from tjentic.errors import SessionNotFoundError, TjenticError
 from tjentic.hosts.host import Host
 from tjentic.sessions.codex import (
     Codex,
@@ -101,6 +101,8 @@ def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
                 assert pending["receiver"] == str(RECEIVER)
                 assert not item(db, pending["item"])["thread"]
             terminal.open_tab.side_effect = None
+            host.find.side_effect = SessionNotFoundError("No user turn yet.")
+            host.unsubmitted_recipient.return_value = session
         for _ in range(2):
             assert (
                 await handoff(
@@ -119,6 +121,8 @@ def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
 
     asyncio.run(run())
     assert terminal.open_tab.call_count == (2 if fail_first else 1)
+    if fail_first:
+        host.unsubmitted_recipient.assert_awaited_once_with(RECEIVER)
     command = terminal.open_tab.call_args.args[2]
     assert command[2] == "tjentic.workflows.recipient"
     assert command[5] == "codex"
@@ -126,7 +130,9 @@ def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
     assert command[-2:] == ["resume", str(RECEIVER)]
     host.create.assert_awaited_once()
     host.name.assert_awaited_once_with(RECEIVER, task)
-    host.inject_handoff.assert_awaited_with(RECEIVER)
+    host.inject_handoff.assert_any_await(RECEIVER)
+    if fail_first:
+        host.inject_handoff.assert_awaited_with(RECEIVER, prepared_history=history)
     prompt = host.terminal_launch.await_args.args[3]
     assert prompt.endswith(f"Assignment:\n{task}")
     assert "--accept" not in prompt
@@ -136,6 +142,8 @@ def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
     with database(state) as db:
         pending = transfer(db, identity)
         assert pending["state"] == "offered"
+        assert pending["sender_host"] is None
+        assert pending["recipient_host"] == Host.CODEX
         assert not item(db, pending["item"])["thread"]
     if fail_first:
         # Kitty's own environment and working directory can differ from the sender's.

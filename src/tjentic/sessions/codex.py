@@ -304,7 +304,30 @@ class Codex:
             )
         return OpenedSession(session, settings)
 
-    async def inject_handoff(self, identity: UUID) -> None:
+    async def inject_handoff(
+        self, identity: UUID, *, prepared_history: Path | None = None
+    ) -> None:
+        content = [{"type": "input_text", "text": HANDOFF_HINT}]
+        if prepared_history is not None and prepared_history.is_file():
+            encoded_hint = HANDOFF_HINT.encode()
+            with prepared_history.open("rb") as history:
+                for line in history:
+                    if encoded_hint not in line:
+                        continue
+                    try:
+                        record = json.loads(line)
+                    except ValueError:
+                        continue
+                    payload = (
+                        record.get("payload") if isinstance(record, dict) else None
+                    )
+                    if (
+                        isinstance(payload, dict)
+                        and record.get("type") == "response_item"
+                        and payload.get("role") == "developer"
+                        and payload.get("content") == content
+                    ):
+                        return
         await self.request(
             "thread/inject_items",
             {
@@ -313,7 +336,7 @@ class Codex:
                     {
                         "type": "message",
                         "role": "developer",
-                        "content": [{"type": "input_text", "text": HANDOFF_HINT}],
+                        "content": content,
                     }
                 ],
             },
@@ -324,12 +347,36 @@ class Codex:
             "thread/name/set", {"threadId": str(identity), "name": title}
         )
 
-    async def read(self, identity: UUID) -> dict[str, object]:
-        data = await self.request("thread/read", {"threadId": str(identity)})
+    async def read(
+        self, identity: UUID, *, include_turns: bool = False
+    ) -> dict[str, object]:
+        data = await self.request(
+            "thread/read",
+            {
+                "threadId": str(identity),
+                **({"includeTurns": True} if include_turns else {}),
+            },
+        )
         thread = data.get("thread")
         if not isinstance(thread, dict) or thread.get("id") != str(identity):
             raise TjenticError("Codex did not return the requested thread.")
         return thread
+
+    async def unsubmitted_recipient(self, identity: UUID) -> Session:
+        # Native thread/list omits a newly reserved recipient until its first user turn.
+        thread = await self.read(identity, include_turns=True)
+        path = thread.get("path")
+        if (
+            thread.get("originator") != "tjentic"
+            or thread.get("turns") != []
+            or not isinstance(path, str)
+            or not Path(path).is_absolute()
+            or not Path(path)
+            .resolve()
+            .is_relative_to(Host.CODEX.profile(self.environment) / "sessions")
+        ):
+            raise TjenticError(f"No unsubmitted TJ recipient matches {identity}.")
+        return Session.from_thread(thread)
 
     async def transcript(self, identity: UUID) -> Path:
         thread = await self.read(identity)
@@ -423,7 +470,10 @@ class Codex:
 
     async def acquire(self, identity: UUID, directory: Path) -> None:
         """Acquire the native writer before inspecting history or submitting a turn."""
-        session = await self.find(identity, workflow=True)
+        await self.acquire_session(await self.find(identity, workflow=True), directory)
+
+    async def acquire_session(self, session: Session, directory: Path) -> None:
+        identity = session.id
         if session.directory.resolve() != directory or not directory.is_dir():
             raise TjenticError(
                 f"Codex session {identity} has a different or missing directory."

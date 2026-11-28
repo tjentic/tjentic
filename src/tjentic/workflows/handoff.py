@@ -63,12 +63,17 @@ def offer(
             caller is None
             or (
                 caller == last["sender"]
-                and sender_host == (last["sender_host"] or row["host"])
+                and (
+                    sender_host is None
+                    or sender_host == (last["sender_host"] or row["host"])
+                )
             )
         )
     ):
         return last
-    if caller is not None and (caller != row["thread"] or sender_host != row["host"]):
+    if caller is not None and (
+        caller != row["thread"] or sender_host not in {None, row["host"]}
+    ):
         raise TjenticError("This conversation does not own the named item.")
     if last and last["state"] == "offered":
         raise TjenticError(f"Item has an outstanding transfer {last['id']}.")
@@ -464,8 +469,6 @@ async def handoff(
                 recipient_host = Host(args.host)
                 existing = find_item(db, root, name)
                 sender_host = current or getattr(args, "from_host", None)
-                if caller and sender_host is None and existing is not None:
-                    sender_host = Host(existing["host"])
                 if existing is None:
                     directory = Path.cwd().resolve()
                     if caller:

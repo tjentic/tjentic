@@ -28,7 +28,7 @@ def main() -> int:
         if method == "initialize":
             payload = {"result": {"userAgent": "synthetic"}}
         elif method == "thread/read":
-            assert set(params) == {"threadId"}
+            assert set(params) in ({"threadId"}, {"threadId", "includeTurns"})
             payload = {"result": {"thread": config["thread"]}}
         elif "error" in config:
             payload = {"error": {"code": -32601, "message": config["error"]}}

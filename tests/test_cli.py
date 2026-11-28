@@ -288,6 +288,11 @@ def test_accepted_handoff_can_be_replayed_only_by_its_recipient_without_codex(
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", FIRST)
     assert main(arguments) == 0
     assert capsys.readouterr().out == "Accepted widget.\n\nReview the change\n"
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID")
+    monkeypatch.setenv("TJ_HOST", "codex")
+    monkeypatch.setenv("CODEX_THREAD_ID", FIRST)
+    assert main(arguments) == 1
+    assert "recipient tab" in capsys.readouterr().err
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])

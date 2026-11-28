@@ -17,7 +17,7 @@ use uuid::Uuid;
 use super::{Conversation, Query};
 use crate::domain::{owner::Host, session::Handle};
 
-const TIMEOUT: Duration = Duration::from_secs(60);
+const TIMEOUT: Duration = Duration::from_mins(1);
 const PAGE: u64 = 50;
 
 /// The Codex app server did not answer as its protocol requires.

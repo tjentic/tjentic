@@ -41,7 +41,11 @@ class Lease:
                 yield process
             finally:
                 if process.poll() is None:
-                    process.kill()
+                    process.terminate()
+                    try:
+                        process.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
 
     def bind(self, watch: Watch, session: UUID) -> None:
         """Record the native session this terminal started, once its host named it."""

@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import signal
 import sqlite3
 import subprocess
@@ -210,7 +211,7 @@ def test_handoff_discovers_late_native_history_and_replays_old_launch_rows(
 
 
 def test_wrong_live_receipt_stops_the_child_and_releases_the_offer(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     tree, other = tmp_path / "tree", tmp_path / "other"
     for directory in (tree, other):
@@ -241,11 +242,22 @@ def test_wrong_live_receipt_stops_the_child_and_releases_the_offer(
             "message": {"role": "user", "content": assignment},
         }
     )
-    script = (
-        "import sys,time; from pathlib import Path; "
-        "Path(sys.argv[1]).write_bytes((sys.argv[2] + chr(10)).encode()); "
-        "time.sleep(6); Path(sys.argv[3]).touch()"
-    )
+    script = """
+import signal
+import sys
+import time
+from pathlib import Path
+
+def close(signum, frame):
+    Path(sys.argv[3]).write_bytes(b"terminated")
+    sys.exit(0)
+
+signal.signal(signal.SIGTERM, close)
+Path(sys.argv[1]).write_bytes((sys.argv[2] + chr(10)).encode())
+time.sleep(6)
+Path(sys.argv[3]).write_bytes(b"still running")
+"""
+
     with pytest.raises(TjenticError, match="different worktree"):
         run_recipient(
             state,
@@ -253,7 +265,11 @@ def test_wrong_live_receipt_stops_the_child_and_releases_the_offer(
             [sys.executable, "-c", script, str(history), data, str(marker)],
             {"CLAUDE_CONFIG_DIR": str(profile)},
         )
-    assert not marker.exists()
+    if os.name == "posix":
+        assert marker.read_bytes() == b"terminated"
+    else:
+        # Windows terminates the process directly.
+        assert not marker.exists()
     with database(state) as db:
         row = db.execute(
             "SELECT state,detail FROM transfers WHERE id=?", (handoff,)

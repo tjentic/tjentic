@@ -259,6 +259,38 @@ def test_claude_item_can_be_paused_and_released_without_codex(
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
+def test_accepted_handoff_can_be_replayed_only_by_its_recipient_without_codex(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tree = tmp_path / "project"
+    subprocess.run(["git", "init", "-q", str(tree)], check=True)
+    state = tmp_path / "state"
+    monkeypatch.setenv("XDG_STATE_HOME", str(state))
+    monkeypatch.setenv("LOCALAPPDATA", str(state))
+    with database(state / "tjentic") as db, db:
+        row = bind_worktree(db, "widget", tree, thread=FIRST, host="claude")
+        db.execute(
+            "INSERT INTO transfers(id,item,sender,receiver,next_action,state) "
+            "VALUES(?,?,'sender',?,'Review the change','accepted')",
+            (SECOND, row["id"], FIRST),
+        )
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("TJ_HOST", "claude")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", FIRST)
+    monkeypatch.setenv("TJ_HANDOFF", FIRST)
+    arguments = ["handoff", "--accept", SECOND]
+    assert main(arguments) == 1
+    assert "recipient tab" in capsys.readouterr().err
+    monkeypatch.setenv("TJ_HANDOFF", SECOND)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SECOND)
+    assert main(arguments) == 1
+    assert "no longer open" in capsys.readouterr().err
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", FIRST)
+    assert main(arguments) == 0
+    assert capsys.readouterr().out == "Accepted widget.\n\nReview the change\n"
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
 def test_workflow_uses_the_available_lane_configuration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

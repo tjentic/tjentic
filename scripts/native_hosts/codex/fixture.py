@@ -5,6 +5,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pexpect
+
 from native_hosts.process import run, write
 from native_hosts.registry import Client, Damage, Project
 

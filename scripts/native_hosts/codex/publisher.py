@@ -3,9 +3,9 @@
 from pathlib import Path
 
 from native_hosts.registry import Commands
-
 from tjentic.hosts.codex import plugins
 from tjentic.hosts.codex.server import codex_server
+from tjentic.plugins.startup import as_rows, native_matcher
 from tjentic.plugins.worktree import checked_selection
 
 
@@ -30,15 +30,22 @@ def plugin_root(source: Path) -> Path:
 
 def commands(project: Path, enabled: set[str], env: dict[str, str]) -> Commands:
     with codex_server(project, env) as server:
-        groups = server.request("hooks/list", {"cwds": [str(project)]})["data"]
+        groups = as_rows(server.request("hooks/list", {"cwds": [str(project)]})["data"])
     for group in groups:
-        for hook in group["hooks"]:
-            if hook.get("pluginId") in enabled and hook["eventName"] == "sessionStart":
+        for hook in as_rows(group["hooks"]):
+            plugin = hook.get("pluginId")
+            if (
+                isinstance(plugin, str)
+                and plugin in enabled
+                and hook["eventName"] == "sessionStart"
+            ):
                 assert hook["trustStatus"] in ("trusted", "managed") and hook["enabled"]
-                root = plugin_root(Path(hook["sourcePath"]))
+                source, command = hook["sourcePath"], hook["command"]
+                assert isinstance(source, str) and isinstance(command, str)
+                root = plugin_root(Path(source))
                 yield (
-                    hook["pluginId"],
+                    plugin,
                     root,
-                    hook.get("matcher") or "",
-                    hook["command"],
+                    native_matcher(hook.get("matcher")),
+                    command,
                 )

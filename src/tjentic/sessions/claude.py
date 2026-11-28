@@ -43,21 +43,19 @@ def launch(
     with lease(watch, identity, environment, directory=start) as held:
         directory = held.directory
         standards.verify(Host.CLAUDE, directory, environment)
-        held.started = True
-        result = subprocess.run(
+        with held.terminal(
             [
                 *command,
                 *arguments(identity, resume=session_id is not None),
                 *options(watch, directory, identity),
             ],
-            cwd=directory,
-            env={
+            {
                 **Host.CLAUDE.child_environment(environment),
                 Host.CLAUDE.session_variable: str(identity),
             },
-            check=False,
-        )
-    return result.returncode if result.returncode >= 0 else 128 - result.returncode
+        ) as process:
+            result = process.wait()
+    return result if result >= 0 else 128 - result
 
 
 def find_session(

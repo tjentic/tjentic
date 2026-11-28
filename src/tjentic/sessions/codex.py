@@ -569,15 +569,11 @@ async def terminal(
         args.extend(["--cd", str(directory)])
         if identity is not None:
             args.append(str(identity))
-        held.started = True
-        process = await asyncio.create_subprocess_exec(
-            *command,
-            *options(watch, directory),
-            *args,
-            cwd=directory,
-            env=Host.CODEX.child_environment(environment),
-        )
-        result = await process.wait()
+        with held.terminal(
+            [*command, *options(watch, directory), *args],
+            Host.CODEX.child_environment(environment),
+        ) as process:
+            result = await asyncio.to_thread(process.wait)
         if identity is None:
             await _bind_new_thread(command, environment, watch, held, started, known)
     return result if result >= 0 else 128 - result

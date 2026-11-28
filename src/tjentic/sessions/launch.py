@@ -15,6 +15,6 @@ class ModelSettings:
 class RecipientLaunch:
     session: UUID
     directory: Path
-    transcript: Path
+    history_location: Path
     settings: ModelSettings
     arguments: tuple[str, ...]

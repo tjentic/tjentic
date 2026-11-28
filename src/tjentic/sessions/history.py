@@ -1,4 +1,6 @@
 import json
+import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -8,17 +10,26 @@ from tjentic.hosts.host import Host
 @dataclass(slots=True)
 class SubmittedPrompt:
     host: Host
-    path: Path
+    locate: Callable[[], Path | None]
     identity: str
     prompt: str
     offset: int = 0
+    file_identity: tuple[int, int] | None = None
 
     def visible(self) -> bool:
+        path = self.locate()
+        if path is None:
+            return False
         try:
-            stream = self.path.open("rb")
+            stream = path.open("rb")
         except FileNotFoundError:
             return False
         with stream:
+            stat = os.fstat(stream.fileno())
+            identity = (stat.st_dev, stat.st_ino)
+            if self.file_identity != identity or stat.st_size < self.offset:
+                self.offset = 0
+                self.file_identity = identity
             stream.seek(self.offset)
             while line := stream.readline():
                 if not line.endswith(b"\n"):

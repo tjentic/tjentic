@@ -8,7 +8,7 @@
       "source": {
         "source": "url",
         "url": "https://github.com/tjentic/agent-standards.git",
-        "sha": "c1c087c8e2fb4c8d6da12a86213957db4f57da66"
+        "sha": "5eb4ebb3300e9a67d96a0816c1207d3f2810e0fd"
       }
     },
     {
@@ -16,7 +16,7 @@
       "source": {
         "source": "url",
         "url": "https://github.com/tjentic/python-standards.git",
-        "sha": "d052afb82f6a400efe81d96dbced98f3ca985156"
+        "sha": "ac9501f680d8938f6120e8463ab5b23c7b788f9b"
       }
     },
     {
@@ -24,7 +24,7 @@
       "source": {
         "source": "url",
         "url": "https://github.com/tjentic/rust-standards.git",
-        "sha": "35878ff95e48b7677e54f59e14e23049e54897ec"
+        "sha": "9b78177ffc0f7898dabef2f4817686fc1b65a6ec"
       }
     }
   ]

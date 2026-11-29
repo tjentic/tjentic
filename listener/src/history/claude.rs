@@ -5,18 +5,23 @@ use std::{
 };
 
 use chrono::{DateTime, TimeDelta, Utc};
-use serde_json::Value;
+use easy_ext::ext;
+use serde::{Deserialize, de::IgnoredAny};
+use serde_with::{DefaultOnError, VecSkipError, serde_as};
 use thiserror::Error;
 use uuid::Uuid;
 
 use super::{Conversation, Query};
 use crate::domain::{
     owner::Host,
-    session::{Handle, Processes},
+    session::{
+        Handle,
+        ports::{ProcessTableError, Processes},
+    },
 };
 
 /// A Claude Code profile directory (`CLAUDE_CONFIG_DIR`, normally `~/.claude`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Profile {
     root: PathBuf,
 }
@@ -35,17 +40,107 @@ pub enum ReadError {
     },
     /// Whether a recorded Claude process still runs is unknown.
     #[error(transparent)]
-    Liveness(#[from] crate::domain::session::ProcessTableError),
+    Liveness(#[from] ProcessTableError),
     /// More than one transcript has this conversation id.
     #[error("more than one saved Claude conversation has id {0}")]
     Ambiguous(Uuid),
 }
 
-fn io_error(path: &Path) -> impl FnOnce(io::Error) -> ReadError + '_ {
-    move |source| ReadError::Io {
-        path: path.to_path_buf(),
-        source,
+impl ReadError {
+    fn io(path: &Path, source: io::Error) -> Self {
+        Self::Io {
+            path: path.to_path_buf(),
+            source,
+        }
     }
+}
+
+/// File times as conversation history reports them.
+#[ext(PathExt)]
+impl Path {
+    /// When the file last changed.
+    fn modified_at(&self) -> Result<DateTime<Utc>, ReadError> {
+        fs::metadata(self)
+            .and_then(|m| m.modified())
+            .map(DateTime::<Utc>::from)
+            .map_err(|e| ReadError::io(self, e))
+    }
+}
+
+/// One line of a transcript. Claude writes many kinds; fields a kind lacks are absent, and a
+/// field of an unexpected type is read as absent so the rest of the line still counts.
+#[serde_as]
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Entry {
+    #[serde(rename = "type")]
+    #[serde_as(as = "DefaultOnError")]
+    kind: Option<String>,
+    #[serde_as(as = "DefaultOnError")]
+    custom_title: Option<String>,
+    #[serde_as(as = "DefaultOnError")]
+    ai_title: Option<String>,
+    #[serde_as(as = "DefaultOnError")]
+    session_id: Option<String>,
+    #[serde_as(as = "DefaultOnError")]
+    cwd: Option<PathBuf>,
+    #[serde_as(as = "DefaultOnError")]
+    is_sidechain: bool,
+    #[serde_as(as = "DefaultOnError")]
+    is_meta: bool,
+    #[serde_as(as = "DefaultOnError")]
+    message: Option<Message>,
+}
+
+#[derive(Deserialize)]
+struct Message {
+    content: Option<Content>,
+}
+
+/// A message's content: plain text, or parts of which only text parts are read.
+#[serde_as]
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Content {
+    Text(String),
+    Parts(#[serde_as(as = "VecSkipError<_>")] Vec<Part>),
+    Other(IgnoredAny),
+}
+
+#[serde_as]
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Part {
+    #[serde(rename = "type")]
+    #[serde_as(as = "DefaultOnError")]
+    kind: Option<String>,
+    #[serde_as(as = "DefaultOnError")]
+    text: Option<String>,
+}
+
+impl Content {
+    /// The text a person or the model wrote.
+    fn text(&self) -> String {
+        match self {
+            Self::Text(text) => text.clone(),
+            Self::Parts(parts) => parts
+                .iter()
+                .filter(|part| part.kind.as_deref() == Some("text"))
+                .filter_map(|part| part.text.as_deref())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Self::Other(_) => String::new(),
+        }
+    }
+}
+
+/// Claude's announcement in `sessions/<pid>.json` that a process has a conversation open.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LiveProcess {
+    pid: u32,
+    session_id: String,
+    started_at: i64,
 }
 
 /// What one transcript says about its conversation.
@@ -58,67 +153,51 @@ struct Transcript {
     matched: bool,
 }
 
-fn text(content: &Value) -> String {
-    match content {
-        Value::String(text) => text.clone(),
-        Value::Array(parts) => parts
-            .iter()
-            .filter(|part| part.get("type").and_then(Value::as_str) == Some("text"))
-            .filter_map(|part| part.get("text").and_then(Value::as_str))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => String::new(),
-    }
-}
-
 impl Transcript {
     fn read(path: &Path, id: Uuid, query: Option<&Query>) -> Result<Self, ReadError> {
-        let file = File::open(path).map_err(io_error(path))?;
+        let file = File::open(path).map_err(|e| ReadError::io(path, e))?;
         let mut transcript = Self::default();
         let id = id.to_string();
         for line in BufReader::new(file).split(b'\n') {
-            let line = line.map_err(io_error(path))?;
+            let line = line.map_err(|e| ReadError::io(path, e))?;
             // A transcript being written can end with a torn line; it is simply incomplete.
-            let Ok(record) = serde_json::from_slice::<Value>(&line) else {
+            let Ok(entry) = serde_json::from_slice::<Entry>(&line) else {
                 continue;
             };
-            transcript.observe(&record, &id, query);
+            transcript.observe(entry, &id, query);
         }
         Ok(transcript)
     }
 
-    fn observe(&mut self, record: &Value, id: &str, query: Option<&Query>) {
-        let field = |name: &str| record.get(name).and_then(Value::as_str);
-        match field("type") {
+    fn observe(&mut self, entry: Entry, id: &str, query: Option<&Query>) {
+        match entry.kind.as_deref() {
             Some("custom-title") => {
-                self.custom_title = field("customTitle").map(str::to_owned);
+                self.custom_title = entry.custom_title;
                 return;
             }
             Some("ai-title") => {
-                self.ai_title = field("aiTitle").map(str::to_owned);
+                self.ai_title = entry.ai_title;
                 return;
             }
             _ => {}
         }
-        if field("sessionId") != Some(id) {
+        if entry.session_id.as_deref() != Some(id) {
             return;
         }
         if self.cwd.is_none()
-            && let Some(cwd) = field("cwd").map(PathBuf::from)
+            && let Some(cwd) = entry.cwd
             && cwd.is_absolute()
         {
             self.cwd = Some(cwd);
         }
-        let sidechain = record.get("isSidechain").and_then(Value::as_bool) == Some(true);
-        let meta = record.get("isMeta").and_then(Value::as_bool) == Some(true);
-        let role = field("type");
-        if sidechain || meta || !matches!(role, Some("user" | "assistant")) {
+        let role = entry.kind.as_deref();
+        if entry.is_sidechain || entry.is_meta || !matches!(role, Some("user" | "assistant")) {
             return;
         }
-        let Some(content) = record.get("message").and_then(|m| m.get("content")) else {
+        let Some(content) = entry.message.and_then(|m| m.content) else {
             return;
         };
-        let said = text(content);
+        let said = content.text();
         if role == Some("user") && self.first_prompt.is_none() {
             let prompt = said.trim();
             // Command wrappers and caveats are not what the developer typed.
@@ -139,13 +218,6 @@ impl Transcript {
     }
 }
 
-fn modified(path: &Path) -> Result<DateTime<Utc>, ReadError> {
-    let time = fs::metadata(path)
-        .and_then(|m| m.modified())
-        .map_err(io_error(path))?;
-    Ok(DateTime::<Utc>::from(time))
-}
-
 impl Profile {
     /// Use a Claude profile directory.
     pub fn new(root: PathBuf) -> Self {
@@ -158,16 +230,16 @@ impl Profile {
         let folders = match fs::read_dir(&projects) {
             Ok(folders) => folders,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(io_error(&projects)(error)),
+            Err(error) => return Err(ReadError::io(&projects, error)),
         };
         let mut found = Vec::new();
         for folder in folders {
-            let folder = folder.map_err(io_error(&projects))?.path();
+            let folder = folder.map_err(|e| ReadError::io(&projects, e))?.path();
             if !folder.is_dir() {
                 continue;
             }
-            for entry in fs::read_dir(&folder).map_err(io_error(&folder))? {
-                let path = entry.map_err(io_error(&folder))?.path();
+            for entry in fs::read_dir(&folder).map_err(|e| ReadError::io(&folder, e))? {
+                let path = entry.map_err(|e| ReadError::io(&folder, e))?.path();
                 if path.extension().and_then(|e| e.to_str()) != Some("jsonl") || !path.is_file() {
                     continue;
                 }
@@ -202,7 +274,7 @@ impl Profile {
             Handle::new(Host::Claude, id),
             cwd,
             title,
-            modified(path)?,
+            path.modified_at()?,
         )))
     }
 
@@ -245,11 +317,11 @@ impl Profile {
         let entries = match fs::read_dir(&records) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(io_error(&records)(error)),
+            Err(error) => return Err(ReadError::io(&records, error)),
         };
         let id = id.to_string();
         for entry in entries {
-            let path = entry.map_err(io_error(&records))?.path();
+            let path = entry.map_err(|e| ReadError::io(&records, e))?.path();
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
@@ -257,28 +329,18 @@ impl Profile {
                 // Claude removes its record when it exits; a vanished record is not live.
                 continue;
             };
-            let Ok(record) = serde_json::from_slice::<Value>(&bytes) else {
+            let Ok(live) = serde_json::from_slice::<LiveProcess>(&bytes) else {
                 continue;
             };
-            if record.get("sessionId").and_then(Value::as_str) != Some(id.as_str()) {
-                continue;
-            }
-            let pid = record
-                .get("pid")
-                .and_then(Value::as_u64)
-                .and_then(|pid| u32::try_from(pid).ok());
-            let recorded = record
-                .get("startedAt")
-                .and_then(Value::as_i64)
-                .and_then(DateTime::from_timestamp_millis);
-            let (Some(pid), Some(recorded)) = (pid, recorded) else {
+            let Some(recorded) = DateTime::from_timestamp_millis(live.started_at) else {
                 continue;
             };
-            if processes
-                .started_at(pid)?
-                .is_some_and(|started| started <= recorded + TimeDelta::seconds(2))
+            if live.session_id == id
+                && processes
+                    .started_at(live.pid)?
+                    .is_some_and(|started| started <= recorded + TimeDelta::seconds(2))
             {
-                return Ok(Some(pid));
+                return Ok(Some(live.pid));
             }
         }
         Ok(None)
@@ -296,10 +358,7 @@ mod tests {
     struct Table(HashMap<u32, DateTime<Utc>>);
 
     impl Processes for Table {
-        fn started_at(
-            &self,
-            pid: u32,
-        ) -> Result<Option<DateTime<Utc>>, crate::domain::session::ProcessTableError> {
+        fn started_at(&self, pid: u32) -> Result<Option<DateTime<Utc>>, ProcessTableError> {
             Ok(self.0.get(&pid).copied())
         }
     }
@@ -341,10 +400,29 @@ mod tests {
         let found = profile.find(id).unwrap().unwrap();
         assert_eq!(found.directory(), cwd);
         assert_eq!(found.title(), "Fix the parser");
-        let query = Query::new("widget BUG").unwrap();
+        let query = Query::parse("widget BUG").unwrap();
         assert_eq!(profile.conversations(Some(&query)).unwrap().len(), 1);
-        let missing = Query::new("unrelated").unwrap();
+        let missing = Query::parse("unrelated").unwrap();
         assert_eq!(profile.conversations(Some(&missing)).unwrap(), []);
+    }
+
+    #[test]
+    fn a_field_of_an_unexpected_type_hides_only_that_field() {
+        let (root, profile) = profile();
+        let cwd = root.path().join("work");
+        let lines = [
+            json!({"type": "custom-title", "customTitle": 7, "sessionId": ID}),
+            json!({"type": "user", "sessionId": ID, "cwd": 5, "isMeta": "no",
+                   "message": {"content": [3, {"type": "text", "text": 9},
+                                           {"type": "text", "text": "Fix the parser"}]}}),
+            json!({"type": "user", "sessionId": ID, "cwd": cwd, "isSidechain": null,
+                   "message": "not an object"}),
+        ];
+        let body = lines.map(|line| line.to_string() + "\n").concat();
+        write(&root.path().join(format!("projects/-w/{ID}.jsonl")), &body);
+        let found = profile.find(Uuid::parse_str(ID).unwrap()).unwrap().unwrap();
+        assert_eq!(found.directory(), cwd);
+        assert_eq!(found.title(), "Fix the parser");
     }
 
     #[test]

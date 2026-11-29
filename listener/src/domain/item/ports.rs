@@ -126,6 +126,13 @@ pub trait Tracker {
 #[error("item request store: {0}")]
 pub struct StoreError(#[source] pub Box<dyn Error + Send + Sync>);
 
+impl StoreError {
+    /// The adapter's own failure, kept as the source.
+    pub fn new(error: impl Error + Send + Sync + 'static) -> Self {
+        Self(Box::new(error))
+    }
+}
+
 /// The durable record of item requests, shared by every caller on this machine.
 pub trait Requests {
     /// Held while one caller works on any request; released when dropped, including when the

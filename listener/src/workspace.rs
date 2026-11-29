@@ -1,11 +1,11 @@
 use std::{
     collections::HashSet,
-    ffi::OsStr,
     io,
     path::{Path, PathBuf},
     process::Command,
 };
 
+use easy_ext::ext;
 use thiserror::Error;
 
 /// A project and every Git worktree registered for its repository.
@@ -38,39 +38,40 @@ fn git(directory: &Path, args: &[&str]) -> Result<Option<Vec<u8>>, io::Error> {
     Ok(output.status.success().then_some(output.stdout))
 }
 
-/// Resolve symlinks in the longest existing prefix, keeping a vanished remainder as written.
-pub fn resolve(path: &Path) -> Option<PathBuf> {
-    let mut missing = Vec::new();
-    let mut current = path;
-    loop {
-        match current.canonicalize() {
-            Ok(mut resolved) => {
-                for part in missing.iter().rev() {
-                    resolved.push(part);
+/// Paths placed in a project.
+#[ext(PathExt)]
+impl Path {
+    /// This path with symlinks resolved in its longest existing prefix, keeping a vanished
+    /// remainder as written.
+    fn resolve(&self) -> Option<PathBuf> {
+        let mut missing = Vec::new();
+        let mut current = self;
+        loop {
+            match current.canonicalize() {
+                Ok(mut resolved) => {
+                    for part in missing.iter().rev() {
+                        resolved.push(part);
+                    }
+                    return Some(resolved);
                 }
-                return Some(resolved);
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    missing.push(current.file_name()?.to_owned());
+                    current = current.parent()?;
+                }
+                // A symlink loop or an unreadable directory cannot be placed in a project.
+                Err(_) => return None,
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                missing.push(current.file_name()?.to_owned());
-                current = current.parent()?;
-            }
-            // A symlink loop or an unreadable directory cannot be placed in a project.
-            Err(_) => return None,
         }
     }
-}
-
-fn path_from_git(bytes: &[u8]) -> PathBuf {
-    let text = String::from_utf8_lossy(bytes);
-    PathBuf::from(text.trim_end_matches(['\n', '\r']))
 }
 
 impl Workspace {
     /// The project containing `directory`: its repository's registered worktrees, or just
     /// the directory itself outside Git.
     pub fn discover(directory: &Path) -> Result<Self, DiscoverError> {
-        let directory =
-            resolve(directory).ok_or_else(|| DiscoverError::Directory(directory.to_path_buf()))?;
+        let directory = directory
+            .resolve()
+            .ok_or_else(|| DiscoverError::Directory(directory.to_path_buf()))?;
         let listing = git(&directory, &["worktree", "list", "--porcelain", "-z"])
             .map_err(DiscoverError::Git)?;
         let Some(listing) = listing else {
@@ -98,7 +99,8 @@ impl Workspace {
             if entry.iter().any(|attribute| *attribute == b"bare") {
                 continue;
             }
-            let Some(root) = resolve(&path_from_git(location)) else {
+            let location = String::from_utf8_lossy(location);
+            let Some(root) = Path::new(location.trim_end_matches(['\n', '\r'])).resolve() else {
                 continue;
             };
             // Git keeps a missing worktree's record even after another repository takes its path.
@@ -120,7 +122,7 @@ impl Workspace {
     /// Whether a session's recorded directory belongs to this project and not to a nested
     /// repository.
     pub fn contains(&self, directory: &Path) -> bool {
-        let Some(resolved) = resolve(directory) else {
+        let Some(resolved) = directory.resolve() else {
             return false;
         };
         if self.worktrees.is_empty() {
@@ -135,16 +137,8 @@ impl Workspace {
             }
             if path.join("HEAD").is_file() {
                 // Ask Git about this directory itself, so it cannot answer for a parent.
-                let bare = Command::new("git")
-                    .arg("-C")
-                    .arg(path)
-                    .args([
-                        OsStr::new("--git-dir=."),
-                        OsStr::new("rev-parse"),
-                        OsStr::new("--is-bare-repository"),
-                    ])
-                    .output();
-                if bare.is_ok_and(|o| o.status.success() && o.stdout.trim_ascii() == b"true") {
+                let bare = git(path, &["--git-dir=.", "rev-parse", "--is-bare-repository"]);
+                if bare.is_ok_and(|out| out.is_some_and(|out| out.trim_ascii() == b"true")) {
                     return false;
                 }
             }
@@ -156,6 +150,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
 
     fn run(args: &[&OsStr]) {
         let status = Command::new("git")

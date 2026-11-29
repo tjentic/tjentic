@@ -4,13 +4,11 @@ use std::{
     path::PathBuf,
 };
 
+use chrono::{DateTime, Utc};
 use rusqlite::{OptionalExtension, Row, TransactionBehavior, params};
 use thiserror::Error;
 
-use super::{
-    ReadError, StorageError, Store,
-    sessions::{invalid, reference, reference_id, stamp, time},
-};
+use super::{ConnectionExt, DateTimeExt, ReadError, RowExt, Store, rows::ReferenceColumns};
 use crate::domain::{
     item::{
         Created, Destination, Draft, FieldError, FieldName, Progress, Request, RequestId, Title,
@@ -24,94 +22,105 @@ use crate::domain::{
 #[error("stored item request has an inconsistent state `{0}`")]
 pub struct ProgressError(String);
 
-impl From<StorageError> for StoreError {
-    fn from(error: StorageError) -> Self {
-        Self(Box::new(error))
-    }
-}
-
-impl From<ReadError> for StoreError {
-    fn from(error: ReadError) -> Self {
-        Self(Box::new(error))
-    }
-}
-
-impl From<rusqlite::Error> for StoreError {
-    fn from(error: rusqlite::Error) -> Self {
-        StorageError::from(error).into()
-    }
-}
-
 const SELECT: &str = "SELECT r.id, r.provider, r.scope, r.destination, r.title, r.description,
         r.fields, r.requested_at, r.state, r.attempted_at, r.detail, r.url,
-        p.provider AS parent_provider, p.scope AS parent_scope, p.native_id AS parent_id,
-        i.provider AS item_provider, i.scope AS item_scope, i.native_id AS item_id
+        p.provider AS parent_provider, p.scope AS parent_scope, p.native_id AS parent_native_id,
+        i.provider AS item_provider, i.scope AS item_scope, i.native_id AS item_native_id
     FROM item_requests r
     LEFT JOIN tracker_references p ON p.id = r.parent
     LEFT JOIN tracker_references i ON i.id = r.reference";
 
-fn text(row: &Row<'_>, name: &str) -> Result<Option<String>, ReadError> {
-    row.get(name).map_err(|e| invalid("item request", e))
+/// A row of `item_requests` with its parent as `parent_*` and its created item as `item_*`
+/// columns.
+struct RequestRow {
+    id: String,
+    provider: String,
+    scope: String,
+    destination: String,
+    title: String,
+    description: String,
+    fields: String,
+    requested_at: DateTime<Utc>,
+    state: String,
+    attempted_at: Option<DateTime<Utc>>,
+    detail: Option<String>,
+    url: Option<String>,
+    parent: Option<ReferenceColumns>,
+    item: Option<ReferenceColumns>,
 }
 
-fn required(row: &Row<'_>, name: &str) -> Result<String, ReadError> {
-    row.get(name).map_err(|e| invalid("item request", e))
-}
-
-fn optional_reference(row: &Row<'_>, prefix: &str) -> Result<Option<Reference>, ReadError> {
-    let column = |name: &str| text(row, &format!("{prefix}_{name}"));
-    match (column("provider")?, column("scope")?, column("id")?) {
-        (Some(provider), Some(scope), Some(id)) => Ok(Some(reference(&provider, &scope, &id)?)),
-        _ => Ok(None),
+impl RequestRow {
+    fn read(row: &Row<'_>) -> Result<Self, ReadError> {
+        Ok(Self {
+            id: row.column("id")?,
+            provider: row.column("provider")?,
+            scope: row.column("scope")?,
+            destination: row.column("destination")?,
+            title: row.column("title")?,
+            description: row.column("description")?,
+            fields: row.column("fields")?,
+            requested_at: row.time("requested_at")?,
+            state: row.column("state")?,
+            attempted_at: row.optional_time("attempted_at")?,
+            detail: row.column("detail")?,
+            url: row.column("url")?,
+            parent: ReferenceColumns::read(row, "parent_")?,
+            item: ReferenceColumns::read(row, "item_")?,
+        })
     }
 }
 
-fn read(row: &Row<'_>) -> Result<Request, ReadError> {
-    let get = |name: &str| required(row, name);
-    let optional = |name: &str| text(row, name);
-    let tracker =
-        Selection::new(&get("provider")?, &get("scope")?).map_err(|e| invalid("item scope", e))?;
-    let destination = Destination::new(tracker, &get("destination")?);
-    let fields: BTreeMap<String, String> =
-        serde_json::from_str(&get("fields")?).map_err(|e| invalid("item fields", e))?;
-    let fields = fields
-        .into_iter()
-        .map(|(name, value)| Ok((FieldName::parse(&name)?, value)))
-        .collect::<Result<Vec<_>, FieldError>>()
-        .map_err(|e| invalid("item fields", e))?;
-    let parent = optional_reference(row, "parent")?;
-    let draft = Draft::new(
-        Title::parse(&get("title")?).map_err(|e| invalid("item title", e))?,
-        &get("description")?,
-        fields,
-        parent,
-    )
-    .map_err(|e| invalid("item fields", e))?;
-    let url = optional("url")?;
-    let item = optional_reference(row, "item")?.map(|reference| Created::new(reference, url));
-    let detail = optional("detail")?;
-    let state = get("state")?;
-    let progress = match (state.as_str(), optional("attempted_at")?, item) {
-        ("requested", None, None) => Progress::Requested { refusal: detail },
-        ("attempted", Some(at), None) => Progress::Attempted {
-            at: time("attempted_at", &at)?,
-            detail,
-        },
-        ("created", None, Some(item)) => Progress::Created {
-            item,
-            pending: detail,
-        },
-        ("complete", None, Some(item)) => Progress::Complete { item },
-        _ => return Err(invalid("item state", ProgressError(state))),
-    };
-    let id = RequestId::parse(&get("id")?).map_err(|error| invalid("request ID", error))?;
-    Ok(Request::restore(
-        id,
-        destination,
-        draft,
-        time("requested_at", &get("requested_at")?)?,
-        progress,
-    ))
+impl TryFrom<RequestRow> for Request {
+    type Error = ReadError;
+
+    fn try_from(row: RequestRow) -> Result<Self, Self::Error> {
+        let tracker = Selection::new(&row.provider, &row.scope)
+            .map_err(|e| ReadError::invalid("item scope", e))?;
+        let destination = Destination::new(tracker, &row.destination);
+        let fields: BTreeMap<String, String> =
+            serde_json::from_str(&row.fields).map_err(|e| ReadError::invalid("item fields", e))?;
+        let fields = fields
+            .into_iter()
+            .map(|(name, value)| Ok((FieldName::parse(&name)?, value)))
+            .collect::<Result<Vec<_>, FieldError>>()
+            .map_err(|e| ReadError::invalid("item fields", e))?;
+        let parent = row.parent.map(Reference::try_from).transpose()?;
+        let draft = Draft::new(
+            Title::parse(&row.title).map_err(|e| ReadError::invalid("item title", e))?,
+            &row.description,
+            fields,
+            parent,
+        )
+        .map_err(|e| ReadError::invalid("item fields", e))?;
+        let item = row
+            .item
+            .map(Reference::try_from)
+            .transpose()?
+            .map(|reference| Created::new(reference, row.url));
+        let progress = match (row.state.as_str(), row.attempted_at, item) {
+            ("requested", None, None) => Progress::Requested {
+                refusal: row.detail,
+            },
+            ("attempted", Some(at), None) => Progress::Attempted {
+                at,
+                detail: row.detail,
+            },
+            ("created", None, Some(item)) => Progress::Created {
+                item,
+                pending: row.detail,
+            },
+            ("complete", None, Some(item)) => Progress::Complete { item },
+            _ => return Err(ReadError::invalid("item state", ProgressError(row.state))),
+        };
+        let id = RequestId::parse(&row.id).map_err(|e| ReadError::invalid("request ID", e))?;
+        Ok(Request::restore(
+            id,
+            destination,
+            draft,
+            row.requested_at,
+            progress,
+        ))
+    }
 }
 
 impl Store {
@@ -124,16 +133,25 @@ impl Store {
 
     /// Recorded requests whose item is not yet established, oldest first.
     pub fn open_requests(&self) -> Result<Vec<Request>, ReadError> {
+        self.requests(
+            "WHERE r.state <> 'complete' ORDER BY r.requested_at, r.id",
+            [],
+        )
+    }
+
+    fn requests(
+        &self,
+        filter: &str,
+        values: impl rusqlite::Params,
+    ) -> Result<Vec<Request>, ReadError> {
         let mut statement = self
             .0
-            .prepare(&format!(
-                "{SELECT} WHERE r.state <> 'complete' ORDER BY r.requested_at, r.id"
-            ))
-            .map_err(StorageError::from)?;
-        let mut rows = statement.query([]).map_err(StorageError::from)?;
+            .prepare(&format!("{SELECT} {filter}"))
+            .map_err(ReadError::storage)?;
+        let mut rows = statement.query(values).map_err(ReadError::storage)?;
         let mut found = Vec::new();
-        while let Some(row) = rows.next().map_err(StorageError::from)? {
-            found.push(read(row)?);
+        while let Some(row) = rows.next().map_err(ReadError::storage)? {
+            found.push(Request::try_from(RequestRow::read(row)?)?);
         }
         Ok(found)
     }
@@ -151,18 +169,16 @@ impl Requests for Store {
             .truncate(false)
             .write(true)
             .open(path)
-            .map_err(|e| StoreError(Box::new(e)))?;
-        lock.lock().map_err(|e| StoreError(Box::new(e)))?;
+            .map_err(StoreError::new)?;
+        lock.lock().map_err(StoreError::new)?;
         Ok(Some(lock))
     }
 
     fn request(&self, id: RequestId) -> Result<Option<Request>, StoreError> {
-        let mut statement = self.0.prepare(&format!("{SELECT} WHERE r.id = ?"))?;
-        let mut rows = statement.query([id.to_string()])?;
-        match rows.next()? {
-            Some(row) => Ok(Some(read(row)?)),
-            None => Ok(None),
-        }
+        Ok(self
+            .requests("WHERE r.id = ?", [id.to_string()])
+            .map_err(StoreError::new)?
+            .pop())
     }
 
     fn owner(&self, item: &Reference) -> Result<Option<RequestId>, StoreError> {
@@ -178,30 +194,34 @@ impl Requests for Store {
                 ],
                 |row| row.get(0),
             )
-            .optional()?;
-        id.map(|id| RequestId::parse(&id).map_err(|e| StoreError(Box::new(e))))
+            .optional()
+            .map_err(StoreError::new)?;
+        id.map(|id| RequestId::parse(&id).map_err(StoreError::new))
             .transpose()
     }
 
     fn record(&mut self, request: &Request) -> Result<(), StoreError> {
         let tx = self
             .0
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(StoreError::new)?;
         let parent = request
             .draft()
             .parent()
-            .map(|parent| reference_id(&tx, parent))
-            .transpose()?;
+            .map(|parent| tx.reference_id(parent))
+            .transpose()
+            .map_err(StoreError::new)?;
         let (attempted_at, detail) = match request.progress() {
             Progress::Requested { refusal } => (None, refusal.clone()),
-            Progress::Attempted { at, detail } => (Some(stamp(*at)), detail.clone()),
+            Progress::Attempted { at, detail } => (Some(at.stamp()), detail.clone()),
             Progress::Created { pending, .. } => (None, pending.clone()),
             Progress::Complete { .. } => (None, None),
         };
         let item = request.progress().item();
         let reference = item
-            .map(|item| reference_id(&tx, item.reference()))
-            .transpose()?;
+            .map(|item| tx.reference_id(item.reference()))
+            .transpose()
+            .map_err(StoreError::new)?;
         let fields: BTreeMap<&str, &str> = request
             .draft()
             .fields()
@@ -223,17 +243,18 @@ impl Requests for Store {
                 request.destination().detail(),
                 request.draft().title().as_str(),
                 request.draft().description(),
-                serde_json::to_string(&fields).map_err(|e| StoreError(Box::new(e)))?,
+                serde_json::to_string(&fields).map_err(StoreError::new)?,
                 parent,
-                stamp(request.requested_at()),
+                request.requested_at().stamp(),
                 request.progress().as_str(),
                 attempted_at,
                 detail,
                 reference,
                 item.and_then(Created::url),
             ],
-        )?;
-        tx.commit()?;
+        )
+        .map_err(StoreError::new)?;
+        tx.commit().map_err(StoreError::new)?;
         Ok(())
     }
 }

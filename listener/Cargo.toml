@@ -9,10 +9,13 @@ anyhow = "1"
 base64 = "0.22"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "serde", "std"] }
 clap = { version = "4", features = ["derive"] }
+easy-ext = "1"
 file-id = "0.2.3"
+newtype-uuid = "1"
 rusqlite = { version = "0.43", features = ["backup", "bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+serde_with = "3"
 sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
 thiserror = "2"
 toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }

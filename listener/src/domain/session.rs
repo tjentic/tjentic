@@ -1,23 +1,28 @@
+/// The operating-system boundary the session area needs.
+pub mod ports;
+
 use std::{
     fmt,
     path::{Component, Path, PathBuf},
 };
 
 use chrono::{DateTime, TimeDelta, Utc};
+use newtype_uuid::{TypedUuid, TypedUuidKind, TypedUuidTag};
 use thiserror::Error;
 use uuid::Uuid;
 
 use super::{
     owner::{Host, HostError},
-    slug::{self, Slug, token},
+    slug::{self, Slug},
     tracker::Reference,
 };
+use ports::{ProcessTableError, Processes};
 
 /// A native conversation: `host:uuid`, where the host assigned the UUID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Handle {
     host: Host,
-    id: Uuid,
+    native_id: Uuid,
 }
 
 /// The text is not `host:uuid` for a supported native host.
@@ -36,8 +41,8 @@ pub enum HandleError {
 
 impl Handle {
     /// Identify one native conversation.
-    pub fn new(host: Host, id: Uuid) -> Self {
-        Self { host, id }
+    pub fn new(host: Host, native_id: Uuid) -> Self {
+        Self { host, native_id }
     }
 
     /// Parse `host:uuid`.
@@ -46,8 +51,8 @@ impl Handle {
             .split_once(':')
             .ok_or_else(|| HandleError::Shape(text.to_owned()))?;
         let host = Host::parse(host)?;
-        let id = Uuid::parse_str(id).map_err(|_| HandleError::Id(id.to_owned()))?;
-        Ok(Self { host, id })
+        let native_id = Uuid::parse_str(id).map_err(|_| HandleError::Id(id.to_owned()))?;
+        Ok(Self { host, native_id })
     }
 
     /// The native host that owns the conversation.
@@ -56,37 +61,14 @@ impl Handle {
     }
 
     /// The host's conversation UUID.
-    pub fn id(self) -> Uuid {
-        self.id
+    pub fn native_id(self) -> Uuid {
+        self.native_id
     }
 }
 
 impl fmt::Display for Handle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:{}", self.host.as_str(), self.id)
-    }
-}
-
-/// The id a launcher chose for one terminal launch, known before any native session id.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct LaunchId(String);
-
-/// A launch id must be non-empty text without whitespace.
-#[derive(Debug, Error, PartialEq, Eq)]
-#[error("`{0}` is not a launch id: it must be non-empty with no whitespace")]
-pub struct LaunchIdError(pub String);
-
-impl LaunchId {
-    /// Accept a launcher's id.
-    pub fn parse(text: &str) -> Result<Self, LaunchIdError> {
-        token(text)
-            .map(Self)
-            .ok_or_else(|| LaunchIdError(text.to_owned()))
-    }
-
-    /// Borrow the id.
-    pub fn as_str(&self) -> &str {
-        &self.0
+        write!(f, "{}:{}", self.host.as_str(), self.native_id)
     }
 }
 
@@ -185,17 +167,6 @@ impl Terminal {
 /// Recorded start times are compared at this precision, so a reused PID is not the same process.
 const SAME_PROCESS: TimeDelta = TimeDelta::seconds(2);
 
-/// The process table could not be read, so liveness is unknown; it never means "stopped".
-#[derive(Debug, Error)]
-#[error("cannot read the process table")]
-pub struct ProcessTableError(#[source] pub Box<dyn std::error::Error + Send + Sync>);
-
-/// Reads the operating system's process table.
-pub trait Processes {
-    /// When the process with this PID started, or `None` when no such process runs.
-    fn started_at(&self, pid: u32) -> Result<Option<DateTime<Utc>>, ProcessTableError>;
-}
-
 /// The TJ process that owns a launch's terminal, identified by PID and start time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Wrapper {
@@ -237,8 +208,8 @@ impl Wrapper {
     }
 }
 
-/// Recorded lifecycle only. Whether a process is alive is read from the OS, never stored.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A session's recorded lifecycle. Whether a process is alive is read from the OS, never stored.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum State {
     /// Running or able to run.
     Active,
@@ -256,18 +227,72 @@ pub enum State {
     },
 }
 
-impl State {
-    fn end(&mut self, reason: EndReason, now: DateTime<Utc>) -> bool {
-        if let Self::Ended { .. } = self {
-            return false;
+/// A launch's recorded lifecycle. Whether its wrapper is alive is read from the OS, never stored.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum LaunchState {
+    /// Its terminal tab held the session when the wrapper last reported.
+    Open,
+    /// Running, but its tab no longer holds the session: a later launch took the session over,
+    /// or Agent Store 0.2, which did not track open tabs, recorded it.
+    Detached,
+    /// Asked to close.
+    Closing {
+        /// When closing was requested.
+        requested_at: DateTime<Utc>,
+        /// Whether its tab still held the session.
+        open: bool,
+    },
+    /// The tab and its wrapper finished.
+    Ended {
+        /// When it ended.
+        at: DateTime<Utc>,
+        /// Why it ended.
+        reason: EndReason,
+    },
+}
+
+impl LaunchState {
+    /// Whether the launch's tab holds its session.
+    pub fn is_open(&self) -> bool {
+        matches!(self, Self::Open | Self::Closing { open: true, .. })
+    }
+}
+
+/// Which launcher recorded a launch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Origin {
+    /// `TJentic`, which runs the host with its own options.
+    Tjentic,
+    /// TJ Agents' Agent Store, imported once; its host ran with TJ Agents' options.
+    AgentStore,
+}
+
+/// The text names no known launcher.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("`{0}` is not a launch origin")]
+pub struct OriginError(pub String);
+
+impl Origin {
+    /// Parse a stored origin name.
+    pub fn parse(text: &str) -> Result<Self, OriginError> {
+        match text {
+            "tjentic" => Ok(Self::Tjentic),
+            "agent-store" => Ok(Self::AgentStore),
+            other => Err(OriginError(other.to_owned())),
         }
-        *self = Self::Ended { at: now, reason };
-        true
+    }
+
+    /// The stored name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Tjentic => "tjentic",
+            Self::AgentStore => "agent-store",
+        }
     }
 }
 
 /// A session's link to a tracker item.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Link {
     item: Reference,
     role: Role,
@@ -300,7 +325,7 @@ impl Link {
 }
 
 /// Where a launch runs and what it carries into the session it binds.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Placement {
     /// The native host started in the tab.
     pub host: Host,
@@ -318,74 +343,149 @@ pub struct Placement {
     pub parent: Option<Handle>,
 }
 
-/// A terminal TJ started for a native host, recorded before the host may assign a session id.
+/// A terminal a launcher started for a native host, recorded before the host may assign a
+/// session id.
 #[derive(Debug, Clone)]
 pub struct Launch {
-    id: LaunchId,
+    id: TypedUuid<Launch>,
     placement: Placement,
     wrapper: Wrapper,
     created_at: DateTime<Utc>,
+    origin: Origin,
     session: Option<Handle>,
-    state: State,
-    open: bool,
+    state: LaunchState,
 }
 
 /// The launch has already ended.
 #[derive(Debug, Error, PartialEq, Eq)]
-#[error("launch {} has already ended", .0.as_str())]
-pub struct LaunchEnded(pub LaunchId);
+#[error("launch {0} has already ended")]
+pub struct LaunchEnded(pub TypedUuid<Launch>);
+
+/// A launch cannot record this native session.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum BindError {
+    /// The session belongs to another host than the one the launch started.
+    #[error("launch {launch} runs {expected}, not {actual}", actual = .actual.as_str(), expected = .expected.as_str())]
+    Host {
+        /// The launch.
+        launch: TypedUuid<Launch>,
+        /// The launch's host.
+        expected: Host,
+        /// The session's host.
+        actual: Host,
+    },
+    /// The launch already started another session.
+    #[error("launch {launch} is already bound to session {bound}")]
+    Bound {
+        /// The launch.
+        launch: TypedUuid<Launch>,
+        /// The session it started.
+        bound: Handle,
+    },
+}
+
+/// A launcher names each launch with a fresh UUID.
+impl TypedUuidKind for Launch {
+    fn tag() -> TypedUuidTag {
+        const TAG: TypedUuidTag = TypedUuidTag::new("launch");
+        TAG
+    }
+}
 
 impl Launch {
     /// Record a terminal whose tab is now open.
-    pub fn start(id: LaunchId, placement: Placement, wrapper: Wrapper, now: DateTime<Utc>) -> Self {
-        Self {
-            id,
-            placement,
-            wrapper,
-            created_at: now,
-            session: None,
-            state: State::Active,
-            open: true,
-        }
-    }
-
-    pub(crate) fn restore(
-        id: LaunchId,
+    pub fn start(
+        id: TypedUuid<Launch>,
         placement: Placement,
         wrapper: Wrapper,
-        created_at: DateTime<Utc>,
-        session: Option<Handle>,
-        state: State,
-        open: bool,
+        now: DateTime<Utc>,
     ) -> Self {
         Self {
             id,
             placement,
             wrapper,
+            created_at: now,
+            origin: Origin::Tjentic,
+            session: None,
+            state: LaunchState::Open,
+        }
+    }
+
+    /// Rebuild a saved launch, binding its session with the same checks as [`Launch::bind`].
+    pub(crate) fn restore(
+        id: TypedUuid<Launch>,
+        placement: Placement,
+        wrapper: Wrapper,
+        created_at: DateTime<Utc>,
+        origin: Origin,
+        session: Option<Handle>,
+        state: LaunchState,
+    ) -> Result<Self, BindError> {
+        let mut launch = Self {
+            id,
+            placement,
+            wrapper,
             created_at,
-            session,
+            origin,
+            session: None,
             state,
-            open,
+        };
+        if let Some(session) = session {
+            launch.bind(session)?;
+        }
+        Ok(launch)
+    }
+
+    /// Record the native session this launch started. Recording the same session again is a
+    /// retry and succeeds.
+    pub fn bind(&mut self, session: Handle) -> Result<(), BindError> {
+        if session.host() != self.placement.host {
+            return Err(BindError::Host {
+                launch: self.id,
+                expected: self.placement.host,
+                actual: session.host(),
+            });
+        }
+        match self.session {
+            Some(bound) if bound != session => Err(BindError::Bound {
+                launch: self.id,
+                bound,
+            }),
+            _ => {
+                self.session = Some(session);
+                Ok(())
+            }
         }
     }
 
     /// Record that the tab and its wrapper finished.
     pub fn end(&mut self, reason: EndReason, now: DateTime<Utc>) -> Result<(), LaunchEnded> {
-        self.open = false;
-        if self.state.end(reason, now) {
-            Ok(())
-        } else {
-            Err(LaunchEnded(self.id.clone()))
+        if let LaunchState::Ended { .. } = self.state {
+            return Err(LaunchEnded(self.id));
+        }
+        self.state = LaunchState::Ended { at: now, reason };
+        Ok(())
+    }
+
+    /// Record that a later launch took over this launch's session; its tab no longer holds it.
+    pub fn detach(&mut self) {
+        match self.state {
+            LaunchState::Open => self.state = LaunchState::Detached,
+            LaunchState::Closing { ref mut open, .. } => *open = false,
+            LaunchState::Detached | LaunchState::Ended { .. } => {}
         }
     }
 
-    pub(crate) fn bind(&mut self, session: Handle) {
-        self.session = Some(session);
+    /// Whether `request` repeats this launch: the same wrapper and host, binding `session`.
+    pub fn is_repeated_by(&self, request: &Launch, session: Option<Handle>) -> bool {
+        self.wrapper == request.wrapper
+            && self.placement.host == request.placement.host
+            && self.session == session
     }
 
-    /// The launcher's id.
-    pub fn id(&self) -> &LaunchId {
-        &self.id
+    /// The id the launcher chose before any native session id was known.
+    pub fn id(&self) -> TypedUuid<Self> {
+        self.id
     }
 
     /// Where the launch runs.
@@ -398,9 +498,14 @@ impl Launch {
         self.wrapper
     }
 
-    /// When TJ recorded the launch.
+    /// When the launcher recorded the launch.
     pub fn created_at(&self) -> DateTime<Utc> {
         self.created_at
+    }
+
+    /// Which launcher recorded it.
+    pub fn origin(&self) -> Origin {
+        self.origin
     }
 
     /// The native session bound to the launch, once known.
@@ -409,14 +514,20 @@ impl Launch {
     }
 
     /// The recorded lifecycle.
-    pub fn state(&self) -> &State {
+    pub fn state(&self) -> &LaunchState {
         &self.state
     }
+}
 
-    /// Whether the tab was open when the wrapper last reported.
-    pub fn is_open(&self) -> bool {
-        self.open
-    }
+/// One guarded takeover of a session from one launch to the next.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Resume {
+    /// The session that moved.
+    pub session: Handle,
+    /// The launch that held it.
+    pub source: TypedUuid<Launch>,
+    /// The launch that took it over.
+    pub destination: TypedUuid<Launch>,
 }
 
 /// The session has already ended.
@@ -428,10 +539,10 @@ pub struct AlreadyEnded(pub Handle);
 #[derive(Debug, Error)]
 pub enum TakeOverError {
     /// The launch runs another host.
-    #[error("launch {launch} runs {actual}, not {expected}", launch = .launch.as_str(), actual = .actual.as_str(), expected = .expected.as_str())]
+    #[error("launch {launch} runs {actual}, not {expected}", actual = .actual.as_str(), expected = .expected.as_str())]
     Host {
         /// The launch.
-        launch: LaunchId,
+        launch: TypedUuid<Launch>,
         /// The session's host.
         expected: Host,
         /// The launch's host.
@@ -453,8 +564,29 @@ pub enum TakeOverError {
     Liveness(Handle, #[source] ProcessTableError),
 }
 
-/// The fields a store adapter restores a session from.
-pub(crate) struct SessionParts {
+/// A launch cannot adopt the session it started.
+#[derive(Debug, Error)]
+pub enum AdoptError {
+    /// Another launch already owns the session; adopting never moves it.
+    #[error("session {session} is already bound to launch {owner}")]
+    Owned {
+        /// The session.
+        session: Handle,
+        /// The launch that owns it.
+        owner: TypedUuid<Launch>,
+    },
+    /// The launch cannot take the session over.
+    #[error(transparent)]
+    TakeOver(#[from] TakeOverError),
+}
+
+/// A saved session links the same tracker item more than once.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("tracker item {0} is linked more than once")]
+pub struct LinkedTwice(pub Reference);
+
+/// A session's saved values, unchecked until [`Session::restore`] rebuilds the session from them.
+pub(crate) struct Saved {
     pub(crate) handle: Handle,
     pub(crate) cwd: PathBuf,
     pub(crate) worktree: Option<PathBuf>,
@@ -462,7 +594,7 @@ pub(crate) struct SessionParts {
     pub(crate) wrapper: Option<Wrapper>,
     pub(crate) title: Option<Title>,
     pub(crate) parent: Option<Handle>,
-    pub(crate) launch: Option<LaunchId>,
+    pub(crate) launch: Option<TypedUuid<Launch>>,
     pub(crate) started_at: DateTime<Utc>,
     pub(crate) state: State,
     pub(crate) links: Vec<Link>,
@@ -478,7 +610,7 @@ pub struct Session {
     wrapper: Option<Wrapper>,
     title: Option<Title>,
     parent: Option<Handle>,
-    launch: Option<LaunchId>,
+    launch: Option<TypedUuid<Launch>>,
     started_at: DateTime<Utc>,
     state: State,
     links: Vec<Link>,
@@ -495,7 +627,7 @@ impl Session {
             wrapper: Some(launch.wrapper),
             title: launch.placement.title.clone(),
             parent: launch.placement.parent,
-            launch: Some(launch.id.clone()),
+            launch: Some(launch.id),
             started_at: now,
             state: State::Active,
             links: Vec::new(),
@@ -506,20 +638,53 @@ impl Session {
         session
     }
 
-    pub(crate) fn restore(parts: SessionParts) -> Self {
+    /// Record a conversation its host saved outside TJ, so it can be linked before any launch.
+    pub fn discover(handle: Handle, cwd: PathBuf, now: DateTime<Utc>) -> Self {
         Self {
-            handle: parts.handle,
-            cwd: parts.cwd,
-            worktree: parts.worktree,
-            terminal: parts.terminal,
-            wrapper: parts.wrapper,
-            title: parts.title,
-            parent: parts.parent,
-            launch: parts.launch,
-            started_at: parts.started_at,
-            state: parts.state,
-            links: parts.links,
+            handle,
+            cwd,
+            worktree: None,
+            terminal: None,
+            wrapper: None,
+            title: None,
+            parent: None,
+            launch: None,
+            started_at: now,
+            state: State::Active,
+            links: Vec::new(),
         }
+    }
+
+    /// Record a conversation that `launch` started but whose id was known only afterwards, as
+    /// for a new Codex thread. It ends with the launch if the launch already ended.
+    pub fn started_by(handle: Handle, launch: &Launch) -> Self {
+        let mut session = Self::begin(handle, launch, launch.created_at);
+        session.end_with(launch);
+        session
+    }
+
+    /// Rebuild a saved session. Each item may be linked once, as [`Session::link`] keeps it.
+    pub(crate) fn restore(saved: Saved) -> Result<Self, LinkedTwice> {
+        let mut session = Self {
+            handle: saved.handle,
+            cwd: saved.cwd,
+            worktree: saved.worktree,
+            terminal: saved.terminal,
+            wrapper: saved.wrapper,
+            title: saved.title,
+            parent: saved.parent,
+            launch: saved.launch,
+            started_at: saved.started_at,
+            state: saved.state,
+            links: Vec::with_capacity(saved.links.len()),
+        };
+        for link in saved.links {
+            let item = link.item.clone();
+            if !session.link_if_absent(link.item, link.role, link.linked_at) {
+                return Err(LinkedTwice(item));
+            }
+        }
+        Ok(session)
     }
 
     /// Whether `launch` already owns this session with the same wrapper: an exact retry.
@@ -532,17 +697,17 @@ impl Session {
     /// Move the conversation into a new TJ launch after its previous wrapper stopped.
     ///
     /// The session adopts the launch's location, terminal, wrapper, title (when set) and parent,
-    /// becomes active again and keeps its start time and links. Returns the previous launch,
-    /// whose worktree claims the caller transfers in the same transaction.
+    /// becomes active again and keeps its start time and links. Returns the receipt naming the
+    /// previous launch, whose worktree claims the caller transfers in the same transaction.
     pub fn take_over(
         &mut self,
         launch: &Launch,
         processes: &impl Processes,
         now: DateTime<Utc>,
-    ) -> Result<Option<LaunchId>, TakeOverError> {
+    ) -> Result<Option<Resume>, TakeOverError> {
         if launch.placement.host != self.handle.host {
             return Err(TakeOverError::Host {
-                launch: launch.id.clone(),
+                launch: launch.id,
                 expected: self.handle.host,
                 actual: launch.placement.host,
             });
@@ -563,7 +728,7 @@ impl Session {
                 pid: previous.pid,
             });
         }
-        let source = self.launch.replace(launch.id.clone());
+        let source = self.launch.replace(launch.id);
         self.cwd.clone_from(&launch.placement.cwd);
         self.worktree.clone_from(&launch.placement.worktree);
         self.terminal.clone_from(&launch.placement.terminal);
@@ -576,7 +741,25 @@ impl Session {
         if let Some(item) = &launch.placement.item {
             self.link_if_absent(item.clone(), Role::owner(), now);
         }
-        Ok(source)
+        Ok(source.map(|source| Resume {
+            session: self.handle,
+            source,
+            destination: launch.id,
+        }))
+    }
+
+    /// Move a conversation recorded without a launch, such as one found outside TJ, into the
+    /// launch that started it. A session another launch owns is never moved.
+    pub fn adopt(&mut self, launch: &Launch, processes: &impl Processes) -> Result<(), AdoptError> {
+        if let Some(owner) = &self.launch {
+            return Err(AdoptError::Owned {
+                session: self.handle,
+                owner: *owner,
+            });
+        }
+        self.take_over(launch, processes, launch.created_at)?;
+        self.end_with(launch);
+        Ok(())
     }
 
     /// Link a tracker item, or change the role of an existing link.
@@ -591,34 +774,80 @@ impl Session {
         }
     }
 
-    fn link_if_absent(&mut self, item: Reference, role: Role, now: DateTime<Utc>) {
-        if !self.links.iter().any(|link| link.item == item) {
-            self.link(item, role, now);
+    /// Link a tracker item unless it is already linked, keeping an existing link's role.
+    /// Returns whether a link was added.
+    pub fn link_if_absent(
+        &mut self,
+        item: Reference,
+        role: Role,
+        linked_at: DateTime<Utc>,
+    ) -> bool {
+        if self.links.iter().any(|link| link.item == item) {
+            return false;
         }
+        self.links.push(Link {
+            item,
+            role,
+            linked_at,
+        });
+        true
     }
 
     /// Record that the session stopped.
     pub fn end(&mut self, reason: EndReason, now: DateTime<Utc>) -> Result<(), AlreadyEnded> {
-        if self.state.end(reason, now) {
-            Ok(())
-        } else {
-            Err(AlreadyEnded(self.handle))
+        if let State::Ended { .. } = self.state {
+            return Err(AlreadyEnded(self.handle));
         }
+        self.state = State::Ended { at: now, reason };
+        Ok(())
+    }
+
+    /// End the session with `launch` when that launch still owns it and has ended. Returns
+    /// whether the session ended now.
+    pub fn end_with(&mut self, launch: &Launch) -> bool {
+        let LaunchState::Ended { at, reason } = &launch.state else {
+            return false;
+        };
+        if self.launch.as_ref() != Some(&launch.id) || matches!(self.state, State::Ended { .. }) {
+            return false;
+        }
+        self.state = State::Ended {
+            at: *at,
+            reason: reason.clone(),
+        };
+        true
+    }
+
+    /// Whether this session's last TJ terminal stopped without recording its end, as after the
+    /// computer shut down: `launch`, its recorded launch, still holds the tab, but the session's
+    /// wrapper no longer runs.
+    pub fn is_interrupted(
+        &self,
+        launch: &Launch,
+        processes: &impl Processes,
+    ) -> Result<bool, ProcessTableError> {
+        let Some(wrapper) = self.wrapper else {
+            return Ok(false);
+        };
+        if self.launch.as_ref() != Some(&launch.id) || launch.state != LaunchState::Open {
+            return Ok(false);
+        }
+        Ok(!wrapper.is_running(processes)?)
     }
 
     /// Whether this session and its exact launch may own a worktree now.
     pub fn may_claim(&self, launch: Option<&Launch>) -> bool {
         self.state == State::Active
-            && self.launch.as_ref() == launch.map(Launch::id)
+            && self.launch == launch.map(Launch::id)
             && launch.is_none_or(|launch| {
                 launch.placement.host == self.handle.host
                     && launch.session == Some(self.handle)
-                    && launch.state == State::Active
+                    && matches!(launch.state, LaunchState::Open | LaunchState::Detached)
             })
     }
 
     /// The native conversation.
-    pub fn handle(&self) -> Handle {
+    pub fn id(&self) -> Handle {
         self.handle
     }
 
@@ -653,8 +882,8 @@ impl Session {
     }
 
     /// The launch that currently owns the session.
-    pub fn launch(&self) -> Option<&LaunchId> {
-        self.launch.as_ref()
+    pub fn launch(&self) -> Option<TypedUuid<Launch>> {
+        self.launch
     }
 
     /// When TJ first recorded the session.
@@ -705,11 +934,11 @@ pub struct ClaimOwner {
     /// The owning session.
     pub session: Handle,
     /// The launch that owns it, or `None` for unmanaged ownership.
-    pub launch: Option<LaunchId>,
+    pub launch: Option<TypedUuid<Launch>>,
 }
 
 /// A worktree owned by one session until that owner releases it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Claim {
     path: ClaimPath,
     owner: ClaimOwner,
@@ -717,7 +946,8 @@ pub struct Claim {
 }
 
 impl Claim {
-    pub(crate) fn restore(path: ClaimPath, owner: ClaimOwner, claimed_at: DateTime<Utc>) -> Self {
+    /// Record that `owner` now owns `path`.
+    pub fn new(path: ClaimPath, owner: ClaimOwner, claimed_at: DateTime<Utc>) -> Self {
         Self {
             path,
             owner,
@@ -745,6 +975,7 @@ impl Claim {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+    use newtype_uuid::GenericUuid;
     use std::collections::HashMap;
 
     fn at(second: u32) -> DateTime<Utc> {
@@ -767,9 +998,14 @@ mod tests {
         Reference::new("github", "github.com/a/b", id).unwrap()
     }
 
+    /// The launch id a test calls `label`.
+    fn launch_id(label: &str) -> TypedUuid<Launch> {
+        TypedUuid::from_untyped_uuid(Uuid::new_v5(&Uuid::NAMESPACE_OID, label.as_bytes()))
+    }
+
     fn launch(id: &str, pid: u32, item_id: Option<&str>) -> Launch {
         Launch::start(
-            LaunchId::parse(id).unwrap(),
+            launch_id(id),
             Placement {
                 host: Host::Claude,
                 cwd: format!("/work/{id}").into(),
@@ -808,6 +1044,14 @@ mod tests {
     }
 
     #[test]
+    fn linking_if_absent_keeps_an_existing_role() {
+        let mut session = Session::discover(handle(), "/work".into(), at(0));
+        assert!(session.link_if_absent(item("1"), Role::parse("reviewer").unwrap(), at(1)));
+        assert!(!session.link_if_absent(item("1"), Role::owner(), at(2)));
+        assert_eq!(session.links()[0].role().as_str(), "reviewer");
+    }
+
+    #[test]
     fn a_running_previous_wrapper_refuses_a_second_launch() {
         let mut session = Session::begin(handle(), &launch("a", 7, None), at(0));
         let processes = Table(HashMap::from([(7, at(1))]));
@@ -815,7 +1059,7 @@ mod tests {
             .take_over(&launch("b", 8, None), &processes, at(2))
             .unwrap_err();
         assert!(matches!(error, TakeOverError::Busy { pid: 7, .. }));
-        assert_eq!(session.launch().unwrap().as_str(), "a");
+        assert_eq!(session.launch().unwrap(), launch_id("a"));
     }
 
     #[test]
@@ -840,10 +1084,13 @@ mod tests {
             .end(EndReason::parse("closed").unwrap(), at(1))
             .unwrap();
         let reused = Table(HashMap::from([(7, at(30))]));
-        let source = session
+        let resume = session
             .take_over(&launch("b", 8, Some("2")), &reused, at(40))
+            .unwrap()
             .unwrap();
-        assert_eq!(source.unwrap().as_str(), "a");
+        assert_eq!(resume.source, launch_id("a"));
+        assert_eq!(resume.destination, launch_id("b"));
+        assert_eq!(resume.session, handle());
         assert_eq!(session.state(), &State::Active);
         assert_eq!(session.cwd(), Path::new("/work/b"));
         assert_eq!(session.started_at(), at(0));
@@ -856,6 +1103,18 @@ mod tests {
             linked,
             ["github:github.com/a/b:1", "github:github.com/a/b:2"]
         );
+    }
+
+    #[test]
+    fn a_session_found_outside_tj_is_taken_over_without_a_receipt() {
+        let mut session = Session::discover(handle(), "/native".into(), at(0));
+        let none = Table(HashMap::new());
+        let resume = session
+            .take_over(&launch("a", 7, None), &none, at(1))
+            .unwrap();
+        assert!(resume.is_none());
+        assert_eq!(session.launch().unwrap(), launch_id("a"));
+        assert_eq!(session.cwd(), Path::new("/work/a"));
     }
 
     #[test]
@@ -893,19 +1152,149 @@ mod tests {
             session.take_over(&launch("b", 8, None), &Unreadable, at(2)),
             Err(TakeOverError::Liveness(..))
         ));
-        assert_eq!(session.launch().unwrap().as_str(), "a");
+        assert_eq!(session.launch().unwrap(), launch_id("a"));
+        assert!(
+            session
+                .is_interrupted(&launch("a", 7, None), &Unreadable)
+                .is_err()
+        );
     }
 
     #[test]
-    fn titles_need_visible_text_and_launch_ids_no_whitespace() {
+    fn detaching_a_closing_launch_clears_only_its_open_marker() {
+        let base = launch("a", 7, None);
+        let mut closing = Launch::restore(
+            base.id(),
+            base.placement().clone(),
+            base.wrapper(),
+            base.created_at(),
+            Origin::AgentStore,
+            None,
+            LaunchState::Closing {
+                requested_at: at(1),
+                open: true,
+            },
+        )
+        .unwrap();
+        assert!(closing.state().is_open());
+        closing.detach();
+        assert_eq!(
+            closing.state(),
+            &LaunchState::Closing {
+                requested_at: at(1),
+                open: false
+            }
+        );
+        assert!(!closing.state().is_open());
+    }
+
+    #[test]
+    fn a_launch_binds_one_session_of_its_own_host() {
+        let mut started = launch("a", 7, None);
+        started.bind(handle()).unwrap();
+        started.bind(handle()).unwrap();
+        let other = Handle::parse("claude:019a0000-0000-7000-8000-000000000002").unwrap();
+        assert!(matches!(
+            started.bind(other),
+            Err(BindError::Bound { bound, .. }) if bound == handle()
+        ));
+        let codex = Handle::parse("codex:019a0000-0000-7000-8000-000000000003").unwrap();
+        assert!(matches!(
+            launch("b", 8, None).bind(codex),
+            Err(BindError::Host { .. })
+        ));
+    }
+
+    #[test]
+    fn only_an_open_launch_with_a_stopped_wrapper_is_interrupted() {
+        let stopped = Table(HashMap::new());
+        let running = Table(HashMap::from([(7, at(0))]));
+        let mut open = launch("a", 7, None);
+        let session = Session::begin(handle(), &open, at(0));
+        assert!(session.is_interrupted(&open, &stopped).unwrap());
+        assert!(!session.is_interrupted(&open, &running).unwrap());
+        assert!(
+            !session
+                .is_interrupted(&launch("c", 9, None), &stopped)
+                .unwrap(),
+            "only the session's recorded launch counts"
+        );
+        open.detach();
+        assert_eq!(open.state(), &LaunchState::Detached);
+        assert!(!session.is_interrupted(&open, &stopped).unwrap());
+        let mut ended = launch("b", 8, None);
+        let owned = Session::begin(handle(), &ended, at(0));
+        ended
+            .end(EndReason::parse("closed").unwrap(), at(1))
+            .unwrap();
+        ended.detach();
+        assert!(matches!(ended.state(), LaunchState::Ended { .. }));
+        assert!(!owned.is_interrupted(&ended, &stopped).unwrap());
+        assert!(
+            ended
+                .end(EndReason::parse("closed").unwrap(), at(2))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn adopting_never_moves_a_session_another_launch_owns() {
+        let none = Table(HashMap::new());
+        let mut owned = Session::begin(handle(), &launch("a", 7, None), at(0));
+        assert!(matches!(
+            owned.adopt(&launch("b", 8, None), &none),
+            Err(AdoptError::Owned { owner, .. }) if owner == launch_id("a")
+        ));
+        let mut found = Session::discover(handle(), "/native".into(), at(0));
+        let mut ended = launch("b", 8, None);
+        ended
+            .end(EndReason::parse("closed").unwrap(), at(5))
+            .unwrap();
+        found.adopt(&ended, &none).unwrap();
+        assert_eq!(found.launch().unwrap(), launch_id("b"));
+        assert!(matches!(found.state(), State::Ended { at: when, .. } if *when == at(5)));
+    }
+
+    #[test]
+    fn a_session_ends_only_with_the_launch_that_owns_it() {
+        let mut first = launch("a", 7, None);
+        let mut session = Session::started_by(handle(), &first);
+        assert_eq!(session.state(), &State::Active);
+        let mut other = launch("b", 8, None);
+        other
+            .end(EndReason::parse("closed").unwrap(), at(1))
+            .unwrap();
+        assert!(!session.end_with(&other));
+        first
+            .end(EndReason::parse("closed").unwrap(), at(2))
+            .unwrap();
+        assert!(session.end_with(&first));
+        assert!(!session.end_with(&first));
+    }
+
+    #[test]
+    fn titles_need_visible_text_and_launch_ids_a_uuid() {
         assert!(Title::parse("  ").is_err());
-        assert!(LaunchId::parse("a b").is_err());
-        assert!(LaunchId::parse("").is_err());
+        assert!("one".parse::<TypedUuid<Launch>>().is_err());
+        assert!("".parse::<TypedUuid<Launch>>().is_err());
+        // TJ Agents wrote launch ids as 32 hex digits; they read as the same UUID.
+        let hex = "019a00000000700080000000000000a1"
+            .parse::<TypedUuid<Launch>>()
+            .unwrap();
+        assert_eq!(hex.to_string(), "019a0000-0000-7000-8000-0000000000a1");
     }
 
     #[test]
     fn claim_paths_are_absolute_without_parent_components() {
         assert!(ClaimPath::new(Path::new("relative")).is_err());
         assert!(ClaimPath::new(Path::new("/a/../b")).is_err());
+    }
+
+    #[test]
+    fn origins_round_trip_their_stored_names() {
+        for origin in [Origin::Tjentic, Origin::AgentStore] {
+            assert_eq!(Origin::parse(origin.as_str()), Ok(origin));
+        }
+        assert!(Origin::parse("other").is_err());
     }
 }

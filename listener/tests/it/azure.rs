@@ -651,7 +651,7 @@ fn an_azure_server_error_stays_unresolved_until_absence_is_confirmed() {
         panic!("expected an unresolved attempt, got {error}");
     };
     assert_eq!(attempted, started);
-    assert!(candidates.is_empty());
+    assert_eq!(candidates, Vec::new());
     assert_eq!((h.fake.creates(), h.fake.items()), (1, 0));
 
     h.now.set(started + TimeDelta::days(7));

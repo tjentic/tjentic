@@ -32,9 +32,34 @@ impl Slug {
     }
 }
 
-/// Text with no whitespace, used for identifiers a provider or launcher assigns.
-pub(crate) fn token(text: &str) -> Option<String> {
-    (!text.is_empty() && !text.chars().any(char::is_whitespace)).then(|| text.to_owned())
+/// Non-empty text with no whitespace: an identifier a provider assigns.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct Token(String);
+
+/// The text is empty or contains whitespace.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("`{0}` must be non-empty text without whitespace")]
+pub(crate) struct TokenError(pub(crate) String);
+
+impl Token {
+    /// Accept non-empty text without whitespace.
+    pub(crate) fn parse(text: &str) -> Result<Self, TokenError> {
+        if text.is_empty() || text.chars().any(char::is_whitespace) {
+            Err(TokenError(text.to_owned()))
+        } else {
+            Ok(Self(text.to_owned()))
+        }
+    }
+
+    /// Borrow the text.
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Give up the text.
+    pub(crate) fn into_inner(self) -> String {
+        self.0
+    }
 }
 
 #[cfg(test)]
@@ -56,5 +81,13 @@ mod tests {
         assert!(Slug::parse("a b").is_err());
         assert!(Slug::parse("").is_err());
         assert!(Slug::parse(&"a".repeat(65)).is_err());
+    }
+
+    #[test]
+    fn tokens_are_non_empty_without_whitespace() {
+        assert_eq!(Token::parse("019a-x").unwrap().as_str(), "019a-x");
+        assert!(Token::parse("").is_err());
+        assert!(Token::parse("a b").is_err());
+        assert!(Token::parse("a\tb").is_err());
     }
 }

@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
+use thiserror::Error;
 
 use crate::domain::session::Handle;
 
@@ -10,7 +11,7 @@ pub mod claude;
 pub mod codex;
 
 /// A saved native conversation and where it ran.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Conversation {
     handle: Handle,
     directory: PathBuf,
@@ -55,17 +56,25 @@ impl Conversation {
 }
 
 /// Text to find in a conversation, compared without regard to case.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Query {
     text: String,
     folded: String,
 }
 
+/// A search phrase must have visible text.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("a search phrase must have visible text")]
+pub struct QueryError;
+
 impl Query {
-    /// A non-empty search phrase.
-    pub fn new(text: &str) -> Option<Self> {
+    /// Accept a phrase with visible text, ignoring surrounding whitespace.
+    pub fn parse(text: &str) -> Result<Self, QueryError> {
         let text = text.trim();
-        (!text.is_empty()).then(|| Self {
+        if text.is_empty() {
+            return Err(QueryError);
+        }
+        Ok(Self {
             text: text.to_owned(),
             folded: text.to_lowercase(),
         })

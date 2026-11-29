@@ -13,6 +13,17 @@ pub(crate) const CLAUDE: &str = "019a0000-0000-7000-8000-00000000c1a0";
 pub(crate) const CODEX: &str = "019a0000-0000-7000-8000-00000000c0de";
 const ITEM: &str = "https://github.com/paper/widget/issues/7";
 
+// Launch ids: a launcher names each launch with a fresh UUID.
+const ONE: &str = "019a0000-0000-7000-8000-00000000a001";
+const TWO: &str = "019a0000-0000-7000-8000-00000000a002";
+const TJ: &str = "019a0000-0000-7000-8000-00000000a003";
+const FRESH: &str = "019a0000-0000-7000-8000-00000000a004";
+const OTHER: &str = "019a0000-0000-7000-8000-00000000a005";
+const AGAIN: &str = "019a0000-0000-7000-8000-00000000a006";
+const RESUMED: &str = "019a0000-0000-7000-8000-00000000a007";
+const IMPORTED: &str = "019a0000-0000-7000-8000-00000000a008";
+const OLD_SPELLING: &str = "019a0000-0000-7000-8000-00000000a009";
+
 /// A disposable TJ state directory, native profiles and fixture processes.
 pub(crate) struct Bench {
     pub(crate) root: TempDir,
@@ -186,16 +197,16 @@ fn a_live_tj_terminal_refuses_a_second_resume_and_a_stopped_one_hands_over_its_c
     bench.transcript(CLAUDE, &work, "Fix the parser");
     let session = format!("claude:{CLAUDE}");
     let first = bench.process();
-    let opened = stdout(&bench.open("one", "claude", first, CLAUDE));
+    let opened = stdout(&bench.open(ONE, "claude", first, CLAUDE));
     assert_eq!(opened["directory"], json!(work));
-    assert_eq!(opened["session"]["launch_id"], "one");
+    assert_eq!(opened["session"]["launch_id"], ONE);
     let claim = bench.ok(&[
         "sessions",
         "claim",
         "--session",
         &session,
         "--launch-id",
-        "one",
+        ONE,
         "--path",
         work.to_str().unwrap(),
     ]);
@@ -215,7 +226,7 @@ fn a_live_tj_terminal_refuses_a_second_resume_and_a_stopped_one_hands_over_its_c
     bench.ok(&link);
 
     let second = bench.process();
-    let refused = bench.open("two", "claude", second, CLAUDE);
+    let refused = bench.open(TWO, "claude", second, CLAUDE);
     assert!(!refused.status.success());
     assert!(
         stderr(&refused).contains(&format!("already open in TJ process {first}")),
@@ -223,13 +234,15 @@ fn a_live_tj_terminal_refuses_a_second_resume_and_a_stopped_one_hands_over_its_c
         stderr(&refused)
     );
     assert_eq!(
-        bench.count("SELECT count(*) FROM launches WHERE launch_id='two'"),
+        bench.count(&format!(
+            "SELECT count(*) FROM launches WHERE launch_id='{TWO}'"
+        )),
         0
     );
 
     bench.stop(first);
-    let moved = stdout(&bench.open("two", "claude", second, CLAUDE));
-    assert_eq!(moved["session"]["launch_id"], "two");
+    let moved = stdout(&bench.open(TWO, "claude", second, CLAUDE));
+    assert_eq!(moved["session"]["launch_id"], TWO);
     assert_eq!(moved["session"]["wrapper"]["pid"], second);
     assert_eq!(moved["session"]["links"][0]["role"], "reviewer");
     let owned = |launch: &str| {
@@ -245,22 +258,25 @@ fn a_live_tj_terminal_refuses_a_second_resume_and_a_stopped_one_hands_over_its_c
             .unwrap()
             .len()
     };
-    assert_eq!((owned("one"), owned("two")), (0, 1));
+    assert_eq!((owned(ONE), owned(TWO)), (0, 1));
     assert_eq!(
-        bench
-            .count("SELECT count(*) FROM session_resumes WHERE source='one' AND destination='two'"),
+        bench.count(&format!(
+            "SELECT count(*) FROM session_resumes WHERE source='{ONE}' AND destination='{TWO}'"
+        )),
         1
     );
     assert_eq!(
-        bench.count("SELECT open FROM launches WHERE launch_id='one'"),
+        bench.count(&format!(
+            "SELECT open FROM launches WHERE launch_id='{ONE}'"
+        )),
         0
     );
 
     // A lost reply is retried with the same launch and wrapper; another wrapper is a conflict.
-    let retried = stdout(&bench.open("two", "claude", second, CLAUDE));
-    assert_eq!(retried["session"]["launch_id"], "two");
+    let retried = stdout(&bench.open(TWO, "claude", second, CLAUDE));
+    assert_eq!(retried["session"]["launch_id"], TWO);
     let other = bench.process();
-    assert!(stderr(&bench.open("two", "claude", other, CLAUDE)).contains("already recorded"));
+    assert!(stderr(&bench.open(TWO, "claude", other, CLAUDE)).contains("already recorded"));
 }
 
 #[test]
@@ -275,7 +291,14 @@ fn concurrent_resumes_of_one_session_bind_exactly_one_terminal() {
             .enumerate()
             .map(|(index, pid)| {
                 let bench = &bench;
-                scope.spawn(move || bench.open(&format!("launch-{index}"), "claude", *pid, CLAUDE))
+                scope.spawn(move || {
+                    bench.open(
+                        &format!("019a0000-0000-7000-8000-0000000000b{index}"),
+                        "claude",
+                        *pid,
+                        CLAUDE,
+                    )
+                })
             })
             .collect();
         runs.into_iter().map(|run| run.join().unwrap()).collect()
@@ -303,13 +326,13 @@ fn a_missing_directory_or_unknown_session_launches_nothing() {
     let gone = bench.path("deleted-worktree");
     bench.transcript(CLAUDE, &gone, "Fix the parser");
     let wrapper = bench.process();
-    let missing = bench.open("one", "claude", wrapper, CLAUDE);
+    let missing = bench.open(ONE, "claude", wrapper, CLAUDE);
     assert!(
         stderr(&missing).contains("Recorded directory is missing"),
         "{}",
         stderr(&missing)
     );
-    let unknown = bench.open("one", "codex", wrapper, CODEX);
+    let unknown = bench.open(ONE, "codex", wrapper, CODEX);
     assert!(
         stderr(&unknown).contains("No saved Codex conversation"),
         "{}",
@@ -338,7 +361,7 @@ fn a_claude_session_open_outside_tj_is_refused_until_its_process_exits() {
     )
     .unwrap();
     let wrapper = bench.process();
-    let refused = bench.open("one", "claude", wrapper, CLAUDE);
+    let refused = bench.open(ONE, "claude", wrapper, CLAUDE);
     assert!(
         stderr(&refused).contains(&format!("already open in process {native}")),
         "{}",
@@ -346,7 +369,7 @@ fn a_claude_session_open_outside_tj_is_refused_until_its_process_exits() {
     );
     assert_eq!(bench.count("SELECT count(*) FROM launches"), 0);
     bench.stop(native);
-    stdout(&bench.open("one", "claude", wrapper, CLAUDE));
+    stdout(&bench.open(ONE, "claude", wrapper, CLAUDE));
 }
 
 #[test]
@@ -355,7 +378,7 @@ fn a_codex_resume_opens_in_the_directory_codex_recorded() {
     let work = workspace(&bench, "codex-work");
     bench.thread(CODEX, &work, "Review widgets", 1_800_000_000);
     let wrapper = bench.process();
-    let opened = stdout(&bench.open("one", "codex", wrapper, CODEX));
+    let opened = stdout(&bench.open(ONE, "codex", wrapper, CODEX));
     assert_eq!(opened["directory"], json!(work));
     assert_eq!(opened["session"]["session"], format!("codex:{CODEX}"));
 }
@@ -366,15 +389,8 @@ fn ending_a_terminal_keeps_the_session_resumable_and_listed() {
     let work = workspace(&bench, "work");
     bench.transcript(CLAUDE, &work, "Fix the parser");
     let wrapper = bench.process();
-    stdout(&bench.open("one", "claude", wrapper, CLAUDE));
-    let ended = bench.ok(&[
-        "sessions",
-        "end",
-        "--launch-id",
-        "one",
-        "--reason",
-        "closed",
-    ]);
+    stdout(&bench.open(ONE, "claude", wrapper, CLAUDE));
+    let ended = bench.ok(&["sessions", "end", "--launch-id", ONE, "--reason", "closed"]);
     assert_eq!(ended["session"]["state"], "ended");
     let mut list = vec!["recover", "--all", "--json"];
     let profiles = bench.profiles();
@@ -382,7 +398,7 @@ fn ending_a_terminal_keeps_the_session_resumable_and_listed() {
     let rows = bench.ok(&list);
     assert_eq!(rows[0]["id"], CLAUDE);
     assert_eq!(rows[0]["interrupted"], false);
-    let again = stdout(&bench.open("two", "claude", wrapper, CLAUDE));
+    let again = stdout(&bench.open(TWO, "claude", wrapper, CLAUDE));
     assert_eq!(again["session"]["state"], "active");
 }
 
@@ -392,7 +408,7 @@ fn a_terminal_stopped_by_shutdown_is_listed_as_interrupted() {
     let work = workspace(&bench, "work");
     bench.transcript(CLAUDE, &work, "Fix the parser");
     let wrapper = bench.process();
-    stdout(&bench.open("one", "claude", wrapper, CLAUDE));
+    stdout(&bench.open(ONE, "claude", wrapper, CLAUDE));
     bench.stop(wrapper);
     let mut list = vec!["recover", "--all", "--json"];
     let profiles = bench.profiles();
@@ -411,12 +427,12 @@ fn claims_require_the_exact_active_binding_and_resist_competitors() {
     bench.transcript(second, &other_work, "Review");
     let one = bench.process();
     let two = bench.process();
-    stdout(&bench.open("one", "claude", one, CLAUDE));
-    stdout(&bench.open("two", "claude", two, second));
+    stdout(&bench.open(ONE, "claude", one, CLAUDE));
+    stdout(&bench.open(TWO, "claude", two, second));
     let owner = format!("claude:{CLAUDE}");
     let rival = format!("claude:{second}");
     // Unmanaged or foreign launch bindings cannot claim for this session.
-    for launch in [None, Some("two")] {
+    for launch in [None, Some(TWO)] {
         let mut args = vec!["sessions", "claim", "--session", &owner, "--path", path];
         if let Some(launch) = launch {
             args.extend(["--launch-id", launch]);
@@ -429,7 +445,7 @@ fn claims_require_the_exact_active_binding_and_resist_competitors() {
         "--session",
         &owner,
         "--launch-id",
-        "one",
+        ONE,
         "--path",
         path,
     ]);
@@ -439,11 +455,11 @@ fn claims_require_the_exact_active_binding_and_resist_competitors() {
         "--session",
         &owner,
         "--launch-id",
-        "one",
+        ONE,
         "--path",
         path,
     ]);
-    assert_eq!(repeat["worktree"]["launch_id"], "one");
+    assert_eq!(repeat["worktree"]["launch_id"], ONE);
     assert!(
         bench
             .fail(&[
@@ -452,7 +468,7 @@ fn claims_require_the_exact_active_binding_and_resist_competitors() {
                 "--session",
                 &rival,
                 "--launch-id",
-                "two",
+                TWO,
                 "--path",
                 path
             ])
@@ -466,21 +482,14 @@ fn claims_require_the_exact_active_binding_and_resist_competitors() {
                 "--session",
                 &rival,
                 "--launch-id",
-                "two",
+                TWO,
                 "--path",
                 path
             ])
             .contains("is owned by")
     );
     // Ending keeps ownership; only the owner releases it, even after the directory is gone.
-    bench.ok(&[
-        "sessions",
-        "end",
-        "--launch-id",
-        "one",
-        "--reason",
-        "closed",
-    ]);
+    bench.ok(&["sessions", "end", "--launch-id", ONE, "--reason", "closed"]);
     fs::remove_dir(&work).unwrap();
     bench.ok(&[
         "sessions",
@@ -488,7 +497,7 @@ fn claims_require_the_exact_active_binding_and_resist_competitors() {
         "--session",
         &owner,
         "--launch-id",
-        "one",
+        ONE,
         "--path",
         path,
     ]);
@@ -498,7 +507,7 @@ fn claims_require_the_exact_active_binding_and_resist_competitors() {
         "--session",
         &owner,
         "--launch-id",
-        "one",
+        ONE,
         "--path",
         path,
     ]);
@@ -601,7 +610,7 @@ fn a_new_codex_launch_binds_its_thread_once_known_and_resumes_by_native_id() {
         "sessions",
         "open",
         "--launch-id",
-        "fresh",
+        FRESH,
         "--host",
         "codex",
         "--wrapper-pid",
@@ -613,49 +622,28 @@ fn a_new_codex_launch_binds_its_thread_once_known_and_resumes_by_native_id() {
     start.extend(profiles.iter().map(String::as_str));
     let opened = bench.ok(&start);
     assert_eq!(opened["session"], Value::Null);
-    let bound = bench.ok(&[
-        "sessions",
-        "bind",
-        "--launch-id",
-        "fresh",
-        "--session",
-        CODEX,
-    ]);
-    assert_eq!(bound["session"]["launch_id"], "fresh");
+    let bound = bench.ok(&["sessions", "bind", "--launch-id", FRESH, "--session", CODEX]);
+    assert_eq!(bound["session"]["launch_id"], FRESH);
     bench.ok(&[
         "sessions",
         "end",
         "--launch-id",
-        "fresh",
+        FRESH,
         "--reason",
         "closed",
     ]);
     // Binding is idempotent, and the session never moves to another launch this way.
-    bench.ok(&[
-        "sessions",
-        "bind",
-        "--launch-id",
-        "fresh",
-        "--session",
-        CODEX,
-    ]);
+    bench.ok(&["sessions", "bind", "--launch-id", FRESH, "--session", CODEX]);
     let mut other = start.clone();
-    other[3] = "other";
+    other[3] = OTHER;
     bench.ok(&other);
     assert!(
         bench
-            .fail(&[
-                "sessions",
-                "bind",
-                "--launch-id",
-                "other",
-                "--session",
-                CODEX
-            ])
+            .fail(&["sessions", "bind", "--launch-id", OTHER, "--session", CODEX])
             .contains("already bound")
     );
-    let resumed = stdout(&bench.open("again", "codex", wrapper, CODEX));
-    assert_eq!(resumed["session"]["launch_id"], "again");
+    let resumed = stdout(&bench.open(AGAIN, "codex", wrapper, CODEX));
+    assert_eq!(resumed["session"]["launch_id"], AGAIN);
 }
 
 #[test]
@@ -665,7 +653,7 @@ fn threads_created_through_the_app_server_resolve_exactly() {
     bench.thread(CODEX, &work, "Handoff recipient", 1_800_000_000);
     fs::write(bench.path(&format!("app-server-{CODEX}")), "").unwrap();
     let wrapper = bench.process();
-    let opened = stdout(&bench.open("one", "codex", wrapper, CODEX));
+    let opened = stdout(&bench.open(ONE, "codex", wrapper, CODEX));
     assert_eq!(opened["directory"], json!(work));
 }
 
@@ -687,7 +675,7 @@ fn a_plain_codex_terminal_resuming_the_session_is_refused() {
         .spawn()
         .unwrap();
     let wrapper = bench.process();
-    let refused = bench.open("one", "codex", wrapper, &held);
+    let refused = bench.open(ONE, "codex", wrapper, &held);
     assert!(
         stderr(&refused).contains(&format!("already open in process {}", native.id())),
         "{}",
@@ -696,7 +684,7 @@ fn a_plain_codex_terminal_resuming_the_session_is_refused() {
     assert_eq!(bench.count("SELECT count(*) FROM launches"), 0);
     native.kill().unwrap();
     native.wait().unwrap();
-    stdout(&bench.open("one", "codex", wrapper, &held));
+    stdout(&bench.open(ONE, "codex", wrapper, &held));
 }
 
 #[test]
@@ -705,12 +693,12 @@ fn resuming_preserves_imported_and_previously_refused_launch_history() {
     let work = workspace(&bench, "codex-work");
     bench.thread(CODEX, &work, "Native", 1_800_000_000);
     let wrapper = bench.process();
-    stdout(&bench.open("tj", "codex", wrapper, CODEX));
+    stdout(&bench.open(TJ, "codex", wrapper, CODEX));
     bench.ok(&[
         "sessions",
         "end",
         "--launch-id",
-        "tj",
+        TJ,
         "--reason",
         "not-started",
     ]);
@@ -718,27 +706,27 @@ fn resuming_preserves_imported_and_previously_refused_launch_history() {
     db.execute(
         "INSERT INTO launches(launch_id,host,cwd,wrapper_pid,wrapper_started_at,created_at,
             session,ended_at,end_reason,origin)
-         SELECT 'legacy','codex',cwd,1,'2026-11-08T10:00:00Z','2026-11-08T10:00:00Z',id,
+         SELECT ?1,'codex',cwd,1,'2026-11-08T10:00:00Z','2026-11-08T10:00:00Z',id,
             '2026-11-09T10:00:00Z','closed','agent-store' FROM sessions",
-        [],
+        [IMPORTED],
     )
     .unwrap();
     db.execute(
         "INSERT INTO launches(launch_id,host,cwd,wrapper_pid,wrapper_started_at,created_at,
             session,ended_at,end_reason)
-         SELECT 'old-spelling','codex',cwd,1,'2026-11-08T10:00:00Z','2026-11-08T10:00:00Z',id,
+         SELECT ?1,'codex',cwd,1,'2026-11-08T10:00:00Z','2026-11-08T10:00:00Z',id,
             '2026-11-10T10:00:00Z','not_started' FROM sessions",
-        [],
+        [OLD_SPELLING],
     )
     .unwrap();
-    let opened = stdout(&bench.open("next", "codex", wrapper, CODEX));
-    assert_eq!(opened["session"]["launch_id"], "next");
+    let opened = stdout(&bench.open(RESUMED, "codex", wrapper, CODEX));
+    assert_eq!(opened["session"]["launch_id"], RESUMED);
     assert_eq!(
-        bench.count("SELECT count(*) FROM launches WHERE launch_id='legacy' AND origin='agent-store' AND end_reason='closed'"),
+        bench.count(&format!("SELECT count(*) FROM launches WHERE launch_id='{IMPORTED}' AND origin='agent-store' AND end_reason='closed'")),
         1
     );
     assert_eq!(
-        bench.count("SELECT count(*) FROM launches WHERE launch_id='old-spelling' AND end_reason='not_started'"),
+        bench.count(&format!("SELECT count(*) FROM launches WHERE launch_id='{OLD_SPELLING}' AND end_reason='not_started'")),
         1
     );
 }

@@ -1,12 +1,17 @@
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Result, bail};
 use chrono::DateTime;
 use clap::Args;
-use serde_json::{Value, json};
+use easy_ext::ext;
+use serde::Serialize;
+use serde_json::json;
 use tj_listener::{
     Uuid,
-    domain::session::{Handle, Processes, Session, State},
+    domain::session::{Handle, Session},
     history::{Conversation, Query},
     processes::Table,
     sqlite::Store,
@@ -34,108 +39,108 @@ pub(crate) struct Recover {
     profiles: Profiles,
 }
 
-fn printable(text: &str) -> String {
-    text.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect()
-}
-
-/// Whether the session's last TJ terminal stopped without recording its end, as after shutdown.
-fn interrupted(store: &Store, session: &Session, processes: &impl Processes) -> Result<bool> {
-    let (Some(id), Some(wrapper)) = (session.launch(), session.wrapper()) else {
-        return Ok(false);
-    };
-    let Some(launch) = store.launch(id)? else {
-        return Ok(false);
-    };
-    Ok(launch.state() == &State::Active && launch.is_open() && !wrapper.is_running(processes)?)
-}
-
-fn row(conversation: &Conversation, session: Option<&Session>, interrupted: bool) -> Value {
-    let handle = conversation.handle();
-    json!({
-        "provider": handle.host().as_str(),
-        "id": handle.id(),
-        "cwd": conversation.directory(),
-        "title": conversation.title(),
-        "updated_at": conversation.updated_at().timestamp(),
-        "directory_exists": conversation.directory().is_dir(),
-        "interrupted": interrupted,
-        "links": session.map_or_else(Vec::new, |s| s.links().iter().map(|link| json!({
-            "item": link.item().to_string(), "role": link.role().as_str(),
-        })).collect()),
-    })
-}
-
-fn show(rows: &[Value]) {
-    if rows.is_empty() {
-        println!("No matching Claude or Codex sessions.");
-        return;
+/// Text shown on a terminal.
+#[ext(StrExt)]
+impl str {
+    /// The text with control characters replaced by spaces, so it cannot move the cursor.
+    fn printable(&self) -> String {
+        self.chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect()
     }
-    for row in rows {
-        let when = row["updated_at"]
-            .as_i64()
-            .and_then(|s| DateTime::from_timestamp(s, 0))
+}
+
+#[derive(Serialize)]
+struct Link {
+    item: String,
+    role: String,
+}
+
+/// A saved conversation `tj recover` offers, with what TJ recorded about it.
+#[derive(Serialize)]
+struct Candidate {
+    provider: &'static str,
+    id: Uuid,
+    cwd: PathBuf,
+    title: String,
+    updated_at: i64,
+    directory_exists: bool,
+    /// Its last TJ terminal stopped without recording its end, as after a shutdown.
+    interrupted: bool,
+    links: Vec<Link>,
+}
+
+impl Candidate {
+    fn new(conversation: &Conversation, session: Option<&Session>, interrupted: bool) -> Self {
+        let handle = conversation.handle();
+        Self {
+            provider: handle.host().as_str(),
+            id: handle.native_id(),
+            cwd: conversation.directory().to_path_buf(),
+            title: conversation.title().to_owned(),
+            updated_at: conversation.updated_at().timestamp(),
+            directory_exists: conversation.directory().is_dir(),
+            interrupted,
+            links: session.map_or_else(Vec::new, |s| {
+                s.links()
+                    .iter()
+                    .map(|link| Link {
+                        item: link.item().to_string(),
+                        role: link.role().as_str().to_owned(),
+                    })
+                    .collect()
+            }),
+        }
+    }
+
+    fn show(&self) {
+        let when = DateTime::from_timestamp(self.updated_at, 0)
             .map(|t| t.format("%Y-%m-%d %H:%MZ").to_string())
             .unwrap_or_default();
-        let title = printable(row["title"].as_str().unwrap_or_default());
+        let title = self.title.printable();
         let title: String = title.split_whitespace().collect::<Vec<_>>().join(" ");
         let title: String = title.chars().take(120).collect();
         let mut notes = String::new();
-        if row["directory_exists"] != true {
+        if !self.directory_exists {
             notes.push_str(" [directory missing]");
         }
-        if row["interrupted"] == true {
+        if self.interrupted {
             notes.push_str(" [interrupted]");
         }
-        let items: Vec<&str> = row["links"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|link| link["item"].as_str())
-            .collect();
-        if !items.is_empty() {
+        if !self.links.is_empty() {
+            let items: Vec<&str> = self.links.iter().map(|link| link.item.as_str()).collect();
             notes.push_str(" [");
             notes.push_str(&items.join(", "));
             notes.push(']');
         }
         println!(
             "{:<6} {}  {when}  {}\n  {}{notes}",
-            row["provider"].as_str().unwrap_or_default(),
-            row["id"].as_str().unwrap_or_default(),
+            self.provider,
+            self.id,
             if title.is_empty() {
                 "(untitled)"
             } else {
                 &title
             },
-            printable(row["cwd"].as_str().unwrap_or_default()),
+            self.cwd.to_string_lossy().printable(),
         );
     }
-    println!("\nResume one with: tj recover --resume SESSION_ID");
-}
-
-fn resolve(profiles: &Profiles, id: Uuid) -> Result<Value> {
-    // Each host assigns its own UUIDs, so the first host that has the id owns it.
-    if let Some(conversation) = profiles.claude().find(id)? {
-        return Ok(row(&conversation, None, false));
-    }
-    if let Some(mut server) = profiles.codex()?
-        && let Some(conversation) = server.find(id)?
-    {
-        return Ok(row(&conversation, None, false));
-    }
-    bail!("No saved Claude or Codex conversation matches {id}.")
 }
 
 pub(crate) fn run(state: &Path, args: &Recover, directory: &Path) -> Result<()> {
     if let Some(id) = args.resolve {
-        println!("{}", resolve(&args.profiles, id)?);
+        let conversation = args.profiles.resolve(id)?;
+        println!("{}", json!(Candidate::new(&conversation, None, false)));
         return Ok(());
     }
     if args.limit == 0 {
         bail!("--limit must be positive");
     }
-    let query = args.query.as_deref().and_then(Query::new);
+    // A blank phrase searches for nothing in particular, so it lists every conversation.
+    let query = args
+        .query
+        .as_deref()
+        .and_then(|text| Query::parse(text).ok());
     let scope = if args.all {
         None
     } else {
@@ -175,21 +180,30 @@ pub(crate) fn run(state: &Path, args: &Recover, directory: &Path) -> Result<()> 
     let recorded: HashMap<Handle, Session> = store
         .sessions()?
         .into_iter()
-        .map(|session| (session.handle(), session))
+        .map(|session| (session.id(), session))
         .collect();
-    let mut rows = Vec::new();
+    let mut candidates = Vec::new();
     for conversation in &conversations {
         let session = recorded.get(&conversation.handle());
-        let stopped = match session {
-            Some(session) => interrupted(&store, session, &Table)?,
-            None => false,
+        let launch = match session.and_then(Session::launch) {
+            Some(id) => store.launch(id)?,
+            None => None,
         };
-        rows.push(row(conversation, session, stopped));
+        let interrupted = match (session, &launch) {
+            (Some(session), Some(launch)) => session.is_interrupted(launch, &Table)?,
+            _ => false,
+        };
+        candidates.push(Candidate::new(conversation, session, interrupted));
     }
     if args.json {
-        println!("{}", Value::Array(rows));
+        println!("{}", json!(candidates));
+    } else if candidates.is_empty() {
+        println!("No matching Claude or Codex sessions.");
     } else {
-        show(&rows);
+        for candidate in &candidates {
+            candidate.show();
+        }
+        println!("\nResume one with: tj recover --resume SESSION_ID");
     }
     Ok(())
 }

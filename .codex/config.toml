@@ -1,6 +1,9 @@
 [plugins."agent@tjentic-project"]
 enabled = true
 
+[plugins."diesel@tjentic-project"]
+enabled = true
+
 [plugins."python@tjentic-project"]
 enabled = true
 

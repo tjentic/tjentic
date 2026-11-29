@@ -3,12 +3,14 @@ import os
 import subprocess
 import tomllib
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 
 from tjentic.errors import TjenticError
 from tjentic.hosts.codex.server import CodexServer, codex_server
 from tjentic.hosts.host import Host
 from tjentic.plugins.catalog import Catalog, Marketplace, ReadFile, read_file
+from tjentic.plugins.publisher import published_tree
 from tjentic.plugins.startup import (
     Installation,
     StartupError,
@@ -114,6 +116,25 @@ def resolve(
     return catalog.resolved(manifests, environment)
 
 
+def _with_published_trees(
+    catalog: Catalog,
+    plugins: Sequence[str],
+    environment: Mapping[str, str],
+    *,
+    acquire: bool,
+) -> Catalog:
+    """Prove each pinned publisher subdirectory that Codex copies without Git."""
+    trees = catalog.trees.copy()
+    for identity in plugins:
+        source = catalog.package_source(identity)
+        pin = catalog.revisions[identity]
+        if pin and source and isinstance(source.location, str) and source.subdirectory:
+            trees[identity] = published_tree(
+                HOST, catalog, identity, pin, environment, acquire=acquire
+            )
+    return replace(catalog, trees=trees)
+
+
 def update(
     catalog: Catalog,
     directory: Path,
@@ -121,6 +142,7 @@ def update(
     environment: Mapping[str, str],
 ) -> None:
     """Install from this worktree's marketplace, preserving account-wide enablement."""
+    catalog = _with_published_trees(catalog, plugins, environment, acquire=True)
     config = HOST.profile(environment) / "config.toml"
     with codex_server(directory, environment) as client:
         for identity in plugins:
@@ -173,6 +195,7 @@ def update(
                 identity,
                 _codex_hooks(client, directory),
                 environment,
+                acquire=True,
             )
 
 
@@ -213,6 +236,8 @@ def _codex_installation(
     identity: str,
     hooks: list[dict[str, object]],
     tree: PackageTree | None = None,
+    *,
+    acquire: bool = False,
 ) -> Installation | None:
     paths = [
         hook.get("sourcePath")
@@ -232,7 +257,9 @@ def _codex_installation(
     if not paths:
         return None
     if tree:
-        return Installation(tree.installed_root(identity, paths), tree.revision)
+        return Installation(
+            tree.installed_root(identity, paths, acquire=acquire), tree.revision
+        )
     roots = {_checkout(path) for path in paths}
     if len(roots) != 1 or (root := roots.pop()) is None:
         raise StartupError(f"Cannot verify the installed Git checkout of {identity}.")
@@ -403,12 +430,19 @@ def _selected_installation(
     identity: str,
     hooks: list[dict[str, object]],
     environment: Mapping[str, str],
+    *,
+    acquire: bool = False,
 ) -> Installation:
     pin = catalog.revisions[identity]
     install = require_revision(
         identity,
         _codex_installation(
-            client, directory, identity, hooks, catalog.trees.get(identity)
+            client,
+            directory,
+            identity,
+            hooks,
+            catalog.trees.get(identity),
+            acquire=acquire,
         ),
         pin,
     )
@@ -427,6 +461,7 @@ def check_startup(
     plugins: Sequence[str],
     environment: Mapping[str, str],
 ) -> None:
+    catalog = _with_published_trees(catalog, plugins, environment, acquire=False)
     with codex_server(directory, environment) as client:
         result = client.request("config/read", {"cwd": str(directory)})
         features = as_object(as_object(result.get("config")).get("features") or {})
@@ -490,7 +525,12 @@ def installed_revision(
 ) -> str | None:
     try:
         install = _codex_installation(
-            client, directory, identity, _codex_hooks(client, directory), tree
+            client,
+            directory,
+            identity,
+            _codex_hooks(client, directory),
+            tree,
+            acquire=True,
         )
     except TreeError:
         # The update path replaces a stale or modified native copy.

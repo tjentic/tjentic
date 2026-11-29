@@ -13,7 +13,7 @@ use super::ReadError;
 /// A column's value as the database stored it, checked against the storage class its Rust type
 /// needs only when a conversion reads it.
 ///
-/// Diesel reads a value of any storage class the way SQLite's `sqlite3_value_*` functions convert
+/// Diesel reads a value of any storage class the way `SQLite`'s `sqlite3_value_*` functions convert
 /// it: an integer reads as its decimal text and text as a number, or zero. Python, older listener
 /// builds and TJ Agents also wrote these rows, so a value of another class is invalid stored data,
 /// as the listener read it before it moved to Diesel. Holding the mismatch here lets the rest of the

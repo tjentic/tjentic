@@ -59,24 +59,6 @@ impl Collection {
         &self.0
     }
 
-    /// Whether the URL means the same unquoted in a POSIX shell, PowerShell and cmd, so a command
-    /// naming it can be pasted safely: letters, digits, `-._~:/[]` and `%XX` escapes.
-    pub(crate) fn is_shell_safe(&self) -> bool {
-        let mut characters = self.0.as_str().chars();
-        while let Some(character) = characters.next() {
-            let safe = if character == '%' {
-                characters.next().is_some_and(|c| c.is_ascii_hexdigit())
-                    && characters.next().is_some_and(|c| c.is_ascii_hexdigit())
-            } else {
-                character.is_ascii_alphanumeric() || "-._~:/[]".contains(character)
-            };
-            if !safe {
-                return false;
-            }
-        }
-        true
-    }
-
     fn cloud_organization(&self) -> Option<&str> {
         let url = self.url();
         if url.scheme() != "https" || url.port().is_some() {

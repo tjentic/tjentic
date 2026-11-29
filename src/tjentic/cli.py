@@ -95,16 +95,14 @@ def sessions(
     return subprocess.run(native, env=environment, check=False).returncode
 
 
-def items(
-    operation: Sequence[str], state: Path, settings: Path, directory: Path
-) -> int:
+def items(operation: Sequence[str], state: Path, config: Path, directory: Path) -> int:
     """Create or resolve tracker items for the project containing `directory`."""
     native = [
         str(listener_path()),
         "--state",
         str(state),
         "items",
-        f"--config={settings}",
+        f"--config={config}",
         *operation,
     ]
     if operation[:1] == ["create"] and not any(
@@ -247,7 +245,7 @@ def main(
         if args.command == "plugins":
             standards.run(args, Path.cwd(), os.environ)
             return 0
-        settings = folders.config(os.environ)
+        config = folders.config(os.environ)
         workflow_state = _product_file(
             folders.state(os.environ), "workflows.sqlite3"
         ).parent
@@ -271,7 +269,7 @@ def main(
                 workflow_state,
                 host.profile(os.environ),
                 listener_path(),
-                settings,
+                config,
             )
             watch.call("ensure")
             if owner is not None:
@@ -297,7 +295,7 @@ def main(
 
             from tjentic.workflows.runner import workflow
 
-            lanes = _product_file(settings.parent, "lanes.toml")
+            lanes = _product_file(config.parent, "lanes.toml")
             try:
                 if args.command == "handoff":
                     from tjentic.terminal import Kitty
@@ -365,7 +363,7 @@ def main(
         if args.command == "sessions":
             return sessions(args.operation, codex_command, workflow_state, os.environ)
         if args.command == "item":
-            return items(args.operation, workflow_state, settings, Path.cwd())
+            return items(args.operation, workflow_state, config, Path.cwd())
         return recover(args, codex_command, workflow_state, os.environ)
     except (OSError, TjenticError) as error:
         print(f"tj: {_display(str(error))}", file=sys.stderr)

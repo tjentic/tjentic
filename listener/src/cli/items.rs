@@ -8,7 +8,10 @@ use chrono::{DateTime, Utc};
 use clap::{Args, Subcommand};
 use serde_json::{Value, json};
 use tj_listener::{
-    azure::{self, Boards, Servers},
+    azure::{
+        self, Boards,
+        servers::{Approvals, Server},
+    },
     domain::{
         item::{
             Created, Draft, FieldName, Progress, Request, RequestId, Title,
@@ -104,12 +107,6 @@ pub(crate) enum Command {
     },
 }
 
-/// Credentials the entry point read from the environment.
-pub(crate) struct Credentials {
-    /// An Azure DevOps personal access token (`AZURE_DEVOPS_EXT_PAT`).
-    pub(crate) azure_pat: Option<String>,
-}
-
 fn field(text: &str) -> Result<(FieldName, String)> {
     let (name, value) = text
         .split_once('=')
@@ -194,10 +191,10 @@ fn create<T: Tracker>(
 pub(crate) fn run(
     state: &Path,
     Items { config, command }: Items,
-    credentials: Credentials,
+    credential: azure::Credential,
     clock: &dyn Fn() -> DateTime<Utc>,
 ) -> Result<()> {
-    let servers = config.join("azure.toml");
+    let approvals = Approvals::in_config(&config);
     let output = match command {
         Command::Create {
             directory,
@@ -238,11 +235,7 @@ pub(crate) fn run(
                     )?
                 }
                 project::Tracker::Azure(settings) => {
-                    let credential = match credentials.azure_pat {
-                        Some(pat) => azure::Credential::Pat(pat),
-                        None => azure::Credential::AzureCli,
-                    };
-                    let boards = Boards::new(settings, credential, || Servers::read(&servers))?;
+                    let boards = Boards::new(settings, credential, || approvals.servers())?;
                     let draft = draft(boards.destination().tracker())?;
                     create(
                         &mut Store::open(state)?,
@@ -256,8 +249,9 @@ pub(crate) fn run(
             }
         }
         Command::Allow { url } => {
-            let approved = Servers::approve(&servers, &url)?;
-            json!({ "approved": approved, "file": servers.display().to_string() })
+            let server = Server::parse(&url)?;
+            approvals.approve(&server)?;
+            json!({ "approved": server.url(), "file": approvals.file().display().to_string() })
         }
         Command::Resolve {
             request,

@@ -6,6 +6,7 @@ rust-version = "1.95"
 
 [dependencies]
 anyhow = "1"
+atomic-write-file = "0.3"
 base64 = "0.22"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "serde", "std"] }
 clap = { version = "4", features = ["derive"] }
@@ -22,7 +23,7 @@ serde_json = "1"
 serde_with = "3"
 sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
 thiserror = "2"
-toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }
+toml = { version = "0.9", default-features = false, features = ["display", "parse", "serde", "std"] }
 ureq = { version = "3.1", default-features = false, features = ["rustls", "platform-verifier"] }
 url = "2.5.8"
 uuid = { version = "1", features = ["serde", "v5"] }

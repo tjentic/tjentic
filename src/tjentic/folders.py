@@ -1,4 +1,9 @@
-"""The per-user folders TJ keeps its state and configuration under."""
+"""The per-user folders TJ keeps its state and configuration under.
+
+platformdirs is not used: it reads `os.environ` itself, while TJ's entry points pass
+the environment down and tests pass their own, and on macOS it would move TJ's existing
+state out of `~/.local/state`.
+"""
 
 import os
 from collections.abc import Mapping

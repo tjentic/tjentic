@@ -406,10 +406,9 @@ pub(crate) fn run() -> Result<()> {
         Action::Items(command) => items::run(
             &state()?,
             command,
-            items::Credentials {
-                azure_pat: std::env::var("AZURE_DEVOPS_EXT_PAT")
-                    .ok()
-                    .filter(|pat| !pat.is_empty()),
+            match std::env::var("AZURE_DEVOPS_EXT_PAT") {
+                Ok(pat) if !pat.is_empty() => tj_listener::azure::Credential::Pat(pat),
+                _ => tj_listener::azure::Credential::AzureCli,
             },
             &chrono::Utc::now,
         ),

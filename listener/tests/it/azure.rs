@@ -18,7 +18,7 @@ use diesel::{Connection, RunQueryDsl, dsl, sql_types::BigInt, sqlite::SqliteConn
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tj_listener::{
-    azure::{Boards, Credential, Field, Servers, Settings},
+    azure::{Boards, Credential, Field, Settings, servers::Server},
     domain::{
         item::{
             Draft, FieldName, Progress, Title,
@@ -408,11 +408,7 @@ impl Harness {
                 }],
             },
             Credential::Pat(PAT.to_owned()),
-            || {
-                let mut servers = Servers::default();
-                servers.allow(&organization_url).unwrap();
-                Ok(servers)
-            },
+            || Ok(vec![Server::parse(&organization_url).unwrap()]),
         )
         .unwrap();
         let state = tempfile::tempdir().unwrap();

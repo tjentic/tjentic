@@ -1,10 +1,10 @@
 //! Azure Boards work items through the Azure DevOps REST API.
 
+/// The Azure DevOps Server collections a user approved to receive their Azure credential.
+pub mod servers;
+
 use std::{
-    fmt,
-    fs::{self, File},
-    io,
-    path::{Path, PathBuf},
+    fmt, io,
     process::{Command, Stdio},
     sync::{Mutex, PoisonError},
     time::Duration,
@@ -12,6 +12,7 @@ use std::{
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, SecondsFormat, Utc};
+use easy_ext::ext;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -23,6 +24,7 @@ use ureq::{
 };
 use url::{Host, Url};
 
+use self::servers::Server;
 use crate::{
     child::ChildExt,
     domain::{
@@ -139,184 +141,13 @@ pub enum SettingsError {
     #[error(
         "{0} is not an approved Azure DevOps server; if you trust it with your Azure credential, run `tj item allow {0}` once"
     )]
-    Unapproved(String),
-    /// The project selects a server whose URL no approval may name.
-    #[error("{0} is not an approved Azure DevOps server and cannot be approved: {UNAPPROVABLE}")]
-    Unapprovable(String),
+    Unapproved(Server),
+    /// The project selects a server no approval may name.
+    #[error("the project's Azure DevOps server cannot be approved")]
+    Unapprovable(#[source] servers::ParseError),
     /// The approved servers could not be read.
     #[error(transparent)]
-    Servers(ServersError),
-}
-
-/// Why a URL with other characters cannot be approved.
-const UNAPPROVABLE: &str =
-    "a collection URL contains only letters, digits, `-._~:/[]` and %-escapes";
-
-/// The Azure DevOps Server collections the user approved to receive their Azure credential. A
-/// project's selection names its server, but only this list, which a repository cannot supply,
-/// lets the credential go anywhere other than Azure DevOps Services.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Servers(Vec<Collection>);
-
-/// The approved servers could not be read.
-#[derive(Debug, Error)]
-pub enum ServersError {
-    /// The file exists but could not be read.
-    #[error("could not read {}", .file.display())]
-    Read {
-        /// The file.
-        file: PathBuf,
-        /// Why.
-        #[source]
-        source: io::Error,
-    },
-    /// The file is not a list of collection URLs.
-    #[error("{} is not valid: {message}", .file.display())]
-    Invalid {
-        /// The file.
-        file: PathBuf,
-        /// What is wrong.
-        message: String,
-    },
-}
-
-/// A server cannot be approved.
-#[derive(Debug, Error, PartialEq, Eq)]
-pub enum AllowError {
-    /// The URL is not a collection's base address.
-    #[error(
-        "`{0}` is not an Azure DevOps collection URL: use an absolute https URL without credentials, a query or a fragment"
-    )]
-    Url(String),
-    /// The URL would send the credential unencrypted.
-    #[error("`{0}` must use https (http is accepted only for localhost)")]
-    Insecure(String),
-    /// The URL has characters a collection URL does not use, which could not be named safely in a
-    /// command to approve it.
-    #[error("`{0}` cannot be approved: {UNAPPROVABLE}")]
-    Characters(String),
-}
-
-/// A server could not be approved in the user's list.
-#[derive(Debug, Error)]
-pub enum ApproveError {
-    /// The URL cannot be approved.
-    #[error(transparent)]
-    Url(#[from] AllowError),
-    /// The current list could not be read.
-    #[error(transparent)]
-    Read(#[from] ServersError),
-    /// The list could not be saved.
-    #[error("could not write {}", .file.display())]
-    Write {
-        /// The file, or its lock.
-        file: PathBuf,
-        /// Why.
-        #[source]
-        source: io::Error,
-    },
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ServersFile {
-    #[serde(default)]
-    servers: Vec<String>,
-}
-
-impl Servers {
-    /// The servers listed in `file`; none when it does not exist.
-    pub fn read(file: &Path) -> Result<Self, ServersError> {
-        let text = match fs::read_to_string(file) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(source) => {
-                return Err(ServersError::Read {
-                    file: file.to_owned(),
-                    source,
-                });
-            }
-        };
-        let invalid = |message: String| ServersError::Invalid {
-            file: file.to_owned(),
-            message,
-        };
-        let listed: ServersFile =
-            toml::from_str(&text).map_err(|error| invalid(error.message().to_owned()))?;
-        let mut servers = Self::default();
-        for url in listed.servers {
-            servers
-                .allow(&url)
-                .map_err(|error| invalid(error.to_string()))?;
-        }
-        Ok(servers)
-    }
-
-    /// Approve `url`, returning it as compared and written.
-    pub fn allow(&mut self, url: &str) -> Result<&str, AllowError> {
-        let collection = Collection::parse(url).ok_or_else(|| AllowError::Url(url.to_owned()))?;
-        if collection.url().scheme() == "http" && !is_loopback(collection.url()) {
-            return Err(AllowError::Insecure(url.to_owned()));
-        }
-        if !collection.is_shell_safe() {
-            return Err(AllowError::Characters(url.to_owned()));
-        }
-        let index = if let Some(index) = self.0.iter().position(|known| *known == collection) {
-            index
-        } else {
-            self.0.push(collection);
-            self.0.len() - 1
-        };
-        Ok(self.0[index].url().as_str())
-    }
-
-    /// Approve `url` in the list kept in `file`, returning it as compared and written. Approvals
-    /// made at the same time wait for each other, and a reader sees either the old list or the new.
-    pub fn approve(file: &Path, url: &str) -> Result<String, ApproveError> {
-        let failed = |file: &Path| {
-            let file = file.to_owned();
-            |source| ApproveError::Write { file, source }
-        };
-        if let Some(folder) = file.parent() {
-            fs::create_dir_all(folder).map_err(failed(folder))?;
-        }
-        let lock = file.with_extension("lock");
-        let held = File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&lock)
-            .and_then(|held| held.lock().map(|()| held))
-            .map_err(failed(&lock))?;
-        let mut servers = Self::read(file)?;
-        let approved = servers.allow(url)?.to_owned();
-        let staged = file.with_extension("toml.new");
-        fs::write(&staged, servers.text())
-            .and_then(|()| fs::rename(&staged, file))
-            .map_err(failed(file))?;
-        drop(held);
-        Ok(approved)
-    }
-
-    fn text(&self) -> String {
-        let mut text = String::from(
-            "# Azure DevOps Server collections approved to receive your Azure credential.\n\
-             # `tj item allow URL` adds one.\nservers = [\n",
-        );
-        for collection in &self.0 {
-            // A JSON string is also a valid TOML basic string.
-            text.push_str("    ");
-            text.push_str(&json!(collection.url().as_str()).to_string());
-            text.push_str(",\n");
-        }
-        text.push_str("]\n");
-        text
-    }
-
-    /// The approved URLs, as written.
-    pub fn urls(&self) -> impl Iterator<Item = &str> {
-        self.0.iter().map(|collection| collection.url().as_str())
-    }
+    Approvals(servers::ReadError),
 }
 
 /// Azure Boards work items in one project, created as one work item type.
@@ -342,12 +173,12 @@ impl fmt::Debug for Boards {
 }
 
 impl Boards {
-    /// Prepare the client. A server other than Azure DevOps Services must be in the approved
-    /// `servers`, which are read only then.
+    /// Prepare the client. A server other than Azure DevOps Services must be `approved`, which is
+    /// read only then.
     pub fn new(
         settings: Settings,
         credential: Credential,
-        servers: impl FnOnce() -> Result<Servers, ServersError>,
+        approved: impl FnOnce() -> Result<Vec<Server>, servers::ReadError>,
     ) -> Result<Self, SettingsError> {
         let Settings {
             organization,
@@ -375,7 +206,7 @@ impl Boards {
             })
         };
         let cloud = select(&format!("dev.azure.com/{organization}"))?;
-        let collection = organization_url(url.as_deref(), &organization, servers)?;
+        let collection = organization_url(url.as_deref(), &organization, approved)?;
         let selection = if collection.is_cloud(&organization) {
             cloud
         } else {
@@ -848,38 +679,44 @@ fn literal(text: &str) -> String {
     text.replace('\'', "''")
 }
 
-/// The organization's base URL, validated.
+/// The organization's base URL, validated. A server other than Azure DevOps Services must be
+/// `approved`, which is read only then.
 fn organization_url(
     url: Option<&str>,
     organization: &str,
-    servers: impl FnOnce() -> Result<Servers, ServersError>,
+    approved: impl FnOnce() -> Result<Vec<Server>, servers::ReadError>,
 ) -> Result<Collection, SettingsError> {
     let cloud_url = format!("https://dev.azure.com/{organization}");
     let collection = Collection::parse(url.unwrap_or(&cloud_url)).ok_or(SettingsError::Url)?;
     let base = collection.url();
-    if base.scheme() == "http" && !is_loopback(base) {
+    if base.scheme() == "http" && !base.is_loopback() {
         return Err(SettingsError::Insecure);
     }
-    if collection.is_cloud(organization)
-        || servers()
-            .map_err(SettingsError::Servers)?
-            .0
-            .contains(&collection)
+    if collection.is_cloud(organization) {
+        return Ok(collection);
+    }
+    let server = Server::new(collection).map_err(SettingsError::Unapprovable)?;
+    if approved()
+        .map_err(SettingsError::Approvals)?
+        .contains(&server)
     {
-        Ok(collection)
-    } else if collection.is_shell_safe() {
-        Err(SettingsError::Unapproved(collection.url().to_string()))
+        Ok(server.into_collection())
     } else {
-        Err(SettingsError::Unapprovable(collection.url().to_string()))
+        Err(SettingsError::Unapproved(server))
     }
 }
 
-fn is_loopback(url: &Url) -> bool {
-    match url.host() {
-        Some(Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
-        Some(Host::Ipv4(address)) => address.is_loopback(),
-        Some(Host::Ipv6(address)) => address.is_loopback(),
-        None => false,
+/// Where a URL points.
+#[ext(UrlExt)]
+impl Url {
+    /// Whether the host is this machine, where http cannot expose a credential.
+    fn is_loopback(&self) -> bool {
+        match self.host() {
+            Some(Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
+            Some(Host::Ipv4(address)) => address.is_loopback(),
+            Some(Host::Ipv6(address)) => address.is_loopback(),
+            None => false,
+        }
     }
 }
 
@@ -1189,7 +1026,7 @@ mod tests {
 
     fn boards() -> Boards {
         Boards::new(settings(), Credential::Pat("secret".to_owned()), || {
-            Ok(Servers::default())
+            Ok(Vec::new())
         })
         .unwrap()
     }
@@ -1274,7 +1111,7 @@ mod tests {
                 ..settings()
             },
             Credential::Pat("secret".to_owned()),
-            || Ok(Servers::default()),
+            || Ok(Vec::new()),
         )
         .unwrap();
         assert!(
@@ -1347,10 +1184,10 @@ mod tests {
     fn urls_default_to_the_organization_and_must_be_secure() {
         assert_eq!(boards().base.as_str(), "https://dev.azure.com/Contoso");
         let with = |url: &str, approved: &[&str]| {
-            let mut servers = Servers::default();
-            for server in approved {
-                servers.allow(server).unwrap();
-            }
+            let servers: Vec<_> = approved
+                .iter()
+                .map(|server| Server::parse(server).unwrap())
+                .collect();
             Boards::new(
                 Settings {
                     url: Some(url.to_owned()),
@@ -1423,15 +1260,13 @@ mod tests {
         ] {
             let error = with(hostile, &[]).unwrap_err();
             assert!(
-                matches!(error, SettingsError::Unapprovable(_)),
+                matches!(
+                    error,
+                    SettingsError::Unapprovable(servers::ParseError::Characters(_))
+                ),
                 "{hostile}: {error}"
             );
             assert!(!error.to_string().contains("tj item allow"), "{error}");
-            let mut servers = Servers::default();
-            assert!(
-                matches!(servers.allow(hostile), Err(AllowError::Characters(_))),
-                "{hostile}"
-            );
         }
         for remote in ["http://dev.azure.com/contoso", "http://10.0.0.1/contoso"] {
             assert!(
@@ -1452,9 +1287,9 @@ mod tests {
     #[test]
     fn approved_servers_are_read_only_for_a_server_that_needs_approval() {
         let unreadable = || {
-            Err(ServersError::Invalid {
-                file: PathBuf::from("azure.toml"),
-                message: "truncated".to_owned(),
+            Err(servers::ReadError::Unreadable {
+                file: "azure.toml".into(),
+                source: io::Error::other("truncated"),
             })
         };
         let on = |url: &str| Settings {
@@ -1465,92 +1300,8 @@ mod tests {
         assert!(Boards::new(on("https://dev.azure.com/contoso"), pat(), unreadable).is_ok());
         assert!(matches!(
             Boards::new(on("https://boards.example/tfs/Contoso"), pat(), unreadable),
-            Err(SettingsError::Servers(ServersError::Invalid { .. }))
+            Err(SettingsError::Approvals(_))
         ));
-    }
-
-    #[test]
-    fn approved_servers_are_kept_once_and_read_back() {
-        let folder = tempfile::tempdir().unwrap();
-        let file = folder.path().join("tjentic/azure.toml");
-        assert_eq!(Servers::read(&file).unwrap(), Servers::default());
-        let mut servers = Servers::default();
-        assert_eq!(
-            servers.allow("https://boards.example:8443/tfs/A/"),
-            Ok("https://boards.example:8443/tfs/A")
-        );
-        assert_eq!(
-            servers.allow("https://boards.example:8443/tfs/A"),
-            Ok("https://boards.example:8443/tfs/A")
-        );
-        assert_eq!(
-            servers.allow("http://127.0.0.1:9/a"),
-            Ok("http://127.0.0.1:9/a")
-        );
-        assert_eq!(
-            servers.allow("http://boards.example/tfs/A"),
-            Err(AllowError::Insecure(
-                "http://boards.example/tfs/A".to_owned()
-            ))
-        );
-        assert!(matches!(servers.allow("boards"), Err(AllowError::Url(_))));
-        for url in [
-            "https://boards.example:8443/tfs/A/",
-            "https://boards.example:8443/tfs/A",
-            "http://127.0.0.1:9/a",
-        ] {
-            Servers::approve(&file, url).unwrap();
-        }
-        assert!(matches!(
-            Servers::approve(&file, "http://boards.example/tfs/A"),
-            Err(ApproveError::Url(AllowError::Insecure(_)))
-        ));
-        let read = Servers::read(&file).unwrap();
-        assert_eq!(read, servers);
-        assert_eq!(
-            read.urls().collect::<Vec<_>>(),
-            ["https://boards.example:8443/tfs/A", "http://127.0.0.1:9/a"]
-        );
-        std::fs::write(&file, "servers = [\"http://boards.example/x\"]\n").unwrap();
-        assert!(matches!(
-            Servers::read(&file),
-            Err(ServersError::Invalid { .. })
-        ));
-        std::fs::write(&file, "server = []\n").unwrap();
-        assert!(matches!(
-            Servers::read(&file),
-            Err(ServersError::Invalid { .. })
-        ));
-        // A list TJ cannot read is never rewritten, so nothing the user wrote is lost.
-        assert!(matches!(
-            Servers::approve(&file, "https://boards.example/tfs/B"),
-            Err(ApproveError::Read(_))
-        ));
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "server = []\n");
-    }
-
-    #[test]
-    fn approvals_made_at_the_same_time_are_all_kept() {
-        let folder = tempfile::tempdir().unwrap();
-        let file = folder.path().join("azure.toml");
-        let urls: Vec<_> = (0..24)
-            .map(|index| format!("https://boards.example/tfs/C{index}"))
-            .collect();
-        std::thread::scope(|scope| {
-            for url in &urls {
-                let file = &file;
-                scope.spawn(move || Servers::approve(file, url).unwrap());
-            }
-        });
-        let mut kept: Vec<_> = Servers::read(&file)
-            .unwrap()
-            .urls()
-            .map(str::to_owned)
-            .collect();
-        kept.sort();
-        let mut expected = urls.clone();
-        expected.sort();
-        assert_eq!(kept, expected);
     }
 
     #[test]
@@ -1562,11 +1313,7 @@ mod tests {
                     ..settings()
                 },
                 Credential::Pat("fixture-only".to_owned()),
-                || {
-                    let mut servers = Servers::default();
-                    servers.allow(url).unwrap();
-                    Ok(servers)
-                },
+                || Ok(vec![Server::parse(url).unwrap()]),
             )
             .unwrap()
         };
@@ -1587,7 +1334,7 @@ mod tests {
     #[test]
     fn settings_must_name_an_organization_project_and_type() {
         let with = |settings: Settings| {
-            Boards::new(settings, Credential::AzureCli, || Ok(Servers::default())).map(|_| ())
+            Boards::new(settings, Credential::AzureCli, || Ok(Vec::new())).map(|_| ())
         };
         for (broken, what) in [
             (

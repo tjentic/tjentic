@@ -4,6 +4,16 @@ The checkout selects the organization, project, work item type and fields in `.t
 
 For Azure DevOps Services, `organization = "Contoso"` selects `https://dev.azure.com/Contoso`. Its legacy name `https://contoso.visualstudio.com` addresses the same organization. Both yield references such as `azure-devops:dev.azure.com/contoso:42`. [Microsoft's organization URL forms](https://learn.microsoft.com/en-us/azure/devops/extend/develop/work-with-urls?view=azure-devops)
 
-For Azure DevOps Server, set the tracker's `url` to its collection URL. Set `TJ_AZURE_DEVOPS_ORGANIZATION_URL` independently in your environment to the same URL before running TJ. For example, a collection at `https://boards.example:8443/tfs/Contoso` yields `azure-devops:https://boards.example:8443/tfs/Contoso:42`. This keeps work item 42 on different servers or collections distinct. A trailing slash is optional. A different port or collection path requires its own authorization.
+For Azure DevOps Server, set the tracker's `url` to its collection URL. The tracker file can be committed or excluded from Git. For example, a collection at `https://boards.example:8443/tfs/Contoso` yields `azure-devops:https://boards.example:8443/tfs/Contoso:42`. This keeps work item 42 on different servers or collections distinct. A trailing slash is optional.
 
-Custom endpoints require HTTPS. A developer running a local test server can authorize an exact HTTP loopback URL the same way. TJ sends credentials only after checking the destination and leaves redirects disabled.
+## Approve a server
+
+A repository's tracker file chooses where TJ sends your Azure credential, so TJ sends it to a server only after you approve that server once:
+
+```sh
+tj item allow https://boards.example:8443/tfs/Contoso
+```
+
+TJ adds the collection to the `servers` list in `azure.toml` in your TJ configuration folder (`~/.config/tjentic`, or `%APPDATA%\tjentic` on Windows). The approval covers every project and worktree that names the same collection, and you can approve several servers. Until you approve a server, `tj item create` and the hosts' item tool refuse its tracker before recording or sending anything, and the error names the command to run. A different host, port or collection path needs its own approval. Azure DevOps Services needs none.
+
+Approved servers must use HTTPS, except an HTTP loopback address for a local test server. TJ sends credentials only after checking the destination and leaves redirects disabled.

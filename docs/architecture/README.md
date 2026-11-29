@@ -485,6 +485,7 @@ TJ, not the agent, chooses the lane:
 1. A delegate call carries the task, and no model.
 2. TJ assesses it with the selected agent-standards' `lanes` rules and records the `Assessment` with its reason.
 3. TJ starts the subagent on the chosen lane's model and effort.
+4. TJ shows the lane, model, effort and reason wherever the subagent appears, for example `L3 · Opus, high · open choice of how to split skills`: in the delegate call's result in your conversation, in `list_agents`, in `tj status` and in the title of the `tj open` view.
 
 The `Ladder` maps each lane to a model and effort per client. Defaults live in code, and overrides in `~/.config/tjentic/lanes.toml`, as today ([shared and personal settings](#7-open-questions)). An unknown lane is an error, as in TJ Agents' [lane resolver](https://github.com/tj-agents/agent/blob/475d4d591c5b1e2963c7ea5feb281d7aad52d7e0/.agents/agent/resources/lanes/resolve.py).
 
@@ -746,6 +747,7 @@ The `Feed` port with its GitHub adapter, pin updates, revision downloads and Cod
 | --- | --- |
 | TJ's lane | The subagent runs on the assessed lane's model and effort, even when the task text asks for another model |
 | Every native feature | `send_message` steers a running subagent, and `followup_task` starts its next turn. `wait_agent` returns on finish and on timeout, and `interrupt_agent` stops its turn. `list_agents` shows each subagent's state, and `close_agent` and `resume_agent` round-trip. |
+| Lane shown | Each subagent's lane, model, effort and reason appear in the delegate result, `list_agents`, `tj status` and the `tj open` title. On 29 Nov 2026 a delegation said only "Opus, high" and you couldn't see its lane. |
 | A subagent fails | A subagent whose app-server thread errors is listed as failed with a `Report`, and can be resumed |
 | Independent and dependent work | Two independent investigations run at once, and a step that needs the first one's result waits for it |
 | Open a subagent | `tj open <subagent>` attaches a second terminal; it watches mid-turn and its messages reach only the subagent |

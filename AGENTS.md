@@ -43,7 +43,7 @@ uv run --locked tj plugins update --help
 
 Verify the installed entry point when a change affects a provider or a user’s terminal.
 
-Never run a development `tj` or `tj-listener` against your real TJ state or native profiles: its first run migrates the live workflow database, which the installed `tj` may then refuse. Point `XDG_STATE_HOME`, `LOCALAPPDATA`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME` at scratch directories, and back up the live database before any cutover. The test suite isolates itself; manual runs do not.
+Don't test a development build of TJentic against your real data. A newer build upgrades TJ's database the first time it runs, and the installed `tj` may then refuse to open it. Before a manual run, point `XDG_STATE_HOME`, `LOCALAPPDATA`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME` at empty scratch folders. Back up the live database before switching to a new build. The tests already isolate themselves; manual runs don't.
 
 When implementing a generic requirement, treat named examples as test cases. During review, trace each restriction to the requirement or an upstream contract and exercise a valid case the request never named.
 

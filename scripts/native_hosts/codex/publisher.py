@@ -13,16 +13,17 @@ def selection(project: Path, env: dict[str, str]) -> list[str]:
     return checked_selection(project, plugins.HOST, plugins.selected, env)[1]
 
 
+MANIFEST_DIRECTORIES = (".codex-plugin", ".claude-plugin", ".cursor-plugin")
+
+
 def plugin_root(source: Path) -> Path:
     for parent in source.parents:
-        if any(
-            (parent / name).is_file()
-            for name in (
-                ".codex-plugin/plugin.json",
-                ".claude-plugin/plugin.json",
-                ".cursor-plugin/plugin.json",
-                "plugin.json",
-            )
+        # A manifest directory, which can hold the registered hooks.json, sits inside
+        # the root it describes.
+        if parent.name in MANIFEST_DIRECTORIES:
+            continue
+        if (parent / "plugin.json").is_file() or any(
+            (parent / name / "plugin.json").is_file() for name in MANIFEST_DIRECTORIES
         ):
             return parent
     raise ValueError(f"No publisher manifest above the registered hook {source}")

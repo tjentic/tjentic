@@ -99,6 +99,15 @@ pub enum CreateError {
     /// Another caller's hold on the requests could not be waited for.
     #[error("could not wait for other item requests")]
     Lock(#[source] StoreError),
+    /// Which request created a candidate item could not be read.
+    #[error("could not read which item request created {item}")]
+    Owner {
+        /// The candidate item.
+        item: Reference,
+        /// Why.
+        #[source]
+        source: StoreError,
+    },
     /// The request's progress could not be recorded.
     #[error("could not record item request {request}")]
     Record {
@@ -256,7 +265,10 @@ pub fn create<R: Requests, T: Tracker + ?Sized>(
                 for item in found {
                     if requests
                         .owner(item.reference())
-                        .map_err(read)?
+                        .map_err(|source| CreateError::Owner {
+                            item: item.reference().clone(),
+                            source,
+                        })?
                         .is_none_or(|owner| owner == id)
                     {
                         candidates.push(item);
@@ -317,6 +329,15 @@ pub enum ResolveError {
     /// Another caller's hold on the requests could not be waited for.
     #[error("could not wait for other item requests")]
     Lock(#[source] StoreError),
+    /// Which request created the item could not be read.
+    #[error("could not read which item request created {item}")]
+    Owner {
+        /// The item.
+        item: Reference,
+        /// Why.
+        #[source]
+        source: StoreError,
+    },
     /// The recorded requests could not be read.
     #[error("could not read item request {request}")]
     Read {
@@ -379,7 +400,13 @@ pub fn resolve<R: Requests>(
     match resolution {
         Resolution::Absent => request.absent().map_err(refused)?,
         Resolution::Created(item) => {
-            if let Some(owner) = requests.owner(item.reference()).map_err(read)?
+            if let Some(owner) =
+                requests
+                    .owner(item.reference())
+                    .map_err(|source| ResolveError::Owner {
+                        item: item.reference().clone(),
+                        source,
+                    })?
                 && owner != id
             {
                 return Err(ResolveError::Owned {

@@ -12,11 +12,9 @@ use std::{
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, SecondsFormat, Utc};
-use easy_ext::ext;
 use json_patch::{AddOperation, Patch, PatchOperation, TestOperation, jsonptr::PointerBuf};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use thiserror::Error;
-use unicode_truncate::UnicodeTruncateStr;
 use ureq::{
     Agent, Timeout,
     config::Config,
@@ -35,6 +33,7 @@ use crate::{
         },
         tracker::{Collection, CollectionError, ParseError, Provider, Reference, Selection},
     },
+    excerpt::StrExt,
 };
 
 /// How errors name this tracker.
@@ -50,7 +49,6 @@ const JSON: &str = "application/json";
 /// Azure DevOps reads at most this many ids in one work item request.
 const BATCH: usize = 200;
 /// The widest explanation kept from Azure DevOps or the Azure CLI.
-const LIMIT: usize = 500;
 /// Longest the Azure CLI may take to issue a token.
 const TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -430,8 +428,13 @@ impl Boards {
         };
         let mut operations = vec![set("System.Title", draft.title().as_str())];
         if !draft.description().is_empty() {
-            // Azure Boards stores a description as HTML.
-            let html = html_escape::encode_text(draft.description()).replace('\n', "<br>");
+            // Azure Boards stores a description as HTML. The draft keeps a carriage return
+            // inside a line, which HTML would show as a space.
+            let text = draft
+                .description()
+                .replace("\r\n", "\n")
+                .replace('\r', "\n");
+            let html = html_escape::encode_text(&text).replace('\n', "<br>");
             operations.push(set("System.Description", &html));
         }
         if let Some(area) = &self.area_path {
@@ -672,21 +675,6 @@ impl Tracker for Boards {
             Ok(())
         } else {
             Err(failed(reply.rejection().into()))
-        }
-    }
-}
-
-/// Text Azure DevOps or the Azure CLI wrote to explain a failure.
-#[ext(StrExt)]
-impl str {
-    /// The text on one line, cut to [`LIMIT`] columns.
-    fn brief(&self) -> String {
-        let line = self.split_whitespace().collect::<Vec<_>>().join(" ");
-        let (cut, _) = line.unicode_truncate(LIMIT);
-        if cut.len() < line.len() {
-            format!("{cut}...")
-        } else {
-            line
         }
     }
 }
@@ -1107,7 +1095,7 @@ mod tests {
         );
         let described = Draft::new(
             bare.title().clone(),
-            "a < b & \"c\" > 'd'\r\nnext",
+            "a < b & \"c\" > 'd'\r\nnext\rthen",
             [(name("attribution"), "TechOps".to_owned())],
             None,
         )
@@ -1117,7 +1105,7 @@ mod tests {
             serde_json::json!({
                 "op": "add",
                 "path": "/fields/System.Description",
-                "value": "a &lt; b &amp; \"c\" &gt; 'd'<br>next"
+                "value": "a &lt; b &amp; \"c\" &gt; 'd'<br>next<br>then"
             })
         );
         // A field reference name is one JSON Pointer token, escaped.
@@ -1518,8 +1506,11 @@ mod tests {
         );
         assert!(said(203, "<html>sign in</html>").contains("sign-in page"));
         // A long explanation is cut to a bounded width.
-        let long = format!(r#"{{"message":"{}"}}"#, "é".repeat(LIMIT + 1));
-        assert!(said(400, &long).ends_with(&format!("{}...", "é".repeat(LIMIT))));
+        let long = format!(
+            r#"{{"message":"{}"}}"#,
+            "é".repeat(crate::excerpt::LIMIT + 1)
+        );
+        assert!(said(400, &long).ends_with(&format!("{}...", "é".repeat(crate::excerpt::LIMIT))));
     }
 
     #[test]

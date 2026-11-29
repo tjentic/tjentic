@@ -83,7 +83,7 @@ pub(crate) enum Command {
         #[arg(long)]
         title: String,
         /// Reuse this UUID for retries. A different UUID allows an identical second item.
-        #[arg(long)]
+        #[arg(long, value_parser = Request::parse_id)]
         request_id: Option<TypedUuid<Request>>,
         #[command(flatten)]
         description: Description,
@@ -102,6 +102,7 @@ pub(crate) enum Command {
     /// Record what inspecting the tracker established about an unresolved request.
     Resolve {
         /// The unresolved request's id, as the failed create reported it.
+        #[arg(value_parser = Request::parse_id)]
         request: TypedUuid<Request>,
         /// The request created this item.
         #[arg(long, required_unless_present = "absent", conflicts_with = "absent")]
@@ -119,30 +120,27 @@ pub(crate) struct Assignment {
     value: String,
 }
 
-/// The argument is not `NAME=VALUE` with a non-empty value.
-#[derive(Debug, Error)]
-#[error("`{text}` is not NAME=VALUE")]
-pub(crate) struct AssignmentError {
-    text: String,
-    /// What is wrong with the name, when it is the name.
-    #[source]
-    source: Option<FieldError>,
+/// The argument is not `NAME=VALUE` with a field name and a non-empty value.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub(crate) enum AssignmentError {
+    /// It has no `=`, or nothing after it.
+    #[error("`{0}` is not NAME=VALUE")]
+    Form(String),
+    /// The name is not a field name.
+    #[error(transparent)]
+    Name(FieldError),
 }
 
 impl FromStr for Assignment {
     type Err = AssignmentError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let invalid = |source| AssignmentError {
-            text: text.to_owned(),
-            source,
-        };
         let (name, value) = text
             .split_once('=')
             .filter(|(_, value)| !value.is_empty())
-            .ok_or_else(|| invalid(None))?;
+            .ok_or_else(|| AssignmentError::Form(text.to_owned()))?;
         Ok(Self {
-            name: FieldName::parse(name).map_err(|error| invalid(Some(error)))?,
+            name: FieldName::parse(name).map_err(AssignmentError::Name)?,
             value: value.to_owned(),
         })
     }
@@ -336,5 +334,26 @@ impl Items {
         };
         println!("{line}");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_field_argument_says_which_part_is_wrong() {
+        let assignment: Assignment = "team=Web=App".parse().unwrap();
+        assert_eq!(assignment.name.as_str(), "team");
+        assert_eq!(assignment.value, "Web=App");
+        for text in ["team", "team="] {
+            assert_eq!(
+                text.parse::<Assignment>(),
+                Err(AssignmentError::Form(text.to_owned()))
+            );
+        }
+        let error = "a b=c".parse::<Assignment>().unwrap_err();
+        assert!(matches!(error, AssignmentError::Name(_)));
+        assert!(error.to_string().contains("is not a field name"), "{error}");
     }
 }

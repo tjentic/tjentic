@@ -25,6 +25,7 @@ use crate::{
         },
         tracker::{ParseError, Provider, Reference, Selection},
     },
+    excerpt::StrExt,
 };
 
 const TRACKER: &str = "GitHub";
@@ -325,7 +326,10 @@ fn api(args: &[&str], input: Option<&str>) -> Result<Response, Failure> {
         Response::parse(&String::from_utf8_lossy(&output.stdout)),
     ) {
         (None, Some(response)) => Ok(response),
-        (_, None) if signed_out => Err(Failure::SignedOut),
+        (_, None) if signed_out => {
+            let said = String::from_utf8_lossy(&output.stderr).brief();
+            Err(Failure::SignedOut((!said.is_empty()).then_some(said)))
+        }
         (Some(error), _) => Err(Failure::Write(error)),
         (None, None) => {
             let said = String::from_utf8_lossy(&output.stderr).trim().to_owned();
@@ -350,9 +354,12 @@ enum Failure {
     /// The request could not be written to the CLI; it may have been sent.
     #[error("could not send the request to the GitHub CLI")]
     Write(#[source] io::Error),
-    /// The CLI is not signed in, so it sent nothing.
-    #[error("the GitHub CLI is not signed in; run `gh auth login`")]
-    SignedOut,
+    /// The CLI is not signed in, so it sent nothing; with its explanation, when it gave one.
+    #[error(
+        "the GitHub CLI is not signed in: {}",
+        .0.as_deref().unwrap_or("run `gh auth login`")
+    )]
+    SignedOut(Option<String>),
     /// The CLI printed nothing; the request may have been sent.
     #[error("the GitHub CLI printed no response")]
     Silent,
@@ -367,7 +374,7 @@ enum Failure {
 impl Failure {
     /// Whether the request may have reached GitHub.
     fn sent(&self) -> bool {
-        !matches!(self, Self::Start(_) | Self::SignedOut)
+        !matches!(self, Self::Start(_) | Self::SignedOut(_))
     }
 
     fn into_send(self) -> SendError {
@@ -417,20 +424,13 @@ impl Response {
     /// What GitHub said went wrong.
     fn rejection(&self) -> Rejection {
         let said = serde_json::from_str::<Problem>(&self.body)
+            .map(|problem| problem.to_string())
             .ok()
-            .map(|problem| {
-                problem
-                    .message
-                    .into_iter()
-                    .chain(problem.errors.iter().map(ToString::to_string))
-                    .filter(|part| !part.is_empty())
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            })
-            .filter(|text| !text.is_empty());
+            .filter(|text| !text.is_empty())
+            .unwrap_or_else(|| self.body.brief());
         Rejection {
             status: self.status,
-            said,
+            said: (!said.is_empty()).then_some(said),
         }
     }
 }
@@ -610,11 +610,24 @@ impl Returned {
 #[derive(Deserialize)]
 struct Problem {
     message: Option<String>,
-    #[serde(default)]
-    errors: Vec<Violation>,
+    errors: Option<Vec<Violation>>,
 }
 
-/// One entry of a GitHub error reply's `errors`: text, or an object naming what was invalid.
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let parts: Vec<String> = self
+            .message
+            .iter()
+            .cloned()
+            .chain(self.errors.iter().flatten().map(ToString::to_string))
+            .filter(|part| !part.is_empty())
+            .collect();
+        f.write_str(&parts.join("; "))
+    }
+}
+
+/// One entry of a GitHub error reply's `errors`: text, an object naming what was invalid, or
+/// any other JSON, quoted as it came.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Violation {
@@ -625,6 +638,7 @@ enum Violation {
         field: Option<String>,
         code: Option<String>,
     },
+    Other(serde_json::Value),
 }
 
 impl fmt::Display for Violation {
@@ -647,6 +661,7 @@ impl fmt::Display for Violation {
                     .collect();
                 f.write_str(&parts.join(" "))
             }
+            Self::Other(value) => write!(f, "{value}"),
         }
     }
 }
@@ -730,10 +745,27 @@ mod tests {
             ),
             "HTTP 422 Unprocessable Entity: Validation Failed; title is too long; Issue title missing_field; plain"
         );
+        // A null or unexpected `errors` keeps the message; an entry of another shape is quoted.
         assert_eq!(
-            said(StatusCode::BAD_GATEWAY, "<html>bad gateway</html>"),
-            "HTTP 502 Bad Gateway"
+            said(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                r#"{"message":"Validation Failed","errors":null}"#
+            ),
+            "HTTP 422 Unprocessable Entity: Validation Failed"
         );
+        assert_eq!(
+            said(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                r#"{"message":"Validation Failed","errors":[{"code":7}]}"#
+            ),
+            r#"HTTP 422 Unprocessable Entity: Validation Failed; {"code":7}"#
+        );
+        // A body that is not an error document is quoted on one line.
+        assert_eq!(
+            said(StatusCode::BAD_GATEWAY, "<html>\n bad gateway\n</html>"),
+            "HTTP 502 Bad Gateway: <html> bad gateway </html>"
+        );
+        assert_eq!(said(StatusCode::BAD_GATEWAY, " "), "HTTP 502 Bad Gateway");
     }
 
     #[test]
@@ -763,7 +795,8 @@ mod tests {
     #[test]
     fn only_a_cli_that_never_ran_or_is_signed_out_sent_nothing() {
         assert!(!Failure::Start(io::ErrorKind::NotFound.into()).sent());
-        assert!(!Failure::SignedOut.sent());
+        assert!(!Failure::SignedOut(None).sent());
+        assert!(!Failure::SignedOut(Some("gh auth login".to_owned())).sent());
         for failure in [
             Failure::Wait(io::ErrorKind::Interrupted.into()),
             Failure::Write(io::ErrorKind::BrokenPipe.into()),

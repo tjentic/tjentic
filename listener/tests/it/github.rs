@@ -158,6 +158,23 @@ fn unresolved_request(error: &str) -> &str {
 const POST: &str = "POST repos/paper/widget/issues ";
 
 #[test]
+fn arguments_are_checked_with_errors_that_name_the_problem() {
+    let project = Project::new(Some(SELECTION));
+    let id = "d963e766-4cf3-4f22-97c3-a975374935df";
+    let padded = format!(" {id}\n");
+    let created = json(&project.create(&["--request-id", &padded]));
+    assert_eq!(created["request"], id);
+    let error = failure(&project.create(&["--request-id", "item-7"]));
+    assert!(
+        error.contains("`item-7` is not an item request id"),
+        "{error}"
+    );
+    let error = failure(&project.create(&["--field", "a b=c"]));
+    assert!(error.contains("`a b` is not a field name"), "{error}");
+    assert_eq!(project.calls(POST), 1);
+}
+
+#[test]
 fn a_github_issue_is_created_once_with_its_scoped_reference_and_url() {
     let project = Project::new(Some(SELECTION));
     let created = json(&project.create(&[]));

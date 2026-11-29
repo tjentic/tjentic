@@ -257,6 +257,17 @@ impl Progress {
     }
 }
 
+/// The text is not an item request id.
+#[derive(Debug, Error)]
+#[error("`{text}` is not an item request id")]
+pub struct IdError {
+    /// The rejected text.
+    text: String,
+    /// Why it is not a UUID.
+    #[source]
+    source: newtype_uuid::ParseError,
+}
+
 /// A request cannot make this change from its current state.
 #[derive(Debug, Error, PartialEq, Eq)]
 #[error("it is {state}, so it cannot {change}")]
@@ -317,6 +328,14 @@ impl TypedUuidKind for Request {
 }
 
 impl Request {
+    /// Parse a request id an earlier command printed; surrounding whitespace is ignored.
+    pub fn parse_id(text: &str) -> Result<TypedUuid<Self>, IdError> {
+        text.trim().parse().map_err(|source| IdError {
+            text: text.to_owned(),
+            source,
+        })
+    }
+
     /// The id of a request to create `draft` at `destination`.
     pub fn id_for(destination: &Destination, draft: &Draft) -> TypedUuid<Self> {
         let mut canonical = String::new();
@@ -721,6 +740,14 @@ mod tests {
             Err(Mismatch::Scope { .. })
         ));
         assert!(request.absent().is_err());
+    }
+
+    #[test]
+    fn a_printed_request_id_is_parsed_without_its_surrounding_whitespace() {
+        let id = Request::id_for(&destination(), &draft(None));
+        assert_eq!(Request::parse_id(&format!(" {id}\n")).unwrap(), id);
+        let error = Request::parse_id("item-7").unwrap_err();
+        assert_eq!(error.to_string(), "`item-7` is not an item request id");
     }
 
     #[test]

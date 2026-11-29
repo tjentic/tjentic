@@ -43,6 +43,8 @@ uv run --locked tj plugins update --help
 
 Verify the installed entry point when a change affects a provider or a user’s terminal.
 
+Never run a development `tj` or `tj-listener` against your real TJ state or native profiles: its first run migrates the live workflow database, which the installed `tj` may then refuse. Point `XDG_STATE_HOME`, `LOCALAPPDATA`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME` at scratch directories, and back up the live database before any cutover. The test suite isolates itself; manual runs do not.
+
 When implementing a generic requirement, treat named examples as test cases. During review, trace each restriction to the requirement or an upstream contract and exercise a valid case the request never named.
 
 For standards discovery, open two unrelated repositories with different plugin selections using the same native profile. Check the first request from the installed command against each repository’s selected publisher content.

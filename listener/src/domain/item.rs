@@ -52,7 +52,7 @@ impl Title {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FieldName(String);
 
-/// A field must be supplied as `name=value` with a non-empty name and value.
+/// The text is not a field name: letters, digits, `.`, `-` or `_`.
 #[derive(Debug, Error, PartialEq, Eq)]
 #[error("`{0}` is not a field name of letters, digits, `.`, `-` or `_`")]
 pub struct FieldError(pub String);
@@ -159,7 +159,7 @@ impl Draft {
         })
     }
 
-    /// The title.
+    /// What the new item is called.
     pub fn title(&self) -> &Title {
         &self.title
     }
@@ -278,17 +278,22 @@ pub struct TransitionError {
     pub change: &'static str,
 }
 
+/// The item is outside the request's tracker scope.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("{item} is not an item in {tracker}")]
+pub struct ScopeError {
+    /// The rejected reference.
+    pub item: Reference,
+    /// The request's tracker scope.
+    pub tracker: Selection,
+}
+
 /// An item cannot be recorded as the one a request created.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum Mismatch {
-    /// The reference is outside the request's tracker scope.
-    #[error("{item} is not an item in {tracker}")]
-    Scope {
-        /// The rejected reference.
-        item: Reference,
-        /// The request's tracker scope.
-        tracker: Selection,
-    },
+    /// The item is outside the request's tracker scope.
+    #[error(transparent)]
+    Scope(ScopeError),
     /// The request already recorded a different item.
     #[error("it already created {existing}")]
     Recorded {
@@ -303,9 +308,9 @@ pub enum RestoreError {
     /// A step of its progress is refused.
     #[error(transparent)]
     Transition(TransitionError),
-    /// Its item cannot be the one it created.
+    /// Its item is outside its tracker scope.
     #[error(transparent)]
-    Mismatch(Mismatch),
+    Scope(ScopeError),
 }
 
 /// One request to create an item, persisted before the tracker is contacted. Its id is derived
@@ -392,6 +397,11 @@ impl Request {
     ) -> Result<Self, RestoreError> {
         let mut request = Self::new(id, destination, draft, requested_at);
         let refused = RestoreError::Transition;
+        // A request being rebuilt has no item before this one, so only the scope can be wrong.
+        let recorded = |error| match error {
+            Mismatch::Scope(error) => RestoreError::Scope(error),
+            Mismatch::Recorded { .. } => unreachable!("a request being restored has no item yet"),
+        };
         match progress {
             Progress::Requested { refusal: None } => {}
             Progress::Requested {
@@ -407,7 +417,7 @@ impl Request {
                 }
             }
             Progress::Created { item, pending } => {
-                request.created(item).map_err(RestoreError::Mismatch)?;
+                request.created(item).map_err(recorded)?;
                 if !matches!(request.progress, Progress::Created { .. }) {
                     return Err(refused(
                         request.refuse("wait for a later step without a parent"),
@@ -418,7 +428,7 @@ impl Request {
                 }
             }
             Progress::Complete { item } => {
-                request.created(item).map_err(RestoreError::Mismatch)?;
+                request.created(item).map_err(recorded)?;
                 request.complete().map_err(refused)?;
             }
         }
@@ -507,10 +517,10 @@ impl Request {
     /// a parent is then complete.
     pub fn created(&mut self, item: Created) -> Result<(), Mismatch> {
         if !self.destination.tracker.contains(&item.reference) {
-            return Err(Mismatch::Scope {
+            return Err(Mismatch::Scope(ScopeError {
                 item: item.reference,
                 tracker: self.destination.tracker.clone(),
-            });
+            }));
         }
         match &self.progress {
             Progress::Requested { .. } | Progress::Attempted { .. } => {}
@@ -737,7 +747,7 @@ mod tests {
         );
         assert!(matches!(
             request.created(elsewhere),
-            Err(Mismatch::Scope { .. })
+            Err(Mismatch::Scope(_))
         ));
         assert!(request.absent().is_err());
     }
@@ -809,7 +819,7 @@ mod tests {
         );
         assert!(matches!(
             restore(None, Progress::Complete { item: elsewhere }),
-            Err(RestoreError::Mismatch(Mismatch::Scope { .. }))
+            Err(RestoreError::Scope(_))
         ));
     }
 }

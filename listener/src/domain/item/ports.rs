@@ -18,15 +18,15 @@ pub enum CheckError {
     /// Declared fields are missing or have values the destination does not accept.
     #[error("{tracker} requires {}", .usage.join(" "))]
     Missing {
-        /// The tracker.
+        /// The tracker's name, as messages show it.
         tracker: &'static str,
-        /// How to supply each missing or invalid field, such as `--field area=<a|b>`.
+        /// How to supply each missing or invalid field, such as `area=<a|b>`.
         usage: Vec<String>,
     },
     /// Fields the destination does not declare.
     #[error("{tracker} declares no field {}", .names.join(", "))]
     Undeclared {
-        /// The tracker.
+        /// The tracker's name, as messages show it.
         tracker: &'static str,
         /// The undeclared names.
         names: Vec<String>,
@@ -34,7 +34,7 @@ pub enum CheckError {
     /// The title is longer than the tracker accepts.
     #[error("{tracker} titles are at most {limit} characters")]
     TitleLength {
-        /// The tracker.
+        /// The tracker's name, as messages show it.
         tracker: &'static str,
         /// Its limit.
         limit: usize,
@@ -42,7 +42,7 @@ pub enum CheckError {
     /// The parent is not an item this destination can link, or does not exist.
     #[error("{parent} cannot be the parent of a new {tracker} item in this destination")]
     Parent {
-        /// The tracker.
+        /// The tracker's name, as messages show it.
         tracker: &'static str,
         /// The rejected parent.
         parent: Reference,
@@ -50,7 +50,7 @@ pub enum CheckError {
     /// The tracker could not be asked whether the parent exists; nothing was recorded or sent.
     #[error("could not confirm the parent in {tracker}")]
     Unconfirmed {
-        /// The tracker.
+        /// The tracker's name, as messages show it.
         tracker: &'static str,
         /// Why.
         #[source]
@@ -59,7 +59,7 @@ pub enum CheckError {
     /// No credential for the tracker could be obtained; nothing was recorded or sent.
     #[error("no {tracker} credential is available")]
     Credential {
-        /// The tracker.
+        /// The tracker's name, as messages show it.
         tracker: &'static str,
         /// Why.
         #[source]
@@ -70,10 +70,27 @@ pub enum CheckError {
 /// A create request failed. Only [`SendError::Unknown`] can have created an item.
 #[derive(Debug, Error)]
 pub enum SendError {
+    /// The tracker established that nothing was created.
+    #[error(transparent)]
+    NotCreated(NotCreated),
+    /// The request may have reached the tracker, but its reply was lost.
+    #[error("the reply from {tracker} was lost")]
+    Unknown {
+        /// The tracker's name, as messages show it.
+        tracker: &'static str,
+        /// What interrupted the reply.
+        #[source]
+        source: Cause,
+    },
+}
+
+/// A create request that created nothing.
+#[derive(Debug, Error)]
+pub enum NotCreated {
     /// The credentials may not create items here; nothing was created.
     #[error("{tracker} denied the write")]
     Denied {
-        /// The tracker.
+        /// The tracker's name, as messages show it.
         tracker: &'static str,
         /// The tracker's explanation.
         #[source]
@@ -82,7 +99,7 @@ pub enum SendError {
     /// The tracker rejected the item; nothing was created.
     #[error("{tracker} refused the item")]
     Refused {
-        /// The tracker.
+        /// The tracker's name, as messages show it.
         tracker: &'static str,
         /// The tracker's explanation.
         #[source]
@@ -91,18 +108,9 @@ pub enum SendError {
     /// The request never reached the tracker.
     #[error("could not reach {tracker}")]
     Unsent {
-        /// The tracker.
+        /// The tracker's name, as messages show it.
         tracker: &'static str,
         /// What failed.
-        #[source]
-        source: Cause,
-    },
-    /// The request may have reached the tracker, but its reply was lost.
-    #[error("the reply from {tracker} was lost")]
-    Unknown {
-        /// The tracker.
-        tracker: &'static str,
-        /// What interrupted the reply.
         #[source]
         source: Cause,
     },
@@ -112,7 +120,7 @@ pub enum SendError {
 #[derive(Debug, Error)]
 #[error("could not search {tracker} for the earlier attempt")]
 pub struct FindError {
-    /// The tracker.
+    /// The tracker's name, as messages show it.
     pub tracker: &'static str,
     /// What failed.
     #[source]
@@ -123,7 +131,7 @@ pub struct FindError {
 #[derive(Debug, Error)]
 #[error("could not link it to its parent in {tracker}")]
 pub struct LinkError {
-    /// The tracker.
+    /// The tracker's name, as messages show it.
     pub tracker: &'static str,
     /// What failed.
     #[source]

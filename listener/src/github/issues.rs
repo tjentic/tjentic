@@ -21,9 +21,9 @@ use crate::{
         forge::Repository,
         item::{
             Created, Destination, Draft,
-            ports::{CheckError, FindError, LinkError, SendError, Tracker},
+            ports::{CheckError, FindError, LinkError, NotCreated, SendError, Tracker},
         },
-        tracker::{ParseError, Provider, Reference, Selection},
+        tracker::{self, Provider, Reference, Selection},
     },
     excerpt::StrExt,
 };
@@ -87,7 +87,7 @@ impl Tracker for Issues {
             tracker: TRACKER,
             parent: parent.clone(),
         };
-        let Some(issue) = Issue::of(parent).filter(|issue| {
+        let Some(issue) = Issue::from_reference(parent).filter(|issue| {
             issue
                 .repository
                 .owner()
@@ -190,7 +190,8 @@ impl Tracker for Issues {
             source,
         };
         let issue = |reference: &Reference| {
-            Issue::of(reference).ok_or_else(|| failed(Foreign(reference.clone()).into()))
+            Issue::from_reference(reference)
+                .ok_or_else(|| failed(Foreign(reference.clone()).into()))
         };
         let (child, parent) = (issue(item)?, issue(parent)?);
         let id = child.fetch().map_err(|error| failed(error.into()))?.id;
@@ -216,7 +217,7 @@ struct Issue {
 
 impl Issue {
     /// The GitHub issue `item` names, if it names one.
-    fn of(item: &Reference) -> Option<Self> {
+    fn from_reference(item: &Reference) -> Option<Self> {
         if item.provider().as_str() != Provider::GITHUB {
             return None;
         }
@@ -384,10 +385,10 @@ impl Failure {
                 source: self.into(),
             }
         } else {
-            SendError::Unsent {
+            SendError::NotCreated(NotCreated::Unsent {
                 tracker: TRACKER,
                 source: self.into(),
-            }
+            })
         }
     }
 }
@@ -500,14 +501,16 @@ impl Rejection {
     fn into_send(self) -> SendError {
         let tracker = TRACKER;
         match self.status.as_u16() {
-            401 | 403 => SendError::Denied {
+            401 | 403 => SendError::NotCreated(NotCreated::Denied {
                 tracker,
                 source: self.into(),
-            },
-            400..=499 if self.status != StatusCode::REQUEST_TIMEOUT => SendError::Refused {
-                tracker,
-                source: self.into(),
-            },
+            }),
+            400..=499 if self.status != StatusCode::REQUEST_TIMEOUT => {
+                SendError::NotCreated(NotCreated::Refused {
+                    tracker,
+                    source: self.into(),
+                })
+            }
             _ => SendError::Unknown {
                 tracker,
                 source: self.into(),
@@ -519,9 +522,12 @@ impl Rejection {
 /// GitHub returned something other than an issue in this repository.
 #[derive(Debug, Error)]
 enum ItemError {
-    /// The reply named an issue no reference can hold.
-    #[error("GitHub returned an unusable issue reference")]
-    Unusable(#[source] ParseError),
+    /// The reply named an issue number no reference can hold.
+    #[error("GitHub returned an unusable issue number")]
+    Number(#[source] tracker::ReferenceError),
+    /// The reply's issue address names no work item.
+    #[error("GitHub returned an unusable issue address")]
+    Address(#[source] tracker::ParseError),
     /// The reply named another issue, or a pull request.
     #[error("GitHub returned a different issue than {0}")]
     Elsewhere(Reference),
@@ -573,8 +579,8 @@ impl Returned {
             tracker.scope().as_str(),
             &self.number.to_string(),
         )
-        .map_err(ItemError::Unusable)?;
-        let returned = Reference::parse(&self.html_url, None).map_err(ItemError::Unusable)?;
+        .map_err(ItemError::Number)?;
+        let returned = Reference::parse(&self.html_url, None).map_err(ItemError::Address)?;
         if self.pull_request.is_some() || returned != expected {
             return Err(ItemError::Elsewhere(expected));
         }
@@ -776,9 +782,9 @@ mod tests {
         })
         .into_send()
         {
-            SendError::Denied { .. } => "denied",
-            SendError::Refused { .. } => "refused",
-            SendError::Unsent { .. } => "unsent",
+            SendError::NotCreated(NotCreated::Denied { .. }) => "denied",
+            SendError::NotCreated(NotCreated::Refused { .. }) => "refused",
+            SendError::NotCreated(NotCreated::Unsent { .. }) => "unsent",
             SendError::Unknown { .. } => "unknown",
         };
         for status in [401, 403] {
@@ -858,7 +864,7 @@ mod tests {
 
     #[test]
     fn only_github_issue_references_are_addressable() {
-        let of = |text: &str| Issue::of(&Reference::parse(text, None).unwrap());
+        let of = |text: &str| Issue::from_reference(&Reference::parse(text, None).unwrap());
         assert_eq!(
             of("github:github.com/paper/widget:7").map(|issue| issue.path()),
             Some("repos/paper/widget/issues/7".to_owned())

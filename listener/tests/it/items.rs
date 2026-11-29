@@ -13,17 +13,18 @@ use std::{
 };
 
 use chrono::{DateTime, TimeDelta, Utc};
+use diesel::{RunQueryDsl, sql_query};
 use newtype_uuid::TypedUuid;
 use tj_listener::{
     domain::{
         item::{
             Created, Destination, Draft, FieldName, Progress, Request, Title,
-            ports::{CheckError, FindError, LinkError, Requests, SendError, Tracker},
+            ports::{CheckError, FindError, LinkError, NotCreated, Requests, SendError, Tracker},
             service::{self, CreateError, Resolution, Source, Unresolved},
         },
         tracker::{Reference, Selection},
     },
-    sqlite::Store,
+    sqlite::{ReadError, Store},
 };
 
 const SCOPE: &str = "github.com/paper/widget";
@@ -43,6 +44,8 @@ enum Reply {
     LoseAfterCreating,
     /// The request fails in a way that could have created the item, but did not.
     LoseWithoutCreating,
+    /// The tracker reports an item in another repository.
+    Elsewhere,
 }
 
 struct Remote {
@@ -139,11 +142,15 @@ impl Tracker for Fake {
             source: message.into(),
         };
         match reply {
-            Some(Reply::Deny) => Err(SendError::Denied {
+            Some(Reply::Deny) => Err(SendError::NotCreated(NotCreated::Denied {
                 tracker: "Fake",
                 source: "HTTP 403: Resource not accessible".into(),
-            }),
+            })),
             Some(Reply::LoseWithoutCreating) => Err(lost("HTTP 502")),
+            Some(Reply::Elsewhere) => Ok(Created::new(
+                Reference::new("github", "github.com/paper/other", "1").unwrap(),
+                None,
+            )),
             Some(Reply::LoseAfterCreating) => {
                 self.board
                     .add(draft.title().as_str(), draft.description(), now);
@@ -220,7 +227,7 @@ fn an_item_is_created_once_and_repeating_the_request_returns_it() {
         &fake,
         draft("Fix", None),
         None,
-        &|| at(0),
+        || at(0),
     )
     .unwrap();
     assert_eq!(first.source, Source::Created);
@@ -229,7 +236,7 @@ fn an_item_is_created_once_and_repeating_the_request_returns_it() {
         &fake,
         draft("Fix", None),
         None,
-        &|| at(9),
+        || at(9),
     )
     .unwrap();
     assert_eq!(again.source, Source::Recorded);
@@ -259,7 +266,7 @@ fn separate_request_ids_can_create_identical_items_and_retry_each_independently(
                 &fake,
                 draft("Fix", None),
                 Some(key),
-                &|| at(time),
+                || at(time),
             )
             .unwrap();
             assert_eq!(outcome.source, expected);
@@ -287,7 +294,7 @@ fn a_request_id_cannot_be_reused_for_a_changed_draft_or_another_tracker_scope() 
         &original,
         draft("Fix", None),
         Some(key),
-        &|| at(0),
+        || at(0),
     )
     .unwrap();
 
@@ -305,7 +312,7 @@ fn a_request_id_cannot_be_reused_for_a_changed_draft_or_another_tracker_scope() 
             tracker,
             draft(title, None),
             Some(key),
-            &|| at(1),
+            || at(1),
         )
         .unwrap_err();
         assert!(
@@ -333,7 +340,7 @@ fn a_draft_the_destination_rejects_records_nothing() {
     .unwrap();
     let mut store = open(state.path());
     assert!(matches!(
-        service::create(&mut store, &Fake::new(&board), fields, None, &|| at(0)),
+        service::create(&mut store, &Fake::new(&board), fields, None, || at(0)),
         Err(CreateError::Check(_))
     ));
     assert_eq!(store.open_requests().unwrap().len(), 0);
@@ -351,14 +358,14 @@ fn a_denied_write_creates_nothing_and_a_later_retry_creates_one() {
         &fake,
         draft("Fix", None),
         None,
-        &|| at(0),
+        || at(0),
     )
     .unwrap_err();
     assert!(
         matches!(
             &error,
             CreateError::NotCreated {
-                source: SendError::Denied { .. },
+                source: NotCreated::Denied { .. },
                 ..
             }
         ),
@@ -375,7 +382,7 @@ fn a_denied_write_creates_nothing_and_a_later_retry_creates_one() {
         &fake,
         draft("Fix", None),
         None,
-        &|| at(1),
+        || at(1),
     )
     .unwrap();
     assert_eq!(created.source, Source::Created);
@@ -393,8 +400,7 @@ fn a_lost_reply_with_one_candidate_waits_for_explicit_resolution() {
         .push_back(Reply::LoseAfterCreating);
     let fake = Fake::new(&board);
     let mut store = open(state.path());
-    let error =
-        service::create(&mut store, &fake, draft("Fix", None), None, &|| at(0)).unwrap_err();
+    let error = service::create(&mut store, &fake, draft("Fix", None), None, || at(0)).unwrap_err();
     let CreateError::Unresolved {
         request,
         unresolved: Unresolved { candidates, .. },
@@ -405,7 +411,7 @@ fn a_lost_reply_with_one_candidate_waits_for_explicit_resolution() {
     assert_eq!(candidates, [Fake::created(1)]);
     assert_eq!(store.open_requests().unwrap().len(), 1);
     service::resolve(&mut store, request, Resolution::Created(Fake::created(1))).unwrap();
-    let outcome = service::create(&mut store, &fake, draft("Fix", None), None, &|| at(1)).unwrap();
+    let outcome = service::create(&mut store, &fake, draft("Fix", None), None, || at(1)).unwrap();
     assert_eq!(outcome.source, Source::Recorded);
     assert_eq!(outcome.request.progress().item(), Some(&Fake::created(1)));
     assert_eq!(board.creates.load(Ordering::SeqCst), 1);
@@ -428,7 +434,7 @@ fn an_unknown_outcome_stays_pending_until_an_operator_confirms_absence() {
             &fake,
             draft("Fix", None),
             None,
-            &|| at(minutes),
+            || at(minutes),
         )
         .unwrap_err();
         assert!(
@@ -441,7 +447,7 @@ fn an_unknown_outcome_stays_pending_until_an_operator_confirms_absence() {
     let mut store = open(state.path());
     let request = store.open_requests().unwrap().pop().unwrap();
     service::resolve(&mut store, request.id(), Resolution::Absent).unwrap();
-    let created = service::create(&mut store, &fake, draft("Fix", None), None, &|| at(61)).unwrap();
+    let created = service::create(&mut store, &fake, draft("Fix", None), None, || at(61)).unwrap();
     assert_eq!(created.source, Source::Created);
     assert_eq!(board.creates.load(Ordering::SeqCst), 2);
     assert_eq!(board.remote_count(), 1);
@@ -496,7 +502,7 @@ fn a_restart_after_each_boundary_ends_with_one_item_and_one_link() {
                 &fake,
                 draft("Fix", Some(PARENT)),
                 None,
-                &|| at(30),
+                || at(30),
             )
             .unwrap_err();
             assert!(
@@ -516,7 +522,7 @@ fn a_restart_after_each_boundary_ends_with_one_item_and_one_link() {
             &fake,
             draft("Fix", Some(PARENT)),
             None,
-            &|| at(31),
+            || at(31),
         )
         .unwrap_or_else(|error| panic!("{step}: {error}"));
         assert_eq!(board.remote_count(), 1, "{step}");
@@ -551,7 +557,7 @@ fn a_failed_parent_link_keeps_the_item_and_the_retry_only_links() {
         &fake,
         draft("Fix", Some(PARENT)),
         None,
-        &|| at(0),
+        || at(0),
     )
     .unwrap_err();
     assert!(matches!(error, CreateError::Link { .. }), "{error}");
@@ -561,7 +567,7 @@ fn a_failed_parent_link_keeps_the_item_and_the_retry_only_links() {
         &fake,
         draft("Fix", Some(PARENT)),
         None,
-        &|| at(1),
+        || at(1),
     )
     .unwrap();
     assert_eq!(outcome.source, Source::Recorded);
@@ -585,7 +591,7 @@ fn concurrent_callers_of_the_same_request_create_one_item() {
                 &Fake::new(&board),
                 draft("Fix", None),
                 None,
-                &|| at(0),
+                || at(0),
             )
         })
     };
@@ -619,7 +625,7 @@ fn several_matching_items_are_returned_for_inspection_and_resolved_explicitly() 
         &fake,
         draft("Fix", None),
         None,
-        &|| at(1),
+        || at(1),
     )
     .unwrap_err();
     let CreateError::Unresolved {
@@ -648,7 +654,7 @@ fn several_matching_items_are_returned_for_inspection_and_resolved_explicitly() 
         &fake,
         draft("Fix", None),
         None,
-        &|| at(2),
+        || at(2),
     )
     .unwrap();
     assert_eq!(outcome.source, Source::Recorded);
@@ -677,7 +683,7 @@ fn an_inspected_absence_allows_the_request_to_be_sent_again() {
             &fake,
             draft("Fix", None),
             None,
-            &|| at(1)
+            || at(1)
         ),
         Err(CreateError::Unresolved { .. })
     ));
@@ -687,7 +693,7 @@ fn an_inspected_absence_allows_the_request_to_be_sent_again() {
         &fake,
         draft("Fix", None),
         None,
-        &|| at(1),
+        || at(1),
     )
     .unwrap();
     assert_eq!(outcome.source, Source::Created);
@@ -709,14 +715,14 @@ fn an_item_recorded_by_another_request_is_never_adopted() {
         Some(Reference::parse("github:github.com/paper/widget:5", None).unwrap()),
     )
     .unwrap();
-    service::create(&mut open(state.path()), &fake, other, None, &|| at(0)).unwrap();
+    service::create(&mut open(state.path()), &fake, other, None, || at(0)).unwrap();
     let request = stopped_at(state.path(), "Fix", None, "attempted", &board);
     let error = service::create(
         &mut open(state.path()),
         &fake,
         draft("Fix", None),
         None,
-        &|| at(1),
+        || at(1),
     )
     .unwrap_err();
     assert!(
@@ -752,7 +758,7 @@ fn checks_guard_a_send_so_a_sent_request_repeats_without_the_tracker() {
             &fake,
             draft(title, None),
             None,
-            &|| at(0),
+            || at(0),
         )
     };
     assert!(matches!(
@@ -769,4 +775,67 @@ fn checks_guard_a_send_so_a_sent_request_repeats_without_the_tracker() {
     // A completed one returns its recorded result without asking the tracker.
     assert_eq!(create("Done").unwrap().source, Source::Recorded);
     assert_eq!(board.creates.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn an_item_reported_outside_the_scope_leaves_the_request_to_be_resolved() {
+    let state = tempfile::tempdir().unwrap();
+    let board = Arc::new(Board::default());
+    board.replies.lock().unwrap().push_back(Reply::Elsewhere);
+    let fake = Fake::new(&board);
+    let error = service::create(
+        &mut open(state.path()),
+        &fake,
+        draft("Fix", None),
+        None,
+        || at(0),
+    )
+    .unwrap_err();
+    let CreateError::Scope { request, source } = &error else {
+        panic!("expected an item outside the scope, got {error}");
+    };
+    assert_eq!(source.item.scope().as_str(), "github.com/paper/other");
+    // The attempt was sent, so the tracker may hold an item the request has not recorded.
+    let stored = open(state.path()).request(*request).unwrap().unwrap();
+    assert!(
+        matches!(stored.progress(), Progress::Attempted { .. }),
+        "{:?}",
+        stored.progress()
+    );
+}
+
+#[test]
+fn a_stored_request_whose_item_is_outside_its_scope_is_unreadable() {
+    let state = tempfile::tempdir().unwrap();
+    let board = Arc::new(Board::default());
+    let fake = Fake::new(&board);
+    let created = service::create(
+        &mut open(state.path()),
+        &fake,
+        draft("Fix", None),
+        None,
+        || at(0),
+    )
+    .unwrap();
+    sql_query(
+        "UPDATE tracker_references SET scope = 'github.com/paper/other' \
+         WHERE id = (SELECT reference FROM item_requests)",
+    )
+    .execute(&mut super::sql(state.path()))
+    .unwrap();
+    let error = open(state.path())
+        .request(created.request.id())
+        .unwrap_err();
+    let read = error.0.downcast_ref::<ReadError>().unwrap();
+    assert!(
+        matches!(
+            read,
+            ReadError::Invalid {
+                field: "item state",
+                ..
+            }
+        ),
+        "{read}"
+    );
+    assert!(read.to_string().contains("is not an item in"), "{read}");
 }

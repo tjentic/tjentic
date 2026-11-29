@@ -4,7 +4,7 @@ use unicode_truncate::UnicodeTruncateStr;
 /// The most columns of another program's text an error message quotes.
 pub(crate) const LIMIT: usize = 500;
 
-/// Text another program or service wrote to explain a failure.
+/// Any text, as an error message quotes it.
 #[ext(StrExt)]
 pub(crate) impl str {
     /// The text on one line, cut to [`LIMIT`] columns.

@@ -73,11 +73,11 @@ struct FieldEntry {
 pub enum Tracker {
     /// GitHub Issues on github.com.
     GitHub {
-        /// The repository.
+        /// Where issues are created.
         repository: Repository,
     },
     /// Azure Boards.
-    Azure(azure::Settings),
+    Azure(Box<azure::Settings>),
 }
 
 /// A project's destination for new items, selected for creation.
@@ -113,7 +113,7 @@ pub enum SelectError {
     /// The selection could not be read.
     #[error("cannot read {}", .file.display())]
     Read {
-        /// The file.
+        /// The project's tracker selection file.
         file: PathBuf,
         /// Why.
         #[source]
@@ -122,7 +122,7 @@ pub enum SelectError {
     /// The selection is not a TOML table of trackers.
     #[error("{} is not a valid tracker selection", .file.display())]
     Syntax {
-        /// The file.
+        /// The project's tracker selection file.
         file: PathBuf,
         /// Why.
         #[source]
@@ -131,7 +131,7 @@ pub enum SelectError {
     /// The default names no listed tracker.
     #[error("the default tracker `{name}` is not listed in {}", .file.display())]
     Default {
-        /// The file.
+        /// The project's tracker selection file.
         file: PathBuf,
         /// The default.
         name: String,
@@ -139,9 +139,9 @@ pub enum SelectError {
     /// The chosen tracker's settings are not valid.
     #[error("tracker `{name}` in {} is not valid", .file.display())]
     Entry {
-        /// The file.
+        /// The project's tracker selection file.
         file: PathBuf,
-        /// The tracker.
+        /// The project's name for the destination.
         name: String,
         /// What is wrong.
         #[source]
@@ -180,12 +180,23 @@ pub enum EntryError {
     /// The GitHub repository is not `owner/name`.
     #[error(transparent)]
     Repository(RepositoryError),
-    /// A field has an invalid name.
+    /// A required field is not declared correctly.
     #[error(transparent)]
-    FieldName(FieldError),
-    /// A field names no work item field.
-    #[error("field `{0}` needs a `field` reference name")]
-    Path(String),
+    Field(FieldEntryError),
+    /// The Azure DevOps settings do not describe a destination.
+    #[error(transparent)]
+    Azure(azure::SettingsError),
+}
+
+/// A `[trackers.NAME.fields.FIELD]` table does not declare a field.
+#[derive(Debug, Error)]
+pub enum FieldEntryError {
+    /// The table's key is not a field name.
+    #[error(transparent)]
+    Name(FieldError),
+    /// The table names no work item field.
+    #[error(transparent)]
+    Path(azure::PathError),
 }
 
 impl Entry {
@@ -201,13 +212,17 @@ impl Entry {
             }
         )
     }
+}
 
-    fn into_tracker(self) -> Result<Tracker, EntryError> {
-        Ok(match self {
-            Self::GitHub { repository, .. } => Tracker::GitHub {
+impl TryFrom<Entry> for Tracker {
+    type Error = EntryError;
+
+    fn try_from(entry: Entry) -> Result<Self, EntryError> {
+        Ok(match entry {
+            Entry::GitHub { repository, .. } => Self::GitHub {
                 repository: Repository::parse(&repository).map_err(EntryError::Repository)?,
             },
-            Self::Azure {
+            Entry::Azure {
                 organization,
                 project,
                 work_item_type,
@@ -215,27 +230,36 @@ impl Entry {
                 url,
                 fields,
                 ..
-            } => Tracker::Azure(azure::Settings {
-                organization,
-                project,
-                work_item_type,
-                area_path,
-                url,
-                fields: fields
-                    .into_iter()
-                    .map(|(name, entry)| {
-                        if entry.field.trim().is_empty() {
-                            return Err(EntryError::Path(name));
-                        }
-                        Ok(azure::Field {
-                            name: FieldName::parse(&name).map_err(EntryError::FieldName)?,
-                            path: entry.field,
-                            values: entry.values,
-                        })
-                    })
-                    .collect::<Result<_, _>>()?,
-            }),
+            } => Self::Azure(Box::new(
+                azure::Settings::new(
+                    organization,
+                    project,
+                    work_item_type,
+                    area_path,
+                    url,
+                    fields
+                        .into_iter()
+                        .map(azure::Field::try_from)
+                        .collect::<Result<_, _>>()
+                        .map_err(EntryError::Field)?,
+                )
+                .map_err(EntryError::Azure)?,
+            )),
         })
+    }
+}
+
+/// A `[trackers.NAME.fields.FIELD]` table and its key.
+impl TryFrom<(String, FieldEntry)> for azure::Field {
+    type Error = FieldEntryError;
+
+    fn try_from((name, entry): (String, FieldEntry)) -> Result<Self, FieldEntryError> {
+        Self::new(
+            FieldName::parse(&name).map_err(FieldEntryError::Name)?,
+            entry.field,
+            entry.values,
+        )
+        .map_err(FieldEntryError::Path)
     }
 }
 
@@ -283,7 +307,7 @@ impl Destination {
             });
         };
         let allowed = entry.allows_creation();
-        let tracker = match entry.into_tracker() {
+        let tracker = match Tracker::try_from(entry) {
             Ok(tracker) => tracker,
             Err(source) => {
                 return Err(SelectError::Entry {
@@ -378,7 +402,22 @@ mod tests {
         else {
             panic!("expected Azure Boards");
         };
-        assert_eq!(settings.fields[0].path, "Custom.Attribution");
+        let attribution = azure::Field::new(
+            FieldName::parse("attribution").unwrap(),
+            "Custom.Attribution".to_owned(),
+            vec!["TechOps".to_owned()],
+        )
+        .unwrap();
+        let expected = azure::Settings::new(
+            "contoso".to_owned(),
+            "Web".to_owned(),
+            "Task".to_owned(),
+            None,
+            None,
+            vec![attribution],
+        )
+        .unwrap();
+        assert_eq!(*settings, expected);
         assert!(matches!(
             Destination::select(root.path(), Some("jira")),
             Err(SelectError::Unknown { .. })
@@ -435,11 +474,11 @@ mod tests {
             entry(&azure(
                 "[trackers.t.fields.\"a b\"]\nfield = \"Custom.A\"\n"
             )),
-            EntryError::FieldName(_)
+            EntryError::Field(FieldEntryError::Name(_))
         ));
         assert!(matches!(
             entry(&azure("[trackers.t.fields.a]\nfield = \" \"\n")),
-            EntryError::Path(name) if name == "a"
+            EntryError::Field(FieldEntryError::Path(error)) if error.to_string().contains("`a`")
         ));
     }
 }

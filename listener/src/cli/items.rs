@@ -26,7 +26,7 @@ use tj_listener::{
         tracker::Reference,
     },
     github::issues::Issues,
-    project::{self, Destination},
+    project,
     sqlite::Store,
 };
 
@@ -131,10 +131,9 @@ pub(crate) enum AssignmentError {
     Name(FieldError),
 }
 
-impl FromStr for Assignment {
-    type Err = AssignmentError;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
+impl Assignment {
+    /// Parse `NAME=VALUE`.
+    fn parse(text: &str) -> Result<Self, AssignmentError> {
         let (name, value) = text
             .split_once('=')
             .filter(|(_, value)| !value.is_empty())
@@ -143,6 +142,14 @@ impl FromStr for Assignment {
             name: FieldName::parse(name).map_err(AssignmentError::Name)?,
             value: value.to_owned(),
         })
+    }
+}
+
+impl FromStr for Assignment {
+    type Err = AssignmentError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Self::parse(text)
     }
 }
 
@@ -155,9 +162,9 @@ struct Printed<'a> {
     title: &'a str,
     parent: Option<String>,
     url: Option<&'a str>,
-    /// The request's item, once it has one.
+    /// The reference of the request's item, once it has one.
     #[serde(flatten)]
-    item: Option<Item<'a>>,
+    item: Option<PrintedReference<'a>>,
     /// How `create` established the item.
     #[serde(skip_serializing_if = "Option::is_none")]
     outcome: Option<&'static str>,
@@ -171,7 +178,7 @@ struct Printed<'a> {
 
 /// An item's reference, field by field.
 #[derive(Serialize)]
-struct Item<'a> {
+struct PrintedReference<'a> {
     #[serde(rename = "ref")]
     reference: String,
     provider: &'a str,
@@ -191,7 +198,7 @@ impl<'a> Printed<'a> {
             url: item.and_then(Created::url),
             item: item.map(|item| {
                 let reference = item.reference();
-                Item {
+                PrintedReference {
                     reference: reference.to_string(),
                     provider: reference.provider().as_str(),
                     scope: reference.scope().as_str(),
@@ -224,7 +231,8 @@ impl CreateError {
             Self::NotCreated { .. } => Some(
                 "Nothing was created; repeat the same request once the cause is fixed.".to_owned(),
             ),
-            Self::Unresolved { request, .. } => Some(format!(
+            // The attempt was sent, so the tracker may hold an item the request has not recorded.
+            Self::Unresolved { request, .. } | Self::Scope { request, .. } => Some(format!(
                 "Check the tracker. Run `tj item resolve {request} --created <ref>` if the item exists, or `tj item resolve {request} --absent` after confirming the original write created nothing."
             )),
             Self::Search { .. } => {
@@ -247,10 +255,10 @@ impl Items {
         self,
         state: &Path,
         credential: azure::Credential,
-        clock: &dyn Fn() -> DateTime<Utc>,
+        clock: impl Fn() -> DateTime<Utc>,
     ) -> Result<()> {
         let Self { config, command } = self;
-        let approvals = Approvals::in_config(&config);
+        let approvals = Approvals::new(&config);
         let line = match command {
             Command::Create {
                 directory,
@@ -262,15 +270,15 @@ impl Items {
                 parent,
             } => {
                 // Resolve the destination and check the draft before recording anything.
-                let Destination { name, tracker } =
-                    Destination::select(&directory, tracker.as_deref())?;
+                let project::Destination { name, tracker } =
+                    project::Destination::select(&directory, tracker.as_deref())?;
                 let title = Title::parse(&title)?;
                 let description = description.read()?;
                 // The project's settings choose the adapter at run time.
                 let tracker: Box<dyn Tracker> = match tracker {
                     project::Tracker::GitHub { repository } => Box::new(Issues::new(repository)),
                     project::Tracker::Azure(settings) => {
-                        Box::new(Boards::new(settings, credential, || approvals.servers())?)
+                        Box::new(Boards::new(*settings, credential, || approvals.servers())?)
                     }
                 };
                 let parent = parent

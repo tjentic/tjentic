@@ -59,7 +59,7 @@ pub enum Unapprovable {
 #[ext(UrlExt)]
 impl Url {
     /// Whether the host is this machine, where http cannot expose a credential.
-    fn is_loopback(&self) -> bool {
+    fn has_loopback_host(&self) -> bool {
         match self.host() {
             Some(Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
             Some(Host::Ipv4(address)) => address.is_loopback(),
@@ -82,7 +82,7 @@ impl Server {
 
     pub(super) fn new(collection: Collection) -> Result<Self, Unapprovable> {
         let url = collection.url();
-        if url.scheme() == "http" && !url.is_loopback() {
+        if url.scheme() == "http" && !url.has_loopback_host() {
             return Err(Unapprovable::Insecure(url.to_string()));
         }
         let mut escapes = 0;
@@ -141,7 +141,7 @@ pub enum ReadError {
     /// The file exists but could not be read.
     #[error("could not read {}", .file.display())]
     Unreadable {
-        /// The file.
+        /// The approvals file, `azure.toml` in TJ's configuration folder.
         file: PathBuf,
         /// Why.
         #[source]
@@ -150,7 +150,7 @@ pub enum ReadError {
     /// The file is not a TOML list of servers.
     #[error("{} is not a list of approved servers", .file.display())]
     Syntax {
-        /// The file.
+        /// The approvals file, `azure.toml` in TJ's configuration folder.
         file: PathBuf,
         /// Why.
         #[source]
@@ -159,7 +159,7 @@ pub enum ReadError {
     /// The file lists a URL that cannot be approved.
     #[error("{} lists a server that cannot be approved", .file.display())]
     Server {
-        /// The file.
+        /// The approvals file, `azure.toml` in TJ's configuration folder.
         file: PathBuf,
         /// Why.
         #[source]
@@ -185,7 +185,7 @@ pub enum ApproveError {
     /// The approvals could not be saved.
     #[error("could not write {}", .file.display())]
     Write {
-        /// The file.
+        /// The approvals file, `azure.toml` in TJ's configuration folder.
         file: PathBuf,
         /// Why.
         #[source]
@@ -195,7 +195,7 @@ pub enum ApproveError {
 
 impl Approvals {
     /// The approvals kept in the TJ configuration folder `config`.
-    pub fn in_config(config: &Path) -> Self {
+    pub fn new(config: &Path) -> Self {
         Self {
             file: config.join("azure.toml"),
         }
@@ -319,7 +319,7 @@ mod tests {
     #[test]
     fn approved_servers_are_kept_once_and_read_back() {
         let folder = tempfile::tempdir().expect("a temporary folder");
-        let approvals = Approvals::in_config(&folder.path().join("tjentic"));
+        let approvals = Approvals::new(&folder.path().join("tjentic"));
         assert_eq!(approvals.servers().expect("no file yet"), []);
         let server = |url: &str| Server::parse(url).expect("an approvable server");
         for url in [
@@ -366,7 +366,7 @@ mod tests {
     #[test]
     fn approvals_made_at_the_same_time_are_all_kept() {
         let folder = tempfile::tempdir().expect("a temporary folder");
-        let approvals = Approvals::in_config(folder.path());
+        let approvals = Approvals::new(folder.path());
         let servers: Vec<_> = (0..24)
             .map(|index| {
                 Server::parse(&format!("https://boards.example/tfs/C{index}"))

@@ -18,7 +18,7 @@ use thiserror::Error;
 use ureq::{
     Agent, Timeout,
     config::Config,
-    http::{Method, Request, StatusCode},
+    http::{self, Method, StatusCode},
     tls::{RootCerts, TlsConfig},
 };
 use url::Url;
@@ -29,9 +29,9 @@ use crate::{
     domain::{
         item::{
             Created, Destination, Draft, FieldName,
-            ports::{CheckError, FindError, LinkError, SendError, Tracker},
+            ports::{CheckError, FindError, LinkError, NotCreated, SendError, Tracker},
         },
-        tracker::{Collection, CollectionError, ParseError, Provider, Reference, Selection},
+        tracker::{self, Collection, CollectionError, Provider, Reference, Selection},
     },
     excerpt::StrExt,
 };
@@ -48,7 +48,6 @@ const PATCH: &str = "application/json-patch+json";
 const JSON: &str = "application/json";
 /// Azure DevOps reads at most this many ids in one work item request.
 const BATCH: usize = 200;
-/// The widest explanation kept from Azure DevOps or the Azure CLI.
 /// Longest the Azure CLI may take to issue a token.
 const TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -56,14 +55,28 @@ const TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Field {
     /// The name callers supply, such as `attribution`.
-    pub name: FieldName,
+    name: FieldName,
     /// The work item field it sets, such as `Custom.Attribution`.
-    pub path: String,
+    path: String,
     /// The accepted values; empty accepts any non-empty value.
-    pub values: Vec<String>,
+    values: Vec<String>,
 }
 
+/// A declared field names no work item field.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("field `{}` needs a `field` reference name", .0.as_str())]
+pub struct PathError(FieldName);
+
 impl Field {
+    /// The field `name` callers supply, setting the work item field `path` to one of `values`, or
+    /// to any non-empty value when `values` is empty.
+    pub fn new(name: FieldName, path: String, values: Vec<String>) -> Result<Self, PathError> {
+        if path.trim().is_empty() {
+            return Err(PathError(name));
+        }
+        Ok(Self { name, path, values })
+    }
+
     fn accepts(&self, value: &str) -> bool {
         !value.trim().is_empty()
             && (self.values.is_empty() || self.values.iter().any(|v| v == value))
@@ -75,37 +88,82 @@ impl Field {
         } else {
             self.values.join("|")
         };
-        format!("--field {}=<{accepted}>", self.name.as_str())
+        format!("{}=<{accepted}>", self.name.as_str())
     }
 }
 
 /// Where and what to create.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Settings {
-    /// The Azure DevOps organization.
-    pub organization: String,
-    /// The project that receives the items.
-    pub project: String,
-    /// The work item type, such as `Task`.
-    pub work_item_type: String,
-    /// The area path for new items; the project's default when unset.
-    pub area_path: Option<String>,
-    /// The organization's base URL; `https://dev.azure.com/{organization}` when unset.
-    pub url: Option<String>,
-    /// The fields every new item must carry.
-    pub fields: Vec<Field>,
+    organization: String,
+    project: String,
+    work_item_type: String,
+    area_path: Option<String>,
+    fields: Vec<Field>,
+    /// The organization's base address.
+    collection: Collection,
+    /// The tracker scope its work items are referenced in.
+    selection: Selection,
 }
 
 impl Settings {
-    /// The organization's base URL. A server other than Azure DevOps Services must be
+    /// Items of `work_item_type` in `project` of `organization`, filed under `area_path` (the
+    /// project's default when unset) and carrying `fields`. `url` is the organization's base
+    /// URL, `https://dev.azure.com/{organization}` when unset.
+    pub fn new(
+        organization: String,
+        project: String,
+        work_item_type: String,
+        area_path: Option<String>,
+        url: Option<String>,
+        fields: Vec<Field>,
+    ) -> Result<Self, SettingsError> {
+        for (name, value) in [
+            ("organization", &organization),
+            ("project", &project),
+            ("work item type", &work_item_type),
+        ] {
+            if value.trim().is_empty() {
+                return Err(SettingsError::Empty(name));
+            }
+        }
+        let cloud = Selection::new(
+            Provider::AZURE_DEVOPS,
+            &format!("dev.azure.com/{organization}"),
+        )
+        .map_err(|source| SettingsError::Organization {
+            organization: organization.clone(),
+            source,
+        })?;
+        let collection = match url {
+            Some(url) => Collection::parse(&url).map_err(SettingsError::Url)?,
+            None => Collection::parse(&format!("https://dev.azure.com/{organization}"))
+                .map_err(SettingsError::Url)?,
+        };
+        let selection = if collection.is_cloud(&organization) {
+            cloud
+        } else {
+            Selection::new(Provider::AZURE_DEVOPS, collection.url().as_str())
+                .expect("a collection's URL is an Azure DevOps scope")
+        };
+        Ok(Self {
+            organization,
+            project,
+            work_item_type,
+            area_path: area_path.filter(|path| !path.trim().is_empty()),
+            fields,
+            collection,
+            selection,
+        })
+    }
+
+    /// The organization's base address. A server other than Azure DevOps Services must be
     /// `approved`, which is read only then.
     fn collection(
         &self,
         approved: impl FnOnce() -> Result<Vec<Server>, servers::ReadError>,
     ) -> Result<Collection, ServerError> {
-        let cloud = format!("https://dev.azure.com/{}", self.organization);
-        let collection =
-            Collection::parse(self.url.as_deref().unwrap_or(&cloud)).map_err(ServerError::Url)?;
+        let collection = self.collection.clone();
         if collection.is_cloud(&self.organization) {
             return Ok(collection);
         }
@@ -152,19 +210,16 @@ pub enum SettingsError {
         organization: String,
         /// Why it cannot scope references.
         #[source]
-        source: ParseError,
+        source: tracker::SelectionError,
     },
-    /// The server cannot receive the credential.
-    #[error(transparent)]
-    Server(ServerError),
+    /// The URL is not an organization's base address.
+    #[error("the Azure DevOps URL is not an organization's base address")]
+    Url(#[source] CollectionError),
 }
 
 /// The project's server cannot receive the Azure credential.
 #[derive(Debug, Error)]
 pub enum ServerError {
-    /// The URL is not an organization's base address.
-    #[error("the Azure DevOps URL is not an organization's base address")]
-    Url(#[source] CollectionError),
     /// The project selects a server the user has not approved to receive their credential.
     #[error(
         "{0} is not an approved Azure DevOps server; if you trust it with your Azure credential, run `tj item allow \"{0}\"` once"
@@ -207,41 +262,16 @@ impl Boards {
         settings: Settings,
         credential: Credential,
         approved: impl FnOnce() -> Result<Vec<Server>, servers::ReadError>,
-    ) -> Result<Self, SettingsError> {
-        for (name, value) in [
-            ("organization", &settings.organization),
-            ("project", &settings.project),
-            ("work item type", &settings.work_item_type),
-        ] {
-            if value.trim().is_empty() {
-                return Err(SettingsError::Empty(name));
-            }
-        }
-        let select = |scope: &str| {
-            Selection::new(Provider::AZURE_DEVOPS, scope).map_err(|source| {
-                SettingsError::Organization {
-                    organization: settings.organization.clone(),
-                    source,
-                }
-            })
-        };
-        let cloud = select(&format!("dev.azure.com/{}", settings.organization))?;
-        let collection = settings
-            .collection(approved)
-            .map_err(SettingsError::Server)?;
-        let selection = if collection.is_cloud(&settings.organization) {
-            cloud
-        } else {
-            select(collection.url().as_str())?
-        };
+    ) -> Result<Self, ServerError> {
+        let base = settings.collection(approved)?.url().clone();
         let Settings {
             project,
             work_item_type,
             area_path,
             fields,
+            selection,
             ..
         } = settings;
-        let base = collection.url().clone();
         let loopback = base.scheme() == "http";
         let mut config = Config::builder()
             .tls_config(
@@ -261,7 +291,7 @@ impl Boards {
             base,
             project,
             work_item_type,
-            area_path: area_path.filter(|path| !path.trim().is_empty()),
+            area_path,
             fields,
             credential,
             token: Mutex::new(None),
@@ -269,7 +299,7 @@ impl Boards {
         })
     }
 
-    fn reference(&self, id: u64) -> Result<Reference, ParseError> {
+    fn reference(&self, id: u64) -> Result<Reference, tracker::ReferenceError> {
         Reference::new(
             Provider::AZURE_DEVOPS,
             self.destination.tracker().scope().as_str(),
@@ -382,7 +412,7 @@ impl Boards {
         body: Option<(&str, &T)>,
     ) -> Result<Reply, Failure> {
         let authorization = self.authorization().map_err(Failure::Credential)?;
-        let request = Request::builder()
+        let request = http::Request::builder()
             .method(method)
             .uri(url.as_str())
             .header("Authorization", authorization)
@@ -396,7 +426,7 @@ impl Boards {
             ),
             None => self.agent.run(request.body(()).map_err(Failure::Build)?),
         }
-        .map_err(Failure::from)?;
+        .map_err(Failure::from_transport)?;
         let mut reply = Reply {
             status: response.status(),
             body: String::new(),
@@ -792,17 +822,20 @@ impl Failure {
                 source: self.into(),
             }
         } else {
-            SendError::Unsent {
+            SendError::NotCreated(NotCreated::Unsent {
                 tracker: TRACKER,
                 source: self.into(),
-            }
+            })
         }
     }
 }
 
-/// Whether the transport failed before it could have sent the request.
-impl From<ureq::Error> for Failure {
-    fn from(error: ureq::Error) -> Self {
+impl Failure {
+    /// Classify a transport failure by whether it could have followed a written request.
+    /// ureq reports a refused or unreachable connect as an I/O error, and an established
+    /// connection can fail with the same unreachable kinds after the request went out, so only
+    /// a refusal, which TCP gives only while connecting, proves that nothing was sent.
+    fn from_transport(error: ureq::Error) -> Self {
         use ureq::Error;
         let before_sending = match &error {
             Error::HostNotFound
@@ -816,15 +849,8 @@ impl From<ureq::Error> for Failure {
             | Error::Timeout(Timeout::Resolve | Timeout::Connect) => true,
             Error::Io(error) => {
                 let text = error.to_string();
-                matches!(
-                    error.kind(),
-                    io::ErrorKind::ConnectionRefused
-                        | io::ErrorKind::NotFound
-                        | io::ErrorKind::AddrNotAvailable
-                        | io::ErrorKind::HostUnreachable
-                        | io::ErrorKind::NetworkUnreachable
-                        | io::ErrorKind::NetworkDown
-                ) || text.contains("invalid peer certificate")
+                error.kind() == io::ErrorKind::ConnectionRefused
+                    || text.contains("invalid peer certificate")
                     || text.contains("peer is incompatible")
             }
             _ => false,
@@ -909,14 +935,16 @@ impl Rejection {
     fn into_send(self) -> SendError {
         let tracker = TRACKER;
         match self.status.as_u16() {
-            203 | 401 | 403 => SendError::Denied {
+            203 | 401 | 403 => SendError::NotCreated(NotCreated::Denied {
                 tracker,
                 source: self.into(),
-            },
-            400..=499 if self.status != StatusCode::REQUEST_TIMEOUT => SendError::Refused {
-                tracker,
-                source: self.into(),
-            },
+            }),
+            400..=499 if self.status != StatusCode::REQUEST_TIMEOUT => {
+                SendError::NotCreated(NotCreated::Refused {
+                    tracker,
+                    source: self.into(),
+                })
+            }
             _ => SendError::Unknown {
                 tracker,
                 source: self.into(),
@@ -933,7 +961,7 @@ struct Malformed(#[source] serde_json::Error);
 /// A reply named a work item id no reference can hold.
 #[derive(Debug, Error)]
 #[error("the reply named an unusable work item id")]
-struct Unusable(#[source] ParseError);
+struct Unusable(#[source] tracker::ReferenceError);
 
 /// The parent link cannot be made as asked.
 #[derive(Debug, Error)]
@@ -1053,15 +1081,19 @@ mod tests {
         }
     }
 
+    fn settings_at(url: Option<&str>) -> Result<Settings, SettingsError> {
+        Settings::new(
+            "Contoso".to_owned(),
+            "Web App".to_owned(),
+            "Product Backlog Item".to_owned(),
+            Some("Web App\\Ops".to_owned()),
+            url.map(str::to_owned),
+            vec![attribution()],
+        )
+    }
+
     fn settings() -> Settings {
-        Settings {
-            organization: "Contoso".to_owned(),
-            project: "Web App".to_owned(),
-            work_item_type: "Product Backlog Item".to_owned(),
-            area_path: Some("Web App\\Ops".to_owned()),
-            url: None,
-            fields: vec![attribution()],
-        }
+        settings_at(None).unwrap()
     }
 
     fn boards() -> Boards {
@@ -1143,7 +1175,7 @@ mod tests {
             assert!(matches!(
                 boards.check(&draft("t", fields, None)),
                 Err(CheckError::Missing { tracker: TRACKER, usage })
-                    if usage == ["--field attribution=<TechOps|Platform>"]
+                    if usage == ["attribution=<TechOps|Platform>"]
             ));
         }
         let any = Field {
@@ -1166,7 +1198,7 @@ mod tests {
         assert!(matches!(
             open.check(&draft("t", &[], None)),
             Err(CheckError::Missing { tracker: TRACKER, usage })
-                if usage == ["--field attribution=<value>"]
+                if usage == ["attribution=<value>"]
         ));
     }
 
@@ -1229,21 +1261,14 @@ mod tests {
                 .map(|server| Server::parse(server).unwrap())
                 .collect();
             Boards::new(
-                Settings {
-                    url: Some(url.to_owned()),
-                    ..settings()
-                },
+                settings_at(Some(url)).unwrap(),
                 Credential::Pat("fixture-only".to_owned()),
                 || Ok(servers),
             )
             .map(|board| board.destination.tracker().scope().as_str().to_owned())
         };
-        let unapproved = |result: Result<String, SettingsError>| {
-            matches!(
-                result,
-                Err(SettingsError::Server(ServerError::Unapproved(_)))
-            )
-        };
+        let unapproved =
+            |result: Result<String, ServerError>| matches!(result, Err(ServerError::Unapproved(_)));
         for cloud in [
             "https://dev.azure.com/contoso/",
             "https://Contoso.visualstudio.com/",
@@ -1305,9 +1330,7 @@ mod tests {
             assert!(
                 matches!(
                     error,
-                    SettingsError::Server(ServerError::Unapprovable(
-                        servers::Unapprovable::Characters(_)
-                    ))
+                    ServerError::Unapprovable(servers::Unapprovable::Characters(_))
                 ),
                 "{hostile}: {error}"
             );
@@ -1317,8 +1340,8 @@ mod tests {
             assert!(
                 matches!(
                     with(remote, &[]),
-                    Err(SettingsError::Server(ServerError::Unapprovable(
-                        servers::Unapprovable::Insecure(_)
+                    Err(ServerError::Unapprovable(servers::Unapprovable::Insecure(
+                        _
                     )))
                 ),
                 "{remote}"
@@ -1331,10 +1354,7 @@ mod tests {
             "https://dev.azure.com/contoso?x=1",
         ] {
             assert!(
-                matches!(
-                    with(bad, &[]),
-                    Err(SettingsError::Server(ServerError::Url(_)))
-                ),
+                matches!(settings_at(Some(bad)), Err(SettingsError::Url(_))),
                 "{bad}"
             );
         }
@@ -1348,15 +1368,12 @@ mod tests {
                 source: io::Error::other("truncated"),
             })
         };
-        let on = |url: &str| Settings {
-            url: Some(url.to_owned()),
-            ..settings()
-        };
+        let on = |url: &str| settings_at(Some(url)).unwrap();
         let pat = || Credential::Pat("fixture-only".to_owned());
         assert!(Boards::new(on("https://dev.azure.com/contoso"), pat(), unreadable).is_ok());
         assert!(matches!(
             Boards::new(on("https://boards.example/tfs/Contoso"), pat(), unreadable),
-            Err(SettingsError::Server(ServerError::Approvals(_)))
+            Err(ServerError::Approvals(_))
         ));
     }
 
@@ -1364,10 +1381,7 @@ mod tests {
     fn same_named_organizations_on_two_servers_keep_distinct_work_item_references() {
         let on = |url: &str| {
             Boards::new(
-                Settings {
-                    url: Some(url.to_owned()),
-                    ..settings()
-                },
+                settings_at(Some(url)).unwrap(),
                 Credential::Pat("fixture-only".to_owned()),
                 || Ok(vec![Server::parse(url).unwrap()]),
             )
@@ -1389,43 +1403,30 @@ mod tests {
 
     #[test]
     fn settings_must_name_an_organization_project_and_type() {
-        let with = |settings: Settings| {
-            Boards::new(settings, Credential::AzureCli, || Ok(Vec::new())).map(|_| ())
+        let with = |organization: &str, project: &str, work_item_type: &str| {
+            Settings::new(
+                organization.to_owned(),
+                project.to_owned(),
+                work_item_type.to_owned(),
+                None,
+                None,
+                Vec::new(),
+            )
+            .map(|_| ())
         };
         for (broken, what) in [
-            (
-                Settings {
-                    organization: " ".to_owned(),
-                    ..settings()
-                },
-                "organization",
-            ),
-            (
-                Settings {
-                    project: String::new(),
-                    ..settings()
-                },
-                "project",
-            ),
-            (
-                Settings {
-                    work_item_type: String::new(),
-                    ..settings()
-                },
-                "work item type",
-            ),
+            (with(" ", "Web App", "Task"), "organization"),
+            (with("Contoso", "", "Task"), "project"),
+            (with("Contoso", "Web App", ""), "work item type"),
         ] {
             assert!(
-                matches!(with(broken), Err(SettingsError::Empty(name)) if name == what),
+                matches!(broken, Err(SettingsError::Empty(name)) if name == what),
                 "{what}"
             );
         }
         for organization in ["a b", "a/b"] {
             assert!(matches!(
-                with(Settings {
-                    organization: organization.to_owned(),
-                    ..settings()
-                }),
+                with(organization, "Web App", "Task"),
                 Err(SettingsError::Organization { .. })
             ));
         }
@@ -1456,9 +1457,9 @@ mod tests {
             redirected: false,
         };
         let class = |status| match rejection(status).into_send() {
-            SendError::Denied { .. } => "denied",
-            SendError::Refused { .. } => "refused",
-            SendError::Unsent { .. } => "unsent",
+            SendError::NotCreated(NotCreated::Denied { .. }) => "denied",
+            SendError::NotCreated(NotCreated::Refused { .. }) => "refused",
+            SendError::NotCreated(NotCreated::Unsent { .. }) => "unsent",
             SendError::Unknown { .. } => "unknown",
         };
         for status in [203, 401, 403] {
@@ -1515,7 +1516,7 @@ mod tests {
 
     #[test]
     fn transport_failures_before_sending_are_unsent() {
-        let unsent = |error: ureq::Error| !Failure::from(error).sent();
+        let unsent = |error: ureq::Error| !Failure::from_transport(error).sent();
         assert!(unsent(ureq::Error::HostNotFound));
         assert!(unsent(ureq::Error::ConnectionFailed));
         assert!(unsent(ureq::Error::Tls("handshake")));
@@ -1530,9 +1531,17 @@ mod tests {
         ))));
         assert!(!unsent(ureq::Error::Timeout(Timeout::Global)));
         assert!(!unsent(ureq::Error::Timeout(Timeout::RecvResponse)));
-        assert!(!unsent(ureq::Error::Io(
-            io::ErrorKind::ConnectionReset.into()
-        )));
+        // An established connection can fail with these after the request was written.
+        for kind in [
+            io::ErrorKind::ConnectionReset,
+            io::ErrorKind::HostUnreachable,
+            io::ErrorKind::NetworkUnreachable,
+            io::ErrorKind::NetworkDown,
+            io::ErrorKind::AddrNotAvailable,
+            io::ErrorKind::NotFound,
+        ] {
+            assert!(!unsent(ureq::Error::Io(kind.into())), "{kind:?}");
+        }
         assert!(!unsent(ureq::Error::Io(
             io::ErrorKind::UnexpectedEof.into()
         )));

@@ -409,7 +409,7 @@ pub(crate) fn run() -> Result<()> {
                 Ok(pat) if !pat.is_empty() => tj_listener::azure::Credential::Pat(pat),
                 _ => tj_listener::azure::Credential::AzureCli,
             },
-            &chrono::Utc::now,
+            chrono::Utc::now,
         ),
         Action::Workflow(command) => {
             let state = state()?;

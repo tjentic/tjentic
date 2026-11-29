@@ -142,14 +142,65 @@ pub struct Selection {
     scope: Scope,
 }
 
+/// The provider and scope do not name a tracker.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum SelectionError {
+    /// The provider is not a lowercase name.
+    #[error("invalid provider")]
+    Provider(#[source] slug::ParseError),
+    /// The scope is empty or contains whitespace.
+    #[error("scope `{0}` must be non-empty text without whitespace")]
+    Scope(String),
+    /// A known provider's scope has the wrong shape.
+    #[error(
+        "{provider} scopes are `github.com/<owner>/<repo>` or `dev.azure.com/<org>`, not `{scope}`"
+    )]
+    Shape {
+        /// The known provider.
+        provider: String,
+        /// The rejected scope.
+        scope: String,
+    },
+}
+
 impl Selection {
-    /// Name a tracker scope independently of the repository's code host.
-    pub fn new(provider: &str, scope: &str) -> Result<Self, ParseError> {
-        let reference = Reference::new(provider, scope, "1")?;
-        Ok(Self {
-            provider: reference.provider,
-            scope: reference.scope,
-        })
+    /// Name a tracker scope independently of the repository's code host, canonicalising known
+    /// providers.
+    pub fn new(provider: &str, scope: &str) -> Result<Self, SelectionError> {
+        let provider = Provider::parse(provider).map_err(SelectionError::Provider)?;
+        let collection = (provider.as_str() == Provider::AZURE_DEVOPS && scope.is_network_url())
+            .then(|| Collection::parse(scope).ok())
+            .flatten();
+        let scope = if let Some(collection) = &collection {
+            collection.cloud_organization().map_or_else(
+                || collection.url().as_str().to_owned(),
+                |org| format!("dev.azure.com/{}", org.to_ascii_lowercase()),
+            )
+        } else if provider.is_known() {
+            scope.to_ascii_lowercase()
+        } else {
+            scope.to_owned()
+        };
+        let scope = Token::parse(&scope)
+            .map(Scope)
+            .map_err(|e| SelectionError::Scope(e.0))?;
+        if provider.is_known() {
+            let segments = scope.as_str().split('/').filter(|s| !s.is_empty()).count();
+            let shaped = match provider.as_str() {
+                Provider::GITHUB => scope.as_str().starts_with("github.com/") && segments == 3,
+                _ => {
+                    collection.is_some()
+                        || (scope.as_str().starts_with("dev.azure.com/") && segments == 2)
+                }
+            };
+            if !shaped {
+                return Err(SelectionError::Shape {
+                    provider: provider.as_str().to_owned(),
+                    scope: scope.0.into_inner(),
+                });
+            }
+        }
+        Ok(Self { provider, scope })
     }
 
     /// The selected tracker.
@@ -182,28 +233,15 @@ pub struct Reference {
     native_id: NativeId,
 }
 
-/// The text does not name a tracker work item.
+/// The fields do not name a tracker work item.
 #[derive(Debug, Error, PartialEq, Eq)]
-pub enum ParseError {
-    /// The provider is not a lowercase name.
-    #[error("invalid provider")]
-    Provider(#[source] slug::ParseError),
-    /// The scope is empty or contains whitespace.
-    #[error("scope `{0}` must be non-empty text without whitespace")]
-    Scope(String),
+pub enum ReferenceError {
+    /// The provider and scope do not name a tracker.
+    #[error(transparent)]
+    Selection(SelectionError),
     /// The id is empty or contains whitespace.
     #[error("id `{0}` must be non-empty text without whitespace")]
     NativeId(String),
-    /// A known provider's scope has the wrong shape.
-    #[error(
-        "{provider} scopes are `github.com/<owner>/<repo>` or `dev.azure.com/<org>`, not `{scope}`"
-    )]
-    ScopeShape {
-        /// The known provider.
-        provider: String,
-        /// The rejected scope.
-        scope: String,
-    },
     /// A known provider's id is not a positive integer.
     #[error("{provider} ids are positive integers, not `{id}`")]
     NotNumeric {
@@ -212,6 +250,14 @@ pub enum ParseError {
         /// The rejected id.
         id: String,
     },
+}
+
+/// The text does not name a tracker work item.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum ParseError {
+    /// Its parts do not name a work item.
+    #[error(transparent)]
+    Reference(ReferenceError),
     /// A bare id has no selected tracker.
     #[error(
         "`{0}` is a bare id, which needs an explicit tracker scope; pass provider:scope:id or a full work item URL"
@@ -227,30 +273,15 @@ pub enum ParseError {
 
 impl Reference {
     /// Build a reference from its stored fields, canonicalising known providers.
-    pub fn new(provider: &str, scope: &str, native_id: &str) -> Result<Self, ParseError> {
-        let provider = Provider::parse(provider).map_err(ParseError::Provider)?;
-        let collection = (provider.as_str() == Provider::AZURE_DEVOPS && scope.is_network_url())
-            .then(|| Collection::parse(scope).ok())
-            .flatten();
-        let scope = if let Some(collection) = &collection {
-            collection.cloud_organization().map_or_else(
-                || collection.url().as_str().to_owned(),
-                |org| format!("dev.azure.com/{}", org.to_ascii_lowercase()),
-            )
-        } else if provider.is_known() {
-            scope.to_ascii_lowercase()
-        } else {
-            scope.to_owned()
-        };
-        let scope = Token::parse(&scope)
-            .map(Scope)
-            .map_err(|e| ParseError::Scope(e.0))?;
+    pub fn new(provider: &str, scope: &str, native_id: &str) -> Result<Self, ReferenceError> {
+        let Selection { provider, scope } =
+            Selection::new(provider, scope).map_err(ReferenceError::Selection)?;
         let mut native_id = Token::parse(native_id)
             .map(NativeId)
-            .map_err(|e| ParseError::NativeId(e.0))?;
+            .map_err(|e| ReferenceError::NativeId(e.0))?;
         if provider.is_known() {
             if !native_id.as_str().is_positive_integer() {
-                return Err(ParseError::NotNumeric {
+                return Err(ReferenceError::NotNumeric {
                     provider: provider.as_str().to_owned(),
                     id: native_id.0.into_inner(),
                 });
@@ -259,20 +290,6 @@ impl Reference {
                 Token::parse(native_id.as_str().trim_start_matches('0'))
                     .expect("a positive integer without leading zeros is a token"),
             );
-            let segments = scope.as_str().split('/').filter(|s| !s.is_empty()).count();
-            let shaped = match provider.as_str() {
-                Provider::GITHUB => scope.as_str().starts_with("github.com/") && segments == 3,
-                _ => {
-                    collection.is_some()
-                        || (scope.as_str().starts_with("dev.azure.com/") && segments == 2)
-                }
-            };
-            if !shaped {
-                return Err(ParseError::ScopeShape {
-                    provider: provider.as_str().to_owned(),
-                    scope: scope.0.into_inner(),
-                });
-            }
         }
         Ok(Self {
             provider,
@@ -289,7 +306,8 @@ impl Reference {
         let bare = text.strip_prefix('#').unwrap_or(text);
         if bare.is_positive_integer() {
             let tracker = tracker.ok_or_else(|| ParseError::NeedsTracker(text.to_owned()))?;
-            return Self::new(tracker.provider.as_str(), tracker.scope.as_str(), bare);
+            return Self::new(tracker.provider.as_str(), tracker.scope.as_str(), bare)
+                .map_err(ParseError::Reference);
         }
         if text.is_network_url() {
             let url = Url::parse(text).map_err(ParseError::Url)?;
@@ -298,7 +316,8 @@ impl Reference {
                 && let Ok(collection) = Collection::parse(selection.scope.as_str())
                 && let Some(id) = collection.work_item_id(&url)
             {
-                return Self::new(Provider::AZURE_DEVOPS, selection.scope.as_str(), id);
+                return Self::new(Provider::AZURE_DEVOPS, selection.scope.as_str(), id)
+                    .map_err(ParseError::Reference);
             }
             return Self::from_url(&url);
         }
@@ -307,12 +326,12 @@ impl Reference {
             && Url::parse(url).is_ok()
             && let Some((scheme, remainder)) = url.split_once(':')
         {
-            return Self::new(Provider::URL, scheme, remainder);
+            return Self::new(Provider::URL, scheme, remainder).map_err(ParseError::Reference);
         }
         if let Some((provider, rest)) = text.split_once(':')
             && let Some((scope, id)) = rest.rsplit_once(':')
         {
-            return Self::new(provider, scope, id);
+            return Self::new(provider, scope, id).map_err(ParseError::Reference);
         }
         if text.contains(':') && !text.starts_with("url:") {
             return Self::from_url(&Url::parse(text).map_err(ParseError::Url)?);
@@ -327,12 +346,14 @@ impl Reference {
         match (url.host_str().unwrap_or_default(), segments.as_slice()) {
             ("github.com", [owner, repo, "issues" | "pull", id, ..]) => {
                 Self::new(Provider::GITHUB, &format!("github.com/{owner}/{repo}"), id)
+                    .map_err(ParseError::Reference)
             }
             (
                 "dev.azure.com",
                 [org, "_workitems", "edit", id, ..] | [org, _, "_workitems", "edit", id, ..],
             ) if azure_cloud => {
                 Self::new(Provider::AZURE_DEVOPS, &format!("dev.azure.com/{org}"), id)
+                    .map_err(ParseError::Reference)
             }
             (host, [.., "_workitems", "edit", id])
                 if azure_cloud
@@ -342,10 +363,11 @@ impl Reference {
             {
                 let org = host.trim_end_matches(".visualstudio.com");
                 Self::new(Provider::AZURE_DEVOPS, &format!("dev.azure.com/{org}"), id)
+                    .map_err(ParseError::Reference)
             }
             _ => {
                 let remainder = &url.as_str()[url.scheme().len() + 1..];
-                Self::new(Provider::URL, url.scheme(), remainder)
+                Self::new(Provider::URL, url.scheme(), remainder).map_err(ParseError::Reference)
             }
         }
     }
@@ -605,7 +627,7 @@ mod tests {
     fn known_providers_need_numeric_ids() {
         assert!(matches!(
             Reference::new("github", "github.com/a/b", "abc"),
-            Err(ParseError::NotNumeric { .. })
+            Err(ReferenceError::NotNumeric { .. })
         ));
         assert!(Reference::new("github", "github.com/a/b", "0").is_err());
     }
@@ -618,7 +640,7 @@ mod tests {
         );
         assert!(matches!(
             Reference::new("github", "a/b", "461"),
-            Err(ParseError::ScopeShape { .. })
+            Err(ReferenceError::Selection(SelectionError::Shape { .. }))
         ));
         assert!(Reference::new("azure-devops", "dev.azure.com/org/project", "1").is_err());
         assert_eq!(

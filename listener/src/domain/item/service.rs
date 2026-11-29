@@ -6,8 +6,10 @@ use newtype_uuid::TypedUuid;
 use thiserror::Error;
 
 use super::{
-    Created, Draft, Mismatch, Progress, Request, TransitionError,
-    ports::{CheckError, FindError, LinkError, Requests, SendError, StoreError, Tracker},
+    Created, Draft, Mismatch, Progress, Request, ScopeError, TransitionError,
+    ports::{
+        CheckError, FindError, LinkError, NotCreated, Requests, SendError, StoreError, Tracker,
+    },
 };
 use crate::domain::tracker::Reference;
 
@@ -90,7 +92,7 @@ pub enum CreateError {
     /// The recorded request could not be read.
     #[error("could not read item request {request}")]
     Read {
-        /// The request.
+        /// The item request's id, to repeat or resolve it.
         request: TypedUuid<Request>,
         /// Why.
         #[source]
@@ -111,43 +113,34 @@ pub enum CreateError {
     /// The request's progress could not be recorded.
     #[error("could not record item request {request}")]
     Record {
-        /// The request.
+        /// The item request's id, to repeat or resolve it.
         request: TypedUuid<Request>,
         /// Why.
         #[source]
         source: StoreError,
     },
-    /// The recorded request cannot make the next change.
-    #[error("item request {request} cannot continue")]
-    Transition {
-        /// The request.
-        request: TypedUuid<Request>,
-        /// The refused change.
-        #[source]
-        source: TransitionError,
-    },
-    /// The tracker reported an item the request cannot record.
+    /// The tracker reported an item outside the request's tracker scope.
     #[error("item request {request} cannot record the item the tracker reported")]
-    Mismatch {
-        /// The request.
+    Scope {
+        /// The item request's id, to repeat or resolve it.
         request: TypedUuid<Request>,
-        /// Why the item cannot be its own.
+        /// Where the item is.
         #[source]
-        source: Box<Mismatch>,
+        source: Box<ScopeError>,
     },
     /// The tracker established that nothing was created; repeating the request tries again.
     #[error("item request {request} created nothing")]
     NotCreated {
-        /// The request.
+        /// The item request's id, to repeat or resolve it.
         request: TypedUuid<Request>,
         /// Why nothing was created.
         #[source]
-        source: SendError,
+        source: NotCreated,
     },
     /// The request may have created an item, but the tracker's records cannot establish it.
     #[error("item request {request} is unresolved: {unresolved}")]
     Unresolved {
-        /// The request.
+        /// The item request's id, to repeat or resolve it.
         request: TypedUuid<Request>,
         /// What is unknown.
         unresolved: Unresolved,
@@ -155,7 +148,7 @@ pub enum CreateError {
     /// The tracker could not be searched for what an interrupted attempt created.
     #[error("item request {request} is unresolved")]
     Search {
-        /// The request.
+        /// The item request's id, to repeat or resolve it.
         request: TypedUuid<Request>,
         /// Why the search failed.
         #[source]
@@ -165,7 +158,7 @@ pub enum CreateError {
     /// retries only the link.
     #[error("item request {request} created {item}")]
     Link {
-        /// The request.
+        /// The item request's id, to repeat or resolve it.
         request: TypedUuid<Request>,
         /// The recorded item.
         item: Reference,
@@ -186,7 +179,7 @@ pub fn create<R: Requests, T: Tracker + ?Sized>(
     tracker: &T,
     draft: Draft,
     request_id: Option<TypedUuid<Request>>,
-    clock: &dyn Fn() -> DateTime<Utc>,
+    clock: impl Fn() -> DateTime<Utc>,
 ) -> Result<Outcome, CreateError> {
     let destination = tracker.destination().clone();
     let id = request_id.unwrap_or_else(|| Request::id_for(&destination, &draft));
@@ -195,10 +188,6 @@ pub fn create<R: Requests, T: Tracker + ?Sized>(
         source,
     };
     let recorded = |source| CreateError::Record {
-        request: id,
-        source,
-    };
-    let refused = |source| CreateError::Transition {
         request: id,
         source,
     };
@@ -227,24 +216,31 @@ pub fn create<R: Requests, T: Tracker + ?Sized>(
     loop {
         match request.progress().clone() {
             Progress::Requested { .. } => {
-                request.attempt(clock()).map_err(refused)?;
+                request
+                    .attempt(clock())
+                    .expect("a requested request can be attempted");
                 requests.record(&request).map_err(recorded)?;
                 source = Source::Created;
                 match tracker.create(request.draft()) {
                     Ok(item) => {
-                        request
-                            .created(item)
-                            .map_err(|source| CreateError::Mismatch {
+                        request.created(item).map_err(|error| match error {
+                            Mismatch::Scope(source) => CreateError::Scope {
                                 request: id,
                                 source: Box::new(source),
-                            })?;
+                            },
+                            Mismatch::Recorded { .. } => {
+                                unreachable!("an attempted request has no item yet")
+                            }
+                        })?;
                     }
                     // Keep the attempt; the next pass consults the tracker's records.
                     Err(error @ SendError::Unknown { .. }) => request
                         .interrupted(&error.to_string_full())
-                        .map_err(refused)?,
-                    Err(error) => {
-                        request.refused(&error.to_string_full()).map_err(refused)?;
+                        .expect("an attempted request can be interrupted"),
+                    Err(SendError::NotCreated(error)) => {
+                        request
+                            .refused(&error.to_string_full())
+                            .expect("an attempted request can be refused");
                         requests.record(&request).map_err(recorded)?;
                         return Err(CreateError::NotCreated {
                             request: id,
@@ -287,7 +283,9 @@ pub fn create<R: Requests, T: Tracker + ?Sized>(
                 if let Some(parent) = request.draft().parent().cloned()
                     && let Err(error) = tracker.link_parent(item.reference(), &parent)
                 {
-                    request.stalled(&error.to_string_full()).map_err(refused)?;
+                    request
+                        .stalled(&error.to_string_full())
+                        .expect("a created request can stall");
                     requests.record(&request).map_err(recorded)?;
                     return Err(CreateError::Link {
                         request: id,
@@ -295,7 +293,7 @@ pub fn create<R: Requests, T: Tracker + ?Sized>(
                         source: error,
                     });
                 }
-                request.complete().map_err(refused)?;
+                request.complete().expect("a created request can complete");
                 requests.record(&request).map_err(recorded)?;
             }
             Progress::Complete { .. } => return Ok(Outcome { request, source }),
@@ -321,7 +319,7 @@ pub enum ResolveError {
     /// Another request already recorded the item.
     #[error("{item} is already recorded by item request {owner}")]
     Owned {
-        /// The item.
+        /// The item's scoped reference.
         item: Reference,
         /// The request that recorded it.
         owner: TypedUuid<Request>,
@@ -332,7 +330,7 @@ pub enum ResolveError {
     /// Which request created the item could not be read.
     #[error("could not read which item request created {item}")]
     Owner {
-        /// The item.
+        /// The item's scoped reference.
         item: Reference,
         /// Why.
         #[source]
@@ -341,7 +339,7 @@ pub enum ResolveError {
     /// The recorded requests could not be read.
     #[error("could not read item request {request}")]
     Read {
-        /// The request.
+        /// The item request's id, to repeat or resolve it.
         request: TypedUuid<Request>,
         /// Why.
         #[source]
@@ -350,7 +348,7 @@ pub enum ResolveError {
     /// The resolution could not be recorded.
     #[error("could not record item request {request}")]
     Record {
-        /// The request.
+        /// The item request's id, to repeat or resolve it.
         request: TypedUuid<Request>,
         /// Why.
         #[source]
@@ -359,9 +357,9 @@ pub enum ResolveError {
     /// The item cannot be the one the request created.
     #[error("item request {request} cannot record {item}")]
     Mismatch {
-        /// The request.
+        /// The item request's id, to repeat or resolve it.
         request: TypedUuid<Request>,
-        /// The item.
+        /// The item's scoped reference.
         item: Reference,
         /// Why it cannot be the request's own.
         #[source]
@@ -370,7 +368,7 @@ pub enum ResolveError {
     /// The request cannot accept this resolution in its current state.
     #[error("item request {request} cannot be resolved")]
     Transition {
-        /// The request.
+        /// The item request's id, to repeat or resolve it.
         request: TypedUuid<Request>,
         /// The refused change.
         #[source]

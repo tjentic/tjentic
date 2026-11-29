@@ -79,7 +79,7 @@ pub(crate) enum Command {
         /// The project's name for the destination, when it selects several.
         #[arg(long)]
         tracker: Option<String>,
-        /// The item's title.
+        /// What the new item is called.
         #[arg(long)]
         title: String,
         /// Reuse this UUID for retries. A different UUID allows an identical second item.

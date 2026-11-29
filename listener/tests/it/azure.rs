@@ -946,7 +946,7 @@ fn a_redirect_is_not_followed_with_the_credential() {
     // A redirected create may have been acted on, so the request waits for resolution.
     let detail = unresolved.detail.as_deref().unwrap_or_default();
     assert!(detail.contains("redirected away from the API"), "{detail}");
-    assert!(unresolved.candidates.is_empty());
+    assert!(matches!(unresolved.candidates.as_slice(), []));
     assert_eq!(h.fake.creates(), 1);
     assert!(
         h.fake

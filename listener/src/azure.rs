@@ -863,7 +863,7 @@ impl Failure {
     }
 }
 
-/// An HTTP reply.
+/// What Azure DevOps answered to one request: its status, body and redirect target.
 struct Reply {
     status: StatusCode,
     body: String,
@@ -1529,9 +1529,14 @@ mod tests {
             io::ErrorKind::InvalidData,
             "invalid peer certificate: UnknownIssuer"
         ))));
+        assert!(unsent(ureq::Error::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "peer is incompatible: Tls12NotOffered"
+        ))));
         assert!(!unsent(ureq::Error::Timeout(Timeout::Global)));
         assert!(!unsent(ureq::Error::Timeout(Timeout::RecvResponse)));
-        // An established connection can fail with these after the request was written.
+        // ureq reports these alike while connecting and after the request was written, so even
+        // a connect that failed this way counts as maybe sent and waits for `tj item resolve`.
         for kind in [
             io::ErrorKind::ConnectionReset,
             io::ErrorKind::HostUnreachable,

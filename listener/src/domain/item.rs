@@ -225,14 +225,14 @@ pub enum Progress {
     },
     /// The tracker created the item; a later step, such as linking the parent, remains.
     Created {
-        /// The created item.
+        /// The item the tracker reported, with its address.
         item: Created,
         /// Why the remaining step last failed.
         pending: Option<String>,
     },
     /// The item exists and every step finished.
     Complete {
-        /// The created item.
+        /// The item the tracker reported, with its address.
         item: Created,
     },
 }
@@ -435,7 +435,7 @@ impl Request {
         Ok(request)
     }
 
-    /// The request's identity.
+    /// The id that repeats or resolves this request.
     pub fn id(&self) -> TypedUuid<Self> {
         self.id
     }

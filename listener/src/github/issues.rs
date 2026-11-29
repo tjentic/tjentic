@@ -635,7 +635,7 @@ impl fmt::Display for Problem {
 /// One entry of a GitHub error reply's `errors`: text, an object naming what was invalid, or
 /// any other JSON, quoted as it came.
 #[derive(Deserialize)]
-#[serde(untagged)]
+#[serde(from = "serde_json::Value")]
 enum Violation {
     Text(String),
     Described {
@@ -668,6 +668,35 @@ impl fmt::Display for Violation {
                 f.write_str(&parts.join(" "))
             }
             Self::Other(value) => write!(f, "{value}"),
+        }
+    }
+}
+
+impl From<serde_json::Value> for Violation {
+    fn from(value: serde_json::Value) -> Self {
+        if let serde_json::Value::String(text) = value {
+            return Self::Text(text);
+        }
+        let text = |key| {
+            value
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        };
+        let described = Self::Described {
+            message: text("message"),
+            resource: text("resource"),
+            field: text("field"),
+            code: text("code"),
+        };
+        match described {
+            Self::Described {
+                message: None,
+                resource: None,
+                field: None,
+                code: None,
+            } => Self::Other(value),
+            described => described,
         }
     }
 }
@@ -765,6 +794,13 @@ mod tests {
                 r#"{"message":"Validation Failed","errors":[{"code":7}]}"#
             ),
             r#"HTTP 422 Unprocessable Entity: Validation Failed; {"code":7}"#
+        );
+        assert_eq!(
+            said(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                r#"{"message":"Validation Failed","errors":[{"value":"x"},["a"]]}"#
+            ),
+            r#"HTTP 422 Unprocessable Entity: Validation Failed; {"value":"x"}; ["a"]"#
         );
         // A body that is not an error document is quoted on one line.
         assert_eq!(

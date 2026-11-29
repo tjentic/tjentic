@@ -85,7 +85,7 @@ pub enum Tracker {
 pub struct Destination {
     /// The project's name for it.
     pub name: String,
-    /// Its tracker settings.
+    /// The tracker it creates items in, and how.
     pub tracker: Tracker,
 }
 
@@ -95,7 +95,7 @@ pub enum SelectError {
     /// The directory is not inside a Git worktree.
     #[error("{} is not inside a Git worktree, so it selects no tracker", .directory.display())]
     Worktree {
-        /// The directory.
+        /// The directory searched for a Git worktree.
         directory: PathBuf,
         /// Why discovery failed.
         #[source]
@@ -133,7 +133,7 @@ pub enum SelectError {
     Default {
         /// The project's tracker selection file.
         file: PathBuf,
-        /// The default.
+        /// The name the file gives as its default.
         name: String,
     },
     /// The chosen tracker's settings are not valid.
@@ -169,7 +169,7 @@ pub enum SelectError {
         "this project does not allow TJ to create items in tracker `{name}`; its selection must say `create = \"allow\"`"
     )]
     Denied {
-        /// The destination.
+        /// The project's name for the destination.
         name: String,
     },
 }

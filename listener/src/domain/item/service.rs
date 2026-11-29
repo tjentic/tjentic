@@ -38,7 +38,7 @@ impl Source {
 /// A completed request and how its item was established.
 #[derive(Debug)]
 pub struct Outcome {
-    /// The complete request.
+    /// The request, now complete, with its item.
     pub request: Request,
     /// Where its item came from.
     pub source: Source,

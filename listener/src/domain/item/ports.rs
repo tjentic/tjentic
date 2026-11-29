@@ -36,7 +36,7 @@ pub enum CheckError {
     TitleLength {
         /// The tracker's name, as messages show it.
         tracker: &'static str,
-        /// Its limit.
+        /// The most characters a title may have.
         limit: usize,
     },
     /// The parent is not an item this destination can link, or does not exist.

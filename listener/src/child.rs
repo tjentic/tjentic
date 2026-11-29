@@ -144,6 +144,6 @@ mod tests {
             .expect("stdout closed when the child exited");
         assert!(output.status.success());
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "token");
-        assert!(output.stderr.is_empty());
+        assert_eq!(output.stderr, b"");
     }
 }

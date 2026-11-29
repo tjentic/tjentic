@@ -23,6 +23,8 @@ Treat legacy code as a reference, not a template. Code that moves from TJ Agents
 
 Having received the standards does not show that code follows them. Before a PR leaves draft, check every new or moved function and type against the selected standards. Brief any independent reviewer with those standards as a primary review dimension, not a secondary one.
 
+Don't carry over TJ Agents' machinery or configuration. There is no bot identity, `tj approve`, `gh` or `git` wrapper or injected environment: agents use the developer's own `gh` login and never approve a pull request on the developer's behalf. TJentic's project settings, including merge authority, live in the repository's `.tjentic/` folder, so never propose or read TJ Agents' `.agents/repository.json`. If a TJ Agents command, skill or path turns up, flag it for removal. Why: a stale agent note made an agent propose `.agents/repository.json` on 2026-11-29, and a `tj approve` instruction from TJ Agents failed against TJentic's `tj`. Source: Tommy, 2026-11-29.
+
 For migration work, start with the [current checkpoint](plans/migration/PLAN.md#current-checkpoint). Use the capability’s legacy behavior and failures to decide what to keep or redesign. Independent capabilities can proceed in parallel once their shared interfaces are settled. Keep decisions, evidence and the next action in the tracked plan so another contributor can continue from a fresh clone.
 
 ## Verify a contribution

@@ -1,6 +1,8 @@
 //! A GitHub CLI stand-in serving GitHub's issue and sub-issue REST endpoints from files, for the
 //! item creation tests. `once-create` or `once-link` beside the executable makes the next request
-//! of that kind `deny`, `fail` (HTTP 502), `lose` (create, then lose the reply) or `pause`.
+//! of that kind `deny`, `fail` (HTTP 502), `lose` (create, then lose the reply) or `pause`. While
+//! a `signed-out` file exists, every call exits with status 4 before reading its input, as an
+//! unauthenticated CLI does.
 
 use std::{
     env, fs,
@@ -140,6 +142,10 @@ fn main() {
             "-f" => params.push(words.next().unwrap().clone()),
             other => path = other.to_owned(),
         }
+    }
+    if directory.join("signed-out").exists() {
+        eprintln!("To get started with GitHub CLI, please run:  gh auth login");
+        process::exit(4);
     }
     let mut input = String::new();
     if args.iter().any(|arg| arg == "--input") {

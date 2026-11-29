@@ -44,6 +44,7 @@ def test_create_arguments_keep_dash_values_and_send_the_description_separately(
         ({"title": 7}, "Expected text for title"),
         ({"title": "Fix", "fields": ["area=web"]}, "Expected fields"),
         ({"title": "Fix", "fields": {"area": 1}}, "Expected fields"),
+        ({"title": "Fix", "fields": {"area=web": "x"}}, "is not a field name"),
         ({"title": "Fix", "session": "x"}, "Unknown item properties: session"),
     ],
 )

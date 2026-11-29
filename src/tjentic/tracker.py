@@ -87,6 +87,9 @@ def create_arguments(
     for name, value in fields.items():
         if not isinstance(name, str) or not isinstance(value, str):
             raise TjenticError("Expected fields as names and text values.")
+        if "=" in name:
+            # The listener splits NAME=VALUE at the first `=`.
+            raise TjenticError(f"{name!r} is not a field name.")
         arguments.append(f"--field={name}={value}")
     return arguments, _text(request, "description") or ""
 
@@ -99,12 +102,12 @@ def create(
     result = subprocess.run(
         [listener, "--state", state, *arguments],
         # A pipe, never the caller's stdin: the tool server reads its requests there.
-        input=description,
+        # Bytes, so Windows does not turn the description's newlines into CRLF.
+        input=description.encode("utf-8"),
         capture_output=True,
-        text=True,
-        encoding="utf-8",
         check=False,
     )
     if result.returncode:
-        raise TjenticError(result.stderr.strip() or "TJ listener exited.")
-    return result.stdout.strip()
+        message = result.stderr.decode("utf-8", errors="replace").strip()
+        raise TjenticError(message or "TJ listener exited.")
+    return result.stdout.decode("utf-8").strip()

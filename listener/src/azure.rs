@@ -20,12 +20,15 @@ use ureq::{
 };
 use url::{Host, Url};
 
-use crate::domain::{
-    item::{
-        Created, Destination, Draft, FieldName,
-        ports::{CheckError, FindError, LinkError, SendError, Tracker},
+use crate::{
+    child::ChildExt,
+    domain::{
+        item::{
+            Created, Destination, Draft, FieldName,
+            ports::{CheckError, FindError, LinkError, SendError, Tracker},
+        },
+        tracker::{Collection, ParseError, Provider, Reference, Selection},
     },
-    tracker::{Collection, ParseError, Provider, Reference, Selection},
 };
 
 /// How errors name this tracker.
@@ -41,6 +44,8 @@ const JSON: &str = "application/json";
 /// Azure DevOps reads at most this many ids in one work item request.
 const BATCH: usize = 200;
 const LIMIT: usize = 500;
+/// Longest the Azure CLI may take to issue a token.
+const TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A field the destination requires, with the values it accepts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -307,7 +312,7 @@ impl Boards {
         false
     }
 
-    fn authorization(&self) -> Result<String, String> {
+    fn authorization(&self) -> Result<String, CliError> {
         match &self.credential {
             Credential::Pat(pat) => Ok(format!("Basic {}", STANDARD.encode(format!(":{pat}")))),
             Credential::AzureCli => {
@@ -329,7 +334,9 @@ impl Boards {
         url: &Url,
         body: Option<(&str, String)>,
     ) -> Result<Reply, Failure> {
-        let authorization = self.authorization().map_err(Failure::Unsent)?;
+        let authorization = self
+            .authorization()
+            .map_err(|error| Failure::Unsent(error.text()))?;
         let request = Request::builder()
             .method(method)
             .uri(url.as_str())
@@ -414,15 +421,43 @@ impl Tracker for Boards {
                 limit: TITLE_LIMIT,
             });
         }
+        let refused = |parent: &Reference| CheckError::Parent {
+            tracker: TRACKER,
+            parent: parent.clone(),
+        };
         if let Some(parent) = draft.parent()
             && !self.destination.tracker().contains(parent)
         {
-            return Err(CheckError::Parent {
-                tracker: TRACKER,
-                parent: parent.clone(),
-            });
+            return Err(refused(parent));
         }
-        Ok(())
+        // The credential is obtained before anything is recorded, so a slow or signed-out Azure
+        // CLI never holds the item lock or delays an attempt.
+        self.authorization()
+            .map_err(|error| CheckError::Credential {
+                tracker: TRACKER,
+                message: error.text(),
+            })?;
+        let Some(parent) = draft.parent() else {
+            return Ok(());
+        };
+        // A mistyped parent would otherwise surface only after the work item exists.
+        let url = self.endpoint(
+            false,
+            &["_apis", "wit", "workitems", parent.native_id().as_str()],
+            &format!("fields=System.Id&{API_VERSION}"),
+        );
+        let unconfirmed = |message| CheckError::Unconfirmed {
+            tracker: TRACKER,
+            message,
+        };
+        let reply = self
+            .get(&url)
+            .map_err(|failure| unconfirmed(failure.into_message()))?;
+        match reply.status {
+            status if success(status) => Ok(()),
+            404 => Err(refused(parent)),
+            _ => Err(unconfirmed(reply.message())),
+        }
     }
 
     fn create(&self, draft: &Draft) -> Result<Created, SendError> {
@@ -663,10 +698,42 @@ fn is_loopback(url: &Url) -> bool {
     }
 }
 
+/// The Azure CLI could not issue a token.
+#[derive(Debug, Error)]
+enum CliError {
+    /// Neither `az` nor `az.cmd` is installed.
+    #[error("neither AZURE_DEVOPS_EXT_PAT nor the Azure CLI (`az`) is available")]
+    Missing,
+    /// The CLI could not be started or waited for.
+    #[error("could not run the Azure CLI")]
+    Run(#[source] io::Error),
+    /// The CLI did not finish in time and was stopped.
+    #[error("the Azure CLI issued no token within {} seconds", TOKEN_TIMEOUT.as_secs())]
+    Late,
+    /// The CLI failed, such as when no one is signed in.
+    #[error("the Azure CLI could not issue a token: {0}")]
+    Refused(String),
+    /// The CLI succeeded without printing a token.
+    #[error("the Azure CLI returned no token")]
+    Empty,
+}
+
+impl CliError {
+    /// The error and its cause on one line, as the item ports carry a tracker's failure.
+    fn text(&self) -> String {
+        match std::error::Error::source(self) {
+            Some(cause) => format!("{self}: {cause}"),
+            None => self.to_string(),
+        }
+    }
+}
+
 /// A token the Azure CLI issues; it is read from the CLI's output, never passed on a command line.
-fn azure_cli_token() -> Result<String, String> {
+/// The CLI is stopped after [`TOKEN_TIMEOUT`].
+fn azure_cli_token() -> Result<String, CliError> {
     for program in ["az", "az.cmd"] {
-        let output = match Command::new(program)
+        // std runs `az.cmd` through cmd.exe with Windows' batch-file quoting rules.
+        let mut child = match Command::new(program)
             .args([
                 "account",
                 "get-access-token",
@@ -678,26 +745,30 @@ fn azure_cli_token() -> Result<String, String> {
                 "tsv",
             ])
             .stdin(Stdio::null())
-            .output()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
         {
-            Ok(output) => output,
+            Ok(child) => child,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(format!("could not run the Azure CLI: {error}")),
+            Err(error) => return Err(CliError::Run(error)),
         };
+        let output = child
+            .output_within(TOKEN_TIMEOUT)
+            .map_err(CliError::Run)?
+            .ok_or(CliError::Late)?;
         if !output.status.success() {
-            let reason = String::from_utf8_lossy(&output.stderr);
-            return Err(format!(
-                "the Azure CLI could not issue a token: {}",
-                brief(&reason)
-            ));
+            return Err(CliError::Refused(brief(&String::from_utf8_lossy(
+                &output.stderr,
+            ))));
         }
         let token = String::from_utf8_lossy(&output.stdout).trim().to_owned();
         if token.is_empty() {
-            return Err("the Azure CLI returned no token".to_owned());
+            return Err(CliError::Empty);
         }
         return Ok(token);
     }
-    Err("neither AZURE_DEVOPS_EXT_PAT nor the Azure CLI (`az`) is available".to_owned())
+    Err(CliError::Missing)
 }
 
 /// The first `LIMIT` characters of `text` on one line.
@@ -1014,7 +1085,7 @@ mod tests {
                 fields: vec![any],
                 ..settings()
             },
-            Credential::AzureCli,
+            Credential::Pat("secret".to_owned()),
             None,
         )
         .unwrap();
@@ -1062,16 +1133,8 @@ mod tests {
                 ))
                 .is_ok()
         );
+        // A parent in the organization is confirmed over the network (tests/it/azure.rs).
         let fields = [("attribution", "TechOps")];
-        assert!(
-            boards
-                .check(&draft(
-                    "t",
-                    &fields,
-                    Some("azure-devops:dev.azure.com/contoso:7")
-                ))
-                .is_ok()
-        );
         for other in [
             "azure-devops:dev.azure.com/fabrikam:7",
             "github:github.com/paper/widget:7",

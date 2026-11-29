@@ -1,23 +1,25 @@
 //! GitHub Issues as an item tracker, through the authenticated GitHub CLI.
 
 use std::{
-    io::{self, Read, Write},
-    process::{Child, Command, ExitStatus, Stdio},
-    thread,
-    time::{Duration, Instant},
+    io::{self, Write},
+    process::{Command, Stdio},
+    time::Duration,
 };
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use serde::Deserialize;
+use serde::{Deserialize, de::IgnoredAny};
 use serde_json::json;
 use thiserror::Error;
 
-use crate::domain::{
-    item::{
-        Created, Destination, Draft,
-        ports::{CheckError, FindError, LinkError, SendError, Tracker},
+use crate::{
+    child::ChildExt,
+    domain::{
+        item::{
+            Created, Destination, Draft,
+            ports::{CheckError, FindError, LinkError, SendError, Tracker},
+        },
+        tracker::{Provider, Reference, Selection},
     },
-    tracker::{Provider, Reference, Selection},
 };
 
 const TRACKER: &str = "GitHub";
@@ -80,6 +82,8 @@ enum Failure {
     Start(io::Error),
     /// The CLI ran but reported no response; the request may have been sent.
     NoResponse(String),
+    /// The CLI is not signed in (exit status 4), so it sent nothing.
+    SignedOut(String),
     /// The CLI did not finish in time and was stopped.
     Timeout,
 }
@@ -88,33 +92,9 @@ impl Failure {
     fn message(&self) -> String {
         match self {
             Self::Start(error) => format!("could not run the GitHub CLI: {error}"),
-            Self::NoResponse(stderr) => stderr.clone(),
+            Self::NoResponse(stderr) | Self::SignedOut(stderr) => stderr.clone(),
             Self::Timeout => format!("no reply within {} seconds", TIMEOUT.as_secs()),
         }
-    }
-}
-
-fn collect(mut stream: impl Read + Send + 'static) -> thread::JoinHandle<Vec<u8>> {
-    thread::spawn(move || {
-        let mut bytes = Vec::new();
-        // A read error leaves what arrived; the exit status decides the outcome.
-        let _ = stream.read_to_end(&mut bytes);
-        bytes
-    })
-}
-
-fn wait(child: &mut Child) -> Result<Option<ExitStatus>, io::Error> {
-    let deadline = Instant::now() + TIMEOUT;
-    loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(Some(status));
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Ok(None);
-        }
-        thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -132,27 +112,43 @@ fn api(args: &[&str], input: Option<&str>) -> Result<Response, Failure> {
         .stderr(Stdio::piped())
         .spawn()
         .map_err(Failure::Start)?;
+    let mut unwritten = None;
     if let Some(input) = input {
         let mut stdin = child.stdin.take().expect("stdin is piped");
-        if let Err(error) = stdin.write_all(input.as_bytes()) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(Failure::NoResponse(format!(
-                "could not send the request to the GitHub CLI: {error}"
-            )));
-        }
+        // A CLI that stops reading early, such as a signed-out one, fails this write. Its exit
+        // status then says whether it could have sent anything; dropping stdin closes it.
+        unwritten = stdin.write_all(input.as_bytes()).err();
     }
-    let stdout = collect(child.stdout.take().expect("stdout is piped"));
-    let stderr = collect(child.stderr.take().expect("stderr is piped"));
-    let finished = wait(&mut child).map_err(|e| Failure::NoResponse(e.to_string()))?;
-    let stdout = String::from_utf8_lossy(&stdout.join().unwrap_or_default()).into_owned();
-    let stderr = String::from_utf8_lossy(&stderr.join().unwrap_or_default())
-        .trim()
-        .to_owned();
-    if finished.is_none() {
-        return Err(Failure::Timeout);
+    let output = child
+        .output_within(TIMEOUT)
+        .map_err(|error| Failure::NoResponse(error.to_string()))?
+        .ok_or(Failure::Timeout)?;
+    let status = output.status;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    let printed = parse_response(&stdout);
+    let responded = printed.is_some();
+    if unwritten.is_none()
+        && let Some(response) = printed
+    {
+        return Ok(response);
     }
-    parse_response(&stdout).ok_or(Failure::NoResponse(if stderr.is_empty() {
+    if let Some(error) = unwritten
+        && (status.code() != Some(4) || responded)
+    {
+        return Err(Failure::NoResponse(format!(
+            "could not send the request to the GitHub CLI: {error}"
+        )));
+    }
+    // The CLI exits with 4 when authentication is required, before it sends anything.
+    if status.code() == Some(4) {
+        return Err(Failure::SignedOut(if stderr.is_empty() {
+            "the GitHub CLI is not signed in; run `gh auth login`".to_owned()
+        } else {
+            stderr
+        }));
+    }
+    Err(Failure::NoResponse(if stderr.is_empty() {
         "the GitHub CLI printed no response".to_owned()
     } else {
         stderr
@@ -310,17 +306,59 @@ impl Tracker for Issues {
                 limit: TITLE_LIMIT,
             });
         }
-        if let Some(parent) = draft.parent()
-            && (parent.provider().as_str() != Provider::GITHUB
-                || located(parent)
-                    .is_none_or(|(owner, _, _)| !self.owner.eq_ignore_ascii_case(owner)))
-        {
-            return Err(CheckError::Parent {
-                tracker: TRACKER,
-                parent: parent.clone(),
-            });
+        let Some(parent) = draft.parent() else {
+            return Ok(());
+        };
+        let refused = || CheckError::Parent {
+            tracker: TRACKER,
+            parent: parent.clone(),
+        };
+        let Some((owner, name, number)) = located(parent)
+            .filter(|_| parent.provider().as_str() == Provider::GITHUB)
+            .filter(|(owner, _, _)| self.owner.eq_ignore_ascii_case(owner))
+        else {
+            return Err(refused());
+        };
+        // A mistyped parent would otherwise surface only after the issue exists.
+        let unconfirmed = |message| CheckError::Unconfirmed {
+            tracker: TRACKER,
+            message,
+        };
+        let response = api(&[&format!("repos/{owner}/{name}/issues/{number}")], None)
+            .map_err(|failure| unconfirmed(failure.message()))?;
+        match response.status {
+            200 => {
+                #[derive(Deserialize)]
+                struct Found {
+                    html_url: String,
+                    pull_request: Option<IgnoredAny>,
+                }
+                let found: Found = serde_json::from_str(&response.body)
+                    .map_err(|error| unconfirmed(format!("invalid GitHub issue: {error}")))?;
+                if found.pull_request.is_some() {
+                    return Err(refused());
+                }
+                // The CLI follows the redirect from a transferred issue or renamed repository, so
+                // the issue found may not be the one named.
+                let here = Reference::parse(&found.html_url, None).is_ok_and(|actual| {
+                    actual.provider() == parent.provider()
+                        && actual
+                            .scope()
+                            .as_str()
+                            .eq_ignore_ascii_case(parent.scope().as_str())
+                        && actual.native_id() == parent.native_id()
+                });
+                if !here {
+                    return Err(unconfirmed(format!(
+                        "{parent} has moved to {}; use its current reference",
+                        found.html_url
+                    )));
+                }
+                Ok(())
+            }
+            404 | 410 => Err(refused()),
+            _ => Err(unconfirmed(explain(&response))),
         }
-        Ok(())
     }
 
     fn create(&self, draft: &Draft) -> Result<Created, SendError> {
@@ -330,7 +368,7 @@ impl Tracker for Issues {
             Some(&body.to_string()),
         )
         .map_err(|failure| match failure {
-            Failure::Start(_) => SendError::Unsent {
+            Failure::Start(_) | Failure::SignedOut(_) => SendError::Unsent {
                 tracker: TRACKER,
                 message: failure.message(),
             },
@@ -542,10 +580,6 @@ mod tests {
             issues.check(&draft(vec![], Some("github:github.com/another/other:1"))),
             Err(CheckError::Parent { .. })
         ));
-        assert!(
-            issues
-                .check(&draft(vec![], Some("github:github.com/PAPER/other:1")))
-                .is_ok()
-        );
+        // A parent the owner holds is then confirmed through the CLI (tests/it/github.rs).
     }
 }

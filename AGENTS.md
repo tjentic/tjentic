@@ -4,7 +4,11 @@ Keep shared contributor instructions here. The root `CLAUDE.md` imports this fil
 
 ## Migrating from TJ Agents
 
-TJentic will replace TJ Agents. Preserve the value of its research, incidents, tests and working code. TJentic owns managed sessions and injects workflow tools into Claude and Codex. Standards publishers own their rules, and each project chooses which to load.
+TJentic will replace TJ Agents. TJ Agents took months of work, but it carries design decisions we are not keeping, so TJentic rebuilds it from the ground up instead of refactoring it in place. Don't reinvent what already works: preserve the value of its research, incidents, tests and working code. TJentic owns managed sessions and injects workflow tools into Claude and Codex. Standards publishers own their rules, and each project chooses which to load.
+
+Treat legacy code as a reference, not a template. Code that moves from TJ Agents is refactored to this project's selected standards in the same change. Copying it unchanged carries over the design TJentic exists to replace. Decide what to keep, redesign or retire for the code's structure as well as its behavior.
+
+Having received the standards does not show that code follows them. Before a PR leaves draft, check every new or moved function and type against the selected standards. Brief any independent reviewer with those standards as a primary review dimension, not a secondary one.
 
 For migration work, start with the [current checkpoint](plans/migration/PLAN.md#current-checkpoint). Use the capability’s legacy behavior and failures to decide what to keep or redesign. Independent capabilities can proceed in parallel once their shared interfaces are settled. Keep decisions, evidence and the next action in the tracked plan so another contributor can continue from a fresh clone.
 

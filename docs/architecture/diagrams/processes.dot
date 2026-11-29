@@ -19,13 +19,13 @@ digraph process {
     claude    [label="claude"]
 
     subgraph cluster_codex_session {
-      label="tj codex, one tab"; labeljust=r; class=process
+      label="tj codex, one tab"; labeljust=r; class=group
       style=filled; fillcolor="#FFFFFF"; color="#57606A"; fontcolor="#1F2328"; penwidth=1.5; margin=16
       relay        [label="Relay"]
       codex_driver [label="Codex driver"]
     }
     subgraph cluster_claude_session {
-      label="tj claude, another tab"; labeljust=r; class=process
+      label="tj claude, another tab"; labeljust=r; class=group
       style=filled; fillcolor="#FFFFFF"; color="#57606A"; fontcolor="#1F2328"; penwidth=1.5; margin=16
       claude_driver [label="Claude driver"]
     }

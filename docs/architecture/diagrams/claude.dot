@@ -20,7 +20,7 @@ digraph claude {
     node [class=inside, fillcolor="#1F6FEB", color="#0B3D91", fontcolor="#FFFFFF"]
 
     subgraph cluster_claude {
-      label="Claude Code, unmodified"; labeljust=r; class=client
+      label="Claude Code, unmodified"; labeljust=r; class=group
       style="filled,dashed"; fillcolor="#FFFFFF"; color="#57606A"; fontcolor="#1F2328"; penwidth=1.5
       screen   [label="Claude Code screen\nyour conversation"]
       headless [label="Headless Claude Code\neach subagent"]

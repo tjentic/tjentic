@@ -17,7 +17,7 @@ digraph codex {
     node [class=inside, fillcolor="#1F6FEB", color="#0B3D91", fontcolor="#FFFFFF"]
 
     subgraph cluster_codex {
-      label="Codex, unmodified"; labeljust=r; class=client
+      label="Codex, unmodified"; labeljust=r; class=group
       style="filled,dashed"; fillcolor="#FFFFFF"; color="#57606A"; fontcolor="#1F2328"; penwidth=1.5
       terminal [label="Codex terminal"]
       appserver [label="Codex app-server"]

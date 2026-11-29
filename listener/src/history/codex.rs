@@ -450,8 +450,10 @@ mod tests {
 
     #[test]
     fn a_mistyped_thread_field_falls_back_without_hiding_the_thread() {
+        // Absolute on every platform; "/work" has no drive on Windows.
+        let cwd = std::env::temp_dir();
         let listed: Page<Thread> = page(&json!({"data": [
-            {"id": ID, "cwd": "/work", "updatedAt": 1_900_000_000, "name": 5, "preview": "Fallback"},
+            {"id": ID, "cwd": cwd, "updatedAt": 1_900_000_000, "name": 5, "preview": "Fallback"},
             "not a thread",
         ]}));
         let mut rows = listed.data.into_iter();

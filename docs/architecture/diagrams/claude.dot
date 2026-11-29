@@ -1,0 +1,43 @@
+// TJentic with Claude: what runs inside TJentic, and what it talks to.
+
+digraph claude {
+  graph [rankdir=TB, compound=true, newrank=true, nodesep=0.9, ranksep=0.6,
+         fontname="Helvetica,Arial,sans-serif", fontsize=14, bgcolor=transparent, pad=0.25]
+  node  [shape=box, style="filled", fontname="Helvetica,Arial,sans-serif",
+         fontsize=12, margin="0.2,0.1"]
+  edge  [fontname="Helvetica,Arial,sans-serif", fontsize=11, color="#6E7781",
+         fontcolor="#57606A", class=flow]
+
+  node [class=outside, fillcolor="#F2CC60", color="#9A6700", fontcolor="#1F2328"]
+  you        [label="You", shape=oval]
+  publishers [label="Standards publishers"]
+  forge      [label="GitHub and Azure Boards"]
+  repos      [label="Your repositories\nand worktrees", shape=cylinder]
+
+  subgraph cluster_tj {
+    label="TJentic with Claude"; labeljust=r; class=boundary
+    style="filled"; fillcolor="#DDF4FF"; color="#0B3D91"; fontcolor="#0B3D91"; penwidth=3
+    node [class=inside, fillcolor="#1F6FEB", color="#0B3D91", fontcolor="#FFFFFF"]
+
+    subgraph cluster_claude {
+      label="Claude Code, unmodified"; labeljust=r; class=client
+      style="filled,dashed"; fillcolor="#FFFFFF"; color="#57606A"; fontcolor="#1F2328"; penwidth=1.5
+      screen   [label="Claude Code screen\nyour conversation"]
+      headless [label="Headless Claude Code\neach subagent"]
+      {rank=same; screen; headless}
+    }
+    driver  [label="Claude driver"]
+    harness [label="Harness\nsessions, runtime,\nmessaging, TJ's tools"]
+  }
+
+  // Each edge is written in reading order, top to bottom; dir=back puts
+  // the arrowhead where the data arrives.
+  you -> screen          [label="  1 tj claude,\l  then type\l"]
+  screen -> driver       [label="  2 launch settings,\l  then notices\l", dir=back]
+  headless -> driver     [label="  3 stream-json\l  control\l", dir=both]
+  screen -> harness      [label="  4 TJ's tools,\l  over MCP\l"]
+  driver -> harness      [label="  5 tool calls, turn\l  events, reloads\l", dir=both]
+  harness -> publishers  [label="  6 asks whether\l  a branch moved\l"]
+  harness -> forge       [label="  7 pin updates, pull\l  requests, work items\l"]
+  headless -> repos      [label="  8 read and\l  edit files\l", ltail=cluster_claude]
+}

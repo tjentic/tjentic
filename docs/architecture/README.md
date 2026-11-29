@@ -4,31 +4,8 @@ TJentic's core is one Rust program, `tj`. You start a session with `tj codex` or
 
 Each diagram shows one session. A Codex session and a Claude session can still run at the same time, each in its own tab, sharing one background runtime ([how TJ runs](#1-how-tj-runs)).
 
-```mermaid
-flowchart TB
-    You([You]):::outside -->|1 tj codex, then type| Term
-    subgraph TJ[TJentic with Codex]
-        subgraph Codex[Codex, unmodified]
-            Term[Codex terminal]:::inside
-            AS[Codex app-server]:::inside
-        end
-        Driver[Codex driver and relay]:::inside
-        Harness[Harness: sessions, runtime, messaging, TJ's tools]:::inside
-    end
-    Term -->|2 your turns, relayed| Driver
-    AS <-->|3 app-server JSON-RPC| Driver
-    Driver <-->|4 tool calls, turn events, reloads| Harness
-    Harness -->|5 asks whether a branch moved| Pub[Standards publishers]:::outside
-    Harness -->|6 pin updates, pull requests, work items| Forge[GitHub and Azure Boards]:::outside
-    AS -->|7 reads and edits files| Repos[Your repositories and worktrees]:::outside
-    class Codex clientBox
-    class TJ tjBox
-    classDef inside fill:#1F6FEB,stroke:#0B3D91,color:#FFFFFF
-    classDef outside fill:#F2CC60,stroke:#9A6700,color:#1F2328
-    linkStyle 0,1,2,3,4,5,6 stroke:#6E7781,stroke-width:1.5px
-    classDef tjBox fill:#DDF4FF,stroke:#0B3D91,color:#0B3D91,stroke-width:3px
-    classDef clientBox fill:#FFFFFF,stroke:#57606A,color:#1F2328,stroke-dasharray:6 4
-```
+![TJentic with Codex: you start a session with tj codex and type in Codex's terminal. Inside TJentic, the Codex driver and relay connect Codex's terminal and app-server to the harness, which talks to standards publishers, GitHub and Azure Boards. Codex's app-server edits your repositories.](diagrams/codex-light.svg#gh-light-mode-only)
+![TJentic with Codex: you start a session with tj codex and type in Codex's terminal. Inside TJentic, the Codex driver and relay connect Codex's terminal and app-server to the harness, which talks to standards publishers, GitHub and Azure Boards. Codex's app-server edits your repositories.](diagrams/codex-dark.svg#gh-dark-mode-only)
 
 | # | What moves |
 | --- | --- |
@@ -40,34 +17,8 @@ flowchart TB
 | 6 | TJ opens and merges pin updates with your own `gh`, waits on pull requests and creates tracker items. |
 | 7 | Codex works in your repository's worktrees, as it does without TJ. |
 
-```mermaid
-flowchart TB
-    You([You]):::outside -->|1 tj claude, then type| Screen
-    subgraph TJ[TJentic with Claude]
-        subgraph Claude[Claude Code, unmodified]
-            Screen[Claude Code screen: your conversation]:::inside
-            Headless[Headless Claude Code: each subagent]:::inside
-        end
-        Driver[Claude driver]:::inside
-        Harness[Harness: sessions, runtime, messaging, TJ's tools]:::inside
-    end
-    Headless ~~~ Driver
-    Driver <-->|3 stream-json control| Headless
-    Screen ~~~ Driver
-    Driver -->|2 launch settings, then notices| Screen
-    Screen -->|4 TJ's tools, over MCP| Harness
-    Driver <-->|5 tool calls, turn events, reloads| Harness
-    Harness -->|6 asks whether a branch moved| Pub[Standards publishers]:::outside
-    Harness -->|7 pin updates, pull requests, work items| Forge[GitHub and Azure Boards]:::outside
-    Screen & Headless -->|8 read and edit files| Repos[Your repositories and worktrees]:::outside
-    class Claude clientBox
-    class TJ tjBox
-    classDef inside fill:#1F6FEB,stroke:#0B3D91,color:#FFFFFF
-    classDef outside fill:#F2CC60,stroke:#9A6700,color:#1F2328
-    linkStyle 0,2,4,5,6,7,8,9,10 stroke:#6E7781,stroke-width:1.5px
-    classDef tjBox fill:#DDF4FF,stroke:#0B3D91,color:#0B3D91,stroke-width:3px
-    classDef clientBox fill:#FFFFFF,stroke:#57606A,color:#1F2328,stroke-dasharray:6 4
-```
+![TJentic with Claude: you start a session with tj claude and type in Claude Code's screen. Inside TJentic, the Claude driver controls Claude Code's screen and headless subagents, and the harness talks to standards publishers, GitHub and Azure Boards. Claude Code edits your repositories.](diagrams/claude-light.svg#gh-light-mode-only)
+![TJentic with Claude: you start a session with tj claude and type in Claude Code's screen. Inside TJentic, the Claude driver controls Claude Code's screen and headless subagents, and the harness talks to standards publishers, GitHub and Azure Boards. Claude Code edits your repositories.](diagrams/claude-dark.svg#gh-dark-mode-only)
 
 | # | What moves |
 | --- | --- |
@@ -112,36 +63,8 @@ TJ is several ordinary programs (processes) on your machine. Each one has one jo
 | `tj watch` (the monitor) | Claude's own screen, as a plugin monitor | The screen closes | Notices into Claude's screen, until TJ's view replaces it |
 | Claude Code and Codex | The session process, each in a process group of its own | Their session process ends | Unchanged client behaviour |
 
-```mermaid
-flowchart TB
-    subgraph Machine[TJentic on your machine]
-        Term[codex --remote]:::inside
-        subgraph SX[tj codex, in one tab]
-            Relay[Relay]:::inside
-            XD[Codex driver]:::inside
-        end
-        AS[codex app-server]:::inside
-        subgraph SC[tj claude, in another tab]
-            CD[Claude driver]:::inside
-        end
-        CL[claude]:::inside
-        RT[tj runtime]:::inside
-    end
-    Term -->|1 WebSocket on TJ's socket| Relay
-    Relay -->|2 forwards, adds TJ's tools and standards| AS
-    XD -->|3 own connection: reloads, subagents, messages| AS
-    CD -->|4 stdin and stdout, or launch flags| CL
-    RT <-->|5 local socket| SX
-    RT <-->|5 local socket| SC
-    RT -->|6 conditional requests, pin pull requests| GH[GitHub]:::outside
-    class Machine tjBox
-    class SX,SC processBox
-    linkStyle 0,1,2,3,4,5,6 stroke:#6E7781,stroke-width:1.5px
-    classDef inside fill:#1F6FEB,stroke:#0B3D91,color:#FFFFFF
-    classDef outside fill:#F2CC60,stroke:#9A6700,color:#1F2328
-    classDef tjBox fill:#DDF4FF,stroke:#0B3D91,color:#0B3D91,stroke-width:3px
-    classDef processBox fill:#FFFFFF,stroke:#57606A,color:#1F2328
-```
+![TJentic on your machine: the Codex terminal reaches the Codex app-server through the relay, the Codex and Claude drivers each run in their own tab, and the background runtime talks to both and to GitHub.](diagrams/processes-light.svg#gh-light-mode-only)
+![TJentic on your machine: the Codex terminal reaches the Codex app-server through the relay, the Codex and Claude drivers each run in their own tab, and the background runtime talks to both and to GitHub.](diagrams/processes-dark.svg#gh-dark-mode-only)
 
 | # | What moves |
 | --- | --- |

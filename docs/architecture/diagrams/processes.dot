@@ -1,0 +1,41 @@
+// How TJ runs: the processes of TJentic on your machine, and what they talk to.
+digraph process {
+  graph [rankdir=TB, compound=true, newrank=true, nodesep=0.7, ranksep=0.8,
+         fontname="Helvetica,Arial,sans-serif", fontsize=14, bgcolor=transparent, pad=0.25]
+  node  [shape=box, style=filled, fontname="Helvetica,Arial,sans-serif", fontsize=12, margin="0.2,0.1"]
+  edge  [fontname="Helvetica,Arial,sans-serif", fontsize=11, color="#6E7781", fontcolor="#57606A", class=flow]
+
+  node [class=outside, fillcolor="#F2CC60", color="#9A6700", fontcolor="#1F2328"]
+  github [label="GitHub"]
+
+  subgraph cluster_machine {
+    label="TJentic on your machine"; labeljust=l; class=boundary
+    style=filled; fillcolor="#DDF4FF"; color="#0B3D91"; fontcolor="#0B3D91"; penwidth=3
+    node [class=inside, fillcolor="#1F6FEB", color="#0B3D91", fontcolor="#FFFFFF"]
+
+    runtime   [label="tj runtime"]
+    terminal  [label="codex --remote"]
+    appserver [label="codex app-server"]
+    claude    [label="claude"]
+
+    subgraph cluster_codex_session {
+      label="tj codex, one tab"; labeljust=r; class=process
+      style=filled; fillcolor="#FFFFFF"; color="#57606A"; fontcolor="#1F2328"; penwidth=1.5; margin=16
+      relay        [label="Relay"]
+      codex_driver [label="Codex driver"]
+    }
+    subgraph cluster_claude_session {
+      label="tj claude, another tab"; labeljust=r; class=process
+      style=filled; fillcolor="#FFFFFF"; color="#57606A"; fontcolor="#1F2328"; penwidth=1.5; margin=16
+      claude_driver [label="Claude driver"]
+    }
+  }
+
+  terminal -> relay           [label="  1 WebSocket on\l  TJ's socket\l"]
+  relay -> appserver          [label="  2 forwards, adds TJ's\l  tools and standards\l"]
+  codex_driver -> appserver   [label="  3 own connection: reloads,\l  subagents, messages\l"]
+  claude_driver -> claude     [label="  4 stdin, stdout,\l  or launch flags\l"]
+  runtime -> relay            [label="  5 local socket\l", dir=both, lhead=cluster_codex_session]
+  runtime -> claude_driver    [label="  5 local socket\l", dir=both, lhead=cluster_claude_session]
+  runtime -> github           [label="  6 conditional requests,\l  pin pull requests\l"]
+}

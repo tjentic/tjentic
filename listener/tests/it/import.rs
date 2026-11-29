@@ -1,8 +1,14 @@
-use rusqlite::{Connection, params};
+use diesel::{
+    Connection, RunQueryDsl,
+    connection::SimpleConnection,
+    dsl, sql_query,
+    sql_types::{BigInt, Bool, Nullable, Text},
+    sqlite::SqliteConnection,
+};
 use serde_json::Value;
 use std::{fs, path::Path, process::Command};
 
-use super::{ISSUE, PR, SHA, THREAD, sql};
+use super::{ISSUE, PR, SHA, THREAD, open, sql};
 
 const CODEX: &str = "01a1c269-0000-7000-8000-000000000001";
 const LATER: &str = "01a1c269-0000-7000-8000-000000000002";
@@ -29,10 +35,10 @@ CREATE TABLE "session_resumes" ( "session_id" bigint NOT NULL, "source_launch_id
 INSERT INTO seaql_migrations VALUES ('m20261112_000001_create_store', 1794700000), ('m20261118_000001_record_resumes', 1795000000);
 "#;
 
-fn agent_store(path: &Path, schema: &str) -> Connection {
-    let db = Connection::open(path).unwrap();
-    db.execute_batch(schema).unwrap();
-    db.execute_batch(&format!(
+fn agent_store(path: &Path, schema: &str) -> SqliteConnection {
+    let mut db = open(path);
+    db.batch_execute(schema).unwrap();
+    db.batch_execute(&format!(
         "INSERT INTO work_item_references VALUES (1,'github','github.com/tj-agents/personal','95'), (2,'url','https','//tracker.example/items/APP-12');
         INSERT INTO sessions(id,host,native_id,cwd,worktree_path,started_at,ended_at,end_reason,title)
           VALUES (3,'codex','{CODEX}','/home/dev/project','/home/dev/project','2026-11-10T00:07:45.309187182+00:00',NULL,NULL,'TJ onboarding'),
@@ -44,31 +50,46 @@ fn agent_store(path: &Path, schema: &str) -> Connection {
 }
 
 /// A `TJentic` workflow database at schema 2 holding a workflow item and its listener receipts.
-fn workflow(state: &Path) -> Connection {
+fn workflow(state: &Path) -> SqliteConnection {
     fs::create_dir_all(state).unwrap();
-    let db = sql(state);
-    db.execute_batch(include_str!("../../../src/tjentic/workflows/schema.sql"))
+    let mut db = sql(state);
+    db.batch_execute(include_str!("../../../src/tjentic/workflows/schema.sql"))
         .unwrap();
-    db.execute_batch(include_str!("../../src/schema.sql"))
+    db.batch_execute(include_str!("../../src/schema.sql"))
         .unwrap();
-    db.execute_batch(include_str!("../../src/sqlite/002-delivery.sql"))
+    db.batch_execute(include_str!("../../src/sqlite/002-delivery.sql"))
         .unwrap();
-    db.pragma_update(None, "user_version", 2).unwrap();
-    db.execute("INSERT INTO items(id,name,thread,directory,worktree,git_dir,command,phase,host) VALUES('one','existing',?1,'/w','/w','/w/.git','[]','assigned','codex')", params![THREAD]).unwrap();
-    db.execute("INSERT INTO pr_waits(item,issue,pr,revision,host,profile,thread) VALUES('one',?,?,?,'codex','/p',?)", params![ISSUE, PR, SHA, THREAD]).unwrap();
-    db.execute("INSERT INTO pr_decisions(item,pr,revision,host,profile,thread,generation,kind,reason,delivery) VALUES('one',?,?,'codex','/p',?,1,'review','checks failed','delivered')", params![PR, SHA, THREAD]).unwrap();
+    db.batch_execute("PRAGMA user_version=2").unwrap();
+    sql_query("INSERT INTO items(id,name,thread,directory,worktree,git_dir,command,phase,host) VALUES('one','existing',?1,'/w','/w','/w/.git','[]','assigned','codex')")
+        .bind::<Text, _>(THREAD)
+        .execute(&mut db)
+        .unwrap();
+    sql_query("INSERT INTO pr_waits(item,issue,pr,revision,host,profile,thread) VALUES('one',?,?,?,'codex','/p',?)")
+        .bind::<Text, _>(ISSUE)
+        .bind::<Text, _>(PR)
+        .bind::<Text, _>(SHA)
+        .bind::<Text, _>(THREAD)
+        .execute(&mut db)
+        .unwrap();
+    sql_query("INSERT INTO pr_decisions(item,pr,revision,host,profile,thread,generation,kind,reason,delivery) VALUES('one',?,?,'codex','/p',?,1,'review','checks failed','delivered')")
+        .bind::<Text, _>(PR)
+        .bind::<Text, _>(SHA)
+        .bind::<Text, _>(THREAD)
+        .execute(&mut db)
+        .unwrap();
     db
 }
 
-fn receipts(db: &Connection) -> Vec<String> {
-    let mut statement = db
-        .prepare("SELECT item||':'||kind||':'||delivery||':'||reason FROM pr_decisions UNION ALL SELECT name||':'||phase FROM items")
-        .unwrap();
-    statement
-        .query_map([], |r| r.get(0))
+fn receipts(db: &mut SqliteConnection) -> Vec<String> {
+    dsl::sql::<Text>("SELECT item||':'||kind||':'||delivery||':'||reason FROM pr_decisions UNION ALL SELECT name||':'||phase FROM items")
+        .load(db)
         .unwrap()
-        .map(Result::unwrap)
-        .collect()
+}
+
+fn user_version(db: &mut SqliteConnection) -> i64 {
+    dsl::sql::<BigInt>("PRAGMA user_version")
+        .get_result(db)
+        .unwrap()
 }
 
 fn import(state: &Path, source: &Path, extra: &[&str]) -> (bool, String, Value) {
@@ -92,7 +113,7 @@ fn import(state: &Path, source: &Path, extra: &[&str]) -> (bool, String, Value) 
 fn the_installed_v0_2_store_imports_once_beside_existing_workflow_receipts() {
     let tmp = tempfile::tempdir().unwrap();
     let state = tmp.path().join("state");
-    let before = receipts(&workflow(&state));
+    let before = receipts(&mut workflow(&state));
     let source = tmp.path().join("agent-store.db");
     drop(agent_store(&source, V0_2));
     let original = fs::read(&source).unwrap();
@@ -100,10 +121,8 @@ fn the_installed_v0_2_store_imports_once_beside_existing_workflow_receipts() {
     let (dry, error, preview) = import(&state, &source, &["--dry-run"]);
     assert!(dry, "{error}");
     assert_eq!(preview["sessions"], 2);
-    let db = sql(&state);
-    let version: i64 = db
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .unwrap();
+    let mut db = sql(&state);
+    let version = user_version(&mut db);
     assert_eq!(version, 2, "a preview must not upgrade the database");
 
     let (ok, error, report) = import(&state, &source, &[]);
@@ -116,24 +135,24 @@ fn the_installed_v0_2_store_imports_once_beside_existing_workflow_receipts() {
         report["migrations"][0],
         "m20261108_000001_create_link_store"
     );
-    let backup = Connection::open(report["backup"].as_str().unwrap()).unwrap();
-    assert_eq!(receipts(&backup), before);
-    assert_eq!(receipts(&db), before);
+    let mut backup = open(Path::new(report["backup"].as_str().unwrap()));
+    assert_eq!(receipts(&mut backup), before);
+    assert_eq!(receipts(&mut db), before);
     assert_eq!(
         fs::read(&source).unwrap(),
         original,
         "the Agent Store file must not change"
     );
-    let (title, ended): (String, Option<String>) = db
-        .query_row(
-            &format!("SELECT coalesce(title,''), ended_at FROM sessions WHERE native_id='{CODEX}'"),
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
+    let (title, ended): (String, Option<String>) = dsl::sql::<(Text, Nullable<Text>)>(
+        "SELECT coalesce(title,''), ended_at FROM sessions WHERE native_id=",
+    )
+    .bind::<Text, _>(CODEX)
+    .get_result(&mut db)
+    .unwrap();
     assert_eq!((title.as_str(), ended), ("TJ onboarding", None));
-    let link: String = db
-        .query_row("SELECT r.provider||':'||r.scope||':'||r.native_id||'='||l.role FROM session_links l JOIN tracker_references r ON r.id=l.reference JOIN sessions s ON s.id=l.session WHERE s.native_id=?", [LATER], |r| r.get(0))
+    let link: String = dsl::sql::<Text>("SELECT r.provider||':'||r.scope||':'||r.native_id||'='||l.role FROM session_links l JOIN tracker_references r ON r.id=l.reference JOIN sessions s ON s.id=l.session WHERE s.native_id=")
+        .bind::<Text, _>(LATER)
+        .get_result(&mut db)
         .unwrap();
     assert_eq!(link, "url:https://tracker.example/items/APP-12=reviewer");
 
@@ -149,15 +168,12 @@ fn the_installed_v0_2_store_imports_once_beside_existing_workflow_receipts() {
     );
     assert_eq!(repeat["links"], 0);
     assert_eq!(
-        db.query_row("SELECT count(*) FROM sessions", [], |r| r.get::<_, i64>(0))
+        dsl::sql::<BigInt>("SELECT count(*) FROM sessions")
+            .get_result::<i64>(&mut db)
             .unwrap(),
         2
     );
-    assert_eq!(
-        db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
-            .unwrap(),
-        4
-    );
+    assert_eq!(user_version(&mut db), 4);
 }
 
 #[test]
@@ -166,11 +182,11 @@ fn the_pinned_v0_6_store_brings_launches_claims_and_receipts() {
     let state = tmp.path().join("state");
     drop(workflow(&state));
     let source = tmp.path().join("agent-store.db");
-    let db = agent_store(&source, V0_6);
+    let mut db = agent_store(&source, V0_6);
     // A claim path is absolute on the platform that recorded it.
     let claimed = tmp.path().join("project.worktrees").join("Fix-Parser");
     let claimed = claimed.to_str().unwrap();
-    db.execute_batch(
+    db.batch_execute(
         "INSERT INTO launches(id,launch_id,host,title,cwd,worktree_path,wrapper_pid,wrapper_started_at,reference_id,created_at,session_id,open)
              VALUES (1,'019a00000000700080000000000000a1','codex','core 95','/home/dev/project','/home/dev/project',4242,'2026-11-08T10:00:00Z',1,'2026-11-08T10:00:00Z',3,0),
                     (2,'019a00000000700080000000000000a2','codex','core 95','/home/dev/project','/home/dev/project',9000,'2026-11-09T11:00:00Z',1,'2026-11-09T11:00:00Z',3,1);
@@ -178,10 +194,11 @@ fn the_pinned_v0_6_store_brings_launches_claims_and_receipts() {
            INSERT INTO session_resumes VALUES (3,'019a00000000700080000000000000a1','019a00000000700080000000000000a2');",
     )
     .unwrap();
-    db.execute(
+    sql_query(
         "INSERT INTO worktree_ownerships VALUES (?,3,'019a00000000700080000000000000a2','2026-11-08T10:05:00Z')",
-        [claimed],
     )
+    .bind::<Text, _>(claimed)
+    .execute(&mut db)
     .unwrap();
     drop(db);
     let (ok, error, report) = import(&state, &source, &[]);
@@ -209,13 +226,11 @@ fn the_pinned_v0_6_store_brings_launches_claims_and_receipts() {
         .unwrap();
     let claims: Value = serde_json::from_slice(&shown.stdout).unwrap();
     assert_eq!(claims["worktrees"][0]["path"], claimed);
-    let open: bool = sql(&state)
-        .query_row(
-            "SELECT open FROM launches WHERE launch_id='019a0000-0000-7000-8000-0000000000a2'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let open: bool = dsl::sql::<Bool>(
+        "SELECT open FROM launches WHERE launch_id='019a0000-0000-7000-8000-0000000000a2'",
+    )
+    .get_result(&mut sql(&state))
+    .unwrap();
     assert!(open);
 }
 
@@ -225,48 +240,48 @@ fn an_unrepresentable_row_or_unknown_schema_imports_nothing() {
     let state = tmp.path().join("state");
     drop(workflow(&state));
     let source = tmp.path().join("agent-store.db");
-    let db = agent_store(&source, V0_2);
-    db.execute(
+    let mut db = agent_store(&source, V0_2);
+    db.batch_execute(
         "INSERT INTO sessions(host,native_id,cwd,started_at) VALUES('gemini','x','/w','2026-11-10T00:00:00Z')",
-        [],
     )
     .unwrap();
     let (ok, error, _) = import(&state, &source, &[]);
     assert!(!ok);
     assert!(error.contains("sessions row"), "{error}");
     assert!(error.contains("nothing was imported"), "{error}");
-    let count = |table: &str| {
-        sql(&state)
-            .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
-                r.get::<_, i64>(0)
-            })
+    let count = |query: &str| -> i64 {
+        dsl::sql::<BigInt>(query)
+            .get_result(&mut sql(&state))
             .unwrap()
     };
-    assert_eq!((count("sessions"), count("tracker_references")), (0, 0));
-    db.execute("DELETE FROM sessions WHERE host='gemini'", [])
+    assert_eq!(
+        (
+            count("SELECT count(*) FROM sessions"),
+            count("SELECT count(*) FROM tracker_references")
+        ),
+        (0, 0)
+    );
+    db.batch_execute("DELETE FROM sessions WHERE host='gemini'")
         .unwrap();
-    db.execute(
-        "INSERT INTO seaql_migrations VALUES('m20270101_000001_future',0)",
-        [],
-    )
-    .unwrap();
+    db.batch_execute("INSERT INTO seaql_migrations VALUES('m20270101_000001_future',0)")
+        .unwrap();
     let (ok, error, _) = import(&state, &source, &[]);
     assert!(!ok);
     assert!(
         error.contains("unsupported Agent Store migration"),
         "{error}"
     );
-    assert_eq!(count("sessions"), 0);
+    assert_eq!(count("SELECT count(*) FROM sessions"), 0);
 }
 
 #[test]
 fn a_failed_session_schema_upgrade_leaves_version_two_and_its_receipts() {
     let tmp = tempfile::tempdir().unwrap();
     let state = tmp.path().join("state");
-    let db = workflow(&state);
-    let before = receipts(&db);
+    let mut db = workflow(&state);
+    let before = receipts(&mut db);
     // A table in the way makes the version 3 migration fail part-way.
-    db.execute_batch("CREATE TABLE worktree_claims(path TEXT);")
+    db.batch_execute("CREATE TABLE worktree_claims(path TEXT);")
         .unwrap();
     let init = || {
         Command::new(env!("CARGO_BIN_EXE_tj-listener"))
@@ -277,30 +292,19 @@ fn a_failed_session_schema_upgrade_leaves_version_two_and_its_receipts() {
             .unwrap()
     };
     assert!(!init().status.success());
-    let version: i64 = db
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(version, 2);
-    let added: i64 = db
-        .query_row("SELECT count(*) FROM sqlite_master WHERE name IN ('sessions','launches','tracker_references')", [], |r| r.get(0))
+    assert_eq!(user_version(&mut db), 2);
+    let added: i64 = dsl::sql::<BigInt>("SELECT count(*) FROM sqlite_master WHERE name IN ('sessions','launches','tracker_references')")
+        .get_result(&mut db)
         .unwrap();
     assert_eq!(added, 0);
-    assert_eq!(receipts(&db), before);
-    db.execute_batch("DROP TABLE worktree_claims;").unwrap();
+    assert_eq!(receipts(&mut db), before);
+    db.batch_execute("DROP TABLE worktree_claims;").unwrap();
     assert!(init().status.success());
-    assert_eq!(receipts(&db), before);
-    let saved = Connection::open(state.join("workflows.sqlite3.v2.bak")).unwrap();
-    assert_eq!(
-        saved
-            .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
-            .unwrap(),
-        2
-    );
-    assert_eq!(receipts(&saved), before);
-    let version: i64 = db
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(version, 4);
+    assert_eq!(receipts(&mut db), before);
+    let mut saved = open(&state.join("workflows.sqlite3.v2.bak"));
+    assert_eq!(user_version(&mut saved), 2);
+    assert_eq!(receipts(&mut saved), before);
+    assert_eq!(user_version(&mut db), 4);
 }
 
 fn upgrade(state: &Path) -> std::process::Output {
@@ -313,29 +317,30 @@ fn upgrade(state: &Path) -> std::process::Output {
 }
 
 fn saved_version(path: &Path) -> i64 {
-    Connection::open(path)
-        .unwrap()
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .unwrap()
+    user_version(&mut open(path))
 }
 
 #[test]
 fn concurrent_upgrades_of_a_large_database_keep_a_schema_two_copy() {
     let tmp = tempfile::tempdir().unwrap();
     let state = tmp.path().join("state");
-    let db = workflow(&state);
+    let mut db = workflow(&state);
     // Several megabytes make a copy slow enough for another opener to overtake it.
     let filler = "x".repeat(4096);
-    let tx = db.unchecked_transaction().unwrap();
-    for n in 0..2000 {
-        tx.execute(
-            "INSERT INTO deliveries(id,thread,directory,prompt,state) VALUES(?,?,'/w',?,'done')",
-            params![format!("filler-{n}"), THREAD, filler],
-        )
-        .unwrap();
-    }
-    tx.commit().unwrap();
-    let before = receipts(&db);
+    db.transaction(|tx| {
+        for n in 0..2000 {
+            sql_query(
+                "INSERT INTO deliveries(id,thread,directory,prompt,state) VALUES(?,?,'/w',?,'done')",
+            )
+            .bind::<Text, _>(format!("filler-{n}"))
+            .bind::<Text, _>(THREAD)
+            .bind::<Text, _>(&filler)
+            .execute(tx)?;
+        }
+        diesel::QueryResult::Ok(())
+    })
+    .unwrap();
+    let before = receipts(&mut db);
     drop(db);
     std::thread::scope(|scope| {
         let runs: Vec<_> = (0..8).map(|_| scope.spawn(|| upgrade(&state))).collect();
@@ -350,7 +355,7 @@ fn concurrent_upgrades_of_a_large_database_keep_a_schema_two_copy() {
     });
     let copy = state.join("workflows.sqlite3.v2.bak");
     assert_eq!(saved_version(&copy), 2);
-    assert_eq!(receipts(&Connection::open(&copy).unwrap()), before);
+    assert_eq!(receipts(&mut open(&copy)), before);
     assert_eq!(saved_version(&state.join("workflows.sqlite3")), 4);
 }
 
@@ -358,14 +363,42 @@ fn concurrent_upgrades_of_a_large_database_keep_a_schema_two_copy() {
 fn an_empty_copy_left_by_an_interrupted_upgrade_is_replaced() {
     let tmp = tempfile::tempdir().unwrap();
     let state = tmp.path().join("state");
-    let before = receipts(&workflow(&state));
+    let before = receipts(&mut workflow(&state));
     fs::write(state.join("workflows.sqlite3.v2.bak"), "").unwrap();
     fs::write(state.join("workflows.sqlite3.v2.bak.partial"), "torn").unwrap();
     assert!(upgrade(&state).status.success());
     let copy = state.join("workflows.sqlite3.v2.bak");
     assert_eq!(saved_version(&copy), 2);
-    assert_eq!(receipts(&Connection::open(&copy).unwrap()), before);
+    assert_eq!(receipts(&mut open(&copy)), before);
     assert!(!state.join("workflows.sqlite3.v2.bak.partial").exists());
+}
+
+#[test]
+fn an_agent_store_in_wal_mode_imports_its_last_committed_write() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    drop(workflow(&state));
+    let source = tmp.path().join("agent-store.db");
+    let mut db = agent_store(&source, V0_2);
+    // SeaORM's SQLite driver opens databases in WAL mode. While this connection stays open, the
+    // update stays in the write-ahead log rather than the main file.
+    let mode: String = dsl::sql::<Text>("PRAGMA journal_mode=WAL")
+        .get_result(&mut db)
+        .unwrap();
+    assert_eq!(mode, "wal");
+    db.batch_execute("UPDATE sessions SET title='renamed' WHERE id=3")
+        .unwrap();
+    let (dry, error, preview) = import(&state, &source, &["--dry-run"]);
+    assert!(dry, "{error}");
+    assert_eq!(preview["sessions"], 2);
+    let (ok, error, report) = import(&state, &source, &[]);
+    assert!(ok, "{error}");
+    assert_eq!(report["sessions"], 2);
+    let title: String = dsl::sql::<Text>("SELECT title FROM sessions WHERE native_id=")
+        .bind::<Text, _>(CODEX)
+        .get_result(&mut sql(&state))
+        .unwrap();
+    assert_eq!(title, "renamed");
 }
 
 #[test]
@@ -432,10 +465,10 @@ fn a_row_naming_a_missing_record_is_refused_in_agent_store_terms() {
     for (rows, expected) in cases {
         let tmp = tempfile::tempdir().unwrap();
         let source = tmp.path().join("agent-store.db");
-        let db = agent_store(&source, V0_6);
+        let mut db = agent_store(&source, V0_6);
         // Agent Store's connections did not enforce foreign keys, so these rows exist.
-        db.pragma_update(None, "foreign_keys", false).unwrap();
-        db.execute_batch(rows).unwrap();
+        db.set_foreign_keys_enabled(false).unwrap();
+        db.batch_execute(rows).unwrap();
         drop(db);
         let error = refusal(tmp.path(), &source);
         assert!(error.contains(expected), "{expected}\n{error}");
@@ -447,10 +480,9 @@ fn a_launch_bound_to_another_hosts_session_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
     let source = tmp.path().join("agent-store.db");
     agent_store(&source, V0_6)
-        .execute(
+        .batch_execute(
             "INSERT INTO launches(id,launch_id,host,title,cwd,wrapper_pid,wrapper_started_at,created_at,session_id,open)
                  VALUES (1,'019a00000000700080000000000000a1','claude','t','/w',1,'2026-11-08T10:00:00Z','2026-11-08T10:00:00Z',3,0)",
-            [],
         )
         .unwrap();
     let error = refusal(tmp.path(), &source);
@@ -467,20 +499,15 @@ fn an_upper_case_session_id_imports_as_the_lower_case_handle() {
     drop(workflow(&state));
     let source = tmp.path().join("agent-store.db");
     agent_store(&source, V0_2)
-        .execute(
-            "UPDATE sessions SET native_id=upper(native_id) WHERE id=3",
-            [],
-        )
+        .batch_execute("UPDATE sessions SET native_id=upper(native_id) WHERE id=3")
         .unwrap();
     let (ok, error, report) = import(&state, &source, &[]);
     assert!(ok, "{error}");
     assert_eq!(report["sessions"], 2);
-    let stored: String = sql(&state)
-        .query_row(
-            "SELECT native_id FROM sessions WHERE native_id=lower(?)",
-            [CODEX],
-            |r| r.get(0),
-        )
+    let stored: String = dsl::sql::<Text>("SELECT native_id FROM sessions WHERE native_id=lower(")
+        .bind::<Text, _>(CODEX)
+        .sql(")")
+        .get_result(&mut sql(&state))
         .unwrap();
     assert_eq!(stored, CODEX);
 }
@@ -492,7 +519,7 @@ fn a_closing_launch_keeps_its_open_marker_and_an_ended_one_drops_it() {
     drop(workflow(&state));
     let source = tmp.path().join("agent-store.db");
     agent_store(&source, V0_6)
-        .execute_batch(
+        .batch_execute(
             "INSERT INTO launches(id,launch_id,host,title,cwd,wrapper_pid,wrapper_started_at,created_at,closing_requested_at,ended_at,end_reason,open)
                  VALUES (1,'019a00000000700080000000000000a3','codex','t','/w',1,'2026-11-08T10:00:00Z','2026-11-08T10:00:00Z','2026-11-08T11:00:00Z',NULL,NULL,1),
                         (2,'019a00000000700080000000000000a4','codex','t','/w',2,'2026-11-08T10:00:00Z','2026-11-08T10:00:00Z',NULL,'2026-11-08T12:00:00Z','closed',1)",
@@ -501,12 +528,9 @@ fn a_closing_launch_keeps_its_open_marker_and_an_ended_one_drops_it() {
     let (ok, error, _) = import(&state, &source, &[]);
     assert!(ok, "{error}");
     let open = |launch: &str| -> bool {
-        sql(&state)
-            .query_row(
-                "SELECT open FROM launches WHERE launch_id=?",
-                [launch],
-                |r| r.get(0),
-            )
+        dsl::sql::<Bool>("SELECT open FROM launches WHERE launch_id=")
+            .bind::<Text, _>(launch)
+            .get_result(&mut sql(&state))
             .unwrap()
     };
     assert!(open("019a0000-0000-7000-8000-0000000000a3"));

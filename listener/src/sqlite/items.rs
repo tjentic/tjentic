@@ -1,14 +1,24 @@
 use std::{
     collections::BTreeMap,
     fs::{File, OpenOptions},
-    path::PathBuf,
 };
 
-use chrono::{DateTime, Utc};
-use rusqlite::{OptionalExtension, Row, TransactionBehavior, params};
+use diesel::{
+    ExpressionMethods, Insertable, JoinOnDsl, NullableExpressionMethods, OptionalExtension,
+    QueryDsl, Queryable, RunQueryDsl, Selectable, SelectableHelper,
+    dsl::{self, Nullable},
+    query_source::AliasedField,
+    sqlite::Sqlite,
+    upsert::excluded,
+};
 use thiserror::Error;
 
-use super::{ConnectionExt, DateTimeExt, ReadError, RowExt, Store, rows::ReferenceColumns};
+use super::{
+    DateTimeExt, ReadError, SqliteConnectionExt, Store,
+    rows::ReferenceColumns,
+    schema::{item_requests, tracker_references},
+    stored::Stored,
+};
 use crate::domain::{
     item::{
         Created, Destination, Draft, FieldError, FieldName, Progress, Request, RequestId, Title,
@@ -17,143 +27,184 @@ use crate::domain::{
     tracker::{Reference, Selection},
 };
 
+diesel::alias! {
+    const PARENT_REFERENCES: Alias<ParentReferences> = tracker_references as parent_references;
+    const ITEM_REFERENCES: Alias<ItemReferences> = tracker_references as item_references;
+}
+
 /// A stored request has an inconsistent state.
 #[derive(Debug, Error)]
 #[error("stored item request has an inconsistent state `{0}`")]
 pub struct ProgressError(String);
 
-const SELECT: &str = "SELECT r.id, r.provider, r.scope, r.destination, r.title, r.description,
-        r.fields, r.requested_at, r.state, r.attempted_at, r.detail, r.url,
-        p.provider AS parent_provider, p.scope AS parent_scope, p.native_id AS parent_native_id,
-        i.provider AS item_provider, i.scope AS item_scope, i.native_id AS item_native_id
-    FROM item_requests r
-    LEFT JOIN tracker_references p ON p.id = r.parent
-    LEFT JOIN tracker_references i ON i.id = r.reference";
-
-/// A row of `item_requests` with its parent as `parent_*` and its created item as `item_*`
-/// columns.
+/// A row of `item_requests` with its parent and its created item.
+#[derive(Queryable, Selectable)]
+#[diesel(table_name = item_requests, check_for_backend(Sqlite))]
 struct RequestRow {
-    id: String,
-    provider: String,
-    scope: String,
-    destination: String,
-    title: String,
-    description: String,
-    fields: String,
-    requested_at: DateTime<Utc>,
-    state: String,
-    attempted_at: Option<DateTime<Utc>>,
-    detail: Option<String>,
-    url: Option<String>,
-    parent: Option<ReferenceColumns>,
-    item: Option<ReferenceColumns>,
-}
-
-impl RequestRow {
-    fn read(row: &Row<'_>) -> Result<Self, ReadError> {
-        Ok(Self {
-            id: row.column("id")?,
-            provider: row.column("provider")?,
-            scope: row.column("scope")?,
-            destination: row.column("destination")?,
-            title: row.column("title")?,
-            description: row.column("description")?,
-            fields: row.column("fields")?,
-            requested_at: row.time("requested_at")?,
-            state: row.column("state")?,
-            attempted_at: row.optional_time("attempted_at")?,
-            detail: row.column("detail")?,
-            url: row.column("url")?,
-            parent: ReferenceColumns::read(row, "parent_")?,
-            item: ReferenceColumns::read(row, "item_")?,
-        })
-    }
+    id: Stored<String>,
+    provider: Stored<String>,
+    scope: Stored<String>,
+    destination: Stored<String>,
+    title: Stored<String>,
+    description: Stored<String>,
+    fields: Stored<String>,
+    requested_at: Stored<String>,
+    state: Stored<String>,
+    attempted_at: Stored<Option<String>>,
+    detail: Stored<Option<String>>,
+    url: Stored<Option<String>>,
+    #[diesel(
+        select_expression = (
+            PARENT_REFERENCES.field(tracker_references::provider).nullable(),
+            PARENT_REFERENCES.field(tracker_references::scope).nullable(),
+            PARENT_REFERENCES.field(tracker_references::native_id).nullable(),
+        ),
+        select_expression_type = (
+            Nullable<AliasedField<ParentReferences, tracker_references::provider>>,
+            Nullable<AliasedField<ParentReferences, tracker_references::scope>>,
+            Nullable<AliasedField<ParentReferences, tracker_references::native_id>>,
+        )
+    )]
+    parent: ReferenceColumns,
+    #[diesel(
+        select_expression = (
+            ITEM_REFERENCES.field(tracker_references::provider).nullable(),
+            ITEM_REFERENCES.field(tracker_references::scope).nullable(),
+            ITEM_REFERENCES.field(tracker_references::native_id).nullable(),
+        ),
+        select_expression_type = (
+            Nullable<AliasedField<ItemReferences, tracker_references::provider>>,
+            Nullable<AliasedField<ItemReferences, tracker_references::scope>>,
+            Nullable<AliasedField<ItemReferences, tracker_references::native_id>>,
+        )
+    )]
+    item: ReferenceColumns,
 }
 
 impl TryFrom<RequestRow> for Request {
     type Error = ReadError;
 
     fn try_from(row: RequestRow) -> Result<Self, Self::Error> {
-        let tracker = Selection::new(&row.provider, &row.scope)
-            .map_err(|e| ReadError::invalid("item scope", e))?;
-        let destination = Destination::new(tracker, &row.destination);
+        let id = row.id.read("id")?;
+        let provider = row.provider.read("provider")?;
+        let scope = row.scope.read("scope")?;
+        let destination = row.destination.read("destination")?;
+        let title = row.title.read("title")?;
+        let description = row.description.read("description")?;
+        let fields = row.fields.read("fields")?;
+        let requested_at = row.requested_at.time("requested_at")?;
+        let state = row.state.read("state")?;
+        let attempted_at = row.attempted_at.optional_time("attempted_at")?;
+        let detail = row.detail.read("detail")?;
+        let url = row.url.read("url")?;
+        row.parent.check()?;
+        row.item.check()?;
+        let tracker =
+            Selection::new(&provider, &scope).map_err(|e| ReadError::invalid("item scope", e))?;
+        let destination = Destination::new(tracker, &destination);
         let fields: BTreeMap<String, String> =
-            serde_json::from_str(&row.fields).map_err(|e| ReadError::invalid("item fields", e))?;
+            serde_json::from_str(&fields).map_err(|e| ReadError::invalid("item fields", e))?;
         let fields = fields
             .into_iter()
             .map(|(name, value)| Ok((FieldName::parse(&name)?, value)))
             .collect::<Result<Vec<_>, FieldError>>()
             .map_err(|e| ReadError::invalid("item fields", e))?;
-        let parent = row.parent.map(Reference::try_from).transpose()?;
+        let parent = Option::<Reference>::try_from(row.parent)?;
         let draft = Draft::new(
-            Title::parse(&row.title).map_err(|e| ReadError::invalid("item title", e))?,
-            &row.description,
+            Title::parse(&title).map_err(|e| ReadError::invalid("item title", e))?,
+            &description,
             fields,
             parent,
         )
         .map_err(|e| ReadError::invalid("item fields", e))?;
-        let item = row
-            .item
-            .map(Reference::try_from)
-            .transpose()?
-            .map(|reference| Created::new(reference, row.url));
-        let progress = match (row.state.as_str(), row.attempted_at, item) {
-            ("requested", None, None) => Progress::Requested {
-                refusal: row.detail,
-            },
-            ("attempted", Some(at), None) => Progress::Attempted {
-                at,
-                detail: row.detail,
-            },
+        let item =
+            Option::<Reference>::try_from(row.item)?.map(|reference| Created::new(reference, url));
+        let progress = match (state.as_str(), attempted_at, item) {
+            ("requested", None, None) => Progress::Requested { refusal: detail },
+            ("attempted", Some(at), None) => Progress::Attempted { at, detail },
             ("created", None, Some(item)) => Progress::Created {
                 item,
-                pending: row.detail,
+                pending: detail,
             },
             ("complete", None, Some(item)) => Progress::Complete { item },
-            _ => return Err(ReadError::invalid("item state", ProgressError(row.state))),
+            _ => return Err(ReadError::invalid("item state", ProgressError(state))),
         };
-        let id = RequestId::parse(&row.id).map_err(|e| ReadError::invalid("request ID", e))?;
+        let id = RequestId::parse(&id).map_err(|e| ReadError::invalid("request ID", e))?;
         Ok(Request::restore(
             id,
             destination,
             draft,
-            row.requested_at,
+            requested_at,
             progress,
         ))
     }
 }
 
+/// A request's `item_requests` row as the listener writes it.
+#[derive(Insertable)]
+#[diesel(table_name = item_requests)]
+struct NewRequest<'a> {
+    id: String,
+    provider: &'a str,
+    scope: &'a str,
+    destination: &'a str,
+    title: &'a str,
+    description: &'a str,
+    fields: String,
+    parent: Option<i64>,
+    requested_at: String,
+    state: &'static str,
+    attempted_at: Option<String>,
+    detail: Option<&'a str>,
+    reference: Option<i64>,
+    url: Option<&'a str>,
+}
+
+type Requested = dsl::IntoBoxed<
+    'static,
+    dsl::Select<
+        dsl::LeftJoinOn<
+            dsl::LeftJoinOn<
+                item_requests::table,
+                diesel::query_source::Alias<ParentReferences>,
+                dsl::Eq<
+                    item_requests::parent,
+                    AliasedField<ParentReferences, tracker_references::id>,
+                >,
+            >,
+            diesel::query_source::Alias<ItemReferences>,
+            dsl::Eq<item_requests::reference, AliasedField<ItemReferences, tracker_references::id>>,
+        >,
+        dsl::AsSelect<RequestRow, Sqlite>,
+    >,
+    Sqlite,
+>;
+
 impl Store {
-    fn lock_path(&self) -> Option<PathBuf> {
-        let path = self.0.path().filter(|path| !path.is_empty())?;
-        let mut lock = PathBuf::from(path).into_os_string();
-        lock.push(".items.lock");
-        Some(PathBuf::from(lock))
+    /// The requests, with their parents and created items.
+    fn requested() -> Requested {
+        item_requests::table
+            .left_join(
+                PARENT_REFERENCES
+                    .on(item_requests::parent.eq(PARENT_REFERENCES.field(tracker_references::id))),
+            )
+            .left_join(
+                ITEM_REFERENCES
+                    .on(item_requests::reference.eq(ITEM_REFERENCES.field(tracker_references::id))),
+            )
+            .select(RequestRow::as_select())
+            .into_boxed()
     }
 
     /// Recorded requests whose item is not yet established, oldest first.
-    pub fn open_requests(&self) -> Result<Vec<Request>, ReadError> {
-        self.requests(
-            "WHERE r.state <> 'complete' ORDER BY r.requested_at, r.id",
-            [],
-        )
-    }
-
-    fn requests(
-        &self,
-        filter: &str,
-        values: impl rusqlite::Params,
-    ) -> Result<Vec<Request>, ReadError> {
-        let mut statement = self
-            .0
-            .prepare(&format!("{SELECT} {filter}"))
-            .map_err(ReadError::storage)?;
-        let mut rows = statement.query(values).map_err(ReadError::storage)?;
-        let mut found = Vec::new();
-        while let Some(row) = rows.next().map_err(ReadError::storage)? {
-            found.push(Request::try_from(RequestRow::read(row)?)?);
-        }
-        Ok(found)
+    pub fn open_requests(&mut self) -> Result<Vec<Request>, ReadError> {
+        Self::requested()
+            .filter(item_requests::state.ne("complete"))
+            .order_by((item_requests::requested_at, item_requests::id))
+            .load::<RequestRow>(&mut self.connection)?
+            .into_iter()
+            .map(Request::try_from)
+            .collect()
     }
 }
 
@@ -161,39 +212,40 @@ impl Requests for Store {
     type Guard = Option<File>;
 
     fn exclusive(&self) -> Result<Self::Guard, StoreError> {
-        let Some(path) = self.lock_path() else {
+        let Some(file) = &self.file else {
             return Ok(None);
         };
         let lock = OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
-            .open(path)
+            .open(file.beside(".items.lock"))
             .map_err(StoreError::new)?;
         lock.lock().map_err(StoreError::new)?;
         Ok(Some(lock))
     }
 
-    fn request(&self, id: RequestId) -> Result<Option<Request>, StoreError> {
-        Ok(self
-            .requests("WHERE r.id = ?", [id.to_string()])
-            .map_err(StoreError::new)?
-            .pop())
+    fn request(&mut self, id: RequestId) -> Result<Option<Request>, StoreError> {
+        Self::requested()
+            .filter(item_requests::id.eq(id.to_string()))
+            .load::<RequestRow>(&mut self.connection)
+            .map_err(|e| StoreError::new(ReadError::from(e)))?
+            .pop()
+            .map(Request::try_from)
+            .transpose()
+            .map_err(StoreError::new)
     }
 
-    fn owner(&self, item: &Reference) -> Result<Option<RequestId>, StoreError> {
-        let id: Option<String> = self
-            .0
-            .query_row(
-                "SELECT r.id FROM item_requests r JOIN tracker_references t ON t.id = r.reference
-                 WHERE t.provider = ? AND t.scope = ? AND t.native_id = ?",
-                params![
-                    item.provider().as_str(),
-                    item.scope().as_str(),
-                    item.native_id().as_str()
-                ],
-                |row| row.get(0),
+    fn owner(&mut self, item: &Reference) -> Result<Option<RequestId>, StoreError> {
+        let id: Option<String> = item_requests::table
+            .inner_join(
+                tracker_references::table.on(tracker_references::id.eq(item_requests::reference)),
             )
+            .filter(tracker_references::provider.eq(item.provider().as_str()))
+            .filter(tracker_references::scope.eq(item.scope().as_str()))
+            .filter(tracker_references::native_id.eq(item.native_id().as_str()))
+            .select(item_requests::id.assume_not_null())
+            .first(&mut self.connection)
             .optional()
             .map_err(StoreError::new)?;
         id.map(|id| RequestId::parse(&id).map_err(StoreError::new))
@@ -201,60 +253,60 @@ impl Requests for Store {
     }
 
     fn record(&mut self, request: &Request) -> Result<(), StoreError> {
-        let tx = self
-            .0
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(StoreError::new)?;
-        let parent = request
-            .draft()
-            .parent()
-            .map(|parent| tx.reference_id(parent))
-            .transpose()
-            .map_err(StoreError::new)?;
-        let (attempted_at, detail) = match request.progress() {
-            Progress::Requested { refusal } => (None, refusal.clone()),
-            Progress::Attempted { at, detail } => (Some(at.stamp()), detail.clone()),
-            Progress::Created { pending, .. } => (None, pending.clone()),
-            Progress::Complete { .. } => (None, None),
-        };
-        let item = request.progress().item();
-        let reference = item
-            .map(|item| tx.reference_id(item.reference()))
-            .transpose()
-            .map_err(StoreError::new)?;
-        let fields: BTreeMap<&str, &str> = request
-            .draft()
-            .fields()
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.as_str()))
-            .collect();
-        let tracker = request.destination().tracker();
-        tx.execute(
-            "INSERT INTO item_requests(id, provider, scope, destination, title, description,
-                 fields, parent, requested_at, state, attempted_at, detail, reference, url)
-             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-             ON CONFLICT(id) DO UPDATE SET state=excluded.state,
-                 attempted_at=excluded.attempted_at, detail=excluded.detail,
-                 reference=excluded.reference, url=excluded.url",
-            params![
-                request.id().to_string(),
-                tracker.provider().as_str(),
-                tracker.scope().as_str(),
-                request.destination().detail(),
-                request.draft().title().as_str(),
-                request.draft().description(),
-                serde_json::to_string(&fields).map_err(StoreError::new)?,
-                parent,
-                request.requested_at().stamp(),
-                request.progress().as_str(),
-                attempted_at,
-                detail,
-                reference,
-                item.and_then(Created::url),
-            ],
-        )
-        .map_err(StoreError::new)?;
-        tx.commit().map_err(StoreError::new)?;
-        Ok(())
+        self.connection.write(StoreError::new, |tx| {
+            let parent = request
+                .draft()
+                .parent()
+                .map(|parent| tx.reference_id(parent))
+                .transpose()
+                .map_err(StoreError::new)?;
+            let (attempted_at, detail) = match request.progress() {
+                Progress::Requested { refusal } => (None, refusal.as_deref()),
+                Progress::Attempted { at, detail } => (Some(at.stamp()), detail.as_deref()),
+                Progress::Created { pending, .. } => (None, pending.as_deref()),
+                Progress::Complete { .. } => (None, None),
+            };
+            let item = request.progress().item();
+            let reference = item
+                .map(|item| tx.reference_id(item.reference()))
+                .transpose()
+                .map_err(StoreError::new)?;
+            let fields: BTreeMap<&str, &str> = request
+                .draft()
+                .fields()
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str()))
+                .collect();
+            let tracker = request.destination().tracker();
+            diesel::insert_into(item_requests::table)
+                .values(NewRequest {
+                    id: request.id().to_string(),
+                    provider: tracker.provider().as_str(),
+                    scope: tracker.scope().as_str(),
+                    destination: request.destination().detail(),
+                    title: request.draft().title().as_str(),
+                    description: request.draft().description(),
+                    fields: serde_json::to_string(&fields).map_err(StoreError::new)?,
+                    parent,
+                    requested_at: request.requested_at().stamp(),
+                    state: request.progress().as_str(),
+                    attempted_at,
+                    detail,
+                    reference,
+                    url: item.and_then(Created::url),
+                })
+                .on_conflict(item_requests::id)
+                .do_update()
+                .set((
+                    item_requests::state.eq(excluded(item_requests::state)),
+                    item_requests::attempted_at.eq(excluded(item_requests::attempted_at)),
+                    item_requests::detail.eq(excluded(item_requests::detail)),
+                    item_requests::reference.eq(excluded(item_requests::reference)),
+                    item_requests::url.eq(excluded(item_requests::url)),
+                ))
+                .execute(tx)
+                .map_err(StoreError::new)?;
+            Ok(())
+        })
     }
 }

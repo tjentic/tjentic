@@ -14,6 +14,7 @@ class Watch:
     state: Path
     profile: Path
     listener: Path
+    config: Path
 
     def call(self, *args: str, capture: bool = False) -> str:
         result = subprocess.run(
@@ -42,6 +43,8 @@ class Watch:
             str(directory),
             "--listener",
             str(self.listener),
+            "--config",
+            str(self.config),
         ]
         if session is not None:
             args.extend(["--session", str(session)])

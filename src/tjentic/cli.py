@@ -9,7 +9,7 @@ from importlib.metadata import version
 from pathlib import Path
 from uuid import UUID
 
-from tjentic import standards
+from tjentic import folders, standards
 from tjentic.errors import TjenticError
 from tjentic.hosts.host import Host
 from tjentic.hosts.terminal import NATIVE
@@ -69,7 +69,13 @@ def recover(
     if found.returncode:
         raise TjenticError(found.stderr.strip() or "Could not find the session.")
     host = Host(json.loads(found.stdout)["provider"])
-    watch = Watch(host, state, host.profile(environment), listener_path())
+    watch = Watch(
+        host,
+        state,
+        host.profile(environment),
+        listener_path(),
+        folders.config(environment),
+    )
     watch.call("ensure")
     command = (codex if host is Host.CODEX else None) or host.command()
     return NATIVE[host].launch(command, args.resume, environment, watch=watch)
@@ -89,9 +95,16 @@ def sessions(
     return subprocess.run(native, env=environment, check=False).returncode
 
 
-def items(operation: Sequence[str], state: Path, directory: Path) -> int:
+def items(operation: Sequence[str], state: Path, config: Path, directory: Path) -> int:
     """Create or resolve tracker items for the project containing `directory`."""
-    native = [str(listener_path()), "--state", str(state), "items", *operation]
+    native = [
+        str(listener_path()),
+        "--state",
+        str(state),
+        "items",
+        f"--config={config}",
+        *operation,
+    ]
     if operation[:1] == ["create"] and not any(
         word == "--directory" or word.startswith("--directory=") for word in operation
     ):
@@ -168,7 +181,8 @@ def main(
     store.add_argument("operation", nargs=argparse.REMAINDER)
     tracked = commands.add_parser(
         "item",
-        help="create a tracker item once in the tracker this project selects",
+        help="create a tracker item once in the tracker this project selects, or "
+        "approve an Azure DevOps server",
         add_help=False,
     )
     tracked.add_argument("operation", nargs=argparse.REMAINDER)
@@ -231,13 +245,10 @@ def main(
         if args.command == "plugins":
             standards.run(args, Path.cwd(), os.environ)
             return 0
-        if os.name == "nt":
-            state = os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local"
-            config = os.environ.get("APPDATA") or Path.home() / "AppData/Roaming"
-        else:
-            state = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state"
-            config = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
-        workflow_state = _product_file(Path(state), "workflows.sqlite3").parent
+        config = folders.config(os.environ)
+        workflow_state = _product_file(
+            folders.state(os.environ), "workflows.sqlite3"
+        ).parent
         if args.command in {"codex", "claude", "watch"}:
             owner = None
             if args.command == "watch":
@@ -254,7 +265,11 @@ def main(
                 host = Host(args.command)
             workflow_state.mkdir(mode=0o700, parents=True, exist_ok=True)
             watch = Watch(
-                host, workflow_state, host.profile(os.environ), listener_path()
+                host,
+                workflow_state,
+                host.profile(os.environ),
+                listener_path(),
+                config,
             )
             watch.call("ensure")
             if owner is not None:
@@ -280,7 +295,7 @@ def main(
 
             from tjentic.workflows.runner import workflow
 
-            lanes = _product_file(Path(config), "lanes.toml")
+            lanes = _product_file(config.parent, "lanes.toml")
             try:
                 if args.command == "handoff":
                     from tjentic.terminal import Kitty
@@ -348,7 +363,7 @@ def main(
         if args.command == "sessions":
             return sessions(args.operation, codex_command, workflow_state, os.environ)
         if args.command == "item":
-            return items(args.operation, workflow_state, Path.cwd())
+            return items(args.operation, workflow_state, config, Path.cwd())
         return recover(args, codex_command, workflow_state, os.environ)
     except (OSError, TjenticError) as error:
         print(f"tj: {_display(str(error))}", file=sys.stderr)

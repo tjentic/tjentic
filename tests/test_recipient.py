@@ -28,7 +28,9 @@ from tjentic.watch.native import Watch
 
 state, history, session, record, *assignment = sys.argv[1:]
 host = Host(os.environ["TJ_HOST"])
-watch = Watch(host, Path(state), host.profile(os.environ), listener_path())
+watch = Watch(
+    host, Path(state), host.profile(os.environ), listener_path(), Path(state)
+)
 try:
     with lease(watch, UUID(session), os.environ, directory=Path.cwd()):
         sys.exit("duplicate launch succeeded")

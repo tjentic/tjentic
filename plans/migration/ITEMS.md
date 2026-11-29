@@ -51,7 +51,11 @@ TJ checks these conditions before recording or sending a create request.
 
 These checks guard a send. They run for a new request and for one that will be sent again after a refusal. A request already past its send skips them, so repeating a created request returns its recorded item without the network, a credential or the parent.
 
-TJ Agents folded a parent from another provider into the description. TJentic rejects it before creation. GitHub accepts a parent in another repository under the same owner. For a custom Azure collection, the operator authorizes the exact URL independently of the checkout. [Azure Boards organizations and credentials](../../docs/items/azure.md)
+TJ Agents folded a parent from another provider into the description. TJentic rejects it before creation. GitHub accepts a parent in another repository under the same owner. For an Azure DevOps Server collection, the user approves the exact URL once in their own TJ configuration (`tj item allow URL`), never in the checkout. [Azure Boards organizations and credentials](../../docs/items/azure.md)
+
+### Approved Azure servers
+
+The tracker file names its collection URL whether it is committed or excluded from Git, so a cloned repository could otherwise send the user's Azure credential to any server. [PR #13](https://github.com/tjentic/tjentic/pull/13) required an environment variable naming the one allowed URL. That allowed only one server at a time, Codex dropped it unless allow-listed, and the URL had to be repeated outside the project. TJ now keeps a list of approved collections in `azure.toml` in the user's TJ configuration folder, never in a checkout. `tj item allow URL` adds one. An unapproved server is refused before anything is recorded or sent, and the error names that command. `tj` passes the configuration folder to the listener and to both hosts' item tool as `--config`, so no host has to forward another variable. URLs are compared after the same normalisation as the selection, and only HTTPS or HTTP loopback URLs are accepted. The repository chooses the URL, and the error prints it inside a command, so only URLs made of letters, digits, `-._~:/[]` and one %-escape can be approved, and the command quotes the URL. Other characters could make the suggested command run something else in bash, PowerShell or cmd. Unquoted, bash could match `[...]` against files; cmd expands `%NAME%` even inside quotes, so a second `%` is refused. Approvals wait on a lock and replace the file in one step, so two approvals made at once both stay. The list is read only for a server that needs approval, so a damaged file never blocks Azure DevOps Services.
 
 ## Request identity and retries
 
@@ -82,7 +86,7 @@ The domain takes time and adapters as arguments. Each tracker owns its API, requ
 | `listener/src/cli/items.rs` | `tj-listener items create|resolve`, JSON output and guidance |
 | `src/tjentic/tracker.py`, `watch/tools.py`, `cli.py` | `tj item`, and the `create_item` tool both hosts load |
 
-Codex gives the tool server only allow-listed environment variables, including `AZURE_DEVOPS_EXT_PAT`, `AZURE_CONFIG_DIR` and the independently authorized `TJ_AZURE_DEVOPS_ORGANIZATION_URL`. It also allows the tool 300 seconds instead of Codex's default 60, because a create can wait for another caller's create and then for its own tracker requests. Claude passes its environment through.
+Codex gives the tool server only allow-listed environment variables, including `AZURE_DEVOPS_EXT_PAT` and `AZURE_CONFIG_DIR`. TJ passes its configuration folder, which holds the approved Azure DevOps servers, as an argument, as it does the state folder. It also allows the tool 300 seconds instead of Codex's default 60, because a create can wait for another caller's create and then for its own tracker requests. Claude passes its environment through.
 
 ## Differences from TJ Agents
 
@@ -119,7 +123,7 @@ See the PR description for the final revision. Every run used isolated state and
 
 ### Installed wheel and native tools
 
-On Linux, Claude Code 2.1.332 and Codex 0.172.0 each called the injected `create_item` twice against each tracker. A scripted loopback model drove the actual terminals. The GitHub fixture recorded its `gh api` requests and the Azure fixture served its REST API at an independently authorized loopback URL. Across eight native tool calls the fixtures counted four create POSTs. In each host/tracker pair, the second call returned `recorded` with the first call’s request UUID and scoped item reference.
+On Linux, Claude Code 2.1.332 and Codex 0.172.0 each called the injected `create_item` twice against each tracker. A scripted loopback model drove the actual terminals. The GitHub fixture recorded its `gh api` requests and the Azure fixture served its REST API at a loopback URL approved with `tj item allow`. Across eight native tool calls the fixtures counted four create POSTs. In each host/tracker pair, the second call returned `recorded` with the first call’s request UUID and scoped item reference.
 
 The installed store and recovery checks separately verified both hosts could resume an exact session UUID in its recorded worktree with TJ identity and selected standards, including sessions originally opened natively. [Recovery evidence](STORE.md#installed-acceptance)
 

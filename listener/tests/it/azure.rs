@@ -18,7 +18,7 @@ use diesel::{Connection, RunQueryDsl, dsl, sql_types::BigInt, sqlite::SqliteConn
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tj_listener::{
-    azure::{Boards, Credential, Field, Settings},
+    azure::{Boards, Credential, Field, Settings, servers::Server},
     domain::{
         item::{
             Draft, FieldName, Progress, Title,
@@ -408,7 +408,7 @@ impl Harness {
                 }],
             },
             Credential::Pat(PAT.to_owned()),
-            Some(&organization_url),
+            || Ok(vec![Server::parse(&organization_url).unwrap()]),
         )
         .unwrap();
         let state = tempfile::tempdir().unwrap();
@@ -809,7 +809,7 @@ fn main() {
 "#;
 
 #[test]
-fn a_missing_azure_credential_is_reported_before_anything_is_recorded_or_sent() {
+fn an_unapproved_server_is_refused_and_an_approved_one_still_needs_a_credential() {
     let root = tempfile::tempdir().unwrap();
     let bin = root.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
@@ -847,29 +847,59 @@ fn a_missing_azure_credential_is_reported_before_anything_is_recorded_or_sent() 
     )
     .unwrap();
     let state = root.path().join("state");
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_tj-listener"))
-        .arg("--state")
-        .arg(&state)
-        .args([
-            "items",
-            "create",
-            "--title",
-            "Rotate the key",
-            "--directory",
-        ])
-        .arg(&checkout)
-        .env("PATH", {
-            let mut path = vec![bin.clone()];
-            path.extend(std::env::split_paths(
-                &std::env::var_os("PATH").unwrap_or_default(),
-            ));
-            std::env::join_paths(path).unwrap()
-        })
-        .env("TJ_AZURE_DEVOPS_ORGANIZATION_URL", url)
-        .env_remove("AZURE_DEVOPS_EXT_PAT")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .unwrap();
+    let config = root.path().join("config");
+    let listener = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_tj-listener"))
+            .arg("--state")
+            .arg(&state)
+            .arg("items")
+            .arg("--config")
+            .arg(&config)
+            .args(args)
+            .env("PATH", {
+                let mut path = vec![bin.clone()];
+                path.extend(std::env::split_paths(
+                    &std::env::var_os("PATH").unwrap_or_default(),
+                ));
+                std::env::join_paths(path).unwrap()
+            })
+            .env_remove("AZURE_DEVOPS_EXT_PAT")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let directory = checkout.to_str().unwrap();
+    let create = [
+        "create",
+        "--title",
+        "Rotate the key",
+        "--directory",
+        directory,
+    ];
+    // The project names a server the user has not approved: refused before anything else.
+    let refused = listener(&create);
+    let error = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success(), "{error}");
+    assert!(
+        error.contains(&format!("run `tj item allow \"{url}\"` once")),
+        "{error}"
+    );
+    assert!(!state.join("workflows.sqlite3").exists());
+    let allowed = listener(&["allow", &format!("{url}/")]);
+    assert!(
+        allowed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&allowed.stderr)
+    );
+    let approval: serde_json::Value = serde_json::from_slice(&allowed.stdout).unwrap();
+    assert_eq!(approval["approved"], url);
+    assert!(
+        std::fs::read_to_string(config.join("azure.toml"))
+            .unwrap()
+            .contains(&format!("\"{url}\"")),
+    );
+    // Approved, the request goes on to need a credential.
+    let output = listener(&create);
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{error}");
     assert!(

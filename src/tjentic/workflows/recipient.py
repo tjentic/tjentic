@@ -9,7 +9,7 @@ from functools import partial
 from pathlib import Path
 from uuid import UUID
 
-from tjentic import standards
+from tjentic import folders, standards
 from tjentic.errors import TjenticError
 from tjentic.hosts.host import Host
 from tjentic.hosts.terminal import NATIVE
@@ -68,7 +68,11 @@ def run(
         env = native.recipient_environment(environment, receiver)
         try:
             watch = Watch(
-                provider, state, provider.profile(environment), listener_path()
+                provider,
+                state,
+                provider.profile(environment),
+                listener_path(),
+                folders.config(environment),
             )
             watch.call("ensure")
             with lease(watch, receiver, env, directory=directory) as held:

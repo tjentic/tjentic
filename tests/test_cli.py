@@ -560,3 +560,16 @@ def test_item_create_reports_a_missing_selection_from_the_current_directory(
     assert ".tjentic" in error
     state = private_state / "xdg_state_home" / "tjentic"
     assert not (state / "workflows.sqlite3").exists()
+
+
+def test_item_allow_approves_a_server_in_the_users_configuration(
+    private_state: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["item", "allow", "https://boards.example/tfs/Contoso/"]) == 0
+    approved = json.loads(capfd.readouterr().out)
+    assert approved["approved"] == "https://boards.example/tfs/Contoso"
+    base = "appdata" if os.name == "nt" else "xdg_config_home"
+    settings = private_state / base / "tjentic" / "azure.toml"
+    assert '"https://boards.example/tfs/Contoso"' in settings.read_text(
+        encoding="utf-8"
+    )

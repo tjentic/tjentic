@@ -28,7 +28,7 @@ values = ["TechOps", "Product"]
 
 A tracker accepts new items only with `create = "allow"`. Declare under `fields` any field your Azure Boards process requires. Each new item must then supply it, and TJ checks the value against `values` when you list them. If you list several trackers, add `default = "NAME"` or choose one with `--tracker NAME`.
 
-GitHub Issues uses your signed-in `gh`. Azure Boards uses `AZURE_DEVOPS_EXT_PAT` or the signed-in Azure CLI. For a custom Azure collection, set `TJ_AZURE_DEVOPS_ORGANIZATION_URL` independently to the collection URL selected in the project. [Azure Boards organizations and credentials](azure.md)
+GitHub Issues uses your signed-in `gh`. Azure Boards uses `AZURE_DEVOPS_EXT_PAT` or the signed-in Azure CLI. Before using an Azure DevOps Server collection, approve it once with `tj item allow URL`. [Azure Boards organizations and credentials](azure.md)
 
 ## Create an item
 

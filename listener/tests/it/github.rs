@@ -72,6 +72,8 @@ impl Project {
             .arg("--state")
             .arg(self.root.path().join("state"))
             .arg("items")
+            .arg("--config")
+            .arg(self.root.path().join("config"))
             .args(args)
             .env("PATH", env::join_paths(path).unwrap())
             .stdin(Stdio::null());

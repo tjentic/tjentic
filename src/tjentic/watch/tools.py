@@ -63,7 +63,7 @@ def response(
                     raise TjenticError("Unknown TJ tool or invalid arguments.")
                 if name == tracker.CREATE_TOOL["name"]:
                     # An item needs no session; the project selects its tracker.
-                    text = tracker.create(watch.listener, watch.state, directory, args)
+                    text = tracker.create(watch, directory, args)
                     content = [{"type": "text", "text": text}]
                     return {
                         **envelope,
@@ -102,12 +102,13 @@ def main() -> None:
     parser.add_argument("--state", type=Path, required=True)
     parser.add_argument("--profile", type=Path, required=True)
     parser.add_argument("--listener", type=Path, required=True)
+    parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--directory", type=Path, required=True)
     parser.add_argument("--session", type=UUID)
     args = parser.parse_args()
     if args.host == Host.CLAUDE and args.session is None:
         parser.error("Claude requires its launch session ID")
-    watch = Watch(args.host, args.state, args.profile, args.listener)
+    watch = Watch(args.host, args.state, args.profile, args.listener, args.config)
     for line in sys.stdin:
         try:
             message = json.loads(line)

@@ -98,6 +98,12 @@ def plain(
         "--title",
         "Plain Azure",
     ]
+    # The project names a server the user has not approved yet.
+    unapproved = run(project, env, *args, check=False)
+    assert unapproved.returncode, unapproved
+    assert f'tj item allow "{boards.collection}"' in unapproved.stderr, unapproved
+    assert boards.requests == 0
+    run(project, env, "tj", "item", "allow", boards.collection)
     for expected in ("created", "recorded"):
         check(
             record(run(project, env, *args).stdout),
@@ -106,7 +112,8 @@ def plain(
             request,
         )
     print(
-        "Plain tj item resolved a lost GitHub reply and created one Azure item",
+        "Plain tj item resolved a lost GitHub reply, refused an unapproved Azure "
+        "server and created one Azure item once it was approved",
         flush=True,
     )
 
@@ -180,7 +187,6 @@ def verify(temp: Path, search_path: str, model: Model, boards: Boards) -> None:
         "GIT_CONFIG_NOSYSTEM": "1",
         "GH_TOKEN": PAT,
         "AZURE_DEVOPS_EXT_PAT": PAT,
-        "TJ_AZURE_DEVOPS_ORGANIZATION_URL": boards.collection,
     }
     # Fail locally if the tool dropped the explicitly supplied Azure credential.
     write(fixture / "az", "#!/bin/sh\nexit 1\n")

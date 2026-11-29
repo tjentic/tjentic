@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from uuid import UUID, uuid4
 
+from tjentic import folders
 from tjentic.errors import TjenticError
 from tjentic.hosts.host import Host
 from tjentic.hosts.terminal import NATIVE
@@ -228,7 +229,13 @@ async def open_recipient(
         f"TJ handoff {identity}\nItem: {name}\nWorktree: {root}\n\n"
         f"Assignment:\n{request['next_action']}"
     )
-    watch = Watch(host, state, host.profile(environment), listener_path())
+    watch = Watch(
+        host,
+        state,
+        host.profile(environment),
+        listener_path(),
+        folders.config(environment),
+    )
     launch = await NATIVE[host].recipient(
         command,
         root,

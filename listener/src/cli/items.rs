@@ -8,7 +8,10 @@ use chrono::{DateTime, Utc};
 use clap::{Args, Subcommand};
 use serde_json::{Value, json};
 use tj_listener::{
-    azure::{self, Boards},
+    azure::{
+        self, Boards,
+        servers::{Approvals, Server},
+    },
     domain::{
         item::{
             Created, Draft, FieldName, Progress, Request, RequestId, Title,
@@ -21,6 +24,17 @@ use tj_listener::{
     project::{self, Destination},
     sqlite::Store,
 };
+
+/// Item commands, with the user's TJ configuration folder.
+#[derive(Args)]
+pub(crate) struct Items {
+    /// TJ's configuration folder, holding the approved Azure DevOps servers in `azure.toml`
+    /// (`tj` passes it).
+    #[arg(long)]
+    config: PathBuf,
+    #[command(subcommand)]
+    command: Command,
+}
 
 #[derive(Args)]
 pub(crate) struct Description {
@@ -75,6 +89,11 @@ pub(crate) enum Command {
         #[arg(long)]
         parent: Option<String>,
     },
+    /// Approve an Azure DevOps Server collection to receive your Azure credential.
+    Allow {
+        /// The collection URL, as a project's tracker `url` names it.
+        url: String,
+    },
     /// Record what inspecting the tracker established about an unresolved request.
     Resolve {
         /// The unresolved request's id, as the failed create reported it.
@@ -86,14 +105,6 @@ pub(crate) enum Command {
         #[arg(long)]
         absent: bool,
     },
-}
-
-/// Credentials the entry point read from the environment.
-pub(crate) struct Credentials {
-    /// A custom Azure collection explicitly trusted by the operator.
-    pub(crate) organization_url: Option<String>,
-    /// An Azure DevOps personal access token (`AZURE_DEVOPS_EXT_PAT`).
-    pub(crate) azure_pat: Option<String>,
 }
 
 fn field(text: &str) -> Result<(FieldName, String)> {
@@ -179,10 +190,11 @@ fn create<T: Tracker>(
 
 pub(crate) fn run(
     state: &Path,
-    command: Command,
-    credentials: Credentials,
+    Items { config, command }: Items,
+    credential: azure::Credential,
     clock: &dyn Fn() -> DateTime<Utc>,
 ) -> Result<()> {
+    let approvals = Approvals::in_config(&config);
     let output = match command {
         Command::Create {
             directory,
@@ -223,15 +235,7 @@ pub(crate) fn run(
                     )?
                 }
                 project::Tracker::Azure(settings) => {
-                    let credential = match credentials.azure_pat {
-                        Some(pat) => azure::Credential::Pat(pat),
-                        None => azure::Credential::AzureCli,
-                    };
-                    let boards = Boards::new(
-                        settings,
-                        credential,
-                        credentials.organization_url.as_deref(),
-                    )?;
+                    let boards = Boards::new(settings, credential, || approvals.servers())?;
                     let draft = draft(boards.destination().tracker())?;
                     create(
                         &mut Store::open(state)?,
@@ -243,6 +247,11 @@ pub(crate) fn run(
                     )?
                 }
             }
+        }
+        Command::Allow { url } => {
+            let server = Server::parse(&url)?;
+            approvals.approve(&server)?;
+            json!({ "approved": server.url(), "file": approvals.file().display().to_string() })
         }
         Command::Resolve {
             request,

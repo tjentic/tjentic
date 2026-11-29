@@ -51,10 +51,7 @@ impl Client {
     /// Query the tracker issue and validate the complete first page of closing links.
     pub fn read(&self, issue: &IssueRef) -> Result<Links, ReadError> {
         let output = Command::new("gh")
-            .env(
-                "GH_REPO",
-                format!("github.com/{}/{}", issue.owner(), issue.repo()),
-            )
+            .env("GH_REPO", format!("github.com/{}", issue.repository()))
             .args([
                 "api",
                 "--hostname",
@@ -63,9 +60,9 @@ impl Client {
                 "-f",
                 &format!("query={QUERY}"),
                 "-f",
-                &format!("owner={}", issue.owner()),
+                &format!("owner={}", issue.repository().owner()),
                 "-f",
-                &format!("repo={}", issue.repo()),
+                &format!("repo={}", issue.repository().name()),
                 "-F",
                 &format!("number={}", issue.number()),
             ])

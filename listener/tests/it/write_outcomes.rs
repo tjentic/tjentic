@@ -46,7 +46,7 @@ impl Tracker for LostReply {
         if posts == 0 {
             Err(SendError::Unknown {
                 tracker: "board",
-                message: "connection closed after POST".into(),
+                source: "connection closed after POST".into(),
             })
         } else {
             Ok(item("second-post"))
@@ -77,10 +77,10 @@ fn a_single_identical_issue_remains_a_candidate_until_the_actual_item_is_identif
     let actual = item("our-issue");
     let tracker = LostReply::new(vec![other.clone()]);
     let mut store = Store::open(state.path()).unwrap();
-    let error = service::create(&mut store, &tracker, draft(), None, &Utc::now).unwrap_err();
+    let error = service::create(&mut store, &tracker, draft(), None, Utc::now).unwrap_err();
     let CreateError::Unresolved {
         request,
-        reason: Unresolved::Inspect { candidates, .. },
+        unresolved: Unresolved { candidates, .. },
     } = error
     else {
         panic!("expected a request to inspect the tracker, got {error}");
@@ -93,7 +93,7 @@ fn a_single_identical_issue_remains_a_candidate_until_the_actual_item_is_identif
     assert_eq!(pending.len(), 1);
     assert!(matches!(pending[0].progress(), Progress::Attempted { .. }));
     service::resolve(&mut store, request, Resolution::Created(actual.clone())).unwrap();
-    let outcome = service::create(&mut store, &tracker, draft(), None, &Utc::now).unwrap();
+    let outcome = service::create(&mut store, &tracker, draft(), None, Utc::now).unwrap();
     assert_eq!(outcome.source, Source::Recorded);
     assert_eq!(outcome.request.progress().item(), Some(&actual));
     assert_eq!(tracker.posts.get(), 1);
@@ -105,15 +105,15 @@ fn an_absent_search_result_never_authorizes_a_second_post_after_restart() {
     let tracker = LostReply::new(vec![]);
     let start = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
     let mut original = Store::open(state.path()).unwrap();
-    assert!(service::create(&mut original, &tracker, draft(), None, &|| start).is_err());
+    assert!(service::create(&mut original, &tracker, draft(), None, || start).is_err());
     drop(original);
 
     let mut restarted = Store::open(state.path()).unwrap();
     let later = || start + TimeDelta::days(30);
-    let error = service::create(&mut restarted, &tracker, draft(), None, &later).unwrap_err();
+    let error = service::create(&mut restarted, &tracker, draft(), None, later).unwrap_err();
     let CreateError::Unresolved {
         request,
-        reason: Unresolved::Inspect { candidates, .. },
+        unresolved: Unresolved { candidates, .. },
     } = error
     else {
         panic!("expected the first POST to remain unresolved, got {error}");
@@ -122,7 +122,7 @@ fn an_absent_search_result_never_authorizes_a_second_post_after_restart() {
     assert_eq!(tracker.posts.get(), 1);
 
     service::resolve(&mut restarted, request, Resolution::Absent).unwrap();
-    let outcome = service::create(&mut restarted, &tracker, draft(), None, &later).unwrap();
+    let outcome = service::create(&mut restarted, &tracker, draft(), None, later).unwrap();
     assert_eq!(outcome.source, Source::Created);
     assert_eq!(tracker.posts.get(), 2);
 }

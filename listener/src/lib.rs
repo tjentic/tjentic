@@ -7,6 +7,8 @@ pub mod azure;
 mod child;
 /// Values and transitions shared by the native adapters.
 pub mod domain;
+/// One-line excerpts of text another program wrote, for error messages.
+mod excerpt;
 /// GitHub's closing pull-request links.
 pub mod github;
 /// Saved native conversations.

@@ -22,7 +22,7 @@ use tj_listener::{
     domain::{
         item::{
             Draft, FieldName, Progress, Title,
-            ports::{CheckError, SendError, Tracker},
+            ports::{CheckError, NotCreated, Tracker},
             service::{self, CreateError, Outcome, Resolution, SKEW, Source, Unresolved},
         },
         tracker::Reference,
@@ -40,6 +40,8 @@ enum Plan {
     Reply(u16, &'static str),
     /// Create the item, then close the connection without replying.
     CreateThenDrop,
+    /// Redirect to this path, changing nothing.
+    Redirect(&'static str),
 }
 
 struct Work {
@@ -273,6 +275,13 @@ fn serve(stream: &TcpStream, state: &Mutex<State>, port: u16) {
             if let Some(Plan::Reply(status, body)) = plan {
                 return reply(stream, status, body);
             }
+            if let Some(Plan::Redirect(path)) = plan {
+                let text = format!(
+                    "HTTP/1.1 307 Fake\r\nLocation: {path}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                drop((&*stream).write_all(text.as_bytes()));
+                return;
+            }
             let title = seen
                 .ops()
                 .into_iter()
@@ -395,18 +404,22 @@ impl Harness {
         let fake = Fake::start();
         let organization_url = format!("http://127.0.0.1:{}/contoso", fake.port);
         let boards = Boards::new(
-            Settings {
-                organization: "contoso".to_owned(),
-                project: "Web App".to_owned(),
-                work_item_type: "Task".to_owned(),
-                area_path: Some("Web App\\Ops".to_owned()),
-                url: Some(organization_url.clone()),
-                fields: vec![Field {
-                    name: FieldName::parse("attribution").unwrap(),
-                    path: "Custom.Attribution".to_owned(),
-                    values: vec!["TechOps".to_owned(), "Platform".to_owned()],
-                }],
-            },
+            Settings::new(
+                "contoso".to_owned(),
+                "Web App".to_owned(),
+                "Task".to_owned(),
+                Some("Web App\\Ops".to_owned()),
+                Some(organization_url.clone()),
+                vec![
+                    Field::new(
+                        FieldName::parse("attribution").unwrap(),
+                        "Custom.Attribution".to_owned(),
+                        vec!["TechOps".to_owned(), "Platform".to_owned()],
+                    )
+                    .unwrap(),
+                ],
+            )
+            .unwrap(),
             Credential::Pat(PAT.to_owned()),
             || Ok(vec![Server::parse(&organization_url).unwrap()]),
         )
@@ -431,7 +444,7 @@ impl Harness {
 
     fn create(&mut self, draft: Draft) -> Result<Outcome, CreateError> {
         let now = &self.now;
-        service::create(&mut self.store, &self.boards, draft, None, &|| now.get())
+        service::create(&mut self.store, &self.boards, draft, None, || now.get())
     }
 }
 
@@ -520,7 +533,7 @@ fn a_missing_required_field_is_refused_before_any_request() {
         let CreateError::Check(CheckError::Missing { usage, .. }) = error else {
             panic!("expected a missing field, got {error}");
         };
-        assert_eq!(usage, ["--field attribution=<TechOps|Platform>"]);
+        assert_eq!(usage, ["attribution=<TechOps|Platform>"]);
     }
     assert!(matches!(
         h.create(draft(&[("attribution", "TechOps"), ("area", "x")], None)),
@@ -541,12 +554,13 @@ fn a_rejected_credential_creates_nothing_and_a_retry_succeeds() {
     for _ in 0..2 {
         let error = h.create(good(None)).unwrap_err();
         let CreateError::NotCreated {
-            source: SendError::Denied { message, .. },
+            source: NotCreated::Denied { source, .. },
             ..
         } = error
         else {
             panic!("expected a denied write, got {error}");
         };
+        let message = source.to_string();
         assert!(
             message.contains("401") || message.contains("sign-in"),
             "{message}"
@@ -568,12 +582,13 @@ fn a_rule_error_is_refused_with_the_trackers_words() {
     ));
     let error = h.create(good(None)).unwrap_err();
     let CreateError::NotCreated {
-        source: SendError::Refused { message, .. },
+        source: NotCreated::Refused { source, .. },
         ..
     } = error
     else {
         panic!("expected a refusal, got {error}");
     };
+    let message = source.to_string();
     assert!(
         message.contains("TF401320") && message.contains("Custom.Attribution"),
         "{message}"
@@ -591,7 +606,7 @@ fn a_lost_reply_reports_the_azure_item_for_explicit_resolution() {
     let error = h.create(good(None)).unwrap_err();
     let CreateError::Unresolved {
         request,
-        reason: Unresolved::Inspect { candidates, .. },
+        unresolved: Unresolved { candidates, .. },
     } = error
     else {
         panic!("expected the Azure item as a candidate, got {error}");
@@ -655,8 +670,8 @@ fn an_azure_server_error_stays_unresolved_until_absence_is_confirmed() {
     let error = h.create(good(None)).unwrap_err();
     let CreateError::Unresolved {
         request,
-        reason:
-            Unresolved::Inspect {
+        unresolved:
+            Unresolved {
                 attempted,
                 candidates,
                 ..
@@ -743,7 +758,10 @@ fn a_failed_parent_link_is_retried_without_creating_again() {
         .boards
         .link_parent(&child, &Reference::parse(&h.reference(98), None).unwrap())
         .unwrap_err();
-    assert!(error.message.contains("different parent"), "{error}");
+    assert!(
+        error.source.to_string().contains("different parent"),
+        "{error}"
+    );
     assert_eq!(h.fake.patches(), 2);
 
     // Repeating the whole request neither creates nor links.
@@ -914,4 +932,28 @@ fn an_unapproved_server_is_refused_and_an_approved_one_still_needs_a_credential(
         .get_result(&mut db)
         .unwrap();
     assert_eq!(recorded, 0);
+}
+
+#[test]
+fn a_redirect_is_not_followed_with_the_credential() {
+    let mut h = Harness::new();
+    h.fake
+        .plan_create(Plan::Redirect("/moved/_apis/wit/workitems"));
+    let error = h.create(good(None)).unwrap_err();
+    let CreateError::Unresolved { unresolved, .. } = &error else {
+        panic!("expected an unresolved request, got {error}");
+    };
+    // A redirected create may have been acted on, so the request waits for resolution.
+    let detail = unresolved.detail.as_deref().unwrap_or_default();
+    assert!(detail.contains("redirected away from the API"), "{detail}");
+    assert!(matches!(unresolved.candidates.as_slice(), []));
+    assert_eq!(h.fake.creates(), 1);
+    assert!(
+        h.fake
+            .requests()
+            .iter()
+            .all(|seen| !seen.target.starts_with("/moved")),
+        "the redirect was followed"
+    );
+    assert_clean(&h.fake);
 }

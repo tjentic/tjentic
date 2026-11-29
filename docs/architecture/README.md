@@ -25,7 +25,7 @@ flowchart TB
         CT -->|2 your turns, relayed| XD
         XD <-->|3 app-server JSON-RPC| CA
         CD <-->|4 stream-json control| CH
-        CD -->|5 launch settings only| CS
+        CD -->|5 launch settings, then notices| CS
         XD & CD <-->|6 tool calls, turn events, reloads| Harness
     end
     Runtime -->|7 asks whether a branch moved| Pub[Standards publishers]:::outside
@@ -41,7 +41,7 @@ flowchart TB
 | 2 | Codex's terminal talks to its app-server only through TJ's relay, which adds TJ's tools and standards ([relay decision](#41-relay-codexs-terminal)). |
 | 3 | The Codex driver controls the app-server over its JSON-RPC protocol, typed from the pinned version ([Codex driver](#32-codex-driver)). |
 | 4 | The Claude driver controls a headless Claude Code with stream-json control messages: every subagent now, and your main conversation once TJ's view is ready ([Claude driver](#33-claude-driver)). |
-| 5 | While Claude's own screen shows your main conversation, TJ can set it up only when it starts ([how Claude is shown](#42-how-claudes-conversation-is-shown)). |
+| 5 | While Claude's own screen shows your main conversation, TJ can set it up only when it starts. Afterwards only notices reach it, through TJ's monitor plugin ([how Claude is shown](#42-how-claudes-conversation-is-shown)). |
 | 6 | Drivers hand the harness every tool call and turn event, and the harness tells drivers to reload, deliver a message or start a subagent. |
 | 7 | The background runtime asks GitHub, every few seconds, whether a selected publisher's default branch moved ([live updates](#34-live-updates-and-pins)). |
 | 8 | TJ opens and merges pin updates with your own `gh`, waits on pull requests and creates tracker items. |
@@ -76,6 +76,7 @@ TJ is several ordinary programs (processes) on your machine. Each one has one jo
 | `tj runtime` (the **background runtime**) | The first session process, when none is running | No session is open and no pull-request wait remains | The change feed, publisher copies, pin updates, pull-request waits and messages between sessions |
 | `tj mcp` | Claude's own screen, or a Codex app-server resuming an older thread | Its client ends | A small bridge serving TJ's tools over MCP and forwarding each call to the session process |
 | `tj acp` | The ACP client `tj open` starts | You close that view | One headless Claude subagent, shown to the ACP client |
+| `tj watch` (the monitor) | Claude's own screen, as a plugin monitor | The screen closes | Notices into Claude's screen, until TJ's view replaces it |
 | Claude Code and Codex | The session process, each in a process group of its own | Their session process ends | Unchanged client behaviour |
 
 ```mermaid
@@ -201,7 +202,7 @@ A subagent's life is a state enum, as the [domain-design standard](https://githu
 ```mermaid
 stateDiagram-v2
     [*] --> Running: delegate
-    Running --> Running: send_message steers the turn
+    Running --> Running: send_message
     Running --> Idle: turn ends, or interrupt_agent
     Idle --> Running: followup_task or send_message
     Running --> Closed: close_agent interrupts first
@@ -210,11 +211,12 @@ stateDiagram-v2
     Idle --> Failed: client exits
     Closed --> Idle: resume_agent
     Failed --> Idle: resume_agent
+    Failed --> Closed: close_agent
 ```
 
 The port traits below are sketches for reading, not final code. Rust allows `async fn` in a trait, and generics pick the implementation at compile time.
 
-Both the session process and the runtime run tokio's single-threaded runtime, so these futures never cross threads. You won't meet `Send` bounds or `Arc<Mutex<…>>` in TJ's code.
+Both the session process and the runtime run tokio's single-threaded runtime, so TJ's own futures never cross threads and its domain needs no `Send` bounds or `Arc<Mutex<…>>`. Where a library such as `rmcp` asks for `Send`, its adapter meets that at the edge.
 
 Domain values and their transitions are plain synchronous Rust. A use case in `service.rs` is `async` only because it awaits a port; it does no I/O itself.
 
@@ -257,7 +259,7 @@ Every general-purpose need is met by a maintained crate or an established tool, 
 | WebSocket for the relay | `tokio-tungstenite` | `async-tungstenite` (219), `fastwebsockets` (63), `tokio-websockets` (51) | 0.30.0, 4,089 dependents |
 | Local socket on Linux and Windows | `interprocess` | `parity-tokio-ipc` (no release since 2021), `tipsy` (1 dependent) | 2.4.10, 302 dependents |
 | Process groups and job objects | `process-wrap` | `command-group`, the same authors' predecessor, no release since 2023 | 11.0.0, 147 dependents |
-| Codex wire types | Generated from the pinned schema with `typify`, see [Codex wire types](#7-open-questions) | OpenAI's `codex-app-server-protocol` as a Git dependency at `3d86e43` failed to build: it needs forks of six crates that Codex's own workspace patches in. `codex-codes` 0.169.15 (29 Nov 2026, 1 dependent) tracks an older Codex. | `typify` 0.10.2, 292 dependents; not yet tried on this schema |
+| Codex wire types | Generated from the pinned schema with `typify`, see [Codex wire types](#7-open-questions) | OpenAI's `codex-app-server-protocol` as a Git dependency at `3d86e43` failed to resolve: its `codex-api` dependency needs a `tokio-tungstenite` feature only Codex's fork has, and Codex's workspace patches six crates with forks. `codex-codes` 0.169.15 (29 Nov 2026, 1 dependent) tracks an older Codex. | `typify` 0.10.2, 292 dependents; not yet tried on this schema |
 | JSON-RPC framing | Codex's own message types, from the schema | `jsonrpsee` 0.26.2 (272): built for JSON-RPC 2.0 messages, which carry a `jsonrpc` field Codex leaves out ✔. The relay must also pass on messages it doesn't read. | — |
 | Claude wire types | `claude-codes`, see [Claude wire types](#7-open-questions) | `claude-agent-sdk` 0.1.1 (Sep 2025, 1 dependent; the repository it names is gone), `claude-agent-sdk-rs` 0.6.4 (Feb 2026, 4), `cc-sdk` 0.8.1 (Apr 2026, 3). None tracks a recent Claude Code. | 2.1.333 (25 Nov 2026), 1 dependent |
 | MCP server for TJ's tools | `rmcp`, the official SDK | `rust-mcp-sdk` 2.0.1 (56), `mcp-sdk-rs` 0.3.4 (2025, 1) | 3.12.0, 2,659 dependents |
@@ -273,10 +275,10 @@ The listener's store stays. It uses one SQLite database, a busy timeout and imme
 
 | Change | Design |
 | --- | --- |
-| New tables | `reports`, `children` (each subagent and its state), `loaded` (each session's revision of each plugin), `pin_updates` (repository, plugin, revision, pull request, state), and `messages` with `receipts` |
+| New tables | `reports`, `children` (each subagent and its state), `threads` (each Codex thread and the tool set TJ gave it), `loaded` (each session's revision of each plugin), `pin_updates` (repository, plugin, revision, pull request, state), and `messages` with `receipts` |
 | Who migrates | Today the listener applies Python's `schema.sql` and its own numbered files under SQLite's `user_version` ([store record](../../plans/migration/STORE.md#diesel)). At cutover `tj` becomes the only runner: Python's files move into `tj/` and the `user_version` chain continues, as the [Diesel migrations convention](https://github.com/tjentic/rust-standards/blob/9b78177ffc0f7898dabef2f4817686fc1b65a6ec/plugins/diesel/standards/convention/migrations.md) asks when another runner already owns the history. |
-| Two processes starting at once | A process migrates inside an immediate transaction. One that finds the version already applied carries on, as the persistence convention's "concurrent first use" asks. |
-| Delivered once | A new revision or a message is a row. A session records a receipt when its driver has delivered it, and a reconnecting session receives only rows without its receipt. The listener's pull-request waits already work this way. |
+| Two processes starting at once | A process migrates inside an immediate transaction. If that fails because another process applied the same migration a moment earlier, it runs the migrations again and carries on, as the Diesel migrations convention asks. |
+| Delivery | A new revision or a message is a row. A session records a receipt when its driver has delivered it, and a reconnecting session receives only rows without its receipt. The listener's pull-request waits already work this way. Delivery is at least once: a crash between delivering and recording the receipt can repeat one notice, which is harmless, and nothing is lost. |
 
 ---
 
@@ -312,13 +314,13 @@ Both drivers implement `Driver`. The session loop never asks which client it has
 - It adds TJ's tools and the selected standards (`developerInstructions`) to the terminal's `thread/start` ✔. It keeps the terminal's own `codex_tui` tools rather than replacing them ✔.
 - It answers calls to TJ's tools itself and does not forward them. Codex sends a dynamic tool call to every subscribed connection and takes the first answer ✔, so forwarding would make TJ and the terminal race.
 
-The terminal also starts a hidden title thread ✔. The relay recognises the main thread by `threadSource: "user"`, a field Codex describes as an analytics label, so a test guards it ([step 3](#63-step-3-codex-driver-and-relay)).
+The terminal also starts a hidden title thread ✔. The relay recognises the main thread by `threadSource: "user"`, a field Codex describes as an analytics label, so a test guards it ([Codex driver step](#63-step-3-codex-driver-and-relay)).
 
 **Resuming.** A thread keeps the tools and developer instructions it started with ✔. A second app-server resumed a thread TJ had started, and the model's next request still carried both. The tool call reached the client that resumed it.
 
 `thread/resume` itself takes no tools, so some threads need TJ's tools another way. Examples are a session from before cutover and one from an older `tj`. For those, the session starts its app-server with an MCP server entry naming `tj mcp`, as today's launcher does.
 
-TJ's store records which tool set it gave each thread, so it knows which case applies.
+TJ's store records which tool set it gave each thread, so it knows which case applies. A session uses one route for all its threads, decided when it starts: if its main thread needs `tj mcp`, its subagents get TJ's tools that way too, so no thread sees a tool twice.
 
 **Typing.** `codex app-server generate-json-schema --experimental` prints the pinned version's protocol: 189 client methods for 0.172.0 ✔. `typify` turns it into `src/codex/protocol.rs`, which is committed so you can read it and see what changed on each upgrade. The generated file is exempt from the documentation and pedantic lints.
 
@@ -351,13 +353,17 @@ Then it sends `initialize`:
 - `appendSystemPrompt` carries the standards and TJ's instructions. It replaces any `--append-system-prompt` flag rather than adding to it, so the driver uses one or the other ✔.
 - `sdkMcpServers` declares TJ's tools. Claude asks for each call with a `can_use_tool` control request, then sends the MCP call as `mcp_message`, and TJ's answer reaches the model as a tool result ✔. The tools are deferred: the model finds them by name and loads them on first use ✔.
 
-**Spawning paths.** The headless tool list includes `Task` (the Agent tool), `Workflow` and `Skill` ✔. `Agent` and `Workflow` can start work on another model, so both are disallowed. A skill can also run in a subagent of its own. [Step 6](#66-step-6-claude-driver-headless) checks whether TJ can set that subagent's lane; if it can't, the plan records the gap.
+**Spawning paths.** The headless tool list includes `Task` (the Agent tool), `Workflow` and `Skill` ✔. `Agent` and `Workflow` can start work on another model, so both are disallowed.
+
+A skill can also run in a subagent of its own. The [headless Claude step](#66-step-6-claude-driver-headless) checks whether TJ can set that subagent's lane; if it can't, the plan records the gap.
 
 **Live updates.** TJ owns each session's plugin directory. Claude cannot unload a plugin directory: adding a second revision loads both, as the [plan records](../../plans/migration/PLAN.md#full-control-of-claude-and-codex) ✔. So the driver replaces the files at the same path and sends `{"subtype": "reload_plugins"}`.
 
 The reply lists the loaded commands, agents and plugins with an `error_count`. The next request carried the changed skill description and the new skill ✔. Without the reload, nothing changed after 15 seconds ✔. Changed convention text goes in a context block at the start of the next user message the driver sends.
 
-**Lanes.** Native subagents could be put on a lane: with an `ask` rule for `Agent`, Claude sends `can_use_tool` and accepts an `updatedInput` that changes the subagent's `model` and `effort` ✔. But stream-json has no way to message a running native subagent ✔. A user message carrying its `agent_id` still went to the main conversation.
+**Lanes.** Native subagents could be put on a lane: with an `ask` rule for `Agent`, Claude sends `can_use_tool` and accepts an `updatedInput` that changes the subagent's `model` and `effort` ✔.
+
+But stream-json has no way to message a running native subagent ✔. A user message carrying its `agent_id` still went to the main conversation.
 
 Your requirement to message a subagent directly therefore needs TJ-driven subagents. Each is a headless `claude -p` of its own, started on its lane, and the Claude driver delegates the same way as Codex ([lanes and delegation](#35-lanes-and-delegation)).
 
@@ -431,7 +437,7 @@ The targets, which the [live-update step](#64-step-4-live-updates-and-pins) meas
 | The pin update opening | Its required checks finish | 5 minutes for a pin-only change: one always-required `gate` job runs the full suite only when more than pins changed |
 | The pin update merging | An idle running session has reloaded | 10 seconds; a busy session reloads when its turn ends |
 
-A pin moved by hand is a defect. On 29 Nov 2026 the lane rules merged in agent-standards reached no session, because nothing moved the agent-standards pin ([PR #28](https://github.com/tjentic/tjentic/pull/28)). That failure is an acceptance case for both clients.
+A pin moved by hand is a defect. On 29 Nov 2026 the lane rules merged in agent-standards reached no session, because nothing moved the agent-standards pin ([PR #28](https://github.com/tjentic/tjentic/pull/28)). That failure is an acceptance case for Codex and for headless Claude. Claude's own screen passes it only once TJ's view replaces the screen.
 
 ### 3.5 Lanes and delegation
 
@@ -455,7 +461,9 @@ Native spawning is off in both clients, and TJ's delegate tools replace it. They
 | — | `list_agents` | `list_agents` | From `Delegation` | From `Delegation` |
 | `close_agent`, `resume_agent` | — | `close_agent`, `resume_agent` | Stop following, `thread/resume` | End the process, `--resume` |
 
-A subagent gets TJ's tools except the delegate set, so delegation is one level deep until a need for more appears. The terminal's own `codex_tui` tools pass through the relay. If one of them can start work on another thread, the relay leaves it out so every subagent stays on a lane ([step 3](#63-step-3-codex-driver-and-relay)).
+A subagent gets TJ's tools except the delegate set, so delegation is one level deep until a need for more appears.
+
+The terminal's own `codex_tui` tools pass through the relay. If one of them can start work on another thread, the relay leaves it out so every subagent stays on a lane ([Codex driver step](#63-step-3-codex-driver-and-relay)).
 
 ### 3.6 Opening a subagent
 
@@ -470,7 +478,7 @@ You can open any subagent, watch it work and type to it from its own view, witho
 
 Two findings shape this:
 
-- `thread/start` has no parent field, and a thread TJ started did not appear in the terminal's `alt+→` cycle ✔. `turn/start` has a `parentTurnId` for "delegated work in a different thread". Whether it puts TJ's subagents in that cycle is untested; [step 5](#65-step-5-delegation-on-codex-and-tj-open) checks it, and `tj open` works either way.
+- `thread/start` has no parent field, and a thread TJ started did not appear in the terminal's `alt+→` cycle ✔. `turn/start` has a `parentTurnId` for "delegated work in a different thread". Whether it puts TJ's subagents in that cycle is untested; the [Codex delegation step](#65-step-5-delegation-on-codex-and-tj-open) checks it, and `tj open` works either way.
 - ACP v1 lets a client cancel a subagent's session but not prompt it, so TJ serves each Claude subagent to the ACP client as a session of its own.
 
 ### 3.7 TJ's tools and errors
@@ -685,7 +693,7 @@ The `Feed` port with its GitHub adapter, pin updates, revision downloads and Cod
 | Open draft | An unsent draft in the terminal survives the reload |
 | Second project | A session in a second project with another selection reloads only its own plugins |
 | Reconnect | After the runtime restarts, or the network drops and returns, the next move still arrives once |
-| A merge reaches a running Codex session | The 29 Nov 2026 failure: a merge to agent-standards opens TJentic's pin update within 10 seconds. It merges once checks pass, and an idle open Codex session uses the new `lanes` rules within 10 seconds of the merge, with no restart ([PR #28](https://github.com/tjentic/tjentic/pull/28)). |
+| A merge reaches a running Codex session | The 29 Nov 2026 failure: a merge to agent-standards opens TJentic's pin update within 10 seconds. It merges once checks pass, and an idle open Codex session uses the new `lanes` rules within 10 seconds of the pin update merging, with no restart ([PR #28](https://github.com/tjentic/tjentic/pull/28)). |
 | Launch after a pin moves | A new session starts on the new pin with no `tj plugins update` |
 | No merge without policy | In a repository with no merge-authority file, or with no required check, TJ opens the pin update and leaves it open |
 | No duplicate pin updates | With Renovate's update already open, TJ reuses it |
@@ -710,7 +718,7 @@ The `Feed` port with its GitHub adapter, pin updates, revision downloads and Cod
 | Standards once | `appendSystemPrompt` carries each selected publisher's text once, and none in an unselected control |
 | A merge reaches a running headless session | The step 4 merge case passes for an open headless Claude session, through `reload_plugins` |
 | Tools | TJ's tools round-trip through `mcp_message` |
-| No stray spawning | `Agent` and `Workflow` are absent and `delegate` is offered. A skill that runs in a subagent either runs on TJ's lane or is recorded in the plan as a gap. |
+| No stray spawning | `Agent` (listed as `Task`) and `Workflow` are absent from the tool list. A skill that runs in a subagent either runs on TJ's lane or is recorded in the plan as a gap. |
 | Errors | A failed control request and an unexpected exit each produce a `Report` |
 
 ### 6.7 Step 7: Claude's own screen, Claude delegation and the ACP subagent view
@@ -718,11 +726,13 @@ The `Feed` port with its GitHub adapter, pin updates, revision downloads and Cod
 | Case | Passes when |
 | --- | --- |
 | Recovery | The six recovery harness steps pass for Claude's own screen |
+| Delegate offered | Headless Claude and Claude's own screen both offer `delegate` and its six companion tools |
+| No stray spawning on the screen | Claude's own screen offers neither `Agent` nor `Workflow`, and the headless step's skill-subagent finding holds there too |
 | TJ's lane | A Claude subagent runs on Haiku at low effort when its task asks for Opus, the check the plan first ran with `can_use_tool` |
 | Every native feature | The step 5 table, for Claude subagents |
 | Open a subagent | `tj open <subagent>` shows the subagent live in the chosen ACP client, and a prompt there reaches only the subagent |
 | Notices | A subagent finishing and a pull-request event both reach Claude's screen through the monitor |
-| Known gap | A merge does not reach a running Claude screen. The plan records this, and `tj status` marks the session as behind its pin. This case is expected to fail until option C replaces the screen. |
+| Known gap shown | After a merge, `tj status` marks a running Claude screen as behind its pin, and the plan records the gap. The merge itself reaches that conversation only with option C. |
 
 ### 6.8 Step 8: cutover to one `tj`
 
@@ -784,6 +794,7 @@ The Rust `tj` replaces the Python package; publishers drop their SessionStart ho
 | Port | A trait in the domain for something outside it, such as a client or GitHub |
 | Process group | The set of processes the operating system ends together; a job object on Windows |
 | Publisher | A repository of standards plugins that also work without TJ |
+| Receipt | TJ's record that a session's driver has delivered a given message or revision, so it is not sent again |
 | Relay | TJ's pass-through between Codex's terminal and its app-server |
 | Renovate | A hosted bot that opens pull requests to update pinned versions across an organisation |
 | Required check | A CI job a repository's ruleset says must pass before a pull request can merge |
@@ -799,5 +810,6 @@ The Rust `tj` replaces the Python package; publishers drop their SessionStart ho
 | Turn | One request from you or TJ and everything the model does to answer it |
 | Value | A domain object defined only by its data, such as a `Pin`; two equal values are interchangeable |
 | WebSocket | A two-way message connection that starts as an HTTP request |
+| Worktree | An extra checkout of the same Git repository in another folder, on its own branch |
 
 Sources, read 29 Nov 2026: [migration plan](../../plans/migration/PLAN.md), [store record](../../plans/migration/STORE.md), [TJ Agents sources](../../plans/migration/SOURCES.md), [contributor principles](../../AGENTS.md), [rust-standards@9b78177](https://github.com/tjentic/rust-standards/tree/9b78177ffc0f7898dabef2f4817686fc1b65a6ec/standards/convention), [documentation-standards@67d98d4](https://github.com/tjentic/documentation-standards/tree/67d98d4a1769b09e79749dae3f17d5d77b6144f9/standards/convention), [ACP v1 schema](https://github.com/agentclientprotocol/agent-client-protocol/tree/main/schema/v1), [Codex 0.172.0 release](https://github.com/openai/codex/releases/tag/rust-v0.172.0), [`claude-codes`](https://github.com/meawoppl/rust-code-agent-sdks), [TJ Agents move-over list](https://claude.ai/artifact/QPxUzPUV6CWveFcvLcrv26), [pin movement](https://github.com/tjentic/tjentic/pull/29), and the installed Claude Code 2.1.332 and Codex 0.172.0.

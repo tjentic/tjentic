@@ -6,10 +6,11 @@ use std::{
 };
 
 use atomic_write_file::AtomicWriteFile;
+use easy_ext::ext;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use url::{Host, Url};
 
-use super::UrlExt;
 use crate::domain::tracker::{Collection, CollectionError};
 
 /// The comment `tj item allow` writes above the list.
@@ -52,6 +53,20 @@ pub enum Unapprovable {
         "`{0}` cannot be approved: its URL may contain only letters, digits, `-._~:/[]` and one %-escape"
     )]
     Characters(String),
+}
+
+/// Where a URL points.
+#[ext(UrlExt)]
+impl Url {
+    /// Whether the host is this machine, where http cannot expose a credential.
+    fn is_loopback(&self) -> bool {
+        match self.host() {
+            Some(Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
+            Some(Host::Ipv4(address)) => address.is_loopback(),
+            Some(Host::Ipv6(address)) => address.is_loopback(),
+            None => false,
+        }
+    }
 }
 
 impl Server {

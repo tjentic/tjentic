@@ -23,7 +23,7 @@ use ureq::{
     http::{Method, Request, StatusCode},
     tls::{RootCerts, TlsConfig},
 };
-use url::{Host, Url};
+use url::Url;
 
 use self::servers::Server;
 use crate::{
@@ -672,20 +672,6 @@ impl Tracker for Boards {
             Ok(())
         } else {
             Err(failed(reply.rejection().into()))
-        }
-    }
-}
-
-/// Where a URL points.
-#[ext(UrlExt)]
-impl Url {
-    /// Whether the host is this machine, where http cannot expose a credential.
-    fn is_loopback(&self) -> bool {
-        match self.host() {
-            Some(Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
-            Some(Host::Ipv4(address)) => address.is_loopback(),
-            Some(Host::Ipv6(address)) => address.is_loopback(),
-            None => false,
         }
     }
 }

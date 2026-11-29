@@ -90,6 +90,8 @@ def test_create_sends_an_azure_credential_only_to_an_approved_server(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("AZURE_DEVOPS_EXT_PAT", raising=False)
+    # An empty Azure CLI profile, so a developer's own sign-in is never used.
+    monkeypatch.setenv("AZURE_CONFIG_DIR", str(tmp_path / "azure"))
     # A closed loopback port, so nothing could leave this machine.
     url = "http://127.0.0.1:9/contoso"
     project = _project(
@@ -108,7 +110,6 @@ def test_create_sends_an_azure_credential_only_to_an_approved_server(
     approve += [f"--config={watch.config}", "allow", url]
     subprocess.run(approve, check=True, capture_output=True)
     assert f'"{url}"' in (watch.config / "azure.toml").read_text(encoding="utf-8")
-    # Approved, it goes on to the credential and parent checks, which fail here.
-    with pytest.raises(TjenticError, match="Nothing was sent") as raised:
+    # Approved, it goes on to need a credential.
+    with pytest.raises(TjenticError, match="no Azure Boards credential is available"):
         create(watch, project, {"title": "Rotate the key"})
-    assert "not an approved" not in str(raised.value)

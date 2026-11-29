@@ -28,7 +28,7 @@ pub(crate) struct Items {
     /// TJ's configuration folder, holding the approved Azure DevOps servers in `azure.toml`
     /// (`tj` passes it).
     #[arg(long)]
-    config: Option<PathBuf>,
+    config: PathBuf,
     #[command(subcommand)]
     command: Command,
 }
@@ -197,7 +197,7 @@ pub(crate) fn run(
     credentials: Credentials,
     clock: &dyn Fn() -> DateTime<Utc>,
 ) -> Result<()> {
-    let servers_file = config.map(|folder| folder.join("azure.toml"));
+    let servers = config.join("azure.toml");
     let output = match command {
         Command::Create {
             directory,
@@ -242,11 +242,7 @@ pub(crate) fn run(
                         Some(pat) => azure::Credential::Pat(pat),
                         None => azure::Credential::AzureCli,
                     };
-                    let servers = match &servers_file {
-                        Some(file) => Servers::read(file)?,
-                        None => Servers::default(),
-                    };
-                    let boards = Boards::new(settings, credential, &servers)?;
+                    let boards = Boards::new(settings, credential, || Servers::read(&servers))?;
                     let draft = draft(boards.destination().tracker())?;
                     create(
                         &mut Store::open(state)?,
@@ -260,13 +256,8 @@ pub(crate) fn run(
             }
         }
         Command::Allow { url } => {
-            let file = servers_file.context("--config is required to approve a server")?;
-            let mut servers = Servers::read(&file)?;
-            let approved = servers.allow(&url)?.to_owned();
-            servers
-                .write(&file)
-                .with_context(|| format!("could not write {}", file.display()))?;
-            json!({ "approved": approved, "file": file.display().to_string() })
+            let approved = Servers::approve(&servers, &url)?;
+            json!({ "approved": approved, "file": servers.display().to_string() })
         }
         Command::Resolve {
             request,

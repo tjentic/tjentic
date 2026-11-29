@@ -183,7 +183,8 @@ def main(
     store.add_argument("operation", nargs=argparse.REMAINDER)
     tracked = commands.add_parser(
         "item",
-        help="create a tracker item once in the tracker this project selects",
+        help="create a tracker item once in the tracker this project selects, or "
+        "approve an Azure DevOps server",
         add_help=False,
     )
     tracked.add_argument("operation", nargs=argparse.REMAINDER)

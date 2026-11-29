@@ -408,10 +408,10 @@ impl Harness {
                 }],
             },
             Credential::Pat(PAT.to_owned()),
-            &{
+            || {
                 let mut servers = Servers::default();
                 servers.allow(&organization_url).unwrap();
-                servers
+                Ok(servers)
             },
         )
         .unwrap();

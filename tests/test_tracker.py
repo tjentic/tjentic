@@ -103,7 +103,7 @@ def test_create_sends_an_azure_credential_only_to_an_approved_server(
     state = tmp_path / "state"
     watch = Watch(Host.CODEX, state, tmp_path, listener_path(), tmp_path / "config")
     with pytest.raises(
-        TjenticError, match=re.escape(f"run `tj item allow {url}` once")
+        TjenticError, match=re.escape(f'run `tj item allow "{url}"` once')
     ):
         create(watch, project, {"title": "Rotate the key"})
     approve: list[str | Path] = [listener_path(), "--state", state, "items"]

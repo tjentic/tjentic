@@ -101,7 +101,7 @@ def plain(
     # The project names a server the user has not approved yet.
     unapproved = run(project, env, *args, check=False)
     assert unapproved.returncode, unapproved
-    assert f"tj item allow {boards.collection}" in unapproved.stderr, unapproved
+    assert f'tj item allow "{boards.collection}"' in unapproved.stderr, unapproved
     assert boards.requests == 0
     run(project, env, "tj", "item", "allow", boards.collection)
     for expected in ("created", "recorded"):

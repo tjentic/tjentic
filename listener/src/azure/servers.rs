@@ -17,9 +17,10 @@ const HEADER: &str = "# Azure DevOps Server collections approved to receive your
                       # `tj item allow URL` adds one.\n";
 
 /// An Azure DevOps Server collection a user can approve to receive their Azure credential: https,
-/// or http on a loopback address. Its URL has only letters, digits, `-._~:/[]` and %-escapes, so
-/// it means the same unquoted in a POSIX shell, PowerShell and cmd. TJ prints it inside a command
-/// to run, and a repository chooses it.
+/// or http on a loopback address. A repository chooses the URL and TJ prints it, quoted, in a
+/// command to paste, so it has only letters, digits, `-._~:/[]` and at most one %-escape. Inside
+/// double quotes no POSIX shell or PowerShell gives those characters a meaning, and cmd, which
+/// expands `%NAME%` even there, needs two `%`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Server(Collection);
 
@@ -36,7 +37,7 @@ pub enum ParseError {
     Insecure(String),
     /// The URL has characters a shell could read differently.
     #[error(
-        "`{0}` has characters a collection URL does not use: only letters, digits, `-._~:/[]` and %-escapes can be approved"
+        "`{0}` cannot be approved: its URL may contain only letters, digits, `-._~:/[]` and one %-escape"
     )]
     Characters(String),
 }
@@ -54,10 +55,13 @@ impl Server {
         if url.scheme() == "http" && !url.is_loopback() {
             return Err(ParseError::Insecure(url.to_string()));
         }
+        let mut escapes = 0;
         let mut characters = url.as_str().chars();
         while let Some(character) = characters.next() {
             let plain = if character == '%' {
-                characters.next().is_some_and(|c| c.is_ascii_hexdigit())
+                escapes += 1;
+                escapes == 1
+                    && characters.next().is_some_and(|c| c.is_ascii_hexdigit())
                     && characters.next().is_some_and(|c| c.is_ascii_hexdigit())
             } else {
                 character.is_ascii_alphanumeric() || "-._~:/[]".contains(character)
@@ -88,13 +92,13 @@ impl fmt::Display for Server {
 /// The servers a user approved, kept in `azure.toml` in their TJ configuration folder. A project's
 /// selection names its server, but only these approvals, which a repository cannot supply, let the
 /// credential go anywhere other than Azure DevOps Services.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Approvals {
     file: PathBuf,
 }
 
 /// `azure.toml` as written, its servers unchecked until read.
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Saved {
     #[serde(default)]
@@ -268,6 +272,9 @@ mod tests {
             "https://x.example/a&calc",
             "https://x.example/$(id)",
             "https://x.example/a%zz",
+            // cmd expands `%CD%` even inside quotes.
+            "https://x.example/%CD%41",
+            "https://x.example/a%20b%20c",
         ] {
             assert!(
                 matches!(parsed(hostile), Err(ParseError::Characters(_))),

@@ -139,7 +139,7 @@ pub enum SettingsError {
     Insecure,
     /// The project selects a server the user has not approved to receive their credential.
     #[error(
-        "{0} is not an approved Azure DevOps server; if you trust it with your Azure credential, run `tj item allow {0}` once"
+        "{0} is not an approved Azure DevOps server; if you trust it with your Azure credential, run `tj item allow \"{0}\"` once"
     )]
     Unapproved(Server),
     /// The project selects a server no approval may name.
@@ -1249,7 +1249,7 @@ mod tests {
                 .to_string(),
             "https://devops.example.com/tfs/Contoso is not an approved Azure DevOps server; if you \
              trust it with your Azure credential, run \
-             `tj item allow https://devops.example.com/tfs/Contoso` once"
+             `tj item allow \"https://devops.example.com/tfs/Contoso\"` once"
         );
         // A URL that a shell would read differently is never offered as a command to run.
         for hostile in [

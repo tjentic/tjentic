@@ -758,7 +758,7 @@ The `Feed` port with its GitHub adapter, pin updates, revision downloads and Cod
 | Standards once | `appendSystemPrompt` carries each selected publisher's text once, and none in an unselected control |
 | A merge reaches a running headless session | The step 4 merge case passes for an open headless Claude session, through `reload_plugins` |
 | Tools | TJ's tools round-trip through `mcp_message` |
-| No stray spawning | `Agent` (listed as `Task`) and `Workflow` are absent from the tool list. A skill that runs in a subagent either runs on TJ's lane or is recorded in the plan as a gap. |
+| No stray spawning | `Agent` (listed as `Task`), `Workflow` and `SendFeedback` are absent from the tool list. A skill that runs in a subagent either runs on TJ's lane or is recorded in the plan as a gap. |
 | Errors | A failed control request and an unexpected exit each produce a `Report` |
 
 ### 6.7 Step 7: Claude's own screen, Claude delegation and the ACP subagent view
@@ -767,7 +767,7 @@ The `Feed` port with its GitHub adapter, pin updates, revision downloads and Cod
 | --- | --- |
 | Recovery | The six recovery harness steps pass for Claude's own screen |
 | Delegate offered | Headless Claude and Claude's own screen both offer `delegate` and its six companion tools |
-| No stray spawning on the screen | Claude's own screen offers neither `Agent` nor `Workflow`, and the headless step's skill-subagent finding holds there too |
+| No stray spawning on the screen | Claude's own screen offers none of `Agent`, `Workflow` and `SendFeedback`, and the headless step's skill-subagent finding holds there too. On 29 Nov 2026 an agent drafted vendor feedback for a gap TJ owns. |
 | TJ's lane | A Claude subagent runs on Haiku at low effort when its task asks for Opus, the check the plan first ran with `can_use_tool` |
 | Every native feature | The step 5 table, for Claude subagents |
 | Open a subagent | `tj open <subagent>` shows the subagent live in the chosen ACP client, and a prompt there reaches only the subagent |

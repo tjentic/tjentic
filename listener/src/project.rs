@@ -145,7 +145,7 @@ pub enum SelectError {
         name: String,
         /// What is wrong.
         #[source]
-        source: EntryError,
+        source: Box<EntryError>,
     },
     /// Several destinations and no default.
     #[error(
@@ -313,7 +313,7 @@ impl Destination {
                 return Err(SelectError::Entry {
                     file,
                     name: chosen,
-                    source,
+                    source: Box::new(source),
                 });
             }
         };
@@ -457,7 +457,7 @@ mod tests {
     #[test]
     fn the_chosen_trackers_settings_are_checked() {
         let entry = |root: &tempfile::TempDir| match Destination::select(root.path(), None) {
-            Err(SelectError::Entry { name, source, .. }) if name == "t" => source,
+            Err(SelectError::Entry { name, source, .. }) if name == "t" => *source,
             other => panic!("{other:?}"),
         };
         let root = project(Some(

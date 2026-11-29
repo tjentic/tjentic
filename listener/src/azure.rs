@@ -312,7 +312,7 @@ impl Boards {
         false
     }
 
-    fn authorization(&self) -> Result<String, TokenError> {
+    fn authorization(&self) -> Result<String, CliError> {
         match &self.credential {
             Credential::Pat(pat) => Ok(format!("Basic {}", STANDARD.encode(format!(":{pat}")))),
             Credential::AzureCli => {
@@ -700,7 +700,7 @@ fn is_loopback(url: &Url) -> bool {
 
 /// The Azure CLI could not issue a token.
 #[derive(Debug, Error)]
-enum TokenError {
+enum CliError {
     /// Neither `az` nor `az.cmd` is installed.
     #[error("neither AZURE_DEVOPS_EXT_PAT nor the Azure CLI (`az`) is available")]
     Missing,
@@ -718,7 +718,7 @@ enum TokenError {
     Empty,
 }
 
-impl TokenError {
+impl CliError {
     /// The error and its cause on one line, as the item ports carry a tracker's failure.
     fn text(&self) -> String {
         match std::error::Error::source(self) {
@@ -730,7 +730,7 @@ impl TokenError {
 
 /// A token the Azure CLI issues; it is read from the CLI's output, never passed on a command line.
 /// The CLI is stopped after [`TOKEN_TIMEOUT`].
-fn azure_cli_token() -> Result<String, TokenError> {
+fn azure_cli_token() -> Result<String, CliError> {
     for program in ["az", "az.cmd"] {
         // std runs `az.cmd` through cmd.exe with Windows' batch-file quoting rules.
         let mut child = match Command::new(program)
@@ -751,24 +751,24 @@ fn azure_cli_token() -> Result<String, TokenError> {
         {
             Ok(child) => child,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(TokenError::Run(error)),
+            Err(error) => return Err(CliError::Run(error)),
         };
         let output = child
             .output_within(TOKEN_TIMEOUT)
-            .map_err(TokenError::Run)?
-            .ok_or(TokenError::Late)?;
+            .map_err(CliError::Run)?
+            .ok_or(CliError::Late)?;
         if !output.status.success() {
-            return Err(TokenError::Refused(brief(&String::from_utf8_lossy(
+            return Err(CliError::Refused(brief(&String::from_utf8_lossy(
                 &output.stderr,
             ))));
         }
         let token = String::from_utf8_lossy(&output.stdout).trim().to_owned();
         if token.is_empty() {
-            return Err(TokenError::Empty);
+            return Err(CliError::Empty);
         }
         return Ok(token);
     }
-    Err(TokenError::Missing)
+    Err(CliError::Missing)
 }
 
 /// The first `LIMIT` characters of `text` on one line.

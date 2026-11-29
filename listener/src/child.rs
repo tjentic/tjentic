@@ -12,29 +12,35 @@ use wait_timeout::ChildExt as _;
 /// Reading a child process's piped output to completion.
 #[ext(ChildExt)]
 pub(crate) impl Child {
-    /// Wait up to `timeout` for the child to exit and for its piped stdout and stderr to close.
-    /// A child still running at the deadline is killed. Returns `None` then, and also when a
-    /// process the child started, such as the Python behind `az.cmd`, keeps a pipe open past the
-    /// deadline. A stream that was not piped reads as empty.
+    /// Wait up to `timeout` for the child to exit and close its piped stdout. A child still
+    /// running at the deadline, or one that cannot be waited for, is killed and reaped, so it
+    /// cannot finish a request after its caller gave up. Returns `None` then, and also when a
+    /// process the child started, such as the Python behind `az.cmd`, holds stdout open past the
+    /// deadline. Stderr only explains a failure: if such a process holds it open, it reads as
+    /// empty once the deadline passes. A stream that was not piped reads as empty.
     fn output_within(&mut self, timeout: Duration) -> io::Result<Option<Output>> {
         let deadline = Instant::now() + timeout;
         let stdout = self.stdout.take().map(read_all);
         let stderr = self.stderr.take().map(read_all);
-        let Some(status) = self.wait_timeout(timeout)? else {
-            let _ = self.kill();
-            self.wait()?;
-            return Ok(None);
+        let status = match self.wait_timeout(timeout) {
+            Ok(Some(status)) => status,
+            outcome => {
+                let _ = self.kill();
+                self.wait()?;
+                outcome?;
+                return Ok(None);
+            }
         };
         // std's `wait_with_output` would wait for the pipes without a deadline.
-        let read = |stream: Option<Receiver<Vec<u8>>>| match stream {
-            Some(stream) => stream
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .ok(),
-            None => Some(Vec::new()),
+        let left = || deadline.saturating_duration_since(Instant::now());
+        let stdout = match stdout.map(|stream| stream.recv_timeout(left())) {
+            Some(Ok(bytes)) => bytes,
+            Some(Err(_)) => return Ok(None),
+            None => Vec::new(),
         };
-        let (Some(stdout), Some(stderr)) = (read(stdout), read(stderr)) else {
-            return Ok(None);
-        };
+        let stderr = stderr
+            .and_then(|stream| stream.recv_timeout(left()).ok())
+            .unwrap_or_default();
         Ok(Some(Output {
             status,
             stdout,
@@ -117,5 +123,17 @@ mod tests {
             .expect("the child is waited for");
         assert!(output.is_none());
         assert!(started.elapsed() < Duration::from_secs(4));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stderr_held_open_by_a_grandchild_reads_as_empty_after_the_child_exits() {
+        let output = shell("sleep 5 >/dev/null & echo token", "")
+            .output_within(Duration::from_millis(500))
+            .expect("the child is waited for")
+            .expect("stdout closed when the child exited");
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "token");
+        assert!(output.stderr.is_empty());
     }
 }

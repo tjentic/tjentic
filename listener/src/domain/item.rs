@@ -8,6 +8,7 @@ pub mod service;
 use std::{collections::BTreeMap, fmt};
 
 use chrono::{DateTime, Utc};
+use newtype_uuid::{GenericUuid, TypedUuid, TypedUuidKind, TypedUuidTag};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -51,9 +52,9 @@ impl Title {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FieldName(String);
 
-/// A field must be supplied as `name=value` with a non-empty name and value.
+/// The text is not a field name: letters, digits, `.`, `-` or `_`.
 #[derive(Debug, Error, PartialEq, Eq)]
-#[error("`{0}` is not NAME=VALUE with a name of letters, digits, `.`, `-` or `_`")]
+#[error("`{0}` is not a field name of letters, digits, `.`, `-` or `_`")]
 pub struct FieldError(pub String);
 
 impl FieldName {
@@ -158,7 +159,7 @@ impl Draft {
         })
     }
 
-    /// The title.
+    /// What the new item is called.
     pub fn title(&self) -> &Title {
         &self.title
     }
@@ -179,61 +180,8 @@ impl Draft {
     }
 }
 
-/// Identifies one creation request by everything it asks for, so repeating the same request
-/// (after a lost reply, a restart or from another caller) finds the earlier one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct RequestId(Uuid);
-
-/// The text is not a request id.
-#[derive(Debug, Error, PartialEq, Eq)]
-#[error("`{0}` is not an item request id")]
-pub struct RequestIdError(pub String);
-
 /// Namespace for request ids, so they never coincide with another kind of UUID.
 const REQUESTS: Uuid = Uuid::from_u128(0x6d0c_1a3e_5f1b_4c2e_9a47_2f8e_d1c0_b7a5);
-
-impl RequestId {
-    /// The id of a request to create `draft` at `destination`.
-    pub fn of(destination: &Destination, draft: &Draft) -> Self {
-        let mut canonical = String::new();
-        let mut part = |text: &str| {
-            canonical.push_str(&text.len().to_string());
-            canonical.push(':');
-            canonical.push_str(text);
-        };
-        part(destination.tracker.provider().as_str());
-        part(destination.tracker.scope().as_str());
-        part(&destination.detail);
-        part(draft.title.as_str());
-        part(&draft.description);
-        part(&draft.fields.len().to_string());
-        for (name, value) in &draft.fields {
-            part(name.as_str());
-            part(value);
-        }
-        part(
-            &draft
-                .parent
-                .as_ref()
-                .map(ToString::to_string)
-                .unwrap_or_default(),
-        );
-        Self(Uuid::new_v5(&REQUESTS, canonical.as_bytes()))
-    }
-
-    /// Parse a request id printed by an earlier command.
-    pub fn parse(text: &str) -> Result<Self, RequestIdError> {
-        Uuid::parse_str(text.trim())
-            .map(Self)
-            .map_err(|_| RequestIdError(text.to_owned()))
-    }
-}
-
-impl fmt::Display for RequestId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
-    }
-}
 
 /// An item the tracker created: its scoped reference and, when the tracker supplies one, its URL.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -277,14 +225,14 @@ pub enum Progress {
     },
     /// The tracker created the item; a later step, such as linking the parent, remains.
     Created {
-        /// The created item.
+        /// The item the tracker reported, with its address.
         item: Created,
         /// Why the remaining step last failed.
         pending: Option<String>,
     },
     /// The item exists and every step finished.
     Complete {
-        /// The created item.
+        /// The item the tracker reported, with its address.
         item: Created,
     },
 }
@@ -309,50 +257,125 @@ impl Progress {
     }
 }
 
+/// The text is not an item request id.
+#[derive(Debug, Error)]
+#[error("`{text}` is not an item request id")]
+pub struct IdError {
+    /// The rejected text.
+    text: String,
+    /// Why it is not a UUID.
+    #[source]
+    source: newtype_uuid::ParseError,
+}
+
 /// A request cannot make this change from its current state.
 #[derive(Debug, Error, PartialEq, Eq)]
-pub enum TransitionError {
-    /// The change needs another state.
-    #[error("item request {request} is {state}, so it cannot {change}")]
-    State {
-        /// The request.
-        request: RequestId,
-        /// Its current state.
-        state: &'static str,
-        /// The refused change.
-        change: &'static str,
-    },
-    /// The reference is outside the request's tracker scope.
-    #[error("{item} is not an item in {tracker}")]
-    Scope {
-        /// The rejected reference.
-        item: Reference,
-        /// The request's tracker scope.
-        tracker: Selection,
-    },
+#[error("it is {state}, so it cannot {change}")]
+pub struct TransitionError {
+    /// Its current state.
+    pub state: &'static str,
+    /// The refused change.
+    pub change: &'static str,
+}
+
+/// The item is outside the request's tracker scope.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("{item} is not an item in {tracker}")]
+pub struct ScopeError {
+    /// The rejected reference.
+    pub item: Reference,
+    /// The request's tracker scope.
+    pub tracker: Selection,
+}
+
+/// An item cannot be recorded as the one a request created.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum Mismatch {
+    /// The item is outside the request's tracker scope.
+    #[error(transparent)]
+    Scope(ScopeError),
     /// The request already recorded a different item.
-    #[error("item request {request} already created {existing}")]
+    #[error("it already created {existing}")]
     Recorded {
-        /// The request.
-        request: RequestId,
         /// Its recorded item.
         existing: Reference,
     },
 }
 
-/// One request to create an item, persisted before the tracker is contacted.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A stored request is not a state the live transitions reach.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum RestoreError {
+    /// A step of its progress is refused.
+    #[error(transparent)]
+    Transition(TransitionError),
+    /// Its item is outside its tracker scope.
+    #[error(transparent)]
+    Scope(ScopeError),
+}
+
+/// One request to create an item, persisted before the tracker is contacted. Its id is derived
+/// from everything it asks for, so repeating the same request (after a lost reply, a restart or
+/// from another caller) finds the earlier one; a caller may also choose a fresh id to ask again.
+#[derive(Debug, Clone)]
 pub struct Request {
-    id: RequestId,
+    id: TypedUuid<Self>,
     destination: Destination,
     draft: Draft,
     requested_at: DateTime<Utc>,
     progress: Progress,
 }
 
+impl TypedUuidKind for Request {
+    fn tag() -> TypedUuidTag {
+        const TAG: TypedUuidTag = TypedUuidTag::new("item_request");
+        TAG
+    }
+}
+
 impl Request {
+    /// Parse a request id an earlier command printed; surrounding whitespace is ignored.
+    pub fn parse_id(text: &str) -> Result<TypedUuid<Self>, IdError> {
+        text.trim().parse().map_err(|source| IdError {
+            text: text.to_owned(),
+            source,
+        })
+    }
+
+    /// The id of a request to create `draft` at `destination`.
+    pub fn id_for(destination: &Destination, draft: &Draft) -> TypedUuid<Self> {
+        let mut canonical = String::new();
+        let mut part = |text: &str| {
+            canonical.push_str(&text.len().to_string());
+            canonical.push(':');
+            canonical.push_str(text);
+        };
+        part(destination.tracker.provider().as_str());
+        part(destination.tracker.scope().as_str());
+        part(&destination.detail);
+        part(draft.title.as_str());
+        part(&draft.description);
+        part(&draft.fields.len().to_string());
+        for (name, value) in &draft.fields {
+            part(name.as_str());
+            part(value);
+        }
+        part(
+            &draft
+                .parent
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
+        );
+        TypedUuid::from_untyped_uuid(Uuid::new_v5(&REQUESTS, canonical.as_bytes()))
+    }
+
     /// A new request that has not contacted the tracker.
-    pub fn new(id: RequestId, destination: Destination, draft: Draft, now: DateTime<Utc>) -> Self {
+    pub fn new(
+        id: TypedUuid<Self>,
+        destination: Destination,
+        draft: Draft,
+        now: DateTime<Utc>,
+    ) -> Self {
         Self {
             id,
             destination,
@@ -362,25 +385,58 @@ impl Request {
         }
     }
 
-    /// Rebuild a request with the identity assigned before its first tracker write.
+    /// Rebuild a stored request. Its progress is replayed through the transitions live requests
+    /// make, so a stored item outside the request's tracker, or a state its draft cannot reach,
+    /// is refused as it would be live.
     pub fn restore(
-        id: RequestId,
+        id: TypedUuid<Self>,
         destination: Destination,
         draft: Draft,
         requested_at: DateTime<Utc>,
         progress: Progress,
-    ) -> Self {
-        Self {
-            id,
-            destination,
-            draft,
-            requested_at,
-            progress,
+    ) -> Result<Self, RestoreError> {
+        let mut request = Self::new(id, destination, draft, requested_at);
+        let refused = RestoreError::Transition;
+        // A request being rebuilt has no item before this one, so only the scope can be wrong.
+        let recorded = |error| match error {
+            Mismatch::Scope(error) => RestoreError::Scope(error),
+            Mismatch::Recorded { .. } => unreachable!("a request being restored has no item yet"),
+        };
+        match progress {
+            Progress::Requested { refusal: None } => {}
+            Progress::Requested {
+                refusal: Some(reason),
+            } => {
+                request.attempt(requested_at).map_err(refused)?;
+                request.refused(&reason).map_err(refused)?;
+            }
+            Progress::Attempted { at, detail } => {
+                request.attempt(at).map_err(refused)?;
+                if let Some(detail) = detail {
+                    request.interrupted(&detail).map_err(refused)?;
+                }
+            }
+            Progress::Created { item, pending } => {
+                request.created(item).map_err(recorded)?;
+                if !matches!(request.progress, Progress::Created { .. }) {
+                    return Err(refused(
+                        request.refuse("wait for a later step without a parent"),
+                    ));
+                }
+                if let Some(reason) = pending {
+                    request.stalled(&reason).map_err(refused)?;
+                }
+            }
+            Progress::Complete { item } => {
+                request.created(item).map_err(recorded)?;
+                request.complete().map_err(refused)?;
+            }
         }
+        Ok(request)
     }
 
-    /// The request's identity.
-    pub fn id(&self) -> RequestId {
+    /// The id that repeats or resolves this request.
+    pub fn id(&self) -> TypedUuid<Self> {
         self.id
     }
 
@@ -405,8 +461,7 @@ impl Request {
     }
 
     fn refuse(&self, change: &'static str) -> TransitionError {
-        TransitionError::State {
-            request: self.id,
+        TransitionError {
             state: self.progress.as_str(),
             change,
         }
@@ -460,12 +515,12 @@ impl Request {
 
     /// Record the item the tracker created, from its reply or its records. A request without
     /// a parent is then complete.
-    pub fn created(&mut self, item: Created) -> Result<(), TransitionError> {
+    pub fn created(&mut self, item: Created) -> Result<(), Mismatch> {
         if !self.destination.tracker.contains(&item.reference) {
-            return Err(TransitionError::Scope {
+            return Err(Mismatch::Scope(ScopeError {
                 item: item.reference,
                 tracker: self.destination.tracker.clone(),
-            });
+            }));
         }
         match &self.progress {
             Progress::Requested { .. } | Progress::Attempted { .. } => {}
@@ -473,8 +528,7 @@ impl Request {
                 return if existing.reference == item.reference {
                     Ok(())
                 } else {
-                    Err(TransitionError::Recorded {
-                        request: self.id,
+                    Err(Mismatch::Recorded {
                         existing: existing.reference.clone(),
                     })
                 };
@@ -561,12 +615,12 @@ mod tests {
         let text = |description: &str| {
             Draft::new(Title::parse("Fix").unwrap(), description, [], None).unwrap()
         };
-        let unix = RequestId::of(&destination(), &text("one\ntwo\n"));
+        let unix = Request::id_for(&destination(), &text("one\ntwo\n"));
         // Windows text, and Windows text through a pipe that translates `\n` again.
         for windows in ["one\r\ntwo\r\n", "one\r\r\ntwo\r\r\n"] {
             let draft = text(windows);
             assert_eq!(draft.description(), "one\ntwo\n");
-            assert_eq!(RequestId::of(&destination(), &draft), unix);
+            assert_eq!(Request::id_for(&destination(), &draft), unix);
             // Rebuilding a stored draft leaves it unchanged.
             assert_eq!(text(draft.description()), draft);
         }
@@ -576,8 +630,8 @@ mod tests {
 
     #[test]
     fn the_same_request_has_the_same_id_and_any_difference_changes_it() {
-        let base = RequestId::of(&destination(), &draft(None));
-        assert_eq!(base, RequestId::of(&destination(), &draft(None)));
+        let base = Request::id_for(&destination(), &draft(None));
+        assert_eq!(base, Request::id_for(&destination(), &draft(None)));
         let other_place = Destination::new(
             Selection::new("github", "github.com/paper/other").unwrap(),
             "paper/other",
@@ -593,17 +647,20 @@ mod tests {
         let shifted =
             Draft::new(Title::parse("Fix the loginS").unwrap(), "teps", [], None).unwrap();
         for different in [
-            RequestId::of(&other_place, &draft(None)),
-            RequestId::of(
+            Request::id_for(&other_place, &draft(None)),
+            Request::id_for(
                 &destination(),
                 &draft(Some("github:github.com/paper/widget:1")),
             ),
-            RequestId::of(&destination(), &with_field),
-            RequestId::of(&destination(), &shifted),
+            Request::id_for(&destination(), &with_field),
+            Request::id_for(&destination(), &shifted),
         ] {
             assert_ne!(base, different);
         }
-        assert_eq!(RequestId::parse(&base.to_string()).unwrap(), base);
+        assert_eq!(
+            base.to_string().parse::<TypedUuid<Request>>().unwrap(),
+            base
+        );
     }
 
     #[test]
@@ -625,7 +682,7 @@ mod tests {
         let draft = draft(parent);
         let destination = destination();
         Request::new(
-            RequestId::of(&destination, &draft),
+            Request::id_for(&destination, &draft),
             destination,
             draft,
             now(),
@@ -660,7 +717,7 @@ mod tests {
         request.created(item("7")).unwrap();
         assert!(matches!(
             request.created(item("8")),
-            Err(TransitionError::Recorded { .. })
+            Err(Mismatch::Recorded { .. })
         ));
     }
 
@@ -690,8 +747,79 @@ mod tests {
         );
         assert!(matches!(
             request.created(elsewhere),
-            Err(TransitionError::Scope { .. })
+            Err(Mismatch::Scope(_))
         ));
         assert!(request.absent().is_err());
+    }
+
+    #[test]
+    fn a_printed_request_id_is_parsed_without_its_surrounding_whitespace() {
+        let id = Request::id_for(&destination(), &draft(None));
+        assert_eq!(Request::parse_id(&format!(" {id}\n")).unwrap(), id);
+        let error = Request::parse_id("item-7").unwrap_err();
+        assert_eq!(error.to_string(), "`item-7` is not an item request id");
+    }
+
+    #[test]
+    fn a_stored_request_is_replayed_through_the_live_transitions() {
+        let restore = |parent: Option<&str>, progress: Progress| {
+            let draft = draft(parent);
+            let destination = destination();
+            Request::restore(
+                Request::id_for(&destination, &draft),
+                destination,
+                draft,
+                now(),
+                progress,
+            )
+        };
+        let parent = Some("github:github.com/paper/widget:1");
+        for (parent, progress) in [
+            (None, Progress::Requested { refusal: None }),
+            (
+                None,
+                Progress::Requested {
+                    refusal: Some("HTTP 403".to_owned()),
+                },
+            ),
+            (
+                None,
+                Progress::Attempted {
+                    at: now(),
+                    detail: Some("reset".to_owned()),
+                },
+            ),
+            (
+                parent,
+                Progress::Created {
+                    item: item("4"),
+                    pending: Some("HTTP 502".to_owned()),
+                },
+            ),
+            (parent, Progress::Complete { item: item("4") }),
+        ] {
+            let restored = restore(parent, progress.clone()).expect("a reachable state");
+            assert_eq!(restored.progress(), &progress);
+        }
+        // A request without a parent completes when its item is created.
+        assert!(matches!(
+            restore(
+                None,
+                Progress::Created {
+                    item: item("4"),
+                    pending: None
+                }
+            ),
+            Err(RestoreError::Transition(_))
+        ));
+        // An item outside the request's tracker is refused as it would be live.
+        let elsewhere = Created::new(
+            Reference::new("github", "github.com/paper/other", "4").unwrap(),
+            None,
+        );
+        assert!(matches!(
+            restore(None, Progress::Complete { item: elsewhere }),
+            Err(RestoreError::Scope(_))
+        ));
     }
 }

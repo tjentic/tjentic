@@ -5,7 +5,7 @@
 
 use std::{
     collections::BTreeMap,
-    fmt, fs, io,
+    fs, io,
     path::{Path, PathBuf},
 };
 
@@ -14,7 +14,10 @@ use thiserror::Error;
 
 use crate::{
     azure,
-    domain::item::{FieldError, FieldName},
+    domain::{
+        forge::{Repository, RepositoryError},
+        item::{FieldError, FieldName},
+    },
     worktree::{DiscoverError, Worktree},
 };
 
@@ -66,23 +69,23 @@ struct FieldEntry {
 }
 
 /// The adapter settings of a selected destination.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Tracker {
-    /// GitHub Issues in `owner/name` on github.com.
+    /// GitHub Issues on github.com.
     GitHub {
-        /// The repository.
-        repository: String,
+        /// Where issues are created.
+        repository: Repository,
     },
     /// Azure Boards.
-    Azure(azure::Settings),
+    Azure(Box<azure::Settings>),
 }
 
 /// A project's destination for new items, selected for creation.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Destination {
     /// The project's name for it.
     pub name: String,
-    /// Its tracker settings.
+    /// The tracker it creates items in, and how.
     pub tracker: Tracker,
 }
 
@@ -92,7 +95,7 @@ pub enum SelectError {
     /// The directory is not inside a Git worktree.
     #[error("{} is not inside a Git worktree, so it selects no tracker", .directory.display())]
     Worktree {
-        /// The directory.
+        /// The directory searched for a Git worktree.
         directory: PathBuf,
         /// Why discovery failed.
         #[source]
@@ -110,19 +113,39 @@ pub enum SelectError {
     /// The selection could not be read.
     #[error("cannot read {}", .file.display())]
     Read {
-        /// The file.
+        /// The project's tracker selection file.
         file: PathBuf,
         /// Why.
         #[source]
         source: io::Error,
     },
-    /// The selection is not valid.
-    #[error("invalid tracker selection in {}: {message}", .file.display())]
-    Invalid {
-        /// The file.
+    /// The selection is not a TOML table of trackers.
+    #[error("{} is not a valid tracker selection", .file.display())]
+    Syntax {
+        /// The project's tracker selection file.
         file: PathBuf,
+        /// Why.
+        #[source]
+        source: toml::de::Error,
+    },
+    /// The default names no listed tracker.
+    #[error("the default tracker `{name}` is not listed in {}", .file.display())]
+    Default {
+        /// The project's tracker selection file.
+        file: PathBuf,
+        /// The name the file gives as its default.
+        name: String,
+    },
+    /// The chosen tracker's settings are not valid.
+    #[error("tracker `{name}` in {} is not valid", .file.display())]
+    Entry {
+        /// The project's tracker selection file.
+        file: PathBuf,
+        /// The project's name for the destination.
+        name: String,
         /// What is wrong.
-        message: String,
+        #[source]
+        source: Box<EntryError>,
     },
     /// Several destinations and no default.
     #[error(
@@ -146,118 +169,162 @@ pub enum SelectError {
         "this project does not allow TJ to create items in tracker `{name}`; its selection must say `create = \"allow\"`"
     )]
     Denied {
-        /// The destination.
+        /// The project's name for the destination.
         name: String,
     },
 }
 
-struct Invalid(String);
+/// A tracker's settings do not describe a destination.
+#[derive(Debug, Error)]
+pub enum EntryError {
+    /// The GitHub repository is not `owner/name`.
+    #[error(transparent)]
+    Repository(RepositoryError),
+    /// A required field is not declared correctly.
+    #[error(transparent)]
+    Field(FieldEntryError),
+    /// The Azure DevOps settings do not describe a destination.
+    #[error(transparent)]
+    Azure(azure::SettingsError),
+}
 
-impl From<FieldError> for Invalid {
-    fn from(error: FieldError) -> Self {
-        Self(error.to_string())
+/// A `[trackers.NAME.fields.FIELD]` table does not declare a field.
+#[derive(Debug, Error)]
+pub enum FieldEntryError {
+    /// The table's key is not a field name.
+    #[error(transparent)]
+    Name(FieldError),
+    /// The table names no work item field.
+    #[error(transparent)]
+    Path(azure::PathError),
+}
+
+impl Entry {
+    fn allows_creation(&self) -> bool {
+        matches!(
+            self,
+            Self::GitHub {
+                create: Some(Policy::Allow),
+                ..
+            } | Self::Azure {
+                create: Some(Policy::Allow),
+                ..
+            }
+        )
     }
 }
 
-impl fmt::Display for Invalid {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
-    }
-}
+impl TryFrom<Entry> for Tracker {
+    type Error = EntryError;
 
-fn tracker(name: &str, entry: Entry) -> Result<(Tracker, bool), Invalid> {
-    let allowed = |create: Option<Policy>| matches!(create, Some(Policy::Allow));
-    Ok(match entry {
-        Entry::GitHub { repository, create } => (Tracker::GitHub { repository }, allowed(create)),
-        Entry::Azure {
-            organization,
-            project,
-            work_item_type,
-            area_path,
-            url,
-            create,
-            fields,
-        } => {
-            let fields = fields
-                .into_iter()
-                .map(|(field, entry)| {
-                    if entry.field.trim().is_empty() {
-                        return Err(Invalid(format!(
-                            "field `{field}` of tracker `{name}` needs a `field` reference name"
-                        )));
-                    }
-                    Ok(azure::Field {
-                        name: FieldName::parse(&field)?,
-                        path: entry.field,
-                        values: entry.values,
-                    })
-                })
-                .collect::<Result<_, Invalid>>()?;
-            (
-                Tracker::Azure(azure::Settings {
+    fn try_from(entry: Entry) -> Result<Self, EntryError> {
+        Ok(match entry {
+            Entry::GitHub { repository, .. } => Self::GitHub {
+                repository: Repository::parse(&repository).map_err(EntryError::Repository)?,
+            },
+            Entry::Azure {
+                organization,
+                project,
+                work_item_type,
+                area_path,
+                url,
+                fields,
+                ..
+            } => Self::Azure(Box::new(
+                azure::Settings::new(
                     organization,
                     project,
                     work_item_type,
                     area_path,
                     url,
-                    fields,
-                }),
-                allowed(create),
-            )
-        }
-    })
+                    fields
+                        .into_iter()
+                        .map(azure::Field::try_from)
+                        .collect::<Result<_, _>>()
+                        .map_err(EntryError::Field)?,
+                )
+                .map_err(EntryError::Azure)?,
+            )),
+        })
+    }
 }
 
-/// Select the destination for new items in the project containing `directory`: the named one,
-/// the only one, or the declared default. Nothing is sent to a tracker.
-pub fn select(directory: &Path, name: Option<&str>) -> Result<Destination, SelectError> {
-    let tree = Worktree::discover(directory).map_err(|source| SelectError::Worktree {
-        directory: directory.to_path_buf(),
-        source,
-    })?;
-    let file = tree.root().join(FILE);
-    let text = match fs::read_to_string(&file) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Err(SelectError::Missing { file });
-        }
-        Err(source) => return Err(SelectError::Read { file, source }),
-    };
-    let invalid = |message: String| SelectError::Invalid {
-        file: file.clone(),
-        message,
-    };
-    let document: Document = toml::from_str(&text).map_err(|e| invalid(e.message().to_owned()))?;
-    let names: Vec<String> = document.trackers.keys().cloned().collect();
-    if let Some(default) = &document.default
-        && !document.trackers.contains_key(default)
-    {
-        return Err(invalid(format!(
-            "default tracker `{default}` is not listed"
-        )));
+/// A `[trackers.NAME.fields.FIELD]` table and its key.
+impl TryFrom<(String, FieldEntry)> for azure::Field {
+    type Error = FieldEntryError;
+
+    fn try_from((name, entry): (String, FieldEntry)) -> Result<Self, FieldEntryError> {
+        Self::new(
+            FieldName::parse(&name).map_err(FieldEntryError::Name)?,
+            entry.field,
+            entry.values,
+        )
+        .map_err(FieldEntryError::Path)
     }
-    let chosen = match (name, document.default.as_deref()) {
-        (Some(name), _) => name.to_owned(),
-        (None, Some(default)) => default.to_owned(),
-        (None, None) if names.len() == 1 => names[0].clone(),
-        (None, None) if names.is_empty() => return Err(SelectError::Missing { file }),
-        (None, None) => return Err(SelectError::Ambiguous { names }),
-    };
-    let mut trackers = document.trackers;
-    let entry = trackers
-        .remove(&chosen)
-        .ok_or_else(|| SelectError::Unknown {
-            name: chosen.clone(),
-            names,
+}
+
+impl Destination {
+    /// Select the destination for new items in the project containing `directory`: the named
+    /// one, the only one, or the declared default. Nothing is sent to a tracker.
+    pub fn select(directory: &Path, name: Option<&str>) -> Result<Self, SelectError> {
+        let tree = Worktree::discover(directory).map_err(|source| SelectError::Worktree {
+            directory: directory.to_path_buf(),
+            source,
         })?;
-    let (tracker, allowed) = tracker(&chosen, entry).map_err(|e| invalid(e.0))?;
-    if !allowed {
-        return Err(SelectError::Denied { name: chosen });
+        let file = tree.root().join(FILE);
+        let text = match fs::read_to_string(&file) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(SelectError::Missing { file });
+            }
+            Err(source) => return Err(SelectError::Read { file, source }),
+        };
+        let document: Document = match toml::from_str(&text) {
+            Ok(document) => document,
+            Err(source) => return Err(SelectError::Syntax { file, source }),
+        };
+        let names: Vec<String> = document.trackers.keys().cloned().collect();
+        if let Some(default) = document.default.as_deref()
+            && !document.trackers.contains_key(default)
+        {
+            return Err(SelectError::Default {
+                file,
+                name: default.to_owned(),
+            });
+        }
+        let chosen = match (name, document.default.as_deref()) {
+            (Some(name), _) => name.to_owned(),
+            (None, Some(default)) => default.to_owned(),
+            (None, None) if names.len() == 1 => names[0].clone(),
+            (None, None) if names.is_empty() => return Err(SelectError::Missing { file }),
+            (None, None) => return Err(SelectError::Ambiguous { names }),
+        };
+        let mut trackers = document.trackers;
+        let Some(entry) = trackers.remove(&chosen) else {
+            return Err(SelectError::Unknown {
+                name: chosen,
+                names,
+            });
+        };
+        let allowed = entry.allows_creation();
+        let tracker = match Tracker::try_from(entry) {
+            Ok(tracker) => tracker,
+            Err(source) => {
+                return Err(SelectError::Entry {
+                    file,
+                    name: chosen,
+                    source: Box::new(source),
+                });
+            }
+        };
+        if !allowed {
+            return Err(SelectError::Denied { name: chosen });
+        }
+        Ok(Self {
+            name: chosen,
+            tracker,
+        })
     }
-    Ok(Destination {
-        name: chosen,
-        tracker,
-    })
 }
 
 #[cfg(test)]
@@ -287,10 +354,10 @@ mod tests {
         let root = project(None);
         let nested = root.path().join("src");
         fs::create_dir(&nested).unwrap();
-        let error = select(&nested, None).unwrap_err();
+        let error = Destination::select(&nested, None).unwrap_err();
         assert!(matches!(error, SelectError::Missing { .. }), "{error}");
         assert!(error.to_string().contains(".tjentic/tracker.toml"));
-        let error = select(project(Some("")).path(), None).unwrap_err();
+        let error = Destination::select(project(Some("")).path(), None).unwrap_err();
         assert!(matches!(error, SelectError::Missing { .. }), "{error}");
     }
 
@@ -299,10 +366,10 @@ mod tests {
         let root = project(Some(
             "[trackers.issues]\nprovider = \"github\"\nrepository = \"paper/widget\"\ncreate = \"allow\"\n",
         ));
-        let selected = select(root.path(), None).unwrap();
+        let selected = Destination::select(root.path(), None).unwrap();
         assert_eq!(selected.name, "issues");
         assert!(
-            matches!(selected.tracker, Tracker::GitHub { repository } if repository == "paper/widget")
+            matches!(selected.tracker, Tracker::GitHub { repository } if repository.to_string() == "paper/widget")
         );
     }
 
@@ -313,7 +380,7 @@ mod tests {
                 "[trackers.issues]\nprovider = \"github\"\nrepository = \"paper/widget\"\n{policy}"
             )));
             assert!(matches!(
-                select(root.path(), None),
+                Destination::select(root.path(), None),
                 Err(SelectError::Denied { .. })
             ));
         }
@@ -326,34 +393,92 @@ mod tests {
             work_item_type = \"Task\"\ncreate = \"allow\"\n\
             [trackers.boards.fields.attribution]\nfield = \"Custom.Attribution\"\nvalues = [\"TechOps\"]\n";
         let root = project(Some(text));
-        let error = select(root.path(), None).unwrap_err();
+        let error = Destination::select(root.path(), None).unwrap_err();
         assert!(matches!(error, SelectError::Ambiguous { .. }), "{error}");
         assert!(error.to_string().contains("boards, issues"));
-        let Tracker::Azure(settings) = select(root.path(), Some("boards")).unwrap().tracker else {
+        let Tracker::Azure(settings) = Destination::select(root.path(), Some("boards"))
+            .unwrap()
+            .tracker
+        else {
             panic!("expected Azure Boards");
         };
-        assert_eq!(settings.fields[0].path, "Custom.Attribution");
+        let attribution = azure::Field::new(
+            FieldName::parse("attribution").unwrap(),
+            "Custom.Attribution".to_owned(),
+            vec!["TechOps".to_owned()],
+        )
+        .unwrap();
+        let expected = azure::Settings::new(
+            "contoso".to_owned(),
+            "Web".to_owned(),
+            "Task".to_owned(),
+            None,
+            None,
+            vec![attribution],
+        )
+        .unwrap();
+        assert_eq!(*settings, expected);
         assert!(matches!(
-            select(root.path(), Some("jira")),
+            Destination::select(root.path(), Some("jira")),
             Err(SelectError::Unknown { .. })
         ));
         let root = project(Some(&format!("default = \"issues\"\n{text}")));
-        assert_eq!(select(root.path(), None).unwrap().name, "issues");
+        assert_eq!(
+            Destination::select(root.path(), None).unwrap().name,
+            "issues"
+        );
     }
 
     #[test]
-    fn unknown_keys_and_providers_are_reported() {
+    fn unknown_keys_providers_and_defaults_are_reported() {
         for text in [
             "[trackers.issues]\nprovider = \"github\"\nrepo = \"paper/widget\"\n",
             "[trackers.issues]\nprovider = \"jira\"\n",
-            "default = \"missing\"\n[trackers.issues]\nprovider = \"github\"\nrepository = \"a/b\"\n",
             "[trackers.boards]\nprovider = \"azure-devops\"\norganization = \"c\"\nproject = \"p\"\n",
         ] {
             let root = project(Some(text));
             assert!(
-                matches!(select(root.path(), None), Err(SelectError::Invalid { .. })),
+                matches!(
+                    Destination::select(root.path(), None),
+                    Err(SelectError::Syntax { .. })
+                ),
                 "{text}"
             );
         }
+        let root = project(Some(
+            "default = \"missing\"\n[trackers.issues]\nprovider = \"github\"\nrepository = \"a/b\"\n",
+        ));
+        assert!(matches!(
+            Destination::select(root.path(), None),
+            Err(SelectError::Default { name, .. }) if name == "missing"
+        ));
+    }
+
+    #[test]
+    fn the_chosen_trackers_settings_are_checked() {
+        let entry = |root: &tempfile::TempDir| match Destination::select(root.path(), None) {
+            Err(SelectError::Entry { name, source, .. }) if name == "t" => *source,
+            other => panic!("{other:?}"),
+        };
+        let root = project(Some(
+            "[trackers.t]\nprovider = \"github\"\nrepository = \"pa per/w\"\ncreate = \"allow\"\n",
+        ));
+        assert!(matches!(entry(&root), EntryError::Repository(_)));
+        let azure = |field: &str| {
+            project(Some(&format!(
+                "[trackers.t]\nprovider = \"azure-devops\"\norganization = \"c\"\nproject = \"p\"\n\
+                 work_item_type = \"Task\"\ncreate = \"allow\"\n{field}"
+            )))
+        };
+        assert!(matches!(
+            entry(&azure(
+                "[trackers.t.fields.\"a b\"]\nfield = \"Custom.A\"\n"
+            )),
+            EntryError::Field(FieldEntryError::Name(_))
+        ));
+        assert!(matches!(
+            entry(&azure("[trackers.t.fields.a]\nfield = \" \"\n")),
+            EntryError::Field(FieldEntryError::Path(error)) if error.to_string().contains("`a`")
+        ));
     }
 }

@@ -1,6 +1,57 @@
+use std::fmt;
+
 use thiserror::Error;
 
 const GITHUB: &str = "https://github.com/";
+
+/// A GitHub repository: `owner/name`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Repository {
+    owner: String,
+    name: String,
+}
+
+/// The text does not name a GitHub repository.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("`{0}` is not a GitHub repository `owner/name`")]
+pub struct RepositoryError(String);
+
+impl Repository {
+    /// Parse `owner/name`, each part made of ASCII letters, digits, `-`, `_` and `.`.
+    pub fn parse(text: &str) -> Result<Self, RepositoryError> {
+        let invalid = || RepositoryError(text.to_owned());
+        let (owner, name) = text.split_once('/').ok_or_else(invalid)?;
+        for part in [owner, name] {
+            if matches!(part, "" | "." | "..")
+                || !part
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+            {
+                return Err(invalid());
+            }
+        }
+        Ok(Self {
+            owner: owner.to_owned(),
+            name: name.to_owned(),
+        })
+    }
+
+    /// The user or organization that owns it.
+    pub fn owner(&self) -> &str {
+        &self.owner
+    }
+
+    /// Its name within the owner.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl fmt::Display for Repository {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.owner, self.name)
+    }
+}
 
 /// A GitHub URL must identify a single issue or pull request.
 #[derive(Debug, Error)]
@@ -8,9 +59,9 @@ pub enum ReferenceError {
     /// The URL does not have the scheme, host and path of the expected resource.
     #[error("expected https://github.com/OWNER/REPO/{0}/NUMBER")]
     Format(&'static str),
-    /// At least one repository component contains an unsupported character.
+    /// The repository is not `owner/name`.
     #[error("invalid repository name")]
-    Repository,
+    Repository(#[source] RepositoryError),
     /// GitHub numbers are positive decimal integers.
     #[error("invalid GitHub issue or pull request number")]
     Number,
@@ -19,8 +70,7 @@ pub enum ReferenceError {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Reference {
     url: String,
-    owner_end: usize,
-    repo_end: usize,
+    repository: Repository,
     number: u32,
 }
 
@@ -42,15 +92,8 @@ impl Reference {
         if resource != kind {
             return Err(ReferenceError::Format(kind));
         }
-        for part in [owner, repo] {
-            if matches!(part, "" | "." | "..")
-                || !part
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
-            {
-                return Err(ReferenceError::Repository);
-            }
-        }
+        let repository =
+            Repository::parse(&format!("{owner}/{repo}")).map_err(ReferenceError::Repository)?;
         // Preview issue URLs retained the spelling accepted by u32::from_str.
         // Pull request links come from GitHub and retain their unsigned URL syntax.
         if kind == "pull" && !number.bytes().all(|c| c.is_ascii_digit()) {
@@ -61,11 +104,9 @@ impl Reference {
             .ok()
             .filter(|&number| number > 0)
             .ok_or(ReferenceError::Number)?;
-        let owner_end = GITHUB.len() + owner.len();
         Ok(Self {
             url: url.to_owned(),
-            owner_end,
-            repo_end: owner_end + 1 + repo.len(),
+            repository,
             number,
         })
     }
@@ -84,11 +125,8 @@ impl IssueRef {
     pub fn as_str(&self) -> &str {
         &self.0.url
     }
-    pub(crate) fn owner(&self) -> &str {
-        &self.0.url[GITHUB.len()..self.0.owner_end]
-    }
-    pub(crate) fn repo(&self) -> &str {
-        &self.0.url[self.0.owner_end + 1..self.0.repo_end]
+    pub(crate) fn repository(&self) -> &Repository {
+        &self.0.repository
     }
     pub(crate) fn number(&self) -> u32 {
         self.0.number
@@ -193,7 +231,11 @@ mod tests {
     fn references_identify_one_expected_resource() {
         let issue = IssueRef::parse("https://github.com/tools/engine/issues/13").unwrap();
         assert_eq!(
-            (issue.owner(), issue.repo(), issue.number()),
+            (
+                issue.repository().owner(),
+                issue.repository().name(),
+                issue.number()
+            ),
             ("tools", "engine", 13)
         );
         let preview_url = "https://github.com/tools/engine/issues/+0010";
@@ -208,6 +250,31 @@ mod tests {
             "https://github.com/tools/engine/pull/+1",
         ] {
             assert!(PullRef::parse(url).is_err());
+        }
+    }
+
+    #[test]
+    fn repositories_are_an_owner_and_a_name_of_plain_characters() {
+        let repository = Repository::parse("Paper/Widget.rs").unwrap();
+        assert_eq!(
+            (repository.owner(), repository.name()),
+            ("Paper", "Widget.rs")
+        );
+        assert_eq!(repository.to_string(), "Paper/Widget.rs");
+        for bad in [
+            "paper",
+            "paper/",
+            "/widget",
+            "paper/widget/x",
+            "pa per/w",
+            "../w",
+            "paper/..",
+        ] {
+            assert_eq!(
+                Repository::parse(bad),
+                Err(RepositoryError(bad.to_owned())),
+                "{bad}"
+            );
         }
     }
 

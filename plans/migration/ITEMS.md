@@ -82,7 +82,8 @@ The domain takes time and adapters as arguments. Each tracker owns its API, requ
 | `listener/src/sqlite/items.rs`, `004-items.sql` | The request record, its lock and the schema 4 migration |
 | `listener/src/github/issues.rs` | GitHub Issues through `gh api` with the agent's GitHub identity. Uses `POST /repos/{o}/{r}/issues`, `GET …/issues?state=all&since=` for candidate inspection, and sub-issues for parents (by the child's internal id). |
 | `listener/src/azure.rs` | Azure Boards through the REST API 7.1. Uses JSON Patch create on `…/_apis/wit/workitems/$Type`, a WIQL search with `timePrecision=true` for candidate inspection, and a `System.LinkTypes.Hierarchy-Reverse` relation for parents. Credentials come from `AZURE_DEVOPS_EXT_PAT`, otherwise `az account get-access-token`. Redirects are not followed, so a credential cannot leave the organization. |
-| `listener/src/project.rs` | The tracker selection |
+| `listener/src/domain/forge.rs` | `Repository`, a GitHub `owner/name`, shared with the waits' issue and pull request references |
+| `listener/src/project.rs` | The tracker selection, parsed into typed settings |
 | `listener/src/cli/items.rs` | `tj-listener items create|resolve`, JSON output and guidance |
 | `src/tjentic/tracker.py`, `watch/tools.py`, `cli.py` | `tj item`, and the `create_item` tool both hosts load |
 

@@ -1,12 +1,17 @@
 use std::{
     io::Read,
     path::{Path, PathBuf},
+    str::FromStr,
 };
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use clap::{Args, Subcommand};
-use serde_json::{Value, json};
+use display_full_error::DisplayFullErrorExt;
+use easy_ext::ext;
+use newtype_uuid::TypedUuid;
+use serde::Serialize;
+use thiserror::Error;
 use tj_listener::{
     azure::{
         self, Boards,
@@ -14,14 +19,14 @@ use tj_listener::{
     },
     domain::{
         item::{
-            Created, Draft, FieldName, Progress, Request, RequestId, Title,
+            Created, Draft, FieldError, FieldName, Progress, Request, Title,
             ports::{CheckError, Requests, Tracker},
-            service::{self, CreateError, Outcome, Resolution, ResolveError, Unresolved},
+            service::{self, CreateError, Outcome, Resolution, ResolveError},
         },
         tracker::Reference,
     },
     github::issues::Issues,
-    project::{self, Destination},
+    project,
     sqlite::Store,
 };
 
@@ -74,17 +79,17 @@ pub(crate) enum Command {
         /// The project's name for the destination, when it selects several.
         #[arg(long)]
         tracker: Option<String>,
-        /// The item's title.
+        /// What the new item is called.
         #[arg(long)]
         title: String,
         /// Reuse this UUID for retries. A different UUID allows an identical second item.
-        #[arg(long)]
-        request_id: Option<String>,
+        #[arg(long, value_parser = Request::parse_id)]
+        request_id: Option<TypedUuid<Request>>,
         #[command(flatten)]
         description: Description,
         /// A field the destination declares, as NAME=VALUE.
         #[arg(long = "field", value_name = "NAME=VALUE")]
-        fields: Vec<String>,
+        fields: Vec<Assignment>,
         /// The item to create this one under: an id, `#id`, a URL or `provider:scope:id`.
         #[arg(long)]
         parent: Option<String>,
@@ -97,7 +102,8 @@ pub(crate) enum Command {
     /// Record what inspecting the tracker established about an unresolved request.
     Resolve {
         /// The unresolved request's id, as the failed create reported it.
-        request: String,
+        #[arg(value_parser = Request::parse_id)]
+        request: TypedUuid<Request>,
         /// The request created this item.
         #[arg(long, required_unless_present = "absent", conflicts_with = "absent")]
         created: Option<String>,
@@ -107,181 +113,278 @@ pub(crate) enum Command {
     },
 }
 
-fn field(text: &str) -> Result<(FieldName, String)> {
-    let (name, value) = text
-        .split_once('=')
-        .filter(|(_, value)| !value.is_empty())
-        .with_context(|| format!("`{text}` is not NAME=VALUE"))?;
-    Ok((FieldName::parse(name)?, value.to_owned()))
+/// A `--field NAME=VALUE` argument.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Assignment {
+    name: FieldName,
+    value: String,
 }
 
-fn reference_json(item: &Reference) -> Value {
-    json!({
-        "ref": item.to_string(), "provider": item.provider().as_str(),
-        "scope": item.scope().as_str(), "native_id": item.native_id().as_str(),
-    })
+/// The argument is not `NAME=VALUE` with a field name and a non-empty value.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub(crate) enum AssignmentError {
+    /// It has no `=`, or nothing after it.
+    #[error("`{0}` is not NAME=VALUE")]
+    Form(String),
+    /// The name is not a field name.
+    #[error(transparent)]
+    Name(FieldError),
 }
 
-fn request_json(request: &Request) -> Value {
-    let item = request.progress().item();
-    let mut value = json!({
-        "request": request.id().to_string(),
-        "state": request.progress().as_str(),
-        "destination": request.destination().to_string(),
-        "title": request.draft().title().as_str(),
-        "parent": request.draft().parent().map(ToString::to_string),
-        "url": item.and_then(Created::url),
-    });
-    if let Some(item) = item
-        && let (Value::Object(fields), Value::Object(reference)) =
-            (&mut value, reference_json(item.reference()))
-    {
-        fields.extend(reference);
+impl Assignment {
+    /// Parse `NAME=VALUE`.
+    fn parse(text: &str) -> Result<Self, AssignmentError> {
+        let (name, value) = text
+            .split_once('=')
+            .filter(|(_, value)| !value.is_empty())
+            .ok_or_else(|| AssignmentError::Form(text.to_owned()))?;
+        Ok(Self {
+            name: FieldName::parse(name).map_err(AssignmentError::Name)?,
+            value: value.to_owned(),
+        })
     }
-    value
 }
 
-/// Explain what the caller can do next, after the domain's account of what happened.
-fn guidance(error: CreateError) -> anyhow::Error {
-    let hint = match &error {
-        CreateError::NotCreated { .. } => {
-            Some("Nothing was created; repeat the same request once the cause is fixed.".to_owned())
+impl FromStr for Assignment {
+    type Err = AssignmentError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Self::parse(text)
+    }
+}
+
+/// A request as the item commands print it.
+#[derive(Serialize)]
+struct Printed<'a> {
+    request: String,
+    state: &'static str,
+    destination: String,
+    title: &'a str,
+    parent: Option<String>,
+    url: Option<&'a str>,
+    /// The reference of the request's item, once it has one.
+    #[serde(flatten)]
+    item: Option<PrintedReference<'a>>,
+    /// How `create` established the item.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outcome: Option<&'static str>,
+    /// The project's name for the destination `create` used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tracker: Option<&'a str>,
+    /// What the caller does next, when the request is not complete.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next: Option<&'static str>,
+}
+
+/// An item's reference, field by field.
+#[derive(Serialize)]
+struct PrintedReference<'a> {
+    #[serde(rename = "ref")]
+    reference: String,
+    provider: &'a str,
+    scope: &'a str,
+    native_id: &'a str,
+}
+
+impl<'a> Printed<'a> {
+    fn new(request: &'a Request) -> Self {
+        let item = request.progress().item();
+        Self {
+            request: request.id().to_string(),
+            state: request.progress().as_str(),
+            destination: request.destination().to_string(),
+            title: request.draft().title().as_str(),
+            parent: request.draft().parent().map(ToString::to_string),
+            url: item.and_then(Created::url),
+            item: item.map(|item| {
+                let reference = item.reference();
+                PrintedReference {
+                    reference: reference.to_string(),
+                    provider: reference.provider().as_str(),
+                    scope: reference.scope().as_str(),
+                    native_id: reference.native_id().as_str(),
+                }
+            }),
+            outcome: None,
+            tracker: None,
+            next: None,
         }
-        CreateError::Unresolved { request, reason } => Some(match reason {
-            Unresolved::Inspect { .. } => format!(
-                "Check the tracker. Run `tj item resolve {request} --created <ref>` if the item exists, or `tj item resolve {request} --absent` after confirming the original write created nothing."
+    }
+
+    fn line(&self) -> String {
+        serde_json::to_string(self).expect("a printed request serializes")
+    }
+}
+
+/// An approval as `allow` prints it.
+#[derive(Serialize)]
+struct Approved<'a> {
+    approved: &'a str,
+    file: String,
+}
+
+/// What the caller can do after a failed create.
+#[ext(CreateErrorExt)]
+impl CreateError {
+    fn hint(&self) -> Option<String> {
+        match self {
+            Self::NotCreated { .. } => Some(
+                "Nothing was created; repeat the same request once the cause is fixed.".to_owned(),
             ),
-            Unresolved::Search(_) => {
-                "Repeat the same request once the tracker can be reached.".to_owned()
+            // The attempt was sent, so the tracker may hold an item the request has not recorded.
+            Self::Unresolved { request, .. } | Self::Scope { request, .. } => Some(format!(
+                "Check the tracker. Run `tj item resolve {request} --created <ref>` if the item exists, or `tj item resolve {request} --absent` after confirming the original write created nothing."
+            )),
+            Self::Search { .. } => {
+                Some("Repeat the same request once the tracker can be reached.".to_owned())
             }
-        }),
-        CreateError::Link { .. } => {
-            Some("Repeat the same request to retry only the parent link.".to_owned())
+            Self::Link { .. } => {
+                Some("Repeat the same request to retry only the parent link.".to_owned())
+            }
+            Self::Check(CheckError::Missing { usage, .. }) => Some(format!(
+                "Nothing was sent; repeat the request with {}.",
+                usage
+                    .iter()
+                    .map(|usage| format!("`--field {usage}`"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            )),
+            Self::Check(CheckError::Unconfirmed { .. } | CheckError::Credential { .. }) => Some(
+                "Nothing was sent; repeat the same request once the cause is fixed.".to_owned(),
+            ),
+            _ => None,
         }
-        CreateError::Check(CheckError::Unconfirmed { .. } | CheckError::Credential { .. }) => {
-            Some("Nothing was sent; repeat the same request once the cause is fixed.".to_owned())
-        }
-        _ => None,
-    };
-    match hint {
-        // The domain's message already names its cause, so the source chain is not repeated.
-        Some(hint) => anyhow::anyhow!("{error}. {hint}"),
-        None => anyhow::Error::new(error),
     }
 }
 
-fn create<T: Tracker>(
-    store: &mut Store,
-    tracker: &T,
-    draft: Draft,
-    selected: &str,
-    request_id: Option<RequestId>,
-    clock: &dyn Fn() -> DateTime<Utc>,
-) -> Result<Value> {
-    let Outcome { request, source } =
-        service::create(store, tracker, draft, request_id, clock).map_err(guidance)?;
-    let mut value = request_json(&request);
-    if let Value::Object(fields) = &mut value {
-        fields.insert("outcome".to_owned(), source.as_str().into());
-        fields.insert("tracker".to_owned(), selected.into());
-    }
-    Ok(value)
-}
-
-pub(crate) fn run(
-    state: &Path,
-    Items { config, command }: Items,
-    credential: azure::Credential,
-    clock: &dyn Fn() -> DateTime<Utc>,
-) -> Result<()> {
-    let approvals = Approvals::in_config(&config);
-    let output = match command {
-        Command::Create {
-            directory,
-            tracker,
-            title,
-            request_id,
-            description,
-            fields,
-            parent,
-        } => {
-            // Resolve the destination and check the draft before recording anything.
-            let Destination { name, tracker } = project::select(&directory, tracker.as_deref())?;
-            let fields = fields
-                .iter()
-                .map(|text| field(text))
-                .collect::<Result<Vec<_>>>()?;
-            let title = Title::parse(&title)?;
-            let request_id = request_id.as_deref().map(RequestId::parse).transpose()?;
-            let description = description.read()?;
-            let draft = |selection| -> Result<Draft> {
+impl Items {
+    /// Run the command against the TJ store in `state`.
+    pub(crate) fn run(
+        self,
+        state: &Path,
+        credential: azure::Credential,
+        clock: impl Fn() -> DateTime<Utc>,
+    ) -> Result<()> {
+        let Self { config, command } = self;
+        let approvals = Approvals::new(&config);
+        let line = match command {
+            Command::Create {
+                directory,
+                tracker,
+                title,
+                request_id,
+                description,
+                fields,
+                parent,
+            } => {
+                // Resolve the destination and check the draft before recording anything.
+                let project::Destination { name, tracker } =
+                    project::Destination::select(&directory, tracker.as_deref())?;
+                let title = Title::parse(&title)?;
+                let description = description.read()?;
+                // The project's settings choose the adapter at run time.
+                let tracker: Box<dyn Tracker> = match tracker {
+                    project::Tracker::GitHub { repository } => Box::new(Issues::new(repository)),
+                    project::Tracker::Azure(settings) => {
+                        Box::new(Boards::new(*settings, credential, || approvals.servers())?)
+                    }
+                };
                 let parent = parent
                     .as_deref()
-                    .map(|text| Reference::parse(text, Some(selection)))
+                    .map(|text| Reference::parse(text, Some(tracker.destination().tracker())))
                     .transpose()?;
-                Ok(Draft::new(title, &description, fields, parent)?)
-            };
-            match tracker {
-                project::Tracker::GitHub { repository } => {
-                    let issues = Issues::new(&repository)?;
-                    let draft = draft(issues.destination().tracker())?;
-                    create(
-                        &mut Store::open(state)?,
-                        &issues,
-                        draft,
-                        &name,
-                        request_id,
-                        clock,
-                    )?
+                let fields = fields.into_iter().map(|field| (field.name, field.value));
+                let draft = Draft::new(title, &description, fields, parent)?;
+                let Outcome { request, source } = service::create(
+                    &mut Store::open(state)?,
+                    tracker.as_ref(),
+                    draft,
+                    request_id,
+                    clock,
+                )
+                // The error, its causes, then what the caller can do.
+                .map_err(|error| match error.hint() {
+                    Some(hint) => anyhow::anyhow!("{}. {hint}", error.to_string_full()),
+                    None => error.into(),
+                })?;
+                Printed {
+                    outcome: Some(source.as_str()),
+                    tracker: Some(&name),
+                    ..Printed::new(&request)
                 }
-                project::Tracker::Azure(settings) => {
-                    let boards = Boards::new(settings, credential, || approvals.servers())?;
-                    let draft = draft(boards.destination().tracker())?;
-                    create(
-                        &mut Store::open(state)?,
-                        &boards,
-                        draft,
-                        &name,
-                        request_id,
-                        clock,
-                    )?
-                }
+                .line()
             }
-        }
-        Command::Allow { url } => {
-            let server = Server::parse(&url)?;
-            approvals.approve(&server)?;
-            json!({ "approved": server.url(), "file": approvals.file().display().to_string() })
-        }
-        Command::Resolve {
-            request,
-            created,
-            absent,
-        } => {
-            let id = RequestId::parse(&request)?;
-            let mut store = Store::open(state)?;
-            let resolution = match (created, absent) {
-                (Some(text), false) => {
-                    let saved = store.request(id)?.ok_or(ResolveError::Unknown(id))?;
-                    let reference = Reference::parse(&text, Some(saved.destination().tracker()))?;
-                    let url = text.starts_with("https://") || text.starts_with("http://");
-                    Resolution::Created(Created::new(reference, url.then_some(text)))
-                }
-                _ => Resolution::Absent,
-            };
-            let request = service::resolve(&mut store, id, resolution)?;
-            let mut value = request_json(&request);
-            if matches!(request.progress(), Progress::Created { .. })
-                && let Value::Object(fields) = &mut value
-            {
-                fields.insert(
-                    "next".to_owned(),
-                    "Repeat the original create request to link its parent.".into(),
-                );
+            Command::Allow { url } => {
+                let server = Server::parse(&url)?;
+                approvals.approve(&server)?;
+                serde_json::to_string(&Approved {
+                    approved: server.url(),
+                    file: approvals.file().display().to_string(),
+                })
+                .expect("an approval serializes")
             }
-            value
+            Command::Resolve {
+                request: id,
+                created,
+                absent,
+            } => {
+                let mut store = Store::open(state)?;
+                let resolution = match (created, absent) {
+                    (Some(text), false) => {
+                        let saved = store.request(id)?.ok_or(ResolveError::Unknown(id))?;
+                        let reference =
+                            Reference::parse(&text, Some(saved.destination().tracker()))?;
+                        let url = text.starts_with("https://") || text.starts_with("http://");
+                        Resolution::Created(Created::new(reference, url.then_some(text)))
+                    }
+                    _ => Resolution::Absent,
+                };
+                let request = service::resolve(&mut store, id, resolution)?;
+                Printed {
+                    next: matches!(request.progress(), Progress::Created { .. })
+                        .then_some("Repeat the original create request to link its parent."),
+                    ..Printed::new(&request)
+                }
+                .line()
+            }
+        };
+        println!("{line}");
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_field_argument_says_which_part_is_wrong() {
+        let assignment: Assignment = "team=Web=App".parse().unwrap();
+        assert_eq!(assignment.name.as_str(), "team");
+        assert_eq!(assignment.value, "Web=App");
+        for text in ["team", "team="] {
+            assert_eq!(
+                text.parse::<Assignment>(),
+                Err(AssignmentError::Form(text.to_owned()))
+            );
         }
-    };
-    println!("{output}");
-    Ok(())
+        let error = "a b=c".parse::<Assignment>().unwrap_err();
+        assert!(matches!(error, AssignmentError::Name(_)));
+        assert!(error.to_string().contains("is not a field name"), "{error}");
+    }
+
+    #[test]
+    fn a_missing_field_is_shown_as_the_argument_that_supplies_it() {
+        let error = CreateError::Check(CheckError::Missing {
+            tracker: "Azure Boards",
+            usage: vec!["area=<a|b>".to_owned(), "team=<value>".to_owned()],
+        });
+        assert_eq!(
+            error.hint().as_deref(),
+            Some(
+                "Nothing was sent; repeat the request with `--field area=<a|b>` \
+                 `--field team=<value>`."
+            )
+        );
+    }
 }

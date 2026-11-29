@@ -4,8 +4,8 @@ TJentic's core is one Rust program, `tj`. You start a session with `tj codex` or
 
 Each diagram shows one session. A Codex session and a Claude session can still run at the same time, each in its own tab, sharing one background runtime ([how TJ runs](#1-how-tj-runs)).
 
-![TJentic with Codex: you start a session with tj codex and type in Codex's terminal. Inside TJentic, the Codex driver and relay connect Codex's terminal and app-server to the harness, which talks to standards publishers, GitHub and Azure Boards. Codex's app-server edits your repositories.](diagrams/codex-light.svg#gh-light-mode-only)
-![TJentic with Codex: you start a session with tj codex and type in Codex's terminal. Inside TJentic, the Codex driver and relay connect Codex's terminal and app-server to the harness, which talks to standards publishers, GitHub and Azure Boards. Codex's app-server edits your repositories.](diagrams/codex-dark.svg#gh-dark-mode-only)
+![TJentic with Codex: Codex's terminal and app-server run inside TJentic, joined to the harness by the Codex driver and relay. The harness talks to the plugin marketplace and to GitHub and Azure Boards. Codex edits your repositories.](diagrams/codex-light.svg#gh-light-mode-only)
+![TJentic with Codex: Codex's terminal and app-server run inside TJentic, joined to the harness by the Codex driver and relay. The harness talks to the plugin marketplace and to GitHub and Azure Boards. Codex edits your repositories.](diagrams/codex-dark.svg#gh-dark-mode-only)
 
 | # | What moves |
 | --- | --- |
@@ -13,12 +13,12 @@ Each diagram shows one session. A Codex session and a Claude session can still r
 | 2 | The terminal talks to the app-server only through TJ's relay, which adds TJ's tools and standards ([relay decision](#41-relay-codexs-terminal)). |
 | 3 | The Codex driver controls the app-server over its JSON-RPC protocol, typed from the pinned version ([Codex driver](#32-codex-driver)). |
 | 4 | The driver hands the harness every tool call and turn event, and the harness tells the driver to reload, deliver a message or start a subagent. |
-| 5 | The background runtime asks GitHub, every few seconds, whether a selected publisher's default branch moved ([live updates](#34-live-updates-and-pins)). |
-| 6 | TJ opens and merges pin updates with your own `gh`, waits on pull requests and creates tracker items. |
+| 5 | The background runtime asks GitHub, every few seconds, whether the pins in `tjentic/marketplace` moved ([live updates](#34-live-updates-and-pins)). Renovate, and later TJ, opens one pin update there for each publisher merge, and it merges there. No project holds a pin. |
+| 6 | TJ waits on pull requests and creates tracker items with your own `gh`. Later it also opens and merges the marketplace's pin update. |
 | 7 | Codex works in your repository's worktrees, as it does without TJ. |
 
-![TJentic with Claude: you start a session with tj claude and type in Claude Code's screen. Inside TJentic, the Claude driver controls Claude Code's screen and headless subagents, and the harness talks to standards publishers, GitHub and Azure Boards. Claude Code edits your repositories.](diagrams/claude-light.svg#gh-light-mode-only)
-![TJentic with Claude: you start a session with tj claude and type in Claude Code's screen. Inside TJentic, the Claude driver controls Claude Code's screen and headless subagents, and the harness talks to standards publishers, GitHub and Azure Boards. Claude Code edits your repositories.](diagrams/claude-dark.svg#gh-dark-mode-only)
+![TJentic with Claude: Claude Code's screen and headless subagents run inside TJentic, joined to the harness by the Claude driver. The harness talks to the plugin marketplace and to GitHub and Azure Boards. Claude Code edits your repositories.](diagrams/claude-light.svg#gh-light-mode-only)
+![TJentic with Claude: Claude Code's screen and headless subagents run inside TJentic, joined to the harness by the Claude driver. The harness talks to the plugin marketplace and to GitHub and Azure Boards. Claude Code edits your repositories.](diagrams/claude-dark.svg#gh-dark-mode-only)
 
 | # | What moves |
 | --- | --- |
@@ -27,8 +27,8 @@ Each diagram shows one session. A Codex session and a Claude session can still r
 | 3 | The Claude driver controls a headless Claude Code for each subagent with stream-json control messages ([Claude driver](#33-claude-driver)). Your main conversation moves to headless too once TJ's own view is ready. |
 | 4 | The screen calls TJ's tools through `tj mcp`, which forwards each call to the session. |
 | 5 | The driver hands the harness every tool call and turn event, and the harness tells the driver to reload, deliver a message or start a subagent. |
-| 6 | The background runtime asks GitHub, every few seconds, whether a selected publisher's default branch moved ([live updates](#34-live-updates-and-pins)). |
-| 7 | TJ opens and merges pin updates with your own `gh`, waits on pull requests and creates tracker items. |
+| 6 | The background runtime asks GitHub, every few seconds, whether the pins in `tjentic/marketplace` moved ([live updates](#34-live-updates-and-pins)). Renovate, and later TJ, opens one pin update there for each publisher merge, and it merges there. No project holds a pin. |
+| 7 | TJ waits on pull requests and creates tracker items with your own `gh`. Later it also opens and merges the marketplace's pin update. |
 | 8 | Claude Code works in your repository's worktrees, as it does without TJ. |
 
 | Fact | Value |
@@ -73,7 +73,7 @@ TJ is several ordinary programs (processes) on your machine. Each one has one jo
 | 3 | The driver keeps its own connection for reloads, subagent threads and delivering messages ✔. |
 | 4 | Headless, Claude reads stream-json on stdin and writes it on stdout. While Claude's own screen is shown, TJ sets it up only through launch flags. |
 | 5 | A **local socket** is an address on your machine that two processes use to talk, like a phone line that never leaves the house: a Unix socket on Linux, a named pipe on Windows. Sessions register here and receive new revisions and messages. |
-| 6 | The runtime asks GitHub whether a branch moved, opens pin updates and merges them. |
+| 6 | The runtime asks GitHub whether `tjentic/marketplace`'s pins moved. Renovate, and later TJ, opens and merges the one pin update there. |
 
 Every TJ process reads and writes one SQLite database, `workflows.sqlite3` ([store](#25-store)).
 
@@ -376,19 +376,18 @@ A publisher's merge reaches every open session that has a control point, without
 ```mermaid
 sequenceDiagram
     participant P as Publisher on GitHub
+    participant M as tjentic/marketplace on GitHub
     participant R as tj runtime
-    participant Pr as Project on GitHub
     participant S as Session process
     participant C as Claude or Codex
-    R->>P: GET commits/main, If-None-Match (every 5 s)
-    P-->>R: 304 unchanged, free
+    R->>M: GET commits/main, If-None-Match (every 5 s)
+    M-->>R: 304 unchanged, free
     Note over P: a pull request merges
-    R->>P: GET commits/main, If-None-Match
-    P-->>R: 200 with revision B
-    R->>Pr: open the pin update to B (your own gh)
-    Pr-->>R: required checks pass
-    R->>Pr: merge the exact head, if policy allows
-    R->>R: download and unpack B
+    P->>M: one pin pull request (Renovate now, TJ later)
+    M->>M: required checks pass, then it merges
+    R->>M: GET commits/main, If-None-Match
+    M-->>R: 200 with the new pins
+    R->>R: download and unpack each changed revision
     R->>S: plugin p is now at B
     S->>C: Codex: plugin/install, skills/list, inject_items
     S->>C: Claude: replace the directory, reload_plugins

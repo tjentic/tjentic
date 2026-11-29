@@ -10,7 +10,7 @@ digraph claude {
 
   node [class=outside, fillcolor="#F2CC60", color="#9A6700", fontcolor="#1F2328"]
   you        [label="You", shape=oval]
-  publishers [label="Standards publishers"]
+  marketplace [label="Plugin marketplace\ntjentic/marketplace"]
   forge      [label="GitHub and Azure Boards"]
   repos      [label="Your repositories\nand worktrees", shape=cylinder]
 
@@ -37,7 +37,7 @@ digraph claude {
   headless -> driver     [label="  3 stream-json\l  control\l", dir=both]
   screen -> harness      [label="  4 TJ's tools,\l  over MCP\l"]
   driver -> harness      [label="  5 tool calls, turn\l  events, reloads\l", dir=both]
-  harness -> publishers  [label="  6 asks whether\l  a branch moved\l"]
-  harness -> forge       [label="  7 pin updates, pull\l  requests, work items\l"]
+  harness -> marketplace  [label="  6 asks whether the\l  pins moved\l"]
+  harness -> forge       [label="  7 pull requests,\l  work items, later the\l  pin update\l"]
   headless -> repos      [label="  8 read and\l  edit files\l", ltail=cluster_claude]
 }

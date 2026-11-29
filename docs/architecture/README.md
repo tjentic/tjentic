@@ -1,51 +1,84 @@
 # TJentic core architecture
 
-TJentic's core is one Rust program, `tj`. It starts Claude Code and Codex for you, controls each one through that client's own interface, and runs the harness both of them share.
+TJentic's core is one Rust program, `tj`. You start a session with `tj codex` or `tj claude`, and that session runs one client, unmodified, inside TJentic. TJ controls the client through the client's own interface and runs the harness behind it.
+
+Each diagram shows one session. A Codex session and a Claude session can still run at the same time, each in its own tab, sharing one background runtime ([how TJ runs](#1-how-tj-runs)).
 
 ```mermaid
 flowchart TB
-    You([You]):::outside -->|1 start tj codex or tj claude, then type| Screens
-    subgraph TJ[TJentic, the tj program]
-        subgraph Screens[Unmodified client screens]
-            CT[Codex terminal]:::inside
-            CS[Claude Code screen]:::inside
+    You([You]):::outside -->|1 tj codex, then type| Term
+    subgraph TJ[TJentic with Codex]
+        subgraph Codex[Codex, unmodified]
+            Term[Codex terminal]:::inside
+            AS[Codex app-server]:::inside
         end
-        subgraph Driven[Unmodified clients TJ drives]
-            CA[Codex app-server]:::inside
-            CH[Claude Code, headless]:::inside
-        end
-        XD[Codex driver]:::inside
-        CD[Claude driver]:::inside
-        subgraph Harness[Harness]
-            Sessions[Sessions]:::inside
-            Runtime[Background runtime]:::inside
-            Messaging[Messaging]:::inside
-            Tools[TJ's tools]:::inside
-        end
-        CT -->|2 your turns, relayed| XD
-        XD <-->|3 app-server JSON-RPC| CA
-        CD <-->|4 stream-json control| CH
-        CD -->|5 launch settings, then notices| CS
-        XD & CD <-->|6 tool calls, turn events, reloads| Harness
+        Driver[Codex driver and relay]:::inside
+        Harness[Harness: sessions, runtime, messaging, TJ's tools]:::inside
     end
-    Runtime -->|7 asks whether a branch moved| Pub[Standards publishers]:::outside
-    Harness -->|8 pin updates, pull requests, work items| Forge[GitHub and Azure Boards]:::outside
-    Driven -->|9 read and edit files| Repos[Your repositories and worktrees]:::outside
+    Term -->|2 your turns, relayed| Driver
+    AS <-->|3 app-server JSON-RPC| Driver
+    Driver <-->|4 tool calls, turn events, reloads| Harness
+    Harness -->|5 asks whether a branch moved| Pub[Standards publishers]:::outside
+    Harness -->|6 pin updates, pull requests, work items| Forge[GitHub and Azure Boards]:::outside
+    AS -->|7 reads and edits files| Repos[Your repositories and worktrees]:::outside
+    class Codex clientBox
+    class TJ tjBox
     classDef inside fill:#1F6FEB,stroke:#0B3D91,color:#FFFFFF
     classDef outside fill:#F2CC60,stroke:#9A6700,color:#1F2328
+    linkStyle 0,1,2,3,4,5,6 stroke:#6E7781,stroke-width:1.5px
+    classDef tjBox fill:#DDF4FF,stroke:#0B3D91,color:#0B3D91,stroke-width:3px
+    classDef clientBox fill:#FFFFFF,stroke:#57606A,color:#1F2328,stroke-dasharray:6 4
 ```
 
 | # | What moves |
 | --- | --- |
-| 1 | You start a session with `tj codex` or `tj claude` and type in that client's own screen. Nothing else is started by hand. |
-| 2 | Codex's terminal talks to its app-server only through TJ's relay, which adds TJ's tools and standards ([relay decision](#41-relay-codexs-terminal)). |
+| 1 | You start the session with `tj codex` and type in Codex's own terminal. Nothing else is started by hand. |
+| 2 | The terminal talks to the app-server only through TJ's relay, which adds TJ's tools and standards ([relay decision](#41-relay-codexs-terminal)). |
 | 3 | The Codex driver controls the app-server over its JSON-RPC protocol, typed from the pinned version ([Codex driver](#32-codex-driver)). |
-| 4 | The Claude driver controls a headless Claude Code with stream-json control messages: every subagent now, and your main conversation once TJ's view is ready ([Claude driver](#33-claude-driver)). |
-| 5 | While Claude's own screen shows your main conversation, TJ can set it up only when it starts. Afterwards only notices reach it, through TJ's monitor plugin ([how Claude is shown](#42-how-claudes-conversation-is-shown)). |
-| 6 | Drivers hand the harness every tool call and turn event, and the harness tells drivers to reload, deliver a message or start a subagent. |
-| 7 | The background runtime asks GitHub, every few seconds, whether a selected publisher's default branch moved ([live updates](#34-live-updates-and-pins)). |
-| 8 | TJ opens and merges pin updates with your own `gh`, waits on pull requests and creates tracker items. |
-| 9 | Claude Code and Codex work in your repository's worktrees, as they do without TJ. |
+| 4 | The driver hands the harness every tool call and turn event, and the harness tells the driver to reload, deliver a message or start a subagent. |
+| 5 | The background runtime asks GitHub, every few seconds, whether a selected publisher's default branch moved ([live updates](#34-live-updates-and-pins)). |
+| 6 | TJ opens and merges pin updates with your own `gh`, waits on pull requests and creates tracker items. |
+| 7 | Codex works in your repository's worktrees, as it does without TJ. |
+
+```mermaid
+flowchart TB
+    You([You]):::outside -->|1 tj claude, then type| Screen
+    subgraph TJ[TJentic with Claude]
+        subgraph Claude[Claude Code, unmodified]
+            Screen[Claude Code screen: your conversation]:::inside
+            Headless[Headless Claude Code: each subagent]:::inside
+        end
+        Driver[Claude driver]:::inside
+        Harness[Harness: sessions, runtime, messaging, TJ's tools]:::inside
+    end
+    Headless ~~~ Driver
+    Driver <-->|3 stream-json control| Headless
+    Screen ~~~ Driver
+    Driver -->|2 launch settings, then notices| Screen
+    Screen -->|4 TJ's tools, over MCP| Harness
+    Driver <-->|5 tool calls, turn events, reloads| Harness
+    Harness -->|6 asks whether a branch moved| Pub[Standards publishers]:::outside
+    Harness -->|7 pin updates, pull requests, work items| Forge[GitHub and Azure Boards]:::outside
+    Screen & Headless -->|8 read and edit files| Repos[Your repositories and worktrees]:::outside
+    class Claude clientBox
+    class TJ tjBox
+    classDef inside fill:#1F6FEB,stroke:#0B3D91,color:#FFFFFF
+    classDef outside fill:#F2CC60,stroke:#9A6700,color:#1F2328
+    linkStyle 0,2,4,5,6,7,8,9,10 stroke:#6E7781,stroke-width:1.5px
+    classDef tjBox fill:#DDF4FF,stroke:#0B3D91,color:#0B3D91,stroke-width:3px
+    classDef clientBox fill:#FFFFFF,stroke:#57606A,color:#1F2328,stroke-dasharray:6 4
+```
+
+| # | What moves |
+| --- | --- |
+| 1 | You start the session with `tj claude` and type in Claude Code's own screen, which shows your main conversation for now ([how Claude is shown](#42-how-claudes-conversation-is-shown)). |
+| 2 | TJ can set the screen up only when it starts. Afterwards only notices reach it, through TJ's monitor plugin. |
+| 3 | The Claude driver controls a headless Claude Code for each subagent with stream-json control messages ([Claude driver](#33-claude-driver)). Your main conversation moves to headless too once TJ's own view is ready. |
+| 4 | The screen calls TJ's tools through `tj mcp`, which forwards each call to the session. |
+| 5 | The driver hands the harness every tool call and turn event, and the harness tells the driver to reload, deliver a message or start a subagent. |
+| 6 | The background runtime asks GitHub, every few seconds, whether a selected publisher's default branch moved ([live updates](#34-live-updates-and-pins)). |
+| 7 | TJ opens and merges pin updates with your own `gh`, waits on pull requests and creates tracker items. |
+| 8 | Claude Code works in your repository's worktrees, as it does without TJ. |
 
 | Fact | Value |
 | --- | --- |
@@ -83,12 +116,12 @@ TJ is several ordinary programs (processes) on your machine. Each one has one jo
 flowchart TB
     subgraph Machine[TJentic on your machine]
         Term[codex --remote]:::inside
-        subgraph SX[tj codex: one session]
+        subgraph SX[tj codex, in one tab]
             Relay[Relay]:::inside
             XD[Codex driver]:::inside
         end
         AS[codex app-server]:::inside
-        subgraph SC[tj claude: one session]
+        subgraph SC[tj claude, in another tab]
             CD[Claude driver]:::inside
         end
         CL[claude]:::inside
@@ -101,8 +134,13 @@ flowchart TB
     RT <-->|5 local socket| SX
     RT <-->|5 local socket| SC
     RT -->|6 conditional requests, pin pull requests| GH[GitHub]:::outside
+    class Machine tjBox
+    class SX,SC processBox
+    linkStyle 0,1,2,3,4,5,6 stroke:#6E7781,stroke-width:1.5px
     classDef inside fill:#1F6FEB,stroke:#0B3D91,color:#FFFFFF
     classDef outside fill:#F2CC60,stroke:#9A6700,color:#1F2328
+    classDef tjBox fill:#DDF4FF,stroke:#0B3D91,color:#0B3D91,stroke-width:3px
+    classDef processBox fill:#FFFFFF,stroke:#57606A,color:#1F2328
 ```
 
 | # | What moves |

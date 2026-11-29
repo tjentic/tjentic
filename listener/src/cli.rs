@@ -67,8 +67,7 @@ enum Action {
     #[command(subcommand)]
     Sessions(sessions::Command),
     /// Create tracker items once, in the tracker the project selects.
-    #[command(subcommand)]
-    Items(items::Command),
+    Items(items::Items),
     #[command(flatten)]
     Workflow(Workflow),
 }
@@ -408,7 +407,6 @@ pub(crate) fn run() -> Result<()> {
             &state()?,
             command,
             items::Credentials {
-                organization_url: std::env::var("TJ_AZURE_DEVOPS_ORGANIZATION_URL").ok(),
                 azure_pat: std::env::var("AZURE_DEVOPS_EXT_PAT")
                     .ok()
                     .filter(|pat| !pat.is_empty()),

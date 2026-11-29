@@ -61,6 +61,19 @@ Keep the store, recovery and tracker adapters, which are already Rust, and the n
 
 **Next action:** design the core in `docs/architecture/README.md`, written to documentation-standards and opening with a diagram of TJentic around the two clients. An independent L1 review and the maintainer's approval come before any code. Provision branch rulesets alongside: none exist on any TJentic repository.
 
+### Learning and tutoring
+
+**Decided 29 November 2026:** a long-term system that helps Tommy learn to code, starting with Rust, which the core is written in. TJ Agents' version was instructions only, and its progress lists were never filled in, apart from about 100 C++ entries. TJentic's current quiz keeps progress in a Git-ignored file on one machine.
+
+- **Code does the bookkeeping; the agent does the teaching.**
+  - Each language's standards repository holds its concept map as data: the concepts and their prerequisites.
+  - Tommy's record lives in a private repository of his: what he has met, what he has shown he understands, and when to revisit it.
+  - A small tool picks the next concept, records each answer and schedules reviews with a maintained spaced-repetition library.
+- **Two skills.** `learn` explains a concept at his level. `tutor` asks a question, judges the answer and records the outcome through the tool. Neither treats code an agent wrote as evidence of what he knows.
+- **It works without TJentic,** like every standards publisher.
+
+**Next action:** a design proposal for Tommy's approval. It surveys spaced-repetition libraries and the legacy learning material, including the C++ entries to carry over, and decides the data formats and where each part lives.
+
 **Open pull requests.** [PR #10](https://github.com/tjentic/tjentic/pull/10) is closed because its change reached main in [PR #12](https://github.com/tjentic/tjentic/pull/12). [PR #11](https://github.com/tjentic/tjentic/pull/11) is closed unmerged because it extends the launch path the core rebuild replaces. Its explicit recipient host, receipted transfer and [routing cases](https://github.com/tjentic/tjentic/blob/bccaf42bfa01a76580da8066feddab6bb013beb2/scripts/routing-eval/RESULTS.md) become handoff's acceptance. [PR #15](https://github.com/tjentic/tjentic/pull/15) is merged: legacy code is refactored to the selected standards when it moves.
 
 **Remaining standards migration.** Port each subject from plugin-template into the convention format when a project first selects it, starting with C++. React is a framework, so it goes in its language's repository.

@@ -241,6 +241,14 @@ impl CreateError {
             Self::Link { .. } => {
                 Some("Repeat the same request to retry only the parent link.".to_owned())
             }
+            Self::Check(CheckError::Missing { usage, .. }) => Some(format!(
+                "Nothing was sent; repeat the request with {}.",
+                usage
+                    .iter()
+                    .map(|usage| format!("`--field {usage}`"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            )),
             Self::Check(CheckError::Unconfirmed { .. } | CheckError::Credential { .. }) => Some(
                 "Nothing was sent; repeat the same request once the cause is fixed.".to_owned(),
             ),
@@ -363,5 +371,20 @@ mod tests {
         let error = "a b=c".parse::<Assignment>().unwrap_err();
         assert!(matches!(error, AssignmentError::Name(_)));
         assert!(error.to_string().contains("is not a field name"), "{error}");
+    }
+
+    #[test]
+    fn a_missing_field_is_shown_as_the_argument_that_supplies_it() {
+        let error = CreateError::Check(CheckError::Missing {
+            tracker: "Azure Boards",
+            usage: vec!["area=<a|b>".to_owned(), "team=<value>".to_owned()],
+        });
+        assert_eq!(
+            error.hint().as_deref(),
+            Some(
+                "Nothing was sent; repeat the request with `--field area=<a|b>` \
+                 `--field team=<value>`."
+            )
+        );
     }
 }

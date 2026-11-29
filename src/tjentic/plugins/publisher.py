@@ -1,4 +1,4 @@
-"""Verify Claude's Git-less plugin cache against its selected Git publisher."""
+"""Read the selected publisher tree that proves a host's Git-less plugin copy."""
 
 import hashlib
 import re
@@ -12,6 +12,7 @@ from tjentic.plugins.tree import PackageTree, TreeError
 
 
 def published_tree(
+    host: Host,
     catalog: Catalog,
     identity: str,
     revision: str,
@@ -34,7 +35,7 @@ def published_tree(
     ref = source.ref if catalog.revisions[identity] is None else None
     namespace = f"{source.location}\0{ref}" if ref else source.location
     key = hashlib.sha256(namespace.encode("utf-8")).hexdigest()
-    store = Host.CLAUDE.profile(environment) / "tjentic" / "publisher-trees" / key
+    store = host.profile(environment) / "tjentic" / "publisher-trees" / key
     proof = f"refs/tjentic/{revision}"
 
     def verified_tree() -> PackageTree:
@@ -70,10 +71,10 @@ def published_tree(
     if not acquire:
         raise TreeError(
             f"Missing publisher tree for {identity} at {revision}. "
-            "Run tj plugins update --host claude."
+            f"Run tj plugins update --host {host}."
         )
     # Keep immutable commit and tree objects. Installed command and rule bodies
-    # are read by Claude from its native cache. Checks stay offline.
+    # are read by the host from its native cache. Checks stay offline.
     store.mkdir(parents=True, exist_ok=True)
     for args in (
         ["init", "--bare", "--quiet"],

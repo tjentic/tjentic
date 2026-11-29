@@ -5,9 +5,9 @@ from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 
 from tjentic.errors import TjenticError
-from tjentic.hosts.claude.trees import published_tree
 from tjentic.hosts.host import Host
 from tjentic.plugins.catalog import Catalog, Marketplace, ReadFile, read_file
+from tjentic.plugins.publisher import published_tree
 from tjentic.plugins.startup import (
     Installation,
     StartupError,
@@ -126,7 +126,7 @@ def update(
         if installed is None or (pin and installed.revision != pin):
             return False
         tree = published_tree(
-            catalog, identity, installed.revision, environment, acquire=True
+            HOST, catalog, identity, installed.revision, environment, acquire=True
         )
         try:
             tree.verify(installed.root, native_metadata=_lease, acquire=True)
@@ -423,7 +423,12 @@ def check_startup(
             identity, install, catalog.revisions[identity]
         )
         tree = published_tree(
-            catalog, identity, selected_install.revision, environment, acquire=False
+            HOST,
+            catalog,
+            identity,
+            selected_install.revision,
+            environment,
+            acquire=False,
         )
         tree.verify(selected_install.root, native_metadata=_lease)
         installations[identity] = (

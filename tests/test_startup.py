@@ -9,10 +9,10 @@ import pytest
 
 from tjentic.errors import TjenticError
 from tjentic.hosts.claude import plugins as claude
-from tjentic.hosts.claude.trees import published_tree
 from tjentic.hosts.codex import plugins as codex
 from tjentic.hosts.codex.server import codex_server
 from tjentic.hosts.host import Host
+from tjentic.plugins.publisher import published_tree
 from tjentic.standards import verify
 
 IDENTITY = "team@project"
@@ -104,6 +104,7 @@ def environment(checkout: Path) -> dict[str, str]:
         "TEMP": str(checkout.parent),
         "HOME": str(profile),
         "CLAUDE_CONFIG_DIR": str(profile),
+        "CODEX_HOME": str(profile),
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_ALLOW_PROTOCOL": "file",
@@ -249,6 +250,7 @@ def claude_fixture(
     catalog = claude.selected(checkout, checkout)
     assert catalog is not None
     published_tree(
+        Host.CLAUDE,
         catalog,
         IDENTITY,
         git(plugin, "rev-parse", "HEAD"),
@@ -596,6 +598,87 @@ def test_claude_proof_verifies_the_selected_publisher_branch_offline(
     catalog = claude.selected(checkout, checkout)
     assert catalog is not None
     with pytest.raises(TjenticError, match="does not match publisher ref second"):
-        published_tree(catalog, IDENTITY, first, environment(checkout), acquire=True)
+        published_tree(
+            Host.CLAUDE, catalog, IDENTITY, first, environment(checkout), acquire=True
+        )
     with pytest.raises(TjenticError, match="Missing publisher tree"):
         verify(Host.CLAUDE, checkout, offline)
+
+
+def publish_subdirectory(checkout: Path) -> Path:
+    """Pin the team plugin from a publisher subdirectory that Codex copies."""
+    publisher = checkout.parent / "publisher"
+    package = publisher / "plugins" / "team"
+    shutil.copytree(
+        checkout.parent / "plugin", package, ignore=shutil.ignore_patterns(".git")
+    )
+    (publisher / "README.md").write_text("Publisher", encoding="utf-8")
+    git(publisher, "init", "-q")
+    git(publisher, "add", ".")
+    git(publisher, "commit", "-qm", "publish team")
+    remote = checkout.parent / "publisher.git"
+    git(checkout.parent, "clone", "-q", "--bare", str(publisher), str(remote))
+    manifest = checkout / ".claude-plugin/marketplace.json"
+    market = json.loads(manifest.read_bytes())
+    market["plugins"][0]["source"] = {
+        "source": "git-subdir",
+        "url": remote.as_uri(),
+        "path": "plugins/team",
+        "sha": git(publisher, "rev-parse", "HEAD"),
+    }
+    save(manifest, market)
+    installed = checkout.parent / "profile/plugins/cache/project/team/local"
+    shutil.copytree(package, installed)
+    return installed
+
+
+def update_codex(checkout: Path) -> None:
+    catalog = codex.selected(checkout, checkout)
+    assert catalog is not None
+    catalog = codex.resolve(catalog, checkout, environment(checkout), refresh=True)
+    codex.update(catalog, checkout, [IDENTITY], environment(checkout))
+
+
+def test_codex_proves_a_pinned_publisher_subdirectory_offline(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    installed = publish_subdirectory(checkout)
+    hooks = installed / "hooks/hooks.json"
+    codex_fixture(
+        checkout, monkeypatch, "trusted", [(hooks, "first"), (hooks, "second")]
+    )
+    offline = {**environment(checkout), "GIT_ALLOW_PROTOCOL": ""}
+    with pytest.raises(TjenticError, match="Run tj plugins update --host codex"):
+        verify(Host.CODEX, checkout, offline)
+    update_codex(checkout)
+    verify(Host.CODEX, checkout, offline)
+
+
+@pytest.mark.parametrize("change", ["modified", "extra", "missing"])
+def test_codex_refuses_a_changed_publisher_subdirectory_copy(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    installed = publish_subdirectory(checkout)
+    hooks = installed / "hooks/hooks.json"
+    codex_fixture(
+        checkout, monkeypatch, "trusted", [(hooks, "first"), (hooks, "second")]
+    )
+    update_codex(checkout)
+    manifest = installed / ".claude-plugin/plugin.json"
+    if change == "modified":
+        manifest.write_text('{"name": "other"}', encoding="utf-8")
+    elif change == "extra":
+        (installed / "unexpected").write_text("extra", encoding="utf-8")
+    else:
+        manifest.unlink()
+    offline = {**environment(checkout), "GIT_ALLOW_PROTOCOL": ""}
+    with pytest.raises(TjenticError, match=r"differs from|Incomplete installed"):
+        verify(Host.CODEX, checkout, offline)
+    catalog = codex.selected(checkout, checkout)
+    assert catalog is not None
+    pin = catalog.revisions[IDENTITY]
+    assert pin is not None
+    tree = published_tree(Host.CODEX, catalog, IDENTITY, pin, offline, acquire=False)
+    with codex_server(checkout, offline) as server:
+        # Update reinstalls a copy that no longer matches its publisher.
+        assert codex.installed_revision(server, checkout, IDENTITY, tree) is None

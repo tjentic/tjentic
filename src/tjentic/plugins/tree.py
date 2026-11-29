@@ -170,7 +170,9 @@ class PackageTree:
                 f"Incomplete installed plugin at {root}. Run tj plugins update here."
             )
 
-    def installed_root(self, identity: str, paths: Sequence[object]) -> Path:
+    def installed_root(
+        self, identity: str, paths: Sequence[object], *, acquire: bool = False
+    ) -> Path:
         candidates: set[Path] | None = None
         for value in paths:
             if not isinstance(value, str) or not (path := Path(value)).is_absolute():
@@ -184,5 +186,5 @@ class PackageTree:
         if not candidates or len(candidates) != 1:
             raise TreeError(f"Cannot locate the installed Git subtree of {identity}.")
         root = candidates.pop()
-        self.verify(root)
+        self.verify(root, acquire=acquire)
         return root

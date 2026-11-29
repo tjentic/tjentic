@@ -12,6 +12,15 @@
       }
     },
     {
+      "name": "diesel",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/tjentic/rust-standards.git",
+        "path": "plugins/diesel",
+        "sha": "9b78177ffc0f7898dabef2f4817686fc1b65a6ec"
+      }
+    },
+    {
       "name": "python",
       "source": {
         "source": "url",

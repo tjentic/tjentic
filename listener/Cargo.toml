@@ -26,6 +26,7 @@ toml = { version = "0.9", default-features = false, features = ["parse", "serde"
 ureq = { version = "3.1", default-features = false, features = ["rustls", "platform-verifier"] }
 url = "2.5.8"
 uuid = { version = "1", features = ["serde", "v5"] }
+wait-timeout = "0.2"
 
 [dev-dependencies]
 tempfile = "3"

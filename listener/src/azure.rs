@@ -1,12 +1,10 @@
 //! Azure Boards work items through the Azure DevOps REST API.
 
 use std::{
-    fmt,
-    io::{self, Read},
+    fmt, io,
     process::{Command, Stdio},
-    sync::{Mutex, PoisonError, mpsc},
-    thread,
-    time::{Duration, Instant},
+    sync::{Mutex, PoisonError},
+    time::Duration,
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -22,12 +20,15 @@ use ureq::{
 };
 use url::{Host, Url};
 
-use crate::domain::{
-    item::{
-        Created, Destination, Draft, FieldName,
-        ports::{CheckError, FindError, LinkError, SendError, Tracker},
+use crate::{
+    child::ChildExt,
+    domain::{
+        item::{
+            Created, Destination, Draft, FieldName,
+            ports::{CheckError, FindError, LinkError, SendError, Tracker},
+        },
+        tracker::{Collection, ParseError, Provider, Reference, Selection},
     },
-    tracker::{Collection, ParseError, Provider, Reference, Selection},
 };
 
 /// How errors name this tracker.
@@ -311,7 +312,7 @@ impl Boards {
         false
     }
 
-    fn authorization(&self) -> Result<String, String> {
+    fn authorization(&self) -> Result<String, TokenError> {
         match &self.credential {
             Credential::Pat(pat) => Ok(format!("Basic {}", STANDARD.encode(format!(":{pat}")))),
             Credential::AzureCli => {
@@ -333,7 +334,9 @@ impl Boards {
         url: &Url,
         body: Option<(&str, String)>,
     ) -> Result<Reply, Failure> {
-        let authorization = self.authorization().map_err(Failure::Unsent)?;
+        let authorization = self
+            .authorization()
+            .map_err(|error| Failure::Unsent(error.text()))?;
         let request = Request::builder()
             .method(method)
             .uri(url.as_str())
@@ -430,9 +433,9 @@ impl Tracker for Boards {
         // The credential is obtained before anything is recorded, so a slow or signed-out Azure
         // CLI never holds the item lock or delays an attempt.
         self.authorization()
-            .map_err(|message| CheckError::Credential {
+            .map_err(|error| CheckError::Credential {
                 tracker: TRACKER,
-                message,
+                message: error.text(),
             })?;
         let Some(parent) = draft.parent() else {
             return Ok(());
@@ -695,23 +698,41 @@ fn is_loopback(url: &Url) -> bool {
     }
 }
 
-/// Everything `stream` delivers, from a reader that stops waiting at the deadline even if a
-/// grandchild, such as the Python behind `az.cmd`, keeps the pipe open.
-fn collect(mut stream: impl Read + Send + 'static) -> mpsc::Receiver<Vec<u8>> {
-    let (sender, receiver) = mpsc::channel();
-    thread::spawn(move || {
-        let mut bytes = Vec::new();
-        // A read error leaves what arrived; the exit status decides the outcome.
-        let _ = stream.read_to_end(&mut bytes);
-        let _ = sender.send(bytes);
-    });
-    receiver
+/// The Azure CLI could not issue a token.
+#[derive(Debug, Error)]
+enum TokenError {
+    /// Neither `az` nor `az.cmd` is installed.
+    #[error("neither AZURE_DEVOPS_EXT_PAT nor the Azure CLI (`az`) is available")]
+    Missing,
+    /// The CLI could not be started or waited for.
+    #[error("could not run the Azure CLI")]
+    Run(#[source] io::Error),
+    /// The CLI did not finish in time and was stopped.
+    #[error("the Azure CLI issued no token within {} seconds", TOKEN_TIMEOUT.as_secs())]
+    Late,
+    /// The CLI failed, such as when no one is signed in.
+    #[error("the Azure CLI could not issue a token: {0}")]
+    Refused(String),
+    /// The CLI succeeded without printing a token.
+    #[error("the Azure CLI returned no token")]
+    Empty,
+}
+
+impl TokenError {
+    /// The error and its cause on one line, as the item ports carry a tracker's failure.
+    fn text(&self) -> String {
+        match std::error::Error::source(self) {
+            Some(cause) => format!("{self}: {cause}"),
+            None => self.to_string(),
+        }
+    }
 }
 
 /// A token the Azure CLI issues; it is read from the CLI's output, never passed on a command line.
 /// The CLI is stopped after [`TOKEN_TIMEOUT`].
-fn azure_cli_token() -> Result<String, String> {
+fn azure_cli_token() -> Result<String, TokenError> {
     for program in ["az", "az.cmd"] {
+        // std runs `az.cmd` through cmd.exe with Windows' batch-file quoting rules.
         let mut child = match Command::new(program)
             .args([
                 "account",
@@ -730,49 +751,24 @@ fn azure_cli_token() -> Result<String, String> {
         {
             Ok(child) => child,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(format!("could not run the Azure CLI: {error}")),
+            Err(error) => return Err(TokenError::Run(error)),
         };
-        let stdout = collect(child.stdout.take().expect("stdout is piped"));
-        let stderr = collect(child.stderr.take().expect("stderr is piped"));
-        let deadline = Instant::now() + TOKEN_TIMEOUT;
-        let late = || {
-            format!(
-                "the Azure CLI issued no token within {} seconds",
-                TOKEN_TIMEOUT.as_secs()
-            )
-        };
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
-                outcome => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(match outcome {
-                        Err(error) => format!("could not run the Azure CLI: {error}"),
-                        _ => late(),
-                    });
-                }
-            }
-        };
-        let left = || deadline.saturating_duration_since(Instant::now());
-        let stdout = stdout.recv_timeout(left()).map_err(|_| late())?;
-        let stderr = stderr.recv_timeout(left()).unwrap_or_default();
-        let stdout = String::from_utf8_lossy(&stdout).into_owned();
-        let stderr = String::from_utf8_lossy(&stderr).into_owned();
-        if !status.success() {
-            return Err(format!(
-                "the Azure CLI could not issue a token: {}",
-                brief(&stderr)
-            ));
+        let output = child
+            .output_within(TOKEN_TIMEOUT)
+            .map_err(TokenError::Run)?
+            .ok_or(TokenError::Late)?;
+        if !output.status.success() {
+            return Err(TokenError::Refused(brief(&String::from_utf8_lossy(
+                &output.stderr,
+            ))));
         }
-        let token = stdout.trim();
+        let token = String::from_utf8_lossy(&output.stdout).trim().to_owned();
         if token.is_empty() {
-            return Err("the Azure CLI returned no token".to_owned());
+            return Err(TokenError::Empty);
         }
-        return Ok(token.to_owned());
+        return Ok(token);
     }
-    Err("neither AZURE_DEVOPS_EXT_PAT nor the Azure CLI (`az`) is available".to_owned())
+    Err(TokenError::Missing)
 }
 
 /// The first `LIMIT` characters of `text` on one line.

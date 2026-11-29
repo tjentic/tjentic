@@ -1,23 +1,25 @@
 //! GitHub Issues as an item tracker, through the authenticated GitHub CLI.
 
 use std::{
-    io::{self, Read, Write},
-    process::{Child, Command, ExitStatus, Stdio},
-    thread,
-    time::{Duration, Instant},
+    io::{self, Write},
+    process::{Command, Stdio},
+    time::Duration,
 };
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use serde::Deserialize;
+use serde::{Deserialize, de::IgnoredAny};
 use serde_json::json;
 use thiserror::Error;
 
-use crate::domain::{
-    item::{
-        Created, Destination, Draft,
-        ports::{CheckError, FindError, LinkError, SendError, Tracker},
+use crate::{
+    child::ChildExt,
+    domain::{
+        item::{
+            Created, Destination, Draft,
+            ports::{CheckError, FindError, LinkError, SendError, Tracker},
+        },
+        tracker::{Provider, Reference, Selection},
     },
-    tracker::{Provider, Reference, Selection},
 };
 
 const TRACKER: &str = "GitHub";
@@ -96,30 +98,6 @@ impl Failure {
     }
 }
 
-fn collect(mut stream: impl Read + Send + 'static) -> thread::JoinHandle<Vec<u8>> {
-    thread::spawn(move || {
-        let mut bytes = Vec::new();
-        // A read error leaves what arrived; the exit status decides the outcome.
-        let _ = stream.read_to_end(&mut bytes);
-        bytes
-    })
-}
-
-fn wait(child: &mut Child) -> Result<Option<ExitStatus>, io::Error> {
-    let deadline = Instant::now() + TIMEOUT;
-    loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(Some(status));
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Ok(None);
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
-}
-
 /// Run `gh api -i` and split the HTTP status and body it printed.
 fn api(args: &[&str], input: Option<&str>) -> Result<Response, Failure> {
     let mut child = Command::new("gh")
@@ -141,16 +119,13 @@ fn api(args: &[&str], input: Option<&str>) -> Result<Response, Failure> {
         // status then says whether it could have sent anything; dropping stdin closes it.
         unwritten = stdin.write_all(input.as_bytes()).err();
     }
-    let stdout = collect(child.stdout.take().expect("stdout is piped"));
-    let stderr = collect(child.stderr.take().expect("stderr is piped"));
-    let finished = wait(&mut child).map_err(|e| Failure::NoResponse(e.to_string()))?;
-    let stdout = String::from_utf8_lossy(&stdout.join().unwrap_or_default()).into_owned();
-    let stderr = String::from_utf8_lossy(&stderr.join().unwrap_or_default())
-        .trim()
-        .to_owned();
-    let Some(status) = finished else {
-        return Err(Failure::Timeout);
-    };
+    let output = child
+        .output_within(TIMEOUT)
+        .map_err(|error| Failure::NoResponse(error.to_string()))?
+        .ok_or(Failure::Timeout)?;
+    let status = output.status;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
     let printed = parse_response(&stdout);
     let responded = printed.is_some();
     if unwritten.is_none()
@@ -356,7 +331,7 @@ impl Tracker for Issues {
                 #[derive(Deserialize)]
                 struct Found {
                     html_url: String,
-                    pull_request: Option<serde_json::Value>,
+                    pull_request: Option<IgnoredAny>,
                 }
                 let found: Found = serde_json::from_str(&response.body)
                     .map_err(|error| unconfirmed(format!("invalid GitHub issue: {error}")))?;

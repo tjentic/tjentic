@@ -3,6 +3,8 @@
 
 /// Azure Boards work items through the Azure DevOps REST API.
 pub mod azure;
+/// Child processes the tracker adapters run to completion.
+mod child;
 /// Values and transitions shared by the native adapters.
 pub mod domain;
 /// GitHub's closing pull-request links.

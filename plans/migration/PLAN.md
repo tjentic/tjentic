@@ -2,7 +2,7 @@
 
 ## Current checkpoint
 
-**28 November 2026.** Recovery merged in [PR #12](https://github.com/tjentic/tjentic/pull/12). The installed tracker command and both managed hosts have passed fixture verification. When this checkout is on main and the project selects an authorized tracker, the next handoff is to plan the remaining TJ Agents migration using `tj item create`. Compare proposed items with the tracker and the original research before writing. Agent messaging, status subscriptions and dependency waits remain later workflow work. [Legacy sources and authoring evidence](SOURCES.md) · [Managed workflow roadmap](#managed-workflow-roadmap)
+**29 November 2026.** The next work is [full control of Claude and Codex](#full-control-of-claude-and-codex). It replaces the launcher-only session layer in the order given there. Recovery merged in [PR #12](https://github.com/tjentic/tjentic/pull/12). The installed tracker command and both managed hosts have passed fixture verification. When this checkout is on main and the project selects an authorized tracker, plan the remaining TJ Agents migration using `tj item create`. Compare proposed items with the tracker and the original research before writing. Agent messaging, status subscriptions and dependency waits remain later workflow work. [Legacy sources and authoring evidence](SOURCES.md) · [Managed workflow roadmap](#managed-workflow-roadmap)
 
 | Capability | Verified state | Where to resume |
 | --- | --- | --- |
@@ -14,6 +14,61 @@
 | Contributor plugin selection across repositories | New-repo setup and the project generators use a replaceable catalog that maps project inputs to publishers. An unrelated file type and publisher can be selected without changing the engine. [Template](https://github.com/tjentic/plugin-template/pull/4) · [Python](https://github.com/tjentic/python-standards/pull/6) · [Rust](https://github.com/tjentic/rust-standards/pull/8) | Keep each consumer’s selection explicit. Exercise both a selected checkout and an unrelated control when changing a generator or publisher. |
 
 The [handoff assessment](https://github.com/tjentic/tjentic/pull/8) and [terminal guides](https://github.com/tjentic/tjentic/pull/9) document how the managed preview assesses routine implementation and consequential design review, and how to use the installed session, handoff and recovery commands.
+
+### Full control of Claude and Codex
+
+**Decided 29 November 2026.** TJentic replaces its launcher-only session layer with a driver it owns for each client. A ✔ marks a control point checked that day on Claude Code 2.1.332 and Codex 0.172.0, with throwaway profiles and a loopback model.
+
+**Why TJ Agents broke.** Its binding and enforcement lived inside the clients, in hooks and inherited environment variables, and it had no channel into a running session.
+
+- Binding happened once at launch, so updates reached only the next process. Later fixes typed `/reload-plugins` into Claude's composer and reached Codex only through a shared daemon. [Trace](https://github.com/tj-agents/core/blob/a687a37040588f78a37ea6ea77013e4e8adfc25d/plans/live-session-plugin-refresh/GOAL.md#L89-L110) · [agent#63](https://github.com/tj-agents/agent/issues/63) · [cli#172](https://github.com/tj-agents/cli/pull/172)
+- Hooks broke on the clients' own state: cache cleanup ([core#384](https://github.com/tj-agents/core/issues/384)), a Codex upgrade ([trace](https://github.com/tj-agents/core/blob/a687a37040588f78a37ea6ea77013e4e8adfc25d/plans/event-driven-plugin-launch/GOAL.md#L93-L115)), hook trust ([core#402](https://github.com/tj-agents/core/issues/402)) and a removed Stop hook ([incident](https://github.com/tj-agents/core/blob/a687a37040588f78a37ea6ea77013e4e8adfc25d/plans/workflow-agent-store/CONTINUATION-INCIDENT-20261023.md#L25-L46)). A child that inherited `TJ_RUN_*` killed its parent ([cli#90](https://github.com/tj-agents/cli/pull/90), [agent#173](https://github.com/tj-agents/agent/issues/173)).
+- Relays built to compensate lost or repeated updates ([core#436](https://github.com/tj-agents/core/issues/436), [agent#288](https://github.com/tj-agents/agent/pull/288)).
+
+Carry forward the Codex `--remote` acceptance case, which passed on Windows and Linux: same terminal, draft kept, next turn sees the new skill ([cli#172](https://github.com/tj-agents/cli/pull/172)). Also keep lane resolution that rejects an unknown lane ([resolver](https://github.com/tj-agents/agent/blob/475d4d591c5b1e2963c7ea5feb281d7aad52d7e0/.agents/agent/resources/lanes/resolve.py)), direct writes of the pinned build ([agent#197](https://github.com/tj-agents/agent/pull/197)) and process containment ([tj_hook.rs](https://github.com/tj-agents/cli/blob/7d650f875704613e5296f35af9c7c680752ec85b/src/bin/tj_hook.rs)). Leave behind SessionStart binding, `TJ_*` variables, procedural hooks, polling relays, adapters inside a client and the bot identity.
+
+**Architecture.** `tj codex` starts an app-server per session on a socket TJ owns, connects first, and attaches Codex's own terminal with `codex --remote`. `tj claude` drives `claude -p` in stream-json mode through [`claude-agent-sdk`](https://pypi.org/project/claude-agent-sdk/) and serves the conversation over the [Agent Client Protocol](https://agentclientprotocol.com) (ACP), so an existing client draws it. ACP v1 is stable, has a maintained [Python SDK](https://github.com/agentclientprotocol/python-sdk), and covers resume, permission prompts, slash commands, plans and subagents. Candidate terminal clients are [Nori CLI](https://github.com/tilework-tech/nori-cli) and [Toad](https://github.com/batrachianai/toad) (AGPL, last release May 2026). [CodeCompanion.nvim](https://github.com/olimorris/codecompanion.nvim), Zed and [T3 Code](https://github.com/pingdotgg/t3code/blob/main/docs/user/providers-acp.md) accept any ACP agent too. [claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp) is the reference for the mapping, but using it would take the control channel away from TJ.
+
+| | Codex | Claude |
+| --- | --- | --- |
+| Plugins | Install the pins through the app-server (`plugin/install`). Apply them with `plugin/reconcile` and `config/batchWrite` with `reloadUserConfig`. | Pass `--plugin-dir` from a directory TJ owns, which loads without the shared registry ✔. Update it in place and send `reload_plugins` ✔. |
+| Standards | `developerInstructions` at thread start ✔; later changes through `thread/inject_items`. | `appendSystemPrompt`; later changes in a context block on the next turn TJ sends. |
+| Lanes | `thread/settings/update` ✔. `--disable multi_agent` removes native spawning ✔, and TJ's `delegate` tool starts the child thread on its lane. | Lane agents in `initialize.agents`. An `ask` rule for `Agent` sends every call to `can_use_tool`, and `updatedInput` sets the lane: the child ran on Haiku at low effort when the model asked for Opus ✔. Without the rule, Agent calls bypass TJ ✔. |
+| TJ tools | `dynamicTools`, whose calls go to the client that started the thread ✔. | An SDK MCP server or `--mcp-config`. |
+| Errors | A `report` tool ✔. | `SendFeedback` disallowed, replaced by `report`. |
+
+`report` records the error with the session, `tj` version, command and output, and offers an issue in this repository through `tj item create`. Merge works the same on both: a checked-in ruleset per repository (none exist today), and a TJ `merge` tool that merges the exact head when project policy grants agents merge authority and the checks have passed.
+
+**Gaps, where a client offers no control point:**
+
+- Claude's interactive terminal has none. Its Remote Control runs through claude.ai, not through TJ.
+- Claude can't unload a plugin directory: adding a second revision loads both ✔. `reload_plugins` doesn't rerun SessionStart, which no longer matters.
+- The Python SDK lacks the `reload_plugins` and `apply_flag_settings` helpers. Send those control requests directly and propose the helpers upstream.
+- Codex can't approve a native `spawnAgent` before the child starts.
+- Codex fixes dynamic tools at thread start. Attaching the terminal to a TJ-started thread before its first turn is unverified: `thread/resume` answered "no rollout found". If it fails, TJ proxies the terminal's connection.
+- The app-server is experimental. Generate TJ's types from the pinned version's schema and rerun native CI on every client upgrade. CI still pins Claude 2.1.296.
+
+**Replacement order.** Each step ships alone and is verified through the installed `tj`. The store, recovery, tracker, plugin selection and native CI rig stay.
+
+0. Provision rulesets. The installed `tj` already tracks main, and the live database is at schema 4 with its v2 backup kept.
+1. **Codex driver.** Replace the `--no-daemon` launch (`hosts/codex/options.py`, `hosts/codex/terminal.py`), building on the app-server client in `sessions/codex.py`. Acceptance: the legacy `--remote` case, standards on the first request, and a delegated child on its lane.
+2. **Claude driver.** Replace the `Popen` launch (`sessions/lease.py`, `sessions/claude.py`, `hosts/claude/terminal.py`). Run it headless in native CI first.
+3. **Claude UI over ACP.** Choose the client that renders tool calls, permission prompts, diffs, subagents and slash commands, resumes with `session/load`, and keeps a draft across a reload. Build a thin renderer only if none passes.
+4. **Live pins.** Renovate's [`git-refs` datasource](https://docs.renovatebot.com/modules/datasource/git-refs/) bumps publisher SHAs from a shared preset, as [TJ Agents' preset](https://github.com/tj-agents/renovate-config/blob/b4877a0cdb07fc11bc32bfcf9878396ed8300d38/default.json) did, and agents merge the green bump. TJ applies it to open sessions and reports each session's installed and active revision. Exercise A to B beside an unchanged control, then no change, a failed reload, an open draft, a second project's selection and a reconnect. Check the next turn on each host.
+5. **Retire the old layer.** Remove `plugins/startup.py`, the hook delivery in `standards.py`, the registry installs in `hosts/*/plugins.py` and `listener/src/hosts`. Then remove the native `enabledPlugins` entries, which would load a second copy beside TJ's directories, and the publishers' SessionStart hooks.
+6. **Handoff, messaging and `merge`** on the drivers.
+
+**Open pull requests.** [PR #10](https://github.com/tjentic/tjentic/pull/10) is closed because its change reached main in [PR #12](https://github.com/tjentic/tjentic/pull/12). [PR #11](https://github.com/tjentic/tjentic/pull/11) is closed unmerged because it extends the launch path that steps 1 and 2 replace. Its explicit recipient host, receipted transfer and [routing cases](https://github.com/tjentic/tjentic/blob/bccaf42bfa01a76580da8066feddab6bb013beb2/scripts/routing-eval/RESULTS.md) become step 6's acceptance. [PR #15](https://github.com/tjentic/tjentic/pull/15) is merged: legacy code is refactored to the selected standards when it moves.
+
+**Remaining standards migration.** Port each subject from plugin-template into the convention format when a project first selects it, starting with C++. React is a framework, so it goes in its language's repository.
+
+| Subject | Destination | Legacy source |
+| --- | --- | --- |
+| Tauri | `tauri` plugin in rust-standards | [tj-agents/rust](https://github.com/tj-agents/rust/tree/69bbaff0eb9b1c8df948f3a843abd8ada8be2df4/.agents/tauri) |
+| C++ | New `cpp-standards` | [tj-agents/cpp](https://github.com/tj-agents/cpp/tree/5b116c470c951760f668825814cef0a5df11d763) |
+| Bash | New `bash-standards` | [tj-agents/bash](https://github.com/tj-agents/bash/tree/de83012929d49cfb7eb91c8fb40fc30c587540bf) |
+| .NET | New `dotnet-standards`, with an `aspire` plugin | tj-agents/dotnet `8aadd89` (private) · [tj-agents/aspire](https://github.com/tj-agents/aspire/tree/17fbb2ed7d6324bf0a57c3e08c824bc44cd8e045) |
+| React | `react` plugin in a new `typescript-standards` | [tj-agents/react](https://github.com/tj-agents/react/tree/3b3b7fa09f703a5711e9d5b53fd4a4733437ee53) |
 
 ### How to continue a capability
 
@@ -28,7 +83,7 @@ Project migration instructions and handoffs travel with the repository that owns
 1. **Own a wait across restart.** Bind one item, exact native owner, PR, candidate revision and pending condition. Persist a receipt for the resulting decision. Check the forge on startup and reconnect. Deduplicate observations and verify ownership again before delivery. The legacy foreground flow lost the wait when the turn ended. PR #5 exercises the recovery case above. Klaus’s PR watcher and T3 Code’s restart test informed this design. [Klaus watcher](https://github.com/patflynn/klaus/blob/388535b350d65bf208ff3ef3db407b55fb40caef/internal/cmd/watch.go#L153-L171) · [T3 Code restart test](https://github.com/pingdotgg/t3code/blob/ae8c3c8d6a0397387f11a93908fc4f31f27ede14/apps/server/src/workflows/Workflows.test.ts#L1205-L1246)
 2. **Bind checks and reviews to the candidate.** A change to uncommitted content can leave HEAD and porcelain status unchanged. Capture what was checked, route a failure to the implementer, and invalidate a verdict when that content changes. For a future required review, the standards publisher supplies the review method, TJ schedules an independent reviewer and the repository ruleset enforces its verdict for the exact head. Exercise a push of head B after review of A and a late duplicate verdict for A. [Legacy merge policy](https://github.com/tj-agents/core/blob/a687a37040588f78a37ea6ea77013e4e8adfc25d/.agents/engineering/policy/merging/SKILL.md) · [Native review procedure](https://github.com/tjentic/dev-standards/pull/2)
 3. **Deliver results to the exact owner.** Preserve acknowledged handoff and keep a child’s result bound to its parent. Exercise Claude-to-Codex and Codex-to-Claude handoff, a retry after interruption, and a native approval outstanding during restart. Before cleanup, recheck the exact worktree for local changes and the session for pending work. For each host workaround, record a native-only check and rerun it on a relevant provider update.
-4. **Refresh an active session.** Track the revision installed and what each open session actually received. Preserve an unsent draft and the other project’s selection when a publisher changes. Replay a notification and reconnect after interruption. Verify the next submitted request on each supported host before claiming live activation. Updating the installed `tj` executable is a separate deployment decision.
+4. **Refresh an active session.** Planned as step 4 of [full control](#full-control-of-claude-and-codex). Updating the installed `tj` executable is a separate deployment decision.
 
 ### Tracker item creation
 
@@ -104,7 +159,6 @@ Tommy reports longstanding bugs in terminal behaviour and plugin refresh. Duplic
 | --- | --- |
 | Which executable and adapter ran? | Record the path and version from a fresh terminal, the resolved shim, and the build the host loaded. Repeat with the old checkout and caches unavailable. |
 | Where did each instruction come from? | Put distinct harmless markers in a project instruction and an optional plugin. Check each host with that plugin selected and unselected. Identify the source of any duplicate or stale marker. |
-| Where did refresh stop? | Stage synthetic versions A and B of one selected plugin alongside an unchanged control. Record selected pin, installed bytes, running activation, next-turn behaviour and preservation of an unsent draft. Repeat with no changes and with a failed reload. |
 | Which recovery failures reproduce? | Check preview mutating state, a manually closed Linux tab reopening, a child taking its parent's binding and a vanished worktree falling back to the caller's directory. Report the tested version even when the case passes. |
 
 ## Candidate feature merges

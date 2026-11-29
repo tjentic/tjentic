@@ -1,4 +1,9 @@
-use rusqlite::params;
+use diesel::{
+    RunQueryDsl,
+    connection::SimpleConnection,
+    dsl, sql_query,
+    sql_types::{BigInt, Nullable, Text},
+};
 use std::{path::Path, process::Command, sync::Barrier, thread};
 use tj_listener::Uuid;
 use tj_listener::{
@@ -88,20 +93,19 @@ fn simultaneous_recovery_after_offline_merge_records_one_closeout_for_each_host(
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let tree = checkout(root);
-        let db = sql(root);
-        db.execute_batch("CREATE TABLE items(name TEXT PRIMARY KEY,thread TEXT NOT NULL,directory TEXT NOT NULL,worktree TEXT NOT NULL,git_dir TEXT NOT NULL,command TEXT NOT NULL,phase TEXT NOT NULL,hold TEXT,last_error TEXT);").unwrap();
-        db.execute(
-            "INSERT INTO items VALUES('widget',?1,?2,?2,?3,'[]','assigned',NULL,NULL)",
-            params![
-                THREAD,
-                tree.root().to_str().unwrap(),
-                tree.git_dir().to_str().unwrap()
-            ],
-        )
-        .unwrap();
+        let mut db = sql(root);
+        db.batch_execute("CREATE TABLE items(name TEXT PRIMARY KEY,thread TEXT NOT NULL,directory TEXT NOT NULL,worktree TEXT NOT NULL,git_dir TEXT NOT NULL,command TEXT NOT NULL,phase TEXT NOT NULL,hold TEXT,last_error TEXT);").unwrap();
+        sql_query("INSERT INTO items VALUES('widget',?1,?2,?2,?3,'[]','assigned',NULL,NULL)")
+            .bind::<Text, _>(THREAD)
+            .bind::<Text, _>(tree.root().to_str().unwrap())
+            .bind::<Text, _>(tree.git_dir().to_str().unwrap())
+            .execute(&mut db)
+            .unwrap();
         {
             let mut store = Store::open(root).unwrap();
-            db.execute("UPDATE items SET host=?", [host.as_str()])
+            sql_query("UPDATE items SET host=?")
+                .bind::<Text, _>(host.as_str())
+                .execute(&mut db)
                 .unwrap();
             let mut wait = bind(&mut store, root, &owner(host, root, THREAD));
             for _minute in 1..=10 {
@@ -109,8 +113,8 @@ fn simultaneous_recovery_after_offline_merge_records_one_closeout_for_each_host(
                 store.save(&mut wait).unwrap();
             }
             assert_eq!(
-                db.query_row("SELECT count(*) FROM pr_decisions", [], |row| row
-                    .get::<_, i64>(0))
+                dsl::sql::<BigInt>("SELECT count(*) FROM pr_decisions")
+                    .get_result::<i64>(&mut db)
                     .unwrap(),
                 0
             );
@@ -130,12 +134,11 @@ fn simultaneous_recovery_after_offline_merge_records_one_closeout_for_each_host(
                 });
             }
         });
-        let receipt: (String, String, String, String, String) = db
-            .query_row(
+        let receipt: (String, String, String, String, String) =
+            dsl::sql::<(Text, Text, Text, Text, Text)>(
                 "SELECT host,thread,revision,merge_oid,delivery FROM pr_decisions",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
+            .get_result(&mut db)
             .unwrap();
         assert_eq!(
             receipt,
@@ -148,13 +151,14 @@ fn simultaneous_recovery_after_offline_merge_records_one_closeout_for_each_host(
             )
         );
         assert_eq!(
-            db.query_row("SELECT COUNT(*) FROM pr_decisions", [], |r| r
-                .get::<_, i64>(0))
+            dsl::sql::<BigInt>("SELECT COUNT(*) FROM pr_decisions")
+                .get_result::<i64>(&mut db)
                 .unwrap(),
             1
         );
         assert_eq!(
-            db.query_row("SELECT phase FROM items", [], |r| r.get::<_, String>(0))
+            dsl::sql::<Text>("SELECT phase FROM items")
+                .get_result::<String>(&mut db)
                 .unwrap(),
             "closed"
         );
@@ -170,17 +174,19 @@ fn held_transferred_or_changed_candidates_never_consume_the_original_wait() {
     bind(&mut store, root, &original);
     let mut while_held = store.waits().unwrap().remove(0);
     let mut before_transfer = store.waits().unwrap().remove(0);
-    let db = sql(root);
-    db.execute("UPDATE items SET hold='waiting'", []).unwrap();
+    let mut db = sql(root);
+    db.batch_execute("UPDATE items SET hold='waiting'").unwrap();
     while_held.observe(&links(merged(), SHA)).unwrap();
     store.save(&mut while_held).unwrap();
-    db.execute("UPDATE items SET hold=NULL,host='claude',thread=?", [NEXT])
+    sql_query("UPDATE items SET hold=NULL,host='claude',thread=?")
+        .bind::<Text, _>(NEXT)
+        .execute(&mut db)
         .unwrap();
     before_transfer.observe(&links(merged(), SHA)).unwrap();
     store.save(&mut before_transfer).unwrap();
     assert_eq!(
-        db.query_row("SELECT count(*) FROM pr_decisions", [], |row| row
-            .get::<_, i64>(0))
+        dsl::sql::<BigInt>("SELECT count(*) FROM pr_decisions")
+            .get_result::<i64>(&mut db)
             .unwrap(),
         0
     );
@@ -213,9 +219,9 @@ fn held_transferred_or_changed_candidates_never_consume_the_original_wait() {
         .unwrap()
         .remove(0);
     assert_eq!(event.owner(), &recipient);
-    db.execute("UPDATE items SET hold='paused'", []).unwrap();
+    db.batch_execute("UPDATE items SET hold='paused'").unwrap();
     assert!(store.begin_submission(&event).unwrap().is_none());
-    db.execute("UPDATE items SET hold=NULL", []).unwrap();
+    db.batch_execute("UPDATE items SET hold=NULL").unwrap();
     let claim = store.begin_submission(&event).unwrap().unwrap();
     store
         .finish(
@@ -230,7 +236,7 @@ fn held_transferred_or_changed_candidates_never_consume_the_original_wait() {
             .is_empty()
     );
     drop(store);
-    let reopened = Store::open(root).unwrap();
+    let mut reopened = Store::open(root).unwrap();
     let mut pending = reopened.waits().unwrap().remove(0);
     pending.observe(&links(State::Closed, SHA)).unwrap();
     assert_eq!(pending.events(), []);
@@ -251,13 +257,11 @@ fn already_merged_on_first_observation_is_idempotent() {
     assert!(completed.observe(&links(State::Open, SHA)).is_err());
     assert!(reopened.waits().unwrap().is_empty());
     assert_eq!(
-        sql(root)
-            .query_row(
-                "SELECT count(*) FROM pr_decisions WHERE kind='closeout' AND generation=1",
-                [],
-                |r| r.get::<_, i64>(0)
-            )
-            .unwrap(),
+        dsl::sql::<BigInt>(
+            "SELECT count(*) FROM pr_decisions WHERE kind='closeout' AND generation=1"
+        )
+        .get_result::<i64>(&mut sql(root))
+        .unwrap(),
         1
     );
 }
@@ -274,8 +278,8 @@ fn a_forge_outage_preserves_the_wait_and_a_successful_read_clears_the_error() {
     wait.observe(&links(merged(), SHA)).unwrap();
     store.save(&mut wait).unwrap();
     assert!(store.has_closeout(&wait).unwrap());
-    let error: Option<String> = sql(root)
-        .query_row("SELECT last_error FROM pr_waits", [], |r| r.get(0))
+    let error: Option<String> = dsl::sql::<Nullable<Text>>("SELECT last_error FROM pr_waits")
+        .get_result(&mut sql(root))
         .unwrap();
     assert_eq!(error, None);
 }
@@ -287,21 +291,21 @@ fn a_failed_closeout_rolls_back_its_receipt_and_retains_the_event_for_retry() {
     let mut store = Store::open(root).unwrap();
     let mut wait = bind(&mut store, root, &owner(Host::Codex, root, THREAD));
     wait.observe(&links(merged(), SHA)).unwrap();
-    let db = sql(root);
-    db.execute("UPDATE items SET hold='waiting for approval'", [])
+    let mut db = sql(root);
+    db.batch_execute("UPDATE items SET hold='waiting for approval'")
         .unwrap();
     assert!(matches!(
         store.save(&mut wait).unwrap(),
         SaveOutcome::Ineligible
     ));
     assert_eq!(wait.events().len(), 1);
-    db.execute("UPDATE items SET hold=NULL", []).unwrap();
-    db.execute_batch("CREATE TRIGGER refuse_closeout BEFORE UPDATE OF phase ON items BEGIN SELECT RAISE(ABORT,'fixture refused closeout'); END;").unwrap();
+    db.batch_execute("UPDATE items SET hold=NULL").unwrap();
+    db.batch_execute("CREATE TRIGGER refuse_closeout BEFORE UPDATE OF phase ON items BEGIN SELECT RAISE(ABORT,'fixture refused closeout'); END;").unwrap();
     assert!(store.save(&mut wait).is_err());
     assert!(!store.has_closeout(&wait).unwrap());
     assert_eq!(store.waits().unwrap().len(), 1);
     assert_eq!(wait.events().len(), 1);
-    db.execute_batch("DROP TRIGGER refuse_closeout").unwrap();
+    db.batch_execute("DROP TRIGGER refuse_closeout").unwrap();
     store.save(&mut wait).unwrap();
     assert!(store.has_closeout(&wait).unwrap());
     assert_eq!(wait.events(), []);
@@ -336,14 +340,24 @@ fn accepted_transfers_allow_closeout_after_all_recipient_work_is_finished() {
         let root = tmp.path();
         let mut store = Store::open(root).unwrap();
         let mut wait = bind(&mut store, root, &owner(Host::Codex, root, NEXT));
-        let db = sql(root);
-        db.execute("INSERT INTO deliveries(id,thread,directory,prompt) VALUES('work',?1,?2,'recipient assignment')",params![NEXT,root.to_str().unwrap()]).unwrap();
-        db.execute("INSERT INTO transfers(id,item,sender,receiver,next_action,state,action_delivery) VALUES('transfer',?1,?2,?3,'work','accepted',?4)",params![wait.item().as_str(),THREAD,NEXT,delegated_action.then_some("work")]).unwrap();
+        let mut db = sql(root);
+        sql_query("INSERT INTO deliveries(id,thread,directory,prompt) VALUES('work',?1,?2,'recipient assignment')")
+            .bind::<Text, _>(NEXT)
+            .bind::<Text, _>(root.to_str().unwrap())
+            .execute(&mut db)
+            .unwrap();
+        sql_query("INSERT INTO transfers(id,item,sender,receiver,next_action,state,action_delivery) VALUES('transfer',?1,?2,?3,'work','accepted',?4)")
+            .bind::<Text, _>(wait.item().as_str())
+            .bind::<Text, _>(THREAD)
+            .bind::<Text, _>(NEXT)
+            .bind::<Nullable<Text>, _>(delegated_action.then_some("work"))
+            .execute(&mut db)
+            .unwrap();
         wait.observe(&links(merged(), SHA)).unwrap();
         store.save(&mut wait).unwrap();
         if delegated_action {
             assert!(!store.has_closeout(&wait).unwrap());
-            db.execute("UPDATE deliveries SET state='done' WHERE id='work'", [])
+            db.batch_execute("UPDATE deliveries SET state='done' WHERE id='work'")
                 .unwrap();
             let mut eligible = store.waits().unwrap().remove(0);
             eligible.observe(&links(merged(), SHA)).unwrap();
@@ -402,15 +416,21 @@ fn only_explicit_registration_accepts_a_replacement_pr_and_fences_stale_replays(
     store.save(&mut current).unwrap();
     assert!(store.has_closeout(&current).unwrap());
     assert!(register(&mut store, root, &session, ISSUE, PR, SHA).is_err());
-    let db = sql(root);
-    assert_eq!(db.query_row("SELECT count(*) FROM pr_decisions WHERE kind='review' AND pr=? AND generation IN (1,3)", [PR], |r| r.get::<_,i64>(0)).unwrap(), 2);
+    let mut db = sql(root);
     assert_eq!(
-        db.query_row(
-            "SELECT count(*) FROM pr_decisions WHERE kind='closeout' AND pr=? AND generation=4",
-            [REPLACEMENT],
-            |r| r.get::<_, i64>(0)
-        )
-        .unwrap(),
+        dsl::sql::<BigInt>("SELECT count(*) FROM pr_decisions WHERE kind='review' AND pr=")
+            .bind::<Text, _>(PR)
+            .sql(" AND generation IN (1,3)")
+            .get_result::<i64>(&mut db)
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        dsl::sql::<BigInt>("SELECT count(*) FROM pr_decisions WHERE kind='closeout' AND pr=")
+            .bind::<Text, _>(REPLACEMENT)
+            .sql(" AND generation=4")
+            .get_result::<i64>(&mut db)
+            .unwrap(),
         1
     );
 }
@@ -441,18 +461,17 @@ fn a_replacement_requires_the_existing_issue_and_authorised_owner() {
         )
         .is_err()
     );
-    let db = sql(root);
-    db.execute("UPDATE items SET phase='closed'", []).unwrap();
+    let mut db = sql(root);
+    db.batch_execute("UPDATE items SET phase='closed'").unwrap();
     assert!(register(&mut store, root, &session, ISSUE, REPLACEMENT, SHA).is_err());
     let unchanged = store.waits().unwrap().remove(0);
     assert_eq!(unchanged.generation(), 1);
     assert_eq!(unchanged.pr().as_str(), PR);
 
-    db.execute(
-        "UPDATE items SET phase='assigned', host='codex', thread=?",
-        [NEXT],
-    )
-    .unwrap();
+    sql_query("UPDATE items SET phase='assigned', host='codex', thread=?")
+        .bind::<Text, _>(NEXT)
+        .execute(&mut db)
+        .unwrap();
     assert!(register(&mut store, root, &session, ISSUE, REPLACEMENT, SHA).is_err());
     let recipient = owner(Host::Codex, root, NEXT);
     assert_eq!(bind(&mut store, root, &recipient).generation(), 2);

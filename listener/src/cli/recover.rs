@@ -176,7 +176,7 @@ pub(crate) fn run(state: &Path, args: &Recover, directory: &Path) -> Result<()> 
     }
     conversations.sort_by_key(|c| std::cmp::Reverse(c.updated_at()));
     conversations.truncate(args.limit);
-    let store = Store::open(state)?;
+    let mut store = Store::open(state)?;
     let recorded: HashMap<Handle, Session> = store
         .sessions()?
         .into_iter()

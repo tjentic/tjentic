@@ -1,0 +1,17 @@
+# `schema.rs` describes the database that `tj-listener` migrates through its `user_version` chain,
+# so it is generated from a database the listener's own runner migrated, never by Diesel's
+# migrations. Regenerate it after changing the chain:
+#
+#     cargo run -- --state "$state" init
+#     diesel print-schema --database-url "$state/workflows.sqlite3" > src/sqlite/schema.rs
+#
+# with `diesel_cli` 2.4.0, the version of `diesel`. CI fails when the file is stale.
+[print_schema]
+file = "src/sqlite/schema.rs"
+include_views = true
+# Row ids are 64-bit; Diesel otherwise maps `INTEGER PRIMARY KEY` to a 32-bit `Integer`.
+sqlite_integer_primary_key_is_bigint = true
+# SQLite's `INTEGER` is 64-bit, the `open` marker is a boolean, and a view column computed by an
+# expression has no declared type. Without the patch, `print-schema` maps `INTEGER` to a 32-bit
+# `Integer` and an undeclared type to `Binary`.
+patch_file = "src/sqlite/schema.patch"

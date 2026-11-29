@@ -143,10 +143,10 @@ pub trait Requests {
     fn exclusive(&self) -> Result<Self::Guard, StoreError>;
 
     /// The recorded request with this id.
-    fn request(&self, id: RequestId) -> Result<Option<Request>, StoreError>;
+    fn request(&mut self, id: RequestId) -> Result<Option<Request>, StoreError>;
 
     /// The request that recorded this item, if any.
-    fn owner(&self, item: &Reference) -> Result<Option<RequestId>, StoreError>;
+    fn owner(&mut self, item: &Reference) -> Result<Option<RequestId>, StoreError>;
 
     /// Insert or replace a request's record.
     fn record(&mut self, request: &Request) -> Result<(), StoreError>;

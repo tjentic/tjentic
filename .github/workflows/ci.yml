@@ -37,6 +37,15 @@ jobs:
           cargo fmt --all --check
           cargo clippy --locked --all-targets --all-features -- -D warnings
           cargo test --locked --all-features
+      # `schema.rs` must describe the database the listener's own migrations produce.
+      - name: Check the Diesel schema against a database the listener migrated
+        if: runner.os == 'Linux'
+        working-directory: listener
+        run: |
+          cargo install diesel_cli --version 2.4.0 --no-default-features --features sqlite-bundled --locked
+          state=$(mktemp -d)
+          cargo run --locked --quiet -- --state "$state" init
+          diesel print-schema --database-url "$state/workflows.sqlite3" | diff -u src/sqlite/schema.rs -
       - run: uv sync --locked
       - run: uv run --locked ruff format --check
       - run: uv run --locked ruff check

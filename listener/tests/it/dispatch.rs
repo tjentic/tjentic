@@ -1,4 +1,10 @@
-use rusqlite::{Connection, params};
+use diesel::{
+    RunQueryDsl,
+    connection::SimpleConnection,
+    dsl, sql_query,
+    sql_types::{Integer, Text},
+    sqlite::SqliteConnection,
+};
 use serde_json::json;
 use std::{
     env, fs,
@@ -15,7 +21,7 @@ const ITEM: &str = "39b094709f9b4fc697299dc049d8a390";
 
 struct Trial {
     root: TempDir,
-    db: Connection,
+    db: SqliteConnection,
 }
 
 impl Trial {
@@ -47,32 +53,44 @@ impl Trial {
             "{}",
             String::from_utf8_lossy(&init.stderr)
         );
-        let db = Connection::open(state.join("workflows.sqlite3")).unwrap();
-        db.busy_timeout(Duration::from_millis(300)).unwrap();
+        let mut db = super::sql(&state);
+        db.set_busy_timeout(Duration::from_millis(300));
         let directory = root.path().to_str().unwrap();
-        db.execute(
+        sql_query(
             "INSERT INTO items(id,name,thread,directory,worktree,git_dir,command,phase,host)
              VALUES(?1,'widget',?2,?3,?3,?4,'[]','assigned',?5)",
-            params![
-                ITEM,
-                THREAD,
-                directory,
-                root.path().join(".git").to_str().unwrap(),
-                host
-            ],
         )
+        .bind::<Text, _>(ITEM)
+        .bind::<Text, _>(THREAD)
+        .bind::<Text, _>(directory)
+        .bind::<Text, _>(root.path().join(".git").to_str().unwrap())
+        .bind::<Text, _>(host)
+        .execute(&mut db)
         .unwrap();
-        db.execute(
+        sql_query(
             "INSERT INTO pr_waits(item,issue,pr,revision,host,profile,thread)
              VALUES(?,?,?,?,?,?,?)",
-            params![ITEM, ISSUE, PR, SHA, host, directory, THREAD],
         )
+        .bind::<Text, _>(ITEM)
+        .bind::<Text, _>(ISSUE)
+        .bind::<Text, _>(PR)
+        .bind::<Text, _>(SHA)
+        .bind::<Text, _>(host)
+        .bind::<Text, _>(directory)
+        .bind::<Text, _>(THREAD)
+        .execute(&mut db)
         .unwrap();
-        db.execute(
+        sql_query(
             "INSERT INTO pr_decisions(item,pr,revision,host,profile,thread,generation,kind,reason,delivery)
              VALUES(?,?,?,?,?,?,1,'review','closed without merging','pending')",
-            params![ITEM, PR, SHA, host, directory, THREAD],
         )
+        .bind::<Text, _>(ITEM)
+        .bind::<Text, _>(PR)
+        .bind::<Text, _>(SHA)
+        .bind::<Text, _>(host)
+        .bind::<Text, _>(directory)
+        .bind::<Text, _>(THREAD)
+        .execute(&mut db)
         .unwrap();
         let links = json!({
             "totalCount": 1,
@@ -133,9 +151,9 @@ impl Trial {
             .count()
     }
 
-    fn receipt(&self) -> String {
-        self.db
-            .query_row("SELECT delivery FROM pr_decisions", [], |row| row.get(0))
+    fn receipt(&mut self) -> String {
+        dsl::sql::<Text>("SELECT delivery FROM pr_decisions")
+            .get_result(&mut self.db)
             .unwrap()
     }
 }
@@ -146,7 +164,7 @@ fn executable(name: &str) -> String {
 
 #[test]
 fn rejected_codex_wake_leaves_the_notice_pending_without_queueing() {
-    let trial = Trial::new("codex");
+    let mut trial = Trial::new("codex");
     let output = trial.run("refuse");
     assert!(!output.status.success());
     assert!(
@@ -166,11 +184,10 @@ fn rejected_codex_wake_leaves_the_notice_pending_without_queueing() {
 
 #[test]
 fn a_native_submission_leaves_sqlite_writable_and_only_one_listener_can_send() {
-    let trial = Trial::new("codex");
+    let mut trial = Trial::new("codex");
     let sender = trial.pause("reconcile", "pause-queue", "submitted");
-    let write = trial
-        .db
-        .execute("UPDATE items SET last_error='independent writer'", []);
+    let write =
+        sql_query("UPDATE items SET last_error='independent writer'").execute(&mut trial.db);
     let mut duplicate = trial.command("reconcile", "ok").spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
     while duplicate.try_wait().unwrap().is_none() && Instant::now() < deadline {
@@ -188,9 +205,9 @@ fn a_native_submission_leaves_sqlite_writable_and_only_one_listener_can_send() {
 
 #[test]
 fn the_background_service_closes_another_item_while_a_queue_is_blocked() {
-    let trial = Trial::new("codex");
-    trial.db.busy_timeout(Duration::from_secs(10)).unwrap();
-    trial.db.execute_batch("
+    let mut trial = Trial::new("codex");
+    trial.db.set_busy_timeout(Duration::from_secs(10));
+    trial.db.batch_execute("
         INSERT INTO items SELECT 'second','other',thread,directory,worktree,git_dir,command,phase,NULL,NULL,'claude' FROM items;
         INSERT INTO pr_waits(item,issue,pr,revision,host,profile,thread)
             SELECT 'second',issue,pr,revision,'claude',profile,thread FROM pr_waits;").unwrap();
@@ -201,25 +218,21 @@ fn the_background_service_closes_another_item_while_a_queue_is_blocked() {
     fs::write(trial.root.path().join("forge.json"), forge.to_string()).unwrap();
 
     let deadline = Instant::now() + Duration::from_secs(35);
-    let closed =
-        loop {
-            let closed: bool = trial.db.query_row(
+    let closed = loop {
+        let closed: bool = dsl::sql::<diesel::sql_types::Bool>(
             "SELECT EXISTS(SELECT 1 FROM pr_decisions WHERE item='second' AND kind='closeout')",
-            [],
-            |row| row.get(0),
-        ).unwrap();
-            if closed || Instant::now() >= deadline {
-                break closed;
-            }
-            thread::sleep(Duration::from_millis(50));
-        };
-    let in_flight: String = trial
-        .db
-        .query_row(
-            "SELECT delivery FROM pr_decisions WHERE item=? AND kind='review'",
-            [ITEM],
-            |row| row.get(0),
         )
+        .get_result(&mut trial.db)
+        .unwrap();
+        if closed || Instant::now() >= deadline {
+            break closed;
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    let in_flight: String = dsl::sql::<Text>("SELECT delivery FROM pr_decisions WHERE item=")
+        .bind::<Text, _>(ITEM)
+        .sql(" AND kind='review'")
+        .get_result(&mut trial.db)
         .unwrap();
     trial.release();
     if !closed {
@@ -238,7 +251,7 @@ fn the_background_service_closes_another_item_while_a_queue_is_blocked() {
 
 #[test]
 fn a_definite_spawn_failure_can_be_retried_after_the_executable_is_restored() {
-    let trial = Trial::new("codex");
+    let mut trial = Trial::new("codex");
     let result = trial.run("remove-codex");
     assert!(!result.status.success());
     assert_eq!(trial.queue_calls(), 0);
@@ -255,16 +268,26 @@ fn a_definite_spawn_failure_can_be_retried_after_the_executable_is_restored() {
 
 #[test]
 fn a_newer_check_during_preflight_revokes_the_original_revision() {
-    let trial = Trial::new("codex");
+    let mut trial = Trial::new("codex");
     trial
         .db
-        .execute("UPDATE items SET phase='ready'", [])
+        .batch_execute("UPDATE items SET phase='ready'")
         .unwrap();
-    trial.db.execute("INSERT INTO deliveries(id,thread,directory,prompt) VALUES('fixture',?,'/fixture','fixture')", [THREAD]).unwrap();
-    let insert = "INSERT INTO checks(item,attempt,revision,status,exit_code,output,delivery) VALUES(?,?,?,'',0,'','fixture')";
-    trial.db.execute(insert, params![ITEM, 1, SHA]).unwrap();
+    sql_query("INSERT INTO deliveries(id,thread,directory,prompt) VALUES('fixture',?,'/fixture','fixture')")
+        .bind::<Text, _>(THREAD)
+        .execute(&mut trial.db)
+        .unwrap();
+    let insert = |db: &mut SqliteConnection, attempt: i32, revision: &str| {
+        sql_query("INSERT INTO checks(item,attempt,revision,status,exit_code,output,delivery) VALUES(?,?,?,'',0,'','fixture')")
+            .bind::<Text, _>(ITEM)
+            .bind::<Integer, _>(attempt)
+            .bind::<Text, _>(revision)
+            .execute(db)
+            .unwrap();
+    };
+    insert(&mut trial.db, 1, SHA);
     let sender = trial.pause("reconcile", "pause-preflight", "preflight");
-    trial.db.execute(insert, params![ITEM, 2, MERGE]).unwrap();
+    insert(&mut trial.db, 2, MERGE);
     trial.release();
     assert!(sender.wait_with_output().unwrap().status.success());
     assert_eq!(trial.queue_calls(), 0);
@@ -274,7 +297,7 @@ fn a_newer_check_during_preflight_revokes_the_original_revision() {
 #[test]
 fn an_ambiguous_exit_or_crash_after_queue_submission_never_replays_the_message() {
     for crash in [false, true] {
-        let trial = Trial::new("codex");
+        let mut trial = Trial::new("codex");
         let receipt = if crash {
             let mut sender = trial.pause("reconcile", "pause-queue", "submitted");
             sender.kill().unwrap();
@@ -293,7 +316,7 @@ fn an_ambiguous_exit_or_crash_after_queue_submission_never_replays_the_message()
 
 #[test]
 fn claude_watch_emits_the_existing_json_contract_and_records_the_flushed_notice() {
-    let trial = Trial::new("claude");
+    let mut trial = Trial::new("claude");
     let root = trial.root.path();
     let output = Command::new(env!("CARGO_BIN_EXE_tj-listener"))
         .arg("--state")
@@ -324,23 +347,18 @@ fn claude_watch_emits_the_existing_json_contract_and_records_the_flushed_notice(
 
 #[test]
 fn one_refused_preflight_does_not_starve_another_eligible_notice() {
-    let trial = Trial::new("codex");
-    trial.db.execute_batch("
+    let mut trial = Trial::new("codex");
+    trial.db.batch_execute("
         INSERT INTO items SELECT 'second','other',thread,directory,worktree,git_dir,command,phase,hold,last_error,host FROM items;
         INSERT INTO pr_waits(item,issue,pr,revision,host,profile,thread)
             SELECT 'second',issue,pr,revision,host,profile,thread FROM pr_waits;
         INSERT INTO pr_decisions(item,pr,revision,host,profile,thread,generation,kind,reason,delivery)
             SELECT 'second',pr,revision,host,profile,thread,generation,kind,reason,'pending' FROM pr_decisions;").unwrap();
     trial.run("refuse-one");
-    let mut query = trial
-        .db
-        .prepare("SELECT item,delivery FROM pr_decisions ORDER BY id")
-        .unwrap();
-    let states: Vec<(String, String)> = query
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
+    let states: Vec<(String, String)> =
+        dsl::sql::<(Text, Text)>("SELECT item,delivery FROM pr_decisions ORDER BY id")
+            .load(&mut trial.db)
+            .unwrap();
     assert_eq!(
         states,
         [
@@ -357,13 +375,13 @@ fn finishing_a_superseded_claim_cannot_acknowledge_a_different_submission() {
         domain::{delivery::Receipt, owner::Host},
         sqlite::{FinishError, Store},
     };
-    let trial = Trial::new("codex");
+    let mut trial = Trial::new("codex");
     let mut store = Store::open(&trial.root.path().join("state")).unwrap();
     let notice = store.notices(Host::Codex, None).unwrap().remove(0);
     let claim = store.begin_submission(&notice).unwrap().unwrap();
     trial
         .db
-        .execute("UPDATE pr_decisions SET dispatch_token='other-claim'", [])
+        .batch_execute("UPDATE pr_decisions SET dispatch_token='other-claim'")
         .unwrap();
     assert!(matches!(
         store.finish(

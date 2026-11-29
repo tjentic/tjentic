@@ -9,10 +9,14 @@ anyhow = "1"
 base64 = "0.22"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "serde", "std"] }
 clap = { version = "4", features = ["derive"] }
+diesel = { version = "2.4", features = ["returning_clauses_for_sqlite_3_35", "sqlite"] }
 easy-ext = "1"
 file-id = "0.2.3"
+# Diesel has no bundling feature: this compiles SQLite in, at a version Diesel 2.4 accepts
+# (>=0.17.2, <0.41), so the listener has one SQLite library.
+libsqlite3-sys = { version = "0.40", features = ["bundled"] }
 newtype-uuid = "1"
-rusqlite = { version = "0.43", features = ["backup", "bundled"] }
+percent-encoding = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_with = "3"

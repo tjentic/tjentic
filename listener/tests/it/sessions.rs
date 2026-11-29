@@ -1,4 +1,8 @@
-use rusqlite::Connection;
+use diesel::{
+    RunQueryDsl, dsl, sql_query,
+    sql_types::{BigInt, Text},
+    sqlite::SqliteConnection,
+};
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -65,8 +69,8 @@ impl Bench {
         self.path("state")
     }
 
-    pub(crate) fn db(&self) -> Connection {
-        Connection::open(self.state().join("workflows.sqlite3")).unwrap()
+    pub(crate) fn db(&self) -> SqliteConnection {
+        super::sql(&self.state())
     }
 
     pub(crate) fn profiles(&self) -> Vec<String> {
@@ -162,7 +166,7 @@ impl Bench {
     }
 
     pub(crate) fn count(&self, sql: &str) -> i64 {
-        self.db().query_row(sql, [], |r| r.get(0)).unwrap()
+        dsl::sql::<BigInt>(sql).get_result(&mut self.db()).unwrap()
     }
 }
 
@@ -702,22 +706,24 @@ fn resuming_preserves_imported_and_previously_refused_launch_history() {
         "--reason",
         "not-started",
     ]);
-    let db = bench.db();
-    db.execute(
+    let mut db = bench.db();
+    sql_query(
         "INSERT INTO launches(launch_id,host,cwd,wrapper_pid,wrapper_started_at,created_at,
             session,ended_at,end_reason,origin)
          SELECT ?1,'codex',cwd,1,'2026-11-08T10:00:00Z','2026-11-08T10:00:00Z',id,
             '2026-11-09T10:00:00Z','closed','agent-store' FROM sessions",
-        [IMPORTED],
     )
+    .bind::<Text, _>(IMPORTED)
+    .execute(&mut db)
     .unwrap();
-    db.execute(
+    sql_query(
         "INSERT INTO launches(launch_id,host,cwd,wrapper_pid,wrapper_started_at,created_at,
             session,ended_at,end_reason)
          SELECT ?1,'codex',cwd,1,'2026-11-08T10:00:00Z','2026-11-08T10:00:00Z',id,
             '2026-11-10T10:00:00Z','not_started' FROM sessions",
-        [OLD_SPELLING],
     )
+    .bind::<Text, _>(OLD_SPELLING)
+    .execute(&mut db)
     .unwrap();
     let opened = stdout(&bench.open(RESUMED, "codex", wrapper, CODEX));
     assert_eq!(opened["session"]["launch_id"], RESUMED);

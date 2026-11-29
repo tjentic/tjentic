@@ -11,6 +11,7 @@ use diesel::{
     sqlite::Sqlite,
     upsert::excluded,
 };
+use newtype_uuid::TypedUuid;
 use thiserror::Error;
 
 use super::{
@@ -21,7 +22,7 @@ use super::{
 };
 use crate::domain::{
     item::{
-        Created, Destination, Draft, FieldError, FieldName, Progress, Request, RequestId, Title,
+        Created, Destination, Draft, FieldError, FieldName, Progress, Request, Title,
         ports::{Requests, StoreError},
     },
     tracker::{Reference, Selection},
@@ -129,14 +130,11 @@ impl TryFrom<RequestRow> for Request {
             ("complete", None, Some(item)) => Progress::Complete { item },
             _ => return Err(ReadError::invalid("item state", ProgressError(state))),
         };
-        let id = RequestId::parse(&id).map_err(|e| ReadError::invalid("request ID", e))?;
-        Ok(Request::restore(
-            id,
-            destination,
-            draft,
-            requested_at,
-            progress,
-        ))
+        let id = id
+            .parse::<TypedUuid<Request>>()
+            .map_err(|e| ReadError::invalid("request ID", e))?;
+        Request::restore(id, destination, draft, requested_at, progress)
+            .map_err(|e| ReadError::invalid("item state", e))
     }
 }
 
@@ -225,7 +223,7 @@ impl Requests for Store {
         Ok(Some(lock))
     }
 
-    fn request(&mut self, id: RequestId) -> Result<Option<Request>, StoreError> {
+    fn request(&mut self, id: TypedUuid<Request>) -> Result<Option<Request>, StoreError> {
         Self::requested()
             .filter(item_requests::id.eq(id.to_string()))
             .load::<RequestRow>(&mut self.connection)
@@ -236,7 +234,7 @@ impl Requests for Store {
             .map_err(StoreError::new)
     }
 
-    fn owner(&mut self, item: &Reference) -> Result<Option<RequestId>, StoreError> {
+    fn owner(&mut self, item: &Reference) -> Result<Option<TypedUuid<Request>>, StoreError> {
         let id: Option<String> = item_requests::table
             .inner_join(
                 tracker_references::table.on(tracker_references::id.eq(item_requests::reference)),
@@ -248,8 +246,7 @@ impl Requests for Store {
             .first(&mut self.connection)
             .optional()
             .map_err(StoreError::new)?;
-        id.map(|id| RequestId::parse(&id).map_err(StoreError::new))
-            .transpose()
+        id.map(|id| id.parse().map_err(StoreError::new)).transpose()
     }
 
     fn record(&mut self, request: &Request) -> Result<(), StoreError> {

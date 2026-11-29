@@ -403,9 +403,8 @@ pub(crate) fn run() -> Result<()> {
         Action::Worktree { directory } => describe(&directory),
         Action::Recover(recover) => recover::run(&state()?, &recover, &std::env::current_dir()?),
         Action::Sessions(command) => sessions::run(&state()?, command, chrono::Utc::now()),
-        Action::Items(command) => items::run(
+        Action::Items(command) => command.run(
             &state()?,
-            command,
             match std::env::var("AZURE_DEVOPS_EXT_PAT") {
                 Ok(pat) if !pat.is_empty() => tj_listener::azure::Credential::Pat(pat),
                 _ => tj_listener::azure::Credential::AzureCli,

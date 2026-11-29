@@ -3,12 +3,17 @@ use std::error::Error;
 use chrono::{DateTime, Utc};
 use thiserror::Error;
 
-use super::{Created, Destination, Draft, Request, RequestId};
+use newtype_uuid::TypedUuid;
+
+use super::{Created, Destination, Draft, Request};
 use crate::domain::tracker::Reference;
+
+/// What a tracker adapter met, kept as an error's source so its own explanation survives.
+pub type Cause = Box<dyn Error + Send + Sync>;
 
 /// The draft cannot be sent: it breaks the destination's rules, its parent is missing or
 /// unconfirmed, or no credential is available. Nothing was sent.
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Error)]
 pub enum CheckError {
     /// Declared fields are missing or have values the destination does not accept.
     #[error("{tracker} requires {}", .usage.join(" "))]
@@ -43,78 +48,86 @@ pub enum CheckError {
         parent: Reference,
     },
     /// The tracker could not be asked whether the parent exists; nothing was recorded or sent.
-    #[error("could not confirm the parent in {tracker}: {message}")]
+    #[error("could not confirm the parent in {tracker}")]
     Unconfirmed {
         /// The tracker.
         tracker: &'static str,
         /// Why.
-        message: String,
+        #[source]
+        source: Cause,
     },
     /// No credential for the tracker could be obtained; nothing was recorded or sent.
-    #[error("no {tracker} credential is available: {message}")]
+    #[error("no {tracker} credential is available")]
     Credential {
         /// The tracker.
         tracker: &'static str,
         /// Why.
-        message: String,
+        #[source]
+        source: Cause,
     },
 }
 
 /// A create request failed. Only [`SendError::Unknown`] can have created an item.
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Error)]
 pub enum SendError {
     /// The credentials may not create items here; nothing was created.
-    #[error("{tracker} denied the write: {message}")]
+    #[error("{tracker} denied the write")]
     Denied {
         /// The tracker.
         tracker: &'static str,
         /// The tracker's explanation.
-        message: String,
+        #[source]
+        source: Cause,
     },
     /// The tracker rejected the item; nothing was created.
-    #[error("{tracker} refused the item: {message}")]
+    #[error("{tracker} refused the item")]
     Refused {
         /// The tracker.
         tracker: &'static str,
         /// The tracker's explanation.
-        message: String,
+        #[source]
+        source: Cause,
     },
     /// The request never reached the tracker.
-    #[error("could not reach {tracker}: {message}")]
+    #[error("could not reach {tracker}")]
     Unsent {
         /// The tracker.
         tracker: &'static str,
         /// What failed.
-        message: String,
+        #[source]
+        source: Cause,
     },
     /// The request may have reached the tracker, but its reply was lost.
-    #[error("the reply from {tracker} was lost: {message}")]
+    #[error("the reply from {tracker} was lost")]
     Unknown {
         /// The tracker.
         tracker: &'static str,
         /// What interrupted the reply.
-        message: String,
+        #[source]
+        source: Cause,
     },
 }
 
 /// The tracker could not be searched for an earlier attempt's item.
-#[derive(Debug, Error, PartialEq, Eq)]
-#[error("could not search {tracker} for the earlier attempt: {message}")]
+#[derive(Debug, Error)]
+#[error("could not search {tracker} for the earlier attempt")]
 pub struct FindError {
     /// The tracker.
     pub tracker: &'static str,
     /// What failed.
-    pub message: String,
+    #[source]
+    pub source: Cause,
 }
 
 /// The new item could not be linked to its parent; it remains recorded and the link is retried.
-#[derive(Debug, Error, PartialEq, Eq)]
-#[error("could not link it to its parent in {tracker}: {message}")]
+#[derive(Debug, Error)]
+#[error("could not link it to its parent in {tracker}")]
 pub struct LinkError {
     /// The tracker.
     pub tracker: &'static str,
     /// What failed.
-    pub message: String,
+    #[source]
+    pub source: Cause,
 }
 
 /// A tracker that can create items at one destination. Each tracker's adapter owns its API,
@@ -141,8 +154,8 @@ pub trait Tracker {
 
 /// Recorded requests could not be read, written or locked.
 #[derive(Debug, Error)]
-#[error("item request store: {0}")]
-pub struct StoreError(#[source] pub Box<dyn Error + Send + Sync>);
+#[error("the item request store failed")]
+pub struct StoreError(#[source] pub Cause);
 
 impl StoreError {
     /// The adapter's own failure, kept as the source.
@@ -161,10 +174,10 @@ pub trait Requests {
     fn exclusive(&self) -> Result<Self::Guard, StoreError>;
 
     /// The recorded request with this id.
-    fn request(&mut self, id: RequestId) -> Result<Option<Request>, StoreError>;
+    fn request(&mut self, id: TypedUuid<Request>) -> Result<Option<Request>, StoreError>;
 
     /// The request that recorded this item, if any.
-    fn owner(&mut self, item: &Reference) -> Result<Option<RequestId>, StoreError>;
+    fn owner(&mut self, item: &Reference) -> Result<Option<TypedUuid<Request>>, StoreError>;
 
     /// Insert or replace a request's record.
     fn record(&mut self, request: &Request) -> Result<(), StoreError>;

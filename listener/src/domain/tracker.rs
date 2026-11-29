@@ -37,22 +37,41 @@ impl Provider {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Collection(Url);
 
+/// The text is not a collection's base address.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum CollectionError {
+    /// The text is not an absolute URL.
+    #[error("it is not an absolute URL")]
+    Url(#[source] url::ParseError),
+    /// The URL is not a web address on a host.
+    #[error("it must be an http or https URL with a host")]
+    Web,
+    /// The URL carries a user name or password.
+    #[error("it must not carry credentials")]
+    Credentials,
+    /// The URL selects something within the collection's address.
+    #[error("it must not have a query or a fragment")]
+    Suffix,
+}
+
 impl Collection {
-    pub(crate) fn parse(text: &str) -> Option<Self> {
-        let mut url = Url::parse(text).ok()?;
-        if !matches!(url.scheme(), "https" | "http")
-            || !url.has_host()
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-        {
-            return None;
+    pub(crate) fn parse(text: &str) -> Result<Self, CollectionError> {
+        let mut url = Url::parse(text).map_err(CollectionError::Url)?;
+        if !matches!(url.scheme(), "https" | "http") || !url.has_host() {
+            return Err(CollectionError::Web);
+        }
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(CollectionError::Credentials);
+        }
+        if url.query().is_some() || url.fragment().is_some() {
+            return Err(CollectionError::Suffix);
         }
         while url.path().len() > 1 && url.path().ends_with('/') {
-            url.path_segments_mut().ok()?.pop_if_empty();
+            url.path_segments_mut()
+                .expect("an http URL with a host has path segments")
+                .pop_if_empty();
         }
-        Some(Self(url))
+        Ok(Self(url))
     }
 
     pub(crate) fn url(&self) -> &Url {
@@ -211,7 +230,7 @@ impl Reference {
     pub fn new(provider: &str, scope: &str, native_id: &str) -> Result<Self, ParseError> {
         let provider = Provider::parse(provider).map_err(ParseError::Provider)?;
         let collection = (provider.as_str() == Provider::AZURE_DEVOPS && scope.is_network_url())
-            .then(|| Collection::parse(scope))
+            .then(|| Collection::parse(scope).ok())
             .flatten();
         let scope = if let Some(collection) = &collection {
             collection.cloud_organization().map_or_else(
@@ -276,7 +295,7 @@ impl Reference {
             let url = Url::parse(text).map_err(ParseError::Url)?;
             if let Some(selection) = tracker
                 && selection.provider.as_str() == Provider::AZURE_DEVOPS
-                && let Some(collection) = Collection::parse(selection.scope.as_str())
+                && let Ok(collection) = Collection::parse(selection.scope.as_str())
                 && let Some(id) = collection.work_item_id(&url)
             {
                 return Self::new(Provider::AZURE_DEVOPS, selection.scope.as_str(), id);

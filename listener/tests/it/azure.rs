@@ -541,12 +541,13 @@ fn a_rejected_credential_creates_nothing_and_a_retry_succeeds() {
     for _ in 0..2 {
         let error = h.create(good(None)).unwrap_err();
         let CreateError::NotCreated {
-            source: SendError::Denied { message, .. },
+            source: SendError::Denied { source, .. },
             ..
         } = error
         else {
             panic!("expected a denied write, got {error}");
         };
+        let message = source.to_string();
         assert!(
             message.contains("401") || message.contains("sign-in"),
             "{message}"
@@ -568,12 +569,13 @@ fn a_rule_error_is_refused_with_the_trackers_words() {
     ));
     let error = h.create(good(None)).unwrap_err();
     let CreateError::NotCreated {
-        source: SendError::Refused { message, .. },
+        source: SendError::Refused { source, .. },
         ..
     } = error
     else {
         panic!("expected a refusal, got {error}");
     };
+    let message = source.to_string();
     assert!(
         message.contains("TF401320") && message.contains("Custom.Attribution"),
         "{message}"
@@ -591,7 +593,7 @@ fn a_lost_reply_reports_the_azure_item_for_explicit_resolution() {
     let error = h.create(good(None)).unwrap_err();
     let CreateError::Unresolved {
         request,
-        reason: Unresolved::Inspect { candidates, .. },
+        unresolved: Unresolved { candidates, .. },
     } = error
     else {
         panic!("expected the Azure item as a candidate, got {error}");
@@ -655,8 +657,8 @@ fn an_azure_server_error_stays_unresolved_until_absence_is_confirmed() {
     let error = h.create(good(None)).unwrap_err();
     let CreateError::Unresolved {
         request,
-        reason:
-            Unresolved::Inspect {
+        unresolved:
+            Unresolved {
                 attempted,
                 candidates,
                 ..
@@ -743,7 +745,10 @@ fn a_failed_parent_link_is_retried_without_creating_again() {
         .boards
         .link_parent(&child, &Reference::parse(&h.reference(98), None).unwrap())
         .unwrap_err();
-    assert!(error.message.contains("different parent"), "{error}");
+    assert!(
+        error.source.to_string().contains("different parent"),
+        "{error}"
+    );
     assert_eq!(h.fake.patches(), 2);
 
     // Repeating the whole request neither creates nor links.

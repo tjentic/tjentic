@@ -13,9 +13,10 @@ use std::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, SecondsFormat, Utc};
 use easy_ext::ext;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use json_patch::{AddOperation, Patch, PatchOperation, TestOperation, jsonptr::PointerBuf};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use thiserror::Error;
+use unicode_truncate::UnicodeTruncateStr;
 use ureq::{
     Agent, Timeout,
     config::Config,
@@ -32,7 +33,7 @@ use crate::{
             Created, Destination, Draft, FieldName,
             ports::{CheckError, FindError, LinkError, SendError, Tracker},
         },
-        tracker::{Collection, ParseError, Provider, Reference, Selection},
+        tracker::{Collection, CollectionError, ParseError, Provider, Reference, Selection},
     },
 };
 
@@ -48,12 +49,13 @@ const PATCH: &str = "application/json-patch+json";
 const JSON: &str = "application/json";
 /// Azure DevOps reads at most this many ids in one work item request.
 const BATCH: usize = 200;
+/// The widest explanation kept from Azure DevOps or the Azure CLI.
 const LIMIT: usize = 500;
 /// Longest the Azure CLI may take to issue a token.
 const TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A field the destination requires, with the values it accepts.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Field {
     /// The name callers supply, such as `attribution`.
     pub name: FieldName,
@@ -80,7 +82,7 @@ impl Field {
 }
 
 /// Where and what to create.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Settings {
     /// The Azure DevOps organization.
     pub organization: String,
@@ -96,8 +98,33 @@ pub struct Settings {
     pub fields: Vec<Field>,
 }
 
+impl Settings {
+    /// The organization's base URL. A server other than Azure DevOps Services must be
+    /// `approved`, which is read only then.
+    fn collection(
+        &self,
+        approved: impl FnOnce() -> Result<Vec<Server>, servers::ReadError>,
+    ) -> Result<Collection, ServerError> {
+        let cloud = format!("https://dev.azure.com/{}", self.organization);
+        let collection =
+            Collection::parse(self.url.as_deref().unwrap_or(&cloud)).map_err(ServerError::Url)?;
+        if collection.is_cloud(&self.organization) {
+            return Ok(collection);
+        }
+        let server = Server::new(collection).map_err(ServerError::Unapprovable)?;
+        if approved()
+            .map_err(ServerError::Approvals)?
+            .contains(&server)
+        {
+            Ok(server.into_collection())
+        } else {
+            Err(ServerError::Unapproved(server))
+        }
+    }
+}
+
 /// How requests are authorized.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub enum Credential {
     /// A personal access token, from `AZURE_DEVOPS_EXT_PAT`.
     Pat(String),
@@ -129,22 +156,25 @@ pub enum SettingsError {
         #[source]
         source: ParseError,
     },
+    /// The server cannot receive the credential.
+    #[error(transparent)]
+    Server(ServerError),
+}
+
+/// The project's server cannot receive the Azure credential.
+#[derive(Debug, Error)]
+pub enum ServerError {
     /// The URL is not an organization's base address.
-    #[error(
-        "the Azure DevOps URL must be an absolute URL of the organization, without credentials, a query or a fragment"
-    )]
-    Url,
-    /// The URL would send the credential unencrypted.
-    #[error("the Azure DevOps URL must use https (http is accepted only for localhost)")]
-    Insecure,
+    #[error("the Azure DevOps URL is not an organization's base address")]
+    Url(#[source] CollectionError),
     /// The project selects a server the user has not approved to receive their credential.
     #[error(
         "{0} is not an approved Azure DevOps server; if you trust it with your Azure credential, run `tj item allow \"{0}\"` once"
     )]
     Unapproved(Server),
-    /// The project selects a server no approval may name.
+    /// The project selects a server no approval may name, such as one reached over plain http.
     #[error("the project's Azure DevOps server cannot be approved")]
-    Unapprovable(#[source] servers::ParseError),
+    Unapprovable(#[source] servers::Unapprovable),
     /// The approved servers could not be read.
     #[error(transparent)]
     Approvals(servers::ReadError),
@@ -159,7 +189,7 @@ pub struct Boards {
     area_path: Option<String>,
     fields: Vec<Field>,
     credential: Credential,
-    token: Mutex<Option<String>>,
+    token: Mutex<Option<Token>>,
     agent: Agent,
 }
 
@@ -180,18 +210,10 @@ impl Boards {
         credential: Credential,
         approved: impl FnOnce() -> Result<Vec<Server>, servers::ReadError>,
     ) -> Result<Self, SettingsError> {
-        let Settings {
-            organization,
-            project,
-            work_item_type,
-            area_path,
-            url,
-            fields,
-        } = settings;
         for (name, value) in [
-            ("organization", &organization),
-            ("project", &project),
-            ("work item type", &work_item_type),
+            ("organization", &settings.organization),
+            ("project", &settings.project),
+            ("work item type", &settings.work_item_type),
         ] {
             if value.trim().is_empty() {
                 return Err(SettingsError::Empty(name));
@@ -200,18 +222,27 @@ impl Boards {
         let select = |scope: &str| {
             Selection::new(Provider::AZURE_DEVOPS, scope).map_err(|source| {
                 SettingsError::Organization {
-                    organization: organization.clone(),
+                    organization: settings.organization.clone(),
                     source,
                 }
             })
         };
-        let cloud = select(&format!("dev.azure.com/{organization}"))?;
-        let collection = organization_url(url.as_deref(), &organization, approved)?;
-        let selection = if collection.is_cloud(&organization) {
+        let cloud = select(&format!("dev.azure.com/{}", settings.organization))?;
+        let collection = settings
+            .collection(approved)
+            .map_err(SettingsError::Server)?;
+        let selection = if collection.is_cloud(&settings.organization) {
             cloud
         } else {
             select(collection.url().as_str())?
         };
+        let Settings {
+            project,
+            work_item_type,
+            area_path,
+            fields,
+            ..
+        } = settings;
         let base = collection.url().clone();
         let loopback = base.scheme() == "http";
         let mut config = Config::builder()
@@ -273,11 +304,14 @@ impl Boards {
             .into()
     }
 
-    fn item(&self, id: u64, links: Option<&Links>) -> Result<Created, ParseError> {
+    fn item(&self, id: u64, links: Option<&Links>) -> Result<Created, Unusable> {
         let url = links
             .and_then(|links| links.html.as_ref())
             .map_or_else(|| self.page(id), |link| link.href.clone());
-        Ok(Created::new(self.reference(id)?, Some(url)))
+        Ok(Created::new(
+            self.reference(id).map_err(Unusable)?,
+            Some(url),
+        ))
     }
 
     /// Existing parent links must name the same collection as the new item's reference.
@@ -308,7 +342,7 @@ impl Boards {
         .flatten()
         {
             url.set_path(path);
-            if let Some(candidate) = Collection::parse(url.as_str())
+            if let Ok(candidate) = Collection::parse(url.as_str())
                 && (candidate.url() == &self.base
                     || self
                         .destination
@@ -330,65 +364,85 @@ impl Boards {
             Credential::AzureCli => {
                 let mut cached = self.token.lock().unwrap_or_else(PoisonError::into_inner);
                 if cached.is_none() {
-                    *cached = Some(azure_cli_token()?);
+                    *cached = Some(Token::issue()?);
                 }
                 Ok(format!(
                     "Bearer {}",
-                    cached.as_deref().expect("the token was cached above")
+                    cached
+                        .as_ref()
+                        .expect("the token was cached above")
+                        .as_str()
                 ))
             }
         }
     }
 
-    fn call(
+    fn call<T: Serialize>(
         &self,
         method: Method,
         url: &Url,
-        body: Option<(&str, String)>,
+        body: Option<(&str, &T)>,
     ) -> Result<Reply, Failure> {
-        let authorization = self
-            .authorization()
-            .map_err(|error| Failure::Unsent(error.text()))?;
+        let authorization = self.authorization().map_err(Failure::Credential)?;
         let request = Request::builder()
             .method(method)
             .uri(url.as_str())
             .header("Authorization", authorization)
             .header("Accept", JSON);
-        let unsent = |_| Failure::Unsent("the request could not be built".to_owned());
         let response = match body {
-            Some((content_type, text)) => self.agent.run(
+            Some((content_type, body)) => self.agent.run(
                 request
                     .header("Content-Type", content_type)
-                    .body(text)
-                    .map_err(unsent)?,
+                    .body(serde_json::to_string(body).expect("a request body serializes"))
+                    .map_err(Failure::Build)?,
             ),
-            None => self.agent.run(request.body(()).map_err(unsent)?),
+            None => self.agent.run(request.body(()).map_err(Failure::Build)?),
         }
-        .map_err(|error| transport(&error))?;
-        let status = response.status().as_u16();
-        let location = response
-            .headers()
-            .get("location")
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned);
-        let body = match response.into_body().read_to_string() {
-            Ok(text) => text,
-            Err(error) if success(status) => {
-                return Err(Failure::Lost(format!(
-                    "the reply body could not be read: {error}"
-                )));
-            }
-            Err(_) => String::new(),
+        .map_err(Failure::from)?;
+        let mut reply = Reply {
+            status: response.status(),
+            body: String::new(),
+            location: response
+                .headers()
+                .get("location")
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned),
         };
-        Ok(Reply {
-            status,
-            body,
-            location,
-        })
+        match response.into_body().read_to_string() {
+            Ok(text) => reply.body = text,
+            Err(error) if reply.succeeded() => return Err(Failure::Body(error)),
+            Err(_) => {}
+        }
+        Ok(reply)
     }
 
     fn get(&self, url: &Url) -> Result<Reply, Failure> {
-        self.call(Method::GET, url, None)
+        self.call::<()>(Method::GET, url, None)
+    }
+
+    /// The JSON Patch that creates the item: only caller- and project-supplied fields.
+    fn creation(&self, draft: &Draft) -> Patch {
+        let set = |field: &str, value: &str| {
+            PatchOperation::Add(AddOperation {
+                path: PointerBuf::from_tokens(["fields", field]),
+                value: value.into(),
+            })
+        };
+        let mut operations = vec![set("System.Title", draft.title().as_str())];
+        if !draft.description().is_empty() {
+            // Azure Boards stores a description as HTML.
+            let html = html_escape::encode_text(draft.description()).replace('\n', "<br>");
+            operations.push(set("System.Description", &html));
+        }
+        if let Some(area) = &self.area_path {
+            operations.push(set("System.AreaPath", area));
+        }
+        for field in &self.fields {
+            if let Some(value) = draft.fields().get(&field.name) {
+                operations.push(set(&field.path, value));
+            }
+        }
+        Patch(operations)
     }
 }
 
@@ -447,7 +501,7 @@ impl Tracker for Boards {
         self.authorization()
             .map_err(|error| CheckError::Credential {
                 tracker: TRACKER,
-                message: error.text(),
+                source: error.into(),
             })?;
         let Some(parent) = draft.parent() else {
             return Ok(());
@@ -458,17 +512,17 @@ impl Tracker for Boards {
             &["_apis", "wit", "workitems", parent.native_id().as_str()],
             &format!("fields=System.Id&{API_VERSION}"),
         );
-        let unconfirmed = |message| CheckError::Unconfirmed {
+        let unconfirmed = |source| CheckError::Unconfirmed {
             tracker: TRACKER,
-            message,
+            source,
         };
-        let reply = self
-            .get(&url)
-            .map_err(|failure| unconfirmed(failure.into_message()))?;
-        match reply.status {
-            status if success(status) => Ok(()),
-            404 => Err(refused(parent)),
-            _ => Err(unconfirmed(reply.message())),
+        let reply = self.get(&url).map_err(|error| unconfirmed(error.into()))?;
+        if reply.succeeded() {
+            Ok(())
+        } else if reply.status == StatusCode::NOT_FOUND {
+            Err(refused(parent))
+        } else {
+            Err(unconfirmed(reply.rejection().into()))
         }
     }
 
@@ -483,54 +537,42 @@ impl Tracker for Boards {
             ],
             API_VERSION,
         );
-        let body = self.creation(draft).to_string();
         let reply = self
-            .call(Method::POST, &url, Some((PATCH, body)))
+            .call(Method::POST, &url, Some((PATCH, &self.creation(draft))))
             .map_err(Failure::into_send)?;
-        if reply.status != 200 {
-            return Err(reply.into_send());
+        if reply.status != StatusCode::OK {
+            return Err(reply.rejection().into_send());
         }
-        let lost = |message: &str| SendError::Unknown {
+        // The work item exists, but this reply does not say which it is.
+        let lost = |source| SendError::Unknown {
             tracker: TRACKER,
-            message: message.to_owned(),
+            source,
         };
-        let made: Made =
-            serde_json::from_str(&reply.body).map_err(|_| lost("the reply was not a work item"))?;
+        let made: Made = reply.json().map_err(|error| lost(error.into()))?;
         self.item(made.id, made.links.as_ref())
-            .map_err(|_| lost("the reply named an unusable work item id"))
+            .map_err(|error| lost(error.into()))
     }
 
     fn find(&self, draft: &Draft, since: DateTime<Utc>) -> Result<Vec<Created>, FindError> {
-        let fail = |message: String| FindError {
+        let failed = |source| FindError {
             tracker: TRACKER,
-            message,
+            source,
         };
-        let query = format!(
-            "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project \
-             AND [System.WorkItemType] = '{}' AND [System.Title] = '{}' \
-             AND [System.CreatedDate] >= '{}' AND [System.CreatedBy] = @Me",
-            literal(&self.work_item_type),
-            literal(draft.title().as_str()),
-            since.to_rfc3339_opts(SecondsFormat::Secs, true)
-        );
         let url = self.endpoint(
             true,
             &["_apis", "wit", "wiql"],
             &format!("{API_VERSION}&timePrecision=true"),
         );
+        let wiql = Wiql::created(&self.work_item_type, draft, since);
         let reply = self
-            .call(
-                Method::POST,
-                &url,
-                Some((JSON, json!({ "query": query }).to_string())),
-            )
-            .map_err(|failure| fail(failure.into_message()))?;
-        if !reply.ok() {
-            return Err(fail(reply.message()));
+            .call(Method::POST, &url, Some((JSON, &wiql)))
+            .map_err(|error| failed(error.into()))?;
+        if !reply.succeeded() {
+            return Err(failed(reply.rejection().into()));
         }
         let ids: Vec<u64> = reply
-            .parse::<Wiql>()
-            .map_err(&fail)?
+            .json::<WorkItemQueryResult>()
+            .map_err(|error| failed(error.into()))?
             .work_items
             .into_iter()
             .map(|entry| entry.id)
@@ -543,13 +585,15 @@ impl Tracker for Boards {
                 &["_apis", "wit", "workitems"],
                 &format!("ids={}&fields=System.Title&{API_VERSION}", list.join(",")),
             );
-            let reply = self
-                .get(&url)
-                .map_err(|failure| fail(failure.into_message()))?;
-            if !reply.ok() {
-                return Err(fail(reply.message()));
+            let reply = self.get(&url).map_err(|error| failed(error.into()))?;
+            if !reply.succeeded() {
+                return Err(failed(reply.rejection().into()));
             }
-            for work in reply.parse::<Fetched>().map_err(&fail)?.value {
+            for work in reply
+                .json::<Fetched>()
+                .map_err(|error| failed(error.into()))?
+                .value
+            {
                 let same = work
                     .fields
                     .as_ref()
@@ -558,7 +602,7 @@ impl Tracker for Boards {
                 if same {
                     found.push(
                         self.item(work.id, work.links.as_ref())
-                            .map_err(|error| fail(error.to_string()))?,
+                            .map_err(|error| failed(error.into()))?,
                     );
                 }
             }
@@ -567,15 +611,13 @@ impl Tracker for Boards {
     }
 
     fn link_parent(&self, item: &Reference, parent: &Reference) -> Result<(), LinkError> {
-        let fail = |message: String| LinkError {
+        let failed = |source| LinkError {
             tracker: TRACKER,
-            message,
+            source,
         };
         let selection = self.destination.tracker();
         if !selection.contains(item) || !selection.contains(parent) {
-            return Err(fail(
-                "both items must be in this Azure DevOps organization".to_owned(),
-            ));
+            return Err(failed(Conflict::Outside.into()));
         }
         let id = item.native_id().as_str();
         let item_url = self.endpoint(
@@ -583,13 +625,11 @@ impl Tracker for Boards {
             &["_apis", "wit", "workitems", id],
             &format!("$expand=relations&{API_VERSION}"),
         );
-        let reply = self
-            .get(&item_url)
-            .map_err(|failure| fail(failure.into_message()))?;
-        if !reply.ok() {
-            return Err(fail(reply.message()));
+        let reply = self.get(&item_url).map_err(|error| failed(error.into()))?;
+        if !reply.succeeded() {
+            return Err(failed(reply.rejection().into()));
         }
-        let current: Linked = reply.parse().map_err(&fail)?;
+        let current: Linked = reply.json().map_err(|error| failed(error.into()))?;
         let parents: Vec<&Relation> = current
             .relations
             .iter()
@@ -604,105 +644,35 @@ impl Tracker for Boards {
             return Ok(());
         }
         if !parents.is_empty() {
-            return Err(fail("the item already has a different parent".to_owned()));
+            return Err(failed(Conflict::Reparent.into()));
         }
-        let patch = json!([
-            { "op": "test", "path": "/rev", "value": current.rev },
-            {
-                "op": "add",
-                "path": "/relations/-",
-                "value": {
-                    "rel": CHILD_TO_PARENT,
-                    "url": format!("{}/_apis/wit/workItems/{wanted}", self.base.as_str().trim_end_matches('/')),
-                },
-            },
+        let relation = Relation {
+            rel: CHILD_TO_PARENT.to_owned(),
+            url: format!(
+                "{}/_apis/wit/workItems/{wanted}",
+                self.base.as_str().trim_end_matches('/')
+            ),
+        };
+        // The test makes Azure DevOps refuse the patch if the item changed since it was read.
+        let patch = Patch(vec![
+            PatchOperation::Test(TestOperation {
+                path: PointerBuf::from_tokens(["rev"]),
+                value: current.rev.into(),
+            }),
+            PatchOperation::Add(AddOperation {
+                path: PointerBuf::from_tokens(["relations", "-"]),
+                value: serde_json::to_value(relation).expect("a relation serializes"),
+            }),
         ]);
         let url = self.endpoint(false, &["_apis", "wit", "workitems", id], API_VERSION);
         let reply = self
-            .call(Method::PATCH, &url, Some((PATCH, patch.to_string())))
-            .map_err(|failure| fail(failure.into_message()))?;
-        if reply.ok() {
+            .call(Method::PATCH, &url, Some((PATCH, &patch)))
+            .map_err(|error| failed(error.into()))?;
+        if reply.succeeded() {
             Ok(())
         } else {
-            Err(fail(reply.message()))
+            Err(failed(reply.rejection().into()))
         }
-    }
-}
-
-impl Boards {
-    /// The JSON Patch that creates the item: only caller- and project-supplied fields.
-    fn creation(&self, draft: &Draft) -> Value {
-        let mut ops = vec![add("System.Title", draft.title().as_str())];
-        if !draft.description().is_empty() {
-            ops.push(add("System.Description", &html(draft.description())));
-        }
-        if let Some(area) = &self.area_path {
-            ops.push(add("System.AreaPath", area));
-        }
-        for field in &self.fields {
-            if let Some(value) = draft.fields().get(&field.name) {
-                ops.push(add(&field.path, value));
-            }
-        }
-        Value::Array(ops)
-    }
-}
-
-fn add(field: &str, value: &str) -> Value {
-    json!({ "op": "add", "path": format!("/fields/{field}"), "value": value })
-}
-
-/// A plain-text description as the HTML Azure Boards stores.
-fn html(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#x27;"),
-            '\r' => {
-                chars.next_if_eq(&'\n');
-                out.push_str("<br>");
-            }
-            '\n' => out.push_str("<br>"),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-/// A WIQL string literal's content.
-fn literal(text: &str) -> String {
-    text.replace('\'', "''")
-}
-
-/// The organization's base URL, validated. A server other than Azure DevOps Services must be
-/// `approved`, which is read only then.
-fn organization_url(
-    url: Option<&str>,
-    organization: &str,
-    approved: impl FnOnce() -> Result<Vec<Server>, servers::ReadError>,
-) -> Result<Collection, SettingsError> {
-    let cloud_url = format!("https://dev.azure.com/{organization}");
-    let collection = Collection::parse(url.unwrap_or(&cloud_url)).ok_or(SettingsError::Url)?;
-    let base = collection.url();
-    if base.scheme() == "http" && !base.is_loopback() {
-        return Err(SettingsError::Insecure);
-    }
-    if collection.is_cloud(organization) {
-        return Ok(collection);
-    }
-    let server = Server::new(collection).map_err(SettingsError::Unapprovable)?;
-    if approved()
-        .map_err(SettingsError::Approvals)?
-        .contains(&server)
-    {
-        Ok(server.into_collection())
-    } else {
-        Err(SettingsError::Unapproved(server))
     }
 }
 
@@ -716,6 +686,21 @@ impl Url {
             Some(Host::Ipv4(address)) => address.is_loopback(),
             Some(Host::Ipv6(address)) => address.is_loopback(),
             None => false,
+        }
+    }
+}
+
+/// Text Azure DevOps or the Azure CLI wrote to explain a failure.
+#[ext(StrExt)]
+impl str {
+    /// The text on one line, cut to [`LIMIT`] columns.
+    fn brief(&self) -> String {
+        let line = self.split_whitespace().collect::<Vec<_>>().join(" ");
+        let (cut, _) = line.unicode_truncate(LIMIT);
+        if cut.len() < line.len() {
+            format!("{cut}...")
+        } else {
+            line
         }
     }
 }
@@ -740,195 +725,274 @@ enum CliError {
     Empty,
 }
 
-impl CliError {
-    /// The error and its cause on one line, as the item ports carry a tracker's failure.
-    fn text(&self) -> String {
-        match std::error::Error::source(self) {
-            Some(cause) => format!("{self}: {cause}"),
-            None => self.to_string(),
-        }
+/// A bearer token the Azure CLI issued for the signed-in user. It is a secret, so its `Debug`
+/// output omits it.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Token(String);
+
+impl fmt::Debug for Token {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Token(..)")
     }
 }
 
-/// A token the Azure CLI issues; it is read from the CLI's output, never passed on a command line.
-/// The CLI is stopped after [`TOKEN_TIMEOUT`].
-fn azure_cli_token() -> Result<String, CliError> {
-    for program in ["az", "az.cmd"] {
-        // std runs `az.cmd` through cmd.exe with Windows' batch-file quoting rules.
-        let mut child = match Command::new(program)
-            .args([
-                "account",
-                "get-access-token",
-                "--resource",
-                RESOURCE,
-                "--query",
-                "accessToken",
-                "-o",
-                "tsv",
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-        {
-            Ok(child) => child,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(CliError::Run(error)),
-        };
-        let output = child
-            .output_within(TOKEN_TIMEOUT)
-            .map_err(CliError::Run)?
-            .ok_or(CliError::Late)?;
-        if !output.status.success() {
-            return Err(CliError::Refused(brief(&String::from_utf8_lossy(
-                &output.stderr,
-            ))));
+impl Token {
+    /// Ask the Azure CLI for a token. It is read from the CLI's output, never passed on a command
+    /// line, and the CLI is stopped after [`TOKEN_TIMEOUT`].
+    fn issue() -> Result<Self, CliError> {
+        for program in ["az", "az.cmd"] {
+            // std runs `az.cmd` through cmd.exe with Windows' batch-file quoting rules.
+            let mut child = match Command::new(program)
+                .args([
+                    "account",
+                    "get-access-token",
+                    "--resource",
+                    RESOURCE,
+                    "--query",
+                    "accessToken",
+                    "-o",
+                    "tsv",
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+            {
+                Ok(child) => child,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(CliError::Run(error)),
+            };
+            let output = child
+                .output_within(TOKEN_TIMEOUT)
+                .map_err(CliError::Run)?
+                .ok_or(CliError::Late)?;
+            if !output.status.success() {
+                return Err(CliError::Refused(
+                    String::from_utf8_lossy(&output.stderr).brief(),
+                ));
+            }
+            let token = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            if token.is_empty() {
+                return Err(CliError::Empty);
+            }
+            return Ok(Self(token));
         }
-        let token = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        if token.is_empty() {
-            return Err(CliError::Empty);
-        }
-        return Ok(token);
+        Err(CliError::Missing)
     }
-    Err(CliError::Missing)
-}
 
-/// The first `LIMIT` characters of `text` on one line.
-fn brief(text: &str) -> String {
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if line.chars().count() > LIMIT {
-        let cut: String = line.chars().take(LIMIT).collect();
-        format!("{cut}...")
-    } else {
-        line
+    fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
-fn success(status: u16) -> bool {
-    (200..300).contains(&status) && status != 203
-}
-
-/// What an HTTP exchange failed to deliver.
+/// An HTTP exchange that brought back no reply.
+#[derive(Debug, Error)]
 enum Failure {
-    /// The request cannot have reached the tracker.
-    Unsent(String),
-    /// The request may have reached the tracker.
-    Lost(String),
+    /// No credential could be obtained, so nothing was sent.
+    #[error("no Azure DevOps credential is available")]
+    Credential(#[source] CliError),
+    /// The request could not be built, so nothing was sent.
+    #[error("the request could not be built")]
+    Build(#[source] ureq::http::Error),
+    /// The transport failed before it could have sent the request.
+    #[error("could not connect")]
+    Connect(#[source] ureq::Error),
+    /// The exchange failed after the request may have been sent.
+    #[error("the exchange was interrupted")]
+    Exchange(#[source] ureq::Error),
+    /// A successful reply's body could not be read.
+    #[error("the reply body could not be read")]
+    Body(#[source] ureq::Error),
 }
 
 impl Failure {
-    fn into_message(self) -> String {
-        match self {
-            Self::Unsent(message) | Self::Lost(message) => message,
-        }
+    /// Whether the request may have reached Azure DevOps.
+    fn sent(&self) -> bool {
+        matches!(self, Self::Exchange(_) | Self::Body(_))
     }
 
     fn into_send(self) -> SendError {
-        match self {
-            Self::Unsent(message) => SendError::Unsent {
+        if self.sent() {
+            SendError::Unknown {
                 tracker: TRACKER,
-                message,
-            },
-            Self::Lost(message) => SendError::Unknown {
+                source: self.into(),
+            }
+        } else {
+            SendError::Unsent {
                 tracker: TRACKER,
-                message,
-            },
+                source: self.into(),
+            }
         }
     }
 }
 
 /// Whether the transport failed before it could have sent the request.
-fn transport(error: &ureq::Error) -> Failure {
-    use ureq::Error;
-    let before_sending = match error {
-        Error::HostNotFound
-        | Error::ConnectionFailed
-        | Error::BadUri(_)
-        | Error::Http(_)
-        | Error::InvalidProxyUrl
-        | Error::Tls(_)
-        | Error::Rustls(_)
-        | Error::Pem(_)
-        | Error::Timeout(Timeout::Resolve | Timeout::Connect) => true,
-        Error::Io(error) => {
-            let text = error.to_string();
-            matches!(
-                error.kind(),
-                io::ErrorKind::ConnectionRefused
-                    | io::ErrorKind::NotFound
-                    | io::ErrorKind::AddrNotAvailable
-                    | io::ErrorKind::HostUnreachable
-                    | io::ErrorKind::NetworkUnreachable
-                    | io::ErrorKind::NetworkDown
-            ) || text.contains("invalid peer certificate")
-                || text.contains("peer is incompatible")
+impl From<ureq::Error> for Failure {
+    fn from(error: ureq::Error) -> Self {
+        use ureq::Error;
+        let before_sending = match &error {
+            Error::HostNotFound
+            | Error::ConnectionFailed
+            | Error::BadUri(_)
+            | Error::Http(_)
+            | Error::InvalidProxyUrl
+            | Error::Tls(_)
+            | Error::Rustls(_)
+            | Error::Pem(_)
+            | Error::Timeout(Timeout::Resolve | Timeout::Connect) => true,
+            Error::Io(error) => {
+                let text = error.to_string();
+                matches!(
+                    error.kind(),
+                    io::ErrorKind::ConnectionRefused
+                        | io::ErrorKind::NotFound
+                        | io::ErrorKind::AddrNotAvailable
+                        | io::ErrorKind::HostUnreachable
+                        | io::ErrorKind::NetworkUnreachable
+                        | io::ErrorKind::NetworkDown
+                ) || text.contains("invalid peer certificate")
+                    || text.contains("peer is incompatible")
+            }
+            _ => false,
+        };
+        if before_sending {
+            Self::Connect(error)
+        } else {
+            Self::Exchange(error)
         }
-        _ => false,
-    };
-    let message = brief(&error.to_string());
-    if before_sending {
-        Failure::Unsent(message)
-    } else {
-        Failure::Lost(message)
     }
 }
 
 /// An HTTP reply.
 struct Reply {
-    status: u16,
+    status: StatusCode,
     body: String,
     location: Option<String>,
 }
 
 impl Reply {
-    fn ok(&self) -> bool {
-        success(self.status)
+    /// Whether Azure DevOps did what was asked. It answers an unaccepted credential with its
+    /// sign-in page and `203 Non-Authoritative Information`.
+    fn succeeded(&self) -> bool {
+        self.status.is_success() && self.status != StatusCode::NON_AUTHORITATIVE_INFORMATION
     }
 
-    /// What the tracker said went wrong.
-    fn message(&self) -> String {
-        if self.status == 203 {
-            return "the credential was not accepted (Azure DevOps answered with its sign-in page)"
-                .to_owned();
-        }
-        let reason = StatusCode::from_u16(self.status)
-            .ok()
-            .and_then(|status| status.canonical_reason())
-            .unwrap_or("unexpected status");
-        let said = serde_json::from_str::<Problem>(&self.body)
-            .ok()
-            .and_then(|problem| problem.message)
-            .map(|text| brief(&text))
-            .filter(|text| !text.is_empty());
-        match (said, &self.location) {
-            (Some(text), _) => format!("HTTP {} {reason}: {text}", self.status),
-            (None, Some(_)) if (300..400).contains(&self.status) => {
-                format!(
-                    "HTTP {} {reason}: redirected away from the API",
-                    self.status
-                )
-            }
-            (None, _) => format!("HTTP {} {reason}", self.status),
+    /// What Azure DevOps said went wrong.
+    fn rejection(&self) -> Rejection {
+        Rejection {
+            status: self.status,
+            said: serde_json::from_str::<Problem>(&self.body)
+                .ok()
+                .and_then(|problem| problem.message)
+                .map(|text| text.brief())
+                .filter(|text| !text.is_empty()),
+            redirected: self.location.is_some(),
         }
     }
 
-    fn into_send(self) -> SendError {
-        send_error(self.status, self.message())
-    }
-
-    fn parse<T: for<'de> Deserialize<'de>>(&self) -> Result<T, String> {
-        serde_json::from_str(&self.body)
-            .map_err(|_| "the reply was not in the expected form".to_owned())
+    fn json<T: DeserializeOwned>(&self) -> Result<T, Malformed> {
+        serde_json::from_str(&self.body).map_err(Malformed)
     }
 }
 
-/// Classify a create response that did not return the documented work item receipt.
-fn send_error(status: u16, message: String) -> SendError {
-    let tracker = TRACKER;
-    match status {
-        203 | 401 | 403 => SendError::Denied { tracker, message },
-        400..=499 if status != 408 => SendError::Refused { tracker, message },
-        _ => SendError::Unknown { tracker, message },
+/// Azure DevOps did not do what was asked.
+#[derive(Debug, Error)]
+struct Rejection {
+    status: StatusCode,
+    /// Its own explanation.
+    said: Option<String>,
+    /// Whether it answered with a redirect.
+    redirected: bool,
+}
+
+impl fmt::Display for Rejection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.status == StatusCode::NON_AUTHORITATIVE_INFORMATION {
+            return f.write_str(
+                "the credential was not accepted (Azure DevOps answered with its sign-in page)",
+            );
+        }
+        write!(
+            f,
+            "HTTP {} {}",
+            self.status.as_u16(),
+            self.status
+                .canonical_reason()
+                .unwrap_or("unexpected status")
+        )?;
+        match &self.said {
+            Some(text) => write!(f, ": {text}"),
+            None if self.redirected && self.status.is_redirection() => {
+                f.write_str(": redirected away from the API")
+            }
+            None => Ok(()),
+        }
+    }
+}
+
+impl Rejection {
+    /// Classify a create reply that did not return the documented work item receipt.
+    fn into_send(self) -> SendError {
+        let tracker = TRACKER;
+        match self.status.as_u16() {
+            203 | 401 | 403 => SendError::Denied {
+                tracker,
+                source: self.into(),
+            },
+            400..=499 if self.status != StatusCode::REQUEST_TIMEOUT => SendError::Refused {
+                tracker,
+                source: self.into(),
+            },
+            _ => SendError::Unknown {
+                tracker,
+                source: self.into(),
+            },
+        }
+    }
+}
+
+/// A reply was not in the documented form.
+#[derive(Debug, Error)]
+#[error("the reply was not in the expected form")]
+struct Malformed(#[source] serde_json::Error);
+
+/// A reply named a work item id no reference can hold.
+#[derive(Debug, Error)]
+#[error("the reply named an unusable work item id")]
+struct Unusable(#[source] ParseError);
+
+/// The parent link cannot be made as asked.
+#[derive(Debug, Error)]
+enum Conflict {
+    /// One of the items is in another organization.
+    #[error("both items must be in this Azure DevOps organization")]
+    Outside,
+    /// The item already has another parent, which this link would replace.
+    #[error("the item already has a different parent")]
+    Reparent,
+}
+
+/// A Work Item Query Language query, the body Azure DevOps' WIQL endpoint takes.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct Wiql {
+    query: String,
+}
+
+impl Wiql {
+    /// The work items of `work_item_type` titled as `draft` that the signed-in user created at or
+    /// after `since`.
+    fn created(work_item_type: &str, draft: &Draft, since: DateTime<Utc>) -> Self {
+        let literal = |text: &str| text.replace('\'', "''");
+        Self {
+            query: format!(
+                "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project \
+                 AND [System.WorkItemType] = '{}' AND [System.Title] = '{}' \
+                 AND [System.CreatedDate] >= '{}' AND [System.CreatedBy] = @Me",
+                literal(work_item_type),
+                literal(draft.title().as_str()),
+                since.to_rfc3339_opts(SecondsFormat::Secs, true)
+            ),
+        }
     }
 }
 
@@ -954,14 +1018,15 @@ struct Made {
     links: Option<Links>,
 }
 
+/// The work items a WIQL query matched.
 #[derive(Deserialize)]
-struct Wiql {
+struct WorkItemQueryResult {
     #[serde(rename = "workItems", default)]
-    work_items: Vec<Identified>,
+    work_items: Vec<WorkItemReference>,
 }
 
 #[derive(Deserialize)]
-struct Identified {
+struct WorkItemReference {
     id: u64,
 }
 
@@ -991,7 +1056,8 @@ struct Linked {
     relations: Option<Vec<Relation>>,
 }
 
-#[derive(Deserialize)]
+/// A link from a work item to another.
+#[derive(Serialize, Deserialize)]
 struct Relation {
     rel: String,
     url: String,
@@ -1042,42 +1108,49 @@ mod tests {
     }
 
     #[test]
-    fn descriptions_are_escaped_and_keep_their_line_breaks() {
-        assert_eq!(
-            html("a < b & \"c\" > 'd'\nnext\r\nthen\rend"),
-            "a &lt; b &amp; &quot;c&quot; &gt; &#x27;d&#x27;<br>next<br>then<br>end"
-        );
-        assert_eq!(html(""), "");
-    }
-
-    #[test]
-    fn creation_sends_only_supplied_fields_and_omits_an_empty_description() {
+    fn creation_sends_only_supplied_fields_and_an_escaped_description() {
         let boards = boards();
         let bare = draft("Fix it", &[("attribution", "TechOps")], None);
-        let ops = boards.creation(&bare);
-        let paths: Vec<&str> = ops
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|op| op["path"].as_str().unwrap())
-            .collect();
         assert_eq!(
-            paths,
-            [
-                "/fields/System.Title",
-                "/fields/System.AreaPath",
-                "/fields/Custom.Attribution"
-            ]
+            serde_json::to_value(boards.creation(&bare)).unwrap(),
+            serde_json::json!([
+                {"op": "add", "path": "/fields/System.Title", "value": "Fix it"},
+                {"op": "add", "path": "/fields/System.AreaPath", "value": "Web App\\Ops"},
+                {"op": "add", "path": "/fields/Custom.Attribution", "value": "TechOps"},
+            ])
         );
-        assert!(ops.as_array().unwrap().iter().all(|op| op["op"] == "add"));
         let described = Draft::new(
             bare.title().clone(),
-            "x < y",
+            "a < b & \"c\" > 'd'\r\nnext",
             [(name("attribution"), "TechOps".to_owned())],
             None,
         )
         .unwrap();
-        assert_eq!(boards.creation(&described)[1]["value"], "x &lt; y");
+        assert_eq!(
+            serde_json::to_value(&boards.creation(&described).0[1]).unwrap(),
+            serde_json::json!({
+                "op": "add",
+                "path": "/fields/System.Description",
+                "value": "a &lt; b &amp; \"c\" &gt; 'd'<br>next"
+            })
+        );
+        // A field reference name is one JSON Pointer token, escaped.
+        let slashed = Boards::new(
+            Settings {
+                fields: vec![Field {
+                    path: "Custom/A~B".to_owned(),
+                    ..attribution()
+                }],
+                ..settings()
+            },
+            Credential::Pat("secret".to_owned()),
+            || Ok(Vec::new()),
+        )
+        .unwrap();
+        assert_eq!(
+            slashed.creation(&bare).0[2].path().as_str(),
+            "/fields/Custom~1A~0B"
+        );
     }
 
     #[test]
@@ -1093,13 +1166,11 @@ mod tests {
             &[("attribution", "Other")],
             &[("attribution", " ")],
         ] {
-            assert_eq!(
+            assert!(matches!(
                 boards.check(&draft("t", fields, None)),
-                Err(CheckError::Missing {
-                    tracker: TRACKER,
-                    usage: vec!["--field attribution=<TechOps|Platform>".to_owned()],
-                })
-            );
+                Err(CheckError::Missing { tracker: TRACKER, usage })
+                    if usage == ["--field attribution=<TechOps|Platform>"]
+            ));
         }
         let any = Field {
             values: vec![],
@@ -1118,37 +1189,32 @@ mod tests {
             open.check(&draft("t", &[("attribution", "whatever")], None))
                 .is_ok()
         );
-        assert_eq!(
+        assert!(matches!(
             open.check(&draft("t", &[], None)),
-            Err(CheckError::Missing {
-                tracker: TRACKER,
-                usage: vec!["--field attribution=<value>".to_owned()],
-            })
-        );
+            Err(CheckError::Missing { tracker: TRACKER, usage })
+                if usage == ["--field attribution=<value>"]
+        ));
     }
 
     #[test]
     fn undeclared_fields_titles_and_parents_are_checked() {
         let boards = boards();
-        assert_eq!(
+        assert!(matches!(
             boards.check(&draft(
                 "t",
                 &[("attribution", "TechOps"), ("area", "x")],
                 None
             )),
-            Err(CheckError::Undeclared {
-                tracker: TRACKER,
-                names: vec!["area".to_owned()],
-            })
-        );
+            Err(CheckError::Undeclared { tracker: TRACKER, names }) if names == ["area"]
+        ));
         let long = "x".repeat(256);
-        assert_eq!(
+        assert!(matches!(
             boards.check(&draft(&long, &[("attribution", "TechOps")], None)),
             Err(CheckError::TitleLength {
                 tracker: TRACKER,
                 limit: 255,
             })
-        );
+        ));
         assert!(
             boards
                 .check(&draft(
@@ -1199,7 +1265,10 @@ mod tests {
             .map(|board| board.destination.tracker().scope().as_str().to_owned())
         };
         let unapproved = |result: Result<String, SettingsError>| {
-            matches!(result, Err(SettingsError::Unapproved(_)))
+            matches!(
+                result,
+                Err(SettingsError::Server(ServerError::Unapproved(_)))
+            )
         };
         for cloud in [
             "https://dev.azure.com/contoso/",
@@ -1262,7 +1331,9 @@ mod tests {
             assert!(
                 matches!(
                     error,
-                    SettingsError::Unapprovable(servers::ParseError::Characters(_))
+                    SettingsError::Server(ServerError::Unapprovable(
+                        servers::Unapprovable::Characters(_)
+                    ))
                 ),
                 "{hostile}: {error}"
             );
@@ -1270,7 +1341,12 @@ mod tests {
         }
         for remote in ["http://dev.azure.com/contoso", "http://10.0.0.1/contoso"] {
             assert!(
-                matches!(with(remote, &[]), Err(SettingsError::Insecure)),
+                matches!(
+                    with(remote, &[]),
+                    Err(SettingsError::Server(ServerError::Unapprovable(
+                        servers::Unapprovable::Insecure(_)
+                    )))
+                ),
                 "{remote}"
             );
         }
@@ -1280,7 +1356,13 @@ mod tests {
             "https://user:pass@dev.azure.com/contoso",
             "https://dev.azure.com/contoso?x=1",
         ] {
-            assert!(matches!(with(bad, &[]), Err(SettingsError::Url)), "{bad}");
+            assert!(
+                matches!(
+                    with(bad, &[]),
+                    Err(SettingsError::Server(ServerError::Url(_)))
+                ),
+                "{bad}"
+            );
         }
     }
 
@@ -1300,7 +1382,7 @@ mod tests {
         assert!(Boards::new(on("https://dev.azure.com/contoso"), pat(), unreadable).is_ok());
         assert!(matches!(
             Boards::new(on("https://boards.example/tfs/Contoso"), pat(), unreadable),
-            Err(SettingsError::Approvals(_))
+            Err(SettingsError::Server(ServerError::Approvals(_)))
         ));
     }
 
@@ -1394,7 +1476,12 @@ mod tests {
 
     #[test]
     fn statuses_classify_by_whether_an_item_can_exist() {
-        let class = |status| match send_error(status, String::new()) {
+        let rejection = |status| Rejection {
+            status: StatusCode::from_u16(status).unwrap(),
+            said: None,
+            redirected: false,
+        };
+        let class = |status| match rejection(status).into_send() {
             SendError::Denied { .. } => "denied",
             SendError::Refused { .. } => "refused",
             SendError::Unsent { .. } => "unsent",
@@ -1409,39 +1496,49 @@ mod tests {
         for status in [202, 204, 302, 408, 500, 502, 503, 504] {
             assert_eq!(class(status), "unknown", "{status}");
         }
-        assert!(success(200) && success(201) && success(204));
-        assert!(!success(203) && !success(302) && !success(500));
+        let succeeded = |status| {
+            Reply {
+                status: StatusCode::from_u16(status).unwrap(),
+                body: String::new(),
+                location: None,
+            }
+            .succeeded()
+        };
+        assert!(succeeded(200) && succeeded(201) && succeeded(204));
+        assert!(!succeeded(203) && !succeeded(302) && !succeeded(500));
     }
 
     #[test]
     fn error_replies_keep_the_trackers_own_words() {
-        let reply = |status, body: &str| Reply {
-            status,
-            body: body.to_owned(),
-            location: None,
+        let said = |status, body: &str| {
+            Reply {
+                status: StatusCode::from_u16(status).unwrap(),
+                body: body.to_owned(),
+                location: None,
+            }
+            .rejection()
+            .to_string()
         };
         assert_eq!(
-            reply(
+            said(
                 400,
                 r#"{"message":"TF401320: Rule Error for field Attribution.\nInvalid"}"#
-            )
-            .message(),
+            ),
             "HTTP 400 Bad Request: TF401320: Rule Error for field Attribution. Invalid"
         );
         assert_eq!(
-            reply(502, "<html>bad gateway</html>").message(),
+            said(502, "<html>bad gateway</html>"),
             "HTTP 502 Bad Gateway"
         );
-        assert!(
-            reply(203, "<html>sign in</html>")
-                .message()
-                .contains("sign-in page")
-        );
+        assert!(said(203, "<html>sign in</html>").contains("sign-in page"));
+        // A long explanation is cut to a bounded width.
+        let long = format!(r#"{{"message":"{}"}}"#, "é".repeat(LIMIT + 1));
+        assert!(said(400, &long).ends_with(&format!("{}...", "é".repeat(LIMIT))));
     }
 
     #[test]
     fn transport_failures_before_sending_are_unsent() {
-        let unsent = |error: ureq::Error| matches!(transport(&error), Failure::Unsent(_));
+        let unsent = |error: ureq::Error| !Failure::from(error).sent();
         assert!(unsent(ureq::Error::HostNotFound));
         assert!(unsent(ureq::Error::ConnectionFailed));
         assert!(unsent(ureq::Error::Tls("handshake")));
@@ -1485,7 +1582,13 @@ mod tests {
 
     #[test]
     fn wiql_literals_double_single_quotes() {
-        assert_eq!(literal("it's 'x'"), "it''s ''x''");
+        let wiql = Wiql::created(
+            "Bob's type",
+            &draft("it's 'x'", &[], None),
+            DateTime::from_timestamp(0, 0).unwrap(),
+        );
+        assert!(wiql.query.contains("[System.WorkItemType] = 'Bob''s type'"));
+        assert!(wiql.query.contains("[System.Title] = 'it''s ''x'''"));
     }
 
     #[test]

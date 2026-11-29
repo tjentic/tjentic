@@ -20,8 +20,8 @@ pub(crate) impl Child {
     /// empty once the deadline passes. A stream that was not piped reads as empty.
     fn output_within(&mut self, timeout: Duration) -> io::Result<Option<Output>> {
         let deadline = Instant::now() + timeout;
-        let stdout = self.stdout.take().map(read_all);
-        let stderr = self.stderr.take().map(read_all);
+        let stdout = self.stdout.take().map(Reading::start);
+        let stderr = self.stderr.take().map(Reading::start);
         let status = match self.wait_timeout(timeout) {
             Ok(Some(status)) => status,
             outcome => {
@@ -32,14 +32,13 @@ pub(crate) impl Child {
             }
         };
         // std's `wait_with_output` would wait for the pipes without a deadline.
-        let left = || deadline.saturating_duration_since(Instant::now());
-        let stdout = match stdout.map(|stream| stream.recv_timeout(left())) {
-            Some(Ok(bytes)) => bytes,
-            Some(Err(_)) => return Ok(None),
+        let stdout = match stdout.map(|reading| reading.finish_by(deadline)) {
+            Some(Some(bytes)) => bytes,
+            Some(None) => return Ok(None),
             None => Vec::new(),
         };
         let stderr = stderr
-            .and_then(|stream| stream.recv_timeout(left()).ok())
+            .and_then(|reading| reading.finish_by(deadline))
             .unwrap_or_default();
         Ok(Some(Output {
             status,
@@ -49,16 +48,27 @@ pub(crate) impl Child {
     }
 }
 
-/// Everything `stream` delivers, read on its own thread so a deadline can stop the wait.
-fn read_all(mut stream: impl Read + Send + 'static) -> Receiver<Vec<u8>> {
-    let (sender, receiver) = mpsc::channel();
-    thread::spawn(move || {
-        let mut bytes = Vec::new();
-        // A read error leaves what arrived; the exit status decides the outcome.
-        let _ = stream.read_to_end(&mut bytes);
-        let _ = sender.send(bytes);
-    });
-    receiver
+/// A stream read to its end on its own thread, so a deadline can stop the wait.
+struct Reading(Receiver<Vec<u8>>);
+
+impl Reading {
+    fn start(mut stream: impl Read + Send + 'static) -> Self {
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let mut bytes = Vec::new();
+            // A read error leaves what arrived; the exit status decides the outcome.
+            let _ = stream.read_to_end(&mut bytes);
+            let _ = sender.send(bytes);
+        });
+        Self(receiver)
+    }
+
+    /// Everything the stream delivered, if it closed by `deadline`.
+    fn finish_by(self, deadline: Instant) -> Option<Vec<u8>> {
+        self.0
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .ok()
+    }
 }
 
 #[cfg(test)]

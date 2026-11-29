@@ -13,10 +13,11 @@ use std::{
 };
 
 use chrono::{DateTime, TimeDelta, Utc};
+use newtype_uuid::TypedUuid;
 use tj_listener::{
     domain::{
         item::{
-            Created, Destination, Draft, FieldName, Progress, Request, RequestId, Title,
+            Created, Destination, Draft, FieldName, Progress, Request, Title,
             ports::{CheckError, FindError, LinkError, Requests, SendError, Tracker},
             service::{self, CreateError, Resolution, Source, Unresolved},
         },
@@ -112,7 +113,7 @@ impl Tracker for Fake {
         if self.board.unreachable.load(Ordering::SeqCst) {
             return Err(CheckError::Unconfirmed {
                 tracker: "Fake",
-                message: "unreachable".to_owned(),
+                source: "unreachable".into(),
             });
         }
         if draft.fields().is_empty() {
@@ -135,12 +136,12 @@ impl Tracker for Fake {
         let now = self.board.now.lock().unwrap().unwrap_or_else(|| at(0));
         let lost = |message: &str| SendError::Unknown {
             tracker: "Fake",
-            message: message.to_owned(),
+            source: message.into(),
         };
         match reply {
             Some(Reply::Deny) => Err(SendError::Denied {
                 tracker: "Fake",
-                message: "HTTP 403: Resource not accessible".to_owned(),
+                source: "HTTP 403: Resource not accessible".into(),
             }),
             Some(Reply::LoseWithoutCreating) => Err(lost("HTTP 502")),
             Some(Reply::LoseAfterCreating) => {
@@ -183,7 +184,7 @@ impl Tracker for Fake {
             *failing -= 1;
             return Err(LinkError {
                 tracker: "Fake",
-                message: "HTTP 502".to_owned(),
+                source: "HTTP 502".into(),
             });
         }
         let link = (item.to_string(), parent.to_string());
@@ -244,8 +245,12 @@ fn separate_request_ids_can_create_identical_items_and_retry_each_independently(
     let board = Arc::new(Board::default());
     let fake = Fake::new(&board);
     let keys = [
-        RequestId::parse("bdad00c3-2cb6-45da-ad44-9995fdf85de1").unwrap(),
-        RequestId::parse("39c30633-4202-42d6-bf8b-be37ba07c377").unwrap(),
+        "bdad00c3-2cb6-45da-ad44-9995fdf85de1"
+            .parse::<TypedUuid<Request>>()
+            .unwrap(),
+        "39c30633-4202-42d6-bf8b-be37ba07c377"
+            .parse::<TypedUuid<Request>>()
+            .unwrap(),
     ];
     for (expected, time) in [(Source::Created, 0), (Source::Recorded, 1)] {
         for (index, key) in keys.into_iter().enumerate() {
@@ -274,7 +279,9 @@ fn a_request_id_cannot_be_reused_for_a_changed_draft_or_another_tracker_scope() 
     let state = tempfile::tempdir().unwrap();
     let board = Arc::new(Board::default());
     let original = Fake::new(&board);
-    let key = RequestId::parse("c90c449c-5005-485d-877b-b2afdace5335").unwrap();
+    let key = "c90c449c-5005-485d-877b-b2afdace5335"
+        .parse::<TypedUuid<Request>>()
+        .unwrap();
     service::create(
         &mut open(state.path()),
         &original,
@@ -390,7 +397,7 @@ fn a_lost_reply_with_one_candidate_waits_for_explicit_resolution() {
         service::create(&mut store, &fake, draft("Fix", None), None, &|| at(0)).unwrap_err();
     let CreateError::Unresolved {
         request,
-        reason: Unresolved::Inspect { candidates, .. },
+        unresolved: Unresolved { candidates, .. },
     } = error
     else {
         panic!("expected a candidate for inspection, got {error}");
@@ -425,7 +432,7 @@ fn an_unknown_outcome_stays_pending_until_an_operator_confirms_absence() {
         )
         .unwrap_err();
         assert!(
-            matches!(error, CreateError::Unresolved {reason: Unresolved::Inspect { attempted, ref candidates, .. }, ..} if attempted == at(0) && candidates.is_empty()),
+            matches!(error, CreateError::Unresolved {unresolved: Unresolved { attempted, ref candidates, .. }, ..} if attempted == at(0) && candidates.is_empty()),
             "{error}"
         );
         assert_eq!(board.creates.load(Ordering::SeqCst), 1);
@@ -450,7 +457,7 @@ fn stopped_at(
 ) -> Request {
     let fake = Fake::new(&Arc::new(Board::default()));
     let draft = draft(title, parent);
-    let id = RequestId::of(fake.destination(), &draft);
+    let id = Request::id_for(fake.destination(), &draft);
     let mut request = Request::new(id, fake.destination().clone(), draft, at(0));
     if step != "recorded" {
         request.attempt(at(0)).unwrap();
@@ -617,7 +624,7 @@ fn several_matching_items_are_returned_for_inspection_and_resolved_explicitly() 
     .unwrap_err();
     let CreateError::Unresolved {
         request: id,
-        reason: Unresolved::Inspect { candidates, .. },
+        unresolved: Unresolved { candidates, .. },
     } = &error
     else {
         panic!("expected ambiguous candidates, got {error}");
@@ -716,7 +723,7 @@ fn an_item_recorded_by_another_request_is_never_adopted() {
         matches!(
             error,
             CreateError::Unresolved {
-                reason: Unresolved::Inspect { ref candidates, .. },
+                unresolved: Unresolved { ref candidates, .. },
                 ..
             } if candidates.is_empty()
         ),

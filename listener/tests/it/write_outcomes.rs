@@ -46,7 +46,7 @@ impl Tracker for LostReply {
         if posts == 0 {
             Err(SendError::Unknown {
                 tracker: "board",
-                message: "connection closed after POST".into(),
+                source: "connection closed after POST".into(),
             })
         } else {
             Ok(item("second-post"))
@@ -80,7 +80,7 @@ fn a_single_identical_issue_remains_a_candidate_until_the_actual_item_is_identif
     let error = service::create(&mut store, &tracker, draft(), None, &Utc::now).unwrap_err();
     let CreateError::Unresolved {
         request,
-        reason: Unresolved::Inspect { candidates, .. },
+        unresolved: Unresolved { candidates, .. },
     } = error
     else {
         panic!("expected a request to inspect the tracker, got {error}");
@@ -113,7 +113,7 @@ fn an_absent_search_result_never_authorizes_a_second_post_after_restart() {
     let error = service::create(&mut restarted, &tracker, draft(), None, &later).unwrap_err();
     let CreateError::Unresolved {
         request,
-        reason: Unresolved::Inspect { candidates, .. },
+        unresolved: Unresolved { candidates, .. },
     } = error
     else {
         panic!("expected the first POST to remain unresolved, got {error}");

@@ -4,7 +4,18 @@ This record covers the move of TJ Agents' Agent Store and session recovery into 
 
 ## Standards evidence
 
-Before the first edit in each language, this session had received the checkout-selected publishers in full: Rust [`rust-standards@35878ff`](https://github.com/tjentic/rust-standards/tree/35878ff95e48b7677e54f59e14e23049e54897ec) (all eight conventions at session start, plus the adoption and generator documents read through `rust:conventions`) and Python [`python-standards@d052afb`](https://github.com/tjentic/python-standards/tree/d052afb82f6a400efe81d96dbced98f3ca985156) (all twelve conventions at session start). The pinned `check-python-standards` passes on the branch. The branch also selects [`agent-standards@c1c087c`](https://github.com/tjentic/agent-standards/tree/c1c087c8e2fb4c8d6da12a86213957db4f57da66) (also proposed alone in [PR #10](https://github.com/tjentic/tjentic/pull/10)) after research was delegated without choosing a capability lane. It was not loaded while this work was authored.
+The first version of this capability ([#12](https://github.com/tjentic/tjentic/pull/12)) ported Agent Store's Rust largely as written, and it did not meet the selected Rust standards. A follow-up refactor brings the session store, Agent Store import, conversation history, process table, workspace and session CLI code, plus the row helpers that the item store from [#13](https://github.com/tjentic/tjentic/pull/13) shares with them, to [`rust-standards@35878ff`](https://github.com/tjentic/rust-standards/tree/35878ff95e48b7677e54f59e14e23049e54897ec) and to the rules proposed in [rust-standards#9](https://github.com/tjentic/rust-standards/pull/9): type naming, entity restore, extension traits and dependency selection. It keeps every JSON key the Python side reads, every refusal message the tests check, and the deployed `003-sessions.sql`. The item store's tracker adapters (`azure.rs`, `github/issues.rs`, `project.rs`), its service and `cli/items.rs` have not yet been reviewed against the standards.
+
+The refactor replaces hand-written code with maintained crates where one does the job: `easy-ext` for extension traits, `serde_with` for history fields read leniently, and `newtype-uuid` for launch ids. It changes these behaviours, each pinned by a test:
+
+- **Launch ids are UUIDs** (`TypedUuid<Launch>`), and `--launch-id` takes one. TJentic's launcher already sends `uuid4`. TJ Agents wrote 32 hex digits (`uuid4().hex`, or 16 random bytes in `tj run`), which import as the same UUID and are stored hyphenated. Any other text refuses the import, naming the row. The installed Agent Store 0.2.1 database has no launches.
+- **An upper-case session id imports as the lower-case handle.** Agent Store stored the text as given.
+- **A launch bound to another host's session refuses the import**, naming the row, because the domain check that guards a live bind now also guards restored rows.
+- **The open marker:** a closing launch keeps its marker on import, and a takeover clears it, as Agent Store did. An ended launch's marker is cleared, because an ended launch's tab cannot hold its session.
+- **Rows naming a missing record** are refused in Agent Store's words: "links a missing reference", "binds a missing session", "owned by a missing session", "names a missing session" and "links a missing session or reference".
+- **History fields of an unexpected type are read as absent**, as the `serde_json::Value` code did, so one mistyped field no longer hides a transcript line or a Codex thread.
+
+Python follows [`python-standards@d052afb`](https://github.com/tjentic/python-standards/tree/d052afb82f6a400efe81d96dbced98f3ca985156), and the pinned `check-python-standards` passes on the branch.
 
 ## One owner for each operation
 
@@ -17,7 +28,7 @@ The Rust `tj-listener` binary now owns the session store, the legacy import and 
 | Bind a new Codex thread once it exists; end a launch | `Store::bind_launch`, `Store::end_launch` |
 | Link a session to a tracker item; list links | `Store::link`, `Store::linked`, `Store::items` (`tj sessions …`) |
 | Claim, release and list worktrees | `Store::claim`, `Store::release`, `Store::claims` |
-| Import an Agent Store database | `Store::import_legacy` (`tj sessions import`) |
+| Import an Agent Store database | `Store::import_agent_store` (`tj sessions import`) |
 | List, search and resolve saved conversations | `listener/src/history/{claude,codex}.rs` and `tj-listener recover` |
 | Start the native host in the recorded directory | `tjentic.sessions.lease.lease`, then the host's launcher in `sessions/claude.py` and `sessions/codex.py` |
 
@@ -38,7 +49,7 @@ The Python `Codex.search`, `Workspace` and raw `codex resume --no-daemon` path w
 | `sessions --title`, unique titles | **Retired** | Only `tj start` used them. TJ addresses sessions by id. |
 | SessionStart/SessionEnd registration hooks | **Retired** | The managed launcher records launches, and native history finds sessions started outside TJ. Ending on tab close hid sessions from recovery ([agent#160](https://github.com/tj-agents/agent/issues/160)); TJ lists ended sessions. |
 | JSON CLI with schema version and exit codes 0–5 | **Redesigned** as `tj-listener sessions …` and `tj sessions …`, one JSON document on success and one plain-text line on failure | The only consumer is TJ itself. |
-| Separate SeaORM database | **Retired**, merged into `workflows.sqlite3` schema 3 | One database and one migration chain beside the listener's waits and receipts. The installed Agent Store 0.2.1 database cannot be opened by the 0.6.1 build ([agent-store#18](https://github.com/tj-agents/agent-store/pull/18) renamed its migrations), so the importer reads both formats directly. |
+| Separate SeaORM database | **Retired**, merged into `workflows.sqlite3` schema 3 | One database and one migration chain beside the listener's waits and receipts. This was decided without a SeaORM or SQLx standard selected: `tjentic/rust-standards` had not carried over TJ Agents' `seaorm` and `rust-sqlx` plugins. Revisit once they are ported. The installed Agent Store 0.2.1 database cannot be opened by the 0.6.1 build ([agent-store#18](https://github.com/tj-agents/agent-store/pull/18) renamed its migrations), so the importer reads both formats directly. |
 | `cr` transcript search (CLI) | **Redesigned** in `history/claude.rs` and through Codex's own `thread/list` and `thread/search` | It reads the profile the host uses, keeps a torn last line incomplete rather than failing, skips subagent transcripts, prefers a custom or AI title, and limits results to the project's registered worktrees unless `--all`. A missing directory is reported, never replaced by the caller's ([cli recovery](https://github.com/tj-agents/cli/blob/7d650f875704613e5296f35af9c7c680752ec85b/src/cr/mod.rs#L347-L368) fell back silently). |
 
 ## Native behavior found while proving recovery

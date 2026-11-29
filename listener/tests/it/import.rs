@@ -29,7 +29,7 @@ CREATE TABLE "session_resumes" ( "session_id" bigint NOT NULL, "source_launch_id
 INSERT INTO seaql_migrations VALUES ('m20261112_000001_create_store', 1794700000), ('m20261118_000001_record_resumes', 1795000000);
 "#;
 
-fn legacy(path: &Path, schema: &str) -> Connection {
+fn agent_store(path: &Path, schema: &str) -> Connection {
     let db = Connection::open(path).unwrap();
     db.execute_batch(schema).unwrap();
     db.execute_batch(&format!(
@@ -94,7 +94,7 @@ fn the_installed_v0_2_store_imports_once_beside_existing_workflow_receipts() {
     let state = tmp.path().join("state");
     let before = receipts(&workflow(&state));
     let source = tmp.path().join("agent-store.db");
-    drop(legacy(&source, V0_2));
+    drop(agent_store(&source, V0_2));
     let original = fs::read(&source).unwrap();
 
     let (dry, error, preview) = import(&state, &source, &["--dry-run"]);
@@ -122,7 +122,7 @@ fn the_installed_v0_2_store_imports_once_beside_existing_workflow_receipts() {
     assert_eq!(
         fs::read(&source).unwrap(),
         original,
-        "the legacy file must not change"
+        "the Agent Store file must not change"
     );
     let (title, ended): (String, Option<String>) = db
         .query_row(
@@ -166,20 +166,20 @@ fn the_pinned_v0_6_store_brings_launches_claims_and_receipts() {
     let state = tmp.path().join("state");
     drop(workflow(&state));
     let source = tmp.path().join("agent-store.db");
-    let db = legacy(&source, V0_6);
+    let db = agent_store(&source, V0_6);
     // A claim path is absolute on the platform that recorded it.
     let claimed = tmp.path().join("project.worktrees").join("Fix-Parser");
     let claimed = claimed.to_str().unwrap();
     db.execute_batch(
         "INSERT INTO launches(id,launch_id,host,title,cwd,worktree_path,wrapper_pid,wrapper_started_at,reference_id,created_at,session_id,open)
-             VALUES (1,'run-1','codex','core 95','/home/dev/project','/home/dev/project',4242,'2026-11-08T10:00:00Z',1,'2026-11-08T10:00:00Z',3,0),
-                    (2,'run-2','codex','core 95','/home/dev/project','/home/dev/project',9000,'2026-11-09T11:00:00Z',1,'2026-11-09T11:00:00Z',3,1);
-           UPDATE sessions SET launch_id='run-2', wrapper_pid=9000, wrapper_started_at='2026-11-09T11:00:00Z' WHERE id=3;
-           INSERT INTO session_resumes VALUES (3,'run-1','run-2');",
+             VALUES (1,'019a00000000700080000000000000a1','codex','core 95','/home/dev/project','/home/dev/project',4242,'2026-11-08T10:00:00Z',1,'2026-11-08T10:00:00Z',3,0),
+                    (2,'019a00000000700080000000000000a2','codex','core 95','/home/dev/project','/home/dev/project',9000,'2026-11-09T11:00:00Z',1,'2026-11-09T11:00:00Z',3,1);
+           UPDATE sessions SET launch_id='019a00000000700080000000000000a2', wrapper_pid=9000, wrapper_started_at='2026-11-09T11:00:00Z' WHERE id=3;
+           INSERT INTO session_resumes VALUES (3,'019a00000000700080000000000000a1','019a00000000700080000000000000a2');",
     )
     .unwrap();
     db.execute(
-        "INSERT INTO worktree_ownerships VALUES (?,3,'run-2','2026-11-08T10:05:00Z')",
+        "INSERT INTO worktree_ownerships VALUES (?,3,'019a00000000700080000000000000a2','2026-11-08T10:05:00Z')",
         [claimed],
     )
     .unwrap();
@@ -203,7 +203,7 @@ fn the_pinned_v0_6_store_brings_launches_claims_and_receipts() {
             "--session",
             &format!("codex:{CODEX}"),
             "--launch-id",
-            "run-2",
+            "019a0000-0000-7000-8000-0000000000a2",
         ])
         .output()
         .unwrap();
@@ -211,7 +211,7 @@ fn the_pinned_v0_6_store_brings_launches_claims_and_receipts() {
     assert_eq!(claims["worktrees"][0]["path"], claimed);
     let open: bool = sql(&state)
         .query_row(
-            "SELECT open FROM launches WHERE launch_id='run-2'",
+            "SELECT open FROM launches WHERE launch_id='019a0000-0000-7000-8000-0000000000a2'",
             [],
             |r| r.get(0),
         )
@@ -225,7 +225,7 @@ fn an_unrepresentable_row_or_unknown_schema_imports_nothing() {
     let state = tmp.path().join("state");
     drop(workflow(&state));
     let source = tmp.path().join("agent-store.db");
-    let db = legacy(&source, V0_2);
+    let db = agent_store(&source, V0_2);
     db.execute(
         "INSERT INTO sessions(host,native_id,cwd,started_at) VALUES('gemini','x','/w','2026-11-10T00:00:00Z')",
         [],
@@ -376,7 +376,7 @@ fn a_dry_run_leaves_the_workflow_database_untouched() {
     let file = state.join("workflows.sqlite3");
     let original = fs::read(&file).unwrap();
     let source = tmp.path().join("agent-store.db");
-    drop(legacy(&source, V0_2));
+    drop(agent_store(&source, V0_2));
     let (ok, error, report) = import(&state, &source, &["--dry-run"]);
     assert!(ok, "{error}");
     assert_eq!(
@@ -385,4 +385,130 @@ fn a_dry_run_leaves_the_workflow_database_untouched() {
     );
     assert_eq!(fs::read(&file).unwrap(), original);
     assert!(!state.join("workflows.sqlite3.v2.bak").exists());
+}
+
+/// Import `source` into a fresh workflow database and return the refusal.
+fn refusal(tmp: &Path, source: &Path) -> String {
+    let state = tmp.join("state");
+    drop(workflow(&state));
+    let (ok, error, _) = import(&state, source, &[]);
+    assert!(!ok, "a row naming a missing record must refuse the import");
+    error
+}
+
+#[test]
+fn a_row_naming_a_missing_record_is_refused_in_agent_store_terms() {
+    let cases = [
+        (
+            "INSERT INTO session_links VALUES (3,99,'reviewer','2026-11-10T00:00:00Z')",
+            "session_links row 3/99 cannot be imported: links a missing session or reference",
+        ),
+        (
+            "INSERT INTO session_links VALUES (99,1,'reviewer','2026-11-10T00:00:00Z')",
+            "session_links row 99/1 cannot be imported: links a missing session or reference",
+        ),
+        (
+            "INSERT INTO launches(id,launch_id,host,title,cwd,wrapper_pid,wrapper_started_at,reference_id,created_at,session_id,open)
+                 VALUES (1,'019a00000000700080000000000000a1','codex','t','/w',1,'2026-11-08T10:00:00Z',99,'2026-11-08T10:00:00Z',3,0)",
+            "launches row 1 cannot be imported: links a missing reference",
+        ),
+        (
+            "INSERT INTO launches(id,launch_id,host,title,cwd,wrapper_pid,wrapper_started_at,reference_id,created_at,session_id,open)
+                 VALUES (1,'019a00000000700080000000000000a1','codex','t','/w',1,'2026-11-08T10:00:00Z',1,'2026-11-08T10:00:00Z',99,0)",
+            "launches row 1 cannot be imported: binds a missing session",
+        ),
+        (
+            "INSERT INTO worktree_ownerships VALUES ('/w/tree',99,NULL,'2026-11-08T10:05:00Z')",
+            "worktree_ownerships row /w/tree cannot be imported: owned by a missing session",
+        ),
+        (
+            "INSERT INTO launches(id,launch_id,host,title,cwd,wrapper_pid,wrapper_started_at,created_at,open)
+                 VALUES (1,'019a00000000700080000000000000a1','codex','t','/w',1,'2026-11-08T10:00:00Z','2026-11-08T10:00:00Z',0),
+                        (2,'019a00000000700080000000000000a2','codex','t','/w',2,'2026-11-08T10:00:00Z','2026-11-08T10:00:00Z',0);
+             INSERT INTO session_resumes VALUES (99,'019a00000000700080000000000000a1','019a00000000700080000000000000a2')",
+            "session_resumes row 99/019a00000000700080000000000000a1/019a00000000700080000000000000a2 cannot be imported: names a missing session",
+        ),
+    ];
+    for (rows, expected) in cases {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("agent-store.db");
+        let db = agent_store(&source, V0_6);
+        // Agent Store's connections did not enforce foreign keys, so these rows exist.
+        db.pragma_update(None, "foreign_keys", false).unwrap();
+        db.execute_batch(rows).unwrap();
+        drop(db);
+        let error = refusal(tmp.path(), &source);
+        assert!(error.contains(expected), "{expected}\n{error}");
+    }
+}
+
+#[test]
+fn a_launch_bound_to_another_hosts_session_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("agent-store.db");
+    agent_store(&source, V0_6)
+        .execute(
+            "INSERT INTO launches(id,launch_id,host,title,cwd,wrapper_pid,wrapper_started_at,created_at,session_id,open)
+                 VALUES (1,'019a00000000700080000000000000a1','claude','t','/w',1,'2026-11-08T10:00:00Z','2026-11-08T10:00:00Z',3,0)",
+            [],
+        )
+        .unwrap();
+    let error = refusal(tmp.path(), &source);
+    assert!(
+        error.contains("launches row 1 cannot be imported: invalid stored session"),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_upper_case_session_id_imports_as_the_lower_case_handle() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    drop(workflow(&state));
+    let source = tmp.path().join("agent-store.db");
+    agent_store(&source, V0_2)
+        .execute(
+            "UPDATE sessions SET native_id=upper(native_id) WHERE id=3",
+            [],
+        )
+        .unwrap();
+    let (ok, error, report) = import(&state, &source, &[]);
+    assert!(ok, "{error}");
+    assert_eq!(report["sessions"], 2);
+    let stored: String = sql(&state)
+        .query_row(
+            "SELECT native_id FROM sessions WHERE native_id=lower(?)",
+            [CODEX],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, CODEX);
+}
+
+#[test]
+fn a_closing_launch_keeps_its_open_marker_and_an_ended_one_drops_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    drop(workflow(&state));
+    let source = tmp.path().join("agent-store.db");
+    agent_store(&source, V0_6)
+        .execute_batch(
+            "INSERT INTO launches(id,launch_id,host,title,cwd,wrapper_pid,wrapper_started_at,created_at,closing_requested_at,ended_at,end_reason,open)
+                 VALUES (1,'019a00000000700080000000000000a3','codex','t','/w',1,'2026-11-08T10:00:00Z','2026-11-08T10:00:00Z','2026-11-08T11:00:00Z',NULL,NULL,1),
+                        (2,'019a00000000700080000000000000a4','codex','t','/w',2,'2026-11-08T10:00:00Z','2026-11-08T10:00:00Z',NULL,'2026-11-08T12:00:00Z','closed',1)",
+        )
+        .unwrap();
+    let (ok, error, _) = import(&state, &source, &[]);
+    assert!(ok, "{error}");
+    let open = |launch: &str| -> bool {
+        sql(&state)
+            .query_row(
+                "SELECT open FROM launches WHERE launch_id=?",
+                [launch],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert!(open("019a0000-0000-7000-8000-0000000000a3"));
+    assert!(!open("019a0000-0000-7000-8000-0000000000a4"));
 }

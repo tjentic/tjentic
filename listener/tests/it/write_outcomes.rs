@@ -118,7 +118,7 @@ fn an_absent_search_result_never_authorizes_a_second_post_after_restart() {
     else {
         panic!("expected the first POST to remain unresolved, got {error}");
     };
-    assert!(candidates.is_empty());
+    assert_eq!(candidates, Vec::new());
     assert_eq!(tracker.posts.get(), 1);
 
     service::resolve(&mut restarted, request, Resolution::Absent).unwrap();

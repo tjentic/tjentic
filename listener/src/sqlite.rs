@@ -1,9 +1,9 @@
 //! `SQLite` persistence for linked PR waits and their delivery receipts.
 
+/// One-time import of TJ Agents' Agent Store database.
+pub mod agent_store;
 /// Requests to create tracker items.
 pub mod items;
-/// One-time import of TJ Agents' Agent Store database.
-pub mod legacy;
 mod rows;
 /// Native sessions, TJ launches, tracker links and worktree claims.
 pub mod sessions;
@@ -14,15 +14,24 @@ use crate::{
         forge::IssueRef,
         id::Id,
         owner::{Host, Owner},
+        tracker::Reference,
         wait::{Candidate, Event, ItemName, ReplaceError, Wait},
     },
     worktree::Worktree,
 };
+use chrono::{DateTime, SecondsFormat, Utc};
+use easy_ext::ext;
 use rows::{Pending, Scan, WaitRow};
 use rusqlite::{
-    Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
+    Connection, ErrorCode, OptionalExtension, Row, Transaction, TransactionBehavior, params,
+    types::FromSql,
 };
-use std::{error::Error, fs, path::Path, time::Duration};
+use std::{
+    error::Error,
+    fs,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use thiserror::Error;
 
 const BASE: &str = include_str!("../../src/tjentic/workflows/schema.sql");
@@ -114,6 +123,72 @@ pub enum ReadError {
     Lifecycle,
 }
 
+impl ReadError {
+    /// A stored value that its domain type rejects.
+    fn invalid(field: &'static str, source: impl Error + Send + Sync + 'static) -> Self {
+        Self::Invalid {
+            field,
+            source: Box::new(source),
+        }
+    }
+
+    /// A statement the database could not run.
+    fn storage(error: rusqlite::Error) -> Self {
+        Self::Storage(StorageError::from(error))
+    }
+
+    /// A column that cannot be read as its declared type holds invalid data; any other failure
+    /// is the database's.
+    fn from_column(error: rusqlite::Error) -> Self {
+        match error {
+            rusqlite::Error::InvalidColumnType(..)
+            | rusqlite::Error::FromSqlConversionFailure(..)
+            | rusqlite::Error::IntegralValueOutOfRange(..)
+            | rusqlite::Error::Utf8Error(..) => Self::invalid("workflow column", error),
+            other => Self::Storage(StorageError::from(other)),
+        }
+    }
+}
+
+/// Timestamps as the workflow database stores them: RFC 3339 UTC text ending in `Z`, with
+/// sub-second digits only when present, which Python reads too.
+///
+/// Queries order these columns as text, so every writer uses this one format. Text order follows
+/// time order except within a second, where a whole-second stamp sorts after a fractional one.
+/// rusqlite's `chrono` feature is not used: its `ToSql` writes `YYYY-MM-DD HH:MM:SS.f+00:00`.
+#[ext(DateTimeExt)]
+impl DateTime<Utc> {
+    /// The stored text.
+    fn stamp(&self) -> String {
+        self.to_rfc3339_opts(SecondsFormat::AutoSi, true)
+    }
+}
+
+/// Typed reads of a workflow database row.
+#[ext(RowExt)]
+impl Row<'_> {
+    /// A column's value, where a value of the wrong type is invalid data.
+    fn column<T: FromSql>(&self, name: &str) -> Result<T, ReadError> {
+        self.get(name).map_err(ReadError::from_column)
+    }
+
+    /// A stored timestamp.
+    fn time(&self, name: &'static str) -> Result<DateTime<Utc>, ReadError> {
+        let text: String = self.column(name)?;
+        DateTime::parse_from_rfc3339(&text)
+            .map(|time| time.with_timezone(&Utc))
+            .map_err(|e| ReadError::invalid(name, e))
+    }
+
+    /// A stored timestamp that may be absent.
+    fn optional_time(&self, name: &'static str) -> Result<Option<DateTime<Utc>>, ReadError> {
+        match self.column::<Option<String>>(name)? {
+            Some(_) => self.time(name).map(Some),
+            None => Ok(None),
+        }
+    }
+}
+
 /// Registration failed before binding the accepted revision.
 #[derive(Debug, Error)]
 pub enum BindError {
@@ -173,6 +248,26 @@ pub struct Claim {
     token: String,
 }
 
+/// Statements every workflow database connection or transaction runs.
+#[ext(ConnectionExt)]
+impl Connection {
+    /// The id of a tracker reference, recording it first if needed.
+    fn reference_id(&self, item: &Reference) -> Result<i64, StorageError> {
+        self.query_row(
+            "INSERT INTO tracker_references(provider,scope,native_id) VALUES(?,?,?)
+             ON CONFLICT(provider,scope,native_id) DO UPDATE SET provider=excluded.provider
+             RETURNING id",
+            params![
+                item.provider().as_str(),
+                item.scope().as_str(),
+                item.native_id().as_str()
+            ],
+            |r| r.get(0),
+        )
+        .map_err(StorageError::from)
+    }
+}
+
 /// Whether the current binding still authorised this observation at commit time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SaveOutcome {
@@ -182,128 +277,151 @@ pub enum SaveOutcome {
     Ineligible,
 }
 
-fn connect(path: &Path) -> Result<Connection, OpenError> {
-    let db = Connection::open(path).map_err(StorageError::from)?;
-    db.busy_timeout(Duration::from_secs(10))
-        .map_err(StorageError::from)?;
-    db.pragma_update(None, "foreign_keys", true)
-        .map_err(StorageError::from)?;
-    Ok(db)
-}
+/// The workflow database file in a TJ state directory.
+struct DatabaseFile(PathBuf);
 
-fn version(db: &Connection) -> Result<i64, OpenError> {
-    Ok(db
-        .pragma_query_value(None, "user_version", |r| r.get(0))
-        .map_err(StorageError::from)?)
-}
+impl DatabaseFile {
+    fn new(state: &Path) -> Self {
+        Self(state.join("workflows.sqlite3"))
+    }
 
-/// Copy the database beside itself before upgrading it, so returning to the build that
-/// wrote this schema is a file restore. The copy is checked before it replaces any earlier,
-/// possibly partial, one.
-fn preserve(state: &Path, found: i64) -> Result<(), OpenError> {
-    let copy = state.join(format!("workflows.sqlite3.v{found}.bak"));
-    let staging = state.join(format!("workflows.sqlite3.v{found}.bak.partial"));
-    match fs::remove_file(&staging) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(OpenError::BackupFile(error)),
+    /// A path beside the database, named after it with `suffix`.
+    fn beside(&self, suffix: &str) -> PathBuf {
+        let mut name = self.0.clone().into_os_string();
+        name.push(suffix);
+        PathBuf::from(name)
     }
-    {
-        // SQLite's backup API needs a source connection outside the upgrade's write transaction.
-        let source = Connection::open_with_flags(
-            state.join("workflows.sqlite3"),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .map_err(OpenError::Backup)?;
-        let mut target = Connection::open(&staging).map_err(OpenError::Backup)?;
-        rusqlite::backup::Backup::new(&source, &mut target)
-            .and_then(|b| b.run_to_completion(256, Duration::ZERO, None))
-            .map_err(OpenError::Backup)?;
-    }
-    let saved = Connection::open_with_flags(&staging, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .and_then(|c| c.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)))
-        .map_err(OpenError::Backup)?;
-    if saved != found {
-        return Err(OpenError::BackupMismatch { found, saved });
-    }
-    fs::rename(&staging, &copy).map_err(OpenError::BackupFile)
-}
 
-fn migrate(db: &mut Connection, preserve_at: Option<&Path>) -> Result<(), OpenError> {
-    // Retain the preview's rollback journal; do not change journal mode under another client.
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(StorageError::from)?;
-    let version: i64 = tx
-        .pragma_query_value(None, "user_version", |r| r.get(0))
-        .map_err(StorageError::from)?;
-    if let Some(state) = preserve_at {
-        // The write reservation keeps older clients from changing data between copy and upgrade.
-        let needs_backup = match version {
-            // Both fresh databases and the original Python workflow schema report version zero.
-            0 => tx
-                .query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema)", [], |row| {
-                    row.get(0)
-                })
-                .map_err(StorageError::from)?,
-            1..VERSION => true,
-            _ => false,
-        };
-        if needs_backup {
-            preserve(state, version)?;
-        }
-    }
-    match version {
-        0 => {
-            tx.execute_batch(BASE).map_err(StorageError::from)?;
-            let has_id: bool = tx
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('items') WHERE name='id')",
-                    [],
-                    |r| r.get(0),
-                )
-                .map_err(StorageError::from)?;
-            if !has_id {
-                tx.execute_batch(ITEM_IDS).map_err(StorageError::from)?;
-            }
-            tx.execute_batch(
-                "CREATE UNIQUE INDEX IF NOT EXISTS item_name_in_worktree ON items(worktree,name)",
-            )
+    /// Open the database with foreign keys enforced, waiting for other writers.
+    fn connect(&self) -> Result<Connection, OpenError> {
+        let db = Connection::open(&self.0).map_err(StorageError::from)?;
+        db.busy_timeout(Duration::from_secs(10))
             .map_err(StorageError::from)?;
-            tx.execute_batch(FIRST).map_err(StorageError::from)?;
-        }
-        1..=VERSION => {}
-        other => return Err(OpenError::Version(other)),
-    }
-    if version < 2 {
-        tx.execute_batch(DELIVERY).map_err(StorageError::from)?;
-    }
-    if version < 3 {
-        tx.execute_batch(SESSIONS).map_err(StorageError::from)?;
-    }
-    if version < 4 {
-        tx.execute_batch(ITEMS).map_err(StorageError::from)?;
-    }
-    if version < VERSION {
-        tx.pragma_update(None, "user_version", VERSION)
+        db.pragma_update(None, "foreign_keys", true)
             .map_err(StorageError::from)?;
+        Ok(db)
     }
-    tx.commit().map_err(StorageError::from)?;
-    Ok(())
+
+    /// Copy the database beside itself before upgrading it, so returning to the build that
+    /// wrote this schema is a file restore. The copy is checked before it replaces any earlier,
+    /// possibly partial, one.
+    fn preserve(&self, found: i64) -> Result<(), OpenError> {
+        let copy = self.beside(&format!(".v{found}.bak"));
+        let staging = self.beside(&format!(".v{found}.bak.partial"));
+        match fs::remove_file(&staging) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(OpenError::BackupFile(error)),
+        }
+        {
+            // SQLite's backup API needs a source connection outside the upgrade's write
+            // transaction.
+            let source =
+                Connection::open_with_flags(&self.0, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                    .map_err(OpenError::Backup)?;
+            let mut target = Connection::open(&staging).map_err(OpenError::Backup)?;
+            rusqlite::backup::Backup::new(&source, &mut target)
+                .and_then(|b| b.run_to_completion(256, Duration::ZERO, None))
+                .map_err(OpenError::Backup)?;
+        }
+        let saved =
+            Connection::open_with_flags(&staging, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .and_then(|c| c.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)))
+                .map_err(OpenError::Backup)?;
+        if saved != found {
+            return Err(OpenError::BackupMismatch { found, saved });
+        }
+        fs::rename(&staging, &copy).map_err(OpenError::BackupFile)
+    }
 }
 
 /// Owns the connection and its short workflow and outbox transactions.
 pub struct Store(Connection);
 
 impl Store {
+    /// The schema version the database reports.
+    fn version(&self) -> Result<i64, OpenError> {
+        Ok(self
+            .0
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .map_err(StorageError::from)?)
+    }
+
+    /// Upgrade the schema to this build's version in one write transaction, copying the
+    /// database `file` first when it holds an older schema.
+    fn migrate(&mut self, file: Option<&DatabaseFile>) -> Result<(), OpenError> {
+        // Retain the preview's rollback journal; do not change journal mode under another client.
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(StorageError::from)?;
+        let version: i64 = tx
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .map_err(StorageError::from)?;
+        if let Some(file) = file {
+            // The write reservation keeps older clients from changing data between copy and upgrade.
+            let needs_backup = match version {
+                // Both fresh databases and the original Python workflow schema report version zero.
+                0 => tx
+                    .query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema)", [], |row| {
+                        row.get(0)
+                    })
+                    .map_err(StorageError::from)?,
+                1..VERSION => true,
+                _ => false,
+            };
+            if needs_backup {
+                file.preserve(version)?;
+            }
+        }
+        match version {
+            0 => {
+                tx.execute_batch(BASE).map_err(StorageError::from)?;
+                let has_id: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('items') WHERE name='id')",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .map_err(StorageError::from)?;
+                if !has_id {
+                    tx.execute_batch(ITEM_IDS).map_err(StorageError::from)?;
+                }
+                tx.execute_batch(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS item_name_in_worktree ON items(worktree,name)",
+                )
+                .map_err(StorageError::from)?;
+                tx.execute_batch(FIRST).map_err(StorageError::from)?;
+            }
+            1..=VERSION => {}
+            other => return Err(OpenError::Version(other)),
+        }
+        if version < 2 {
+            tx.execute_batch(DELIVERY).map_err(StorageError::from)?;
+        }
+        if version < 3 {
+            tx.execute_batch(SESSIONS).map_err(StorageError::from)?;
+        }
+        if version < 4 {
+            tx.execute_batch(ITEMS).map_err(StorageError::from)?;
+        }
+        if version < VERSION {
+            tx.pragma_update(None, "user_version", VERSION)
+                .map_err(StorageError::from)?;
+        }
+        tx.commit().map_err(StorageError::from)?;
+        Ok(())
+    }
+
     /// Open the local workflow database, atomically upgrading all older readers' data.
     pub fn open(state: &Path) -> Result<Self, OpenError> {
         if !state.is_absolute() {
             return Err(OpenError::RelativePath);
         }
         fs::create_dir_all(state).map_err(OpenError::Directory)?;
-        let mut db = connect(&state.join("workflows.sqlite3"))?;
-        let found = version(&db)?;
+        let file = DatabaseFile::new(state);
+        let mut store = Self(file.connect()?);
+        let found = store.version()?;
         if found > VERSION {
             return Err(OpenError::Version(found));
         }
@@ -316,18 +434,18 @@ impl Store {
                 .open(state.join("workflows.sqlite3.upgrade.lock"))
                 .map_err(OpenError::Lock)?;
             lock.lock().map_err(OpenError::Lock)?;
-            migrate(&mut db, Some(state))?;
+            store.migrate(Some(&file))?;
         }
-        Ok(Self(db))
+        Ok(store)
     }
 
     /// A migrated in-memory copy of the workflow database, leaving the file untouched.
     pub fn snapshot(state: &Path) -> Result<Self, OpenError> {
         let mut copy = Connection::open_in_memory().map_err(StorageError::from)?;
-        let file = state.join("workflows.sqlite3");
-        if file.is_file() {
+        let file = DatabaseFile::new(state);
+        if file.0.is_file() {
             let source =
-                Connection::open_with_flags(&file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                Connection::open_with_flags(&file.0, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
                     .map_err(StorageError::from)?;
             source
                 .busy_timeout(Duration::from_secs(10))
@@ -338,11 +456,13 @@ impl Store {
         }
         copy.pragma_update(None, "foreign_keys", true)
             .map_err(StorageError::from)?;
-        if version(&copy)? > VERSION {
-            return Err(OpenError::Version(version(&copy)?));
+        let mut store = Self(copy);
+        let found = store.version()?;
+        if found > VERSION {
+            return Err(OpenError::Version(found));
         }
-        migrate(&mut copy, None)?;
-        Ok(Self(copy))
+        store.migrate(None)?;
+        Ok(store)
     }
 
     /// Register this exact item, owner, checkout, and accepted Git revision.

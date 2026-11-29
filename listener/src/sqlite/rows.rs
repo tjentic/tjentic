@@ -1,19 +1,52 @@
-use super::{ReadError, StorageError};
+use super::{ReadError, RowExt, StorageError};
 use crate::domain::{
     delivery::Notice,
     forge::{IssueRef, Oid, PullRef},
     id::Id,
     owner::{Host, Owner},
+    tracker::Reference,
     wait::{Candidate, ItemKey, ItemName, Progress, Wait},
 };
 use rusqlite::{Connection, Row, params};
-use std::{error::Error, path::PathBuf};
+use std::path::PathBuf;
+use thiserror::Error;
 use uuid::Uuid;
 
-fn invalid(field: &'static str, source: impl Error + Send + Sync + 'static) -> ReadError {
-    ReadError::Invalid {
-        field,
-        source: Box::new(source),
+/// A foreign key names a row that does not exist.
+#[derive(Debug, Error)]
+#[error("the referenced row does not exist")]
+pub(super) struct MissingRow;
+
+/// A tracker reference stored as provider, scope and native id columns under one prefix.
+pub(super) struct ReferenceColumns {
+    provider: String,
+    scope: String,
+    native_id: String,
+}
+
+impl ReferenceColumns {
+    /// Read `{prefix}provider`, `{prefix}scope` and `{prefix}native_id`, which are absent
+    /// together.
+    pub(super) fn read(row: &Row<'_>, prefix: &str) -> Result<Option<Self>, ReadError> {
+        let provider: Option<String> = row.column(&format!("{prefix}provider"))?;
+        provider
+            .map(|provider| {
+                Ok(Self {
+                    provider,
+                    scope: row.column(&format!("{prefix}scope"))?,
+                    native_id: row.column(&format!("{prefix}native_id"))?,
+                })
+            })
+            .transpose()
+    }
+}
+
+impl TryFrom<ReferenceColumns> for Reference {
+    type Error = ReadError;
+
+    fn try_from(columns: ReferenceColumns) -> Result<Self, Self::Error> {
+        Reference::new(&columns.provider, &columns.scope, &columns.native_id)
+            .map_err(|e| ReadError::invalid("tracker reference", e))
     }
 }
 
@@ -53,24 +86,24 @@ impl TryFrom<WaitRow> for Wait {
             return Err(ReadError::Condition(row.condition));
         }
         let progress = match (row.state.as_str(), row.merge_oid) {
-            ("decided", Some(merge)) => {
-                Progress::Closed(Oid::parse(&merge).map_err(|e| invalid("merge_oid", e))?)
-            }
+            ("decided", Some(merge)) => Progress::Closed(
+                Oid::parse(&merge).map_err(|e| ReadError::invalid("merge_oid", e))?,
+            ),
             ("pending", None) if row.review_requested => Progress::ReviewRequested,
             ("pending", None) => Progress::Pending,
             _ => return Err(ReadError::Lifecycle),
         };
         Wait::restore(
-            ItemKey::parse(&row.item).map_err(|e| invalid("item", e))?,
-            IssueRef::parse(&row.issue).map_err(|e| invalid("issue", e))?,
+            ItemKey::parse(&row.item).map_err(|e| ReadError::invalid("item", e))?,
+            IssueRef::parse(&row.issue).map_err(|e| ReadError::invalid("issue", e))?,
             Candidate::restore(
-                PullRef::parse(&row.pr).map_err(|e| invalid("pr", e))?,
-                Oid::parse(&row.revision).map_err(|e| invalid("revision", e))?,
+                PullRef::parse(&row.pr).map_err(|e| ReadError::invalid("pr", e))?,
+                Oid::parse(&row.revision).map_err(|e| ReadError::invalid("revision", e))?,
             ),
-            u64::try_from(row.generation).map_err(|e| invalid("generation", e))?,
+            u64::try_from(row.generation).map_err(|e| ReadError::invalid("generation", e))?,
             progress,
         )
-        .map_err(|e| invalid("generation", e))
+        .map_err(|e| ReadError::invalid("generation", e))
     }
 }
 
@@ -86,21 +119,21 @@ impl Pending {
         let thread: String = row.get("thread").map_err(ReadError::from_column)?;
         let profile: String = row.get("profile").map_err(ReadError::from_column)?;
         let owner = Owner::new(
-            Host::parse(&host).map_err(|e| invalid("host", e))?,
+            Host::parse(&host).map_err(|e| ReadError::invalid("host", e))?,
             PathBuf::from(profile),
-            Uuid::parse_str(&thread).map_err(|e| invalid("thread", e))?,
+            Uuid::parse_str(&thread).map_err(|e| ReadError::invalid("thread", e))?,
         )
-        .map_err(|e| invalid("profile", e))?;
+        .map_err(|e| ReadError::invalid("profile", e))?;
         let notice = if let Some(id) = row
             .get::<_, Option<i64>>("notice_id")
             .map_err(ReadError::from_column)?
         {
             let name: String = row.get("display_name").map_err(ReadError::from_column)?;
             Some(Notice::new(
-                Id::new(u64::try_from(id).map_err(|e| invalid("notice id", e))?)
-                    .map_err(|e| invalid("notice id", e))?,
+                Id::new(u64::try_from(id).map_err(|e| ReadError::invalid("notice id", e))?)
+                    .map_err(|e| ReadError::invalid("notice id", e))?,
                 wait.item().clone(),
-                ItemName::parse(&name).map_err(|e| invalid("notice item name", e))?,
+                ItemName::parse(&name).map_err(|e| ReadError::invalid("notice item name", e))?,
                 wait.pr().clone(),
                 wait.revision().clone(),
                 row.get("reason").map_err(ReadError::from_column)?,
@@ -110,18 +143,6 @@ impl Pending {
             None
         };
         Ok(Self { wait, notice })
-    }
-}
-
-impl ReadError {
-    fn from_column(error: rusqlite::Error) -> Self {
-        match error {
-            rusqlite::Error::InvalidColumnType(..)
-            | rusqlite::Error::FromSqlConversionFailure(..)
-            | rusqlite::Error::IntegralValueOutOfRange(..)
-            | rusqlite::Error::Utf8Error(..) => invalid("workflow column", error),
-            other => Self::Storage(StorageError::from(other)),
-        }
     }
 }
 

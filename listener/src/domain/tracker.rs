@@ -1,9 +1,10 @@
 use std::fmt;
 
+use easy_ext::ext;
 use thiserror::Error;
 use url::Url;
 
-use super::slug::{self, Slug, token};
+use super::slug::{self, Slug, Token};
 
 /// The tracker that owns a work item, such as `github` or `azure-devops`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -95,23 +96,23 @@ impl Collection {
 
 /// Where a provider's ids are unique, or the scheme of a generic URL reference.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Scope(String);
+pub struct Scope(Token);
 
 impl Scope {
     /// Borrow the scope.
     pub fn as_str(&self) -> &str {
-        &self.0
+        self.0.as_str()
     }
 }
 
 /// A work item's id within its scope, or everything after a generic URL's scheme and colon.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct NativeId(String);
+pub struct NativeId(Token);
 
 impl NativeId {
     /// Borrow the id.
     pub fn as_str(&self) -> &str {
-        &self.0
+        self.0.as_str()
     }
 }
 
@@ -209,7 +210,7 @@ impl Reference {
     /// Build a reference from its stored fields, canonicalising known providers.
     pub fn new(provider: &str, scope: &str, native_id: &str) -> Result<Self, ParseError> {
         let provider = Provider::parse(provider).map_err(ParseError::Provider)?;
-        let collection = (provider.as_str() == Provider::AZURE_DEVOPS && is_network_url(scope))
+        let collection = (provider.as_str() == Provider::AZURE_DEVOPS && scope.is_network_url())
             .then(|| Collection::parse(scope))
             .flatten();
         let scope = if let Some(collection) = &collection {
@@ -222,18 +223,23 @@ impl Reference {
         } else {
             scope.to_owned()
         };
-        let scope = token(&scope).map(Scope).ok_or(ParseError::Scope(scope))?;
-        let mut native_id = token(native_id)
+        let scope = Token::parse(&scope)
+            .map(Scope)
+            .map_err(|e| ParseError::Scope(e.0))?;
+        let mut native_id = Token::parse(native_id)
             .map(NativeId)
-            .ok_or_else(|| ParseError::NativeId(native_id.to_owned()))?;
+            .map_err(|e| ParseError::NativeId(e.0))?;
         if provider.is_known() {
-            if !is_positive_integer(native_id.as_str()) {
+            if !native_id.as_str().is_positive_integer() {
                 return Err(ParseError::NotNumeric {
                     provider: provider.as_str().to_owned(),
-                    id: native_id.0,
+                    id: native_id.0.into_inner(),
                 });
             }
-            native_id = NativeId(native_id.0.trim_start_matches('0').to_owned());
+            native_id = NativeId(
+                Token::parse(native_id.as_str().trim_start_matches('0'))
+                    .expect("a positive integer without leading zeros is a token"),
+            );
             let segments = scope.as_str().split('/').filter(|s| !s.is_empty()).count();
             let shaped = match provider.as_str() {
                 Provider::GITHUB => scope.as_str().starts_with("github.com/") && segments == 3,
@@ -245,7 +251,7 @@ impl Reference {
             if !shaped {
                 return Err(ParseError::ScopeShape {
                     provider: provider.as_str().to_owned(),
-                    scope: scope.0,
+                    scope: scope.0.into_inner(),
                 });
             }
         }
@@ -262,11 +268,11 @@ impl Reference {
     pub fn parse(text: &str, tracker: Option<&Selection>) -> Result<Self, ParseError> {
         let text = text.trim();
         let bare = text.strip_prefix('#').unwrap_or(text);
-        if is_positive_integer(bare) {
+        if bare.is_positive_integer() {
             let tracker = tracker.ok_or_else(|| ParseError::NeedsTracker(text.to_owned()))?;
             return Self::new(tracker.provider.as_str(), tracker.scope.as_str(), bare);
         }
-        if is_network_url(text) {
+        if text.is_network_url() {
             let url = Url::parse(text).map_err(ParseError::Url)?;
             if let Some(selection) = tracker
                 && selection.provider.as_str() == Provider::AZURE_DEVOPS
@@ -275,10 +281,10 @@ impl Reference {
             {
                 return Self::new(Provider::AZURE_DEVOPS, selection.scope.as_str(), id);
             }
-            return parse_url(&url);
+            return Self::from_url(&url);
         }
         if let Some(url) = text.strip_prefix("url:")
-            && is_network_url(url)
+            && url.is_network_url()
             && Url::parse(url).is_ok()
             && let Some((scheme, remainder)) = url.split_once(':')
         {
@@ -290,9 +296,39 @@ impl Reference {
             return Self::new(provider, scope, id);
         }
         if text.contains(':') && !text.starts_with("url:") {
-            return parse_url(&Url::parse(text).map_err(ParseError::Url)?);
+            return Self::from_url(&Url::parse(text).map_err(ParseError::Url)?);
         }
         Err(ParseError::Unrecognised(text.to_owned()))
+    }
+
+    /// A reference for a tracker URL, or a generic `url:` reference for any other URL.
+    fn from_url(url: &Url) -> Result<Self, ParseError> {
+        let segments: Vec<&str> = url.path().split('/').filter(|s| !s.is_empty()).collect();
+        let azure_cloud = url.scheme() == "https" && url.port().is_none();
+        match (url.host_str().unwrap_or_default(), segments.as_slice()) {
+            ("github.com", [owner, repo, "issues" | "pull", id, ..]) => {
+                Self::new(Provider::GITHUB, &format!("github.com/{owner}/{repo}"), id)
+            }
+            (
+                "dev.azure.com",
+                [org, "_workitems", "edit", id, ..] | [org, _, "_workitems", "edit", id, ..],
+            ) if azure_cloud => {
+                Self::new(Provider::AZURE_DEVOPS, &format!("dev.azure.com/{org}"), id)
+            }
+            (host, [.., "_workitems", "edit", id])
+                if azure_cloud
+                    && host
+                        .strip_suffix(".visualstudio.com")
+                        .is_some_and(|org| !org.is_empty() && !org.contains('.')) =>
+            {
+                let org = host.trim_end_matches(".visualstudio.com");
+                Self::new(Provider::AZURE_DEVOPS, &format!("dev.azure.com/{org}"), id)
+            }
+            _ => {
+                let remainder = &url.as_str()[url.scheme().len() + 1..];
+                Self::new(Provider::URL, url.scheme(), remainder)
+            }
+        }
     }
 
     /// The owning tracker.
@@ -323,42 +359,21 @@ impl fmt::Display for Reference {
     }
 }
 
-fn parse_url(url: &Url) -> Result<Reference, ParseError> {
-    let segments: Vec<&str> = url.path().split('/').filter(|s| !s.is_empty()).collect();
-    let azure_cloud = url.scheme() == "https" && url.port().is_none();
-    match (url.host_str().unwrap_or_default(), segments.as_slice()) {
-        ("github.com", [owner, repo, "issues" | "pull", id, ..]) => {
-            Reference::new(Provider::GITHUB, &format!("github.com/{owner}/{repo}"), id)
-        }
-        (
-            "dev.azure.com",
-            [org, "_workitems", "edit", id, ..] | [org, _, "_workitems", "edit", id, ..],
-        ) if azure_cloud => {
-            Reference::new(Provider::AZURE_DEVOPS, &format!("dev.azure.com/{org}"), id)
-        }
-        (host, [.., "_workitems", "edit", id])
-            if azure_cloud
-                && host
-                    .strip_suffix(".visualstudio.com")
-                    .is_some_and(|org| !org.is_empty() && !org.contains('.')) =>
-        {
-            let org = host.trim_end_matches(".visualstudio.com");
-            Reference::new(Provider::AZURE_DEVOPS, &format!("dev.azure.com/{org}"), id)
-        }
-        _ => {
-            let remainder = &url.as_str()[url.scheme().len() + 1..];
-            Reference::new(Provider::URL, url.scheme(), remainder)
-        }
+/// Shapes of text that a reference can be written in.
+#[ext(StrExt)]
+impl str {
+    /// Whether the text is a URL with an authority, such as `https://host/...`.
+    fn is_network_url(&self) -> bool {
+        self.split_once(':')
+            .is_some_and(|(_, remainder)| remainder.starts_with("//"))
     }
-}
 
-fn is_network_url(text: &str) -> bool {
-    text.split_once(':')
-        .is_some_and(|(_, remainder)| remainder.starts_with("//"))
-}
-
-fn is_positive_integer(text: &str) -> bool {
-    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) && text.bytes().any(|b| b != b'0')
+    /// Whether the text is a positive decimal integer.
+    fn is_positive_integer(&self) -> bool {
+        !self.is_empty()
+            && self.bytes().all(|b| b.is_ascii_digit())
+            && self.bytes().any(|b| b != b'0')
+    }
 }
 
 #[cfg(test)]

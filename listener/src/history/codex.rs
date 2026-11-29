@@ -10,7 +10,9 @@ use std::{
 };
 
 use chrono::DateTime;
+use serde::{Deserialize, de::DeserializeOwned, de::IgnoredAny};
 use serde_json::{Value, json};
+use serde_with::{DefaultOnError, serde_as};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -60,6 +62,141 @@ pub enum ServerError {
     Invalid(&'static str),
 }
 
+/// A member of a reply object whose presence counts whatever its value.
+#[derive(Deserialize, Default)]
+#[serde(untagged)]
+enum Member<T> {
+    /// Not in the object.
+    #[default]
+    #[serde(skip_deserializing)]
+    Absent,
+    /// The expected value.
+    Value(T),
+    /// Any other value, including `null`.
+    Other(IgnoredAny),
+}
+
+impl<T> Member<T> {
+    fn is_present(&self) -> bool {
+        !matches!(self, Self::Absent)
+    }
+}
+
+/// One JSON-RPC message from the app server: a reply, a notification or a request. Any `id`
+/// marks a request or reply and any `error` a failure; replies to this client carry the number
+/// it sent.
+#[serde_as]
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Message {
+    id: Member<u64>,
+    #[serde_as(as = "DefaultOnError")]
+    method: Option<String>,
+    error: Member<Failure>,
+    /// Passed through unread to the caller's typed reply.
+    result: Option<Value>,
+}
+
+/// A JSON-RPC error that describes itself.
+#[derive(Deserialize)]
+struct Failure {
+    message: String,
+}
+
+/// One page of `thread/list` or `thread/search` results.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Page<T> {
+    data: Vec<Member<T>>,
+    #[serde(default)]
+    next_cursor: Cursor,
+}
+
+/// Where the next page of results starts.
+#[derive(Deserialize, Default)]
+#[serde(untagged)]
+enum Cursor {
+    /// No further page: `null` or absent.
+    #[default]
+    End,
+    Next(String),
+    /// A value that cannot continue the listing.
+    Other(IgnoredAny),
+}
+
+/// A `thread/search` result.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Hit {
+    thread: Member<Thread>,
+}
+
+impl Member<Hit> {
+    /// The thread this search result found.
+    fn thread(self) -> Result<Member<Thread>, ServerError> {
+        match self {
+            Self::Value(Hit {
+                thread: thread @ (Member::Value(_) | Member::Other(_)),
+            }) => Ok(thread),
+            _ => Err(ServerError::Invalid("search hit")),
+        }
+    }
+}
+
+/// A saved Codex thread as the app server lists it. A field of an unexpected type is read as
+/// absent, so one odd field does not hide the thread.
+#[serde_as]
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Thread {
+    #[serde_as(as = "DefaultOnError")]
+    id: Option<String>,
+    #[serde_as(as = "DefaultOnError")]
+    cwd: Option<String>,
+    #[serde_as(as = "DefaultOnError")]
+    updated_at: Option<i64>,
+    #[serde_as(as = "DefaultOnError")]
+    name: Option<String>,
+    #[serde_as(as = "DefaultOnError")]
+    preview: Option<String>,
+}
+
+impl TryFrom<Member<Thread>> for Conversation {
+    type Error = ServerError;
+
+    fn try_from(thread: Member<Thread>) -> Result<Self, Self::Error> {
+        let Member::Value(thread) = thread else {
+            return Err(ServerError::Invalid("thread id"));
+        };
+        let id = thread
+            .id
+            .as_deref()
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .ok_or(ServerError::Invalid("thread id"))?;
+        let cwd = thread
+            .cwd
+            .filter(|cwd| !cwd.contains('\0'))
+            .map(PathBuf::from)
+            .filter(|cwd| cwd.is_absolute())
+            .ok_or(ServerError::Invalid("thread working directory"))?;
+        let updated = thread
+            .updated_at
+            .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
+            .ok_or(ServerError::Invalid("thread timestamp"))?;
+        let title = [thread.name, thread.preview]
+            .into_iter()
+            .flatten()
+            .find(|title| !title.is_empty())
+            .unwrap_or_default();
+        Ok(Conversation::new(
+            Handle::new(Host::Codex, id),
+            cwd,
+            title,
+            updated,
+        ))
+    }
+}
+
 /// A running `codex app-server`, closed when dropped.
 pub struct AppServer {
     child: Child,
@@ -95,12 +232,13 @@ impl AppServer {
             lines,
             next: 0,
         };
-        server.request(
+        server.request::<IgnoredAny>(
             "initialize",
             &json!({
                 "clientInfo": {"name": "tjentic", "title": "TJentic", "version": version},
                 "capabilities": {"experimentalApi": true},
             }),
+            "initialize result",
         )?;
         server.send("initialized", &json!({"method": "initialized"}))?;
         Ok(server)
@@ -116,7 +254,13 @@ impl AppServer {
             })
     }
 
-    fn request(&mut self, method: &str, params: &Value) -> Result<Value, ServerError> {
+    /// Send a request and read its result as `T`; `reply` names the result in errors.
+    fn request<T: DeserializeOwned>(
+        &mut self,
+        method: &str,
+        params: &Value,
+        reply: &'static str,
+    ) -> Result<T, ServerError> {
         self.next += 1;
         let id = self.next;
         self.send(
@@ -135,28 +279,35 @@ impl AppServer {
                     return Err(ServerError::Timeout(method.to_owned()));
                 }
             };
-            let Ok(reply) = serde_json::from_str::<Value>(&line) else {
+            let Ok(message) = serde_json::from_str::<Value>(&line) else {
                 return Err(ServerError::Invalid("protocol message"));
             };
-            let request = reply.get("method").and_then(Value::as_str);
-            if let (Some(request), Some(_)) = (request, reply.get("id")) {
-                return Err(ServerError::Input(request.to_owned()));
-            }
-            if request.is_some() || reply.get("id").and_then(Value::as_u64) != Some(id) {
+            // JSON that is not an object has no id, so it answers nothing.
+            if !message.is_object() {
                 continue;
             }
-            if let Some(error) = reply.get("error") {
-                return Err(ServerError::Rejected {
-                    method: method.to_owned(),
-                    message: error
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .unwrap_or("failed")
-                        .to_owned(),
-                });
+            let message = Message::deserialize(message)
+                .map_err(|_| ServerError::Invalid("protocol message"))?;
+            if let (Some(request), true) = (&message.method, message.id.is_present()) {
+                return Err(ServerError::Input(request.clone()));
             }
-            return match reply.get("result") {
-                Some(result @ Value::Object(_)) => Ok(result.clone()),
+            let ours = matches!(message.id, Member::Value(reply) if reply == id);
+            if message.method.is_some() || !ours {
+                continue;
+            }
+            let rejected = |message: String| ServerError::Rejected {
+                method: method.to_owned(),
+                message,
+            };
+            match message.error {
+                Member::Absent => {}
+                Member::Value(Failure { message }) => return Err(rejected(message)),
+                Member::Other(_) => return Err(rejected("failed".to_owned())),
+            }
+            return match message.result {
+                Some(result @ Value::Object(_)) => {
+                    serde_json::from_value(result).map_err(|_| ServerError::Invalid(reply))
+                }
                 _ => Err(ServerError::Invalid("result")),
             };
         }
@@ -188,41 +339,41 @@ impl AppServer {
         let mut seen = HashSet::new();
         let mut cursors = HashSet::new();
         loop {
-            let page = self.request(method, &params)?;
-            let rows = page
-                .get("data")
-                .and_then(Value::as_array)
-                .ok_or(ServerError::Invalid("history page"))?;
-            for row in rows {
-                let thread = if query.is_some() {
-                    row.get("thread")
-                        .ok_or(ServerError::Invalid("search hit"))?
+            let (threads, next): (Vec<Result<Member<Thread>, ServerError>>, Cursor) =
+                if query.is_some() {
+                    let page: Page<Hit> = self.request(method, &params, "history page")?;
+                    (
+                        page.data.into_iter().map(Member::thread).collect(),
+                        page.next_cursor,
+                    )
                 } else {
-                    row
+                    let page: Page<Thread> = self.request(method, &params, "history page")?;
+                    (page.data.into_iter().map(Ok).collect(), page.next_cursor)
                 };
-                let conversation = conversation(thread)?;
-                if seen.insert(conversation.handle().id()) && keep(&conversation) {
+            for thread in threads {
+                let conversation = Conversation::try_from(thread?)?;
+                if seen.insert(conversation.handle().native_id()) && keep(&conversation) {
                     found.push(conversation);
                     if found.len() == limit {
                         return Ok(found);
                     }
                 }
             }
-            match page.get("nextCursor") {
-                None | Some(Value::Null) => return Ok(found),
-                Some(Value::String(cursor))
-                    if !cursor.is_empty() && cursors.insert(cursor.clone()) =>
-                {
+            match next {
+                Cursor::End => return Ok(found),
+                Cursor::Next(cursor) if !cursor.is_empty() && cursors.insert(cursor.clone()) => {
                     params["cursor"] = json!(cursor);
                 }
-                Some(_) => return Err(ServerError::Invalid("repeated history cursor")),
+                Cursor::Next(_) | Cursor::Other(_) => {
+                    return Err(ServerError::Invalid("repeated history cursor"));
+                }
             }
         }
     }
 
     /// The saved thread with this exact id, if Codex has it.
     pub fn find(&mut self, id: Uuid) -> Result<Option<Conversation>, ServerError> {
-        let page = self.request(
+        let page: Page<Thread> = self.request(
             "thread/list",
             &json!({
                 "currentAccountOnly": true,
@@ -232,22 +383,20 @@ impl AppServer {
                 "sourceKinds": ["cli", "vscode", "exec", "appServer"],
                 "limit": 1,
             }),
+            "history page",
         )?;
-        let rows = page
-            .get("data")
-            .and_then(Value::as_array)
-            .ok_or(ServerError::Invalid("history page"))?;
-        match rows.as_slice() {
-            [] => Ok(None),
-            [thread] => {
-                let found = conversation(thread)?;
-                if found.handle().id() == id {
+        let mut threads = page.data.into_iter();
+        match (threads.next(), threads.next()) {
+            (None, _) => Ok(None),
+            (Some(thread), None) => {
+                let found = Conversation::try_from(thread)?;
+                if found.handle().native_id() == id {
                     Ok(Some(found))
                 } else {
                     Err(ServerError::Invalid("thread for the requested id"))
                 }
             }
-            _ => Err(ServerError::Invalid("unique thread")),
+            (Some(_), Some(_)) => Err(ServerError::Invalid("unique thread")),
         }
     }
 }
@@ -268,38 +417,82 @@ impl Drop for AppServer {
     }
 }
 
-fn conversation(thread: &Value) -> Result<Conversation, ServerError> {
-    let id = thread
-        .get("id")
-        .and_then(Value::as_str)
-        .and_then(|id| Uuid::parse_str(id).ok())
-        .ok_or(ServerError::Invalid("thread id"))?;
-    let cwd = thread
-        .get("cwd")
-        .and_then(Value::as_str)
-        .filter(|cwd| !cwd.contains('\0'))
-        .map(PathBuf::from)
-        .filter(|cwd| cwd.is_absolute())
-        .ok_or(ServerError::Invalid("thread working directory"))?;
-    let updated = thread
-        .get("updatedAt")
-        .and_then(Value::as_i64)
-        .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
-        .ok_or(ServerError::Invalid("thread timestamp"))?;
-    let title = ["name", "preview"]
-        .iter()
-        .find_map(|key| {
-            thread
-                .get(*key)
-                .and_then(Value::as_str)
-                .filter(|t| !t.is_empty())
-        })
-        .unwrap_or_default()
-        .to_owned();
-    Ok(Conversation::new(
-        Handle::new(Host::Codex, id),
-        cwd,
-        title,
-        updated,
-    ))
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ID: &str = "019a0000-0000-7000-8000-0000000000c1";
+
+    fn message(text: &str) -> Message {
+        serde_json::from_str(text).unwrap()
+    }
+
+    fn page<T: DeserializeOwned>(value: &Value) -> Page<T> {
+        serde_json::from_value(value.clone()).unwrap()
+    }
+
+    #[test]
+    fn any_id_or_error_counts_as_present_but_only_a_number_answers() {
+        let request = message(r#"{"id": null, "method": "item/approve"}"#);
+        assert!(request.id.is_present());
+        assert_eq!(request.method.as_deref(), Some("item/approve"));
+        let notification = message(r#"{"method": "thread/started"}"#);
+        assert!(!notification.id.is_present());
+        let reply = message(r#"{"id": 3, "method": 5, "error": null}"#);
+        assert!(matches!(reply.id, Member::Value(3)));
+        assert_eq!(reply.method, None);
+        assert!(matches!(reply.error, Member::Other(_)));
+        let described = message(r#"{"id": 3, "error": {"message": "denied"}}"#);
+        assert!(
+            matches!(described.error, Member::Value(Failure { message }) if message == "denied")
+        );
+    }
+
+    #[test]
+    fn a_mistyped_thread_field_falls_back_without_hiding_the_thread() {
+        // Absolute on every platform; "/work" has no drive on Windows.
+        let cwd = std::env::temp_dir();
+        let listed: Page<Thread> = page(&json!({"data": [
+            {"id": ID, "cwd": cwd, "updatedAt": 1_900_000_000, "name": 5, "preview": "Fallback"},
+            "not a thread",
+        ]}));
+        let mut rows = listed.data.into_iter();
+        let found = Conversation::try_from(rows.next().unwrap()).unwrap();
+        assert_eq!(found.title(), "Fallback");
+        assert!(matches!(
+            Conversation::try_from(rows.next().unwrap()),
+            Err(ServerError::Invalid("thread id"))
+        ));
+        assert!(matches!(listed.next_cursor, Cursor::End));
+    }
+
+    #[test]
+    fn a_search_hit_needs_a_thread_member() {
+        let hits: Page<Hit> = page(&json!({
+            "data": [{"thread": null}, {}, 4],
+            "nextCursor": null,
+        }));
+        let mut rows = hits.data.into_iter().map(Member::thread);
+        assert!(matches!(
+            rows.next().unwrap().and_then(Conversation::try_from),
+            Err(ServerError::Invalid("thread id"))
+        ));
+        assert!(matches!(
+            rows.next().unwrap(),
+            Err(ServerError::Invalid("search hit"))
+        ));
+        assert!(matches!(
+            rows.next().unwrap(),
+            Err(ServerError::Invalid("search hit"))
+        ));
+        assert!(matches!(hits.next_cursor, Cursor::End));
+    }
+
+    #[test]
+    fn only_a_string_cursor_continues_the_listing() {
+        let next: Page<Thread> = page(&json!({"data": [], "nextCursor": "abc"}));
+        assert!(matches!(next.next_cursor, Cursor::Next(cursor) if cursor == "abc"));
+        let odd: Page<Thread> = page(&json!({"data": [], "nextCursor": 7}));
+        assert!(matches!(odd.next_cursor, Cursor::Other(_)));
+    }
 }

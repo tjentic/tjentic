@@ -1,3 +1,6 @@
+/// The JSON this command prints.
+mod json;
+
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
@@ -6,14 +9,15 @@ use std::{
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use clap::{Args, Subcommand};
-use serde_json::{Value, json};
+use newtype_uuid::{GenericUuid, TypedUuid};
+use serde_json::json;
 use tj_listener::{
     Uuid,
     domain::{
         owner::Host,
         session::{
-            Claim, ClaimOwner, ClaimPath, EndReason, Handle, Launch, LaunchId, Placement, Role,
-            Session, State, Terminal, Title, Wrapper,
+            ClaimOwner, ClaimPath, EndReason, Handle, Launch, Placement, Role, Terminal, Title,
+            Wrapper,
         },
         tracker::Reference,
     },
@@ -52,11 +56,123 @@ impl Profiles {
     /// The saved conversation for an exact handle.
     pub(crate) fn find(&self, handle: Handle) -> Result<Option<Conversation>> {
         Ok(match handle.host() {
-            Host::Claude => self.claude().find(handle.id())?,
+            Host::Claude => self.claude().find(handle.native_id())?,
             Host::Codex => match self.codex()? {
-                Some(mut server) => server.find(handle.id())?,
-                None => bail!("Codex is required to find Codex session {}", handle.id()),
+                Some(mut server) => server.find(handle.native_id())?,
+                None => bail!(
+                    "Codex is required to find Codex session {}",
+                    handle.native_id()
+                ),
             },
+        })
+    }
+
+    /// The saved conversation with this id. Each host assigns its own UUIDs, so the first host
+    /// that has the id owns it.
+    pub(crate) fn resolve(&self, id: Uuid) -> Result<Conversation> {
+        if let Some(conversation) = self.claude().find(id)? {
+            return Ok(conversation);
+        }
+        if let Some(mut server) = self.codex()?
+            && let Some(conversation) = server.find(id)?
+        {
+            return Ok(conversation);
+        }
+        bail!("No saved Claude or Codex conversation matches {id}.")
+    }
+
+    /// Where a resumed session must open: the directory its native host recorded.
+    fn recorded_directory(&self, handle: Handle) -> Result<PathBuf> {
+        let conversation = self.find(handle)?.with_context(|| {
+            format!(
+                "No saved {} conversation matches {}.",
+                handle.host().provider(),
+                handle.native_id()
+            )
+        })?;
+        let directory = conversation.directory().to_path_buf();
+        if !directory.is_dir() {
+            bail!("Recorded directory is missing: {}", directory.display());
+        }
+        Ok(directory)
+    }
+}
+
+/// A worktree to claim for a session and its exact launch.
+#[derive(Args)]
+pub(crate) struct Claim {
+    #[command(flatten)]
+    owner: Owner,
+    #[arg(long)]
+    path: PathBuf,
+}
+
+impl Claim {
+    /// The resolved path, which must be an existing directory.
+    fn path(&self) -> Result<ClaimPath> {
+        let path = self
+            .path
+            .canonicalize()
+            .with_context(|| format!("cannot resolve {}", self.path.display()))?;
+        if !path.is_dir() {
+            bail!("worktree path must be a directory");
+        }
+        Ok(ClaimPath::new(&path)?)
+    }
+}
+
+/// A TJ terminal launch to record.
+#[derive(Args)]
+pub(crate) struct Open {
+    #[arg(long)]
+    launch_id: Uuid,
+    #[arg(long)]
+    host: Host,
+    /// The process that owns the terminal.
+    #[arg(long)]
+    wrapper_pid: u32,
+    /// The native session; omitted for a new Codex session.
+    #[arg(long)]
+    session: Option<Uuid>,
+    /// Start a new session here; without it, resume in the recorded directory.
+    #[arg(long)]
+    cwd: Option<PathBuf>,
+    #[arg(long)]
+    title: Option<String>,
+    #[arg(long)]
+    item: Option<String>,
+    #[arg(long)]
+    parent: Option<String>,
+    #[arg(long)]
+    terminal_kind: Option<String>,
+    #[arg(long, requires = "terminal_kind")]
+    terminal_id: Option<String>,
+    #[command(flatten)]
+    profiles: Profiles,
+}
+
+impl Open {
+    /// Where the launch runs: `cwd`, its Git worktree, and the tab, title, item and parent given.
+    fn placement(&self, cwd: PathBuf) -> Result<Placement> {
+        let worktree = Worktree::discover(&cwd)
+            .ok()
+            .map(|tree| tree.root().to_path_buf());
+        Ok(Placement {
+            host: self.host,
+            cwd,
+            worktree,
+            terminal: self
+                .terminal_kind
+                .as_deref()
+                .map(|kind| Terminal::new(kind, self.terminal_id.as_deref()))
+                .transpose()?,
+            title: self.title.as_deref().map(Title::parse).transpose()?,
+            item: self
+                .item
+                .as_deref()
+                .map(|text| Reference::parse(text, None))
+                .transpose()?,
+            parent: self.parent.as_deref().map(Handle::parse).transpose()?,
         })
     }
 }
@@ -64,37 +180,11 @@ impl Profiles {
 #[derive(Subcommand)]
 pub(crate) enum Command {
     /// Record a TJ terminal launch and bind its native session, refusing a live duplicate.
-    Open {
-        #[arg(long)]
-        launch_id: String,
-        #[arg(long)]
-        host: Host,
-        /// The process that owns the terminal.
-        #[arg(long)]
-        wrapper_pid: u32,
-        /// The native session; omitted for a new Codex session.
-        #[arg(long)]
-        session: Option<Uuid>,
-        /// Start a new session here; without it, resume in the recorded directory.
-        #[arg(long)]
-        cwd: Option<PathBuf>,
-        #[arg(long)]
-        title: Option<String>,
-        #[arg(long)]
-        item: Option<String>,
-        #[arg(long)]
-        parent: Option<String>,
-        #[arg(long)]
-        terminal_kind: Option<String>,
-        #[arg(long, requires = "terminal_kind")]
-        terminal_id: Option<String>,
-        #[command(flatten)]
-        profiles: Profiles,
-    },
+    Open(Open),
     /// Record the native session a launch started, once its id is known.
     Bind {
         #[arg(long)]
-        launch_id: String,
+        launch_id: Uuid,
         #[arg(long)]
         session: Uuid,
     },
@@ -102,7 +192,7 @@ pub(crate) enum Command {
     /// `not-started` when it was refused first.
     End {
         #[arg(long)]
-        launch_id: String,
+        launch_id: Uuid,
         #[arg(long)]
         reason: String,
     },
@@ -127,12 +217,7 @@ pub(crate) enum Command {
         item: String,
     },
     /// Claim an existing directory for a session and its exact launch.
-    Claim {
-        #[command(flatten)]
-        owner: Owner,
-        #[arg(long)]
-        path: PathBuf,
-    },
+    Claim(Claim),
     /// Release this owner's claim on a path.
     Release {
         #[command(flatten)]
@@ -159,146 +244,16 @@ pub(crate) struct Owner {
     #[arg(long)]
     session: String,
     #[arg(long)]
-    launch_id: Option<String>,
+    launch_id: Option<Uuid>,
 }
 
 impl Owner {
     fn parse(&self) -> Result<ClaimOwner> {
         Ok(ClaimOwner {
             session: Handle::parse(&self.session)?,
-            launch: self.launch_id.as_deref().map(LaunchId::parse).transpose()?,
+            launch: self.launch_id.map(TypedUuid::from_untyped_uuid),
         })
     }
-}
-
-fn reference_json(item: &Reference) -> Value {
-    json!({
-        "ref": item.to_string(), "provider": item.provider().as_str(),
-        "scope": item.scope().as_str(), "native_id": item.native_id().as_str(),
-    })
-}
-
-/// A lifecycle's wire fields: state name, close request, end time and end reason.
-type StateFields<'a> = (
-    &'static str,
-    Option<DateTime<Utc>>,
-    Option<DateTime<Utc>>,
-    Option<&'a str>,
-);
-
-fn state_json(state: &State) -> StateFields<'_> {
-    match state {
-        State::Active => ("active", None, None, None),
-        State::Closing { requested_at } => ("closing", Some(*requested_at), None, None),
-        State::Ended { at, reason } => ("ended", None, Some(*at), Some(reason.as_str())),
-    }
-}
-
-fn terminal_json(terminal: Option<&Terminal>) -> Value {
-    terminal.map_or(Value::Null, |t| json!({"kind": t.kind(), "id": t.id()}))
-}
-
-fn wrapper_json(wrapper: Option<Wrapper>) -> Value {
-    wrapper.map_or(
-        Value::Null,
-        |w| json!({"pid": w.pid(), "started_at": w.started_at()}),
-    )
-}
-
-pub(crate) fn session_json(session: &Session) -> Value {
-    let (state, closing, ended, reason) = state_json(session.state());
-    json!({
-        "session": session.handle().to_string(), "host": session.handle().host().as_str(),
-        "native_id": session.handle().id(), "cwd": session.cwd(), "worktree": session.worktree(),
-        "terminal": terminal_json(session.terminal()), "wrapper": wrapper_json(session.wrapper()),
-        "title": session.title().map(Title::as_str),
-        "parent": session.parent().map(|p| p.to_string()),
-        "launch_id": session.launch().map(LaunchId::as_str),
-        "started_at": session.started_at(), "state": state, "closing_requested_at": closing,
-        "ended_at": ended, "end_reason": reason,
-        "links": session.links().iter().map(|link| json!({
-            "item": reference_json(link.item()), "role": link.role().as_str(),
-            "linked_at": link.linked_at(),
-        })).collect::<Vec<_>>(),
-    })
-}
-
-fn launch_json(launch: &Launch) -> Value {
-    let (state, closing, ended, reason) = state_json(launch.state());
-    let placement = launch.placement();
-    json!({
-        "launch_id": launch.id().as_str(), "host": placement.host.as_str(),
-        "title": placement.title.as_ref().map(Title::as_str), "cwd": placement.cwd,
-        "worktree": placement.worktree, "terminal": terminal_json(placement.terminal.as_ref()),
-        "wrapper": wrapper_json(Some(launch.wrapper())),
-        "item": placement.item.as_ref().map(reference_json),
-        "parent": placement.parent.map(|p| p.to_string()), "created_at": launch.created_at(),
-        "session": launch.session().map(|s| s.to_string()), "state": state,
-        "closing_requested_at": closing, "ended_at": ended, "end_reason": reason,
-        "open": launch.is_open(),
-    })
-}
-
-fn claim_json(claim: &Claim) -> Value {
-    json!({
-        "path": claim.path().as_str(), "session": claim.owner().session.to_string(),
-        "launch_id": claim.owner().launch.as_ref().map(LaunchId::as_str),
-        "claimed_at": claim.claimed_at(),
-    })
-}
-
-fn item(text: &str) -> Result<Reference> {
-    Ok(Reference::parse(text, None)?)
-}
-
-/// Where a resumed session must open: the directory its native host recorded.
-fn recorded_directory(profiles: &Profiles, handle: Handle) -> Result<PathBuf> {
-    let conversation = profiles.find(handle)?.with_context(|| {
-        format!(
-            "No saved {} conversation matches {}.",
-            handle.host().provider(),
-            handle.id()
-        )
-    })?;
-    let directory = conversation.directory().to_path_buf();
-    if !directory.is_dir() {
-        bail!("Recorded directory is missing: {}", directory.display());
-    }
-    Ok(directory)
-}
-
-fn placement(
-    host: Host,
-    cwd: PathBuf,
-    title: Option<&str>,
-    item_text: Option<&str>,
-    parent: Option<&str>,
-    terminal: Option<(String, Option<String>)>,
-) -> Result<Placement> {
-    let worktree = Worktree::discover(&cwd)
-        .ok()
-        .map(|tree| tree.root().to_path_buf());
-    Ok(Placement {
-        host,
-        cwd,
-        worktree,
-        terminal: terminal
-            .map(|(kind, id)| Terminal::new(&kind, id.as_deref()))
-            .transpose()?,
-        title: title.map(Title::parse).transpose()?,
-        item: item_text.map(item).transpose()?,
-        parent: parent.map(Handle::parse).transpose()?,
-    })
-}
-
-fn canonical(path: &Path) -> Result<PathBuf> {
-    let path = path
-        .canonicalize()
-        .with_context(|| format!("cannot resolve {}", path.display()))?;
-    if !path.is_dir() {
-        bail!("worktree path must be a directory");
-    }
-    Ok(path)
 }
 
 pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<()> {
@@ -309,90 +264,71 @@ pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<
     {
         // A preview must leave the workflow database exactly as the installed build left it.
         let mut copy = Store::snapshot(state)?;
-        let report = copy.import_legacy(from, Path::new(""), true)?;
-        println!("{}", json!(report));
+        let report = copy.import_agent_store(from, Path::new(""), true)?;
+        println!("{}", json!(json::Import::from(&report)));
         return Ok(());
     }
     let mut store = Store::open(state)?;
     let output = match command {
-        Command::Open {
-            launch_id,
-            host,
-            wrapper_pid,
-            session,
-            cwd,
-            title,
-            item,
-            parent,
-            terminal_kind,
-            terminal_id,
-            profiles,
-        } => {
-            let handle = session.map(|id| Handle::new(host, id));
-            let cwd = match (cwd, handle) {
-                (Some(cwd), _) => cwd,
-                (None, Some(handle)) => recorded_directory(&profiles, handle)?,
+        Command::Open(open) => {
+            let handle = open.session.map(|id| Handle::new(open.host, id));
+            let cwd = match (&open.cwd, handle) {
+                (Some(cwd), _) => cwd.clone(),
+                (None, Some(handle)) => open.profiles.recorded_directory(handle)?,
                 (None, None) => bail!("a new launch needs --cwd"),
             };
             if let Some(handle) = handle
-                && host == Host::Claude
-                && let Some(pid) = profiles.claude().running(handle.id(), &Table)?
+                && open.host == Host::Claude
+                && let Some(pid) = open.profiles.claude().running(handle.native_id(), &Table)?
             {
                 bail!(
                     "Claude session {} is already open in process {pid}.",
-                    handle.id()
+                    handle.native_id()
                 );
             }
             if let Some(handle) = handle
-                && host == Host::Codex
-                && let Some(pid) = Table.codex_holding(handle.id(), wrapper_pid)?
+                && open.host == Host::Codex
+                && let Some(pid) = Table.codex_holding(handle.native_id(), open.wrapper_pid)?
             {
                 bail!(
                     "Codex session {} is already open in process {pid}.",
-                    handle.id()
+                    handle.native_id()
                 );
             }
-            let wrapper = Wrapper::running(wrapper_pid, &Table)?
-                .with_context(|| format!("launcher process {wrapper_pid} is not running"))?;
+            let wrapper = Wrapper::running(open.wrapper_pid, &Table)?
+                .with_context(|| format!("launcher process {} is not running", open.wrapper_pid))?;
             let launch = Launch::start(
-                LaunchId::parse(&launch_id)?,
-                placement(
-                    host,
-                    cwd,
-                    title.as_deref(),
-                    item.as_deref(),
-                    parent.as_deref(),
-                    terminal_kind.map(|k| (k, terminal_id)),
-                )?,
+                TypedUuid::from_untyped_uuid(open.launch_id),
+                open.placement(cwd)?,
                 wrapper,
                 now,
             );
             let opened = store.open_launch(launch, handle, &Table, now)?;
             json!({
                 "directory": opened.launch.placement().cwd,
-                "launch": launch_json(&opened.launch),
-                "session": opened.session.as_ref().map(session_json),
+                "launch": json::Launch::from(&opened.launch),
+                "session": opened.session.as_ref().map(json::Session::from),
             })
         }
         Command::Bind { launch_id, session } => {
-            let launch = LaunchId::parse(&launch_id)?;
+            let launch = TypedUuid::from_untyped_uuid(launch_id);
             let host = store
-                .launch(&launch)?
+                .launch(launch)?
                 .with_context(|| format!("launch {launch_id} is not recorded"))?
                 .placement()
                 .host;
-            let bound = store.bind_launch(&launch, Handle::new(host, session), &Table)?;
-            json!({"session": session_json(&bound)})
+            let bound = store.bind_launch(launch, Handle::new(host, session), &Table)?;
+            json!({"session": json::Session::from(&bound)})
         }
         Command::End { launch_id, reason } => {
             let ended = store.end_launch(
-                &LaunchId::parse(&launch_id)?,
+                TypedUuid::from_untyped_uuid(launch_id),
                 &EndReason::parse(&reason)?,
                 now,
             )?;
             json!({
-                "launch": launch_json(&ended.launch),
-                "session": ended.session.as_ref().map(session_json),
+                "launch": json::Launch::from(&ended.launch),
+                "session": ended.session.as_ref().map(json::Session::from),
             })
         }
         Command::Link {
@@ -408,39 +344,44 @@ pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<
                 })?;
                 store.register_discovered(handle, conversation.directory(), now)?;
             }
-            let linked = store.link(handle, item(&text)?, Role::parse(&role)?, now)?;
-            json!({"session": session_json(&linked)})
+            let linked = store.link(
+                handle,
+                Reference::parse(&text, None)?,
+                Role::parse(&role)?,
+                now,
+            )?;
+            json!({"session": json::Session::from(&linked)})
         }
         Command::Show { session } => {
             let handle = Handle::parse(&session)?;
             let found = store
                 .session(handle)?
                 .with_context(|| format!("session {handle} is not registered"))?;
-            json!({"session": session_json(&found)})
+            json!({"session": json::Session::from(&found)})
         }
-        Command::Items => json!({"items": store.items()?.iter().map(|linked| json!({
-            "item": reference_json(&linked.item),
-            "sessions": linked.sessions.iter().map(|(handle, role)| json!({
-                "session": handle.to_string(), "role": role.as_str(),
-            })).collect::<Vec<_>>(),
-        })).collect::<Vec<_>>()}),
+        Command::Items => {
+            let items = store.items()?;
+            json!({"items": items.iter().map(json::Item::from).collect::<Vec<_>>()})
+        }
         Command::Linked { item: text } => {
-            let reference = item(&text)?;
+            let reference = Reference::parse(&text, None)?;
+            let sessions = store.linked(&reference)?;
             json!({
-                "item": reference_json(&reference),
-                "sessions": store.linked(&reference)?.iter().map(session_json).collect::<Vec<_>>(),
+                "item": json::Reference::from(&reference),
+                "sessions": sessions.iter().map(json::Session::from).collect::<Vec<_>>(),
             })
         }
-        Command::Claim { owner, path } => {
-            let path = ClaimPath::new(&canonical(&path)?)?;
-            json!({"worktree": claim_json(&store.claim(&owner.parse()?, &path, now)?)})
+        Command::Claim(claim) => {
+            let claim = store.claim(&claim.owner.parse()?, &claim.path()?, now)?;
+            json!({"worktree": json::Claim::from(&claim)})
         }
         Command::Release { owner, path } => {
             store.release(&owner.parse()?, &ClaimPath::new(&path)?)?;
             json!({"released": true})
         }
         Command::Claims { owner } => {
-            json!({"worktrees": store.claims(&owner.parse()?)?.iter().map(claim_json).collect::<Vec<_>>()})
+            let claims = store.claims(&owner.parse()?)?;
+            json!({"worktrees": claims.iter().map(json::Claim::from).collect::<Vec<_>>()})
         }
         Command::Import { from, dry_run } => {
             // Never replace an earlier import's copy of the workflow database.
@@ -458,7 +399,8 @@ pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<
                 })
                 .find(|path| !path.exists())
                 .context("too many imports in one second; retry")?;
-            json!(store.import_legacy(&from, &backup, dry_run)?)
+            let report = store.import_agent_store(&from, &backup, dry_run)?;
+            json!(json::Import::from(&report))
         }
     };
     println!("{output}");

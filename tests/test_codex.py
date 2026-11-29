@@ -97,7 +97,11 @@ def test_missing_codex_terminal_after_successful_preflight_ends_as_not_started(
     client.request = AsyncMock(return_value={"config": {}})
     monkeypatch.setattr(codex, "connect", server)
     watch = Watch(
-        Host.CODEX, tmp_path / "state", private_state / "codex", listener_path()
+        Host.CODEX,
+        tmp_path / "state",
+        private_state / "codex",
+        listener_path(),
+        tmp_path / "config",
     )
     with pytest.raises(FileNotFoundError, match=r".+"):
         asyncio.run(

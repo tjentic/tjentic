@@ -19,7 +19,9 @@ ISSUE = "https://github.com/paper/widget/issues/7"
 def test_injected_tool_uses_native_identity_and_ignores_model_supplied_owner(
     host: Host, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    watch = Watch(host, tmp_path, tmp_path / "profile", tmp_path / "listener")
+    watch = Watch(
+        host, tmp_path, tmp_path / "profile", tmp_path / "listener", tmp_path / "config"
+    )
 
     def register(
         self: Watch, session: UUID, directory: Path, item: str, issue: str
@@ -60,7 +62,7 @@ def test_codex_registration_without_a_native_thread_fails_before_binding(
             "arguments": {"issue": ISSUE},
         },
     }
-    watch = Watch(Host.CODEX, tmp_path, tmp_path, tmp_path / "missing")
+    watch = Watch(Host.CODEX, tmp_path, tmp_path, tmp_path / "missing", tmp_path)
     reply = response(request, watch, tmp_path, None)
     assert reply is not None
     assert reply["result"] == {
@@ -75,7 +77,13 @@ def test_codex_registration_without_a_native_thread_fails_before_binding(
 def test_both_hosts_offer_item_creation_without_needing_a_session(
     host: Host, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    watch = Watch(host, tmp_path / "state", tmp_path / "profile", tmp_path / "tj")
+    watch = Watch(
+        host,
+        tmp_path / "state",
+        tmp_path / "profile",
+        tmp_path / "tj",
+        tmp_path / "config",
+    )
     listed = response({"id": 1, "method": "tools/list"}, watch, tmp_path, None)
     assert listed is not None
     tools = listed["result"]
@@ -86,10 +94,8 @@ def test_both_hosts_offer_item_creation_without_needing_a_session(
     ]
     created = '{"ref":"github:github.com/paper/widget:1"}'
 
-    def create(
-        listener: Path, state: Path, directory: Path, request: dict[str, object]
-    ) -> str:
-        assert (listener, state, directory) == (watch.listener, watch.state, tmp_path)
+    def create(called: Watch, directory: Path, request: dict[str, object]) -> str:
+        assert (called, directory) == (watch, tmp_path)
         assert request == {"title": "Fix the login"}
         return created
 
@@ -110,7 +116,9 @@ def test_both_hosts_offer_item_creation_without_needing_a_session(
 def test_item_creation_reports_why_nothing_was_created(tmp_path: Path) -> None:
     project = tmp_path / "project"
     subprocess.run(["git", "init", "-q", str(project)], check=True)
-    watch = Watch(Host.CODEX, tmp_path / "state", tmp_path, listener_path())
+    watch = Watch(
+        Host.CODEX, tmp_path / "state", tmp_path, listener_path(), tmp_path / "config"
+    )
     request: dict[str, object] = {
         "id": 3,
         "method": "tools/call",

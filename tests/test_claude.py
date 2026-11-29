@@ -32,7 +32,13 @@ def environment(private: Path) -> dict[str, str]:
 
 
 def managed(tmp_path: Path, private: Path) -> Watch:
-    return Watch(Host.CLAUDE, tmp_path / "state", private / "claude", listener_path())
+    return Watch(
+        Host.CLAUDE,
+        tmp_path / "state",
+        private / "claude",
+        listener_path(),
+        tmp_path / "config",
+    )
 
 
 def save_transcript(private: Path, identity: UUID, directory: Path) -> None:
@@ -154,7 +160,9 @@ def test_handoff_discovers_late_native_history_and_replays_old_launch_rows(
     subprocess.run(["git", "init", "-q", str(tree)], check=True)
     profile = tmp_path / "claude"
     env = {"CLAUDE_CONFIG_DIR": str(profile)}
-    watch = Watch(Host.CLAUDE, tmp_path / "state", profile, listener_path())
+    watch = Watch(
+        Host.CLAUDE, tmp_path / "state", profile, listener_path(), tmp_path / "config"
+    )
     assignment = "Inspect the parser."
     settings = ModelSettings("sonnet", "low")
 
@@ -322,7 +330,7 @@ def test_closing_the_tab_still_records_that_the_terminal_ran(
         "from tjentic.sessions.claude import launch\n"
         "from tjentic.watch.native import Watch\n"
         "state, profile = Path(sys.argv[1]), Path(sys.argv[2])\n"
-        "watch = Watch(Host.CLAUDE, state, profile, listener_path())\n"
+        "watch = Watch(Host.CLAUDE, state, profile, listener_path(), state)\n"
         "host = [sys.executable, '-c', sys.argv[3]]\n"
         "launch(host, None, {'CLAUDE_CONFIG_DIR': sys.argv[2]}, watch=watch)\n"
     )

@@ -1,11 +1,14 @@
+import re
 import subprocess
 from pathlib import Path
 
 import pytest
 
 from tjentic.errors import TjenticError
+from tjentic.hosts.host import Host
 from tjentic.listener import listener_path
 from tjentic.tracker import create, create_arguments
+from tjentic.watch.native import Watch
 
 
 def test_create_arguments_keep_dash_values_and_send_the_description_separately(
@@ -23,7 +26,6 @@ def test_create_arguments_keep_dash_values_and_send_the_description_separately(
         },
     )
     assert arguments == [
-        "items",
         "create",
         f"--directory={tmp_path}",
         "--title=-1 is not a flag",
@@ -78,6 +80,35 @@ def test_create_reports_the_selection_before_recording_or_sending(
 ) -> None:
     project = _project(tmp_path / "project", selection)
     state = tmp_path / "state"
+    watch = Watch(Host.CODEX, state, tmp_path, listener_path(), tmp_path / "config")
     with pytest.raises(TjenticError, match=message):
-        create(listener_path(), state, project, {"title": "Fix the login"})
+        create(watch, project, {"title": "Fix the login"})
     assert not (state / "workflows.sqlite3").exists()
+
+
+def test_create_sends_an_azure_credential_only_to_an_approved_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("AZURE_DEVOPS_EXT_PAT", raising=False)
+    # A closed loopback port, so nothing could leave this machine.
+    url = "http://127.0.0.1:9/contoso"
+    project = _project(
+        tmp_path / "project",
+        '[trackers.boards]\nprovider = "azure-devops"\norganization = "contoso"\n'
+        f'project = "Web"\nwork_item_type = "Task"\nurl = "{url}"\n'
+        'create = "allow"\n',
+    )
+    state = tmp_path / "state"
+    watch = Watch(Host.CODEX, state, tmp_path, listener_path(), tmp_path / "config")
+    with pytest.raises(
+        TjenticError, match=re.escape(f"run `tj item allow {url}` once")
+    ):
+        create(watch, project, {"title": "Rotate the key"})
+    approve: list[str | Path] = [listener_path(), "--state", state, "items"]
+    approve += [f"--config={watch.config}", "allow", url]
+    subprocess.run(approve, check=True, capture_output=True)
+    assert f'"{url}"' in (watch.config / "azure.toml").read_text(encoding="utf-8")
+    # Approved, it goes on to the credential and parent checks, which fail here.
+    with pytest.raises(TjenticError, match="Nothing was sent") as raised:
+        create(watch, project, {"title": "Rotate the key"})
+    assert "not an approved" not in str(raised.value)

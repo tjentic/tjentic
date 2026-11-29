@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from tjentic.errors import TjenticError
+from tjentic.watch.native import Watch
 
 _PROPERTIES: dict[str, object] = {
     "title": {"type": "string", "minLength": 1},
@@ -71,7 +72,6 @@ def create_arguments(
     if title is None:
         raise TjenticError("An item needs a title.")
     arguments = [
-        "items",
         "create",
         f"--directory={directory}",
         f"--title={title}",
@@ -94,13 +94,18 @@ def create_arguments(
     return arguments, _text(request, "description") or ""
 
 
-def create(
-    listener: Path, state: Path, directory: Path, request: Mapping[str, object]
-) -> str:
+def create(watch: Watch, directory: Path, request: Mapping[str, object]) -> str:
     """Create the requested item, returning the listener's JSON account of it."""
     arguments, description = create_arguments(directory, request)
     result = subprocess.run(
-        [listener, "--state", state, *arguments],
+        [
+            watch.listener,
+            "--state",
+            watch.state,
+            "items",
+            f"--config={watch.config}",
+            *arguments,
+        ],
         # A pipe, never the caller's stdin: the tool server reads its requests there.
         # Bytes, so Windows does not turn the description's newlines into CRLF.
         input=description.encode("utf-8"),

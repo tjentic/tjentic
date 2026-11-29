@@ -683,6 +683,7 @@ Renovate already opens the marketplace's pin pull requests and stays the fallbac
 
 | Case | Passes when |
 | --- | --- |
+| Identity change | When a plugin's identity changes, as when `agent@tjentic-project`, `rust@tjentic-rust`, `python@tjentic-python` or `learning@tjentic-learning` became `<plugin>@tjentic`, TJ removes the replaced installs and marketplace registrations at every scope, including local-scope records other worktrees left. Claude loads the first record per plugin in `installed_plugins.json`, so a stale record shadows the new one; on 29 Nov 2026 sessions ran an old `agent` plugin that way. |
 | Codex `--remote` ([cli#172](https://github.com/tj-agents/cli/pull/172)) | Same terminal, the draft kept, and the next turn sees a newly installed skill |
 | Live pins A to B | A plugin the marketplace pins moves from A to B in an open session beside an unchanged control plugin |
 | No change | An unchanged marketplace causes no reload and no request beyond the 304s |

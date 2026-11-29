@@ -2,11 +2,21 @@
 
 Keep shared contributor instructions here. The root `CLAUDE.md` imports this file with `@AGENTS.md`.
 
+## Principles
+
+These come from the maintainer and govern every change. Where TJentic doesn't meet one yet, the gap and its next step belong in the [plan](plans/migration/PLAN.md).
+
+- **TJentic controls the agent clients itself.** It is a wrapper, and can grow into a full terminal and harness, around Claude Code and Codex, so it reloads plugins, chooses models and applies project policy whenever it needs to, through interfaces it owns. Don't get that control by reaching into a client through hooks or other workarounds: TJ Agents did, and that is what made it fail. When a client offers TJentic no way to control something, record the gap in the plan instead of working around it.
+- **Full control over both clients.** That is why sessions start with `tj claude` and `tj codex` rather than the clients' own commands. Claude's interactive terminal accepts no outside control, so TJentic drives Claude programmatically and draws the conversation itself.
+- **Nothing is kept current by hand.** TJentic keeps each project's plugin pins up to date and reloads plugins in running sessions whenever it needs to. Nobody edits a pin by hand.
+- **TJentic chooses the lane for delegated work.** It sets the model and effort from its lane assessment, so a lane never depends on an agent remembering the rule.
+- **Agents merge their own pull requests** once the required checks pass. This is the repository's grant of merge authority.
+
+Source: Tommy, 2026-11-29.
+
 ## Migrating from TJ Agents
 
 TJentic will replace TJ Agents. Preserve the value of its research, incidents, tests and working code. TJentic owns managed sessions and injects workflow tools into Claude and Codex. Standards publishers own their rules, and each project chooses which to load.
-
-TJentic controls the agent clients itself. It is a wrapper, and can grow into a full terminal and harness, around Claude Code and Codex, so it reloads plugins, chooses models and applies project policy whenever it needs to, through interfaces it owns. Don't get that control by reaching into a client through hooks or other workarounds: TJ Agents did, and that is what made it fail (Tommy, 2026-11-29). When a client offers TJentic no way to control something, record the gap in the plan instead of working around it.
 
 For migration work, start with the [current checkpoint](plans/migration/PLAN.md#current-checkpoint). Use the capability’s legacy behavior and failures to decide what to keep or redesign. Independent capabilities can proceed in parallel once their shared interfaces are settled. Keep decisions, evidence and the next action in the tracked plan so another contributor can continue from a fresh clone.
 

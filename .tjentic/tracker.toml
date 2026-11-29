@@ -1,0 +1,4 @@
+[trackers.issues]
+provider = "github"
+repository = "tjentic/tjentic"
+create = "allow"

@@ -21,6 +21,14 @@
       }
     },
     {
+      "name": "documentation",
+      "source": {
+        "source": "url",
+        "url": "https://github.com/tjentic/documentation-standards.git",
+        "sha": "563756f0b83a3c047a30e4b9e877344294cd9f89"
+      }
+    },
+    {
       "name": "python",
       "source": {
         "source": "url",

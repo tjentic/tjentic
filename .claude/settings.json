@@ -2,6 +2,7 @@
   "enabledPlugins": {
     "agent@tjentic-project": true,
     "diesel@tjentic-project": true,
+    "documentation@tjentic-project": true,
     "python@tjentic-project": true,
     "rust@tjentic-project": true
   }

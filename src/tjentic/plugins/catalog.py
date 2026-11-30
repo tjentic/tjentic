@@ -186,8 +186,13 @@ class _Manifest:
 
 @dataclass(frozen=True, slots=True)
 class Catalog:
+    """The plugins a project enables, and the pins their marketplaces publish.
+
+    A project names plugins only. `resolved` reads each marketplace's pins from the
+    checkout the host holds, so nothing here records a commit.
+    """
+
     root: Path
-    manifest: Path
     revisions: dict[str, str | None]
     marketplaces: dict[str, Marketplace | None]
     manifests: dict[str, Path]
@@ -200,62 +205,32 @@ class Catalog:
         root: Path,
         enabled: set[str],
         publishers: dict[str, Marketplace],
-        manifests: tuple[Path, ...],
-        read: ReadFile,
     ) -> Catalog | None:
-        # A repository can publish a marketplace independently of its contributor setup.
-        # Only parse its contents when the project actually selects a plugin from it.
-        manifest = None
-        for local_path in manifests:
-            contents = read(local_path)
-            if contents is not None:
-                if any(key.partition("@")[2] not in publishers for key in enabled):
-                    manifest = _Manifest.parse(local_path, contents)
-                break
-        else:
-            if not enabled:
-                return None
+        if not enabled:
+            return None
         revisions: dict[str, str | None] = {}
         markets: dict[str, Marketplace | None] = {}
-        sources = {}
         for identity in sorted(enabled):
             plugin_name, separator, market = identity.partition("@")
             if not separator or not plugin_name or not market or "@" in market:
                 raise TjenticError(f"Expected a native plugin@marketplace: {identity}.")
-            if market in publishers:
-                markets[market] = publishers[market]
-                revisions[identity] = None
-            elif manifest and market == manifest.name:
-                revisions[identity] = manifest.revision(identity)
-                if source := manifest.package_source(identity, root):
-                    sources[identity] = source
-            else:
-                # An enabled ID can refer to a marketplace already known to this host.
-                markets[market] = None
-                revisions[identity] = None
-        return cls(root, local_path, revisions, markets, {}, sources, {})
+            # An enabled ID can refer to a marketplace already known to this host.
+            markets[market] = publishers.get(market)
+            revisions[identity] = None
+        return cls(root, revisions, markets, {}, {}, {})
 
     def resolved(
         self, manifests: Mapping[str, Path], environment: Mapping[str, str]
     ) -> Catalog:
-        """Verify the native Git snapshot for each external project marketplace."""
+        """Verify the native Git snapshot of each marketplace and read its pins."""
         revisions = self.revisions.copy()
         trees = {}
-        sources = self.sources.copy()
-        for identity, package in sources.items():
-            if isinstance(package.location, Path) and package.subdirectory:
-                head = _git(
-                    package.location, environment, "rev-parse", "--verify", "HEAD"
-                )
-                revisions[identity] = head
-                trees[identity] = PackageTree.read(
-                    package.location, head, package.subdirectory, environment
-                )
+        sources = {}
         for name, publisher in self.marketplaces.items():
             manifest = manifests.get(name)
             if manifest is None or not manifest.is_file():
                 raise TjenticError(
-                    f"Missing project marketplace {name}. Run tj plugins update here."
+                    f"Missing marketplace {name}. Run tj plugins update here."
                 )
             checkout = manifest.parents[1]
             if manifest.parent.name == "plugins":

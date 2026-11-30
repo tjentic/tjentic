@@ -48,7 +48,7 @@ def _project(
     plugin: str,
     document: str,
     rule: str,
-    external_market: bool = False,
+    matcher: bool = False,
 ) -> Project:
     publisher = temp / (plugin + "-publisher")
     run(temp, env, "git", "init", "--quiet", str(publisher))
@@ -70,50 +70,31 @@ def _project(
         "type": "command",
         "command": f'python -I "${{CLAUDE_PLUGIN_ROOT}}/read_rule.py" "{document}"',
     }
-    group = {"hooks": [hook], **({"matcher": "startup"} if external_market else {})}
+    group = {"hooks": [hook], **({"matcher": "startup"} if matcher else {})}
     write(
         publisher / "hooks/hooks.json",
         json.dumps({"hooks": {"SessionStart": [group]}}),
     )
     repo = temp / repository
     run(temp, env, "git", "init", "--quiet", str(repo))
-    url = publisher.as_uri()
     case = Project(repo, market, plugin, document, rule)
-    if external_market:
-        # Both native marketplace CLIs accept HTTPS Git sources. Git serves this
-        # synthetic publisher from disk in the disposable user's profile.
-        url = f"https://fixture.example.invalid/{market}.git"
-        run(
-            temp,
-            env,
-            "git",
-            "config",
-            "--global",
-            f"url.{publisher.as_uri()}.insteadOf",
-            url,
-        )
-        # The consumer has only native settings. The publisher hosts its catalog.
-        write(publisher / ".gitattributes", "read_rule.py text eol=crlf\n")
+    # Both native marketplace CLIs accept HTTPS Git sources. Git serves this
+    # synthetic publisher from disk in the disposable user's profile.
+    url = f"https://fixture.example.invalid/{market}.git"
+    run(
+        temp,
+        env,
+        "git",
+        "config",
+        "--global",
+        f"url.{publisher.as_uri()}.insteadOf",
+        url,
+    )
+    # The consumer has only native settings. The publisher hosts its catalog.
+    write(publisher / ".gitattributes", "read_rule.py text eol=crlf\n")
     for host in hosts:
-        host.select(case, publisher, url if external_market else None)
+        host.select(case, publisher, url)
     _commit(publisher, env, "Publish local startup rule")
-    if not external_market:
-        pin = run(publisher, env, "git", "rev-parse", "HEAD").stdout.strip()
-        write(
-            repo / ".claude-plugin/marketplace.json",
-            json.dumps(
-                {
-                    "name": market,
-                    "owner": {"name": "Fixture"},
-                    "plugins": [
-                        {
-                            "name": plugin,
-                            "source": {"source": "url", "url": url, "sha": pin},
-                        }
-                    ],
-                }
-            ),
-        )
     _commit(repo, env, "Select the project plugin")
     return case
 
@@ -144,7 +125,7 @@ def verify_project_switches(
         env,
         hosts,
         repository="letterbox",
-        external_market=True,
+        matcher=True,
         market="studio-tools",
         plugin="house-voice",
         document="notes/house-style.txt",

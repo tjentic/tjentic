@@ -2,12 +2,14 @@ import json
 import stat
 import subprocess
 from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from tjentic.errors import TjenticError
 from tjentic.hosts.host import Host
 from tjentic.plugins.catalog import Catalog, Marketplace, ReadFile, read_file
 from tjentic.plugins.publisher import published_tree
+from tjentic.plugins.replaced import REPLACED_MARKETPLACES, is_replaced
 from tjentic.plugins.startup import (
     Installation,
     StartupError,
@@ -21,6 +23,7 @@ from tjentic.plugins.startup import (
 from tjentic.plugins.tree import TreeError
 
 HOST = Host.CLAUDE
+_REMOVABLE_SCOPES = ("user", "project", "local")
 
 
 def selected(root: Path, directory: Path, read: ReadFile = read_file) -> Catalog | None:
@@ -52,9 +55,7 @@ def selected(root: Path, directory: Path, read: ReadFile = read_file) -> Catalog
             )
     except (AttributeError, KeyError, TypeError, ValueError) as error:
         raise TjenticError(f"Invalid {settings}: {error}") from error
-    return Catalog.project(
-        root, active, markets, (root / ".claude-plugin/marketplace.json",), read
-    )
+    return Catalog.project(root, active, markets)
 
 
 def _plugin_command(
@@ -75,11 +76,54 @@ def _plugin_command(
         )
 
 
+@contextmanager
+def _project_directory(project: Path) -> Iterator[Path]:
+    """Claude finds a local install from the directory it runs in.
+
+    A deleted worktree keeps its install record, so recreate the empty directory for
+    as long as Claude needs it.
+    """
+    created = [path for path in (project, *project.parents) if not path.exists()]
+    project.mkdir(parents=True, exist_ok=True)
+    try:
+        yield project
+    finally:
+        for path in created:
+            with suppress(OSError):
+                path.rmdir()
+
+
+def retire_replaced(root: Path, environment: Mapping[str, str]) -> None:
+    """Remove what the central `tjentic` marketplace replaced, at every scope.
+
+    Claude loads the first install record it finds for a plugin, so a record left by
+    a replaced marketplace would shadow the one that replaces it.
+    """
+    for market in _claude_rows(root, environment, ("marketplace", "list")):
+        # Removing a marketplace also uninstalls its plugins from every project.
+        if market.get("name") in REPLACED_MARKETPLACES:
+            _plugin_command(
+                root, environment, "marketplace", "remove", str(market["name"])
+            )
+    # An install can outlive its marketplace.
+    for row in _claude_rows(root, environment):
+        identity, scope = row.get("id"), row.get("scope")
+        if not isinstance(identity, str) or not is_replaced(identity):
+            continue
+        if scope not in _REMOVABLE_SCOPES:
+            continue
+        project = row.get("projectPath")
+        with _project_directory(
+            Path(project) if isinstance(project, str) else root
+        ) as where:
+            _plugin_command(
+                where, environment, "uninstall", identity, "--scope", str(scope)
+            )
+
+
 def resolve(
     catalog: Catalog, directory: Path, environment: Mapping[str, str], *, refresh: bool
 ) -> Catalog:
-    if not catalog.marketplaces:
-        return catalog.resolved({}, environment)
     if refresh:
         for name, publisher in catalog.marketplaces.items():
             if publisher is None:
@@ -145,10 +189,6 @@ def update(
     def invoke(*args: str) -> None:
         _plugin_command(catalog.root, environment, *args)
 
-    if any(
-        identity.partition("@")[2] not in catalog.marketplaces for identity in stale
-    ):
-        invoke("marketplace", "add", str(catalog.root), "--scope", "local")
     for identity in stale:
         pin = catalog.revisions[identity]
         invoke("install", identity, "--scope", "local")
@@ -181,11 +221,11 @@ def _primary_worktree(directory: Path) -> Path:
 
 
 def _claude_rows(
-    directory: Path, environment: Mapping[str, str]
+    directory: Path, environment: Mapping[str, str], command: Sequence[str] = ("list",)
 ) -> list[dict[str, object]]:
     try:
         result = subprocess.run(
-            [*Host.CLAUDE.command(), "plugin", "list", "--json"],
+            [*Host.CLAUDE.command(), "plugin", *command, "--json"],
             cwd=directory,
             capture_output=True,
             text=True,
@@ -195,13 +235,19 @@ def _claude_rows(
             env=environment,
         )
     except subprocess.TimeoutExpired as error:
-        raise StartupError(f"Claude plugin list timed out in {directory}.") from error
+        raise StartupError(
+            f"Claude plugin {' '.join(command)} timed out in {directory}."
+        ) from error
     if result.returncode:
-        raise StartupError(f"Claude could not list plugins in {directory}.")
+        raise StartupError(
+            f"Claude could not run plugin {' '.join(command)} in {directory}."
+        )
     try:
         return as_rows(json.loads(result.stdout))
     except ValueError as error:
-        raise StartupError("Invalid Claude plugin inventory.") from error
+        raise StartupError(
+            f"Invalid Claude plugin {' '.join(command)} output."
+        ) from error
 
 
 def _claude_installation(

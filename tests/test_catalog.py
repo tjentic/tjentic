@@ -88,7 +88,7 @@ def test_native_project_selects_a_separate_publisher_and_checks_its_source_and_p
     resolved = catalog.resolved({"editorial": manifest}, {})
     assert resolved.revisions == {PLUGIN: revision}
     assert resolved.package_source(PLUGIN) == PackageSource(publisher, "")
-    with pytest.raises(TjenticError, match="Missing project marketplace editorial"):
+    with pytest.raises(TjenticError, match="Missing marketplace editorial"):
         catalog.resolved({}, {})
     git(publisher, "remote", "set-url", "origin", "https://example.org/other.git")
     with pytest.raises(TjenticError, match="different Git source"):
@@ -138,24 +138,64 @@ def test_old_worktree_requires_plugin_from_external_project_marketplace(
         ),
     ],
 )
-def test_in_checkout_catalog_preserves_the_published_plugin_source(
+def test_marketplace_preserves_the_published_plugin_source(
     tmp_path: Path, source: dict[str, str], location: str, subdir: str
 ) -> None:
     (tmp_path / ".claude").mkdir()
     (tmp_path / ".claude/settings.json").write_text(
         json.dumps({"enabledPlugins": {PLUGIN: True}}), encoding="utf-8"
     )
-    manifest = tmp_path / ".claude-plugin/marketplace.json"
-    manifest.parent.mkdir()
+    publisher = tmp_path / "publisher"
+    manifest = publisher / ".claude-plugin/marketplace.json"
+    manifest.parent.mkdir(parents=True)
     manifest.write_text(
         json.dumps(
             {"name": "editorial", "plugins": [{"name": "voice", "source": source}]}
         ),
         encoding="utf-8",
     )
+    git(publisher, "init", "-q")
+    git(publisher, "add", ".")
+    git(publisher, "commit", "-qm", "Publish a plugin")
     catalog = claude.selected(tmp_path, tmp_path)
     assert catalog is not None
-    assert catalog.package_source(PLUGIN) == PackageSource(location, subdir)
+    assert catalog.package_source(PLUGIN) is None
+    resolved = catalog.resolved({"editorial": manifest}, {})
+    assert resolved.package_source(PLUGIN) == PackageSource(location, subdir)
+
+
+def test_selection_ignores_a_marketplace_manifest_in_the_project(
+    editorial: Path,
+) -> None:
+    """A project names plugins only, so a pin in its own files selects nothing."""
+    manifest = editorial / ".claude-plugin/marketplace.json"
+    manifest.parent.mkdir()
+    manifest.write_text(
+        json.dumps(
+            {
+                "name": "editorial",
+                "plugins": [
+                    {
+                        "name": "voice",
+                        "source": {
+                            "source": "url",
+                            "url": SOURCE,
+                            "sha": "1" * 40,
+                        },
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    for select in (claude.selected, codex.selected):
+        catalog = select(editorial, editorial)
+        assert catalog is not None
+        assert catalog.revisions == {
+            "captions@editorial": None,
+            "voice@editorial": None,
+        }
+        assert catalog.sources == {}
 
 
 @pytest.mark.parametrize("host", list(Host))
@@ -189,7 +229,7 @@ def test_project_can_enable_a_marketplace_already_known_to_the_native_host(
     catalog, enabled = checked_selection(project, host, select, {})
     assert enabled == [PLUGIN]
     assert catalog is not None
-    with pytest.raises(TjenticError, match="Missing project marketplace editorial"):
+    with pytest.raises(TjenticError, match="Missing marketplace editorial"):
         catalog.resolved({}, {})
     assert catalog.resolved({"editorial": manifest}, {}).revisions == {
         PLUGIN: git(publisher, "rev-parse", "HEAD")

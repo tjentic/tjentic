@@ -63,7 +63,6 @@ def test_pre_adoption_worktree_stops_at_launch_and_update(
     monkeypatch.chdir(child)
     assert main(["plugins", "update", "--dry-run", "--host", host]) == 1
     assert str(failure.value) in capsys.readouterr().err
-    assert not (checkout / ".claude-plugin").exists()
     assert not _git(checkout, "status", "--porcelain")
 
 
@@ -104,7 +103,7 @@ def test_new_local_default_policy_is_checked_before_it_is_pushed(
         verify(Host.CLAUDE, checkout, {})
 
 
-def test_branch_can_update_a_pin_while_keeping_the_required_selection(
+def test_branch_can_add_a_plugin_while_keeping_the_required_selection(
     adopted: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -112,15 +111,13 @@ def test_branch_can_update_a_pin_while_keeping_the_required_selection(
 ) -> None:
     checkout = tmp_path / "sibling"
     _git(adopted, "worktree", "add", "-q", "--detach", str(checkout))
-    market = checkout / ".claude-plugin/marketplace.json"
-
-    catalog = json.loads(market.read_bytes())
-    catalog["plugins"][0]["source"]["sha"] = "e" * 40
-    market.write_text(json.dumps(catalog), encoding="utf-8")
+    settings = checkout / ".claude/settings.json"
+    selection = json.loads(settings.read_bytes())
+    selection["enabledPlugins"]["archived@editorial"] = True
+    settings.write_text(json.dumps(selection), encoding="utf-8")
     monkeypatch.chdir(checkout)
-    for host in Host:
-        assert main(["plugins", "update", "--dry-run", "--host", host]) == 0
-        assert "e" * 40 in capsys.readouterr().out
+    assert main(["plugins", "update", "--dry-run", "--host", "claude"]) == 0
+    assert "archived@editorial" in capsys.readouterr().out
 
 
 def test_unrelated_project_with_no_policy_can_launch(tmp_path: Path) -> None:

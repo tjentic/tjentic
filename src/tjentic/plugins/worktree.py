@@ -147,7 +147,7 @@ def checked_selection(
             raise TjenticError(
                 f"This checkout is missing {host} contributor plugins selected on "
                 f"{default.branch}: {', '.join(missing)}. Update this branch or "
-                "restore its tracked marketplace and host settings before continuing."
+                "restore its tracked host settings before continuing."
             )
     if catalog is None and (repo.root / ".tjentic" / "standards.toml").is_file():
         raise TjenticError(

@@ -11,6 +11,7 @@ from tjentic.hosts.codex.server import CodexServer, codex_server
 from tjentic.hosts.host import Host
 from tjentic.plugins.catalog import Catalog, Marketplace, ReadFile, read_file
 from tjentic.plugins.publisher import published_tree
+from tjentic.plugins.replaced import REPLACED_MARKETPLACES, is_replaced
 from tjentic.plugins.startup import (
     Installation,
     StartupError,
@@ -60,23 +61,57 @@ def selected(root: Path, directory: Path, read: ReadFile = read_file) -> Catalog
             markets[name] = Marketplace(source, ref, local=kind == "local")
         except (KeyError, TypeError, ValueError) as error:
             raise TjenticError(f"Invalid Codex marketplace {name}: {error}") from error
-    return Catalog.project(
-        root,
-        active,
-        markets,
-        (
-            root / ".agents/plugins/marketplace.json",
-            root / ".claude-plugin/marketplace.json",
-        ),
-        read,
+    return Catalog.project(root, active, markets)
+
+
+def _plugin_command(
+    directory: Path, environment: Mapping[str, str], *args: str
+) -> dict[str, object]:
+    result = subprocess.run(
+        [*HOST.command(), "plugin", *args, "--json"],
+        cwd=directory,
+        env=environment,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
     )
+    if result.returncode:
+        raise TjenticError(
+            f"Codex plugin command failed: {' '.join(args)}. {result.stderr.strip()}"
+        )
+    try:
+        return as_object(json.loads(result.stdout))
+    except ValueError as error:
+        raise TjenticError(
+            f"Invalid Codex plugin {' '.join(args)} output: {error}"
+        ) from error
+
+
+def retire_replaced(root: Path, environment: Mapping[str, str]) -> None:
+    """Remove what the central `tjentic` marketplace replaced.
+
+    Codex keeps one set of installs for the whole profile. It records each install
+    and marketplace in the user's config, which still names an install after its
+    marketplace is gone.
+    """
+    config = HOST.profile(environment) / "config.toml"
+    recorded: dict[str, object] = {}
+    if config.is_file():
+        try:
+            recorded = tomllib.loads(config.read_text(encoding="utf-8"))
+        except ValueError as error:
+            raise TjenticError(f"Invalid {config}: {error}") from error
+    for identity in sorted(filter(is_replaced, as_object(recorded.get("plugins", {})))):
+        _plugin_command(root, environment, "remove", identity)
+    markets = as_object(recorded.get("marketplaces", {}))
+    for name in sorted(REPLACED_MARKETPLACES.intersection(markets)):
+        _plugin_command(root, environment, "marketplace", "remove", name)
 
 
 def resolve(
     catalog: Catalog, directory: Path, environment: Mapping[str, str], *, refresh: bool
 ) -> Catalog:
-    if not catalog.marketplaces:
-        return catalog.resolved({}, environment)
     if refresh:
         for name, publisher in catalog.marketplaces.items():
             if publisher is None:
@@ -167,9 +202,7 @@ def update(
                     "plugin/install",
                     {
                         "marketplacePath": str(
-                            catalog.manifests.get(
-                                identity.partition("@")[2], catalog.manifest
-                            )
+                            catalog.manifests[identity.partition("@")[2]]
                         ),
                         "pluginName": identity.partition("@")[0],
                     },

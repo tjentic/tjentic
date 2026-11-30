@@ -163,7 +163,7 @@ This replaces TJ Agents' `company:design-first` and `company:feature-plan`, and 
 
 Open questions:
 - **Per clone or per organisation.** Selecting `work@tjentic` and `company@tjentic` in every employer clone is repetitive. A user-level setting limited to one organisation's repositories would do it once. It bends the rule that only a repository selects its plugins, so it is Tommy's call. Recommendation: allow it, limited to one organisation.
-- **The settings folder's name.** `.tjentic/` reads as if it meant the organisation or this repository. `.tj/`, named after the command as `.cargo/` is, can only mean the tool.
+- **The settings folder's name: `.tjentic/`** (decided by Tommy, 30 November 2026). It is named after the product. The organisation will have a different name, so the folder can't be mistaken for it.
 - **Enforcement, later.** TJ could refuse to delegate implementation until the task links an approved design. Skipping the design would then be a TJ gap, not something an agent must remember.
 
 Acceptance cases:

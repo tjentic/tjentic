@@ -15,7 +15,7 @@ fn main() -> ExitCode {
             let _ = writeln!(
                 std::io::stderr().lock(),
                 "{}",
-                format!("{error:#}").escape_controls()
+                format!("{error:#}").for_terminal()
             );
             ExitCode::FAILURE
         }
@@ -25,18 +25,41 @@ fn main() -> ExitCode {
 /// Text shown on the developer's terminal, which may quote a file or another program.
 #[ext(StrExt)]
 impl str {
-    /// The text with every control character but the line break escaped, so that quoted text
-    /// can't drive the terminal. No maintained crate escapes them all: `anstream` keeps carriage
-    /// returns, form feeds, `DEL` and C1 controls.
-    fn escape_controls(&self) -> String {
+    /// The text with every control character escaped but tabs and line breaks, `\r\n` included,
+    /// so that quoted text can't drive the terminal. No maintained crate does this: `anstream`
+    /// keeps carriage returns, form feeds and C1 controls, and `uniquote` quotes one value,
+    /// escaping its line breaks too.
+    fn for_terminal(&self) -> String {
         let mut text = String::with_capacity(self.len());
-        for character in self.chars() {
-            if character == '\n' || !character.is_control() {
+        let mut characters = self.chars().peekable();
+        while let Some(character) = characters.next() {
+            let line_break = character == '\r' && characters.peek() == Some(&'\n');
+            if line_break || matches!(character, '\n' | '\t') || !character.is_control() {
                 text.push(character);
             } else {
                 text.extend(character.escape_default());
             }
         }
         text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tabs_and_line_breaks_are_kept() {
+        let text = "a\tb\nc\r\nd";
+
+        assert_eq!(text.for_terminal(), text);
+    }
+
+    #[test]
+    fn every_other_control_character_is_escaped() {
+        assert_eq!(
+            "a\rb\u{1b}[2J\u{7}\u{c}\u{7f}\u{9b}\r".for_terminal(),
+            r"a\rb\u{1b}[2J\u{7}\u{c}\u{7f}\u{9b}\r"
+        );
     }
 }

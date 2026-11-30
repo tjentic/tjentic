@@ -1,24 +1,14 @@
 //! Capability lanes: how much model and effort a delegated piece of work gets.
 
 use enum_map::{Enum, EnumMap};
-use strum::{Display, EnumString, VariantArray};
+use strum::{Display, VariantArray};
 use thiserror::Error;
 
 use super::client::{Client, Effort, EffortError, Family, FamilyError};
 
 /// A capability lane, from L1 (most capable) to L6 (cheapest).
 #[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Hash,
-    Display,
-    EnumString,
-    VariantArray,
-    strum::VariantNames,
-    Enum,
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Display, VariantArray, strum::VariantNames, Enum,
 )]
 pub enum Lane {
     /// Consequential design and evaluations with equally serious consequences.
@@ -48,9 +38,13 @@ pub struct ParseError {
 impl Lane {
     /// Accept a lane's exact name. Any other text is an error, never a default lane.
     pub(crate) fn parse(name: &str) -> Result<Self, ParseError> {
-        name.parse().map_err(|_| ParseError {
-            name: name.to_owned(),
-        })
+        Self::VARIANTS
+            .iter()
+            .copied()
+            .find(|lane| lane.to_string() == name)
+            .ok_or_else(|| ParseError {
+                name: name.to_owned(),
+            })
     }
 }
 

@@ -26,7 +26,7 @@ pub struct LocateError;
 /// Why the user's `config.toml` gives no ladder.
 #[derive(Debug, Error)]
 pub enum LanesError {
-    /// The file exists and cannot be read, or is a symbolic link to a missing file.
+    /// The file exists and cannot be read.
     #[error("cannot read {}", .path.display())]
     Read {
         /// The settings file.
@@ -34,6 +34,18 @@ pub enum LanesError {
         /// Why.
         #[source]
         source: io::Error,
+    },
+    /// The file, its `tjentic` folder or the settings folder is a symbolic link to nothing.
+    #[error(
+        "cannot read {}: {} is a symbolic link to a missing target",
+        .path.display(),
+        .link.display()
+    )]
+    Link {
+        /// The settings file.
+        path: PathBuf,
+        /// The link whose target is missing.
+        link: PathBuf,
     },
     /// The file is not TOML, or `[lanes]` does not hold tables of `model` and `effort`.
     #[error("cannot parse the lanes in {}", .path.display())]
@@ -59,8 +71,8 @@ pub enum LanesError {
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum TableError {
     /// The table names a client TJ doesn't drive.
-    #[error(transparent)]
-    Client(client::ParseError),
+    #[error("invalid client table")]
+    Client(#[source] client::ParseError),
     /// The table names no lane.
     #[error("cannot override a {client} lane")]
     Lane {
@@ -71,8 +83,8 @@ pub enum TableError {
         source: lane::ParseError,
     },
     /// The lane's model or effort is refused.
-    #[error(transparent)]
-    Override(OverrideError),
+    #[error("invalid lane table")]
+    Override(#[source] OverrideError),
 }
 
 /// The parts of the file read here. Its other tables belong to other features.
@@ -142,12 +154,24 @@ impl File {
     }
 
     /// The default ladder with this file's overrides. A missing file gives the defaults, but a
-    /// symbolic link to a missing file is refused.
+    /// symbolic link to a missing target in its place, or in place of its `tjentic` folder or the
+    /// settings folder, is refused.
     pub fn ladder(&self) -> Result<Ladder, LanesError> {
         let text = match fs::read_to_string(&self.0) {
             Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound && !self.0.is_symlink() => {
-                return Ok(Ladder::default());
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return match self
+                    .0
+                    .ancestors()
+                    .take(3)
+                    .find(|path| path.is_symlink() && !path.exists())
+                {
+                    None => Ok(Ladder::default()),
+                    Some(link) => Err(LanesError::Link {
+                        path: self.0.clone(),
+                        link: link.to_owned(),
+                    }),
+                };
             }
             Err(source) => {
                 return Err(LanesError::Read {

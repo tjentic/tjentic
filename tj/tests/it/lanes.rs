@@ -241,22 +241,40 @@ fn an_empty_or_relative_settings_variable_falls_back_to_the_folder_under_home() 
 
 #[cfg(unix)]
 #[test]
-fn a_settings_file_linked_to_a_missing_file_is_refused_by_name() {
+fn a_link_to_a_missing_target_on_the_way_to_the_file_is_refused_by_name() {
+    for depth in 0..3 {
+        let profile = Profile::new();
+        let file = profile.folder().join("tjentic").join("config.toml");
+        let link = file.ancestors().nth(depth).unwrap();
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(profile.home.path().join("missing"), link).unwrap();
+
+        let output = profile.run(profile.folder());
+
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{error}");
+        assert!(output.stdout.is_empty(), "{error}");
+        assert!(
+            error.contains(&format!(
+                "cannot read {}: {} is a symbolic link to a missing target",
+                file.display(),
+                link.display()
+            )),
+            "{error}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_settings_folder_without_the_file_gives_the_defaults() {
     let profile = Profile::new();
-    let directory = profile.folder().join("tjentic");
-    fs::create_dir_all(&directory).unwrap();
-    let file = directory.join("config.toml");
-    std::os::unix::fs::symlink(directory.join("missing.toml"), &file).unwrap();
+    let target = profile.home.path().join("elsewhere");
+    fs::create_dir_all(&target).unwrap();
+    fs::create_dir_all(profile.folder()).unwrap();
+    std::os::unix::fs::symlink(&target, profile.folder().join("tjentic")).unwrap();
 
-    let output = profile.run(profile.folder());
-
-    let error = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success(), "{error}");
-    assert!(output.stdout.is_empty(), "{error}");
-    assert!(
-        error.contains(&format!("cannot read {}", file.display())),
-        "{error}"
-    );
+    assert_eq!(profile.table(profile.folder()), DEFAULTS);
 }
 
 #[test]
@@ -265,7 +283,7 @@ fn control_characters_from_the_file_never_reach_the_terminal() {
         // An unknown key, which the TOML library quotes as it decodes it.
         "[lanes.codex.L3]\n\"a\\u001b[2Jb\\u0007\\rc\\fd\\u007fe\\u009b31m\" = 1\n",
         // Raw control characters, which the TOML library quotes in its excerpt of the file.
-        "[lanes.codex.L3]\nmodel = \"so\u{1b}[2Jl\u{7}\u{8}\"\n",
+        "[lanes.codex.L3]\nmodel = \"so\u{1b}[2Jl\u{7}\u{8}\r\"\n",
     ] {
         let profile = Profile::new();
         let file = profile.write(SETTINGS, text);
@@ -277,6 +295,30 @@ fn control_characters_from_the_file_never_reach_the_terminal() {
         assert!(error.contains(&file.display().to_string()), "{error}");
         assert!(
             !error.chars().any(|c| c.is_control() && c != '\n'),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn line_endings_and_tabs_in_the_file_are_printed_as_they_are() {
+    for (text, kept) in [
+        (
+            "[lanes.codex.L3]\r\ntier = \"sol\"\r\n",
+            "tier = \"sol\"\r\n",
+        ),
+        ("[lanes.codex.L3]\n\ttier = \"sol\"\n", "\ttier = \"sol\"\n"),
+    ] {
+        let profile = Profile::new();
+        profile.write(SETTINGS, text);
+
+        let output = profile.run(profile.folder());
+
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(!output.status.success(), "{error}");
+        assert!(error.contains(kept), "{error:?}");
+        assert!(
+            !error.contains(r"\r") && !error.contains(r"\t"),
             "{error:?}"
         );
     }

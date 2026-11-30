@@ -1,24 +1,14 @@
 //! The clients TJ drives, and the model families and efforts each one is asked for.
 
 use enum_map::Enum;
-use strum::{Display, EnumString, VariantArray};
+use strum::{Display, VariantArray};
 use thiserror::Error;
 
 use super::lane::{Lane, Setting};
 
 /// A client TJ drives. Its name is its key in settings and in TJ's output.
 #[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Hash,
-    Display,
-    EnumString,
-    VariantArray,
-    strum::VariantNames,
-    Enum,
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Display, VariantArray, strum::VariantNames, Enum,
 )]
 #[strum(serialize_all = "lowercase")]
 pub enum Client {
@@ -41,9 +31,13 @@ pub struct ParseError {
 impl Client {
     /// Accept a client's exact name. Any other text is an error, never a default client.
     pub(crate) fn parse(name: &str) -> Result<Self, ParseError> {
-        name.parse().map_err(|_| ParseError {
-            name: name.to_owned(),
-        })
+        Self::VARIANTS
+            .iter()
+            .copied()
+            .find(|client| client.to_string() == name)
+            .ok_or_else(|| ParseError {
+                name: name.to_owned(),
+            })
     }
 
     /// What a lane gets on this client when no setting overrides it.
@@ -76,7 +70,7 @@ impl Client {
 }
 
 /// A model family, offered by one client. It names no release: the family's newest is meant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Display, EnumString, VariantArray)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Display, VariantArray)]
 #[strum(serialize_all = "lowercase")]
 pub enum Family {
     /// Claude Opus.
@@ -111,9 +105,9 @@ pub struct FamilyError {
 impl Family {
     /// Accept the exact name of one of the client's families.
     pub(crate) fn parse(name: &str, client: Client) -> Result<Self, FamilyError> {
-        name.parse()
-            .ok()
-            .filter(|family: &Self| family.client() == client)
+        client
+            .families()
+            .find(|family| family.to_string() == name)
             .ok_or_else(|| FamilyError {
                 client,
                 name: name.to_owned(),

@@ -442,8 +442,8 @@ Both drivers implement `Driver`. The session loop never asks which client it has
 | Start | `codex app-server --listen unix://…`, then `codex --remote` through the relay ✔ | `claude -p --input-format stream-json --output-format stream-json --verbose --permission-prompt-tool stdio`, then `initialize` ✔ | `claude` with launch flags |
 | Standards | `developerInstructions` on the terminal's `thread/start`, kept across a resume ✔ | `initialize.appendSystemPrompt` ✔ | `--append-system-prompt` |
 | Later standards | `thread/inject_items` with role `developer` ✔ | A context block on the next user message TJ sends | No control point |
-| Plugins | `plugin/install` from TJ's copy of the marketplace ✔ | `--plugin-dir` on a directory TJ owns ✔ | `--plugin-dir` |
-| Reload | `plugin/install` again, then `skills/list` with `forceReload` ✔ | Update the directory in place, then `reload_plugins` ✔ | No control point ✔ |
+| Plugins | TJ's runtime writes each pinned tree into Codex's plugin folder, and each thread enables its repository's plugins in the `config` of `thread/start`, `thread/resume` and `thread/fork` ✔ ([Codex plugins](#32-codex-driver)) | `--plugin-dir` on a directory TJ owns ✔ | `--plugin-dir` |
+| Reload | The runtime replaces the plugin's folder, then `skills/list` with `forceReload` ✔ | Update the directory in place, then `reload_plugins` ✔ | No control point ✔ |
 | TJ's tools | `dynamicTools`, kept across a resume ✔; calls arrive as `item/tool/call` ✔ | An SDK MCP server: `sdkMcpServers`, calls as `mcp_message` ✔ | `--mcp-config` naming `tj mcp` |
 | Lane of a subagent | `thread/start` with the lane's model, and `turn/start` or `thread/settings/update` with its effort ✔ | `--model` and `--effort` on the subagent's own process, or `set_model` and `apply_flag_settings` ✔ | Through TJ's delegate tools only |
 | Interrupt | `turn/interrupt` | `interrupt` ✔ | — |
@@ -475,11 +475,31 @@ TJ's store records which tool set it gave each thread, so it knows which case ap
 
 Only the `codex` adapter sees these types; it converts them into domain values at the edge.
 
-**Live updates.** For each changed plugin, the driver:
+**Plugins.** Codex's `plugin/install` is global: it writes `[plugins."<plugin>@<marketplace>"] enabled = true` into `$CODEX_HOME/config.toml` and copies the plugin to `$CODEX_HOME/plugins/cache/<marketplace>/<plugin>/<version>/` ✔. Every Codex on your machine reads that file, so one repository's plugin would load in every other repository and in plain `codex`, and two sessions installing at once would both write it. So TJ doesn't use it.
 
-1. Runs `plugin/install` again from TJ's copy of the marketplace. This refreshed an installed plugin ✔, while `plugin/reconcile` returned `changedPlugins: []` in every test ✔.
-2. Sends `skills/list` with `forceReload: true`.
-3. Puts changed convention text in with `thread/inject_items`.
+| Mechanism | One repository's plugins only | Writes Codex's `config.toml` | Sessions at once | Relies on |
+| --- | --- | --- | --- | --- |
+| `plugin/install`, then `disabledPluginIds` on every thread for every plugin the repository doesn't select | Only while TJ lists every other installed plugin as disabled on every thread, and never in plain `codex` | Yes ✔ | Each session installs into the one file | A documented app-server method |
+| **The runtime writes each pinned tree into Codex's plugin folder, and each thread enables its repository's plugins in its `config` (chosen)** | By construction: a thread sees only what TJ enabled for it ✔ | No ✔ | One writer, the runtime, which runs once per machine ([its lifecycle](#starting-and-stopping-the-runtime)) | Codex's plugin folder layout, which Codex doesn't document. Native CI checks it on every Codex upgrade. |
+| A `CODEX_HOME` per session | Yes | Only TJ's copy | No sharing | Loses your sign-in, history and `codex resume` list across sessions |
+
+What the chosen mechanism rests on, each checked on 30 Nov 2026:
+
+- `thread/start` with `config: {"plugins": {"p@m": {"enabled": true}}}` loaded a plugin whose folder was written by hand, with no entry in `config.toml` ✔. A thread without it in the same app-server didn't see the plugin ✔.
+- The same setting on the app-server's command line (`-c 'plugins."p@m".enabled=true'`) loaded nothing ✔, so the setting goes on each thread.
+- A thread's `config` isn't kept across a resume in a new app-server: resumed without it, the plugin dropped out of the next request's skill list; resumed with it, the plugin came back at the folder's current content ✔. So TJ passes it on every `thread/start`, `thread/resume` and `thread/fork`, the driver's and the terminal's alike.
+- With two folders under one plugin, Codex loaded only one of them, the newer ✔. So TJ keeps exactly one folder per plugin, named for the pinned commit, and replaces it whole: the new tree is written in a staging folder outside the plugin's folder, then swapped in.
+- `disabledPluginIds` works too: on `turn/start` or `thread/settings/update` it hid a plugin from that thread alone, and Codex sent a fresh skill list without it ✔. TJ keeps it in reserve; it isn't needed when TJ enables plugins per thread.
+
+Still to check, in [step 3](#63-step-3-codex-driver-and-relay): whether an app-server started in a repository whose `.codex/config.toml` enables `<plugin>@tjentic` from the Git marketplace installs its own copy into the same folder. If it does, TJ overrides those entries on each thread, and [decision D3](#decisions-before-building) weighs it.
+
+**Live updates.** For each changed plugin:
+
+1. The runtime replaces the plugin's folder with the new revision's tree, once for every session. Editing the folder changed nothing in a running thread until the next step ✔.
+2. The driver sends `skills/list` with `forceReload: true`. The next turn listed the new skill description ✔.
+3. The driver puts changed convention text in with `thread/inject_items`.
+
+Running `plugin/install` again also refreshed an installed plugin ✔, and `plugin/reconcile` returned `changedPlugins: []` in every test ✔; TJ uses neither.
 
 Codex sends the model only each skill's name, description and path; the model reads a skill's body when it uses it ✔. That is why convention text goes in through `inject_items`.
 
@@ -559,7 +579,7 @@ sequenceDiagram
     M-->>R: 200 with the new pins
     R->>R: download and unpack each changed revision
     R->>S: plugin p is now at B
-    S->>C: Codex: plugin/install, skills/list, inject_items
+    S->>C: Codex: skills/list with forceReload, inject_items
     S->>C: Claude: replace the directory, reload_plugins
     C-->>S: the next turn sees B
 ```
@@ -582,7 +602,7 @@ sequenceDiagram
 | Where selections live | **Agreed 29 Nov 2026 by Tommy.** A plugin loads only in a repository that selects it, never across every repository from a user-level setting: "a rust project should only load rust standards… since its part of the repo". A selection is plugin names in the repository's committed files, or in its own Git-excluded personal layer `.git/tjentic/`, which every worktree of that clone shares. `~/.config/tjentic` never selects plugins; it holds only settings such as lanes. The cost: a personal selection doesn't survive a fresh clone, so you select it again on a new machine. |
 | Stated cost | A project can't hold an older version by itself, and an old commit loads today's plugins. If a project ever needs to hold back, it gets an override then. |
 | At launch | A session loads the marketplace's pinned revisions from TJ's own copies and fetches a missing one itself. When GitHub is unreachable it uses the marketplace commit TJ last read, which the store keeps. Nothing waits for `tj plugins update`, which goes. |
-| Copies | TJ keeps its own copy of the marketplace at the commit it last read, which Codex installs from, and the `revisions` adapter downloads GitHub's tarball of each pinned plugin commit once and unpacks it under `$XDG_STATE_HOME/tjentic/revisions/`. Writing the pinned tree directly took seconds where the clients' own installers took minutes ([agent#197 at `9c01819`](https://github.com/tj-agents/agent/commit/9c018197c0a6eb421bdac7319d69252da6ed11e4)). |
+| Copies | The `revisions` adapter downloads GitHub's tarball of each pinned plugin commit once and unpacks it under `$XDG_STATE_HOME/tjentic/revisions/`, which Claude's `--plugin-dir` reads. For Codex the runtime also writes the tree into Codex's plugin folder ([Codex plugins](#32-codex-driver)). Only the runtime writes either. Writing the pinned tree directly took seconds where the clients' own installers took minutes ([agent#197 at `9c01819`](https://github.com/tj-agents/agent/commit/9c018197c0a6eb421bdac7319d69252da6ed11e4)). |
 | When | A driver applies a reload between turns, never while you type: the relay never touches the composer, so an unsent draft survives. This keeps the rule of TJ Agents' [update gate](https://github.com/tj-agents/cli/blob/7d650f875704613e5296f35af9c7c680752ec85b/src/run/update/gate.rs) without its guesswork, because the driver sees turns directly. |
 
 The targets, which the [live-update step](#64-step-4-live-updates-and-pins) measures:
@@ -663,7 +683,8 @@ Each check ran on 29 Nov 2026 against the installed Claude Code 2.1.332 and Code
 | Codex transport | `--listen` takes `stdio://`, `unix://`, `unix://PATH`, `ws://IP:PORT` and `off`. `--remote` takes `ws://`, `wss://` and `unix://`. The Unix socket answers with an HTTP 101 WebSocket upgrade. A second connection sees a thread's events after `thread/resume`. |
 | Codex relay | A 62-line prototype relay added `dynamicTools` and `developerInstructions` to the terminal's `thread/start`, answered its own tool without forwarding, and sent its own `inject_items` and `turn/start`, which the terminal displayed. |
 | Codex resume | A thread started with a dynamic tool and developer instructions ran one turn. After its app-server exited, a new app-server resumed it with no tools in `thread/resume`. The next request still carried both, and the model's call reached the resuming client as `item/tool/call`. |
-| Codex reload | A plain skill folder change sent `skills/changed` within milliseconds and the next turn listed it. A plugin change sent nothing until `plugin/install` ran again. |
+| Codex reload | A plain skill folder change sent `skills/changed` within milliseconds and the next turn listed it. A plugin change sent nothing until `plugin/install` ran again. On 30 Nov, a plugin folder edited in place changed the next request's skill description only after `skills/list` with `forceReload: true`. |
+| Codex plugins | 30 Nov 2026, two plugins in a local Git marketplace. `plugin/install` added `[plugins."p1@tjt"] enabled = true` to `config.toml` and a folder under `plugins/cache/tjt/p1/1.0.0/`. `disabledPluginIds` on a first `turn/start` left the plugin out of that thread, while a second thread in the same app-server listed it. A hand-written folder loaded through `thread/start`'s `config`, not through `-c` on the app-server, and dropped out after a resume without `config`. Of two folders under one plugin, the newer loaded. |
 | Codex instructions and lanes | `developerInstructions` and `inject_items` reached the next request in the given role. `thread/settings/update` changed the next request's model and `reasoning.effort`. `--disable multi_agent` removed the v1 tools; the v2 `collaboration` tools need `--disable multi_agent_v2`. |
 | Codex attach before a first turn | `thread/resume` answers "no rollout found". An `inject_items` right after `thread/start` creates the rollout, after which the terminal attached with the thread's tools. The relay makes this unnecessary. |
 | Codex subagent views | Covered in [opening a subagent](#36-opening-a-subagent); the loopback log showed each typed message only in the subagent's requests. |
@@ -753,7 +774,7 @@ Tommy's choices in the [TJ Agents move-over list](https://claude.ai/artifact/QPx
 | Notice delivery | `listener/src/domain/delivery.rs`, `listener/src/hosts/*/watch.rs` | **Redesigned** as `message`, delivered by drivers |
 | HTTP through `ureq` | `listener/Cargo.toml`, `azure.rs` | **Replaced** by `reqwest` when the adapter moves |
 | Launcher and host adapters | `src/tjentic/sessions/`, `src/tjentic/hosts/` | **Rewritten** as the two drivers; Python removed at cutover |
-| Plugin selection and install | `src/tjentic/plugins/`, `hosts/*/plugins.py` | **Redesigned** as `plugin`: it reads the marketplace's pins. TJ no longer writes the clients' shared plugin registries, which is what let a stale worktree record shadow a new pin. |
+| Plugin selection and install | `src/tjentic/plugins/`, `hosts/*/plugins.py` | **Redesigned** as `plugin`: it reads the marketplace's pins. TJ no longer writes the clients' shared plugin registries, Claude's `installed_plugins.json` or Codex's `config.toml`, which is what let a stale worktree record shadow a new pin. It writes plugin files only: its own revision folders, and Codex's plugin folder. |
 | Per-project pins, `tj plugins update` and the `tjentic-project` directory marketplace | `src/tjentic/plugins/`, `hosts/*/plugins.py` | **Dropped**: the marketplace holds every pin, and plugins are `<plugin>@tjentic`, not `<plugin>@tjentic-project`. A project names plugins and holds no pin ([live updates](#34-live-updates-and-pins)). |
 | Start-up registration check | `src/tjentic/plugins/startup.py` | **Dropped** with the SessionStart hooks |
 | Lane table and assessment | `src/tjentic/workflows/lanes.py` | **Redesigned** as `lane`; the `lane_decisions` table kept, and `lanes.toml` becomes the `[lanes]` table of the user's `config.toml` |
@@ -842,6 +863,7 @@ Add the `client`, `lane`, `plugin` (a project's plugin names, not pins), `standa
 | Standards once | The first request carries each selected publisher's text once, and an unselected control repository gets none |
 | Tools | `create_item` and `watch_pull_request` round-trip from the terminal; the terminal never sees TJ's tool calls |
 | Main thread | The relay adds TJ's tools to the main thread and not to the hidden title thread |
+| One repository's plugins | Two sessions in two repositories with different selections share one `CODEX_HOME`. Each thread's first request lists only its own repository's plugins, a plain `codex` started afterwards lists none of them, and `config.toml` is unchanged byte for byte |
 | Resumed thread | A thread TJ started keeps TJ's tools after a resume in a new app-server, and a Codex session from before cutover, resumed by `tj codex`, has TJ's tools through `tj mcp` |
 | Recovery | The six steps of the [native recovery harness](../../plans/migration/STORE.md#installed-acceptance) pass for Codex |
 | Close | Closing the tab ends the launch and the app-server's process group |

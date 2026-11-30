@@ -31,7 +31,7 @@ Carry forward the Codex `--remote` acceptance case, which passed on Windows and 
 
 | | Codex | Claude |
 | --- | --- | --- |
-| Plugins | Install the marketplace's pins through the app-server (`plugin/install`), and refresh a running session by running `plugin/install` again, then `skills/list` with `forceReload` ✔. `plugin/reconcile` reported no change in every test ✔. | Pass `--plugin-dir` from a directory TJ owns, which loads without the shared registry ✔. Update it in place and send `reload_plugins` ✔. |
+| Plugins | `plugin/install` writes the user's global `config.toml` ✔, so TJ doesn't use it. TJ's runtime writes each pinned tree into Codex's plugin folder, each thread enables its repository's plugins in the `config` of `thread/start`, `thread/resume` and `thread/fork` ✔, and `skills/list` with `forceReload` refreshes a running thread ✔ ([core design](../../docs/architecture/README.md#32-codex-driver)). `plugin/reconcile` reported no change in every test ✔. | Pass `--plugin-dir` from a directory TJ owns, which loads without the shared registry ✔. Update it in place and send `reload_plugins` ✔. |
 | Standards | `developerInstructions` at thread start ✔; later changes through `thread/inject_items`. | `appendSystemPrompt`; later changes in a context block on the next turn TJ sends. |
 | Lanes | `thread/settings/update` ✔. Native spawning needs both `--disable multi_agent` and `--disable multi_agent_v2` ✔, and TJ's `delegate` tool starts the child thread on its lane. | TJ's `delegate` starts each subagent as its own headless `claude -p` on its lane, because stream-json can't message a running native subagent ✔; `Agent` and `Workflow` are disallowed. The native route can set a lane but nothing more: an `ask` rule for `Agent` sends every call to `can_use_tool`, and `updatedInput` put the child on Haiku at low effort when the model asked for Opus ✔. Without the rule, Agent calls bypass TJ ✔. |
 | TJ tools | `dynamicTools`. Each call goes to every connection subscribed to the thread, and the first answer wins ✔, so TJ relays the terminal and answers its own tools. | An SDK MCP server or `--mcp-config`. |
@@ -48,6 +48,7 @@ Carry forward the Codex `--remote` acceptance case, which passed on Windows and 
 - Codex can't approve a native `spawnAgent` before the child starts.
 - Codex fixes dynamic tools at thread start. Attaching the terminal to a TJ-started thread before its first turn fails with "no rollout found" ✔; a `thread/inject_items` right after `thread/start` works around it ✔, and the relay makes it unnecessary. A thread TJ starts can't be marked as a child, so it doesn't appear in the terminal's own subagent cycle ✔; `tj open` gives it a view of its own. `thread/resume` takes no tools, but a thread keeps those it started with ✔; a thread TJ didn't start with its tools gets them through `tj mcp`.
 - The app-server is experimental. Generate TJ's types from the pinned version's schema and rerun native CI on every client upgrade. CI still pins Claude 2.1.296.
+- Codex has no per-session way to install a plugin: `plugin/install` writes the user's global `config.toml` ✔. TJ writes the plugin folder itself and enables plugins per thread ✔, which relies on Codex's undocumented folder layout; native CI checks it on every Codex upgrade.
 
 ### Core rebuild
 

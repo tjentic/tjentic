@@ -20,12 +20,12 @@ The [handoff assessment](https://github.com/tjentic/tjentic/pull/8) and [termina
 [Design and acceptance cases](../../docs/architecture/README.md#step-2a-lanes-and-clients).
 
 - **Passed** on Arch Linux with Rust 1.100: `cargo fmt --all --check`, Clippy with `-D warnings` and `cargo test --locked --all-features` (125 library, 2 binary and 105 integration tests). `tj-listener lanes`, run in a scratch profile, applied an override to one lane and refused a release name and another client's family.
-- **Failed on the way:** Clippy's `module_name_repetitions` refused the designed name `lane::UnknownLane`, so it is `lane::ParseError`, beside `client::ParseError`. An independent review before the pull request found that `lanes` panicked on a closed pipe, that a model could hold control characters, that `[lanes.gemini]` with no lane was silently accepted, that ladders with the same settings could compare unequal, that Windows paths mixed separators and that no test covered an unreadable file. All are fixed.
-- **Decided (Tommy, 30 November 2026):** a lane names a model family only, and TJ always uses the newest release of it. No release or version can be named or pinned, and there is no `tier` setting. Source: Tommy, 2026-11-30.
+- **Failed on the way:** Clippy's `module_name_repetitions` refused the designed name `lane::UnknownLane`, so it is `lane::ParseError`, beside `client::ParseError`. The implementing session's own check found that `[lanes.gemini]` with no lane was silently accepted and that ladders with the same settings could compare unequal. An independent review before the pull request found that `lanes` panicked on a closed pipe, that a model could hold control characters, that Windows paths mixed separators and that no test covered an unreadable file. A second review pass found that `lanes` still panicked when standard error was closed too. All are fixed.
+- **Decided (Tommy, 30 November 2026):** a lane names a model family only, and TJ always uses the newest release of it. No release or version can be named or pinned, and there is no `tier` setting.
 - **Removed:** nothing.
-- **Not yet run:** the Python checks, and CI, which uses the pinned Rust 1.95 and covers Windows.
+- **Not run locally:** the Python checks, the pinned Rust 1.95 and Windows. CI runs them on [PR #38](https://github.com/tjentic/tjentic/pull/38), which holds their results.
 - **Not yet reviewed** by Tommy.
-- **Next action:** Tommy reviews the step 2a pull request and says when to merge it. Then build step 2b.
+- **Next action:** Tommy reviews [PR #38](https://github.com/tjentic/tjentic/pull/38) and says when to merge it. Then build step 2b.
 
 | Gap left by step 2a | Closes in |
 | --- | --- |
@@ -34,7 +34,8 @@ The [handoff assessment](https://github.com/tjentic/tjentic/pull/8) and [termina
 | Python's `folders.config` accepts a relative `XDG_CONFIG_HOME` or `APPDATA`, which `tj-listener` ignores | Step 8, cutover |
 | Nothing yet resolves a model family to a release | Steps 3 and 6, each with its driver |
 | An effort is only checked for its shape, so a typo such as `effort = "hihg"` is accepted, where the Python `tj` refused it. A model typo is refused, because the families are a closed set. | Steps 3 and 6, which refuse at launch a lane the client doesn't offer |
-| `describe`, behind the `worktree` command, panics on a closed pipe as `lanes` did, and the other commands that print with `println!` can too | No step yet: a follow-up |
+| `describe`, behind the `worktree` command, panics on a closed pipe as `lanes` did, and the other commands that print with `println!` or `eprintln!` can too | No step yet: a follow-up |
+| The TOML library prints an unknown key inside a lane table unescaped, so a key such as `"a\u001bb"` reaches the terminal with a raw escape character | No step yet: a follow-up |
 | `Client` doesn't yet answer a client's executable or profile variable | Steps 3 and 6, each with the driver that uses them |
 | No crate such as `strum` lists or parses the enums, because step 2a's design allows no new crate, so a variant left out of `Client::ALL`, `Family::ALL` or `Lane::ALL` still compiles | No step yet |
 

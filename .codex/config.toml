@@ -17,3 +17,15 @@ enabled = true
 
 [plugins."documentation@tjentic"]
 enabled = true
+
+[plugins."dev@tjentic"]
+enabled = true
+
+[plugins."github@tjentic"]
+enabled = true
+
+[plugins."github-actions@tjentic"]
+enabled = true
+
+[plugins."learning@tjentic"]
+enabled = true

@@ -12,6 +12,10 @@
     "diesel@tjentic": true,
     "python@tjentic": true,
     "rust@tjentic": true,
-    "documentation@tjentic": true
+    "documentation@tjentic": true,
+    "dev@tjentic": true,
+    "github@tjentic": true,
+    "github-actions@tjentic": true,
+    "learning@tjentic": true
   }
 }

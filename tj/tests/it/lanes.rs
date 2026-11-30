@@ -1,0 +1,227 @@
+//! `tj-listener lanes` against a real `config.toml` in a scratch user profile.
+
+use std::{
+    ffi::OsStr,
+    fs,
+    path::PathBuf,
+    process::{Command, Output},
+};
+
+use tempfile::TempDir;
+
+/// The folder under home that the settings variable names.
+const SETTINGS: &str = "settings";
+
+/// Where the settings folder is under home when no variable names one.
+const UNDER_HOME: &str = if cfg!(windows) {
+    "AppData/Roaming"
+} else {
+    ".config"
+};
+
+const DEFAULTS: &str = "\
+lane  client  model   effort
+L1    claude  opus    xhigh
+L1    codex   astra   xhigh
+L2    claude  opus    xhigh
+L2    codex   sol     xhigh
+L3    claude  opus    high
+L3    codex   sol     high
+L4    claude  sonnet  high
+L4    codex   terra   high
+L5    claude  sonnet  medium
+L5    codex   luna    high
+L6    claude  sonnet  low
+L6    codex   luna    medium
+";
+
+/// A scratch user profile, so that a run reads nothing of the real one.
+struct Profile {
+    home: TempDir,
+}
+
+impl Profile {
+    fn new() -> Self {
+        Self {
+            home: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    /// The settings folder the variable usually names.
+    fn folder(&self) -> PathBuf {
+        self.home.path().join(SETTINGS)
+    }
+
+    /// Write `tjentic/config.toml` in a folder under home.
+    fn write(&self, folder: &str, text: &str) -> PathBuf {
+        let directory = self.home.path().join(folder).join("tjentic");
+        fs::create_dir_all(&directory).unwrap();
+        let file = directory.join("config.toml");
+        fs::write(&file, text).unwrap();
+        file
+    }
+
+    /// `lanes` in the profile, with the settings variable set to `variable`.
+    fn command(&self, variable: impl AsRef<OsStr>) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tj-listener"));
+        command
+            .arg("lanes")
+            .current_dir(self.home.path())
+            .env("HOME", self.home.path())
+            .env("USERPROFILE", self.home.path())
+            .env("XDG_CONFIG_HOME", variable.as_ref())
+            .env("APPDATA", variable.as_ref());
+        command
+    }
+
+    fn run(&self, variable: impl AsRef<OsStr>) -> Output {
+        self.command(variable).output().unwrap()
+    }
+
+    /// The table a successful run prints.
+    fn table(&self, variable: impl AsRef<OsStr>) -> String {
+        let output = self.run(variable);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    }
+}
+
+#[test]
+fn without_a_settings_file_the_default_ladder_is_printed() {
+    let profile = Profile::new();
+
+    assert_eq!(profile.table(profile.folder()), DEFAULTS);
+}
+
+#[test]
+fn an_override_in_the_file_changes_only_that_lane_on_that_client() {
+    let profile = Profile::new();
+    profile.write(SETTINGS, "[lanes.codex.L3]\nmodel = \"terra\"\n");
+
+    let expected = DEFAULTS.replace("L3    codex   sol     high", "L3    codex   terra   high");
+
+    assert_eq!(profile.table(profile.folder()), expected);
+}
+
+#[test]
+fn settings_of_other_features_are_ignored() {
+    let profile = Profile::new();
+    profile.write(
+        SETTINGS,
+        "merge = \"people\"\n[tracker]\ndefault = \"issues\"\n",
+    );
+
+    assert_eq!(profile.table(profile.folder()), DEFAULTS);
+}
+
+#[test]
+fn a_bad_lanes_table_is_refused_naming_the_file_and_what_is_wrong() {
+    for (text, named) in [
+        (
+            "[lanes.codex.L7]\nmodel = \"sol\"\n",
+            &["codex lane", r#"unknown lane "L7""#][..],
+        ),
+        (
+            "[lanes.codex.L3]\nmodel = \"\"\n",
+            &[
+                "model of codex lane L3",
+                r#""" is not a codex model family"#,
+            ],
+        ),
+        (
+            "[lanes.codex.L3]\nmodel = \"gpt-6.1-sol\"\n",
+            &[
+                "model of codex lane L3",
+                r#""gpt-6.1-sol" is not a codex model family: expected one of astra, sol, terra, luna"#,
+            ],
+        ),
+        (
+            "[lanes.claude.L2]\nmodel = \"sol\"\n",
+            &[
+                "model of claude lane L2",
+                r#""sol" is not a claude model family: expected one of opus, sonnet, haiku, fable"#,
+            ],
+        ),
+        (
+            "[lanes.claude.L4]\neffort = \"\"\n",
+            &["effort of claude lane L4", "the effort is empty"],
+        ),
+        (
+            "[lanes.gemini.L1]\nmodel = \"pro\"\n",
+            &[r#"unknown client "gemini""#],
+        ),
+        ("[lanes.gemini]\n", &[r#"unknown client "gemini""#]),
+        (
+            "[lanes.codex.L3]\ntier = \"sol\"\n",
+            &["cannot parse the lanes", "tier"],
+        ),
+    ] {
+        let profile = Profile::new();
+        let file = profile.write(SETTINGS, text);
+
+        let output = profile.run(profile.folder());
+
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{text}");
+        assert!(output.stdout.is_empty(), "{text}");
+        assert!(error.contains(&file.display().to_string()), "{error}");
+        for part in named {
+            assert!(error.contains(part), "{part}: {error}");
+        }
+    }
+}
+
+#[test]
+fn a_settings_file_that_cannot_be_read_is_refused_by_name() {
+    let profile = Profile::new();
+    let file = profile.folder().join("tjentic").join("config.toml");
+    fs::create_dir_all(&file).unwrap();
+
+    let output = profile.run(profile.folder());
+
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{error}");
+    assert!(output.stdout.is_empty(), "{error}");
+    assert!(
+        error.contains(&format!("cannot read {}", file.display())),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_closed_output_is_an_error_and_not_a_panic() {
+    let profile = Profile::new();
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+
+    let output = profile
+        .command(profile.folder())
+        .stdout(writer)
+        .output()
+        .unwrap();
+
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{error}");
+    assert!(error.contains("cannot print the lanes"), "{error}");
+}
+
+#[test]
+fn an_empty_or_relative_settings_variable_falls_back_to_the_folder_under_home() {
+    let profile = Profile::new();
+    profile.write(UNDER_HOME, "[lanes.claude.L6]\nmodel = \"haiku\"\n");
+    // The run starts in home, so a relative value would reach this file.
+    profile.write("relative", "[lanes.claude.L6]\nmodel = \"fable\"\n");
+
+    for variable in ["", "relative"] {
+        let table = profile.table(variable);
+
+        assert!(
+            table.contains("L6    claude  haiku   low\n"),
+            "{variable:?}: {table}"
+        );
+    }
+}

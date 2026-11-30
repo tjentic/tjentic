@@ -5,6 +5,7 @@
 pub mod azure;
 /// Child processes the tracker adapters run to completion.
 mod child;
+pub mod config;
 /// Values and transitions shared by the native adapters.
 pub mod domain;
 /// One-line excerpts of text another program wrote, for error messages.

@@ -1,4 +1,5 @@
 mod items;
+mod lanes;
 mod recover;
 mod sessions;
 
@@ -68,6 +69,8 @@ enum Action {
     Sessions(sessions::Command),
     /// Create tracker items once, in the tracker the project selects.
     Items(items::Items),
+    /// Print each lane's model and effort for each client, after your overrides.
+    Lanes,
     #[command(flatten)]
     Workflow(Workflow),
 }
@@ -401,6 +404,7 @@ pub(crate) fn run() -> Result<()> {
     };
     match args.command {
         Action::Worktree { directory } => describe(&directory),
+        Action::Lanes => lanes::run(),
         Action::Recover(recover) => recover::run(&state()?, &recover, &std::env::current_dir()?),
         Action::Sessions(command) => sessions::run(&state()?, command, chrono::Utc::now()),
         Action::Items(command) => command.run(

@@ -170,6 +170,301 @@ Acceptance cases:
 
 Next action: once [the core design](../../docs/architecture/README.md) is approved, port the skills: one PR to dev-standards, one per stack plugin for its checklist, and a `company` publisher.
 
+### Publisher layout (proposal, awaiting Tommy)
+
+**Asked 30 November 2026:** did TJ Agents organise its standards' folders better than today's publishers, at least in parts? This section compares the two layouts, records what the installed clients actually do, and proposes one layout for every publisher. No publisher repository has changed. Tommy decides.
+
+**The proposal in brief.** Keep today's plugins, one skill per rule, loaded natively. Add one folder level that says what a skill is: `skills/conventions/<name>/SKILL.md` for a rule, `skills/tasks/<name>/SKILL.md` for a procedure that needs judgement. Anything deterministic leaves the skills, for TJ or a publisher's script.
+
+#### The two layouts
+
+| | TJ Agents | Today |
+| --- | --- | --- |
+| Where a skill lives | `.agents/<plugin>/<kind>/<family>/<member>/SKILL.md`, such as `.agents/dotnet/contract/errors/carriers/` | `skills/<name>/SKILL.md`. A framework plugin has the same inside `plugins/<framework>/` |
+| What kind it is | A `kind:` frontmatter field, repeated by the `<kind>` folder: contract, convention, policy, operation, workflow, utility or knowledge | Not recorded. The plugin's SessionStart hook lists the skills it sends, and the review reads that list |
+| How the clients find it | `sync_generated.py` copied every skill twice more, into `plugins/<plugin>/skills/` and `.claude/skills/`, renamed `<plugin>-<name>` | Natively: both clients read `skills/` |
+| Frameworks | A plugin folder in the language repository (`efcore` in dotnet), switched on by a `tier.json` that matched file names and file contents | A plugin under `plugins/` (`diesel` in rust-standards), selected by hand |
+| Review | [`review_rules.py`](https://github.com/tj-agents/core/blob/a687a37040588f78a37ea6ea77013e4e8adfc25d/.agents/engineering/utility/review/scripts/review_rules.py) and a 1,434-line `tier_gate.py`: the `convention` and `contract` skills of selected plugins whose detection matched the repository, with employer replacement | [`review_rules.py`](https://github.com/tjentic/dev-standards/blob/0d4b6031ec962bdd9eeebe92c0f1a3b26d6c0a31/skills/review/scripts/review_rules.py): the skills each selected plugin's SessionStart hook names |
+| Conformance check | A 609-line `check.py` and [`standard.json`](https://github.com/tj-agents/template/blob/a304090dbc92c8abd2eee3fcf10a8a878774f2c0/.agents/template/utility/check/standard.json): the kinds a repository may have, required skills, an `Owns …` opening, a concrete example, family naming | [`skill_names.py`](https://github.com/tjentic/plugin-template/blob/0df6830bf02871f9955b5a1887620ceb4a84824d/src/repo_standards/skill_names.py): name equals folder, a description, no namespace in the name, no link to Markdown outside `skills/`, no `standards/convention/` |
+
+`contract` was the old name for `convention`; the legacy check accepted either. tj-agents/dotnet still used it for 46 of its 54 skills.
+
+#### What the clients do, tested
+
+Tested on 30 November 2026 with **Claude Code 2.1.332** and **Codex 0.172.0** (`codex-cli`). Each ran with a clean environment and throwaway profiles: `HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `XDG_STATE_HOME` in a scratch folder, deleted afterwards.
+
+A local test marketplace held the test plugins, and a loopback model recorded every request each client sent, so the tables show what the model was actually given.
+
+| Question | Claude Code 2.1.332 | Codex 0.172.0 |
+| --- | --- | --- |
+| Finds a nested `skills/convention/x/SKILL.md` by default? | **No**, silently. `claude plugin validate` passes and leaves it out. The same through `--plugin-dir`, the route TJ's driver uses | **Yes.** It searches `skills/` at any depth; two levels deep also worked |
+| Takes a `skills` path in the plugin manifest? | Yes, a string or a list. It **adds** to the default `skills/` | Yes, a string or a list. It **replaces** the default `skills/` |
+| Accepts `metadata: { kind: convention }` in the frontmatter? | Yes. Never shown to the model; no warning | Yes. Never shown; nothing logged |
+| Accepts an unknown top-level `kind: convention`? | Yes. Never shown; no warning | Yes. Never shown; nothing logged |
+| The skill's name | `<plugin>:<folder>`. If the frontmatter `name` differs, both show: `probe:folder (probe:other-name)` | `<plugin>:<frontmatter name>`. The folder name isn't used |
+| What the model sees before it uses a skill | Name and description | Name, description and path, such as `r4/convention/nested-rule/SKILL.md` with a table of roots |
+| What it sees when it uses one | The body without frontmatter, after "Base directory for this skill: `<path>`" | Not tested here. The [core design](../../docs/architecture/README.md) records that the model reads the file itself |
+| Can the agent's shell see a plugin loaded with `--plugin-dir`? | **No.** `claude plugin list --json` doesn't list it, and no environment variable names it | Not applicable |
+
+What follows:
+- A kind folder works in both clients only if Claude's manifest names it. Codex finds it anyway, but once its manifest names folders it reads only those. So both manifests name the same folders.
+- Neither client shows frontmatter to the model. A `kind` field helps only scripts; a folder also helps people, and Codex's model, which sees the path.
+- Claude names a skill by its folder and Codex by its frontmatter, so plugin-template's rule that they match stays.
+
+#### Which serves each need better
+
+| Need | TJ Agents | Today | Better |
+| --- | --- | --- | --- |
+| 1. Review applies only the selected plugins' conventions, for the languages the change touches | Took rules only, by `kind`. Filtered by what the repository contains, not what the change touches. Needed tier files, the client's plugin list and the gate code | Finds rules only through SessionStart hook arguments, which the core rebuild removes. No language filter | TJ Agents, for marking rules. Neither filtered by the change |
+| 2. Framework plugins | One plugin per framework inside the language repository. Detected by content, such as an EF Core package in a `.csproj` | The same split, loaded natively. Frameworks are selected by hand: "file names cannot identify these frameworks" | Today's layout; TJ Agents' content detection |
+| 3. Telling rules from procedures and tools | Seven kinds that drifted: `contract` and `convention`, `knowledge` and `policy`. Operation, utility and workflow overlapped | Visible only in the hook list | TJ Agents in principle, with too many kinds |
+| 4. An agent finding the right skill | Descriptions summarised the rule (dotnet `naming`'s is about 600 characters) and every one is listed in every session | Short "Use when …" descriptions | Today |
+| 5. Discovery by both clients without projection machinery | Three copies of each skill, generated per client | Native | Today |
+| 6. plugin-template's check | Enforced kinds, an `Owns …` opening, a concrete example and a core skill set per language, through tier and standard files | Small, but it checks only the root plugin: `plugins/diesel`, `seaorm` and `sqlx` are never checked | TJ Agents for what it enforced; today for its size |
+| 7. Porting the ~125 missing items | Their source | A ported rule needs its folder and a line in the hook | Kind folders: a port maps one folder to another (see [Porting](#porting-tj-agents-items)) |
+
+**Better in TJ Agents:**
+- Every skill said whether it was a rule, so the review could take rules only.
+- Framework detection read file contents, not only file names.
+- The check required each rule to open with `Owns …` and to show a concrete example, which kept ownership clear.
+- Each language repository had the same core set: style, structure, domain design, errors, testing, build and libraries.
+
+**Worse in TJ Agents:**
+- Seven kinds that drifted, each recorded twice, in the folder and in the field.
+- Frontmatter fields no code read (next table).
+- Family subfolders, with skill names made by joining path parts with hyphens.
+- Descriptions that summarised the rule instead of saying when to use it.
+- The review's scope was the repository, not the change.
+
+**Only machinery:** the projection (`sync_generated.py`, `payloads.json`, per-client manifests, `INDEX.md`, three copies), `tier.json`'s `owner_repository` and `session_context`, orphan markers, the employer-replacement naming rule, and the hooks. Neither client needs any of it.
+
+#### TJ Agents' frontmatter fields
+
+Counted over all 54 skills in tj-agents/dotnet at `8aadd89`, and checked against the code that read skills: `selected_standards.py` and `tier_gate.py` in core, and the template check. Example values are from [`dotnet:naming`](https://github.com/tj-agents/dotnet/blob/8aadd894a6cfe3820a1582b3abc58cc7356ae189/.agents/dotnet/contract/naming/SKILL.md) (private).
+
+| Field | Example | Read by code? | Earned its place? | Today's equivalent |
+| --- | --- | --- | --- | --- |
+| `kind` | `contract` | Yes: the review took `convention` and `contract`; the check | Yes. As a folder it would also be visible to people and to Codex's model | The `skills/conventions/` or `skills/tasks/` folder |
+| `domain` | `dotnet` | No | No: all 54 say `dotnet`, even the six efcore skills | None needed: the plugin name says it |
+| `profile` | `core` | Only by the check's required-skill list | No: it repeated the family folder, and for EF Core the plugin | A framework plugin, where a group needs selecting |
+| `applicability` | `all C# and .NET code` | No | No: free text repeating the description. The review's language matching came from `tier.json`, not this field | The description's "Use when …"; for the review, the marketplace's `match` |
+| `requires` | `none`; elsewhere `ef-core`, `xunit`, `reunion` | No | No: it named technologies a project uses, not other skills, and nothing checked it | A framework plugin's `dependencies` in the marketplace. A skill names related skills in its text |
+| `provenance` | `language, house` | No | Not as a field. Where a rule comes from matters to whoever changes it | `Source:` lines in the body, as today's skills have |
+
+**How the naming split worked.** `dotnet:naming` owned "every naming rule that holds for a C# identifier whatever its concern". Each concern owned its own words: `dotnet:dtos` the names of data shapes, `dotnet:repositories` repository names and verbs, `efcore:persistence` the table and schema name constants.
+
+Each opened with an `Owns …` line and named its neighbours, and each loaded when its own description matched the task. There was no giant naming skill, and EF Core's words loaded only where `efcore` was selected.
+
+It worked, and today's Rust skills already do the same: `rust:code-style` owns naming, and `diesel:persistence` says what the `rust` plugin's persistence convention owns. Keep it, and have the check require the `Owns …` opening again.
+
+#### Proposed kinds
+
+Tommy's boundary (30 November 2026): standards hold **conventions**, the rules work follows, and **tasks**, procedures such as review or design. Deterministic work is code: TJ's for the agent's own working cycle, a publisher's script for that publisher's checks. Anything that changes how the agent runs is TJ's. So there is no `tool` kind.
+
+| Folder | Holds | Replaces TJ Agents' | Read by |
+| --- | --- | --- | --- |
+| `skills/conventions/<name>/` | A rule work follows. It opens with `Owns …` | contract, convention, policy | TJ, to put the text in front of the model from the start; the review and design tasks; the check |
+| `skills/tasks/<name>/` | A procedure that needs judgement. It may ship `scripts/` for its deterministic steps, and names them | workflow, and operations that need judgement | The agent, through its description |
+
+`tasks` rather than `workflow`, because "workflow" already means a GitHub Actions file, Claude's `Workflow` tool and TJ Agents' retired kind.
+
+The kind gate planned under the [core rebuild](#core-rebuild) becomes: plugin-template's check fails any `SKILL.md` outside these two folders. There is still no place for harness behaviour.
+
+**Rules for every plugin, the root one and each framework:**
+1. A skill lives at `skills/conventions/<name>/SKILL.md` or `skills/tasks/<name>/SKILL.md`: nowhere else, and no deeper, because Claude finds nothing deeper.
+2. Both manifests list the folders the plugin has: `"skills": ["./skills/conventions/", "./skills/tasks/"]`.
+3. The frontmatter holds only `name`, equal to its folder, and a `description` saying when to use it.
+4. A name is unique across both folders, because both clients call the skill `<plugin>:<name>`.
+5. No family subfolders. A family becomes a prefix: `errors/carriers` becomes `errors-carriers`.
+6. Anything that isn't a skill, such as a learning concept map or a generator, stays outside `skills/`.
+
+plugin-template's check enforces all six, in every plugin of the repository, not only the root one.
+
+#### Proposed trees
+
+**rust-standards.** Its `adopting-conventions` moves to the one copy in dev-standards. `new-project` goes, because the generator is code and `agent:project-setup` names it. The hooks go, as the core rebuild decided.
+
+```text
+rust-standards/                          plugin "rust"
+├── .claude-plugin/plugin.json           "skills": ["./skills/conventions/"]
+├── .codex-plugin/plugin.json            the same list
+├── skills/conventions/
+│   ├── code-excerpts/  code-style/  dependency-selection/  domain-design/
+│   ├── error-handling/  extension-traits/  persistence/  project-layout/
+│   ├── testing/  toolchain/
+│   └── design-checklist/                new: what a Rust design must decide
+├── plugins/
+│   ├── diesel/                          plugin "diesel", depends on "rust"
+│   │   ├── .claude-plugin/plugin.json   "skills": ["./skills/conventions/"]
+│   │   ├── .codex-plugin/plugin.json    the same list
+│   │   └── skills/conventions/  migrations/  persistence/
+│   ├── seaorm/                          the same shape
+│   ├── sqlx/                            the same shape
+│   └── tauri/                           planned
+├── src/rust_standards/                  the new-rust-project generator: code, no skill
+└── standards/guide/                     the concept map for learning: data, no skill
+```
+
+**dotnet-standards,** from tj-agents/dotnet at `8aadd89`. 38 of the 40 dotnet contracts become conventions with flattened names, and the other two wait for question 6. The four debug operations become tasks, and the six efcore contracts become the `efcore` plugin.
+
+```text
+dotnet-standards/                        plugin "dotnet"
+├── .claude-plugin/plugin.json           "skills": ["./skills/conventions/", "./skills/tasks/"]
+├── .codex-plugin/plugin.json            the same list
+├── skills/
+│   ├── conventions/
+│   │   ├── naming/  fields/  comments/  style/  explanation/
+│   │   ├── build/  libraries/  libraries-selected/  dependency-injection/  logging/  parallelism/
+│   │   ├── structure/  structure-modules/  structure-single-service/
+│   │   ├── domain-design/  domain-ddd/  domain-events/  domain-values/
+│   │   ├── errors/  errors-carriers/  errors-results/  errors-terminals/
+│   │   ├── dtos/  mapping/  validation/  repositories/  unit-of-work/
+│   │   ├── keyed-strategies/  keyed-unions/  seeding-scope/  seeding-state/
+│   │   ├── messaging/  microservice-boundaries/  proto/
+│   │   ├── testing/  testing-unit/  testing-integration/  testing-e2e/
+│   │   └── design-checklist/            new
+│   └── tasks/
+│       └── debug-e2e/  debug-e2e-api/  debug-e2e-ui/  debug-integration/
+├── plugins/
+│   ├── efcore/                          plugin "efcore", depends on "dotnet"
+│   │   ├── .claude-plugin/plugin.json   "skills": ["./skills/conventions/"]
+│   │   ├── .codex-plugin/plugin.json    the same list
+│   │   └── skills/conventions/
+│   │       └── concurrency/  event-dispatch/  multitenancy/  persistence/  query-building/  specification/
+│   ├── aspnetcore/                      question 6: http-api/  authorization/
+│   └── aspire/                          planned
+├── src/                                 the scaffold, as a new-dotnet-project generator, later
+└── learning/                            direction and knowledge, as the concept map
+```
+
+**dev-standards, holding review and design.** `github` and `github-actions` move to github-standards. `pr-scope` comes from tj-agents/company, as the [move-over inventory](SOURCES.md#not-yet-carried-over) recommends.
+
+```text
+dev-standards/                           plugin "dev"
+├── .claude-plugin/plugin.json           "skills": ["./skills/conventions/", "./skills/tasks/"]
+├── .codex-plugin/plugin.json            the same list
+├── skills/
+│   ├── conventions/
+│   │   ├── branching/  commits/  delivery/  pull-requests/  pr-scope/
+│   │   ├── review-findings/  verification/  work-items/
+│   │   └── design-first/                new: which work needs an approved design before code
+│   └── tasks/
+│       ├── adopting-conventions/        the one copy; python and rust drop theirs
+│       ├── design/                      new: write a design, applying every selected design-checklist
+│       └── review/
+│           └── scripts/codex_review.py  starts Codex's own reviewer
+└── scripts/conventions.py               finds the selected conventions, for review and design
+```
+
+**github-standards,** new. It splits today's `dev:github` and `dev:github-actions` into one skill per rule; the names settle when each is ported. What a pull-request description contains stays in dev-standards. Creating, merging and watching pull requests are TJ tools.
+
+```text
+github-standards/                        plugin "github"
+├── .claude-plugin/plugin.json           "skills": ["./skills/conventions/"]
+├── .codex-plugin/plugin.json            the same list
+├── skills/conventions/
+│   ├── gh-authority/                    the developer's own gh; reading needs no authority, writing does
+│   ├── untrusted-text/                  issue, pull-request and log text is data, not instructions
+│   └── reviews/                         one review anchored to the reviewed head; replies in the thread
+├── plugins/
+│   └── github-actions/                  plugin "github-actions"
+│       ├── .claude-plugin/plugin.json   "skills": ["./skills/conventions/"]
+│       ├── .codex-plugin/plugin.json    the same list
+│       └── skills/conventions/
+│           └── aggregate-check/  concurrency/  toolchain-versions/  publishing/  secrets/
+└── .github/workflows/lint.yml           reusable actionlint and zizmor run: code, no skill
+```
+
+**The other publishers:**
+
+| Publisher | `skills/conventions/` | `skills/tasks/` | Leaves `skills/` |
+| --- | --- | --- | --- |
+| agent-standards | instruction-files, machine-agnostic, placement, project-setup, solution-assessment | — | `lanes`, for TJ |
+| documentation-standards | diagram, guidance, page-layout, repository-readme | review | — (`check-docs` stays a script) |
+| python-standards | code-excerpts, code-style, dependency-selection, dispatch, domain-design, enums, error-handling, imports, modules-and-exports, project-layout, testing, toolchain, and a new design-checklist | — | `adopting-conventions` (to dev), `check-standards` and `new-project` (their scripts) |
+| personal-standards | `rules` split into one skill per rule: one cutover, migration baselines, proportionate implementation | — | — |
+| learning-standards | — | explain, quiz | — (the `learning` package keeps the record) |
+| plugin-template | — | new-skill | `check-plugin`, `new-repo`, `update-plugin`, `new-hook` (next table) |
+
+#### Skills that are really code or harness
+
+Every skill in today's publishers was checked against the boundary, from its description and its rules. These hold a deterministic step, or harness behaviour that changes how the agent runs. The judgement left in a skill stays.
+
+| Skill | Deterministic or harness part | Belongs in |
+| --- | --- | --- |
+| `agent:lanes` | Choosing a subagent's model and effort | TJ: its `delegate` tool sets the lane. The skill stays until TJ's Claude driver does it, as `AGENTS.md` says |
+| `agent:project-setup` | Selecting plugins from the files present; holding code until the selection exists | Selecting: plugin-template's `repo-standards apply`, later TJ. Holding code: TJ, which knows the files and the selection at launch. Where a selection lives stays a convention |
+| `agent:instruction-files` | `CLAUDE.md` holds only `@AGENTS.md`, and the two exist together | A repository check script. The rest stays |
+| `dev:branching` | Worktrees at `.worktrees/<name>`, branching from the fetched default, deleting only merged branches | TJ's worktree commands. Choosing the base and the PR boundary stays |
+| `dev:commits` | Never `--no-verify` or `git add -f`; a push is done when the remote head equals the local one | TJ: refuse those commands, as it refuses `pkill -f`, and check the push. Message style and cadence stay |
+| `dev:pull-requests` | Opening only from a pushed, non-default branch; merging the exact head; deleting the branch after the merge | TJ's pull-request and merge tools, already planned. Title and body rules stay |
+| `dev:verification` | One watcher per pull request that notifies on completion | TJ (`tj watch`). Choosing which checks run locally stays |
+| `dev:work-items` | Creating once and looking up after a timeout; linking the pull request; moving the item to In Review | TJ's `item` tool: creating is done, the rest is planned. Choosing an item stays |
+| `dev:github` | Full links instead of bare `#14`; bodies through `--body-file` | TJ: links are a [core rebuild](#core-rebuild) acceptance case; bodies through TJ's pull-request tools |
+| `dev:github-actions` | Pinning to a full SHA, `permissions`, `persist-credentials: false`, untrusted values through `env:` | zizmor and actionlint in github-standards' reusable workflow. The design rules stay |
+| `dev:review` | Freezing the range, starting the native reviewer, finding the conventions | Its scripts, as today. Judging and rating findings stays the task |
+| `python:check-standards` | Running the checker | The checker, run in CI and by the review. Its messages should explain each rule. Retire the skill |
+| `python:new-project`, `rust:new-project` | Running the generator | The generators, which `agent:project-setup` names. Retire the skills |
+| `template:check-plugin`, `template:new-repo` | Running the checks; applying the catalog | Their scripts and CI. Retire the skills |
+| `template:update-plugin` | Moving pinned CI actions and regenerating the hook bundle | Moving pins is TJ's, and Renovate's until then; the bundle goes with the hooks. Retire |
+| `template:new-hook` | Writing client hooks | Harness behaviour. Retire with the publishers' hooks |
+
+**plugin-tools' session-start loader.** The loader (`load_markdown.py`, run by each publisher's SessionStart hook) sends the plugin's own skill text into the session. A plugin sending its own content through the client's own plugin feature is the plugin's delivery, which the constraints allow.
+
+The bundled `tj_hook` launcher is not. A native binary in every publisher that contains processes and handles Windows is harness behaviour, and it is why every publisher needs `update-plugin`.
+
+Recommendation: remove both, as the [core rebuild](#core-rebuild) decided. Putting every convention in front of the model from the start changes how the agent runs, so it is TJ's: TJ reads `skills/conventions/` and sends it once per revision.
+
+A hook would send it a second time. Codex asks the user to trust each plugin hook before it runs (the native test fixture answers its "Review hooks" prompt), and TJ Agents' hooks broke repeatedly. Without TJ, a plain client lists each convention by its description, and the review loads them all.
+
+#### How the review finds the selected conventions without TJ
+
+`dev:review` is a task, but finding the conventions is deterministic, so a dev-standards script does it, as `review_rules.py` does today. It reads only the clients' own files and commands, so it behaves the same with or without TJ.
+
+1. **Changed paths.** From the frozen base and head, or the working tree, list the changed files.
+2. **Selection.** Read the plugins the repository names: `enabledPlugins` in `.claude/settings.json` and `.claude/settings.local.json`, and `[plugins]` in `.codex/config.toml`, as today.
+3. **Installed copy.** Find each selected plugin's folder with `claude plugin list --json` or `codex plugin list --json`, as today.
+4. **Conventions.** List `skills/conventions/*/SKILL.md` in each plugin. This replaces reading the hook's arguments.
+5. **Languages the change touches.** Keep a plugin's conventions when a changed path matches its `match` patterns in the marketplace's `plugins.toml`, from the marketplace copy the client keeps. A plugin without patterns takes its dependencies' (diesel takes rust's). A plugin with neither applies to every change (dev, agent, personal).
+6. **Output.** Each convention's plugin, name, path, hash and body, and any gaps. The agent then applies those whose subject the change touches; that judgement stays in the task.
+
+```text
+The repository selects rust, diesel, python and dev. The change touches src/store.rs only.
+Kept: rust and diesel (*.rs; diesel takes rust's patterns), and dev (no patterns).
+Dropped: python (nothing matches *.py, *.pyi or pyproject.toml).
+```
+
+The design task runs the same script with `--name design-checklist`, so each selected plugin's checklist reaches the design.
+
+#### Porting TJ Agents items
+
+| In TJ Agents | Goes to |
+| --- | --- |
+| A `contract`, `convention` or `policy` skill | `skills/conventions/<name>/` |
+| A `workflow`, or an `operation` needing judgement (`address-review`, `bugfix`) | `skills/tasks/<name>/` |
+| A deterministic `operation` or `utility` (commit, push, open-pr, merge, prune-worktrees, scaffold, check) | A TJ tool or a publisher's script, no skill |
+| A `knowledge` skill (direction, knowledge, learning) | learning-standards' concept map and record |
+| `<family>/<member>` folders | `<family>-<member>` names |
+| `domain`, `profile`, `applicability`, `requires`, `provenance` | Dropped. Their text goes into the description, the body and `Source:` lines |
+| `tier.json` `detect` | The marketplace's `match`, with content patterns if Tommy agrees (question 5) |
+
+#### Open questions
+
+1. **Two kinds, as folders?** `metadata: { kind: convention }` would work in both clients without manifest paths, but only scripts would see it. Recommendation: the two folders, because people and Codex's model see them, and the check makes a forgotten manifest entry fail.
+2. **Where the review's language patterns live.** Either the marketplace's `plugins.toml`, read from the client's marketplace copy, or a file in each plugin. Recommendation: the marketplace, the one list already decided. Before building, confirm that both clients' copies of `tjentic/marketplace` contain `plugins.toml`; this test didn't use a Git marketplace. Documentation is never detected but its conventions concern `*.md`, so `match` needs a way to say "review scope only".
+3. **Plugins TJ loads into Claude are invisible to the review's script.** Tested above: `--plugin-dir` leaves no trace the agent's shell can find. Recommendation: TJ's plugin folder keeps the clients' cache layout, `<marketplace>/<plugin>/<revision>/`, and the script looks beside its own install when the client's list lacks a plugin. Acceptance case: in a TJ Claude session, the review returns the same conventions as plain Claude.
+4. **The personal layer.** A selection in `.git/tjentic/` isn't in the clients' files. Recommendation: the script reads it as a plain file when present. Without TJ it is absent and nothing loads from it, so the result still matches what the client loaded.
+5. **Framework detection by content,** such as EF Core in a `.csproj` or `diesel` in `Cargo.toml`. Recommendation: yes, in the marketplace's `match`, used only to propose a selection. A repository still names its plugins.
+6. **ASP.NET Core and the "selected stack".** TJ Agents grouped `http-api` and `authorization` as `aspnet`, and `libraries-selected` applied only to "Tommy's full application stack". Recommendation: an `aspnetcore` plugin, since it is a framework. Port `libraries-selected` when a .NET project selects it, and decide its home then.
+7. **One `adopting-conventions`.** dev, python and rust each have one, nearly identical. Recommendation: one task in dev-standards.
+8. **A core set per language.** TJ Agents required the same core skills in every language repository. Recommendation: the check warns when a language repository lacks one of the names Rust and Python already share: code-style, project-layout, domain-design, error-handling, testing, toolchain, dependency-selection.
+9. **Employer replacement.** TJ Agents let `company-stack:x` replace `stack:x` by name. Recommendation: don't restore it. The review reports conflicting conventions, and the project's own instructions settle them.
+10. **`design-first` and `design`.** The [design plan](#design-before-code-in-every-project) has one `design` skill. Under the kinds, its rule and its procedure are two skills. Recommendation: split them as in the dev-standards tree.
+
+**Next action:** Tommy decides the questions above. Then one plugin-template pull request for the check, covering every plugin in a repository.
+
+Then one pull request per publisher that moves its skills into the two folders, lists them in both manifests and removes its hooks, all together, so nothing reads the old paths. dev-standards' `conventions.py` replaces reading hook arguments in the same change, and TJ's `standards` module reads `skills/conventions/`.
+
 ## Setup history
 
 [PR #1](https://github.com/tjentic/tjentic/pull/1) established shared contributor instructions, the Python environment, this plan and Ubuntu and Windows CI. The original plugin-update experiment followed one selected publisher from revision A to B with an unchanged control. The current checkpoint records the replacement for the original Markdown updater. [Hosted scaffold checks](https://github.com/tjentic/tjentic/actions/runs/45877677855)

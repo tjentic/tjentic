@@ -170,7 +170,9 @@ Acceptance cases:
 
 Next action: once [the core design](../../docs/architecture/README.md) is approved, port the skills: one PR to dev-standards, one per stack plugin for its checklist, and a `company` publisher.
 
-### Publisher layout (proposal, awaiting Tommy)
+### Publisher layout
+
+**Decided** (Tommy, 30 November 2026): the layout below, with the recommendation on each open question, accepted as proposed. Two kinds for now; more may be added later.
 
 **Asked 30 November 2026:** did TJ Agents organise its standards' folders better than today's publishers, at least in parts? This section compares the two layouts, records what the installed clients actually do, and proposes one layout for every publisher. No publisher repository has changed. Tommy decides.
 
@@ -390,6 +392,8 @@ github-standards/                        plugin "github"
 
 Every skill in today's publishers was checked against the boundary, from its description and its rules. These hold a deterministic step, or harness behaviour that changes how the agent runs. The judgement left in a skill stays.
 
+Where a step needs judgement, the agent supplies it as the tool's input and TJ's tool does the rest. Opening a pull request: the agent writes the title and description, guided by the pull-request conventions, and TJ's tool checks the body, pushes, opens the pull request and links its item. Delegating: the lane assessment is judgement, so the `delegate` tool requires it, refuses a delegation without one, sets the model and effort from it and shows them. The deterministic part costs no tokens and behaves the same every time. Source: Tommy, 30 November 2026.
+
 | Skill | Deterministic or harness part | Belongs in |
 | --- | --- | --- |
 | `agent:lanes` | Choosing a subagent's model and effort | TJ: its `delegate` tool sets the lane. The skill stays until TJ's Claude driver does it, as `AGENTS.md` says |
@@ -461,7 +465,7 @@ The design task runs the same script with `--name design-checklist`, so each sel
 9. **Employer replacement.** TJ Agents let `company-stack:x` replace `stack:x` by name. Recommendation: don't restore it. The review reports conflicting conventions, and the project's own instructions settle them.
 10. **`design-first` and `design`.** The [design plan](#design-before-code-in-every-project) has one `design` skill. Under the kinds, its rule and its procedure are two skills. Recommendation: split them as in the dev-standards tree.
 
-**Next action:** Tommy decides the questions above. Then one plugin-template pull request for the check, covering every plugin in a repository.
+**Next action:** one plugin-template pull request for the check, covering every plugin in a repository.
 
 Then one pull request per publisher that moves its skills into the two folders, lists them in both manifests and removes its hooks, all together, so nothing reads the old paths. dev-standards' `conventions.py` replaces reading hook arguments in the same change, and TJ's `standards` module reads `skills/conventions/`.
 

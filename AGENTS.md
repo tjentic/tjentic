@@ -14,8 +14,9 @@ These come from the maintainer and govern every change. Where TJentic doesn't me
 - **Nothing is kept current by hand.** TJentic keeps each project's plugin pins up to date and reloads plugins in running sessions whenever it needs to. Nobody edits a pin by hand.
 - **TJentic chooses the lane for delegated work.** It sets the model and effort from its lane assessment, so a lane never depends on an agent remembering the rule. Until TJentic's Claude driver does this ([plan](plans/migration/PLAN.md#full-control-of-claude-and-codex), step 2), run the `agent:lanes` skill before every delegation and pass the model and effort it gives.
 - **Agents merge their own pull requests** once the required checks pass. This is the repository's grant of merge authority.
+- **Standards hold conventions and tasks; TJentic holds the harness.** Anything that changes or enhances how the agent runs is part of TJentic: you get it by using TJ, and without TJ you don't. Examples: stopping processes, reloading plugins, choosing lanes, merging, moving pins. A standards plugin holds conventions, the rules work follows, and tasks, procedures such as review or design. Deterministic work is TJentic's code, not a skill: a rule asking agents to do a deterministic step correctly is a TJentic gap. Source: Tommy, 2026-11-30.
 
-Source: Tommy, 2026-11-29.
+Source: Tommy, 2026-11-29, except where a principle gives its own.
 
 ## Migrating from TJ Agents
 

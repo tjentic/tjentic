@@ -72,6 +72,7 @@ These govern every change. Where TJ doesn't meet one yet, the gap and its next s
 | Publishers work without TJ | Their rules stay usable in plain Claude Code and Codex. TJ adds loading and refresh, not the rules. | [Core rebuild](../../plans/migration/PLAN.md#core-rebuild), 29 Nov 2026 |
 | A lasting rule never lives in agent memory | Memory stays on one machine and one client, unreviewed. Another contributor, or a fresh clone, never sees it. | [Core rebuild](../../plans/migration/PLAN.md#core-rebuild), 29 Nov 2026 |
 | Legacy code is a reference, not a template | Copying TJ Agents' code unchanged carries over the design TJentic exists to replace | Tommy, 29 Nov 2026 |
+| Standards hold conventions and tasks; TJentic holds the harness. Anything that changes or enhances how the agent runs is part of TJentic: you get it by using TJ, and without TJ you don't. Examples: stopping processes, reloading plugins, choosing lanes, merging, moving pins. A standards plugin holds conventions, the rules work follows, and tasks, procedures such as review or design. | Deterministic work is TJentic's code, not a skill: a rule asking agents to do a deterministic step correctly is a TJentic gap. A skill only asks an agent to behave, and an agent that forgets it repeats the mistake; a tool behaves the same every time. | Tommy, 30 Nov 2026 |
 
 ---
 

@@ -207,6 +207,19 @@ fn a_closed_output_is_an_error_and_not_a_panic() {
     let error = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{error}");
     assert!(error.contains("cannot print the lanes"), "{error}");
+
+    // As `lanes 2>&1 | true` does, with nowhere left to report the error.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+
+    let status = profile
+        .command(profile.folder())
+        .stdout(writer.try_clone().unwrap())
+        .stderr(writer)
+        .status()
+        .unwrap();
+
+    assert_eq!(status.code(), Some(1));
 }
 
 #[test]

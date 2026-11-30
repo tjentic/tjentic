@@ -20,7 +20,7 @@ pub(super) fn run() -> Result<()> {
                 [
                     lane.name(),
                     client.name(),
-                    setting.model().name(),
+                    setting.family().name(),
                     setting.effort().as_str(),
                 ]
                 .map(str::to_owned),

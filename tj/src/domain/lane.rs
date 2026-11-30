@@ -60,18 +60,18 @@ impl Lane {
 /// The model family and effort delegated work gets.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Setting {
-    model: Family,
+    family: Family,
     effort: Effort,
 }
 
 impl Setting {
-    pub(crate) fn new(model: Family, effort: Effort) -> Self {
-        Self { model, effort }
+    pub(crate) fn new(family: Family, effort: Effort) -> Self {
+        Self { family, effort }
     }
 
     /// The family whose newest release runs the work.
-    pub fn model(&self) -> Family {
-        self.model
+    pub fn family(&self) -> Family {
+        self.family
     }
 
     /// How much reasoning to ask of the model.
@@ -155,7 +155,7 @@ impl Ladder {
                 .map_err(|source| OverrideError::Lane { client, source })?;
             let mut setting = self.setting(lane, client);
             if let Some(model) = change.model {
-                setting.model =
+                setting.family =
                     Family::parse(&model, client).map_err(|source| OverrideError::Model {
                         client,
                         lane,
@@ -192,8 +192,8 @@ mod tests {
         }
     }
 
-    fn setting(model: Family, effort: &str) -> Setting {
-        Setting::new(model, Effort::new(effort.to_owned()).unwrap())
+    fn setting(family: Family, effort: &str) -> Setting {
+        Setting::new(family, Effort::new(effort.to_owned()).unwrap())
     }
 
     #[test]

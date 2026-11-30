@@ -47,7 +47,7 @@ impl Client {
 
     /// What a lane gets on this client when no setting overrides it.
     pub(crate) fn default_setting(self, lane: Lane) -> Setting {
-        let (model, effort) = match (self, lane) {
+        let (family, effort) = match (self, lane) {
             (Self::Claude, Lane::L1 | Lane::L2) => (Family::Opus, "xhigh"),
             (Self::Claude, Lane::L3) => (Family::Opus, "high"),
             (Self::Claude, Lane::L4) => (Family::Sonnet, "high"),
@@ -61,7 +61,7 @@ impl Client {
             (Self::Codex, Lane::L6) => (Family::Luna, "medium"),
         };
         Setting::new(
-            model,
+            family,
             Effort::new(effort.to_owned()).expect("a built-in effort is a lowercase word"),
         )
     }
@@ -246,7 +246,7 @@ mod tests {
     fn every_built_in_lane_uses_a_family_of_its_client() {
         for client in Client::ALL {
             for lane in Lane::ALL {
-                assert_eq!(client.default_setting(lane).model().client(), client);
+                assert_eq!(client.default_setting(lane).family().client(), client);
             }
         }
     }

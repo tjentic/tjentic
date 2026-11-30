@@ -246,4 +246,35 @@ mod tests {
             Err(TableError::Client(Client::parse("gemini").unwrap_err()))
         );
     }
+
+    #[test]
+    fn a_refused_table_names_what_failed_and_keeps_the_cause_as_its_source() {
+        for (text, message, cause) in [
+            (
+                "[lanes.gemini]\n",
+                "invalid client table",
+                Client::parse("gemini").unwrap_err().to_string(),
+            ),
+            (
+                "[lanes.codex.L7]\n",
+                "cannot override a codex lane",
+                Lane::parse("L7").unwrap_err().to_string(),
+            ),
+            (
+                "[lanes.codex.L3]\nmodel = \"opus\"\n",
+                "invalid lane table",
+                Override::parse(Client::Codex, Lane::L3, Some("opus"), None)
+                    .unwrap_err()
+                    .to_string(),
+            ),
+        ] {
+            let document: Document = toml::from_str(text).unwrap();
+
+            let error = Ladder::try_from(document).unwrap_err();
+
+            assert_eq!(error.to_string(), message);
+            let source = std::error::Error::source(&error).map(ToString::to_string);
+            assert_eq!(source, Some(cause), "{text}");
+        }
+    }
 }

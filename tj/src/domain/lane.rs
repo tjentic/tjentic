@@ -37,6 +37,8 @@ pub struct ParseError {
 
 impl Lane {
     /// Accept a lane's exact name. Any other text is an error, never a default lane.
+    /// Looked up in `strum`'s list, because its `EnumString` would add a public `FromStr` and
+    /// `TryFrom<&str>` returning its own error, a second way to build the value.
     pub(crate) fn parse(name: &str) -> Result<Self, ParseError> {
         Self::VARIANTS
             .iter()

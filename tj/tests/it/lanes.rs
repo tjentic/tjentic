@@ -292,7 +292,10 @@ fn control_characters_from_the_file_never_reach_the_terminal() {
 
         let error = String::from_utf8(output.stderr).unwrap();
         assert!(!output.status.success(), "{error}");
-        assert!(error.contains(&file.display().to_string()), "{error}");
+        let path = file.display().to_string();
+        assert!(error.contains(&path), "{error}");
+        // Without the path, whose separators on Windows can look like escapes.
+        let error = error.replace(&path, "");
         assert!(
             !error.chars().any(|c| c.is_control() && c != '\n'),
             "{error:?}"
@@ -310,12 +313,14 @@ fn line_endings_and_tabs_in_the_file_are_printed_as_they_are() {
         ("[lanes.codex.L3]\n\ttier = \"sol\"\n", "\ttier = \"sol\"\n"),
     ] {
         let profile = Profile::new();
-        profile.write(SETTINGS, text);
+        let file = profile.write(SETTINGS, text);
 
         let output = profile.run(profile.folder());
 
         let error = String::from_utf8(output.stderr).unwrap();
         assert!(!output.status.success(), "{error}");
+        // Without the path, whose separators on Windows can look like escapes.
+        let error = error.replace(&file.display().to_string(), "");
         assert!(error.contains(kept), "{error:?}");
         assert!(
             !error.contains(r"\r") && !error.contains(r"\t"),

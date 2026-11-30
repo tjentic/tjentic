@@ -132,7 +132,7 @@ Two rules hold at every step:
 | Hooks into a client, injects `TJ_*` variables or types into a client's composer | That is how TJ Agents worked, and it broke whenever a client changed |
 | Selects a plugin from a user-level or global setting | A repository chooses its plugins, so a Rust project loads only Rust standards |
 | Holds a pin in a project, or lets anyone move a pin by hand | One marketplace pins every plugin; a pin moved by hand is a defect |
-| Uses a bot identity, `tj approve`, or a `gh` or `git` wrapper | Agents use your own `gh`, and never approve a pull request on your behalf |
+| Uses a bot identity, or a `gh` or `git` wrapper | Agents use your own `gh`. Approving stays yours: `tj approve` approves the pull requests you name, and TJ never approves on your behalf |
 | Reads or proposes TJ Agents' configuration, such as `.agents/repository.json` | TJ's settings live in `.tjentic/`. A stale note made an agent propose the old file on 29 Nov 2026. |
 | Launches a client with its vendor feedback tool, or reports a TJ gap to a vendor | A gap TJ could close is TJ's to fix. TJ's own `report` tool records the error and offers an issue in this repository. |
 | Keeps a lasting rule in agent memory | A rule lives in its one owning document, or in TJ's code when TJ can enforce it |

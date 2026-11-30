@@ -49,7 +49,7 @@ class Fixture(Protocol):
         self,
         case: Project,
         publisher: Path,
-        external_url: str | None,
+        url: str,
     ) -> None: ...
 
     def authorize(

@@ -12,6 +12,7 @@ from tjentic.hosts.claude import plugins as claude
 from tjentic.hosts.codex import plugins as codex
 from tjentic.hosts.codex.server import codex_server
 from tjentic.hosts.host import Host
+from tjentic.plugins.catalog import Catalog
 from tjentic.plugins.publisher import published_tree
 from tjentic.standards import verify
 
@@ -45,6 +46,20 @@ def git(directory: Path, *args: str) -> str:
     ).stdout.strip()
 
 
+def publish(market: Path, source: dict[str, str]) -> None:
+    """Publish the team plugin from the marketplace both native hosts read."""
+    save(
+        market / ".claude-plugin/marketplace.json",
+        {"name": "project", "plugins": [{"name": "team", "source": source}]},
+    )
+    git(market, "add", ".")
+    git(market, "commit", "-qm", "publish")
+
+
+def pin(checkout: Path, source: dict[str, str]) -> None:
+    publish(checkout.parent / "marketplace", source)
+
+
 @pytest.fixture
 def checkout(tmp_path: Path) -> Path:
     project = tmp_path / "project"
@@ -60,21 +75,17 @@ def checkout(tmp_path: Path) -> Path:
     git(plugin, "init", "-q")
     git(plugin, "add", ".")
     git(plugin, "commit", "-qm", "plugin")
+    market = tmp_path / "marketplace"
+    git(tmp_path, "init", "-q", str(market))
+    source = {
+        "source": "url",
+        "url": plugin.as_uri(),
+        "sha": git(plugin, "rev-parse", "HEAD"),
+    }
+    publish(market, source)
     save(
-        project / ".claude-plugin" / "marketplace.json",
-        {
-            "name": "project",
-            "plugins": [
-                {
-                    "name": "team",
-                    "source": {
-                        "source": "url",
-                        "url": plugin.as_uri(),
-                        "sha": git(plugin, "rev-parse", "HEAD"),
-                    },
-                },
-            ],
-        },
+        tmp_path / "profile/plugins/known_marketplaces.json",
+        {"project": {"installLocation": str(market)}},
     )
     save(project / ".claude" / "settings.json", {"enabledPlugins": {IDENTITY: True}})
     (project / ".codex").mkdir()
@@ -160,6 +171,17 @@ def codex_fixture(
         {
             "initialize": {},
             "config/read": {"config": {"features": {"hooks": mode != "off"}}},
+            "plugin/list": {
+                "marketplaces": [
+                    {
+                        "name": "project",
+                        "path": str(
+                            checkout.parent
+                            / "marketplace/.claude-plugin/marketplace.json"
+                        ),
+                    }
+                ]
+            },
             "plugin/installed": {
                 "marketplaces": [
                     {
@@ -234,6 +256,12 @@ def test_check_startup_accepts_complete_trusted_codex_hooks(
     verify(Host.CODEX, checkout, environment(checkout))
 
 
+def resolve_claude(checkout: Path) -> Catalog:
+    catalog = claude.selected(checkout, checkout)
+    assert catalog is not None
+    return claude.resolve(catalog, checkout, environment(checkout), refresh=False)
+
+
 def claude_fixture(
     checkout: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -247,11 +275,9 @@ def claude_fixture(
     shutil.copytree(
         plugin, installed, ignore=shutil.ignore_patterns(".git"), dirs_exist_ok=True
     )
-    catalog = claude.selected(checkout, checkout)
-    assert catalog is not None
     published_tree(
         Host.CLAUDE,
-        catalog,
+        resolve_claude(checkout),
         IDENTITY,
         git(plugin, "rev-parse", "HEAD"),
         environment(checkout),
@@ -378,10 +404,20 @@ def repin(checkout: Path) -> None:
     publisher = checkout.parent / "plugin"
     git(publisher, "add", ".")
     git(publisher, "commit", "-qm", "publish new layout")
-    catalog = checkout / ".claude-plugin/marketplace.json"
-    document = json.loads(catalog.read_text(encoding="utf-8"))
-    document["plugins"][0]["source"]["sha"] = git(publisher, "rev-parse", "HEAD")
-    save(catalog, document)
+    pin_publisher(checkout)
+
+
+def pin_publisher(checkout: Path) -> None:
+    """Pin the marketplace to the publisher's current commit."""
+    publisher = checkout.parent / "plugin"
+    pin(
+        checkout,
+        {
+            "source": "url",
+            "url": publisher.as_uri(),
+            "sha": git(publisher, "rev-parse", "HEAD"),
+        },
+    )
 
 
 @pytest.mark.parametrize(
@@ -523,10 +559,7 @@ def test_preflight_preserves_the_publishers_session_matcher(
     package["hooks"]["SessionStart"][0]["matcher"] = "startup"
     save(path, package)
     git(publisher, "commit", "-qam", "Run the publisher commands on a new session")
-    market = checkout / ".claude-plugin/marketplace.json"
-    selection = json.loads(market.read_text(encoding="utf-8"))
-    selection["plugins"][0]["source"]["sha"] = git(publisher, "rev-parse", "HEAD")
-    save(market, selection)
+    pin_publisher(checkout)
     if host is Host.CODEX:
         codex_fixture(checkout, monkeypatch, "trusted", matcher=registered)
     else:
@@ -555,11 +588,7 @@ def test_floating_codex_package_requires_the_declared_remote_and_ref(
     plugin = checkout.parent / "plugin"
     git(plugin, "branch", "-M", "main")
     git(plugin, "remote", "add", "origin", "https://example.org/another.git")
-    manifest = checkout / ".claude-plugin/marketplace.json"
-    market = json.loads(manifest.read_bytes())
-    entry = {"source": "url", "url": source, "ref": "release"}
-    market["plugins"][0]["source"] = entry
-    save(manifest, market)
+    pin(checkout, {"source": "url", "url": source, "ref": "release"})
     codex_fixture(checkout, monkeypatch, "trusted")
     with pytest.raises(TjenticError, match="different Git source"):
         verify(Host.CODEX, checkout, environment(checkout))
@@ -581,22 +610,16 @@ def test_claude_proof_verifies_the_selected_publisher_branch_offline(
     git(publisher, "add", ".")
     git(publisher, "commit", "-qm", "other publisher branch")
     git(publisher, "switch", "first")
-    market = checkout / ".claude-plugin/marketplace.json"
-    data = json.loads(market.read_bytes())
-    source = data["plugins"][0]["source"]
-    del source["sha"]
-    source["ref"] = "first"
-    save(market, data)
+    source = {"source": "url", "url": publisher.as_uri(), "ref": "first"}
+    pin(checkout, source)
     claude_fixture(checkout, monkeypatch, [checkout])
     offline = {**environment(checkout), "GIT_ALLOW_PROTOCOL": ""}
     verify(Host.CLAUDE, checkout, offline)
 
-    source["ref"] = "second"
-    save(market, data)
+    pin(checkout, {**source, "ref": "second"})
     with pytest.raises(TjenticError, match="Missing publisher tree"):
         verify(Host.CLAUDE, checkout, offline)
-    catalog = claude.selected(checkout, checkout)
-    assert catalog is not None
+    catalog = resolve_claude(checkout)
     with pytest.raises(TjenticError, match="does not match publisher ref second"):
         published_tree(
             Host.CLAUDE, catalog, IDENTITY, first, environment(checkout), acquire=True
@@ -618,15 +641,15 @@ def publish_subdirectory(checkout: Path) -> Path:
     git(publisher, "commit", "-qm", "publish team")
     remote = checkout.parent / "publisher.git"
     git(checkout.parent, "clone", "-q", "--bare", str(publisher), str(remote))
-    manifest = checkout / ".claude-plugin/marketplace.json"
-    market = json.loads(manifest.read_bytes())
-    market["plugins"][0]["source"] = {
-        "source": "git-subdir",
-        "url": remote.as_uri(),
-        "path": "plugins/team",
-        "sha": git(publisher, "rev-parse", "HEAD"),
-    }
-    save(manifest, market)
+    pin(
+        checkout,
+        {
+            "source": "git-subdir",
+            "url": remote.as_uri(),
+            "path": "plugins/team",
+            "sha": git(publisher, "rev-parse", "HEAD"),
+        },
+    )
     installed = checkout.parent / "profile/plugins/cache/project/team/local"
     shutil.copytree(package, installed)
     return installed
@@ -676,9 +699,12 @@ def test_codex_refuses_a_changed_publisher_subdirectory_copy(
         verify(Host.CODEX, checkout, offline)
     catalog = codex.selected(checkout, checkout)
     assert catalog is not None
-    pin = catalog.revisions[IDENTITY]
-    assert pin is not None
-    tree = published_tree(Host.CODEX, catalog, IDENTITY, pin, offline, acquire=False)
+    catalog = codex.resolve(catalog, checkout, offline, refresh=False)
+    revision = catalog.revisions[IDENTITY]
+    assert revision is not None
+    tree = published_tree(
+        Host.CODEX, catalog, IDENTITY, revision, offline, acquire=False
+    )
     with codex_server(checkout, offline) as server:
         # Update reinstalls a copy that no longer matches its publisher.
         assert codex.installed_revision(server, checkout, IDENTITY, tree) is None

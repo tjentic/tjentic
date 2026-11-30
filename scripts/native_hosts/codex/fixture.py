@@ -38,36 +38,33 @@ def trust_projects(env: dict[str, str], *projects: Path) -> None:
             )
 
 
-def select(case: Project, publisher: Path, external_url: str | None) -> None:
-    config = f"[plugins.{json.dumps(case.identity)}]\nenabled = true\n"
-    if external_url:
-        config += (
-            f"\n[marketplaces.{json.dumps(case.market)}]\n"
-            f'source_type = "git"\nsource = {json.dumps(external_url)}\n'
-        )
-        write(
-            publisher / ".codex-plugin/plugin.json", json.dumps({"name": case.plugin})
-        )
-        write(
-            publisher / ".agents/plugins/marketplace.json",
-            json.dumps(
-                {
-                    "name": case.market,
-                    "interface": {"displayName": case.market},
-                    "plugins": [
-                        {
-                            "name": case.plugin,
-                            "source": {"source": "local", "path": "./"},
-                            "category": "Productivity",
-                            "policy": {
-                                "installation": "AVAILABLE",
-                                "authentication": "ON_INSTALL",
-                            },
-                        }
-                    ],
-                }
-            ),
-        )
+def select(case: Project, publisher: Path, url: str) -> None:
+    config = (
+        f"[plugins.{json.dumps(case.identity)}]\nenabled = true\n"
+        f"\n[marketplaces.{json.dumps(case.market)}]\n"
+        f'source_type = "git"\nsource = {json.dumps(url)}\n'
+    )
+    write(publisher / ".codex-plugin/plugin.json", json.dumps({"name": case.plugin}))
+    write(
+        publisher / ".agents/plugins/marketplace.json",
+        json.dumps(
+            {
+                "name": case.market,
+                "interface": {"displayName": case.market},
+                "plugins": [
+                    {
+                        "name": case.plugin,
+                        "source": {"source": "local", "path": "./"},
+                        "category": "Productivity",
+                        "policy": {
+                            "installation": "AVAILABLE",
+                            "authentication": "ON_INSTALL",
+                        },
+                    }
+                ],
+            }
+        ),
+    )
     write(case.root / ".codex/config.toml", config)
 
 
@@ -100,7 +97,8 @@ def authorize(
 
 
 def damage(first: Project, second: Project, env: dict[str, str]) -> Damage:
-    (document,) = Path(env["CODEX_HOME"]).rglob(first.document)
+    # The marketplace's own clone holds the document too. Damage the installed copy.
+    (document,) = (Path(env["CODEX_HOME"]) / "plugins/cache").rglob(first.document)
     document.unlink()
     return Damage(
         first.root,

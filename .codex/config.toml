@@ -1,11 +1,16 @@
-[plugins."agent@tjentic-project"]
+[marketplaces.tjentic]
+source_type = "git"
+source = "https://github.com/tjentic/marketplace.git"
+
+# Codex doesn't install a plugin's dependencies, so rust is listed beside diesel.
+[plugins."agent@tjentic"]
 enabled = true
 
-[plugins."diesel@tjentic-project"]
+[plugins."diesel@tjentic"]
 enabled = true
 
-[plugins."python@tjentic-project"]
+[plugins."python@tjentic"]
 enabled = true
 
-[plugins."rust@tjentic-project"]
+[plugins."rust@tjentic"]
 enabled = true

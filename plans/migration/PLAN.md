@@ -177,6 +177,31 @@ Next action: once [the core design](../../docs/architecture/README.md) is approv
 
 **Decided** (Tommy, 30 November 2026): the layout below, with the recommendation on each open question, accepted as proposed. Two kinds for now; more may be added later.
 
+**Canonical structure** (Tommy, 30 November 2026: one structure in every publisher). Every plugin lives under `plugins/<plugin>/`, including a repository's main or only plugin, so every skill has the same path shape. This replaces the proposal's "root or framework" plugins below. plugin-template documents this tree and its check enforces it.
+
+```text
+<publisher>/                          e.g. rust-standards
+  AGENTS.md, CLAUDE.md, README.md
+  plugins/
+    <plugin>/                         rust, diesel, seaorm; dotnet, efcore, aspnetcore
+      .claude-plugin/plugin.json      lists skills/conventions and skills/tasks
+      .codex-plugin/plugin.json       the same
+      skills/
+        conventions/<name>/SKILL.md   a rule set for one subject, written in full
+        tasks/<name>/SKILL.md         a procedure that needs judgement
+  src/<package>/                      the publisher's deterministic tools: checkers, generators
+  tests/
+  .github/workflows/
+```
+
+| From TJ Agents' dotnet | Kept or changed |
+| --- | --- |
+| Every plugin under `plugins/<name>/`, with frameworks such as `efcore` as their own plugins | Kept |
+| One skill per concern, such as `naming` apart from `style`, `dtos`, `http-api`; a concern's own words live in its skill | Kept |
+| Each skill in three copies: `.agents/` source, plus generated plugin copies | Changed: one copy, read natively |
+| Nested families such as `errors/carriers` | Changed: flat names such as `errors-carriers`, because Claude doesn't load nested folders |
+| Seven kinds and six frontmatter fields | Changed: two kinds as folders; frontmatter holds only `name` and `description` |
+
 **Asked 30 November 2026:** did TJ Agents organise its standards' folders better than today's publishers, at least in parts? This section compares the two layouts, records what the installed clients actually do, and proposes one layout for every publisher. No publisher repository has changed. Tommy decides.
 
 **The proposal in brief.** Keep today's plugins, one skill per rule, loaded natively. Add one folder level that says what a skill is: `skills/conventions/<name>/SKILL.md` for a rule, `skills/tasks/<name>/SKILL.md` for a procedure that needs judgement. Anything deterministic leaves the skills, for TJ or a publisher's script.

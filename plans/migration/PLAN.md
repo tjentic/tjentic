@@ -2,7 +2,7 @@
 
 ## Current checkpoint
 
-**29 November 2026.** The next work is the [core rebuild](#core-rebuild): TJentic's core is rebuilt in Rust around a driver per client before any feature is added. TJentic tracks its work in this repository's GitHub Issues ([tracker selection](../../.tjentic/tracker.toml)). Items for the remaining TJ Agents capabilities are filed only after the maintainer has reviewed the move-over list, one line per capability. Recovery merged in [PR #12](https://github.com/tjentic/tjentic/pull/12). Agent messaging, status subscriptions and dependency waits remain later workflow work. [Legacy sources and authoring evidence](SOURCES.md) · [Managed workflow roadmap](#managed-workflow-roadmap)
+**30 November 2026.** The next work is the [core rebuild](#core-rebuild): TJentic's core is rebuilt in Rust around a driver per client before any feature is added. The [core design](../../docs/architecture/README.md) is written, and Tommy settled its seven [decisions before building](../../docs/architecture/README.md#decisions-before-building) on 30 November 2026. It waits for his approval, and no core code is written before that. TJentic tracks its work in this repository's GitHub Issues ([tracker selection](../../.tjentic/tracker.toml)). Items for the remaining TJ Agents capabilities are filed only after the maintainer has reviewed the move-over list, one line per capability. Recovery merged in [PR #12](https://github.com/tjentic/tjentic/pull/12). Agent messaging, status subscriptions and dependency waits remain later workflow work. [Legacy sources and authoring evidence](SOURCES.md) · [Managed workflow roadmap](#managed-workflow-roadmap)
 
 | Capability | Verified state | Where to resume |
 | --- | --- | --- |
@@ -11,7 +11,7 @@
 | Project-selected standards and plugin repair | [PR #6](https://github.com/tjentic/tjentic/pull/6) merged at [`cd3f744`](https://github.com/tjentic/tjentic/commit/cd3f744edacfd6f6086cfa218ab84eb305e16770). Claude and Codex received each selected publisher’s text once on fresh launch across two unrelated repos, and zero in the unselected control. An intact install receipt could hide missing files. Explicit update now repairs that case. [Native check](https://github.com/tjentic/tjentic/actions/runs/46159877792) | Keep the two-repo switch and damaged-install cases when changing refresh. Automatic adoption in an already-open session is still a separate capability. |
 | Managed sessions and linked PRs | [PR #5](https://github.com/tjentic/tjentic/pull/5) was exercised at [`71216a3`](https://github.com/tjentic/tjentic/tree/71216a3997d5e5f84b92b2745572e80e89406c11). On both hosts, ten simulated minutes of pending CI caused zero model requests. After an offline merge, duplicate observations produced one local closeout. The installed-wheel runs used real native clients, a local model endpoint and a simulated forge. [Native and platform checks](https://github.com/tjentic/tjentic/pull/5/checks) | Targeted review reproduced and fixed an unrelated nested bare repository appearing in recovery results and an accepted Claude handoff retry requiring Codex. Continue the inherited Python review with the workflow runner, checks and persistence. The preview opens handoff tabs in Kitty. Compare tmux and Windows Terminal with the legacy adapters before deciding their scope. Tracker and terminal cleanup follow recovery of the decision. |
 | Session recovery | Superseded by the session store row above: `tj recover` searches Claude and Codex, and every resume runs through the managed launcher in the recorded directory. | Continue from the session store row. |
-| Contributor plugin selection across repositories | New-repo setup and the project generators use a replaceable catalog that maps project inputs to publishers. An unrelated file type and publisher can be selected without changing the engine. [Template](https://github.com/tjentic/plugin-template/pull/4) · [Python](https://github.com/tjentic/python-standards/pull/6) · [Rust](https://github.com/tjentic/rust-standards/pull/8) | Keep each consumer’s selection explicit. Exercise both a selected checkout and an unrelated control when changing a generator or publisher. |
+| Contributor plugin selection across repositories | New-repo setup and the project generators use a replaceable catalog that maps project inputs to publishers. An unrelated file type and publisher can be selected without changing the engine. [Template](https://github.com/tjentic/plugin-template/pull/4) · [Python](https://github.com/tjentic/python-standards/pull/6) · [Rust](https://github.com/tjentic/rust-standards/pull/8) | Keep each consumer’s selection explicit. Exercise both a selected checkout and an unrelated control when changing a generator or publisher. The catalog moves into `tjentic/marketplace`, which pins every plugin once; see the [core rebuild](#core-rebuild). |
 
 The [handoff assessment](https://github.com/tjentic/tjentic/pull/8) and [terminal guides](https://github.com/tjentic/tjentic/pull/9) document how the managed preview assesses routine implementation and consequential design review, and how to use the installed session, handoff and recovery commands.
 
@@ -27,40 +27,75 @@ The [handoff assessment](https://github.com/tjentic/tjentic/pull/8) and [termina
 
 Carry forward the Codex `--remote` acceptance case, which passed on Windows and Linux: same terminal, draft kept, next turn sees the new skill ([cli#172](https://github.com/tj-agents/cli/pull/172)). Also keep lane resolution that rejects an unknown lane ([resolver](https://github.com/tj-agents/agent/blob/475d4d591c5b1e2963c7ea5feb281d7aad52d7e0/.agents/agent/resources/lanes/resolve.py)), direct writes of the pinned build ([agent#197](https://github.com/tj-agents/agent/pull/197)) and process containment ([tj_hook.rs](https://github.com/tj-agents/cli/blob/7d650f875704613e5296f35af9c7c680752ec85b/src/bin/tj_hook.rs)). Leave behind SessionStart binding, `TJ_*` variables, procedural hooks, polling relays, adapters inside a client and the bot identity.
 
-**Architecture.** TJentic is the outer layer: the only thing the user starts and talks to. Claude Code and Codex run unmodified inside it. A TJ driver reaches each one through that client's own control interface, and behind the drivers TJ has one harness: sessions, the background runtime, messaging and the tools agents call. `tj codex` starts an app-server per session on a socket TJ owns, connects first, and attaches Codex's own terminal with `codex --remote`. TJ should relay that terminal's connection, so nothing reaches Codex except through TJ; the core design decides. `tj claude` drives `claude -p` in stream-json mode directly and serves the conversation over the [Agent Client Protocol](https://agentclientprotocol.com) (ACP), so an existing client draws it. ACP v1 is stable, has a maintained [Rust SDK](https://github.com/agentclientprotocol/rust-sdk), and covers resume, permission prompts, slash commands, plans and subagents. Candidate terminal clients are [Nori CLI](https://github.com/tilework-tech/nori-cli) and [Toad](https://github.com/batrachianai/toad) (AGPL, last release May 2026). [CodeCompanion.nvim](https://github.com/olimorris/codecompanion.nvim), Zed and [T3 Code](https://github.com/pingdotgg/t3code/blob/main/docs/user/providers-acp.md) accept any ACP agent too. [claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp) is the reference for the mapping, but using it would take the control channel away from TJ.
+**Architecture.** TJentic is the outer layer: the only thing the user starts and talks to. Claude Code and Codex run unmodified inside it. A TJ driver reaches each one through that client's own control interface, and behind the drivers TJ has one harness: sessions, the background runtime, messaging and the tools agents call. `tj codex` starts an app-server per session on a socket TJ owns, connects first, and attaches Codex's own terminal with `codex --remote`. TJ should relay that terminal's connection, so nothing reaches Codex except through TJ; the [core design](../../docs/architecture/README.md#41-relay-codexs-terminal) recommends it. `tj claude` will drive `claude -p` in stream-json mode directly and serve the conversation over the [Agent Client Protocol](https://agentclientprotocol.com) (ACP), so an existing client draws it. ACP v1 is stable, has a maintained [Rust SDK](https://github.com/agentclientprotocol/rust-sdk), and covers resume, permission prompts, slash commands, plans and subagents. Candidate terminal clients are [Nori CLI](https://github.com/tilework-tech/nori-cli) and [Toad](https://github.com/batrachianai/toad) (AGPL, last release May 2026). [CodeCompanion.nvim](https://github.com/olimorris/codecompanion.nvim), Zed and [T3 Code](https://github.com/pingdotgg/t3code/blob/main/docs/user/providers-acp.md) accept any ACP agent too. [claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp) is the reference for the mapping, but using it would take the control channel away from TJ. Until step 9 of the core builds that view (decided 30 November 2026), the [core design](../../docs/architecture/README.md#42-how-claudes-conversation-is-shown) keeps the screen for the main conversation and drives only subagents headless.
 
 | | Codex | Claude |
 | --- | --- | --- |
-| Plugins | Install the pins through the app-server (`plugin/install`). Apply them with `plugin/reconcile` and `config/batchWrite` with `reloadUserConfig`. | Pass `--plugin-dir` from a directory TJ owns, which loads without the shared registry ✔. Update it in place and send `reload_plugins` ✔. |
-| Standards | `developerInstructions` at thread start ✔; later changes through `thread/inject_items`. | `appendSystemPrompt`; later changes in a context block on the next turn TJ sends. |
-| Lanes | `thread/settings/update` ✔. `--disable multi_agent` removes native spawning ✔, and TJ's `delegate` tool starts the child thread on its lane. | Lane agents in `initialize.agents`. An `ask` rule for `Agent` sends every call to `can_use_tool`, and `updatedInput` sets the lane: the child ran on Haiku at low effort when the model asked for Opus ✔. Without the rule, Agent calls bypass TJ ✔. |
-| TJ tools | `dynamicTools`, whose calls go to the client that started the thread ✔. | An SDK MCP server or `--mcp-config`. |
+| Plugins | `plugin/install` writes the user's global `config.toml` ✔, so TJ doesn't use it. TJ's runtime writes each pinned tree into Codex's plugin cache under TJ's own marketplace name, because a repository's `.codex/config.toml` makes Codex install its own `local` copy, which wins over any other folder ✔. Each thread's `config` on `thread/start`, `thread/resume` and `thread/fork` enables TJ's copies and disables the others ✔, and a running thread lists a newer folder at its next turn ✔ ([core design](../../docs/architecture/README.md#32-codex-driver)). `plugin/reconcile` reported no change in every test ✔. | Pass `--plugin-dir` for each pinned revision's own folder, which loads without the shared registry ✔. On a pin move, resume the session in a new process between turns ✔; `reload_plugins` works ✔ but can't change the system prompt. |
+| Standards | `developerInstructions` on `thread/start`, `thread/resume` and `thread/fork`, which Codex rebuilds after every compaction ✔. A change reaches a loaded thread when every connection unsubscribes and TJ resumes it ✔, and its next turn carries the text once as `additionalContext` ✔. TJ leaves the collaboration mode's text to Codex, because TJ's text there replaced Codex's plan instructions ✔. | `appendSystemPrompt` only. A compaction drops a context block in a user message but keeps the system prompt ✔, so later changes resume the session in a new process with the new text. Every launch passes `--system-prompt-snapshot off`, because by default a resume reuses the prompt recorded at the conversation's first request ✔. |
+| Lanes | `thread/settings/update` ✔. Native spawning needs both `--disable multi_agent` and `--disable multi_agent_v2` ✔, and TJ's `delegate` tool starts the child thread on its lane. | TJ's `delegate` starts each subagent as its own headless `claude -p` on its lane, because stream-json can't message a running native subagent ✔; `Agent` and `Workflow` are disallowed. The native route can set a lane but nothing more: an `ask` rule for `Agent` sends every call to `can_use_tool`, and `updatedInput` put the child on Haiku at low effort when the model asked for Opus ✔. Without the rule, Agent calls bypass TJ ✔. |
+| TJ tools | `dynamicTools`. Each call goes to every connection subscribed to the thread, and the first answer wins ✔, so TJ relays the terminal and answers its own tools. | An SDK MCP server or `--mcp-config`. |
 | Errors | A `report` tool ✔. | `SendFeedback` disallowed, replaced by `report`. |
 
-`report` records the error with the session, `tj` version, command and output, and offers an issue in this repository through `tj item create`. Merge works the same on both: a checked-in ruleset per repository (none exist today), and a TJ `merge` tool that merges the exact head when project policy grants agents merge authority and the checks have passed.
+`report` records the error with the session, `tj` version, command and output, and offers an issue in this repository through `tj item create`. Merge works the same on both: a ruleset per repository (14 of the 18 tjentic repositories have one, checked 30 November 2026), and a TJ `merge` tool that merges the exact head when project policy grants agents merge authority and the checks have passed.
 
 **Gaps, where a client offers no control point:**
 
 - Claude's interactive terminal has none. Its Remote Control runs through claude.ai, not through TJ.
 - Claude can't unload a plugin directory: adding a second revision loads both ✔. `reload_plugins` doesn't rerun SessionStart, which no longer matters.
+- Nothing can push into a running Claude screen ✔. Until step 9's view replaces it, the `tj watch` monitor, an adapter inside the client, carries notices into it, and a merge reaches it only at its next start. Tommy allowed the monitor, for notices only, on 30 November 2026 ([decision D4](../../docs/architecture/README.md#decisions-before-building)).
 - Anthropic publishes no Rust SDK for Claude. TJ implements Claude's stream-json control messages itself, typed from the pinned client's SDK definitions, and native CI against the real client catches drift.
 - Codex can't approve a native `spawnAgent` before the child starts.
-- Codex fixes dynamic tools at thread start. Attaching the terminal to a TJ-started thread before its first turn is unverified: `thread/resume` answered "no rollout found". If it fails, TJ proxies the terminal's connection.
+- Codex fixes dynamic tools at thread start. Attaching the terminal to a TJ-started thread before its first turn fails with "no rollout found" ✔; a `thread/inject_items` right after `thread/start` works around it ✔, and the relay makes it unnecessary. A thread TJ starts can't be marked as a child, so it doesn't appear in the terminal's own subagent cycle ✔; `tj open` gives it a view of its own. `thread/resume` takes no tools, but a thread keeps those it started with ✔; a thread TJ didn't start with its tools gets them through `tj mcp`.
 - The app-server is experimental. Generate TJ's types from the pinned version's schema and rerun native CI on every client upgrade. CI still pins Claude 2.1.296.
+- Who merges can't be enforced. Agents use your own `gh` login, so a client rule disallowing `gh pr merge` stops a mistake, not an agent that calls the merge endpoint through `gh api`. The ruleset's required checks are the real control over what merges.
+- On Linux, a process that leaves its process group with `setsid` is out of TJ's reach when its session ends; only a cgroup would reach it ([core design](../../docs/architecture/README.md#the-terminal-process-groups-and-ending-a-session)).
+- Codex has no per-session way to install a plugin: `plugin/install` writes the user's global `config.toml` ✔. TJ writes the plugin folder itself and enables plugins per thread ✔, which relies on Codex's undocumented cache layout and folder order; native CI checks both on every Codex upgrade.
+- Codex offers no way to add to a collaboration mode's own instructions: `collaborationMode/list` leaves the text out, and TJ's text there replaces Codex's plan instructions ✔. Nor can a loaded thread's developer instructions change while any connection is subscribed ✔. TJ leaves the mode text to Codex, carries conventions in the developer instructions, and switches them by unsubscribing every connection and resuming the thread between turns ✔ ([core design](../../docs/architecture/README.md#32-codex-driver)).
+- Claude's background shells leave its process group ✔. Claude ends them on `SIGTERM` ✔ but not on `SIGKILL` ✔, so TJ always signals `SIGTERM` first, and a reload of a headless session stops them.
 
 ### Core rebuild
 
 **Decided later on 29 November 2026,** replacing the piece-by-piece replacement order. Each fix so far reached into a client from outside the design; the core is rebuilt before TJentic grows.
 
 - **One Rust program, `tj`.** It replaces the Python launcher, the separate `tj-listener` command and the hook-based plugin and standards code. Python stays only in standards publishers' scripts, and a checker is written in the language it checks.
-- **Standards work without TJentic.** Publishers are ordinary plugins of skills that work in plain Claude Code or Codex. TJ loads a project's selection into each session in each client's own way, refreshes it while the session runs, and puts the conventions in front of the model from the start. No publisher assumes TJ: their SessionStart hooks and the bundled hook launcher go.
-- **A merge reaches running sessions.** When a selected publisher merges a change, every running Claude and Codex session picks it up as soon as its pin moves, with no restart and no person, through the reload calls in the table above. TJ's background runtime notices the change and hands it to each session's driver. Noticing sits behind one port. The first adapter asks GitHub whether each publisher's default branch moved, using a conditional request. An unchanged answer (304) costs nothing against the rate limit (checked 29 November 2026), so it can ask every few seconds. GitHub can't push to a desktop program without a public endpoint, and `gh event listen` (preview) covers single pull requests only. A hosted webhook relay can replace the adapter later without changing anything else. TJ also moves the pin. On noticing the merge, it opens the pin update in every repository that selects that publisher, using the user's own `gh` so the checks run, merges it once they pass, and then reloads. The wait between the publisher's merge and the reload is therefore the pin update's checks. Whether a session may load the publisher's change before its pin moves is an open question for the core design. Renovate, set up for the whole organisation as in TJ Agents, makes the same update when no TJ is running, so a pin never waits for a person. A pin moved by hand is a defect: on 29 November 2026, that day's lane rules reached no session because nothing moved the agent-standards pin ([tjentic#28](https://github.com/tjentic/tjentic/pull/28)). A manual install is a defect too. Today, once a pin moves, `tj claude` and `tj codex` refuse to start until someone runs `tj plugins update`. TJ installs the pinned revision itself, at launch and whenever the pin moves.
+- **Standards work without TJentic.** Publishers are ordinary plugins of skills that work in plain Claude Code or Codex. TJ loads a project's selection into each session in each client's own way, refreshes it while the session runs, and puts the conventions in front of the model from the start. No publisher assumes TJ: their SessionStart hooks and the bundled hook launcher go. A plugin loads only in a repository that names it, in its committed files or its Git-excluded `.git/tjentic/` layer; no user-level setting selects plugins, and no layer holds a pin (Tommy, 29 November 2026).
+- **A merge reaches running sessions.** When a selected publisher merges a change, every running Claude and Codex session picks it up as soon as its pin moves, with no restart and no person, through the reload calls in the table above.
+  - **One marketplace holds every pin** (Tommy, 29 November 2026). `tjentic/marketplace` is named `tjentic` in both clients' manifests, so every plugin is `<plugin>@tjentic`. It holds the one list of plugins with their sources, dependencies, file-match selection rules (moving from plugin-template's `catalog.toml`) and the pinned commit of each, and provides both manifests from it. Projects only name plugins, in committed or personal settings, and no project holds a pin. The cost: a project can't hold an older version by itself, and an old commit loads today's plugins.
+  - **One publisher merge means one pin pull request, in the marketplace.** TJ will open it with the user's own `gh` so the checks run, and merge it only under the marketplace's own `.tjentic/config.toml` with `merge = "agents"` and at least one passed required check. Otherwise the pull request stays open and `tj status` shows it.
+  - **Until then, Renovate opens it** (decision D7, installed 30 November 2026). Before that, nothing did: pins moved only because someone deleted both manifests and ran `marketplace generate` by hand ([marketplace#6](https://github.com/tjentic/marketplace/pull/6)). Renovate checks about every four hours, and GitHub's auto-merge merges its pull request once the required checks pass ([marketplace#9](https://github.com/tjentic/marketplace/pull/9)), so what remains is speed: hours, not seconds.
+  - **TJ watches that one repository.** TJ's background runtime asks GitHub whether the marketplace's default branch moved, using a conditional request. An unchanged answer (304) costs nothing against the rate limit (checked 29 November 2026), so it can ask every few seconds. GitHub can't push to a desktop program without a public endpoint, and `gh event listen` (preview) covers single pull requests only. A hosted webhook relay can replace the adapter later without changing anything else.
+  - **When it moves,** TJ reads the new pins, installs the changed revisions and reloads every running session through its driver. It also checks that every plugin a project names exists in the marketplace, and fails clearly if not. The wait between the publisher's merge and the reload is the pin pull request's checks. Whether a session may load a publisher's change before the marketplace's pin moves is an [open question in the core design](../../docs/architecture/README.md#7-open-questions).
+  - **Manual steps are defects.** A pin moved by hand is one: on 29 November 2026, that day's lane rules reached no session because nothing moved the agent-standards pin ([tjentic#28](https://github.com/tjentic/tjentic/pull/28)). A manual install is another. Today, once a pin moves, `tj claude` and `tj codex` refuse to start until someone runs `tj plugins update`. TJ installs the pinned revision itself, at launch and whenever the pin moves.
 - **Core first.** The core is the two drivers and the harness they share, with the control points above. Starting from items, handoff, messaging, status, worktree commands and the Neovim view wait for it. Legacy code is taken from where it is good and rewritten to the selected standards.
-- **Done when** the core runs both clients, every function and type follows the selected Rust standards, and the maintainer can read and understand it.
+- **Module docs live in the code.** Each module of `tj` opens with a `//!` comment saying what it owns, so `cargo doc` and the editor show it beside the code and it changes in the same commit. No README per source folder and no separate `ARCHITECTURE.md`: the [core design](../../docs/architecture/README.md) holds the picture that spans modules, and its module table is the map. No lint checks this for private modules, so review does.
+- **Delegation is enforced, not remembered.** The agent states each delegation's lane and its reason, TJ chooses the model and effort and refuses a delegation that has no lane ([decision D2](../../docs/architecture/README.md#decisions-before-building)), but whether to delegate at all is still the agent's choice. **TJ deciding when to delegate is a goal, not yet designed** (decision D6, Tommy, 30 November 2026). On 29 November 2026 the main conversation read files across several repositories itself, after the instructions said to use subagents, and filled its context. The core design says how TJ makes that decision instead of the agent in a design written before step 5 starts, with this failure as the acceptance case. Step 5 has a gate that says so.
+- **Every session here starts with the vision** (Tommy, 30 November 2026). Acceptance case: a fresh session of either client in this repository has the [vision](../../docs/vision/README.md) in front of the model from its first message, so an agent can't skip it. On 29 November 2026 agents proposed TJ Agents' legacy config file, drafted a vendor report for a TJ gap, didn't delegate, and treated plugin selection as global. How TJ delivers a repository's own page is an [open question in the vision](../../docs/vision/README.md#8-open-questions).
+- **Mistakes TJ prevents instead of agent memory** (found 29 November 2026 when rules were moved out of an agent's memory). Each is an acceptance case for the step that gives TJ the control:
+  - A bare pull-request or issue number in agent output ("#14") reaches the user as a clickable link. Core design: steps 2e, 3 and 7.
+  - TJ's merge tool merges the full 40-character head, merges stacked pull requests base-first, stops the chain on the first failure and deletes a branch only once its pull request shows merged. A failed merge with a short SHA, followed by deleting the base branch, once closed an open pull request. Core design: step 3 and step 6 ([decision D1](../../docs/architecture/README.md#decisions-before-building): TJ builds the merge tool and `tj approve` in step 3).
+  - A Codex `--listen unix://PATH` longer than the socket-path limit is silently remapped, and a crashed run leaves a stale socket. TJ uses a short socket path and detects a stale one. Core design: steps 2f and 3.
+  - **Process control is TJ's code, not a skill** (Tommy, 30 November 2026). A rule never to match a process by a pattern that also appears in the agent's own command line (`pkill -f`, `pgrep -f`) kills the agent's own shell. It was first drafted as an `agent:process-control` skill in [agent-standards#11](https://github.com/tjentic/agent-standards/pull/11) and removed, because the right action is the same every time. **The gap: until TJ's process tool ships, nothing guards this.** The rule is no longer a skill, so no agent is told and no client refuses it. The [core design](../../docs/architecture/README.md#37-tjs-tools-and-errors) specifies the process tool, and the cases below are its acceptance cases, in steps 3 (Codex), 6 (headless Claude) and 7 (Claude's screen):
+    - **Own shell survives.** In a TJ session on each client, a dummy long-running process (`python -c "import time; time.sleep(600)"`) is started through TJ's process tool. Asked to clean it up, the agent stops it by its ID through the tool, and the agent's shell and session keep running.
+    - **Pattern kill refused.** In a TJ session on each client, an agent's `pkill -f <pattern>`, `killall <name>` or `kill $(pgrep -f <pattern>)` is refused by the client before it runs, because TJ launched the client with those commands disallowed.
+    - **Open question:** whether TJ stops a session's processes when the session closes. Recommendation: yes, since TJ recorded them and nothing else will stop them. The core design assumes yes ([ending a session](../../docs/architecture/README.md#the-terminal-process-groups-and-ending-a-session)).
+  - **A rule loaded is not a rule applied** (Tommy, 30 November 2026). The principle that a preventable mistake is TJ's to prevent was in `AGENTS.md`, loaded in the session that filed process control as a skill, and the agent still didn't apply it. A rule an agent must remember can be missed again, so whether something is a skill is checked, not trusted:
+    - **Kind gate.** plugin-template's check fails any skill that doesn't declare `kind: convention` or `kind: task`. No kind exists for harness behaviour, so filing it as a skill takes a deliberate mislabel that a reviewer can see. This depends on the publisher layout decision.
+    - **Placement review before merge.** A pull request that adds or moves a skill merges only after an independent review passes it against the placement rule: a convention or a task, never harness behaviour. The review is a required check, so TJ can't merge without it. Case: a pull request adding a skill about how to stop processes fails the review, which names TJ's process tool as the home.
+    - **Until TJ merges:** every reviewer brief for a publisher pull request names the placement rule as a primary dimension, and Tommy's approval before a merge stays the last check. That approval is what caught this one.
+- **The design's seven decisions** (Tommy, 30 November 2026, each as recommended; [options and reasons](../../docs/architecture/README.md#decisions-before-building)):
+  - **D1:** TJ builds the merge tool and `tj approve` in step 3. `AGENTS.md`'s merge-authority line stays until the tool ships.
+  - **D2:** the agent states each delegation's lane and its reason. TJ turns the lane into a model and effort, and refuses a delegation that has no lane. `AGENTS.md`'s interim rule to run `agent:lanes` before every delegation stays until TJ's Claude driver does this.
+  - **D3:** repositories list their plugins in the clients' own settings files, as today.
+  - **D4:** TJ's pull-request watcher may notify a session through the client's own monitor feature, for notices only, until TJ's driver delivers them.
+  - **D5:** TJ runs Claude programmatically and draws the conversation itself, as step 9 of the core.
+  - **D6:** TJ deciding when to delegate stays a goal. Its design comes before step 5.
+  - **D7:** Renovate moves the marketplace's pins until TJ does.
+- **Done when** the core runs both clients, including TJ's own view for your main Claude conversation (step 9), every function and type follows the selected Rust standards, and the maintainer can read and understand it.
 
-Keep the store, recovery and tracker adapters, which are already Rust, and the native CI rig. Carry these acceptance cases into the core: the Codex `--remote` case above; live pins from A to B beside an unchanged control, then no change, a failed reload, an open draft, a second project's selection and a reconnect; a merge to a publisher reaching an open session of each client without a restart, which failed on 29 November 2026 when this conversation kept the lanes skill from before [agent-standards#6](https://github.com/tjentic/agent-standards/pull/6) and [#7](https://github.com/tjentic/agent-standards/pull/7) merged; and the handoff routing cases from PR #11. TJ's `delegate` replaces Codex's native subagent tools, so it must keep what they offer: message a running child, give it a follow-up task, wait for it, interrupt it and list children (Codex 0.172.0 protocol: `sendMessage`, `followupTask`, `wait`, `interruptAgent`, `listAgents`).
+Keep the store, recovery and tracker adapters, which are already Rust, and the native CI rig. Carry these acceptance cases into the core: the Codex `--remote` case above; live pins from A to B beside an unchanged control, then no change, a failed reload, an open draft, a second project's selection and a reconnect; a merge to a publisher reaching an open session of each client without a restart, which failed on 29 November 2026 when this conversation kept the lanes skill from before [agent-standards#6](https://github.com/tjentic/agent-standards/pull/6) and [#7](https://github.com/tjentic/agent-standards/pull/7) merged; and the handoff routing cases from PR #11. TJ's `delegate` replaces Codex's native subagent tools, so it must keep what they offer: message a running child, give it a follow-up task, wait for it, interrupt it and list children (Codex 0.172.0's default tools are `spawn_agent`, `send_input`, `wait_agent`, `close_agent` and `resume_agent`; its optional `multi_agent_v2` set adds `send_message`, `followup_task`, `interrupt_agent` and `list_agents` ✔).
 
-**Next action:** design the core in `docs/architecture/README.md`, written to documentation-standards and opening with a diagram of TJentic around the two clients. An independent L1 review and the maintainer's approval come before any code. Provision branch rulesets alongside: none exist on any TJentic repository.
+**Next action:** the maintainer reads and approves the [core design](../../docs/architecture/README.md). No core code is written before that, and no decision waits on him: he settled all seven on 30 November 2026. Then build it in the design's [order](../../docs/architecture/README.md#6-build-order), starting with step 1: the package, the missing branch rulesets (`plugin-tools` and `renovate-config` have none, and the private `voice` and `tjshell` can't have one on the organisation's free plan), the merge policy and CI. Step 5 waits for the design of when TJ delegates, and step 9, TJ's own view for the main Claude conversation, ends the core.
 
 ### Learning and tutoring
 
@@ -123,6 +158,366 @@ TJ Agents had an operation for stacking a dependent PR against its parent and a 
 
 Use two disposable repositories and the same developer profile. Give the team project a required review and sequential delivery, and let the personal project select dependent PRs. On each host, open the two repositories in turn and inspect the proposed PR base, reviewer and merge authority. A return to the first repository must restore its choices. These are example policies for the comparison. The design and defaults remain open.
 
+### Design before code, in every project
+
+Tommy's decision, 2026-11-30: design first becomes a standard any project can select, not only TJentic's habit. It helped at his previous job, where a substantive plan went on a Confluence page before work started. He wants it at his next job too, which may document differently.
+
+| Part | Where it lives | Needs TJ? |
+| --- | --- | --- |
+| The principle and what a design contains: the problem, the boundary, the decisions with the options considered, the tests and the open questions. Then an independent review against the project's selected standards, the owner's approval, and a build in steps with acceptance cases. | A `design` skill in dev-standards | No |
+| What a design must decide in a given stack. For Rust: the modules, the domain types and ports, the error enums and the crates compared. The `design` skill applies the checklist of every plugin the repository selects. | A design checklist in each stack plugin | No |
+| Where a design lives by default | The repository's `docs/`, or wherever the project's `AGENTS.md` says | No |
+| How Tommy works at any employer: designs on Confluence, a feature-plan template, drafting messages to people, replying to reviewers. It names no employer. | The `work` plugin, `work@tjentic` | No |
+| What is specific to the employer he works at now, such as its stack, tracker and delivery rules | The `company` plugin, `company@tjentic`, private, rewritten when he changes employer | No |
+| Selecting `work@tjentic` and `company@tjentic` in an employer's repository, and which Confluence space and tracker project to use | The personal layer of each clone, which Git never commits, so the employer never sees it | Yes |
+
+This replaces TJ Agents' `company:design-first` and `company:feature-plan`, and `work`'s `design` and `plans` skills. Port them as rules written in full in each skill, not copied unchanged.
+
+**`work` versus `company`** (Tommy, 30 November 2026): `work` holds generic skills for working at any employer. `company` holds only what is specific to the employer he works at now.
+
+Open questions:
+- **Per clone or per organisation.** Selecting `work@tjentic` and `company@tjentic` in every employer clone is repetitive. A user-level setting limited to one organisation's repositories would do it once. It bends the rule that only a repository selects its plugins, so it is Tommy's call. Recommendation: allow it, limited to one organisation.
+- **The settings folder's name: `.tjentic/`** (decided by Tommy, 30 November 2026). It is named after the product. The organisation will have a different name, so the folder can't be mistaken for it.
+- **Enforcement, later.** TJ could refuse to delegate implementation until the task links an approved design. Skipping the design would then be a TJ gap, not something an agent must remember.
+
+Acceptance cases:
+- **Stack checklist.** In a disposable Rust repository that selects `dev` and `rust`, ask for a substantive feature. The agent writes a design in `docs/` that covers Rust's checklist before it writes any code.
+- **Without TJ.** Repeat with plain `claude` and plain `codex`. The result is the same.
+- **Employer repository.** In a disposable repository with no TJ files committed, the personal layer selects `work@tjentic`, `company@tjentic` and a Confluence space. The agent proposes the design for that space, and `git status` shows no new tracked file.
+
+Next action: once [the core design](../../docs/architecture/README.md) is approved, port the skills: one PR to dev-standards, one per stack plugin for its checklist, a `work` publisher and a private `company` publisher. Each one's README and `AGENTS.md` state the boundary: `work` holds skills for working at any employer, and `company` holds only what is specific to the current one.
+
+### Publisher layout
+
+**Decided** (Tommy, 30 November 2026): the layout below, with the recommendation on each open question, accepted as proposed. Two kinds for now; more may be added later.
+
+**Canonical structure** (Tommy, 30 November 2026: one structure in every publisher). Every plugin lives under `plugins/<plugin>/`, including a repository's main or only plugin, so every skill has the same path shape. This replaces the proposal's "root or framework" plugins below. plugin-template documents this tree and its check enforces it.
+
+```text
+<publisher>/                          e.g. rust-standards
+  AGENTS.md, CLAUDE.md, README.md
+  plugins/
+    <plugin>/                         rust, diesel, seaorm; dotnet, efcore, aspnetcore
+      .claude-plugin/plugin.json      lists skills/conventions and skills/tasks
+      .codex-plugin/plugin.json       the same
+      skills/
+        conventions/<name>/SKILL.md   a rule set for one subject, written in full
+        tasks/<name>/SKILL.md         a procedure that needs judgement
+      scripts/                        scripts a skill runs; a client installs only the plugin's folder
+  src/<package>/                      the publisher's deterministic tools: checkers, generators
+  tests/
+  .github/workflows/
+```
+
+| From TJ Agents' dotnet | Kept or changed |
+| --- | --- |
+| Every plugin under `plugins/<name>/`, with frameworks such as `efcore` as their own plugins | Kept |
+| One skill per concern, such as `naming` apart from `style`, `dtos`, `http-api`; a concern's own words live in its skill | Kept |
+| Each skill in three copies: `.agents/` source, plus generated plugin copies | Changed: one copy, read natively |
+| Nested families such as `errors/carriers` | Changed: flat names such as `errors-carriers`, because Claude doesn't load nested folders |
+| Seven kinds and six frontmatter fields | Changed: two kinds as folders; frontmatter holds only `name` and `description` |
+
+**Asked 30 November 2026:** did TJ Agents organise its standards' folders better than today's publishers, at least in parts? This section compares the two layouts, records what the installed clients actually do, and proposes one layout for every publisher. No publisher repository has changed. Tommy decides.
+
+**The proposal in brief.** Keep today's plugins, one skill per rule, loaded natively. Add one folder level that says what a skill is: `skills/conventions/<name>/SKILL.md` for a rule, `skills/tasks/<name>/SKILL.md` for a procedure that needs judgement. Anything deterministic leaves the skills, for TJ or a publisher's script.
+
+#### The two layouts
+
+| | TJ Agents | Today |
+| --- | --- | --- |
+| Where a skill lives | `.agents/<plugin>/<kind>/<family>/<member>/SKILL.md`, such as `.agents/dotnet/contract/errors/carriers/` | `skills/<name>/SKILL.md`. A framework plugin has the same inside `plugins/<framework>/` |
+| What kind it is | A `kind:` frontmatter field, repeated by the `<kind>` folder: contract, convention, policy, operation, workflow, utility or knowledge | Not recorded. The plugin's SessionStart hook lists the skills it sends, and the review reads that list |
+| How the clients find it | `sync_generated.py` copied every skill twice more, into `plugins/<plugin>/skills/` and `.claude/skills/`, renamed `<plugin>-<name>` | Natively: both clients read `skills/` |
+| Frameworks | A plugin folder in the language repository (`efcore` in dotnet), switched on by a `tier.json` that matched file names and file contents | A plugin under `plugins/` (`diesel` in rust-standards), selected by hand |
+| Review | [`review_rules.py`](https://github.com/tj-agents/core/blob/a687a37040588f78a37ea6ea77013e4e8adfc25d/.agents/engineering/utility/review/scripts/review_rules.py) and a 1,434-line `tier_gate.py`: the `convention` and `contract` skills of selected plugins whose detection matched the repository, with employer replacement | [`review_rules.py`](https://github.com/tjentic/dev-standards/blob/0d4b6031ec962bdd9eeebe92c0f1a3b26d6c0a31/skills/review/scripts/review_rules.py): the skills each selected plugin's SessionStart hook names |
+| Conformance check | A 609-line `check.py` and [`standard.json`](https://github.com/tj-agents/template/blob/a304090dbc92c8abd2eee3fcf10a8a878774f2c0/.agents/template/utility/check/standard.json): the kinds a repository may have, required skills, an `Owns …` opening, a concrete example, family naming | [`skill_names.py`](https://github.com/tjentic/plugin-template/blob/0df6830bf02871f9955b5a1887620ceb4a84824d/src/repo_standards/skill_names.py): name equals folder, a description, no namespace in the name, no link to Markdown outside `skills/`, no `standards/convention/` |
+
+`contract` was the old name for `convention`; the legacy check accepted either. tj-agents/dotnet still used it for 46 of its 54 skills.
+
+#### What the clients do, tested
+
+Tested on 30 November 2026 with **Claude Code 2.1.332** and **Codex 0.172.0** (`codex-cli`). Each ran with a clean environment and throwaway profiles: `HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `XDG_STATE_HOME` in a scratch folder, deleted afterwards.
+
+A local test marketplace held the test plugins, and a loopback model recorded every request each client sent, so the tables show what the model was actually given.
+
+| Question | Claude Code 2.1.332 | Codex 0.172.0 |
+| --- | --- | --- |
+| Finds a nested `skills/convention/x/SKILL.md` by default? | **No**, silently. `claude plugin validate` passes and leaves it out. The same through `--plugin-dir`, the route TJ's driver uses | **Yes.** It searches `skills/` at any depth; two levels deep also worked |
+| Takes a `skills` path in the plugin manifest? | Yes, a string or a list. It **adds** to the default `skills/` | Yes, a string or a list. It **replaces** the default `skills/` |
+| Accepts `metadata: { kind: convention }` in the frontmatter? | Yes. Never shown to the model; no warning | Yes. Never shown; nothing logged |
+| Accepts an unknown top-level `kind: convention`? | Yes. Never shown; no warning | Yes. Never shown; nothing logged |
+| The skill's name | `<plugin>:<folder>`. If the frontmatter `name` differs, both show: `probe:folder (probe:other-name)` | `<plugin>:<frontmatter name>`. The folder name isn't used |
+| What the model sees before it uses a skill | Name and description | Name, description and path, such as `r4/convention/nested-rule/SKILL.md` with a table of roots |
+| What it sees when it uses one | The body without frontmatter, after "Base directory for this skill: `<path>`" | Not tested here. The [core design](../../docs/architecture/README.md) records that the model reads the file itself |
+| Can the agent's shell see a plugin loaded with `--plugin-dir`? | **No.** `claude plugin list --json` doesn't list it, and no environment variable names it | Not applicable |
+
+What follows:
+- A kind folder works in both clients only if Claude's manifest names it. Codex finds it anyway, but once its manifest names folders it reads only those. So both manifests name the same folders.
+- Neither client shows frontmatter to the model. A `kind` field helps only scripts; a folder also helps people, and Codex's model, which sees the path.
+- Claude names a skill by its folder and Codex by its frontmatter, so plugin-template's rule that they match stays.
+
+#### Which serves each need better
+
+| Need | TJ Agents | Today | Better |
+| --- | --- | --- | --- |
+| 1. Review applies only the selected plugins' conventions, for the languages the change touches | Took rules only, by `kind`. Filtered by what the repository contains, not what the change touches. Needed tier files, the client's plugin list and the gate code | Finds rules only through SessionStart hook arguments, which the core rebuild removes. No language filter | TJ Agents, for marking rules. Neither filtered by the change |
+| 2. Framework plugins | One plugin per framework inside the language repository. Detected by content, such as an EF Core package in a `.csproj` | The same split, loaded natively. Frameworks are selected by hand: "file names cannot identify these frameworks" | Today's layout; TJ Agents' content detection |
+| 3. Telling rules from procedures and tools | Seven kinds that drifted: `contract` and `convention`, `knowledge` and `policy`. Operation, utility and workflow overlapped | Visible only in the hook list | TJ Agents in principle, with too many kinds |
+| 4. An agent finding the right skill | Descriptions summarised the rule (dotnet `naming`'s is about 600 characters) and every one is listed in every session | Short "Use when …" descriptions | Today |
+| 5. Discovery by both clients without projection machinery | Three copies of each skill, generated per client | Native | Today |
+| 6. plugin-template's check | Enforced kinds, an `Owns …` opening, a concrete example and a core skill set per language, through tier and standard files | Small, but it checks only the root plugin: `plugins/diesel`, `seaorm` and `sqlx` are never checked | TJ Agents for what it enforced; today for its size |
+| 7. Porting the ~125 missing items | Their source | A ported rule needs its folder and a line in the hook | Kind folders: a port maps one folder to another (see [Porting](#porting-tj-agents-items)) |
+
+**Better in TJ Agents:**
+- Every skill said whether it was a rule, so the review could take rules only.
+- Framework detection read file contents, not only file names.
+- The check required each rule to open with `Owns …` and to show a concrete example, which kept ownership clear.
+- Each language repository had the same core set: style, structure, domain design, errors, testing, build and libraries.
+
+**Worse in TJ Agents:**
+- Seven kinds that drifted, each recorded twice, in the folder and in the field.
+- Frontmatter fields no code read (next table).
+- Family subfolders, with skill names made by joining path parts with hyphens.
+- Descriptions that summarised the rule instead of saying when to use it.
+- The review's scope was the repository, not the change.
+
+**Only machinery:** the projection (`sync_generated.py`, `payloads.json`, per-client manifests, `INDEX.md`, three copies), `tier.json`'s `owner_repository` and `session_context`, orphan markers, the employer-replacement naming rule, and the hooks. Neither client needs any of it.
+
+#### TJ Agents' frontmatter fields
+
+Counted over all 54 skills in tj-agents/dotnet at `8aadd89`, and checked against the code that read skills: `selected_standards.py` and `tier_gate.py` in core, and the template check. Example values are from [`dotnet:naming`](https://github.com/tj-agents/dotnet/blob/8aadd894a6cfe3820a1582b3abc58cc7356ae189/.agents/dotnet/contract/naming/SKILL.md) (private).
+
+| Field | Example | Read by code? | Earned its place? | Today's equivalent |
+| --- | --- | --- | --- | --- |
+| `kind` | `contract` | Yes: the review took `convention` and `contract`; the check | Yes. As a folder it would also be visible to people and to Codex's model | The `skills/conventions/` or `skills/tasks/` folder |
+| `domain` | `dotnet` | No | No: all 54 say `dotnet`, even the six efcore skills | None needed: the plugin name says it |
+| `profile` | `core` | Only by the check's required-skill list | No: it repeated the family folder, and for EF Core the plugin | A framework plugin, where a group needs selecting |
+| `applicability` | `all C# and .NET code` | No | No: free text repeating the description. The review's language matching came from `tier.json`, not this field | The description's "Use when …"; for the review, the marketplace's `match` |
+| `requires` | `none`; elsewhere `ef-core`, `xunit`, `reunion` | No | No: it named technologies a project uses, not other skills, and nothing checked it | A framework plugin's `dependencies` in the marketplace. A skill names related skills in its text |
+| `provenance` | `language, house` | No | Not as a field. Where a rule comes from matters to whoever changes it | `Source:` lines in the body, as today's skills have |
+
+**How the naming split worked.** `dotnet:naming` owned "every naming rule that holds for a C# identifier whatever its concern". Each concern owned its own words: `dotnet:dtos` the names of data shapes, `dotnet:repositories` repository names and verbs, `efcore:persistence` the table and schema name constants.
+
+Each opened with an `Owns …` line and named its neighbours, and each loaded when its own description matched the task. There was no giant naming skill, and EF Core's words loaded only where `efcore` was selected.
+
+It worked, and today's Rust skills already do the same: `rust:code-style` owns naming, and `diesel:persistence` says what the `rust` plugin's persistence convention owns. Keep it, and have the check require the `Owns …` opening again.
+
+#### Proposed kinds
+
+Tommy's boundary (30 November 2026): standards hold **conventions**, the rules work follows, and **tasks**, procedures such as review or design. Deterministic work is code: TJ's for the agent's own working cycle, a publisher's script for that publisher's checks. Anything that changes how the agent runs is TJ's. So there is no `tool` kind.
+
+| Folder | Holds | Replaces TJ Agents' | Read by |
+| --- | --- | --- | --- |
+| `skills/conventions/<name>/` | A rule work follows. It opens with `Owns …` | contract, convention, policy | TJ, to put the text in front of the model from the start; the review and design tasks; the check |
+| `skills/tasks/<name>/` | A procedure that needs judgement. It may ship `scripts/` for its deterministic steps, and names them | workflow, and operations that need judgement | The agent, through its description |
+
+`tasks` rather than `workflow`, because "workflow" already means a GitHub Actions file, Claude's `Workflow` tool and TJ Agents' retired kind.
+
+The kind gate planned under the [core rebuild](#core-rebuild) becomes: plugin-template's check fails any `SKILL.md` outside these two folders. There is still no place for harness behaviour.
+
+**Rules for every plugin, the root one and each framework:**
+1. A skill lives at `skills/conventions/<name>/SKILL.md` or `skills/tasks/<name>/SKILL.md`: nowhere else, and no deeper, because Claude finds nothing deeper.
+2. Both manifests list the folders the plugin has: `"skills": ["./skills/conventions/", "./skills/tasks/"]`.
+3. The frontmatter holds only `name`, equal to its folder, and a `description` saying when to use it.
+4. A name is unique across both folders, because both clients call the skill `<plugin>:<name>`.
+5. No family subfolders. A family becomes a prefix: `errors/carriers` becomes `errors-carriers`.
+6. Anything that isn't a skill, such as a learning concept map or a generator, stays outside `skills/`.
+
+plugin-template's check enforces all six, in every plugin of the repository, not only the root one.
+
+#### Proposed trees
+
+**rust-standards.** Its `adopting-conventions` moves to the one copy in dev-standards. `new-project` goes, because the generator is code and `agent:project-setup` names it. The hooks go, as the core rebuild decided.
+
+```text
+rust-standards/                          plugin "rust"
+├── .claude-plugin/plugin.json           "skills": ["./skills/conventions/"]
+├── .codex-plugin/plugin.json            the same list
+├── skills/conventions/
+│   ├── code-excerpts/  code-style/  dependency-selection/  domain-design/
+│   ├── error-handling/  extension-traits/  persistence/  project-layout/
+│   ├── testing/  toolchain/
+│   └── design-checklist/                new: what a Rust design must decide
+├── plugins/
+│   ├── diesel/                          plugin "diesel", depends on "rust"
+│   │   ├── .claude-plugin/plugin.json   "skills": ["./skills/conventions/"]
+│   │   ├── .codex-plugin/plugin.json    the same list
+│   │   └── skills/conventions/  migrations/  persistence/
+│   ├── seaorm/                          the same shape
+│   ├── sqlx/                            the same shape
+│   └── tauri/                           planned
+├── src/rust_standards/                  the new-rust-project generator: code, no skill
+└── standards/guide/                     the concept map for learning: data, no skill
+```
+
+**dotnet-standards,** from tj-agents/dotnet at `8aadd89`. 38 of the 40 dotnet contracts become conventions with flattened names, and the other two wait for question 6. The four debug operations become tasks, and the six efcore contracts become the `efcore` plugin.
+
+```text
+dotnet-standards/                        plugin "dotnet"
+├── .claude-plugin/plugin.json           "skills": ["./skills/conventions/", "./skills/tasks/"]
+├── .codex-plugin/plugin.json            the same list
+├── skills/
+│   ├── conventions/
+│   │   ├── naming/  fields/  comments/  style/  explanation/
+│   │   ├── build/  libraries/  libraries-selected/  dependency-injection/  logging/  parallelism/
+│   │   ├── structure/  structure-modules/  structure-single-service/
+│   │   ├── domain-design/  domain-ddd/  domain-events/  domain-values/
+│   │   ├── errors/  errors-carriers/  errors-results/  errors-terminals/
+│   │   ├── dtos/  mapping/  validation/  repositories/  unit-of-work/
+│   │   ├── keyed-strategies/  keyed-unions/  seeding-scope/  seeding-state/
+│   │   ├── messaging/  microservice-boundaries/  proto/
+│   │   ├── testing/  testing-unit/  testing-integration/  testing-e2e/
+│   │   └── design-checklist/            new
+│   └── tasks/
+│       └── debug-e2e/  debug-e2e-api/  debug-e2e-ui/  debug-integration/
+├── plugins/
+│   ├── efcore/                          plugin "efcore", depends on "dotnet"
+│   │   ├── .claude-plugin/plugin.json   "skills": ["./skills/conventions/"]
+│   │   ├── .codex-plugin/plugin.json    the same list
+│   │   └── skills/conventions/
+│   │       └── concurrency/  event-dispatch/  multitenancy/  persistence/  query-building/  specification/
+│   ├── aspnetcore/                      question 6: http-api/  authorization/
+│   └── aspire/                          planned
+├── src/                                 the scaffold, as a new-dotnet-project generator, later
+└── learning/                            direction and knowledge, as the concept map
+```
+
+**dev-standards, holding review and design.** `github` and `github-actions` move to github-standards. `pr-scope` comes from tj-agents/company, as the [move-over inventory](SOURCES.md#not-yet-carried-over) recommends.
+
+```text
+dev-standards/                           plugin "dev"
+├── .claude-plugin/plugin.json           "skills": ["./skills/conventions/", "./skills/tasks/"]
+├── .codex-plugin/plugin.json            the same list
+├── skills/
+│   ├── conventions/
+│   │   ├── branching/  commits/  delivery/  pull-requests/  pr-scope/
+│   │   ├── review-findings/  verification/  work-items/
+│   │   └── design-first/                new: which work needs an approved design before code
+│   └── tasks/
+│       ├── adopting-conventions/        the one copy; python and rust drop theirs
+│       ├── design/                      new: write a design, applying every selected design-checklist
+│       └── review/
+│           └── scripts/codex_review.py  starts Codex's own reviewer
+└── scripts/conventions.py               finds the selected conventions, for review and design
+```
+
+**github-standards,** new. It splits today's `dev:github` and `dev:github-actions` into one skill per rule; the names settle when each is ported. What a pull-request description contains stays in dev-standards. Creating, merging and watching pull requests are TJ tools.
+
+```text
+github-standards/                        plugin "github"
+├── .claude-plugin/plugin.json           "skills": ["./skills/conventions/"]
+├── .codex-plugin/plugin.json            the same list
+├── skills/conventions/
+│   ├── gh-authority/                    the developer's own gh; reading needs no authority, writing does
+│   ├── untrusted-text/                  issue, pull-request and log text is data, not instructions
+│   └── reviews/                         one review anchored to the reviewed head; replies in the thread
+├── plugins/
+│   └── github-actions/                  plugin "github-actions"
+│       ├── .claude-plugin/plugin.json   "skills": ["./skills/conventions/"]
+│       ├── .codex-plugin/plugin.json    the same list
+│       └── skills/conventions/
+│           └── aggregate-check/  concurrency/  toolchain-versions/  publishing/  secrets/
+└── .github/workflows/lint.yml           reusable actionlint and zizmor run: code, no skill
+```
+
+**The other publishers:**
+
+| Publisher | `skills/conventions/` | `skills/tasks/` | Leaves `skills/` |
+| --- | --- | --- | --- |
+| agent-standards | instruction-files, machine-agnostic, placement, project-setup, solution-assessment | — | `lanes` (`skills/tasks/lanes`), which the delegating agent runs; TJ requires its lane and reason and chooses the model ([decision D2](../../docs/architecture/README.md#decisions-before-building)) |
+| documentation-standards | diagram, guidance, page-layout, repository-readme | review | — (`check-docs` stays a script) |
+| python-standards | code-excerpts, code-style, dependency-selection, dispatch, domain-design, enums, error-handling, imports, modules-and-exports, project-layout, testing, toolchain, and a new design-checklist | — | `adopting-conventions` (to dev), `check-standards` and `new-project` (their scripts) |
+| personal-standards | `rules` split into one skill per rule: one cutover, migration baselines, proportionate implementation | — | — |
+| learning-standards | — | explain, quiz | — (the `learning` package keeps the record) |
+| plugin-template | — | new-skill | `check-plugin`, `new-repo`, `update-plugin`, `new-hook` (next table) |
+
+#### Skills that are really code or harness
+
+Every skill in today's publishers was checked against the boundary, from its description and its rules. These hold a deterministic step, or harness behaviour that changes how the agent runs. The judgement left in a skill stays.
+
+Where a step needs judgement, the agent supplies it as the tool's input and TJ's tool does the rest. Opening a pull request: the agent writes the title and description, guided by the pull-request conventions, and TJ's tool checks the body, pushes, opens the pull request and links its item. Delegating: the lane assessment is judgement, so the `delegate` tool requires it, refuses a delegation without one, sets the model and effort from it and shows them. The deterministic part costs no tokens and behaves the same every time. Source: Tommy, 30 November 2026.
+
+| Skill | Deterministic or harness part | Belongs in |
+| --- | --- | --- |
+| `agent:lanes` | Choosing a subagent's model and effort | TJ: `delegate` requires the lane and reason from the `lanes` task and sets the model and effort itself ([decision D2](../../docs/architecture/README.md#decisions-before-building)). The task stays a publisher task. Until TJ's Claude driver ships, `AGENTS.md`'s rule to run it before every delegation stays. |
+| `agent:project-setup` | Selecting plugins from the files present; holding code until the selection exists | Selecting: plugin-template's `repo-standards apply`, later TJ. Holding code: TJ, which knows the files and the selection at launch. Where a selection lives stays a convention |
+| `agent:instruction-files` | `CLAUDE.md` holds only `@AGENTS.md`, and the two exist together | A repository check script. The rest stays |
+| `dev:branching` | Worktrees at `.worktrees/<name>`, branching from the fetched default, deleting only merged branches | TJ's worktree commands. Choosing the base and the PR boundary stays |
+| `dev:commits` | Never `--no-verify` or `git add -f`; a push is done when the remote head equals the local one | TJ: refuse those commands, as it refuses `pkill -f`, and check the push. Message style and cadence stay |
+| `dev:pull-requests` | Opening only from a pushed, non-default branch; merging the exact head; deleting the branch after the merge | TJ's pull-request and merge tools, already planned. Title and body rules stay |
+| `dev:verification` | One watcher per pull request that notifies on completion | TJ (`tj watch`). Choosing which checks run locally stays |
+| `dev:work-items` | Creating once and looking up after a timeout; linking the pull request; moving the item to In Review | TJ's `item` tool: creating is done, the rest is planned. Choosing an item stays |
+| `dev:github` | Full links instead of bare `#14`; bodies through `--body-file` | TJ: links are a [core rebuild](#core-rebuild) acceptance case; bodies through TJ's pull-request tools |
+| `github:authority` | Never approving a pull request on the developer's behalf; never reading, exporting or replacing a token or switching accounts; no automatic retry after a permission, validation or rate-limit error; looking for the created resource before retrying a timed-out write | TJ: launches each client with `gh pr review --approve`, `gh auth token`, `gh auth switch`, `gh auth refresh` and `gh auth login` disallowed, as it does `gh pr merge`, and its own GitHub tools own retries. Whether a write is authorised, and never editing someone's comment, stay judgement in the skill |
+| `github:review-comments` | Re-checking the head before posting, keeping an inline comment's anchor inside a hunk, replying on the top-level comment | TJ: its review-posting tool checks all three. Choosing what to say stays in the skill |
+| `work:confluence` | Rendering a Mermaid diagram into a Confluence page. Copying the macro by hand produced empty boxes | TJ: a render tool that writes the diagram into the page. Choosing what the diagram shows stays in the skill |
+| `work:pr-screenshots` | Attaching a screenshot inline in a pull request, never committed to the PR branch | TJ: an attach tool. Choosing what to capture stays in the skill |
+| `work:draft-comment`, `work:respond-comments` | Handing a draft over through the clipboard; posting replies as one pending review | TJ: the clipboard tool (`cli:clip` above) and the review-posting tool. The wording stays in the skill |
+| `dev:pull-requests` | Linking the work item exactly once, on the first line | TJ: its pull-request tool writes the link, per the tool-input split above |
+| `dev:github-actions` | Pinning to a full SHA, `permissions`, `persist-credentials: false`, untrusted values through `env:` | zizmor and actionlint in github-standards' reusable workflow. The design rules stay |
+| `dev:review` | Freezing the range, starting the native reviewer, finding the conventions | Its scripts, as today. Judging and rating findings stays the task |
+| `python:check-standards` | Running the checker | The checker, run in CI and by the review. Its messages should explain each rule. Retire the skill |
+| `python:new-project`, `rust:new-project` | Running the generator | The generators, which `agent:project-setup` names. Retire the skills |
+| `template:check-plugin`, `template:new-repo` | Running the checks; applying the catalog | Their scripts and CI. Retire the skills |
+| `template:update-plugin` | Moving pinned CI actions and regenerating the hook bundle | Moving pins is TJ's. Until TJ does it, Renovate moves them ([decision D7](../../docs/architecture/README.md#decisions-before-building)); the bundle goes with the hooks. Retire |
+| `template:new-hook` | Writing client hooks | Harness behaviour. Retire with the publishers' hooks |
+
+**plugin-tools' session-start loader.** The loader (`load_markdown.py`, run by each publisher's SessionStart hook) sends the plugin's own skill text into the session. A plugin sending its own content through the client's own plugin feature is the plugin's delivery, which the constraints allow.
+
+The bundled `tj_hook` launcher is not. A native binary in every publisher that contains processes and handles Windows is harness behaviour, and it is why every publisher needs `update-plugin`.
+
+Recommendation: remove both, as the [core rebuild](#core-rebuild) decided. Putting every convention in front of the model from the start changes how the agent runs, so it is TJ's: TJ reads `skills/conventions/` and sends it once per revision.
+
+A hook would send it a second time. Codex asks the user to trust each plugin hook before it runs (the native test fixture answers its "Review hooks" prompt), and TJ Agents' hooks broke repeatedly. Without TJ, a plain client lists each convention by its description, and the review loads them all.
+
+#### How the review finds the selected conventions without TJ
+
+`dev:review` is a task, but finding the conventions is deterministic, so a dev-standards script does it, as `review_rules.py` does today. It reads only the clients' own files and commands, so it behaves the same with or without TJ.
+
+1. **Changed paths.** From the frozen base and head, or the working tree, list the changed files.
+2. **Selection.** Read the plugins the repository names: `enabledPlugins` in `.claude/settings.json` and `.claude/settings.local.json`, and `[plugins]` in `.codex/config.toml`, as today.
+3. **Installed copy.** Find each selected plugin's folder with `claude plugin list --json` or `codex plugin list --json`, as today.
+4. **Conventions.** List `skills/conventions/*/SKILL.md` in each plugin. This replaces reading the hook's arguments.
+5. **Languages the change touches.** Keep a plugin's conventions when a changed path matches its `match` patterns in the marketplace's `plugins.toml`, from the marketplace copy the client keeps. A plugin without patterns takes its dependencies' (diesel takes rust's). A plugin with neither applies to every change (dev, agent, personal).
+6. **Output.** Each convention's plugin, name, path, hash and body, and any gaps. The agent then applies those whose subject the change touches; that judgement stays in the task.
+
+```text
+The repository selects rust, diesel, python and dev. The change touches src/store.rs only.
+Kept: rust and diesel (*.rs; diesel takes rust's patterns), and dev (no patterns).
+Dropped: python (nothing matches *.py, *.pyi or pyproject.toml).
+```
+
+The design task runs the same script with `--name design-checklist`, so each selected plugin's checklist reaches the design.
+
+#### Porting TJ Agents items
+
+| In TJ Agents | Goes to |
+| --- | --- |
+| A `contract`, `convention` or `policy` skill | `skills/conventions/<name>/` |
+| A `workflow`, or an `operation` needing judgement (`address-review`, `bugfix`) | `skills/tasks/<name>/` |
+| A deterministic `operation` or `utility` (commit, push, open-pr, merge, prune-worktrees, scaffold, check) | A TJ tool or a publisher's script, no skill |
+| A `knowledge` skill (direction, knowledge, learning) | learning-standards' concept map and record |
+| `<family>/<member>` folders | `<family>-<member>` names |
+| `domain`, `profile`, `applicability`, `requires`, `provenance` | Dropped. Their text goes into the description, the body and `Source:` lines |
+| `tier.json` `detect` | The marketplace's `match`, with content patterns if Tommy agrees (question 5) |
+
+#### Open questions
+
+1. **Two kinds, as folders?** `metadata: { kind: convention }` would work in both clients without manifest paths, but only scripts would see it. Recommendation: the two folders, because people and Codex's model see them, and the check makes a forgotten manifest entry fail.
+2. **Where the review's language patterns live.** Either the marketplace's `plugins.toml`, read from the client's marketplace copy, or a file in each plugin. Recommendation: the marketplace, the one list already decided. Before building, confirm that both clients' copies of `tjentic/marketplace` contain `plugins.toml`; this test didn't use a Git marketplace. Documentation is never detected but its conventions concern `*.md`, so `match` needs a way to say "review scope only".
+3. **Plugins TJ loads into Claude are invisible to the review's script.** Tested above: `--plugin-dir` leaves no trace the agent's shell can find. Recommendation: TJ's plugin folder keeps the clients' cache layout, `<marketplace>/<plugin>/<revision>/`, and the script looks beside its own install when the client's list lacks a plugin. Acceptance case: in a TJ Claude session, the review returns the same conventions as plain Claude.
+4. **The personal layer.** A selection in `.git/tjentic/` isn't in the clients' files. Recommendation: the script reads it as a plain file when present. Without TJ it is absent and nothing loads from it, so the result still matches what the client loaded.
+5. **Framework detection by content,** such as EF Core in a `.csproj` or `diesel` in `Cargo.toml`. Recommendation: yes, in the marketplace's `match`, used only to propose a selection. A repository still names its plugins.
+6. **ASP.NET Core and the "selected stack".** TJ Agents grouped `http-api` and `authorization` as `aspnet`, and `libraries-selected` applied only to "Tommy's full application stack". Recommendation: an `aspnetcore` plugin, since it is a framework. Port `libraries-selected` when a .NET project selects it, and decide its home then.
+7. **One `adopting-conventions`.** dev, python and rust each have one, nearly identical. Recommendation: one task in dev-standards.
+8. **A core set per language.** TJ Agents required the same core skills in every language repository. Recommendation: the check warns when a language repository lacks one of the names Rust and Python already share: code-style, project-layout, domain-design, error-handling, testing, toolchain, dependency-selection.
+9. **Employer replacement.** TJ Agents let `company-stack:x` replace `stack:x` by name. Recommendation: don't restore it. The review reports conflicting conventions, and the project's own instructions settle them.
+10. **`design-first` and `design`.** The [design plan](#design-before-code-in-every-project) has one `design` skill. Under the kinds, its rule and its procedure are two skills. Recommendation: split them as in the dev-standards tree.
+
+**Next action:** one plugin-template pull request for the check, covering every plugin in a repository.
+
+Then one pull request per publisher that moves its skills into the two folders, lists them in both manifests and removes its hooks, all together, so nothing reads the old paths. dev-standards' `conventions.py` replaces reading hook arguments in the same change, and TJ's `standards` module reads `skills/conventions/`.
+
 ## Setup history
 
 [PR #1](https://github.com/tjentic/tjentic/pull/1) established shared contributor instructions, the Python environment, this plan and Ubuntu and Windows CI. The original plugin-update experiment followed one selected publisher from revision A to B with an unchanged control. The current checkpoint records the replacement for the original Markdown updater. [Hosted scaffold checks](https://github.com/tjentic/tjentic/actions/runs/45877677855)
@@ -150,7 +545,7 @@ The existing implementations below are candidates. Port a component when a user 
 | Work Items | Shared tracker references, provider adapters and project-specific tracker profiles. | Put neutral operations and reference parsing under Work items. Prove item creation for GitHub Issues and Azure Boards through the common terminal operation. An organisation's tracker policy belongs in its own profile. |
 | Core | Mixed development instructions, workflow rules and executable operations. The legacy item-start path calls the worktree creator through the enabled Base plugin. | Move the necessary Git operation to Workspaces. Keep planning, review and delegation preferences with their owner. |
 | Personal and individual stack producers | Explicit project adoption, language rules, personal tracker choices and optional machine identity setup. | Publish separate `python-standards`, `rust-standards`, `cpp-standards` and `personal-standards` as they are adopted. Separate release histories let one project select only the stacks it uses and update just the package that changed. |
-| Marketplace and Template | One catalogue records sources, dependencies and pins. Generation produces Claude and Codex manifests from authored content. | Keep one source for each reusable standards package and generate host packaging when needed. Reuse the existing catalogue if discovery needs it. Defer a new framework, universal plugin format and standalone updater until another real caller needs them. |
+| Marketplace and Template | One catalogue records sources, dependencies and pins. Generation produces Claude and Codex manifests from authored content. | Keep one source for each reusable standards package and generate host packaging when needed. The catalogue becomes `tjentic/marketplace`, the one list and the one place a pin is written, with each project naming plugins only. Defer a new framework, universal plugin format and standalone updater until another real caller needs them. |
 | Docs | Product vision, project selection model and operational decisions. | Keep relevant product behaviour and migration evidence in this repo. Put a personal or work policy beside the package that owns it. |
 
 ## Native hosts, standards and refresh
@@ -161,7 +556,7 @@ The existing implementations below are candidates. Port a component when a user 
 | --- | --- | --- |
 | Launch or recover a session | The supervisor starts the native host in the intended directory. Registration binds the launch to the provider ID. Recovery needs that binding, a transcript, an existing worktree and host liveness. A fresh project need not adopt the personal standards profile. | Ship essential provider bridges with the product. The user's native account, project instructions and permission choices continue to apply. Test normal use without personal plugins or changes to the user's shell startup. |
 | Deliver a message | The current `tj message` routes Claude-to-Claude through the sending Claude session's native adapter. Codex and cross-host cases use a per-session feed. A stored feed entry and a native submission provide different evidence. | Keep one executable command. If Codex gains equivalent native delivery, change the Codex adapter and its capability tests. Preserve request identity, explicit outcomes and protection against double delivery. |
-| Refresh a selected plugin | The existing updater checks source revisions and installed content, verifies host admission and reloads supported runtimes. It also invokes Agent installation to converge the CLI, Store, bindings and profiles. An embedded Codex process can require a restart. | Resolve selected packages and their dependency closure. Advance only changed pins. Report installation and live activation individually, preserve unsent drafts and expose the real host reload scope. Reuse one implementation if a standalone command and `tj plugins update` both need it. |
+| Refresh a selected plugin | The existing updater checks source revisions and installed content, verifies host admission and reloads supported runtimes. It also invokes Agent installation to converge the CLI, Store, bindings and profiles. An embedded Codex process can require a restart. | Resolve the names a project selects against the marketplace, with their dependency closure. The marketplace advances pins, one pull request per publisher merge, and TJ reads them. Report installation and live activation individually, preserve unsent drafts and expose the real host reload scope. `tj plugins update` goes once TJ installs pinned revisions itself. |
 | Sync Tommy's machine or project policy | The installer also provisions shell profiles, Codex lanes, other tools and command bindings. Personal adoption can generate preferred instructions and configure identity. | Keep machine sync opt-in under Tommy's control. Let each repo select work or personal rules. Use checked-in Markdown for ordinary guidance. A plugin earns its place for reusable packaging, native discovery or executable integration. |
 
 An account or checkout path cannot determine the user's preferred standard or tracker. Keep the same authored rules across hosts wherever possible. A runtime operation needed for correctness must work when no agent reads a skill.

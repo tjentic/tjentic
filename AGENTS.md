@@ -2,6 +2,8 @@
 
 Keep shared contributor instructions here. The root `CLAUDE.md` imports this file with `@AGENTS.md`.
 
+Read the [vision](docs/vision/README.md) first. It says what TJentic is, who it's for, who owns what and what TJ never does.
+
 ## Principles
 
 These come from the maintainer and govern every change. Where TJentic doesn't meet one yet, the gap and its next step belong in the [plan](plans/migration/PLAN.md).
@@ -9,11 +11,12 @@ These come from the maintainer and govern every change. Where TJentic doesn't me
 - **TJentic controls the agent clients itself.** It is a wrapper, and can grow into a full terminal and harness, around Claude Code and Codex, so it reloads plugins, chooses models and applies project policy whenever it needs to, through interfaces it owns. Don't get that control by reaching into a client through hooks or other workarounds: TJ Agents did, and that is what made it fail. When a client offers TJentic no way to control something, record the gap in the plan instead of working around it.
 - **An agent's mistake that TJentic could prevent is a TJentic gap.** Examples: a wrong lane, a skipped standard, a stale plugin. The fix is TJentic preventing it, not a note or memory entry asking agents to behave, and not a report to the client's vendor. Add the failure as an acceptance case to the [plan](plans/migration/PLAN.md) step that gives TJentic that control.
 - **Full control over both clients.** That is why sessions start with `tj claude` and `tj codex` rather than the clients' own commands. Claude's interactive terminal accepts no outside control, so TJentic drives Claude programmatically and draws the conversation itself.
-- **Nothing is kept current by hand.** TJentic keeps each project's plugin pins up to date and reloads plugins in running sessions whenever it needs to. Nobody edits a pin by hand.
-- **TJentic chooses the lane for delegated work.** It sets the model and effort from its lane assessment, so a lane never depends on an agent remembering the rule. Until TJentic's Claude driver does this ([plan](plans/migration/PLAN.md#full-control-of-claude-and-codex), step 2), run the `agent:lanes` skill before every delegation and pass the model and effort it gives.
-- **Agents merge their own pull requests** once the required checks pass. This is the repository's grant of merge authority.
+- **Nothing is kept current by hand.** One marketplace holds every plugin pin. TJentic keeps those pins up to date and reloads plugins in running sessions whenever it needs to. Nobody edits a pin by hand. Until TJentic opens pin pull requests itself, Renovate moves them, about every four hours, and the [plan](plans/migration/PLAN.md) records that gap.
+- **TJentic requires the lane for delegated work and chooses the model and effort.** The agent states each delegation's lane and its reason, and TJentic turns the lane into a model and effort and refuses a delegation that has no lane, so no agent picks a model. Until TJentic's Claude driver does this ([plan](plans/migration/PLAN.md#full-control-of-claude-and-codex), step 2), run the `agent:lanes` skill before every delegation and pass the model and effort it gives. Source: Tommy, 2026-11-30.
+- **Agents merge their own pull requests** once the required checks pass. This is the repository's grant of merge authority. TJentic builds its merge tool and `tj approve` in step 3 of the [core design](docs/architecture/README.md#63-step-3-codex-driver-and-relay), and this line stays until the tool ships (Tommy, 2026-11-30).
+- **Standards hold conventions and tasks; TJentic holds the harness.** Anything that changes or enhances how the agent runs is part of TJentic: you get it by using TJ, and without TJ you don't. Examples: stopping processes, reloading plugins, choosing lanes, merging, moving pins. A standards plugin holds conventions, the rules work follows, and tasks, procedures such as review or design. Deterministic work is TJentic's code, not a skill: a rule asking agents to do a deterministic step correctly is a TJentic gap. Source: Tommy, 2026-11-30.
 
-Source: Tommy, 2026-11-29.
+Source: Tommy, 2026-11-29, except where a principle gives its own.
 
 ## Migrating from TJ Agents
 
@@ -23,7 +26,7 @@ Treat legacy code as a reference, not a template. Code that moves from TJ Agents
 
 Having received the standards does not show that code follows them. Before a PR leaves draft, check every new or moved function and type against the selected standards. Brief any independent reviewer with those standards as a primary review dimension, not a secondary one.
 
-Don't carry over TJ Agents' machinery or configuration. There is no bot identity, `tj approve`, `gh` or `git` wrapper or injected environment: agents use the developer's own `gh` login and never approve a pull request on the developer's behalf. TJentic's project settings, including merge authority, live in the repository's `.tjentic/` folder, so never propose or read TJ Agents' `.agents/repository.json`. If a TJ Agents command, skill or path turns up, flag it for removal. Why: a stale agent note made an agent propose `.agents/repository.json` on 2026-11-29, and a `tj approve` instruction from TJ Agents failed against TJentic's `tj`. Source: Tommy, 2026-11-29.
+Don't carry over TJ Agents' machinery or configuration. There is no bot identity, TJ Agents' `tj approve`, `gh` or `git` wrapper or injected environment: agents use the developer's own `gh` login and never approve a pull request on the developer's behalf. TJentic's project settings, including merge authority, live in the repository's `.tjentic/` folder, so never propose or read TJ Agents' `.agents/repository.json`. If a TJ Agents command, skill or path turns up, flag it for removal. Why: a stale agent note made an agent propose `.agents/repository.json` on 2026-11-29, and a `tj approve` instruction from TJ Agents failed against TJentic's `tj`. Source: Tommy, 2026-11-29.
 
 For migration work, start with the [current checkpoint](plans/migration/PLAN.md#current-checkpoint). Use the capability’s legacy behavior and failures to decide what to keep or redesign. Independent capabilities can proceed in parallel once their shared interfaces are settled. Keep decisions, evidence and the next action in the tracked plan so another contributor can continue from a fresh clone.
 

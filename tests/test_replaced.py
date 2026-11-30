@@ -190,7 +190,7 @@ def test_update_retires_replaced_plugins_before_it_installs(
         resolve=resolve,
         update=lambda *_: order.append("update"),
     )
-    monkeypatch.setattr(standards, "_ADAPTERS", {Host.CLAUDE: adapter})
+    monkeypatch.setitem(standards._ADAPTERS, Host.CLAUDE, adapter)
     arguments = Namespace(host=Host.CLAUDE, plugins_action="update", dry_run=False)
     standards.run(arguments, editorial, {"CLAUDE_CONFIG_DIR": str(editorial.parent)})
     assert order == ["retire", "resolve", "update"]

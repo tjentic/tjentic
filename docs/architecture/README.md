@@ -134,6 +134,10 @@ TJ is several ordinary programs (processes) on your machine. Each one has one jo
 | `tj watch` (the monitor) | Claude's own screen, as a plugin monitor | The screen closes | Notices into Claude's screen, until TJ's view replaces it |
 | Claude Code and Codex | The session process, each in a process group of its own | Their session process ends | Unchanged client behaviour |
 
+Each tab is its own session, and sessions of either client can run side by side, sharing one `tj runtime`. That is how sessions message each other. The two diagrams below show one session each.
+
+### TJ's processes with Codex
+
 ```mermaid
 ---
 config:
@@ -149,28 +153,24 @@ flowchart TB
             CodexDriver[Codex driver]:::inside
         end
         AppServer[codex app-server]:::inside
-        subgraph ClaudeTab[tj claude, another tab]
-            ClaudeDriver[Claude driver]:::inside
-        end
-        Claude[claude]:::inside
         Runtime[tj runtime]:::inside
+        Others[Your other tj sessions,<br>in other tabs]:::inside
     end
     GitHub[GitHub<br>tjentic/marketplace]:::outside
 
     Terminal -->|1 WebSocket on<br>TJ's socket| Relay
     Relay -->|2 forwards, adds TJ's<br>tools and standards| AppServer
     CodexDriver -->|3 own connection: reloads,<br>subagents, messages| AppServer
-    ClaudeDriver -->|4 stdin, stdout,<br>or launch flags| Claude
-    CodexTab <-->|5 local socket| Runtime
-    ClaudeTab <-->|5 local socket| Runtime
-    Runtime -->|6 asks whether the<br>marketplace's pins moved| GitHub
+    CodexTab <-->|4 local socket| Runtime
+    Others <-->|4 local socket| Runtime
+    Runtime -->|5 asks whether the<br>marketplace's pins moved| GitHub
 
     classDef inside fill:#1F6FEB,stroke:#0B3D91,color:#FFFFFF
     classDef outside fill:#F2CC60,stroke:#9A6700,color:#1F2328
     classDef boundary fill:#DDF4FF,stroke:#0B3D91,color:#0B3D91,stroke-width:3px
     classDef tab fill:#FFFFFF,stroke:#57606A,color:#1F2328
     class Machine boundary
-    class CodexTab,ClaudeTab tab
+    class CodexTab tab
     linkStyle default stroke:#6E7781,stroke-width:1.5px
 ```
 
@@ -179,9 +179,48 @@ flowchart TB
 | 1 | Codex's terminal speaks JSON-RPC over a WebSocket. TJ gives it TJ's socket instead of the app-server's ✔. |
 | 2 | The relay passes every message through. The exceptions: it adds TJ's tools and standards to the terminal's `thread/start`, and it answers TJ's own tool calls itself ✔. |
 | 3 | The driver keeps its own connection for reloads, subagent threads and delivering messages ✔. |
-| 4 | Headless, Claude reads stream-json on stdin and writes it on stdout. While Claude's own screen is shown, TJ sets it up only through launch flags. |
-| 5 | A **local socket** is an address on your machine that two processes use to talk, like a phone line that never leaves the house: a Unix socket on Linux, a named pipe on Windows. Sessions register here and receive new revisions and messages. |
-| 6 | The runtime asks GitHub whether `tjentic/marketplace`'s pins moved. Renovate, and later TJ, opens and merges the one pin update there. |
+| 4 | A **local socket** is an address on your machine that two processes use to talk, like a phone line that never leaves the house: a Unix socket on Linux, a named pipe on Windows. Every session registers here, whichever client it runs, and receives new revisions and messages. |
+| 5 | The runtime asks GitHub whether `tjentic/marketplace`'s pins moved. Renovate, and later TJ, opens and merges the one pin update there. |
+
+### TJ's processes with Claude
+
+```mermaid
+---
+config:
+  markdownAutoWrap: false
+  flowchart:
+    wrappingWidth: 400
+---
+flowchart TB
+    subgraph Machine[TJentic on your machine]
+        subgraph ClaudeTab[tj claude, one tab]
+            ClaudeDriver[Claude driver]:::inside
+        end
+        Claude[claude]:::inside
+        Runtime[tj runtime]:::inside
+        Others[Your other tj sessions,<br>in other tabs]:::inside
+    end
+    GitHub[GitHub<br>tjentic/marketplace]:::outside
+
+    ClaudeDriver -->|1 stdin, stdout,<br>or launch flags| Claude
+    ClaudeTab <-->|2 local socket| Runtime
+    Others <-->|2 local socket| Runtime
+    Runtime -->|3 asks whether the<br>marketplace's pins moved| GitHub
+
+    classDef inside fill:#1F6FEB,stroke:#0B3D91,color:#FFFFFF
+    classDef outside fill:#F2CC60,stroke:#9A6700,color:#1F2328
+    classDef boundary fill:#DDF4FF,stroke:#0B3D91,color:#0B3D91,stroke-width:3px
+    classDef tab fill:#FFFFFF,stroke:#57606A,color:#1F2328
+    class Machine boundary
+    class ClaudeTab tab
+    linkStyle default stroke:#6E7781,stroke-width:1.5px
+```
+
+| # | What moves |
+| --- | --- |
+| 1 | Headless, Claude reads stream-json on stdin and writes it on stdout. While Claude's own screen is shown, TJ sets it up only through launch flags. |
+| 2 | The **local socket** from the Codex diagram: this session registers with the same runtime and receives new revisions and messages. |
+| 3 | The runtime asks GitHub whether `tjentic/marketplace`'s pins moved. Renovate, and later TJ, opens and merges the one pin update there. |
 
 Every TJ process reads and writes one SQLite database, `workflows.sqlite3` ([store](#25-store)).
 

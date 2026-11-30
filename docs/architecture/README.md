@@ -4,8 +4,43 @@ TJentic's core is one Rust program, `tj`. You start a session with `tj codex` or
 
 Each diagram shows one session. A Codex session and a Claude session can still run at the same time, each in its own tab, sharing one background runtime ([how TJ runs](#1-how-tj-runs)).
 
-![TJentic with Codex: Codex's terminal and app-server run inside TJentic, joined to the harness by the Codex driver and relay. The harness talks to the plugin marketplace and to GitHub and Azure Boards. Codex edits your repositories.](diagrams/codex-light.svg#gh-light-mode-only)
-![TJentic with Codex: Codex's terminal and app-server run inside TJentic, joined to the harness by the Codex driver and relay. The harness talks to the plugin marketplace and to GitHub and Azure Boards. Codex edits your repositories.](diagrams/codex-dark.svg#gh-dark-mode-only)
+```mermaid
+---
+config:
+  markdownAutoWrap: false
+  flowchart:
+    wrappingWidth: 400
+---
+flowchart TB
+    You([You]):::outside
+    subgraph TJ[TJentic with Codex]
+        subgraph Codex[Codex, unmodified]
+            Terminal[Codex terminal]:::inside
+            AppServer[Codex app-server]:::inside
+        end
+        Driver[Codex driver<br>and relay]:::inside
+        Harness[Harness<br>sessions, runtime,<br>messaging, TJ's tools]:::inside
+    end
+    Marketplace[Plugin marketplace<br>tjentic/marketplace]:::outside
+    Forge[GitHub and Azure Boards]:::outside
+    Repos[(Your repositories<br>and worktrees)]:::outside
+
+    You -->|1 tj codex, then type| Terminal
+    Terminal -->|2 your turns,<br>relayed| Driver
+    AppServer <-->|3 app-server<br>JSON-RPC| Driver
+    Driver <-->|4 tool calls, turn events, reloads| Harness
+    Harness -->|5 asks whether the pins moved| Marketplace
+    Harness -->|6 pull requests, work items,<br>later the pin update| Forge
+    Codex -->|7 reads and<br>edits files| Repos
+
+    classDef inside fill:#1F6FEB,stroke:#0B3D91,color:#FFFFFF
+    classDef outside fill:#F2CC60,stroke:#9A6700,color:#1F2328
+    classDef boundary fill:#DDF4FF,stroke:#0B3D91,color:#0B3D91,stroke-width:3px
+    classDef client fill:#FFFFFF,stroke:#57606A,color:#1F2328,stroke-dasharray:6 4
+    class TJ boundary
+    class Codex client
+    linkStyle default stroke:#6E7781,stroke-width:1.5px
+```
 
 | # | What moves |
 | --- | --- |
@@ -17,8 +52,44 @@ Each diagram shows one session. A Codex session and a Claude session can still r
 | 6 | TJ waits on pull requests and creates tracker items with your own `gh`. Later it also opens and merges the marketplace's pin update. |
 | 7 | Codex works in your repository's worktrees, as it does without TJ. |
 
-![TJentic with Claude: Claude Code's screen and headless subagents run inside TJentic, joined to the harness by the Claude driver. The harness talks to the plugin marketplace and to GitHub and Azure Boards. Claude Code edits your repositories.](diagrams/claude-light.svg#gh-light-mode-only)
-![TJentic with Claude: Claude Code's screen and headless subagents run inside TJentic, joined to the harness by the Claude driver. The harness talks to the plugin marketplace and to GitHub and Azure Boards. Claude Code edits your repositories.](diagrams/claude-dark.svg#gh-dark-mode-only)
+```mermaid
+---
+config:
+  markdownAutoWrap: false
+  flowchart:
+    wrappingWidth: 400
+---
+flowchart TB
+    You([You]):::outside
+    subgraph TJ[TJentic with Claude]
+        subgraph Claude[Claude Code, unmodified]
+            Screen[Claude Code screen<br>your conversation]:::inside
+            Headless[Headless Claude Code<br>each subagent]:::inside
+        end
+        Driver[Claude driver]:::inside
+        Harness[Harness<br>sessions, runtime,<br>messaging, TJ's tools]:::inside
+    end
+    Marketplace[Plugin marketplace<br>tjentic/marketplace]:::outside
+    Forge[GitHub and Azure Boards]:::outside
+    Repos[(Your repositories<br>and worktrees)]:::outside
+
+    You -->|1 tj claude, then type| Screen
+    Screen <-- 2 launch settings, then notices --- Driver
+    Headless <-->|3 stream-json<br>control| Driver
+    Screen -->|4 TJ's tools,<br>over MCP| Harness
+    Driver <-->|5 tool calls, turn events, reloads| Harness
+    Harness -->|6 asks whether the pins moved| Marketplace
+    Harness -->|7 pull requests, work items,<br>later the pin update| Forge
+    Headless -->|8 read and<br>edit files| Repos
+
+    classDef inside fill:#1F6FEB,stroke:#0B3D91,color:#FFFFFF
+    classDef outside fill:#F2CC60,stroke:#9A6700,color:#1F2328
+    classDef boundary fill:#DDF4FF,stroke:#0B3D91,color:#0B3D91,stroke-width:3px
+    classDef client fill:#FFFFFF,stroke:#57606A,color:#1F2328,stroke-dasharray:6 4
+    class TJ boundary
+    class Claude client
+    linkStyle default stroke:#6E7781,stroke-width:1.5px
+```
 
 | # | What moves |
 | --- | --- |
@@ -29,7 +100,7 @@ Each diagram shows one session. A Codex session and a Claude session can still r
 | 5 | The driver hands the harness every tool call and turn event, and the harness tells the driver to reload, deliver a message or start a subagent. |
 | 6 | The background runtime asks GitHub, every few seconds, whether the pins in `tjentic/marketplace` moved ([live updates](#34-live-updates-and-pins)). Renovate, and later TJ, opens one pin update there for each publisher merge, and it merges there. No project holds a pin. |
 | 7 | TJ waits on pull requests and creates tracker items with your own `gh`. Later it also opens and merges the marketplace's pin update. |
-| 8 | Claude Code works in your repository's worktrees, as it does without TJ. |
+| 8 | Headless Claude Code works in your repository's worktrees, as it does without TJ. |
 
 | Fact | Value |
 | --- | --- |
@@ -63,8 +134,45 @@ TJ is several ordinary programs (processes) on your machine. Each one has one jo
 | `tj watch` (the monitor) | Claude's own screen, as a plugin monitor | The screen closes | Notices into Claude's screen, until TJ's view replaces it |
 | Claude Code and Codex | The session process, each in a process group of its own | Their session process ends | Unchanged client behaviour |
 
-![TJentic on your machine: the Codex terminal reaches the Codex app-server through the relay, the Codex and Claude drivers each run in their own tab, and the background runtime talks to both and to GitHub.](diagrams/processes-light.svg#gh-light-mode-only)
-![TJentic on your machine: the Codex terminal reaches the Codex app-server through the relay, the Codex and Claude drivers each run in their own tab, and the background runtime talks to both and to GitHub.](diagrams/processes-dark.svg#gh-dark-mode-only)
+```mermaid
+---
+config:
+  markdownAutoWrap: false
+  flowchart:
+    wrappingWidth: 400
+---
+flowchart TB
+    subgraph Machine[TJentic on your machine]
+        Terminal[codex --remote]:::inside
+        subgraph CodexTab[tj codex, one tab]
+            Relay[Relay]:::inside
+            CodexDriver[Codex driver]:::inside
+        end
+        AppServer[codex app-server]:::inside
+        subgraph ClaudeTab[tj claude, another tab]
+            ClaudeDriver[Claude driver]:::inside
+        end
+        Claude[claude]:::inside
+        Runtime[tj runtime]:::inside
+    end
+    GitHub[GitHub<br>tjentic/marketplace]:::outside
+
+    Terminal -->|1 WebSocket on<br>TJ's socket| Relay
+    Relay -->|2 forwards, adds TJ's<br>tools and standards| AppServer
+    CodexDriver -->|3 own connection: reloads,<br>subagents, messages| AppServer
+    ClaudeDriver -->|4 stdin, stdout,<br>or launch flags| Claude
+    CodexTab <-->|5 local socket| Runtime
+    ClaudeTab <-->|5 local socket| Runtime
+    Runtime -->|6 asks whether the<br>marketplace's pins moved| GitHub
+
+    classDef inside fill:#1F6FEB,stroke:#0B3D91,color:#FFFFFF
+    classDef outside fill:#F2CC60,stroke:#9A6700,color:#1F2328
+    classDef boundary fill:#DDF4FF,stroke:#0B3D91,color:#0B3D91,stroke-width:3px
+    classDef tab fill:#FFFFFF,stroke:#57606A,color:#1F2328
+    class Machine boundary
+    class CodexTab,ClaudeTab tab
+    linkStyle default stroke:#6E7781,stroke-width:1.5px
+```
 
 | # | What moves |
 | --- | --- |

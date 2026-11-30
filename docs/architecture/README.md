@@ -325,6 +325,7 @@ Each area is a module under `domain`, named for its concept. Types take the clea
 | `tool` | `Tool` (closed set), `Call`, `Output` | — | TJ's tools, their names and input schemas: one list for both clients |
 | `delegation` | `Delegation` (aggregate root), `Child`, `child::State` | — | A session's subagents: start, message, follow-up, wait, interrupt, list, close, resume |
 | `message` | `Message`, `Recipient`, `Outcome` | — | A message to a session: stored, submitted, refused or unknown. Absorbs the listener's `delivery`. |
+| `permission` | `Prompt` (what a subagent asked: tool and input), `Decision` (`Allow`, `Deny`) | — | What a client asked a person, and the person's answer ([permission prompts](#38-permission-prompts-in-subagents)) |
 | `report` | `Report` | — | An error with its session, versions, command and output |
 | `item`, `tracker`, `forge`, `wait`, `owner`, `id`, `slug` | As today | As today | Tracker items, references and pull-request waits |
 
@@ -362,6 +363,9 @@ pub(crate) trait Driver {
     async fn next(&mut self) -> Option<Event>;
     /// Answer one of TJ's tool calls.
     async fn answer(&mut self, call: &tool::Call, output: tool::Output) -> Result<(), AnswerError>;
+    /// Pass on a person's answer to a permission prompt a subagent raised.
+    async fn decide(&mut self, prompt: &permission::Prompt, decision: permission::Decision)
+        -> Result<(), AnswerError>;
     /// Load new plugin revisions and their conventions into the running session.
     async fn reload(&mut self, loaded: &plugin::Loaded, conventions: &standards::Conventions)
         -> Result<(), ReloadError>;
@@ -718,8 +722,38 @@ Each check ran on 29 or 30 Nov 2026 against the installed Claude Code 2.1.332 an
 | Claude reload | `reload_plugins` answered with `error_count: 0`; the next request listed the changed and the new skill, and the skill's body was new. |
 | Claude control | `set_model`, `apply_flag_settings` with `effortLevel`, and `interrupt` each took effect on the next request. |
 | Claude interactive | No skill reload without `/reload-plugins`; `--permission-prompt-tool` unused; channels unavailable; the subagent view's message box reached only the subagent. |
+| Permission prompts | 30 Nov 2026, the loopback model asking for `touch <file>`. Headless Claude with `--permission-prompt-tool stdio` sent `can_use_tool` for `Bash`; a deny answer reached the model as an error result and no file appeared; an allow answer ran it. `echo hi` ran without asking. With `--permission-prompts none` the call was refused with "this session has no approval surface" and no request reached TJ. A Codex thread started with `approvalPolicy: "untrusted"` and `sandbox: "read-only"` sent `item/commandExecution/requestApproval` to the connection that started it; `decline` left no file and the turn completed. |
 
 </details>
+
+### 3.8 Permission prompts in subagents
+
+A subagent asks permission the way its client always does, and with no screen of its own the question comes to TJ:
+
+| Client | What reaches TJ ✔ |
+| --- | --- |
+| Claude, headless | A `can_use_tool` control request on stdout, because TJ starts it with `--permission-prompt-tool stdio`. It came for a command that writes (`touch`), not for `echo` ✔. |
+| Codex | `item/commandExecution/requestApproval`, `item/fileChange/requestApproval` or `item/permissions/requestApproval`, sent to the connection that started the thread, which is TJ's driver ✔ |
+
+Someone must answer, including when no `tj open` view is attached. The options:
+
+| Who answers | Chosen | Rejected because |
+| --- | --- | --- |
+| **A person, and the prompt waits until they do** | Yes | — |
+| TJ allows automatically | No | That is TJ approving on your behalf, which the vision rules out |
+| The parent agent, through a tool | No | That is an agent approving on your behalf |
+| TJ denies automatically (Claude's `--permission-prompts none` ✔, Codex's `decline` ✔) | Not by default | The subagent then quietly works around the refusal, and you never learn it wanted something. A repository could choose it later for unattended work, as a setting |
+
+The default policy, in order:
+
+1. **The client's own rules decide first.** A subagent starts with the permission mode, approval policy and sandbox TJ launched its parent with, and the repository's and your client settings apply as usual. Only what they leave to a person reaches TJ, so a subagent never gets more than its parent.
+2. **TJ's fixed answers.** TJ allows calls to its own tools. Commands TJ disallows at launch, such as `gh pr merge` and pattern kills, are refused by the client before they would ever ask.
+3. **Everything else waits for you.** TJ never answers "allow" itself, and no tool lets an agent answer.
+   - With a `tj open` view attached, the view shows the prompt and you answer there.
+   - With no view, the subagent stays `Running` with the prompt held as data on that state, so `child::State` gains no new state. `list_agents`, `wait_agent` and `tj status` show "waiting for you" with the command, and the parent's conversation gets a notice. `wait_agent` returns when the subagent starts waiting, so the parent isn't stuck.
+   - The prompt waits, with no timeout, until you open the subagent and answer, or until `close_agent` declines it.
+
+Still to check, in [step 5](#65-step-5-delegation-on-codex-and-tj-open): whether Codex sends a pending approval again to a terminal that `tj open` attaches after the request was sent. If it doesn't, the `tj open` view shows TJ's held copy and TJ answers with your decision.
 
 ---
 
@@ -932,6 +966,8 @@ Nothing opens the marketplace's pin pull requests today ([the pin gap](#34-live-
 | Independent and dependent work | Two independent investigations run at once, and a step that needs the first one's result waits for it |
 | Open a subagent | `tj open <subagent>` attaches a second terminal; it watches mid-turn and its messages reach only the subagent |
 | Parent turn | Whether `turn/start` with `parentTurnId` puts a TJ subagent in the terminal's `alt+→` cycle is recorded |
+| A prompt with no view | A subagent asks to run `touch <file>` with no `tj open` view. It shows as waiting in `list_agents` and `tj status`, the parent gets a notice and its `wait_agent` returns, no file appears, and nothing answers for you. Opening it with `tj open` shows the prompt; allowing there creates the file. `close_agent` on a waiting subagent declines the prompt. |
+| A pending prompt reaches a late view | Whether Codex resends a pending approval to a terminal attached after it was sent is recorded, and the `tj open` view shows the prompt either way |
 
 ### 6.6 Step 6: Claude driver, headless
 
@@ -952,7 +988,7 @@ Nothing opens the marketplace's pin pull requests today ([the pin gap](#34-live-
 | Delegate offered | Headless Claude and Claude's own screen both offer `delegate` and its six companion tools |
 | No stray spawning on the screen | Claude's own screen offers none of `Agent`, `Workflow` and `SendFeedback`, and the headless step's skill-subagent finding holds there too. On 29 Nov 2026 an agent drafted vendor feedback for a gap TJ owns. |
 | TJ's lane | A Claude subagent runs on Haiku at low effort when its task asks for Opus, the check the plan first ran with `can_use_tool` |
-| Every native feature | The step 5 table, for Claude subagents |
+| Every native feature | The step 5 table, for Claude subagents, including "a prompt with no view": the `can_use_tool` request waits, and the ACP view shows it as a permission request |
 | Open a subagent | `tj open <subagent>` shows the subagent live in the chosen ACP client, and a prompt there reaches only the subagent |
 | Notices | A subagent finishing and a pull-request event both reach Claude's screen through the monitor |
 | Known gap shown | After a merge, `tj status` marks a running Claude screen as behind the marketplace's pin, and the plan records the gap. The merge itself reaches that conversation only with option C. |

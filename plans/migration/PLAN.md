@@ -153,22 +153,25 @@ Tommy's decision, 2026-11-30: design first becomes a standard any project can se
 | The principle and what a design contains: the problem, the boundary, the decisions with the options considered, the tests and the open questions. Then an independent review against the project's selected standards, the owner's approval, and a build in steps with acceptance cases. | A `design` skill in dev-standards | No |
 | What a design must decide in a given stack. For Rust: the modules, the domain types and ports, the error enums and the crates compared. The `design` skill applies the checklist of every plugin the repository selects. | A design checklist in each stack plugin | No |
 | Where a design lives by default | The repository's `docs/`, or wherever the project's `AGENTS.md` says | No |
-| How Tommy works at an employer: designs on Confluence, a feature-plan template, the tracker and the delivery workflow. It names no employer. | A generic `company` plugin, `company@tjentic`, updated for whichever employer he works at | No |
-| One employer's specifics: the Confluence space, the tracker project, the approver, and selecting `company@tjentic` | The personal layer of each clone, which Git never commits, so the employer never sees it | Yes |
+| How Tommy works at any employer: designs on Confluence, a feature-plan template, drafting messages to people, replying to reviewers. It names no employer. | The `work` plugin, `work@tjentic` | No |
+| What is specific to the employer he works at now, such as its stack, tracker and delivery rules | The `company` plugin, `company@tjentic`, private, rewritten when he changes employer | No |
+| Selecting `work@tjentic` and `company@tjentic` in an employer's repository, and which Confluence space and tracker project to use | The personal layer of each clone, which Git never commits, so the employer never sees it | Yes |
 
 This replaces TJ Agents' `company:design-first` and `company:feature-plan`, and `work`'s `design` and `plans` skills. Port them as rules written in full in each skill, not copied unchanged.
 
+**`work` versus `company`** (Tommy, 30 November 2026): `work` holds generic skills for working at any employer. `company` holds only what is specific to the employer he works at now.
+
 Open questions:
-- **Per clone or per organisation.** Selecting `company@tjentic` in every employer clone is repetitive. A user-level setting limited to one organisation's repositories would do it once. It bends the rule that only a repository selects its plugins, so it is Tommy's call. Recommendation: allow it, limited to one organisation.
+- **Per clone or per organisation.** Selecting `work@tjentic` and `company@tjentic` in every employer clone is repetitive. A user-level setting limited to one organisation's repositories would do it once. It bends the rule that only a repository selects its plugins, so it is Tommy's call. Recommendation: allow it, limited to one organisation.
 - **The settings folder's name.** `.tjentic/` reads as if it meant the organisation or this repository. `.tj/`, named after the command as `.cargo/` is, can only mean the tool.
 - **Enforcement, later.** TJ could refuse to delegate implementation until the task links an approved design. Skipping the design would then be a TJ gap, not something an agent must remember.
 
 Acceptance cases:
 - **Stack checklist.** In a disposable Rust repository that selects `dev` and `rust`, ask for a substantive feature. The agent writes a design in `docs/` that covers Rust's checklist before it writes any code.
 - **Without TJ.** Repeat with plain `claude` and plain `codex`. The result is the same.
-- **Employer repository.** In a disposable repository with no TJ files committed, the personal layer selects `company@tjentic` and a Confluence space. The agent proposes the design for that space, and `git status` shows no new tracked file.
+- **Employer repository.** In a disposable repository with no TJ files committed, the personal layer selects `work@tjentic`, `company@tjentic` and a Confluence space. The agent proposes the design for that space, and `git status` shows no new tracked file.
 
-Next action: once [the core design](../../docs/architecture/README.md) is approved, port the skills: one PR to dev-standards, one per stack plugin for its checklist, and a `company` publisher.
+Next action: once [the core design](../../docs/architecture/README.md) is approved, port the skills: one PR to dev-standards, one per stack plugin for its checklist, a `work` publisher and a private `company` publisher. Each one's README and `AGENTS.md` state the boundary: `work` holds skills for working at any employer, and `company` holds only what is specific to the current one.
 
 ### Publisher layout
 

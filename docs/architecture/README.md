@@ -104,11 +104,11 @@ flowchart TB
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed 29 Nov 2026, waiting for Tommy's approval. No core code is written until he approves. |
+| Status | Proposed 29 Nov 2026 and revised 30 Nov 2026, waiting for Tommy's approval and his [decisions](#decisions-before-building). No core code is written until he approves. |
 | Owner | Tommy (maintainer) |
 | Scope | The core: the `tj` program, the Codex and Claude drivers, and the harness behind them |
 | Decided before this page | [Full control of Claude and Codex](../../plans/migration/PLAN.md#full-control-of-claude-and-codex) and [Core rebuild](../../plans/migration/PLAN.md#core-rebuild) |
-| Clients checked | Claude Code 2.1.332 and Codex 0.172.0, with throwaway profiles and a loopback model, 29 Nov 2026 (marked ✔) |
+| Clients checked | Claude Code 2.1.332 and Codex 0.172.0, with throwaway profiles and a loopback model, 29 and 30 Nov 2026 (marked ✔; [how](#37-tjs-tools-and-errors)) |
 | Standards followed | `rust-standards@263f041`, including its `design-checklist` and `naming` conventions, `agent-standards@71f9b6e` and `documentation-standards@9574265`: the marketplace's pins on 30 Nov 2026 |
 
 ### In 30 seconds
@@ -121,7 +121,7 @@ flowchart TB
 
 ### Decisions before building
 
-Tommy decides these before step 1 starts. Each has a recommendation; open its details for the options and what each one means.
+Tommy decides each one before the step in its last column starts. Each has a recommendation; open its details for the options and what each one means.
 
 | # | Decision | Recommendation | Needed by |
 | --- | --- | --- | --- |
@@ -136,7 +136,7 @@ Tommy decides these before step 1 starts. Each has a recommendation; open its de
 <details>
 <summary>D1. How do pull requests merge until TJ's merge tool exists?</summary>
 
-The merge tool and `tj approve` are in no build step, yet step 1 replaces the merge line in `AGENTS.md` with `.tjentic/config.toml`, and TJ launches clients with `gh pr merge` disallowed. Nothing reads that file until the merge tool exists, so agents would lose their grant with nothing to use it through.
+The merge tool and `tj approve` had no build step; steps 3 and 6 now hold their cases in case D1 puts them there. Yet step 1 replaces the merge line in `AGENTS.md` with `.tjentic/config.toml`, and TJ launches clients with `gh pr merge` disallowed. Nothing reads that file until the merge tool exists, so agents would lose their grant with nothing to use it through.
 
 | Option | What it means |
 | --- | --- |
@@ -1175,6 +1175,7 @@ Add tokio (single-threaded), the `ipc` adapter on `interprocess`, `tj-listener r
 | A reused process ID | A recorded group whose leader's start time differs from the record is not signalled | Unit, start times as data |
 | Foreground | An interactive dummy that reads the terminal runs rather than stops, and after it exits the terminal is back with TJ and its settings restored, also when the dummy crashed in raw mode | Native, `tmux`, Linux |
 | Windows end | Killing the session process ends the dummy and its grandchildren through the job object | Integration, Windows CI |
+| Windows detach | A runtime started from a Windows Terminal tab keeps serving after the tab closes, or the plan records that the tab's job forbids breakaway | By hand on Windows, recorded in the plan |
 | Short socket paths | Every socket path TJ creates is under the platform's limit, and a path that would be too long is refused with an error rather than handed to Codex, which silently remaps it | Unit |
 | Full links | Every pull request or issue TJ names in its own output (`tj status`, notices, tool results) is a full URL, never a bare `#14` | Unit |
 | HTTP swap | The Azure adapter's existing tests pass on `reqwest` | Integration, existing |

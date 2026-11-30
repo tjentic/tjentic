@@ -2,14 +2,15 @@
 mod cli;
 mod hosts;
 
-use std::process::ExitCode;
+use std::{io::Write, process::ExitCode};
 
 fn main() -> ExitCode {
     match cli::run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             // TJ shows this line to the developer; keep each cause on it.
-            eprintln!("{error:#}");
+            // A failed write is ignored, because nothing is left to report it to.
+            let _ = writeln!(std::io::stderr().lock(), "{error:#}");
             ExitCode::FAILURE
         }
     }

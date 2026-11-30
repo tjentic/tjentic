@@ -104,7 +104,7 @@ flowchart TB
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed 29 Nov 2026, revised 30 Nov 2026 and approved by Tommy that day in [PR #30](https://github.com/tjentic/tjentic/pull/30). He settled the seven [decisions before building](#decisions-before-building) on 30 Nov 2026. Step 1 is built; step 2a is next. |
+| Status | Proposed 29 Nov 2026, revised 30 Nov 2026 and approved by Tommy that day in [PR #30](https://github.com/tjentic/tjentic/pull/30). He settled the seven [decisions before building](#decisions-before-building) on 30 Nov 2026. Step 1 merged in [PR #37](https://github.com/tjentic/tjentic/pull/37). Step 2a is built, and its pull request waits for Tommy's review. |
 | Owner | Tommy (maintainer) |
 | Scope | The core: the `tj` program, the Codex and Claude drivers, and the harness behind them |
 | Decided before this page | [Full control of Claude and Codex](../../plans/migration/PLAN.md#full-control-of-claude-and-codex) and [Core rebuild](../../plans/migration/PLAN.md#core-rebuild) |
@@ -435,7 +435,7 @@ To read the code, start at `main.rs`, then `domain/session/service.rs` (the loop
 
 **Visibility.** `tj` is an application with a library half, so `tests/it` can reach it:
 
-- An item is `pub` only when `main.rs` or the integration tests use it.
+- An item is `pub` only when `main.rs`, the binary's `cli` modules or the integration tests use it, or when that API exposes it, such as a public error's source.
 - Everything else is `pub(crate)` or private.
 - Nothing is re-exported. The listener's `pub use uuid::Uuid` and its blanket `pub mod` declarations go.
 
@@ -445,9 +445,9 @@ Each area is a module under `domain`, named for its concept. Types take the clea
 
 | Area | Main types | Ports | What it decides |
 | --- | --- | --- | --- |
-| `client` | `Client` (`Claude`, `Codex`), an enum whose members answer their own facts, such as executable and profile variable | — | Which client a session runs on. Replaces the listener's `owner::Host`. |
+| `client` | `Client` (`Claude`, `Codex`), an enum whose members answer their own facts, such as their built-in lanes and, once a driver needs them, executable and profile variable; `Family`, a model family one client offers, and `Effort` | — | Which client a session runs on. Replaces the listener's `owner::Host`. |
 | `session` | `Session`, `Launch`, `Handle`, `Placement`, `Wrapper`, `Link`, `Claim` (kept); `Start`, `Opened`, `Thread`, `Turn`, `Event` (new) | `Driver` (new), `Processes` (kept) | One conversation, the TJ process holding it, its worktree and tracker links, and what TJ needs from any client. Refuses a second writer. |
-| `lane` | `Lane` (`L1` to `L6`), `Setting` (model and effort), `Ladder`, `Assessment` (the lane and reason the delegating agent gave, as [decision D2](#decisions-before-building) decided) | — | Which model and effort delegated work gets. An unknown lane is an error, never a fallback. |
+| `lane` | `Lane` (`L1` to `L6`), `Setting` (model family and effort), `Ladder`, `Assessment` (the lane and reason the delegating agent gave, as [decision D2](#decisions-before-building) decided) | — | Which model family and effort delegated work gets. An unknown lane or family is an error, never a fallback. |
 | `plugin` | `Selection`, `Marketplace`, `Plugin`, `Source`, `Pin`, `Revision`, `Loaded`, `Moved`, `Update` | `Feed`, `Pins`, `Revisions` | Which plugins a project names, whether the marketplace lists each, the pin it holds for each, what each session has loaded, and the pin pull request TJ opens |
 | `standards` | `Conventions`, `Delivered` | — | The convention text put in front of the model, delivered once per revision |
 | `tool` | `Tool` (closed set), `Call`, `Output` | — | TJ's tools, their names and input schemas: one list for both clients |
@@ -576,19 +576,22 @@ The [Rust design checklist](https://github.com/tjentic/rust-standards/blob/263f0
 | Decision | Answer |
 | --- | --- |
 | Crates | One package, `tj` ([package layout](#21-package-layout)). The generated Codex types move to a crate of their own only if the `typify` spike shows they slow builds measurably. |
-| Modules | **2a:** `domain::client`, `domain::lane`, and the `config` adapter's `[lanes]` table. **2b:** `domain::plugin`, and the `marketplace` (the manifest's wire types) and `project` (a repository's selection) adapters. **2c:** `domain::standards`. **2d:** `domain::report` and its table in `sqlite`. **2e:** `domain::message` and its two tables. **2f:** `ipc`; `runtime` is a `cli` command built on it. **2g:** `processes` grows process groups. **2h:** reading the marketplace at launch, and `revisions`. **3:** `codex`, with `codex::protocol` (generated) and `codex::relay`; `domain::session` gains `Driver`, `Thread` and `Event`, and `domain::tool` arrives. No `shared` or `common` module. |
-| Visibility | As in [modules of `tj`](#22-modules-of-tj): `pub` only for what `main.rs` and `tests/it` use, everything else `pub(crate)` or private, nothing re-exported. |
-| Wiring | `main` reads the arguments, the environment (`XDG_*`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`), your `~/.config/tjentic/config.toml`, the clock, and the build's version and commit. It builds the store, `processes`, the runtime connection and the command's driver, and passes them to `session::service::run` as generic parameters. |
+| Modules | **2a:** `domain::client`, `domain::lane`, the `config` adapter's `[lanes]` table, and the `cli::lanes` command. **2b:** `domain::plugin`, and the `marketplace` (the manifest's wire types) and `project` (a repository's selection) adapters. **2c:** `domain::standards`. **2d:** `domain::report` and its table in `sqlite`. **2e:** `domain::message` and its two tables. **2f:** `ipc`; `runtime` is a `cli` command built on it. **2g:** `processes` grows process groups. **2h:** reading the marketplace at launch, and `revisions`. **3:** `codex`, with `codex::protocol` (generated) and `codex::relay`; `domain::session` gains `Driver`, `Thread` and `Event`, and `domain::tool` arrives. No `shared` or `common` module. |
+| Visibility | As in [modules of `tj`](#22-modules-of-tj): `pub` only for what `main.rs`, the binary's `cli` modules and `tests/it` use, and for the types that API exposes, such as a public error's source. Everything else is `pub(crate)` or private, and nothing is re-exported. |
+| Wiring | `main` reads the arguments, the environment (`XDG_*`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`), your `~/.config/tjentic/config.toml`, the clock, and the build's version and commit. It builds the store, `processes`, the runtime connection and the command's driver, and passes them to `session::service::run` as generic parameters. **2a:** `cli::lanes` reads the variable `config::File::VARIABLE` names (`XDG_CONFIG_HOME`, or `APPDATA` on Windows) and your home folder, passes both to `config::File::locate`, and writes the `Ladder` that `file.ladder()` gives to a locked standard output. |
 | Names | Each new type takes its context from its module: `lane::Setting`, `plugin::Name`, `message::Body`, `codex::Driver`. Row types in `sqlite` keep the listener's `Row` suffix, because it says which of two representations of one concept a type is. |
 
 **Values.** Each value with a rule has a private field and one fallible constructor, so the rule is checked once.
 
 | Value | Rule | Built by | Error |
 | --- | --- | --- | --- |
-| `lane::Lane` | One of `L1` to `L6`. An enum, not a newtype. | `Lane::parse(&str)` | `UnknownLane { name }` |
-| `client::Model` | Not empty, no whitespace | `Model::new(String)` | `ModelError { Empty, Whitespace }` |
+| `client::Client` | `Claude` or `Codex`, listed by `Client::ALL`. An enum, and every `match` on it is in `client`, so other code works for any client. | `Client::parse(&str)` | `client::ParseError { name }`, which lists the clients |
+| `lane::Lane` | One of `L1` to `L6`. An enum, not a newtype. | `Lane::parse(&str)` | `lane::ParseError { name }` |
+| `client::Family` | One of Claude's `opus`, `sonnet`, `haiku` and `fable`, or Codex's `astra`, `sol`, `terra` and `luna`. A closed enum, and each family belongs to one client. TJ always runs a family's newest release, so no release or version can be named or pinned. Source: Tommy, 2026-11-30. | `Family::parse(&str, client)` | `FamilyError { client, name }`, which lists that client's families |
 | `client::Effort` | A non-empty lowercase word. Codex's schema leaves effort open, "a non-empty reasoning effort value advertised by the model" ✔, so it is a checked string, not an enum. | `Effort::new(String)` | `EffortError { Empty, Invalid { effort } }` |
-| `lane::Ladder` | A `Setting` for every lane on both clients. The defaults come from a `match` over `Lane`, so the compiler checks that none is missing. | `Ladder::default()`, then `ladder.with_overrides(&table)` | `OverrideError { Lane(UnknownLane), Model(ModelError), Effort(EffortError) }`, each with the file |
+| `lane::Setting` | A `Family` and an `Effort`, with no rule of its own | `Setting::new(family, effort)` | None |
+| `lane::Ladder` | A `Setting` for every lane on every client. The built-in ones come from `client.default_setting(lane)`, one `match` over client and lane, so the compiler checks that none is missing. The ladder stores only the settings that differ from the built-in ones, so equal settings make equal ladders. | `Ladder::default()`, then `ladder.with_overrides(overrides)`. It takes ownership of `lane::Override` values: a `Client`, and a lane name and an optional model and effort as written, unchecked. Each replaces only the fields it gives. | `OverrideError { Lane { client, source }, Model { client, lane, source: FamilyError }, Effort { client, lane, source } }`; `config` adds the file |
+| `config::File` | `tjentic/config.toml` in an absolute folder: the one the settings variable names, or else that folder's usual place under home | `File::locate(variable, home)` | `LocateError` |
 | `plugin::Name` | Lowercase letters, digits and `-`, not empty | `Name::parse(&str)`; `Name::parse_qualified("rust@tjentic")` also refuses any other marketplace | `NameError { Empty, Invalid { name }, OtherMarketplace { name, marketplace } }` |
 | `forge::Oid` (kept) | 40 hexadecimal characters | `Oid::parse` | The listener's |
 | `plugin::Selection` | The names one repository selects, each with the file that named it, no duplicates | `Selection::new(entries)`, which keeps the first file for a repeated name | None: it can't fail |
@@ -612,7 +615,7 @@ The [Rust design checklist](https://github.com/tjentic/rust-standards/blob/263f0
 | --- | --- |
 | Aggregates | `delegation::Delegation` is the one new root. It owns its `Child` values, holds its session and each child's `Thread` by ID, and every change is a `&mut self` method returning a `Result`. Its rules: a child's ID is unique, a closed child takes no message, and a child can't delegate. `plugin::Marketplace` is read whole and never changed, so it is a value, not an aggregate. |
 | State | `child::State` is `Running { waiting: Vec<permission::Prompt> }`, `Idle`, `Closed` or `Failed { report: Id<Report> }`, with the moves in the [state diagram](#23-domain-model). `waiting` is a list because Codex can ask about two commands of one turn at once. |
-| Behaviour | Each operation has a receiver: `Lane::parse`, `ladder.setting(lane, client)`, `marketplace.resolve(&selection)`, `Conventions::new`, `delivered.is_behind(&revision)`, `group.matches(started)`, `delegation.close(child)`. No new free functions and no new extension traits. |
+| Behaviour | Each operation has a receiver: `Lane::parse`, `Client::parse`, `Family::parse`, `client.default_setting(lane)`, `ladder.setting(lane, client)`, `ladder.with_overrides(overrides)`, `File::locate`, `file.ladder()`, `marketplace.resolve(&selection)`, `Conventions::new`, `delivered.is_behind(&revision)`, `group.matches(started)`, `delegation.close(child)`. No new extension traits, and no new free function in the library. In the binary, `cli::lanes::run` is one: it starts from the process's environment, which is no value of TJ's. |
 | Events | `Delegation` raises `delegation::Event`: `Finished`, `Failed` or `Waiting` (a permission prompt). The parent's conversation reacts with a notice, so the store's `save` writes each event into `messages` in the same transaction. Nothing else raises one: nobody reacts when a report is recorded, a lane is assessed or a row is delivered; commands read those. |
 
 **Boundaries**
@@ -620,14 +623,15 @@ The [Rust design checklist](https://github.com/tjentic/rust-standards/blob/263f0
 | Decision | Answer |
 | --- | --- |
 | Ports | `session::ports::Driver` (two real clients), `session::ports::Processes` (the process table, kept), and `plugin::ports::Feed`, `Pins` and `Revisions` (GitHub and disk). Storage has one port per area, each implemented by `sqlite`: `report::ports::Reports` (`record`, `list`), `message::ports::Messages` (`send`, `pending` for a session, `receipt`) and `plugin::ports::Loaded` (`record` a session's generation, `forget` a session's rows, `in_use`). No port exists only to be mocked. The clock and the build's version are read in `main` and passed in. |
-| Wire and row types | `marketplace`'s `Manifest` and `Entry` convert into `plugin::Marketplace` with `TryFrom`, refusing a short pin or an unknown source kind. `project` reads `.tjentic/config.toml`, `.git/tjentic/config.toml` and the clients' settings into `plugin::Selection`. `codex::protocol` is generated, and `codex` converts it into `session::Event`, `tool::Call` and `permission::Prompt`. `ipc` frames are JSON lines it owns. `sqlite` has a row type per table. No domain type derives a serde or Diesel trait. |
+| Wire and row types | `config`'s `Document` and its `Entry` tables convert into `lane::Override` values with `TryFrom`, which `config` applies to the default `Ladder`. It reads `[lanes.<client>.<lane>]` tables of `model` and `effort`, refuses any other key in one and ignores the file's other tables. It parses each client table's name into `Client`, so an unknown client is refused even when its table holds no lane. `marketplace`'s `Manifest` and `Entry` convert into `plugin::Marketplace` with `TryFrom`, refusing a short pin or an unknown source kind. `project` reads `.tjentic/config.toml`, `.git/tjentic/config.toml` and the clients' settings into `plugin::Selection`. `codex::protocol` is generated, and `codex` converts it into `session::Event`, `tool::Call` and `permission::Prompt`. `ipc` frames are JSON lines it owns. `sqlite` has a row type per table. No domain type derives a serde or Diesel trait. |
 | Storage | Diesel, as selected. Each operation owns its one transaction: recording a report is one insert; sending a message inserts it with `on_conflict(id).do_nothing()` and then compares bodies, so a resend is harmless and a different body under one ID is a conflict; delivering inserts a receipt; a reconnecting session reads messages with no receipt of its own. Failures map to not found, conflict (a unique or foreign-key violation) and unavailable. Migrations continue the listener's `user_version` chain. `Message::restore` runs `Body::new`; `Report::restore` has no rule to check and returns `Self`. |
 
-**Errors.** One enum per fallible operation, beside it. A lower error crosses a layer inside a variant that names what failed, with the cause as its `#[source]`, added with `map_err` rather than a blanket `#[from]`.
+**Errors.** One enum per fallible operation, beside it. A lower error crosses a layer inside a variant that names what failed, with the cause as its `#[source]`, added with `map_err` rather than a blanket `#[from]`. A message of TJ's own that quotes text it refuses shows it escaped, since it may hold control characters. The TOML library's messages don't always: an unknown key inside a lane table is printed as it decodes ([recorded gap](../../plans/migration/PLAN.md#step-2a-lanes-and-clients)).
 
 | Operation | Error and its variants |
 | --- | --- |
-| Reading `[lanes]` | `config::LanesError { Read { path, source }, Parse { path, source }, Override { path, source: OverrideError } }` |
+| Locating your settings | `config::LocateError`, when neither the settings variable nor the home folder is an absolute path |
+| Reading `[lanes]` | `config::LanesError { Read { path, source }, Parse { path, source }, Client { path, source: client::ParseError }, Override { path, source: OverrideError } }`. A missing file is not an error: it gives the default ladder. |
 | Reading a selection | `project::SelectionError { Read { path, source }, Parse { path, source }, Name { path, source: NameError }, Differ { plugin, present_in, missing_from } }`. `Differ` is the "two client settings differ" refusal of [decision D3](#decisions-before-building): a plugin one client's settings enable and the other's don't, with both files. |
 | Reading the manifest | `marketplace::ReadError { Parse(source), Pin { plugin, source }, Source { plugin, kind } }` |
 | Resolving a selection | `plugin::ResolveError { Unknown { plugin, named_in }, UnknownDependency { plugin, dependency } }` |
@@ -643,17 +647,19 @@ The [Rust design checklist](https://github.com/tjentic/rust-standards/blob/263f0
 | Opening a Codex session (3) | `session::OpenError { Spawn(source), Handshake(source), Refused { method, message }, Exited { status } }` |
 | Answering or reloading (3) | `AnswerError { Closed, Write(source) }`; `ReloadError { Refused { method, message }, Closed }` |
 
-**Panics.** Nothing a client, a file, GitHub or the store sends can panic TJ: each returns an error. Two states are treated as impossible, each with an `expect` saying why:
+**Panics.** Nothing a client, a file, GitHub or the store sends can panic TJ: each returns an error. Three states are treated as impossible, each with an `expect` saying why:
 
+- A built-in lane's effort that fails its own check, in `Client::default_setting`: `expect("a built-in effort is a lowercase word")`. A built-in model is a `Family`, so it needs no check. A test builds every client's setting for every lane and checks that each family is that client's.
 - A child's standard input after TJ asked for a pipe: `expect("stdin was piped")`.
 - A report's row number below zero: `expect("SQLite assigns positive row numbers and TJ never sets one")`.
 
 A closed channel is not one of them. When the store thread or a reader task has ended, the caller gets `Unavailable` or `None`. The `typify` spike checks that the generated code has no panics on input.
 
-**Crates compared** for the needs steps 2 and 3 add, read from crates.io on 30 Nov 2026. The others are in [dependencies](#24-dependencies).
+**Crates compared** for the needs steps 2 and 3 add, read from crates.io on 30 Nov 2026. The others are in [dependencies](#24-dependencies). Step 2a adds no crate. It lists and parses `Client`, `Family` and `Lane` by hand, without surveying crates such as `strum`.
 
 | Need | Compared | Chosen and why |
 | --- | --- | --- |
+| The user's settings folder (2a) | `dirs` 7.0.0 (11,514 dependents, released 5 Sep 2026). No other folder crate was surveyed. | Written by hand in `config`. On Windows `dirs` asks the Known Folder API and ignores `APPDATA`, so a scratch profile can't redirect it, which breaks the [rule against testing on real data](../../AGENTS.md#verify-a-contribution). On macOS it gives `~/Library/Application Support`, unlike the Python `tj`. |
 | A lock only one runtime can hold | The standard library's `File::try_lock` (stable since 1.89); `fs4` 1.1.0 (485 dependents, updated Apr 2026); `fd-lock` 4.0.4 (180, Mar 2025); `fs2` 0.4.3 (1,578, no release since 2018) | The standard library. It makes the same system calls the crates wrap (`flock` on Unix, `LockFileEx` on Windows), nothing is written by hand, and it is maintained with the compiler. |
 | The terminal's foreground and signals | `nix` 0.32.0 (4,240 dependents, updated 17 Nov 2026); `rustix` 1.1.6 (2,494, 27 Oct 2026) | `nix`. `process-wrap` already depends on it, and its `tcsetpgrp`, `pthread_sigmask`, `killpg` and `tcsetattr` are safe functions. `rustix` has a safe `tcsetpgrp`, but its signal mask is an `unsafe fn`, which TJ's `unsafe_code = "forbid"` rules out (read in both crates' source). |
 | A process's start time | `sysinfo`, already a dependency | Kept. It gives start times to the second, enough to tell a reused process ID. |
@@ -940,6 +946,8 @@ The agent can't skip the lane, and never picks a model. The agent states the lan
 
 The `Ladder` maps each lane to a model and effort per client. Defaults live in code, and overrides in the `[lanes]` table of `~/.config/tjentic/config.toml` (today's `lanes.toml`, which `tj` moves there) ([shared and personal settings](#7-open-questions)). An unknown lane is an error, as in TJ Agents' [lane resolver](https://github.com/tj-agents/agent/blob/475d4d591c5b1e2963c7ea5feb281d7aad52d7e0/.agents/agent/resources/lanes/resolve.py).
 
+A lane names a model family only, such as `opus` or `sol`, and TJ always uses the newest release of it. No release or version can be named or pinned, and there is no `tier` setting. Source: Tommy, 2026-11-30.
+
 Native spawning is off in both clients, and TJ's delegate tools replace it. They keep everything Codex 0.172.0's own subagent tools offer. Codex has two sets: the default v1 set, and an optional v2 set behind `multi_agent_v2` ✔.
 
 | Codex v1 (default) | Codex v2 (`multi_agent_v2`) | TJ tool | Codex driver | Claude driver |
@@ -1212,11 +1220,22 @@ Then add `clients.toml`, and the checked-in merge-authority file ([merge policy]
 
 ### 6.2 Step 2: the shared foundation, in eight parts
 
-Step 2 is where the agent starts writing the core and you read along, so it comes in small parts, each with its own pull request and at most one new domain module and its tables. The first five are plain synchronous Rust; async code arrives in the sixth. The types are in the [design checklist answers](#26-design-checklist-for-steps-2-and-3).
+Step 2 is where the agent starts writing the core. It comes in small parts, each with its own pull request that you can read whole once it is built. 2a adds two new domain modules, and each later part at most one, with its tables. The agent doesn't teach while it writes: a lesson on the finished change is offered after the pull request is built and runs in a new session ([learning-standards PR #6](https://github.com/tjentic/learning-standards/pull/6), not yet merged). The first five parts are plain synchronous Rust; async code arrives in the sixth. The types are in the [design checklist answers](#26-design-checklist-for-steps-2-and-3).
 
 #### Step 2a: lanes and clients
 
-Only `domain::client` (the `Client` enum, `Model` and `Effort`), `domain::lane` (`Lane`, `Setting`, `Ladder`) and the `config` adapter's reading of the `[lanes]` table. No new crate, no async code, no network and no store: `toml`, `serde` and `thiserror` are already dependencies. The agent writes it and you learn it by reading along, with the learning plugin teaching, so it stays small enough to read in one sitting. It covers enums with data on their members, newtypes with a checked constructor, one error enum per operation, `TryFrom` at an adapter's edge, and unit tests beside the code. The installed check is `tj-listener lanes`, which prints the ladder after your overrides.
+Only `domain::client` (the `Client` and `Family` enums, `Effort` and each client's built-in lanes), `domain::lane` (`Lane`, `Setting`, `Ladder` and the `Override` that carries a client and its unchecked text), the `config` adapter's reading of the `[lanes]` table, and the command that prints it. No new crate, no async code, no network and no store: `toml`, `serde` and `thiserror` are already dependencies. It stays small enough to read in one sitting, and covers enums whose members answer facts or carry data, newtypes with a checked constructor, one error enum per fallible operation, `TryFrom` at an adapter's edge, and unit tests beside the code. The installed check is `tj-listener lanes`, which prints the ladder after your overrides.
+
+A lane names a model family only, and TJ always uses the newest release of it: Claude has `opus`, `sonnet`, `haiku` and `fable`, and Codex has `astra`, `sol`, `terra` and `luna`. No release or version can be named or pinned, and there is no `tier` setting. Source: Tommy, 2026-11-30.
+
+An override is a table in your own `config.toml`, and replaces only what it gives:
+
+```toml
+[lanes.codex.L3]
+model = "terra"
+```
+
+The file is `tjentic/config.toml` in `XDG_CONFIG_HOME`, or else `~/.config`; on Windows, in `APPDATA`, or else `AppData/Roaming` under your home folder. An empty or relative variable is ignored. Without the file you get the defaults.
 
 | Case | Passes when | Tier |
 | --- | --- | --- |
@@ -1224,6 +1243,14 @@ Only `domain::client` (the `Client` enum, `Model` and `Effort`), `domain::lane` 
 | A full ladder | Every lane has a model and effort for both clients | Unit |
 | An override | A `[lanes]` table that sets `L3` for Codex changes only that lane on that client | Unit, and integration for the file |
 | A bad file | A `[lanes]` table naming `L7`, or giving an empty model or effort, is refused, naming the lane, the field and the file | Integration, real file |
+| A release or another client's family | A `[lanes]` table naming a release such as `gpt-6.1-sol`, or the other client's family, is refused, naming the client, the lane, the file, the refused text and that client's families | Unit, and integration for the file |
+| An unknown client or key | A `[lanes]` table naming a client TJ doesn't drive, even with no lane under it, or a key other than `model` and `effort`, is refused, naming it and the file | Unit for the client, and integration for the file |
+| An unreadable file | A `config.toml` that exists and can't be read is refused, naming it | Integration, real file |
+| Equal settings | Overrides that end at the built-in settings leave a ladder equal to the default one | Unit |
+| No file | Without a `config.toml`, the command prints every default | Integration |
+| Other settings | Tables outside `[lanes]` change nothing | Integration, real file |
+| Settings folder | An empty or relative settings variable is ignored for the folder under home | Unit, and integration for the file |
+| Closed output | `tj-listener lanes` writing to a closed pipe reports an error and doesn't panic | Integration, real pipe |
 
 #### Step 2b: plugin selections and the marketplace
 
@@ -1334,6 +1361,8 @@ The result settles [Codex wire types](#7-open-questions): `typify`, `codex-codes
 | --- | --- | --- |
 | Generated types | `typify` generates `src/codex/protocol.rs` from the pinned schema, it compiles, and regenerating it in CI changes nothing | CI |
 | Standards once | The first request carries each selected publisher's text once, and an unselected control repository gets none | Native |
+| Newest release | Each Codex family resolves to the newest release Codex's model list offers, so a newly released model is used with no change to TJ or the settings file, as the Python `tj` does today ([`codex.py`](../../src/tjentic/sessions/codex.py)). Source: Tommy, 2026-11-30. | Unit for the choice, and native |
+| Lane the client can't run | A lane whose model or effort the client doesn't offer is refused at launch, naming the lane, and the file only when an override set it: a built-in lane comes from no file, and `Ladder` records no source today | Native |
 | Tools | `create_item` and `watch_pull_request` round-trip from the terminal; the terminal never sees TJ's tool calls | Native |
 | Main thread | The relay adds TJ's tools to the main thread and not to the hidden title thread | Native |
 | One repository's plugins | Two sessions in two repositories with different selections share one `CODEX_HOME`. Each thread's first request lists only its own repository's plugins, from TJ's copies. A plain `codex` started outside both lists none of them; inside a repository whose `.codex/config.toml` selects plugins, it lists that repository's own `local` copies. `config.toml` is unchanged byte for byte. | Native |
@@ -1413,6 +1442,8 @@ TJ's pin pull request and its merge under the marketplace's own `.tjentic/config
 | Case | Passes when | Tier |
 | --- | --- | --- |
 | Standards once | `appendSystemPrompt` carries each selected publisher's text once, and none in an unselected control | Native |
+| Newest release | Each Claude family reaches Claude Code as its family alias, which Claude Code resolves to the newest release, so a newly released model is used with no change to TJ or the settings file. Source: Tommy, 2026-11-30. | Native |
+| Lane the client can't run | A lane whose model or effort the client doesn't offer is refused at launch, naming the lane, and the file only when an override set it: a built-in lane comes from no file, and `Ladder` records no source today | Native |
 | A merge reaches a running headless session | The step 4a pin-move case and the step 4b merge case pass for an open headless Claude session, through a resume in a new process | Native |
 | Reload with a background shell | A headless session runs `sleep 600` with Claude's Bash in the background. On a pin move, the reload waits for the turn's `result`, the old process and the shell are gone within 3 seconds of standard input closing, the resumed conversation's first request carries the new conventions, and a dummy started with TJ's process tool is still running | Native |
 | Resume after a pin moved | A subagent runs a turn on pin A and is closed. The pin moves to B. After `resume_agent`, its first request's system prompt carries B's conventions and none of A's. Every Claude process TJ starts has `--system-prompt-snapshot off` on its command line. | Native |
@@ -1516,6 +1547,7 @@ Decided in [D5](#decisions-before-building). TJ runs your main Claude conversati
 | Loopback model | A small local web server standing in for the AI model in tests, which logs every request |
 | Marketplace | A list of plugins and where to get them. TJentic has one, `tjentic/marketplace`, named `tjentic` in both clients' manifests, which lists every plugin with its source, dependencies, selection rules and pinned commit |
 | MCP | Model Context Protocol, through which a client calls tools a separate server provides |
+| Model family | A client's line of models, such as `opus` or `sol`, of which TJ runs the newest release |
 | Pin | The exact publisher commit the marketplace holds for a plugin; every project uses it |
 | Port | A trait in the domain for something outside it, such as a client or GitHub |
 | Process group | The set of processes the operating system ends together; a job object on Windows |

@@ -11,6 +11,8 @@ mod import;
 #[cfg(test)]
 mod items;
 #[cfg(test)]
+mod lanes;
+#[cfg(test)]
 mod migrations;
 #[cfg(test)]
 mod sessions;

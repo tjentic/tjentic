@@ -104,7 +104,7 @@ flowchart TB
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed 29 Nov 2026 and revised 30 Nov 2026, waiting for Tommy's approval and his [decisions](#decisions-before-building). No core code is written until he approves. |
+| Status | Proposed 29 Nov 2026 and revised 30 Nov 2026, waiting for Tommy's approval. He settled the seven [decisions before building](#decisions-before-building) on 30 Nov 2026. No core code is written until he approves. |
 | Owner | Tommy (maintainer) |
 | Scope | The core: the `tj` program, the Codex and Claude drivers, and the harness behind them |
 | Decided before this page | [Full control of Claude and Codex](../../plans/migration/PLAN.md#full-control-of-claude-and-codex) and [Core rebuild](../../plans/migration/PLAN.md#core-rebuild) |
@@ -115,28 +115,30 @@ flowchart TB
 
 - **One program, one process per session.** `tj codex` and `tj claude` each run one session and its driver. A background `tj runtime` serves every session: it watches the marketplace, reloads sessions when a pin moves, waits on pull requests and routes messages.
 - **Codex is driven through its app-server, and its terminal is relayed.** Codex's own terminal connects through TJ, which adds TJ's tools and standards to every thread ✔.
-- **Claude is driven with stream-json, but your main conversation stays in Claude's own screen for now.** That screen offers no control while it runs ✔. So under the recommended option a merge reaches a running main Claude conversation only when it next starts. The 29 Nov failure stays unfixed there until TJ's own view replaces the screen.
+- **Claude is driven with stream-json, but your main conversation stays in Claude's own screen until step 9.** That screen offers no control while it runs ✔. So until then a merge reaches a running main Claude conversation only when it next starts. The 29 Nov failure stays unfixed there until step 9 replaces the screen with TJ's own view ([decision D5](#decisions-before-building)).
 - **A merge reaches running sessions.** One marketplace pins every plugin, so a publisher's merge means one pin pull request there. Once it merges, every running Codex session and every headless Claude session, in every project, reloads within 10 seconds when idle, or as soon as its current turn ends; nothing is deleted while a session still uses it. Until TJ opens that pull request itself, Renovate opens it, about every four hours ([decision D7](#decisions-before-building)).
-- **Every subagent runs on a lane through TJ.** No agent picks a model; whether the agent or TJ assesses the lane is [decision D2](#decisions-before-building). Native spawning is off in both clients, and TJ's delegate tools keep everything Codex's own subagent tools offer. You can open any subagent, watch it and type to it from its own view.
+- **Every subagent runs on a lane through TJ.** No agent picks a model. The agent states each delegation's lane and its reason, TJ refuses a delegation that has no lane, and TJ turns the lane into a model and effort ([decision D2](#decisions-before-building)). Whether to delegate at all is still the agent's choice: TJ deciding when is a goal, not yet designed, and its design comes before step 5 ([decision D6](#decisions-before-building)). Native spawning is off in both clients, and TJ's delegate tools keep everything Codex's own subagent tools offer. You can open any subagent, watch it and type to it from its own view.
 
 ### Decisions before building
 
-Tommy decides each one before the step in its last column starts. Each has a recommendation; open its details for the options and what each one means.
+Tommy decided all seven on 30 Nov 2026, each as recommended. Open a decision's details for what was decided and the options as they were weighed.
 
-| # | Decision | Recommendation | Needed by |
+| # | Decision | Outcome | Status |
 | --- | --- | --- | --- |
-| D1 | How pull requests merge until TJ's merge tool exists | Keep the `AGENTS.md` grant until the tool ships; build the tool and `tj approve` in step 3 | Step 1 |
-| D2 | Who assesses a delegation's lane | The delegating agent gives the lane and its reason; TJ refuses a missing or unknown lane and chooses the model and effort | Step 5 |
-| D3 | Where a repository names its plugins | The clients' own settings, with personal additions in `.git/tjentic/config.toml` | Step 2b |
-| D4 | Whether the `tj watch` monitor is an allowed exception | Allow it, for notices only, until TJ's view replaces Claude's screen | Step 7 |
-| D5 | Whether TJ's own view for Claude (option C) is a numbered step | Yes: step 9, inside the core | Now: it sets the core's scope |
-| D6 | Whether "TJ decides when to delegate" stays a principle | Keep it as a goal, mark the "when" as not yet designed, and design it before step 5 | Step 5 |
+| D1 | How pull requests merge until TJ's merge tool exists | **Decided:** keep the `AGENTS.md` grant until the tool ships; build the tool and `tj approve` in step 3 | Done |
+| D2 | Who assesses a delegation's lane | **Decided:** the delegating agent states the lane and its reason; TJ refuses a delegation with no lane, and chooses the model and effort | Done |
+| D3 | Where a repository names its plugins | **Decided:** the clients' own settings, with personal additions in `.git/tjentic/config.toml` | Done |
+| D4 | Whether the `tj watch` monitor is an allowed exception | **Decided:** allowed, for notices only, until TJ's driver delivers them | Done |
+| D5 | Whether TJ's own view for Claude (option C) is a numbered step | **Decided:** yes, step 9, inside the core | Done |
+| D6 | Whether "TJ decides when to delegate" stays a principle | **Decided:** it stays a goal, designed before step 5 | Done |
 | D7 | What moves the marketplace's pins until TJ opens pin pull requests itself | **Decided:** Renovate, installed 30 Nov 2026 | Done |
 
 <details>
 <summary>D1. How do pull requests merge until TJ's merge tool exists?</summary>
 
-The merge tool and `tj approve` had no build step; steps 3 and 6 now hold their cases in case D1 puts them there. Yet step 1 replaces the merge line in `AGENTS.md` with `.tjentic/config.toml`, and TJ launches clients with `gh pr merge` disallowed. Nothing reads that file until the merge tool exists, so agents would lose their grant with nothing to use it through.
+**Decided (Tommy, 30 November 2026): build the merge tool and `tj approve` in step 3, and keep the merge-authority line in `AGENTS.md` until the tool ships.** Step 1 adds `.tjentic/config.toml` with `merge = "agents"` and leaves the `AGENTS.md` line. TJ offers the tool to Codex in step 3 and to headless Claude in step 6. Each client loses `gh pr merge` in the step that gives it the tool, and the `AGENTS.md` line goes when both have it. The problem, and the options as they were weighed:
+
+The merge tool and `tj approve` had no build step. Yet step 1 replaces the merge line in `AGENTS.md` with `.tjentic/config.toml`, and TJ launches clients with `gh pr merge` disallowed. Nothing reads that file until the merge tool exists, so agents would lose their grant with nothing to use it through.
 
 | Option | What it means |
 | --- | --- |
@@ -144,26 +146,28 @@ The merge tool and `tj approve` had no build step; steps 3 and 6 now hold their 
 | Build the merge tool first, as a command | `tj-listener merge` in a step 1b, before any driver. It closes the merge mistakes sooner, but nothing stops an agent using `gh pr merge` instead until a driver disallows it, so it is a rule to remember. |
 | Remove the grant in step 1, as written | A person merges every pull request until step 3. That breaks the principle that agents merge their own pull requests, for months. |
 
-**`tj approve`.** You can't approve your own pull request on GitHub, and agents open pull requests with your login. So `tj approve <pull requests>` records your go-ahead in TJ, not a GitHub review, and TJ then merges each at its exact head once its checks pass. The new `AGENTS.md` paragraph says "There is no … `tj approve`", meaning TJ Agents' command; the recommendation rewords it to "TJ Agents' `tj approve`" so the two pages agree.
+**`tj approve`.** You can't approve your own pull request on GitHub, and agents open pull requests with your login. So `tj approve <pull requests>` records your go-ahead in TJ, not a GitHub review, and TJ then merges each at its exact head once its checks pass. `AGENTS.md` says "TJ Agents' `tj approve`" where it rules out the old command, so the two pages agree.
 
 </details>
 
 <details>
 <summary>D2. Who assesses a delegation's lane?</summary>
 
+**Decided (Tommy, 30 November 2026): the delegating agent states each delegation's lane and its reason.** TJ turns the lane into a model and effort, and refuses a delegation that has no lane. `AGENTS.md` and the vision now say "TJ requires the lane and chooses the model and effort", not "TJ chooses the lane". Until TJ's Claude driver does this, `AGENTS.md` still tells agents to run `agent:lanes` before every delegation. The options as they were weighed:
+
 | Option | What it means |
 | --- | --- |
 | **The agent gives the lane (recommended)** | `delegate` requires `lane` and `reason`, which the agent gets from agent-standards' `lanes` task. TJ refuses a call without them or with an unknown lane, so the assessment can't be skipped. TJ alone maps the lane to a model and effort, so no agent picks a model. No extra model call; the agent's whole context informs the choice; the `lanes` task stays a publisher task. An agent can still choose a wrong lane, which TJ shows wherever the subagent appears, and step 5 compares 20 recorded choices with an L1 assessment of the same tasks. |
-| TJ assesses, behind a port | A `lane::ports::Assessor` runs the `lanes` rules on each task with a model call of TJ's own. The lane never depends on the agent, but every delegation waits for one more model call, the assessor sees only the task text, and [which lane assesses lanes](#7-open-questions) needs an answer. |
+| TJ assesses, behind a port | A `lane::ports::Assessor` runs the `lanes` rules on each task with a model call of TJ's own. The lane never depends on the agent, but every delegation waits for one more model call, and the assessor sees only the task text. |
 
-The recommendation changes the principle's wording in `AGENTS.md` and the vision from "TJ chooses the lane" to "TJ requires the lane and chooses the model and effort". This page follows the recommendation ([lanes and delegation](#35-lanes-and-delegation)); if Tommy picks the port, step 5 adds `Assessor` and its cases.
+The design follows the decision ([lanes and delegation](#35-lanes-and-delegation)). Step 5 adds no `Assessor`, and the open question about which lane assesses lanes is gone.
 
 </details>
 
 <details>
 <summary>D3. Where does a repository name its plugins?</summary>
 
-Step 2b reads the selection, so it needs one answer.
+**Decided (Tommy, 30 November 2026): repositories list their plugins in the clients' own settings files, as today.** That is `.claude/settings.json` `enabledPlugins` and `.codex/config.toml` `[plugins."<name>@tjentic"]`. Personal additions go in `.git/tjentic/config.toml`. TJ reads both and refuses to launch when the two lists differ. Step 2b reads the selection from them. The options as they were weighed:
 
 | Option | What it means |
 | --- | --- |
@@ -175,6 +179,8 @@ Step 2b reads the selection, so it needs one answer.
 
 <details>
 <summary>D4. Is the <code>tj watch</code> monitor an allowed exception?</summary>
+
+**Decided (Tommy, 30 November 2026): allowed, for notices only, until TJ's driver delivers them.** TJ's pull-request watcher may notify a Claude session through the client's own monitor feature. It never carries standards or instructions. It goes in step 9, when TJ's view replaces Claude's screen. The principle against reaching into a client has this one exception, and the vision names it. The options as they were weighed:
 
 The monitor runs inside Claude's screen as a plugin, which is a client's extension point, not an interface TJ owns. The principles rule out reaching into a client.
 
@@ -188,6 +194,8 @@ The monitor runs inside Claude's screen as a plugin, which is a client's extensi
 <details>
 <summary>D5. Is TJ's own view for Claude (option C) a numbered step?</summary>
 
+**Decided (Tommy, 30 November 2026): yes, step 9 of the core.** TJ runs Claude programmatically and draws the conversation itself. Step 9 builds TJ's view for your main conversation, with the [switch criteria](#42-how-claudes-conversation-is-shown) as its cases, and the core is done only when it passes ([step 9](#69-step-9-tjs-own-view-for-your-main-claude-conversation)). The options as they were weighed:
+
 The principles say TJ "draws the conversation itself", and only option C fixes the 29 Nov 2026 failure for your main Claude conversation.
 
 | Option | What it means |
@@ -199,6 +207,8 @@ The principles say TJ "draws the conversation itself", and only option C fixes t
 
 <details>
 <summary>D6. Does "TJ decides when to delegate" stay a principle?</summary>
+
+**Decided (Tommy, 30 November 2026): it stays a goal, and its design comes before step 5.** The vision marks the "when" as not yet designed, and step 5 has a gate that says so ([step 5](#65-step-5-delegation-on-codex-and-tj-open)). Until the design exists, whether to delegate is still the agent's choice, guided by the `lanes` task. The options as they were weighed:
 
 The vision says TJ decides when work is delegated, and the plan requires the design to say how. It doesn't: nothing in steps 1 to 8 does it.
 
@@ -236,8 +246,8 @@ TJ is several ordinary programs (processes) on your machine. Each one has one jo
 | `tj codex` or `tj claude` (a **session process**) | You, in a terminal tab | You close the tab or end the session | One session: its driver, its clients, the Codex relay and the answers to TJ's tools |
 | `tj runtime` (the **background runtime**) | The first session process, when none is running ([its lifecycle](#starting-and-stopping-the-runtime)) | No session is open and no pull-request wait remains | The marketplace feed, plugin copies, pull-request waits, messages between sessions, and ending the clients of a session that was killed outright |
 | `tj mcp` | Claude's own screen, or a Codex app-server resuming an older thread | Its client ends | A small bridge serving TJ's tools over MCP and forwarding each call to the session process |
-| `tj acp` | The ACP client `tj open` starts | You close that view | One headless Claude subagent, shown to the ACP client |
-| `tj watch` (the monitor) | Claude's own screen, as a plugin monitor | The screen closes | Notices into Claude's screen, until TJ's view replaces it |
+| `tj acp` | The ACP client `tj open` starts; from step 9, also `tj claude` | You close that view | One headless Claude subagent, shown to the ACP client; from step 9, your main conversation too |
+| `tj watch` (the monitor) | Claude's own screen, as a plugin monitor | The screen closes | Notices into Claude's screen, until step 9's view replaces it ([decision D4](#decisions-before-building)) |
 | Claude Code and Codex | The session process, each in a process group of its own, the interactive one holding the terminal ([ending a session](#the-terminal-process-groups-and-ending-a-session)) | Their session process ends | Unchanged client behaviour |
 
 Each tab is its own session, and sessions of either client can run side by side, sharing one `tj runtime`. That is how sessions message each other. The two diagrams below show one session each.
@@ -407,7 +417,7 @@ The layout follows the standard:
 | `cli` | Adapter | `clap` commands: `claude`, `codex`, `open`, `recover`, `sessions`, `item`, `report`, `status`, and the hidden `runtime`, `mcp` and `acp` | Listener's `cli`, extended |
 | `codex` | Adapter | Codex driver: app-server process, connection, relay, conversions from the protocol crate | New |
 | `claude` | Adapter | Claude driver: headless stream-json process, screen launch, control messages | New |
-| `acp` | Adapter | TJ's ACP agent side, serving one Claude subagent to an ACP client | New, step 7 |
+| `acp` | Adapter | TJ's ACP agent side, serving one Claude subagent to an ACP client, and from step 9 your main conversation | New, step 7; extended in step 9 |
 | `mcp` | Adapter | TJ's tools as an MCP server | Rewrites Python `watch/tools.py` |
 | `ipc` | Adapter | The local socket between session processes and the runtime | New |
 | `github` | Adapter | Issues, pull-request links, the marketplace feed, pin pull requests and revision downloads | Listener's `github`, extended |
@@ -437,7 +447,7 @@ Each area is a module under `domain`, named for its concept. Types take the clea
 | --- | --- | --- | --- |
 | `client` | `Client` (`Claude`, `Codex`), an enum whose members answer their own facts, such as executable and profile variable | — | Which client a session runs on. Replaces the listener's `owner::Host`. |
 | `session` | `Session`, `Launch`, `Handle`, `Placement`, `Wrapper`, `Link`, `Claim` (kept); `Start`, `Opened`, `Thread`, `Turn`, `Event` (new) | `Driver` (new), `Processes` (kept) | One conversation, the TJ process holding it, its worktree and tracker links, and what TJ needs from any client. Refuses a second writer. |
-| `lane` | `Lane` (`L1` to `L6`), `Setting` (model and effort), `Ladder`, `Assessment` (the lane and reason the delegating agent gave, under [D2](#decisions-before-building)) | — | Which model and effort delegated work gets. An unknown lane is an error, never a fallback. |
+| `lane` | `Lane` (`L1` to `L6`), `Setting` (model and effort), `Ladder`, `Assessment` (the lane and reason the delegating agent gave, as [decision D2](#decisions-before-building) decided) | — | Which model and effort delegated work gets. An unknown lane is an error, never a fallback. |
 | `plugin` | `Selection`, `Marketplace`, `Plugin`, `Source`, `Pin`, `Revision`, `Loaded`, `Moved`, `Update` | `Feed`, `Pins`, `Revisions` | Which plugins a project names, whether the marketplace lists each, the pin it holds for each, what each session has loaded, and the pin pull request TJ opens |
 | `standards` | `Conventions`, `Delivered` | — | The convention text put in front of the model, delivered once per revision |
 | `tool` | `Tool` (closed set), `Call`, `Output` | — | TJ's tools, their names and input schemas: one list for both clients |
@@ -552,7 +562,7 @@ The listener's store stays. It uses one SQLite database, a busy timeout and imme
 
 | Change | Design |
 | --- | --- |
-| New tables | `reports`, `children` (each subagent and its state), `threads` (each conversation TJ drives, the tool set TJ gave it, the revision of conventions its instructions hold and whether its history shows it), `loaded` (each open session's generation of each plugin), `copies` (each Codex copy TJ wrote), `pins` (the marketplace commit TJ last read, and each plugin's pinned commit in it), and `messages` with `receipts` |
+| New tables | `reports`, `children` (each subagent and its state), `threads` (each conversation TJ drives, the tool set TJ gave it, the revision of conventions its instructions hold and whether its history shows it), `loaded` (each open session's generation of each plugin), `copies` (each Codex copy TJ wrote), `approvals` (each pull request head you approved with `tj approve`), `pins` (the marketplace commit TJ last read, and each plugin's pinned commit in it), and `messages` with `receipts` |
 | Who migrates | Today the listener applies Python's `schema.sql` and its own numbered files under SQLite's `user_version` ([store record](../../plans/migration/STORE.md#diesel)). At cutover `tj` becomes the only runner: Python's files move into `tj/` and the `user_version` chain continues, as the [Diesel migrations convention](https://github.com/tjentic/rust-standards/blob/263f0415132214dea3b9444e835e6e10d102e045/plugins/diesel/skills/conventions/migrations/SKILL.md) asks when another runner already owns the history. |
 | Two processes starting at once | A process migrates inside an immediate transaction. If that fails because another process applied the same migration a moment earlier, it runs the migrations again and carries on, as the Diesel migrations convention asks. |
 | Delivery | A new revision or a message is a row. A session records a receipt when its driver has delivered it, and a reconnecting session receives only rows without its receipt. The listener's pull-request waits already work this way. Delivery is at least once: a crash between delivering and recording the receipt can repeat one notice, which is harmless, and nothing is lost. |
@@ -618,7 +628,7 @@ The [Rust design checklist](https://github.com/tjentic/rust-standards/blob/263f0
 | Operation | Error and its variants |
 | --- | --- |
 | Reading `[lanes]` | `config::LanesError { Read { path, source }, Parse { path, source }, Override { path, source: OverrideError } }` |
-| Reading a selection | `project::SelectionError { Read { path, source }, Parse { path, source }, Name { path, source: NameError }, Differ { plugin, present_in, missing_from } }`. `Differ` is D3's "the two client settings differ": a plugin one client's settings enable and the other's don't, with both files. |
+| Reading a selection | `project::SelectionError { Read { path, source }, Parse { path, source }, Name { path, source: NameError }, Differ { plugin, present_in, missing_from } }`. `Differ` is the "two client settings differ" refusal of [decision D3](#decisions-before-building): a plugin one client's settings enable and the other's don't, with both files. |
 | Reading the manifest | `marketplace::ReadError { Parse(source), Pin { plugin, source }, Source { plugin, kind } }` |
 | Resolving a selection | `plugin::ResolveError { Unknown { plugin, named_in }, UnknownDependency { plugin, dependency } }` |
 | Building conventions | `revisions::ReadError { Missing { plugin, revision }, Read { path, source }, NotUtf8 { path } }`; `Conventions::new` itself can't fail |
@@ -660,7 +670,7 @@ A closed channel is not one of them. When the store thread or a reader task has 
 | Crates | `reqwest`, `flate2` and `tar`, compared in [dependencies](#24-dependencies). `tempfile`, today a development dependency, becomes a normal one for the staging folder, created in `plugins/tj-staging/` so the rename stays on one file system and a half-written tree is never under `cache/`. |
 | Panics | None |
 
-**If [decision D1](#decisions-before-building) builds the merge tool and `tj approve`**
+**The merge tool and `tj approve`** ([decision D1](#decisions-before-building))
 
 | Decision | Answer |
 | --- | --- |
@@ -769,7 +779,7 @@ What the chosen mechanism rests on, each checked on 30 Nov 2026:
 - The same setting on the app-server's command line (`-c 'plugins."p@m".enabled=true'`) loaded nothing ✔, so the setting goes on each thread.
 - A thread's `config` isn't kept across a resume in a new app-server: resumed without it, the plugin dropped out of the next request's skill list; resumed with it, the plugin came back at the folder's current content ✔. So TJ passes it on every `thread/start`, `thread/resume` and `thread/fork`, the driver's and the terminal's alike.
 - Of several folders under one plugin, Codex loads one. A folder named `local` wins over every other name ✔. Otherwise the name that sorts last wins, with version-like names compared as versions (`1.10.0` after `1.2.0`), and the `version` in `plugin.json` plays no part ✔.
-- A repository whose `.codex/config.toml` names the Git marketplace and enables a plugin, as [decision D3](#decisions-before-building) recommends, makes Codex clone the marketplace and install its own copy in the background, as `plugins/cache/<marketplace>/<plugin>/local/` ✔. In an app-server that started a thread there and ran a turn, the copy was there for a thread started 8 seconds later, and `config.toml` was unchanged ✔. `codex exec` installed it too, while a bare app-server that ran no turn hadn't after 12 seconds (third review). That `local` copy beat a folder TJ wrote beside it ✔. TJ's threads turn it off whether it exists or not, so nothing in the design depends on when Codex installs it.
+- A repository whose `.codex/config.toml` names the Git marketplace and enables a plugin, as [decision D3](#decisions-before-building) decided, makes Codex clone the marketplace and install its own copy in the background, as `plugins/cache/<marketplace>/<plugin>/local/` ✔. In an app-server that started a thread there and ran a turn, the copy was there for a thread started 8 seconds later, and `config.toml` was unchanged ✔. `codex exec` installed it too, while a bare app-server that ran no turn hadn't after 12 seconds (third review). That `local` copy beat a folder TJ wrote beside it ✔. TJ's threads turn it off whether it exists or not, so nothing in the design depends on when Codex installs it.
 - So TJ writes its trees under a marketplace name of its own, `plugins/cache/tj/<plugin>/<generation>/`, which no Codex installer uses. Each thread's `config` enables `<plugin>@tj` for the repository's selection and disables every plugin your or the repository's Codex settings enable. A thread's `config` overrides the repository's settings: with both copies on disk, it saw only TJ's ✔. The skill keeps its name, `<plugin>:<skill>`, either way ✔.
 - `<generation>` is a 10-digit number the store counts up for each new tree, then the short commit, such as `0000000012-71f9b6e`, so the newest sorts last both as text and as a version ✔. Each tree is written in `plugins/tj-staging/`, outside the cache, and renamed into place whole; a folder is never changed after that. Staging inside `<plugin>/` would be unsafe: a lone staging folder there was loaded (third review), while one in `plugins/tj-staging/` or under a name the thread doesn't enable wasn't ✔.
 - `disabledPluginIds` works too: on `turn/start` or `thread/settings/update` it hid a plugin, including one a repository's settings enable, from that thread alone ✔. TJ uses the thread's `config` instead, because it also enables TJ's copies.
@@ -859,7 +869,7 @@ Three things were checked and found missing in the interactive terminal:
 
 So nothing can push into a running Claude screen through an interface TJ owns. TJ's existing `tj watch` monitor already delivers pull-request notices into it ([PR #5](https://github.com/tjentic/tjentic/pull/5)). It is an adapter inside the client, which the plan wants to leave behind.
 
-Decision, pending [D4](#decisions-before-building): it stays only while Claude's own screen does. It carries notices only: pull-request events, and a subagent finishing. Changed convention text does not reach a running Claude screen. The plan records both the monitor and that gap, and both go when TJ's view replaces the screen.
+Decided ([D4](#decisions-before-building), Tommy, 30 Nov 2026): TJ's pull-request watcher may notify a session through the client's own monitor feature, for notices only, until TJ's driver delivers them. It stays only while Claude's own screen does. It carries notices only: pull-request events, and a subagent finishing. Changed convention text does not reach a running Claude screen. The plan records both the monitor and that gap, and both go in [step 9](#69-step-9-tjs-own-view-for-your-main-claude-conversation), when TJ's view replaces the screen.
 
 ### 3.4 Live updates and pins
 
@@ -891,7 +901,7 @@ sequenceDiagram
 | Part | Design |
 | --- | --- |
 | The marketplace | `tjentic/marketplace` is named `tjentic` in both the Claude and Codex manifests, so every plugin is `<plugin>@tjentic`, such as `rust@tjentic`. It holds the one list of every plugin: its source, its dependencies, the file-match selection rules that move from plugin-template's `catalog.toml`, and the pinned commit of each. It provides both manifests from that list. A separate build creates it; this page states what TJ does with it. |
-| Projects name plugins | A project names plugins and nothing else: committed in `.tjentic/config.toml` or the host's settings, which [decision D3](#decisions-before-building) narrows to one, or personally in `.git/tjentic/config.toml`. No layer holds a pin, so every project uses the versions the marketplace pins. |
+| Projects name plugins | A project names plugins and nothing else: committed in the clients' own settings files, as [decision D3](#decisions-before-building) decided, or personally in `.git/tjentic/config.toml`. No layer holds a pin, so every project uses the versions the marketplace pins. |
 | Names are checked | At launch and at each reload, TJ checks that every plugin a project names, and each plugin's dependencies, exists in the marketplace. If one doesn't, the launch or reload fails with an error naming the plugin and the file that named it, and nothing is skipped silently. |
 | Port | `plugin::ports::Feed`, one trait for "the followed branch moved". The runtime builds one for the marketplace's default branch, so it polls one repository whatever the number of sessions or projects. |
 | First adapter | `github::Feed` sends `GET /repos/tjentic/marketplace/commits/{branch}` with the last `ETag` in `If-None-Match`. Three 304 answers left `x-ratelimit-remaining` unchanged (checked 29 Nov 2026). The token comes from `gh auth token`, so it is yours. |
@@ -903,7 +913,7 @@ sequenceDiagram
 | Fallback | Renovate, once TJ opens pin pull requests: it makes the same pull request when no TJ is running. |
 | Reload | When the marketplace's default branch moves, the runtime reads its pins, downloads each changed plugin's revision and tells every running session, in every project, whose plugins changed. |
 | What a session loads | Each plugin its project names, at the commit the marketplace pins on its default branch, whatever branch or worktree the session is in ([loading ahead of the pin](#7-open-questions)). |
-| Where selections live | **Agreed 29 Nov 2026 by Tommy.** A plugin loads only in a repository that selects it, never across every repository from a user-level setting: "a rust project should only load rust standards… since its part of the repo". A selection is plugin names in the repository's committed files, or in its own Git-excluded personal layer `.git/tjentic/`, which every worktree of that clone shares. `~/.config/tjentic` never selects plugins; it holds only settings such as lanes. The cost: a personal selection doesn't survive a fresh clone, so you select it again on a new machine. |
+| Where selections live | **Agreed 29 Nov 2026 by Tommy.** A plugin loads only in a repository that selects it, never across every repository from a user-level setting: "a rust project should only load rust standards… since its part of the repo". A selection is plugin names in the clients' own settings files in the repository, or in its own Git-excluded personal layer `.git/tjentic/`, which every worktree of that clone shares. `~/.config/tjentic` never selects plugins; it holds only settings such as lanes. The cost: a personal selection doesn't survive a fresh clone, so you select it again on a new machine. |
 | Stated cost | A project can't hold an older version by itself, and an old commit loads today's plugins. If a project ever needs to hold back, it gets an override then. |
 | At launch | A session reads the marketplace's default-branch commit, through the runtime, then loads that commit's pinned revisions from TJ's own copies and fetches a missing one. When GitHub is unreachable it uses the marketplace commit TJ last read, which the store keeps. Nothing waits for `tj plugins update`, which goes. |
 | Copies | The `revisions` adapter downloads GitHub's tarball of each pinned plugin commit once and unpacks it under `$XDG_STATE_HOME/tjentic/revisions/`, which Claude's `--plugin-dir` reads. For Codex the runtime also writes the tree into Codex's plugin cache, under TJ's own marketplace name and a new folder per revision ([Codex plugins](#32-codex-driver)). Only the runtime writes either, and it deletes an old copy once no open session uses it. Writing the pinned tree directly took seconds where the clients' own installers took minutes ([agent#197 at `9c01819`](https://github.com/tj-agents/agent/commit/9c018197c0a6eb421bdac7319d69252da6ed11e4)). |
@@ -921,7 +931,7 @@ A pin moved by hand is a defect. On 29 Nov 2026 the lane rules merged in agent-s
 
 ### 3.5 Lanes and delegation
 
-The agent can't skip the lane, and never picks a model. This follows the recommendation of [decision D2](#decisions-before-building):
+The agent can't skip the lane, and never picks a model. The agent states the lane and its reason, and TJ turns the lane into a model and effort ([decision D2](#decisions-before-building)):
 
 1. A delegate call carries the task, a lane and the reason for it, and no model. The agent assesses the lane with agent-standards' `lanes` task.
 2. TJ refuses a call with no lane, no reason or an unknown lane, naming the lanes. It records the `Assessment`: the lane and the reason.
@@ -943,6 +953,8 @@ Native spawning is off in both clients, and TJ's delegate tools replace it. They
 | `close_agent`, `resume_agent` | — | `close_agent`, `resume_agent` | Stop following, `thread/resume` | End the process, `--resume` |
 
 A subagent gets TJ's tools except the delegate set, so delegation is one level deep until a need for more appears.
+
+**Not yet designed: when to delegate.** Everything above governs a delegation that has been made. Whether to delegate at all is still the agent's choice. TJ deciding when work is delegated is a goal, and its design comes before step 5 starts ([decision D6](#decisions-before-building)).
 
 The terminal's own `codex_tui` tools pass through the relay. If one of them can start work on another thread, the relay leaves it out so every subagent stays on a lane ([Codex driver step](#63-step-3-codex-driver-and-relay)).
 
@@ -972,7 +984,7 @@ Two findings shape this:
 | `report` | Records an error with session, `tj` and client versions, command and output, and offers an issue in this repository through `tj item create` | 2d (the record), 3 (the tool) |
 | `create_item` | Creates a tracker item once, as today | 3 |
 | `watch_pull_request` | Registers a pull-request wait, as today | 3 |
-| `merge`, if [decision D1](#decisions-before-building) builds it | Merges a pull request at its exact head once its required checks pass, where the repository's `.tjentic/config.toml` allows it or you approved that head with `tj approve`. Merges stacked pull requests base first, stops at the first failure, and deletes a branch only after its pull request shows merged. | 3 (Codex), 6 (Claude) |
+| `merge` ([decision D1](#decisions-before-building)) | Merges a pull request at its exact head once its required checks pass, where the repository's `.tjentic/config.toml` allows it or you approved that head with `tj approve`. Merges stacked pull requests base first, stops at the first failure, and deletes a branch only after its pull request shows merged. | 3 (Codex), 6 (Claude) |
 | `process` | The **process tool**: starts a background process for the session and returns its ID, lists the session's processes, and stops one by that ID. The recorded ID is the only way to stop a process, so no agent ever matches one by a pattern that could also match its own shell. | 3 (Codex), 6 (Claude) |
 
 Drivers record their own failures as a `Report` too, so an error reaches the record even when the model never calls `report`. `tj report` lists them. Inside the code, each fallible operation returns its own `thiserror` enum, and only `main` and the command dispatch use `anyhow`, as the [error-handling standard](https://github.com/tjentic/rust-standards/blob/263f0415132214dea3b9444e835e6e10d102e045/plugins/rust/skills/conventions/error-handling/SKILL.md) asks.
@@ -1072,26 +1084,26 @@ The default policy, in order:
 
 ### 4.2 How Claude's conversation is shown
 
-**Recommendation: keep Claude's own screen for your main conversation until TJ's view is as good, and send subagents through TJ's delegate tools now.** TJ's view is an [Agent Client Protocol](https://agentclientprotocol.com) (ACP) agent built on the official Rust SDK, drawn by an existing ACP client.
+**Decided ([decision D5](#decisions-before-building)): keep Claude's own screen for your main conversation until step 9 builds TJ's view, and send subagents through TJ's delegate tools now.** TJ's view is an [Agent Client Protocol](https://agentclientprotocol.com) (ACP) agent built on the official Rust SDK, drawn by an existing ACP client.
 
 | Option | Main conversation | Subagents: open, watch, type | Lanes | A merge reaches the main conversation |
 | --- | --- | --- | --- | --- |
 | A. Claude's screen with native subagents | Claude's screen | Claude's screen ✔ | Not enforced: the agent picks the model | No control point ✔ |
-| **B. Claude's screen with TJ's delegate (recommended now)** | Claude's screen | `tj open` in an ACP client | TJ's delegate | No control point ✔; subagents reload |
-| C. TJ's ACP view (recommended once as good) | ACP client | ACP client | TJ's delegate | Yes, by a resume in a new process between turns ✔ |
+| **B. Claude's screen with TJ's delegate (until step 9)** | Claude's screen | `tj open` in an ACP client | TJ's delegate | No control point ✔; subagents reload |
+| C. TJ's ACP view (from step 9) | ACP client | ACP client | TJ's delegate | Yes, by a resume in a new process between turns ✔ |
 
 Why B over A:
 
-- B keeps the screen you know for the conversation you type in, and puts every subagent through TJ's `delegate` now, so no agent picks a model. Who assesses the lane is [decision D2](#decisions-before-building). TJ's principles call a wrong lane a TJ gap.
-- It gives up Claude's own subagent view, which A keeps; A's only advantage is that view. If you prefer it until C, say so, and lanes then stay the agent's choice in Claude's screen.
+- B keeps the screen you know for the conversation you type in, and puts every subagent through TJ's `delegate` now, so no agent picks a model. The agent states the lane and TJ chooses the model and effort ([decision D2](#decisions-before-building)). TJ's principles call a wrong lane a TJ gap.
+- It gives up Claude's own subagent view, which A keeps; A's only advantage is that view. If you prefer it until step 9, say so, and lanes then stay the agent's choice in Claude's screen.
 - B's subagent view is the first piece of C, so nothing is built twice.
 
-The gap that remains in B is real. A running Claude screen gets no reload, so a merge reaches your main conversation only when it next starts ✔. It does reach it then, including when you resume it, because TJ launches the screen with `--system-prompt-snapshot off` ✔; without that flag a resumed conversation keeps the standards of its first launch. This is the failure of 29 Nov 2026, which happened in a Claude conversation. TJ records it in the plan as a client gap and shows lagging sessions in `tj status`; only C closes it.
+The gap that remains in B is real. A running Claude screen gets no reload, so a merge reaches your main conversation only when it next starts ✔. It does reach it then, including when you resume it, because TJ launches the screen with `--system-prompt-snapshot off` ✔; without that flag a resumed conversation keeps the standards of its first launch. This is the failure of 29 Nov 2026, which happened in a Claude conversation. TJ records it in the plan as a client gap and shows lagging sessions in `tj status`; only C, built in step 9, closes it.
 
 <details>
 <summary>When TJ's view is as good: the switch criteria</summary>
 
-Switch your main conversation to C when one ACP client, run through `tj claude`, passes all of these against Claude's own screen with the same project:
+Step 9 switches your main conversation to C when one ACP client, run through `tj claude`, passes all of these against Claude's own screen with the same project. They are step 9's cases:
 
 - Resume a past conversation in its recorded worktree.
 - Show tool calls, diffs and permission prompts, and answer a permission prompt.
@@ -1176,12 +1188,13 @@ Every step's pull request is reviewed with the Rust standards as a primary dimen
 | 3 | Codex driver and relay, after the `typify` spike | 2h |
 | 4a | Live updates: following the marketplace and reloading sessions | 3 |
 | 4b | Opening and merging pin pull requests | 4a |
-| 5 | Delegation on Codex and `tj open` | 3 |
+| 5 | Delegation on Codex and `tj open`, after the design of when TJ delegates ([D6](#decisions-before-building)) | 3 |
 | 6 | Claude driver, headless | 4b |
 | 7 | Claude's own screen, Claude delegation and the ACP subagent view | 5, 6 |
 | 8 | Cutover to one `tj` | 7 |
+| 9 | TJ's own view for your main Claude conversation | 8 |
 
-TJ's own view for your main Claude conversation (option C) comes after the core, once it passes the switch criteria, unless [decision D5](#decisions-before-building) makes it a step.
+TJ's own view for your main Claude conversation (option C) is step 9, inside the core ([decision D5](#decisions-before-building)): the core is done only when it passes the switch criteria.
 
 **Running the Rust sessions before cutover.** Until step 8 the Python `tj` stays on your path, and the Rust binary is installed beside it as `tj-listener`. Each Rust step adds its commands there: `tj-listener codex` from step 3 and `tj-listener claude` from step 6. The Python `tj codex` and `tj claude` keep working unchanged, so you choose in each tab which one to run. Both use the one store, which both already migrate. The native rig runs the Rust commands by those names, and step 8 renames the binary to `tj` and removes Python's.
 
@@ -1189,7 +1202,7 @@ TJ's own view for your main Claude conversation (option C) comes after the core,
 
 Rename `listener/` to `tj/` with no behaviour change. The installed binary keeps the name `tj-listener` until step 8, so the Python `tj` keeps working.
 
-Then add `clients.toml`, and the checked-in merge-authority file ([merge policy](#7-open-questions)). Whether the merge line leaves `AGENTS.md` now or when TJ's merge tool ships is [decision D1](#decisions-before-building). 14 of the 18 tjentic repositories already have a ruleset that requires a pull request and passing checks (checked 30 Nov 2026). This step adds one to `plugin-tools` and `renovate-config`. The private `voice` and `tjshell` can't have one on the organisation's free GitHub plan, so TJ never merges there: it refuses a repository whose ruleset requires no check.
+Then add `clients.toml`, and the checked-in merge-authority file ([merge policy](#7-open-questions)). The merge-authority line stays in `AGENTS.md` until TJ's merge tool ships in step 3, as [decision D1](#decisions-before-building) decided. 14 of the 18 tjentic repositories already have a ruleset that requires a pull request and passing checks (checked 30 Nov 2026). This step adds one to `plugin-tools` and `renovate-config`. The private `voice` and `tjshell` can't have one on the organisation's free GitHub plan, so TJ never merges there: it refuses a repository whose ruleset requires no check.
 
 | Case | Passes when | Tier |
 | --- | --- | --- |
@@ -1214,13 +1227,13 @@ Only `domain::client` (the `Client` enum, `Model` and `Effort`), `domain::lane` 
 
 #### Step 2b: plugin selections and the marketplace
 
-`domain::plugin` (`Name`, `Selection`, `Marketplace`: a repository's plugin names and the marketplace's list, with pins as the listener's `forge::Oid`), the `marketplace` adapter that reads a manifest from TJ's copy, and the `project` adapter's reading of a repository's selection. No async code and no new crate. The selection's source depends on [decision D3](#decisions-before-building). The installed check is `tj-listener selection`, which prints the repository's resolved plugins and their pins.
+`domain::plugin` (`Name`, `Selection`, `Marketplace`: a repository's plugin names and the marketplace's list, with pins as the listener's `forge::Oid`), the `marketplace` adapter that reads a manifest from TJ's copy, and the `project` adapter's reading of a repository's selection. No async code and no new crate. The selection comes from the clients' own settings, as [decision D3](#decisions-before-building) decided. The installed check is `tj-listener selection`, which prints the repository's resolved plugins and their pins.
 
 | Case | Passes when | Tier |
 | --- | --- | --- |
 | Two-repo selection | Two unrelated fixture repositories with different selections produce different `Selection`s from the same profile | Integration, real files |
 | Personal selection | A plugin selected in one repository's `.git/tjentic/` is selected there and in its worktrees, and not in another repository. Nothing in `~/.config/tjentic` selects a plugin. | Integration, real Git worktrees |
-| Two client lists differ | Under D3's recommendation, `.claude/settings.json` and `.codex/config.toml` naming different plugins are refused, naming the plugin and both files | Integration, real files |
+| Two client lists differ | `.claude/settings.json` and `.codex/config.toml` naming different plugins are refused, naming the plugin and both files | Integration, real files |
 | Dependencies | Selecting `diesel` also brings `rust` | Unit |
 | Unknown plugin | A name the marketplace doesn't list is refused with the name and the file that named it | Unit, and integration for the file |
 | An old identity | `rust@tjentic-rust` is refused, naming it, rather than read as `rust` | Unit |
@@ -1337,7 +1350,7 @@ The result settles [Codex wire types](#7-open-questions): `typify`, `codex-codes
 | Pattern kill refused | `pkill -f <pattern>`, `killall <name>` and `kill $(pgrep -f <pattern>)` are refused by Codex before they run, because TJ launched it with them disallowed; or the plan records that Codex can't refuse them | Native |
 | App-server socket | A crashed app-server's socket is found refused and replaced at the next launch, and no socket path TJ gives Codex is over the limit | Integration, real processes |
 | Clickable references | A bare `#14` in the agent's text reaches the terminal as a link to that repository's pull request or issue, through the relay; or the plan records that the terminal can't show one | Native |
-| Merge tool, if D1 schedules it here | The tool merges the full 40-character head, merges stacked pull requests base first, stops the chain at the first failure, and deletes a branch only once its pull request shows merged. `tj approve` approves the pull requests you name, as you, and TJ merges each at its exact head once its checks pass. | Integration against a fake `gh`, then native against a disposable repository |
+| Merge tool and `tj approve` ([D1](#decisions-before-building)) | The tool merges the full 40-character head, merges stacked pull requests base first, stops the chain at the first failure, and deletes a branch only once its pull request shows merged. `tj approve` approves the pull requests you name, as you, and TJ merges each at its exact head once its checks pass. | Integration against a fake `gh`, then native against a disposable repository |
 
 ### 6.4 Step 4: live updates and pins
 
@@ -1379,6 +1392,8 @@ TJ's pin pull request and its merge under the marketplace's own `.tjentic/config
 
 ### 6.5 Step 5: delegation on Codex and `tj open`
 
+**Gate: design first** ([decision D6](#decisions-before-building)). Step 5 doesn't start until a design for how TJ decides when work is delegated is written and Tommy has approved it. The design weighs the control points TJ has: the driver sees every tool call and how full the context is, and TJ chooses which tools the main thread gets. Its acceptance case is the failure of 29 Nov 2026, a main conversation reading files across several repositories itself and filling its context. Until then, whether to delegate stays the agent's choice.
+
 | Case | Passes when | Tier |
 | --- | --- | --- |
 | TJ's lane | The subagent runs on the given lane's model and effort, even when the task text asks for another model | Native |
@@ -1407,7 +1422,7 @@ TJ's pin pull request and its merge under the marketplace's own `.tjentic/config
 | Errors | A failed control request and an unexpected exit each produce a `Report` | Integration, a dummy process standing in for Claude |
 | Own shell survives | The step 3 case, for headless Claude | Native |
 | Pattern kill refused | `pkill -f <pattern>`, `killall <name>` and `kill $(pgrep -f <pattern>)` are refused before they run, because TJ launched Claude with them in `--disallowedTools`; whether the rule also catches them inside `$(...)` and pipelines is recorded, and the plan records any gap | Native |
-| Merge tool, if D1 schedules it here | The step 3 merge tool case, for headless Claude | Integration against a fake `gh`, then native |
+| Merge tool ([D1](#decisions-before-building)) | The step 3 merge tool case, for headless Claude | Integration against a fake `gh`, then native |
 
 ### 6.7 Step 7: Claude's own screen, Claude delegation and the ACP subagent view
 
@@ -1421,8 +1436,8 @@ TJ's pin pull request and its merge under the marketplace's own `.tjentic/config
 | Open a subagent | `tj open <subagent>` shows the subagent live in the chosen ACP client, and a prompt there reaches only the subagent | Native, `tmux` |
 | Notices | A subagent finishing and a pull-request event both reach Claude's screen through the monitor | Native, `tmux` |
 | Own shell and pattern kills on the screen | The step 6 process-tool and pattern-kill cases pass on Claude's own screen | Native, `tmux` |
-| Clickable references | A bare `#14` is a link in the ACP subagent view. On Claude's own screen, which TJ doesn't draw, it is a link only if Claude makes it one; otherwise the plan records the gap until TJ's view replaces the screen. | Native, `tmux` |
-| Known gap shown | After a merge, `tj status` marks a running Claude screen as behind the marketplace's pin, and the plan records the gap. The merge itself reaches that conversation only with option C. | Native, `tmux` |
+| Clickable references | A bare `#14` is a link in the ACP subagent view. On Claude's own screen, which TJ doesn't draw, it is a link only if Claude makes it one; otherwise the plan records the gap until step 9's view replaces the screen. | Native, `tmux` |
+| Known gap shown | After a merge, `tj status` marks a running Claude screen as behind the marketplace's pin, and the plan records the gap. The merge itself reaches that conversation only in step 9. | Native, `tmux` |
 | Resume after a pin moved | Your main conversation runs a turn on pin A and you close it. The pin moves to B. `tj claude --resume <id>` shows the conversation, and its first request's system prompt carries B's conventions and none of A's. The same holds for a conversation first started by plain `claude`, whose recorded prompt has no TJ text. | Native, `tmux` |
 
 ### 6.8 Step 8: cutover to one `tj`
@@ -1436,6 +1451,28 @@ The Rust `tj` replaces the Python package; publishers drop their SessionStart ho
 | Without TJ | Each publisher's skills still work in plain Claude Code and Codex | Native |
 | Handoff | The routing cases from the closed [PR #11](https://github.com/tjentic/tjentic/pull/11) pass on the Rust handoff | Native |
 | One command | Only `tj` is on your path; `tj-listener` is gone, and `tj` runs the migrations Python ran | CI |
+
+### 6.9 Step 9: TJ's own view for your main Claude conversation
+
+Decided in [D5](#decisions-before-building). TJ runs your main Claude conversation as a headless stream-json process, as step 6 does for subagents, and an existing ACP client draws it ([how Claude's conversation is shown](#42-how-claudes-conversation-is-shown)). This is option C. It closes the gap that step 7 records: a merge reaches your main conversation without a restart.
+
+**Goals.** Your main conversation passes the switch criteria against Claude's own screen. A merge to a publisher reaches it between turns, as it reaches a headless subagent. Claude's own screen and the `tj watch` monitor retire.
+
+**Modules.** `acp`, built in step 7 for one subagent, also serves the main conversation. `claude` starts the main conversation as a headless process with TJ's tools through `sdkMcpServers`, the route headless subagents use, so the screen's `tj mcp` bridge is no longer needed for it. `cli` makes `tj claude` start the chosen ACP client on it. The `tj watch` monitor and the screen's launch flags go. No new crate.
+
+| Case | Passes when | Tier |
+| --- | --- | --- |
+| Resume | A past conversation resumes in its recorded worktree | Native, `tmux` |
+| Tool calls and prompts | The view shows tool calls and diffs, shows a permission prompt, and the answer reaches Claude as the `can_use_tool` answer | Native, `tmux` |
+| Commands and plans | Slash commands run and plans show | Native, `tmux` |
+| Subagents | Every subagent shows live, and a message sent from a subagent's own view reaches only that subagent | Native, `tmux` |
+| Draft kept | An unsent draft survives a reload | Native, `tmux` |
+| A merge reaches your conversation | The 29 Nov 2026 failure, end to end, for your main conversation: after a pin moves, an idle open conversation's next request carries B's conventions and none of A's within 10 seconds, with no restart; a busy one reloads when its turn ends | Native, `tmux` |
+| Resume after a pin moved | Step 7's resume case holds, now through TJ's view | Native, `tmux` |
+| Recovery | The six recovery harness steps pass for TJ's view | Native, `tmux` |
+| Clickable references | A bare `#14` is a link in the main conversation | Native, `tmux` |
+| Carried cases | Steps 6 and 7's process-tool, pattern-kill and no-stray-spawning cases hold for the main conversation | Native |
+| Gap closed | `tj status` no longer marks the main conversation as behind the marketplace's pin, notices reach the view without `tj watch`, and the plan's entries for the monitor and for the screen's missing control are removed | Native, and the plan |
 | Done | Both clients run under the core, every function and type follows the selected Rust standards, and Tommy has read and understood each step | Review by Tommy |
 
 ---
@@ -1445,7 +1482,7 @@ The Rust `tj` replaces the Python package; publishers drop their SessionStart ho
 - [ ] **Claude wire types** (owner: Tommy). *Recommendation:* use `claude-codes` for the stream-json types. Send upstream what TJ needs and it lacks: `reload_plugins`, and `initialize`'s `agents`, `sdkMcpServers` and `appendSystemPrompt`. Pin it to a commit until those are released. It is maintained (versioned to the Claude Code release it tracks, Apache-2.0) but has one dependent. If upstream doesn't take the changes, TJ writes its own types under `claude/` from the 2.1.332 SDK definitions.
 - [ ] **Codex wire types** (owner: Tommy). *Recommendation:* generate them from the pinned schema with `typify`, so they always match the Codex TJ runs, including the experimental methods TJ needs. Step 3 first checks that `typify` handles the whole schema. If it can't, use `codex-codes` and send upstream what it lacks, as for Claude. OpenAI's own crate is out unless it builds as a dependency without Codex's forks.
 - [ ] **Loading ahead of the pin: may a session load a publisher's change before the marketplace's pin moves?** (owner: Tommy). *Recommendation:* no. Follow the marketplace's pin, so every session and a fresh clone always agree, and make the pin pull request fast instead with the marketplace's quick `gate` check. No project or branch holds a pin of its own, so none loads a different one.
-- [x] **Merge policy** (owner: Tommy). **Agreed 29 Nov 2026 by Tommy:** merge authority is TJ configuration, so it lives in the repository's own `.tjentic/` folder. `merge = "agents"` in the committed `.tjentic/config.toml` grants agents merge authority. The default, `merge = "people"`, means a person merges and TJ never does. In code it is an enum, `Merge::Agents` or `Merge::People`, so a new choice is a new variant rather than another flag. The setting it is never personal or user-level, because merging changes history every contributor shares. Only TJ merges: the pin updater and the later `merge` tool read the file, and TJ launches each client with `gh pr merge` disallowed (Claude: `--disallowedTools "Bash(gh pr merge:*)"`; Codex's equivalent is checked in step 3, or the plan records the gap). TJ also launches each client with pattern-based process kills disallowed (`pkill`, `killall`, `pgrep -f`), including inside `$(...)` and pipelines, so the process tool's recorded ID is the only way to stop a process. The Codex mechanism and whether the client's rule covers those compound commands are checked in step 3, the same way, or the plan records the gap. Without the file, TJ never merges. The repository's ruleset enforces the checks, and TJ also refuses a repository whose ruleset requires none. **What each part controls:** the ruleset is the real control over *what* merges, only a pull request whose required checks passed. *Who* presses merge can't be enforced, because agents use your own `gh` login, which may merge. So the disallowed `gh pr merge` is a guardrail against an agent's mistake, not a lock: `gh api` reaches the same endpoint. The plan records that gap. Step 1 adds it to TJentic, replacing the merge line in `AGENTS.md`, and to each publisher. The marketplace's file, which lets TJ merge its pin pull requests, is added in step 4. With `merge = "people"`, you approve several pull requests at once with `tj approve`, and TJ then merges each one at its exact head once its checks pass. You run it; TJ never approves on your behalf. Source: Tommy, 30 November 2026.
+- [x] **Merge policy** (owner: Tommy). **Agreed 29 Nov 2026 by Tommy:** merge authority is TJ configuration, so it lives in the repository's own `.tjentic/` folder. `merge = "agents"` in the committed `.tjentic/config.toml` grants agents merge authority. The default, `merge = "people"`, means a person merges and TJ never does. In code it is an enum, `Merge::Agents` or `Merge::People`, so a new choice is a new variant rather than another flag. The setting it is never personal or user-level, because merging changes history every contributor shares. Only TJ merges: the pin updater and the later `merge` tool read the file, and TJ launches each client with `gh pr merge` disallowed (Claude: `--disallowedTools "Bash(gh pr merge:*)"`; Codex's equivalent is checked in step 3, or the plan records the gap). TJ also launches each client with pattern-based process kills disallowed (`pkill`, `killall`, `pgrep -f`), including inside `$(...)` and pipelines, so the process tool's recorded ID is the only way to stop a process. The Codex mechanism and whether the client's rule covers those compound commands are checked in step 3, the same way, or the plan records the gap. Without the file, TJ never merges. The repository's ruleset enforces the checks, and TJ also refuses a repository whose ruleset requires none. **What each part controls:** the ruleset is the real control over *what* merges, only a pull request whose required checks passed. *Who* presses merge can't be enforced, because agents use your own `gh` login, which may merge. So the disallowed `gh pr merge` is a guardrail against an agent's mistake, not a lock: `gh api` reaches the same endpoint. The plan records that gap. Step 1 adds it to TJentic and to each publisher. The merge line in `AGENTS.md` stays until the merge tool ships in step 3 ([decision D1](#decisions-before-building)). The marketplace's file, which lets TJ merge its pin pull requests, is added in step 4. With `merge = "people"`, you approve several pull requests at once with `tj approve`, and TJ then merges each one at its exact head once its checks pass. You run it; TJ never approves on your behalf. Source: Tommy, 30 November 2026.
 - [ ] **Shared and personal settings** (owner: Tommy). **Agreed 29 Nov 2026 by Tommy:** one file per layer, all named `config.toml`, with a key or table per feature (`[tracker]`, `merge`, `[lanes]`): `.tjentic/config.toml` shared and committed, `.git/tjentic/config.toml` personal to one clone, `~/.config/tjentic/config.toml` following you. A narrower layer overrides a wider one key by key, as Git's own config levels do, except `merge`, which only the committed layer may set. Today's `.tjentic/tracker.toml`, `lanes.toml` and `azure.toml` move into these files, and `tj` moves them. No repository needs a `.tjentic/` folder to use TJ; `tj init` writes one when you switch on a shared feature. Plugin selection is decided: see "Where selections live" in [live updates and pins](#34-live-updates-and-pins). Every layer names plugins only; no layer holds a pin, because the marketplace pins them all. Still open: the tracker selection and other settings you can't commit in some repositories. *Recommendation:* discuss before step 2a. The starting proposal:
   - Other settings use the same two places as plugin names: committed `.tjentic/` files, or the repository's personal `.git/tjentic/` layer.
   - `~/.config/tjentic` keeps only settings that follow you, such as lanes.
@@ -1453,7 +1490,6 @@ The Rust `tj` replaces the Python package; publishers drop their SessionStart ho
 - [ ] **Which ACP client** draws TJ's view (owner: Tommy). *Recommendation:* try Nori CLI, Toad and CodeCompanion.nvim in step 7 against the switch criteria, and keep whichever passes; you already use Neovim.
 - [ ] **A client version TJ was not built for** (owner: Tommy). *Recommendation:* start anyway, warn once and record a `Report`, rather than refuse, so an automatic client update never stops your work. Native CI on the new version decides when `clients.toml` moves.
 - [ ] **Codex on Windows** (owner: Tommy). *Recommendation:* check `unix://` on Windows in step 3; Windows 10 and later have Unix sockets. If Codex refuses it, listen on `ws://127.0.0.1` with `--ws-auth capability-token`. The terminal then sends the token through `--remote-auth-token-env`, so only TJ's terminal can connect.
-- [ ] **Which lane assesses lanes** (owner: Tommy). Only if [decision D2](#decisions-before-building) has TJ assess lanes itself; under its recommendation the delegating agent assesses and this question goes. Today `lanes.py` runs the assessment on L6, which the lanes rules define as clerical work. *Recommendation, if it applies:* keep a fast model, because it applies written rules to one task, and treat it as TJ's own fixed setting rather than a lane.
 - [ ] **`tj workflow` at cutover** (owner: Tommy). *Recommendation:* retire it at step 8 unless you still use it; finish, wait and hold come back on the drivers afterwards.
 
 ---

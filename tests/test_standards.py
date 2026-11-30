@@ -44,15 +44,14 @@ def test_each_host_uses_its_enabled_publisher_from_the_checkout(
     (editorial / ".codex/config.toml").write_text(
         '[plugins."captions@editorial"]\nenabled = true\n', encoding="utf-8"
     )
-    for host, name, pin in [
-        ("claude", "voice", "2" * 40),
-        ("codex", "captions", "1" * 40),
-    ]:
+    for host, name in [("claude", "voice"), ("codex", "captions")]:
         monkeypatch.setenv("TJ_HOST", host)
         for provider in Host:
             monkeypatch.setenv(provider.session_variable, "session")
         assert main(["plugins", "update", "--dry-run"]) == 0
-        assert capsys.readouterr().out.splitlines() == [f"{name}@editorial {pin}"]
+        assert capsys.readouterr().out.splitlines() == [
+            f"{name}@editorial from marketplace editorial"
+        ]
 
 
 def test_native_selection_from_linked_checkout_preserves_instruction_files(

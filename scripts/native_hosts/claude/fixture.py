@@ -46,22 +46,23 @@ def trust_projects(env: dict[str, str], *projects: Path) -> None:
     write(profile, json.dumps(settings))
 
 
-def select(case: Project, publisher: Path, external_url: str | None) -> None:
-    settings: dict[str, object] = {"enabledPlugins": {case.identity: True}}
-    if external_url:
-        settings["extraKnownMarketplaces"] = {
-            case.market: {"source": {"source": "git", "url": external_url}}
-        }
-        write(
-            publisher / ".claude-plugin/marketplace.json",
-            json.dumps(
-                {
-                    "name": case.market,
-                    "owner": {"name": "Fixture"},
-                    "plugins": [{"name": case.plugin, "source": "./"}],
-                }
-            ),
-        )
+def select(case: Project, publisher: Path, url: str) -> None:
+    settings = {
+        "enabledPlugins": {case.identity: True},
+        "extraKnownMarketplaces": {
+            case.market: {"source": {"source": "git", "url": url}}
+        },
+    }
+    write(
+        publisher / ".claude-plugin/marketplace.json",
+        json.dumps(
+            {
+                "name": case.market,
+                "owner": {"name": "Fixture"},
+                "plugins": [{"name": case.plugin, "source": "./"}],
+            }
+        ),
+    )
     write(case.root / ".claude/settings.json", json.dumps(settings))
 
 

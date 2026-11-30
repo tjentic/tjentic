@@ -7,13 +7,35 @@ tj plugins update
 tj plugins check
 ```
 
-From a plain shell, add `--host claude` or `--host codex` to each command. Use `--dry-run` with `update` to see the selected plugin IDs and any pinned revisions. In Codex, review the plugin commands through the native hook trust prompt or `/hooks`. Start a new session or resume the intended one after installation. A standards publisher supplies its session instructions through its native `SessionStart` hooks.
+From a plain shell, add `--host claude` or `--host codex` to each command. Use `--dry-run` with `update` to see the selected plugin IDs and the marketplace each comes from. A real `update` prints the commit that marketplace pins for each one. In Codex, review the plugin commands through the native hook trust prompt or `/hooks`. Start a new session or resume the intended one after installation. A standards publisher supplies its session instructions through its native `SessionStart` hooks.
 
 ## Project selection
 
-For a repository with its own marketplace, declare each plugin’s source and commit in `.claude-plugin/marketplace.json`. Enable its `plugin@marketplace` ID in the host settings for that repository (`.codex/config.toml` or `.claude/settings.json`). To add another standards publisher, add its entry and enable its ID. The publisher chooses which instructions its native `SessionStart` hook delivers. TJ checks the selection for the checkout where the session opens, including linked worktrees.
+A project names the plugins it uses and never holds a commit. It declares a marketplace under `marketplaces` in Codex (`.codex/config.toml`) or `extraKnownMarketplaces` in Claude (`.claude/settings.json`), then enables each `plugin@marketplace` ID in the same file. The marketplace pins the commit of every plugin it lists, and TJ requires the installed plugin to match that pin.
 
-A project can also use a publisher’s marketplace directly. It declares that source under `marketplaces` in Codex or `extraKnownMarketplaces` in Claude, then enables the corresponding plugin ID. This works in a repository with only the provider settings. For example, a writing project can select its own style plugin while a software project selects a different publisher in the same host profile. Run `tj plugins update --dry-run` in either checkout to see its selection. A pinned source gives the check an exact required revision. A floating Git source follows the publisher when updated. If the host profile already provides a Git-backed marketplace, the project can simply enable its plugin ID. TJ uses the marketplace revision available to that profile.
+Every plugin the tjentic organization publishes comes from one marketplace, [tjentic/marketplace](https://github.com/tjentic/marketplace). Its plugins are named `<plugin>@tjentic`. This repository selects `agent`, `diesel`, `python` and `rust` from it. Claude installs the plugins a plugin needs, but Codex doesn't, so both settings files list `rust` beside `diesel`.
+
+```json
+{
+  "extraKnownMarketplaces": {
+    "tjentic": { "source": { "source": "github", "repo": "tjentic/marketplace" } }
+  },
+  "enabledPlugins": { "python@tjentic": true }
+}
+```
+
+```toml
+[marketplaces.tjentic]
+source_type = "git"
+source = "https://github.com/tjentic/marketplace.git"
+
+[plugins."python@tjentic"]
+enabled = true
+```
+
+To use another publisher's marketplace, declare its source the same way and enable its IDs. The publisher chooses which instructions its native `SessionStart` hook delivers. TJ checks the selection for the checkout where the session opens, including linked worktrees. A project with several marketplaces can select a different publisher than another project in the same host profile. Run `tj plugins update --dry-run` in either checkout to see its selection. If the host profile already provides a Git-backed marketplace, the project can simply enable its plugin ID, and TJ uses the pins that marketplace has in that profile.
+
+`tj plugins update` also removes the plugins and marketplaces that the central marketplace replaced: `tjentic-project`, `tjentic-rust`, `tjentic-python` and `tjentic-learning`. It removes them for both hosts at every scope, because Claude loads the first install record it finds for a plugin and a stale one would shadow the new one. It touches nothing else.
 
 ## Personal standards
 

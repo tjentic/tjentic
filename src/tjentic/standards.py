@@ -30,6 +30,8 @@ class _Adapter(Protocol):
         refresh: bool,
     ) -> Catalog: ...
 
+    def retire_replaced(self, root: Path, environment: Mapping[str, str]) -> None: ...
+
     def update(
         self,
         catalog: Catalog,
@@ -76,7 +78,7 @@ def verify(host: Host, directory: Path, environment: Mapping[str, str]) -> None:
     """Guard managed launches while leaving projects without a selection alone."""
     adapter = _ADAPTERS[host]
     catalog, plugins = checked_selection(directory, host, adapter.selected, environment)
-    if catalog is not None and plugins:
+    if catalog is not None:
         catalog.check_legacy(directory)
         catalog = adapter.resolve(
             catalog, directory.resolve(), environment, refresh=False
@@ -95,26 +97,25 @@ def run(
     adapter = _ADAPTERS[host]
     catalog, plugins = checked_selection(directory, host, adapter.selected, environment)
     if catalog is None:
-        raise TjenticError("No contributor plugin marketplace in this Git worktree.")
+        raise TjenticError(f"No {host} contributor plugins selected in this checkout.")
     catalog.check_legacy(directory)
-    if not plugins:
-        print(f"No {host} contributor plugins selected in this checkout.")
-        return
     if args.plugins_action == "update":
-        for identity in plugins:
-            publisher = catalog.marketplaces.get(identity.partition("@")[2])
-            expected = catalog.revisions[identity]
-            if publisher and publisher.ref:
-                expected = f"marketplace ref {publisher.ref}"
-            print(f"{identity} {expected or 'publisher revision'}", flush=True)
         if args.dry_run:
+            for identity in plugins:
+                print(f"{identity} from marketplace {identity.partition('@')[2]}")
             return
         profile = host.profile(environment)
         profile.mkdir(parents=True, exist_ok=True)
         with exclusive(profile / "tj-plugin-update.lock"):
+            adapter.retire_replaced(catalog.root, environment)
             catalog = adapter.resolve(
                 catalog, directory.resolve(), environment, refresh=True
             )
+            for identity in plugins:
+                print(
+                    f"{identity} {catalog.revisions[identity] or 'publisher revision'}",
+                    flush=True,
+                )
             adapter.update(catalog, directory.resolve(), plugins, environment)
         option = f" --host {host}" if args.host else ""
         print(f"Run tj plugins check{option} before starting a new session.")

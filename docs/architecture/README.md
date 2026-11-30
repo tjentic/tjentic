@@ -633,7 +633,7 @@ The [Rust design checklist](https://github.com/tjentic/rust-standards/blob/263f0
 | --- | --- |
 | Locating your settings | `config::LocateError`, when neither the settings variable nor the home folder is an absolute path |
 | Reading `[lanes]` | `config::LanesError { Read { path, source }, Link { path, link }, Parse { path, source }, Table { path, source: TableError } }`. A missing file is not an error: it gives the default ladder. A symbolic link to a missing target, in place of the file, its `tjentic` folder or the settings folder, is `Link`, naming the link. |
-| Converting a `[lanes]` table | `config::TableError { Client(client::ParseError), Lane { client, source: lane::ParseError }, Override(OverrideError) }` |
+| Converting a `[lanes]` table | `config::TableError { Client(client::ParseError), Lane { client, source: lane::ParseError }, Override(OverrideError) }`. Each names what failed, "invalid client table", "cannot override a codex lane" or "invalid lane table", and keeps the cause as its source. |
 | Building an override | `lane::OverrideError`, in the values table |
 | Reading a selection | `project::SelectionError { Read { path, source }, Parse { path, source }, Name { path, source: NameError }, Differ { plugin, present_in, missing_from } }`. `Differ` is the "two client settings differ" refusal of [decision D3](#decisions-before-building): a plugin one client's settings enable and the other's don't, with both files. |
 | Reading the manifest | `marketplace::ReadError { Parse(source), Pin { plugin, source }, Source { plugin, kind } }` |

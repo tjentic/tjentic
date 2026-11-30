@@ -1,0 +1,27 @@
+name: Rulesets
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "41 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  hold:
+    name: Rulesets hold
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A ruleset is public data, so the job's own token reads it: no extra permission.
+      - name: Check every public tjentic repository's main ruleset
+        run: python3 scripts/verify_rulesets.py
+        env:
+          GH_TOKEN: ${{ github.token }}

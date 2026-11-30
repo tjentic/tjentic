@@ -104,7 +104,7 @@ flowchart TB
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed 29 Nov 2026 and revised 30 Nov 2026, waiting for Tommy's approval. He settled the seven [decisions before building](#decisions-before-building) on 30 Nov 2026. No core code is written until he approves. |
+| Status | Proposed 29 Nov 2026, revised 30 Nov 2026 and approved by Tommy that day in [PR #30](https://github.com/tjentic/tjentic/pull/30). He settled the seven [decisions before building](#decisions-before-building) on 30 Nov 2026. Step 1 is built; step 2a is next. |
 | Owner | Tommy (maintainer) |
 | Scope | The core: the `tj` program, the Codex and Claude drivers, and the harness behind them |
 | Decided before this page | [Full control of Claude and Codex](../../plans/migration/PLAN.md#full-control-of-claude-and-codex) and [Core rebuild](../../plans/migration/PLAN.md#core-rebuild) |
@@ -401,7 +401,7 @@ clients.toml               # the pinned client versions: Codex 0.172.0, Claude C
 
 `clients.toml` is the one place a client version is written. The native CI install, TJ's start-up version check and a CI check all read it. That check regenerates the Codex types from the pinned client and fails on any difference.
 
-Today CI pins Claude Code 2.1.296 while this machine runs 2.1.332; one file ends that drift.
+Before step 1, CI pinned Claude Code 2.1.296 while this machine ran 2.1.332; the one file ended that drift.
 
 ### 2.2 Modules of `tj`
 
@@ -569,7 +569,7 @@ The listener's store stays. It uses one SQLite database, a busy timeout and imme
 
 ### 2.6 Design checklist for steps 2 and 3
 
-The [Rust design checklist](https://github.com/tjentic/rust-standards/blob/263f0415132214dea3b9444e835e6e10d102e045/plugins/rust/skills/conventions/design-checklist/SKILL.md) lists what a design decides before any code. These are its answers for steps 2 and 3, the first code you write. Each later step adds its answers here before it starts. The names are proposals that follow the [naming convention](https://github.com/tjentic/rust-standards/blob/263f0415132214dea3b9444e835e6e10d102e045/plugins/rust/skills/conventions/naming/SKILL.md).
+The [Rust design checklist](https://github.com/tjentic/rust-standards/blob/263f0415132214dea3b9444e835e6e10d102e045/plugins/rust/skills/conventions/design-checklist/SKILL.md) lists what a design decides before any code. These are its answers for steps 2 and 3, the first code the agent writes for you to read. Each later step adds its answers here before it starts. The names are proposals that follow the [naming convention](https://github.com/tjentic/rust-standards/blob/263f0415132214dea3b9444e835e6e10d102e045/plugins/rust/skills/conventions/naming/SKILL.md).
 
 **Structure**
 
@@ -1177,7 +1177,7 @@ Every step's pull request is reviewed with the Rust standards as a primary dimen
 | Step | Builds | Depends on |
 | --- | --- | --- |
 | 1 | Package rename, rulesets, merge policy, CI | — |
-| 2a | Lanes and clients: `lane`, `client` and the `[lanes]` table. Small, synchronous, and yours to write. | 1 |
+| 2a | Lanes and clients: `lane`, `client` and the `[lanes]` table. Small and synchronous, so you can read and learn it. | 1 |
 | 2b | Plugin selections and the marketplace's manifest. Synchronous. | 2a |
 | 2c | Conventions from a revision's tree. Synchronous, no store. | 2b |
 | 2d | Reports and their table. Synchronous. | 2c |
@@ -1212,11 +1212,11 @@ Then add `clients.toml`, and the checked-in merge-authority file ([merge policy]
 
 ### 6.2 Step 2: the shared foundation, in eight parts
 
-Step 2 is where you start writing the core, so it comes in small parts, each with its own pull request and at most one new domain module and its tables. The first five are plain synchronous Rust; async code arrives in the sixth. The types are in the [design checklist answers](#26-design-checklist-for-steps-2-and-3).
+Step 2 is where the agent starts writing the core and you read along, so it comes in small parts, each with its own pull request and at most one new domain module and its tables. The first five are plain synchronous Rust; async code arrives in the sixth. The types are in the [design checklist answers](#26-design-checklist-for-steps-2-and-3).
 
 #### Step 2a: lanes and clients
 
-Only `domain::client` (the `Client` enum, `Model` and `Effort`), `domain::lane` (`Lane`, `Setting`, `Ladder`) and the `config` adapter's reading of the `[lanes]` table. No new crate, no async code, no network and no store: `toml`, `serde` and `thiserror` are already dependencies. You write this one, so it stays small enough to read in one sitting, and it teaches enums with data on their members, newtypes with a checked constructor, one error enum per operation, `TryFrom` at an adapter's edge, and unit tests beside the code. The installed check is `tj-listener lanes`, which prints the ladder after your overrides.
+Only `domain::client` (the `Client` enum, `Model` and `Effort`), `domain::lane` (`Lane`, `Setting`, `Ladder`) and the `config` adapter's reading of the `[lanes]` table. No new crate, no async code, no network and no store: `toml`, `serde` and `thiserror` are already dependencies. The agent writes it and you learn it by reading along, with the learning plugin teaching, so it stays small enough to read in one sitting. It covers enums with data on their members, newtypes with a checked constructor, one error enum per operation, `TryFrom` at an adapter's edge, and unit tests beside the code. The installed check is `tj-listener lanes`, which prints the ladder after your overrides.
 
 | Case | Passes when | Tier |
 | --- | --- | --- |

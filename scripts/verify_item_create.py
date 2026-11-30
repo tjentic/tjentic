@@ -168,7 +168,7 @@ def verify(temp: Path, search_path: str, model: Model, boards: Boards) -> None:
         ),
     )
     fixture.mkdir()
-    source = Path(__file__).resolve().parents[1] / "listener"
+    source = Path(__file__).resolve().parents[1] / "tj"
     subprocess.run(
         ["rustc", "--edition=2024", "tests/it/fixtures/gh.rs", "-o", fixture / "gh"],
         cwd=source,

@@ -31,8 +31,8 @@ jobs:
           git grep -q '^## Current checkpoint$' HEAD -- plans/migration/PLAN.md
           git grep -Fq '(SOURCES.md)' HEAD -- plans/migration/PLAN.md
           git grep -q '^# ' HEAD -- plans/migration/SOURCES.md
-      - name: Check the Rust listener
-        working-directory: listener
+      - name: Check the Rust crate
+        working-directory: tj
         run: |
           cargo fmt --all --check
           cargo clippy --locked --all-targets --all-features -- -D warnings
@@ -40,7 +40,7 @@ jobs:
       # `schema.rs` must describe the database the listener's own migrations produce.
       - name: Check the Diesel schema against a database the listener migrated
         if: runner.os == 'Linux'
-        working-directory: listener
+        working-directory: tj
         run: |
           cargo install diesel_cli --version 2.4.0 --no-default-features --features sqlite-bundled --locked
           state=$(mktemp -d)

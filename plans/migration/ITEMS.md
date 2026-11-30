@@ -76,15 +76,15 @@ The domain takes time and adapters as arguments. Each tracker owns its API, requ
 
 | Part | Responsibility |
 | --- | --- |
-| `listener/src/domain/item.rs` | Title, field names, destination, draft, request identity and the request's state transitions |
-| `listener/src/domain/item/ports.rs` | The `Tracker` port (check, create, find, link parent) and the `Requests` store port, each with its own errors |
-| `listener/src/domain/item/service.rs` | `create` and `resolve`: the sequence above |
-| `listener/src/sqlite/items.rs`, `004-items.sql` | The request record, its lock and the schema 4 migration |
-| `listener/src/github/issues.rs` | GitHub Issues through `gh api` with the agent's GitHub identity. Uses `POST /repos/{o}/{r}/issues`, `GET …/issues?state=all&since=` for candidate inspection, and sub-issues for parents (by the child's internal id). |
-| `listener/src/azure.rs` | Azure Boards through the REST API 7.1. Uses JSON Patch create on `…/_apis/wit/workitems/$Type`, a WIQL search with `timePrecision=true` for candidate inspection, and a `System.LinkTypes.Hierarchy-Reverse` relation for parents. Credentials come from `AZURE_DEVOPS_EXT_PAT`, otherwise `az account get-access-token`. Redirects are not followed, so a credential cannot leave the organization. |
-| `listener/src/domain/forge.rs` | `Repository`, a GitHub `owner/name`, shared with the waits' issue and pull request references |
-| `listener/src/project.rs` | The tracker selection, parsed into typed settings |
-| `listener/src/cli/items.rs` | `tj-listener items create|resolve`, JSON output and guidance |
+| `tj/src/domain/item.rs` | Title, field names, destination, draft, request identity and the request's state transitions |
+| `tj/src/domain/item/ports.rs` | The `Tracker` port (check, create, find, link parent) and the `Requests` store port, each with its own errors |
+| `tj/src/domain/item/service.rs` | `create` and `resolve`: the sequence above |
+| `tj/src/sqlite/items.rs`, `004-items.sql` | The request record, its lock and the schema 4 migration |
+| `tj/src/github/issues.rs` | GitHub Issues through `gh api` with the agent's GitHub identity. Uses `POST /repos/{o}/{r}/issues`, `GET …/issues?state=all&since=` for candidate inspection, and sub-issues for parents (by the child's internal id). |
+| `tj/src/azure.rs` | Azure Boards through the REST API 7.1. Uses JSON Patch create on `…/_apis/wit/workitems/$Type`, a WIQL search with `timePrecision=true` for candidate inspection, and a `System.LinkTypes.Hierarchy-Reverse` relation for parents. Credentials come from `AZURE_DEVOPS_EXT_PAT`, otherwise `az account get-access-token`. Redirects are not followed, so a credential cannot leave the organization. |
+| `tj/src/domain/forge.rs` | `Repository`, a GitHub `owner/name`, shared with the waits' issue and pull request references |
+| `tj/src/project.rs` | The tracker selection, parsed into typed settings |
+| `tj/src/cli/items.rs` | `tj-listener items create|resolve`, JSON output and guidance |
 | `src/tjentic/tracker.py`, `watch/tools.py`, `cli.py` | `tj item`, and the `create_item` tool both hosts load |
 
 Codex gives the tool server only allow-listed environment variables, including `AZURE_DEVOPS_EXT_PAT` and `AZURE_CONFIG_DIR`. TJ passes its configuration folder, which holds the approved Azure DevOps servers, as an argument, as it does the state folder. It also allows the tool 300 seconds instead of Codex's default 60, because a create can wait for another caller's create and then for its own tracker requests. Claude passes its environment through.

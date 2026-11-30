@@ -336,8 +336,8 @@ Every session needs the one runtime, and any session may be the first to start, 
 
 | Concern | Design |
 | --- | --- |
-| Where it listens | Linux: `$XDG_RUNTIME_DIR/tjentic/runtime.sock`. That folder belongs to you alone (mode 0700) and is emptied when you log out, and the path stays well under the 108 bytes a socket path may have. Windows: a named pipe whose name includes your user ID. |
-| Only one runs | Before it touches the socket, the runtime takes an exclusive lock on `runtime.lock` beside it, with the standard library's `File::try_lock` (stable since Rust 1.89; TJ's toolchain is 1.95), so no crate is needed. The operating system drops the lock when the process ends, even when it is killed outright, so a lock is never stale. A runtime that finds the lock taken exits at once, successfully. |
+| Where it listens | Linux: `$XDG_RUNTIME_DIR/tjentic/runtime.sock`. That folder belongs to you alone (mode 0700) and is emptied when you log out, and the path stays well under the 108 bytes a socket path may have. Where `XDG_RUNTIME_DIR` is unset, as in CI and some SSH logins, TJ uses `/tmp/tjentic-<your user number>/`, as `tmux` does. It creates that folder with mode 0700 and refuses to use one that someone else owns or that others can open, because anyone can create a folder in `/tmp` first. Windows: the named pipe `\\.\pipe\tjentic-<your user SID>-runtime`. |
+| Only one runs | Before it touches the socket, the runtime takes an exclusive lock on `runtime.lock` beside it (on Windows, `%LOCALAPPDATA%\tjentic\runtime.lock`), with the standard library's `File::try_lock` (stable since Rust 1.89; TJ's toolchain is 1.95), so no crate is needed. The operating system drops the lock when the process ends, even when it is killed outright, so a lock is never stale. A runtime that finds the lock taken exits at once, successfully. |
 | Starting | A session connects to the socket. If nothing answers, it starts `tj runtime` and retries for up to 5 seconds, waiting 50 ms and doubling. Two sessions starting at once both start a runtime; one wins the lock, the other exits, and both sessions connect to the winner. |
 | A stale socket | A runtime that crashed leaves its socket file behind on Linux, and connecting to it is refused. Only the runtime holding the lock removes and re-creates the file, so no session ever deletes a live runtime's socket. A Windows pipe disappears with its process. |
 | Version handshake | The first message each way carries a protocol number, raised on any incompatible change, and the `tj` build (version and commit). The same build carries on. On a different build, the runtime checks whether its own executable file has been replaced since it started, by file identity with the `file-id` crate TJ already uses. If it has, `tj` was upgraded: the runtime tells every session it is retiring, finishes its current store write, releases the lock and exits, and the new session starts the new runtime. If it hasn't, the runtime stays. Either way a session whose protocol number doesn't match runs without a runtime, keeps its conversation, and shows in `tj status` that it needs a restart for updates. |
@@ -1003,7 +1003,10 @@ The default policy, in order:
    - With no view, the subagent stays `Running` with the prompt held as data on that state, so `child::State` gains no new state. `list_agents`, `wait_agent` and `tj status` show "waiting for you" with the command, and the parent's conversation gets a notice. `wait_agent` returns when the subagent starts waiting, so the parent isn't stuck.
    - The prompt waits, with no timeout, until you open the subagent and answer, or until `close_agent` declines it.
 
-Still to check, in [step 5](#65-step-5-delegation-on-codex-and-tj-open): whether Codex sends a pending approval again to a terminal that `tj open` attaches after the request was sent. If it doesn't, the `tj open` view shows TJ's held copy and TJ answers with your decision.
+**How the prompt reaches a `tj open` view.**
+
+- **Codex.** A `tj open` view is Codex's own terminal, attached through the relay with `codex resume`. Codex sends an approval request to every connection subscribed to the thread ✔. A connection that subscribes while a request is pending gets it too ✔. When any connection answers, Codex tells every connection with `serverRequest/resolved` ✔. So the relay needs no replay: it forwards the terminal's `thread/resume`, Codex sends the terminal the pending request, and the relay forwards that and the terminal's answer like any other message. TJ's driver holds its own copy only to show "waiting for you", clears it on `serverRequest/resolved`, and never answers, except to decline when you close the subagent.
+- **Claude.** A `can_use_tool` request goes only to the headless process's stdout, which TJ reads. TJ's ACP view shows TJ's held copy as an ACP permission request and sends your decision back as the `can_use_tool` answer.
 
 ---
 
@@ -1042,7 +1045,7 @@ Still to check, in [step 5](#65-step-5-delegation-on-codex-and-tj-open): whether
 
 Why B over A:
 
-- B keeps the screen you know for the conversation you type in, and makes TJ choose every lane now. TJ's principles call a wrong lane a TJ gap.
+- B keeps the screen you know for the conversation you type in, and puts every subagent through TJ's `delegate` now, so no agent picks a model. Who assesses the lane is [decision D2](#decisions-before-building). TJ's principles call a wrong lane a TJ gap.
 - It gives up Claude's own subagent view, which A keeps; A's only advantage is that view. If you prefer it until C, say so, and lanes then stay the agent's choice in Claude's screen.
 - B's subagent view is the first piece of C, so nothing is built twice.
 

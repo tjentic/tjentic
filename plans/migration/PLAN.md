@@ -189,6 +189,7 @@ Next action: once [the core design](../../docs/architecture/README.md) is approv
       skills/
         conventions/<name>/SKILL.md   a rule set for one subject, written in full
         tasks/<name>/SKILL.md         a procedure that needs judgement
+      scripts/                        scripts a skill runs; a client installs only the plugin's folder
   src/<package>/                      the publisher's deterministic tools: checkers, generators
   tests/
   .github/workflows/

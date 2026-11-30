@@ -424,7 +424,7 @@ The listener's store stays. It uses one SQLite database, a busy timeout and imme
 
 | Change | Design |
 | --- | --- |
-| New tables | `reports`, `children` (each subagent and its state), `threads` (each Codex thread and the tool set TJ gave it), `loaded` (each session's revision of each plugin), `pins` (the marketplace commit TJ last read, and each plugin's pinned commit in it), and `messages` with `receipts` |
+| New tables | `reports`, `children` (each subagent and its state), `threads` (each conversation TJ drives, the tool set TJ gave it and the revision of conventions it last received), `loaded` (each session's revision of each plugin), `pins` (the marketplace commit TJ last read, and each plugin's pinned commit in it), and `messages` with `receipts` |
 | Who migrates | Today the listener applies Python's `schema.sql` and its own numbered files under SQLite's `user_version` ([store record](../../plans/migration/STORE.md#diesel)). At cutover `tj` becomes the only runner: Python's files move into `tj/` and the `user_version` chain continues, as the [Diesel migrations convention](https://github.com/tjentic/rust-standards/blob/9b78177ffc0f7898dabef2f4817686fc1b65a6ec/plugins/diesel/standards/convention/migrations.md) asks when another runner already owns the history. |
 | Two processes starting at once | A process migrates inside an immediate transaction. If that fails because another process applied the same migration a moment earlier, it runs the migrations again and carries on, as the Diesel migrations convention asks. |
 | Delivery | A new revision or a message is a row. A session records a receipt when its driver has delivered it, and a reconnecting session receives only rows without its receipt. The listener's pull-request waits already work this way. Delivery is at least once: a crash between delivering and recording the receipt can repeat one notice, which is harmless, and nothing is lost. |
@@ -440,7 +440,7 @@ Both drivers implement `Driver`. The session loop never asks which client it has
 | Operation | Codex (app-server) | Claude, headless (stream-json) | Claude's own screen |
 | --- | --- | --- | --- |
 | Start | `codex app-server --listen unix://…`, then `codex --remote` through the relay ✔ | `claude -p --input-format stream-json --output-format stream-json --verbose --permission-prompt-tool stdio`, then `initialize` ✔ | `claude` with launch flags |
-| Standards | `developerInstructions` on the terminal's `thread/start`, kept across a resume ✔ | `initialize.appendSystemPrompt` ✔ | `--append-system-prompt` |
+| Standards | `developerInstructions` on `thread/start` ✔. On a resume or fork, `thread/inject_items` when the thread's standards are behind, because resume ignores new `developerInstructions` ✔ | `initialize.appendSystemPrompt`, launched with `--system-prompt-snapshot off` so a resume gets the current text ✔ | `--append-system-prompt`, launched with `--system-prompt-snapshot off` ✔ |
 | Later standards | `thread/inject_items` with role `developer` ✔ | A context block on the next user message TJ sends | No control point |
 | Plugins | TJ's runtime writes each pinned tree into Codex's plugin folder, and each thread enables its repository's plugins in the `config` of `thread/start`, `thread/resume` and `thread/fork` ✔ ([Codex plugins](#32-codex-driver)) | `--plugin-dir` on a directory TJ owns ✔ | `--plugin-dir` |
 | Reload | The runtime replaces the plugin's folder, then `skills/list` with `forceReload` ✔ | Update the directory in place, then `reload_plugins` ✔ | No control point ✔ |
@@ -458,14 +458,25 @@ Both drivers implement `Driver`. The session loop never asks which client it has
 - The driver connects first and sends `initialize` with `experimentalApi: true`, which `thread/settings/update` needs ✔.
 - Then it starts Codex's own terminal in the same tab as `codex --remote unix://<relay path>`.
 
-**The relay.** Codex's terminal speaks JSON-RPC over a WebSocket on the socket's `/rpc` path ✔. The relay accepts that connection, opens its own to the app-server and forwards every message both ways, with two exceptions:
+**The relay.** Codex's terminal speaks JSON-RPC over a WebSocket on the socket's `/rpc` path ✔. The relay accepts that connection, opens its own to the app-server and forwards every message both ways, with these exceptions:
 
-- It adds TJ's tools and the selected standards (`developerInstructions`) to the terminal's `thread/start` ✔. It keeps the terminal's own `codex_tui` tools rather than replacing them ✔.
+- It adds TJ's tools, the selected standards (`developerInstructions`) and the repository's plugins (`config`) to the terminal's `thread/start` ✔. It keeps the terminal's own `codex_tui` tools rather than replacing them ✔.
 - It answers calls to TJ's tools itself and does not forward them. Codex sends a dynamic tool call to every subscribed connection and takes the first answer ✔, so forwarding would make TJ and the terminal race.
+- It handles the terminal's `thread/resume` and `thread/fork`, which the terminal sends from its `/resume` and `/fork` commands, from `codex resume`, and from a `tj open` view:
+
+| The terminal sends | The relay |
+| --- | --- |
+| `thread/resume` of a thread TJ gave its tools | Adds the repository's plugins as `config`, since a thread's `config` isn't kept across a resume ✔. After the reply, it brings the thread's standards current ([resuming](#32-codex-driver)). If the thread is the terminal's new main thread, the store records that. |
+| `thread/resume` of a thread TJ never gave its tools, such as one from before cutover or from plain `codex` | Answers the terminal with an error saying to run `tj codex resume <id>`, which starts a session on the `tj mcp` route, and forwards nothing. A thread without TJ's tools couldn't delegate, report or stop a process, and Codex's own subagents are off. |
+| `thread/fork` | Adds `config`, as for a resume. A fork keeps the source thread's dynamic tools and developer instructions, and ignores new `developerInstructions` ✔, so the store records the new thread with the source's tool set and the relay brings its standards current. |
 
 The terminal also starts a hidden title thread ✔. The relay recognises the main thread by `threadSource: "user"`, a field Codex describes as an analytics label, so a test guards it ([Codex driver step](#63-step-3-codex-driver-and-relay)).
 
 **Resuming.** A thread keeps the tools and developer instructions it started with ✔. A second app-server resumed a thread TJ had started, and the model's next request still carried both. The tool call reached the client that resumed it.
+
+That also means a resumed thread keeps old standards. `thread/resume` and `thread/fork` both take `developerInstructions`, but for a thread with history Codex ignored them: the next request carried only the text the thread started with ✔. Codex keeps that text as a developer message in the thread's history, not as a setting.
+
+So TJ brings standards current itself. The store records, for each thread, which revision's conventions it last received. Whenever a thread is resumed or forked, by the driver, the relay or `tj open`, and that revision isn't the marketplace's current one, TJ sends the current conventions with `thread/inject_items` as a developer message, before the next turn. That message says it replaces any earlier conventions in the thread. After a resume in a new app-server, such a message reached the next request ✔. It is the same call a live update uses, so a merge reaches a thread whether it was running or closed when the pin moved. The earlier text stays in the history; the model sees both, the newer last.
 
 `thread/resume` itself takes no tools, so some threads need TJ's tools another way. Examples are a session from before cutover and one from an older `tj`. For those, the session starts its app-server with an MCP server entry naming `tj mcp`, as today's launcher does.
 
@@ -520,6 +531,18 @@ Anthropic publishes no Rust SDK, so TJ speaks Claude's stream-json control proto
 Then it sends `initialize`:
 
 - `appendSystemPrompt` carries the standards and TJ's instructions. It replaces any `--append-system-prompt` flag rather than adding to it, so the driver uses one or the other ✔.
+
+**Standards on resume.** Claude records a conversation's system prompt at its first request and, by default, sends that record on every later request and every resume, even when a later launch passes different text ✔. `claude --help` documents this as `--system-prompt-snapshot`, on by default. So TJ starts every Claude process it launches, headless and screen, first launch and resume, with `--system-prompt-snapshot off`:
+
+| Launch of one conversation | The model saw |
+| --- | --- |
+| First, text A, snapshot on (the default) | A |
+| Resume, text B, snapshot on | A again ✔ |
+| Resume, text C, snapshot off | C, and no A ✔ |
+| Resume, text D, snapshot on again | A: the first record stays and comes back ✔ |
+| A conversation started with snapshot off: resumed with E and snapshot on, then with F and snapshot on, then with G and snapshot off | E, E, then G ✔ |
+
+The first three rows held for the `--append-system-prompt` flag, for `initialize.appendSystemPrompt` and for Claude's own screen ✔; the last two were run with `initialize.appendSystemPrompt`. With snapshot off, the system prompt was the same on two requests within one run ✔, so a run's prompt cache still works; it changes only at a launch whose text changed, which is the point. Every launch must pass it: one launch with the default brings the old record back.
 - `sdkMcpServers` declares TJ's tools. Claude asks for each call with a `can_use_tool` control request, then sends the MCP call as `mcp_message`, and TJ's answer reaches the model as a tool result ✔. The tools are deferred: the model finds them by name and loads them on first use ✔.
 
 **Spawning paths.** The headless tool list includes `Task` (the Agent tool), `Workflow` and `Skill` ✔. `Agent` and `Workflow` can start work on another model, so both are disallowed.
@@ -540,7 +563,7 @@ Your requirement to message a subagent directly therefore needs TJ-driven subage
 
 **Claude's own screen.** Until TJ's view takes over ([how Claude is shown](#42-how-claudes-conversation-is-shown)), `tj claude` starts the interactive `claude` with:
 
-- `--plugin-dir` and `--append-system-prompt`;
+- `--plugin-dir` and `--append-system-prompt`, with `--system-prompt-snapshot off`, so resuming the conversation later gets the standards of that launch ✔;
 - `--mcp-config` naming `tj mcp`;
 - `--disallowedTools Agent Workflow SendFeedback`;
 - permission rules that allow TJ's tools.
@@ -675,7 +698,7 @@ Drivers record their own failures as a `Report` too, so an error reaches the rec
 <details>
 <summary>How the ✔ claims were checked</summary>
 
-Each check ran on 29 Nov 2026 against the installed Claude Code 2.1.332 and Codex 0.172.0. `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `XDG_STATE_HOME` pointed at empty scratch folders, a loopback HTTP server stood in for the model and logged every request, and terminals ran inside `tmux`. No `tj` ran.
+Each check ran on 29 or 30 Nov 2026 against the installed Claude Code 2.1.332 and Codex 0.172.0. `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `XDG_STATE_HOME` pointed at empty scratch folders, a loopback HTTP server stood in for the model and logged every request, and terminals ran inside `tmux`. No `tj` ran.
 
 | Claim | Evidence |
 | --- | --- |
@@ -686,6 +709,8 @@ Each check ran on 29 Nov 2026 against the installed Claude Code 2.1.332 and Code
 | Codex reload | A plain skill folder change sent `skills/changed` within milliseconds and the next turn listed it. A plugin change sent nothing until `plugin/install` ran again. On 30 Nov, a plugin folder edited in place changed the next request's skill description only after `skills/list` with `forceReload: true`. |
 | Codex plugins | 30 Nov 2026, two plugins in a local Git marketplace. `plugin/install` added `[plugins."p1@tjt"] enabled = true` to `config.toml` and a folder under `plugins/cache/tjt/p1/1.0.0/`. `disabledPluginIds` on a first `turn/start` left the plugin out of that thread, while a second thread in the same app-server listed it. A hand-written folder loaded through `thread/start`'s `config`, not through `-c` on the app-server, and dropped out after a resume without `config`. Of two folders under one plugin, the newer loaded. |
 | Codex instructions and lanes | `developerInstructions` and `inject_items` reached the next request in the given role. `thread/settings/update` changed the next request's model and `reasoning.effort`. `--disable multi_agent` removed the v1 tools; the v2 `collaboration` tools need `--disable multi_agent_v2`. |
+| Codex resume and fork | 30 Nov 2026. A thread started with developer text A ran a turn. Resumed in new app-servers with no instructions, then with text B, then with none: every request carried A and never B. `thread/fork` with text F kept A, not F, and kept the source's dynamic tool. After a resume in a new app-server, `thread/inject_items` with a developer message reached the next request. |
+| Claude snapshot | 30 Nov 2026, headless runs of one session ID and three interactive runs in `tmux`. Each launch passed its own marker text, and the loopback log showed which marker each request's system prompt carried; the results are the table in [standards on resume](#33-claude-driver). |
 | Codex attach before a first turn | `thread/resume` answers "no rollout found". An `inject_items` right after `thread/start` creates the rollout, after which the terminal attached with the thread's tools. The relay makes this unnecessary. |
 | Codex subagent views | Covered in [opening a subagent](#36-opening-a-subagent); the loopback log showed each typed message only in the subagent's requests. |
 | Claude `initialize` | Fields include `hooks`, `sdkMcpServers`, `agents`, `jsonSchema`, `systemPrompt`, `appendSystemPrompt` and `forwardSubagentText`. |
@@ -737,7 +762,7 @@ Why B over A:
 - It gives up Claude's own subagent view, which A keeps; A's only advantage is that view. If you prefer it until C, say so, and lanes then stay the agent's choice in Claude's screen.
 - B's subagent view is the first piece of C, so nothing is built twice.
 
-The gap that remains in B is real. A running Claude screen gets no reload, so a merge reaches your main conversation only when it next starts ✔. This is the failure of 29 Nov 2026, which happened in a Claude conversation. TJ records it in the plan as a client gap and shows lagging sessions in `tj status`; only C closes it.
+The gap that remains in B is real. A running Claude screen gets no reload, so a merge reaches your main conversation only when it next starts ✔. It does reach it then, including when you resume it, because TJ launches the screen with `--system-prompt-snapshot off` ✔; without that flag a resumed conversation keeps the standards of its first launch. This is the failure of 29 Nov 2026, which happened in a Claude conversation. TJ records it in the plan as a client gap and shows lagging sessions in `tj status`; only C closes it.
 
 <details>
 <summary>When TJ's view is as good: the switch criteria</summary>
@@ -865,6 +890,8 @@ Add the `client`, `lane`, `plugin` (a project's plugin names, not pins), `standa
 | Main thread | The relay adds TJ's tools to the main thread and not to the hidden title thread |
 | One repository's plugins | Two sessions in two repositories with different selections share one `CODEX_HOME`. Each thread's first request lists only its own repository's plugins, a plain `codex` started afterwards lists none of them, and `config.toml` is unchanged byte for byte |
 | Resumed thread | A thread TJ started keeps TJ's tools after a resume in a new app-server, and a Codex session from before cutover, resumed by `tj codex`, has TJ's tools through `tj mcp` |
+| Resume after a pin moved | A thread runs a turn on pin A and its session closes. The marketplace pin moves to B. Resumed through `tj codex`, the terminal's `/resume` and `tj open`, its first request carries B's conventions in a developer message after A's, and B's skill list, with no other step. A thread resumed again with no pin move gets no second copy. |
+| Terminal resume and fork | The terminal's `/resume` of a TJ thread passes through with the repository's plugins; its `/resume` of a thread TJ never gave tools is refused with the `tj codex resume <id>` hint; its `/fork` gives a thread with TJ's tools, current standards and the store's record of both |
 | Recovery | The six steps of the [native recovery harness](../../plans/migration/STORE.md#installed-acceptance) pass for Codex |
 | Close | Closing the tab ends the launch and the app-server's process group |
 | No stray spawning | No `codex_tui` tool or native tool starts work outside TJ |
@@ -912,6 +939,7 @@ Nothing opens the marketplace's pin pull requests today ([the pin gap](#34-live-
 | --- | --- |
 | Standards once | `appendSystemPrompt` carries each selected publisher's text once, and none in an unselected control |
 | A merge reaches a running headless session | The step 4 merge case passes for an open headless Claude session, through `reload_plugins` |
+| Resume after a pin moved | A subagent runs a turn on pin A and is closed. The pin moves to B. After `resume_agent`, its first request's system prompt carries B's conventions and none of A's. Every Claude process TJ starts has `--system-prompt-snapshot off` on its command line. |
 | Tools | TJ's tools round-trip through `mcp_message` |
 | No stray spawning | `Agent` (listed as `Task`), `Workflow` and `SendFeedback` are absent from the tool list. A skill that runs in a subagent either runs on TJ's lane or is recorded in the plan as a gap. |
 | Errors | A failed control request and an unexpected exit each produce a `Report` |
@@ -928,6 +956,7 @@ Nothing opens the marketplace's pin pull requests today ([the pin gap](#34-live-
 | Open a subagent | `tj open <subagent>` shows the subagent live in the chosen ACP client, and a prompt there reaches only the subagent |
 | Notices | A subagent finishing and a pull-request event both reach Claude's screen through the monitor |
 | Known gap shown | After a merge, `tj status` marks a running Claude screen as behind the marketplace's pin, and the plan records the gap. The merge itself reaches that conversation only with option C. |
+| Resume after a pin moved | Your main conversation runs a turn on pin A and you close it. The pin moves to B. `tj claude --resume <id>` shows the conversation, and its first request's system prompt carries B's conventions and none of A's. The same holds for a conversation first started by plain `claude`, whose recorded prompt has no TJ text. |
 
 ### 6.8 Step 8: cutover to one `tj`
 

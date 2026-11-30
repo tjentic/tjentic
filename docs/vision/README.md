@@ -139,7 +139,7 @@ Two rules hold at every step:
 | Merges without a committed grant and a passed required check | Merging changes history every contributor shares |
 | Lets an agent pick a subagent's model | A lane must not depend on an agent remembering the rule |
 
-One temporary exception: notices reach Claude's own screen through TJ's `tj watch` monitor, which runs inside the client. It goes when TJ's own view replaces that screen ([Claude driver](../architecture/README.md#33-claude-driver)).
+One temporary exception: notices reach Claude's own screen through TJ's `tj watch` monitor, which runs inside the client. It goes when TJ's own view replaces that screen ([Claude driver](../architecture/README.md#33-claude-driver)). Whether to allow it is [decision D4](../architecture/README.md#decisions-before-building).
 
 ---
 
@@ -166,9 +166,9 @@ A publisher's rule wins on its own subject in every repository that selects it.
 - [ ] **Which document wins** when the vision, the core design and the plan disagree? (owner: Tommy) *Recommendation:* the order proposed in [where things are decided](#7-where-things-are-decided).
 - [ ] **One home for the principles.** (owner: Tommy) They are now in both `AGENTS.md` and this page. *Recommendation:* this page owns them, and `AGENTS.md` keeps only its link once TJ puts this page in front of every session.
 - [ ] **How TJ puts this page in front of every session.** (owner: Tommy) The sources cover publishers' standards, not a repository's own pages. *Recommendation:* a generic setting in `.tjentic/config.toml` that names pages TJ delivers with the standards, not a rule written for this repository alone.
-- [ ] **Where a repository names its plugins.** (owner: Tommy) The core design allows `.tjentic/config.toml` or the clients' own settings; this repository uses `.claude/settings.json` and `.codex/config.toml`. *Recommendation:* one home. The clients' own settings, so plain clients load the same plugins; TJ fails clearly when the two lists differ.
+- [ ] **Where a repository names its plugins.** (owner: Tommy) The core design allows `.tjentic/config.toml` or the clients' own settings; this repository uses `.claude/settings.json` and `.codex/config.toml`. *Recommendation:* one home. The clients' own settings, so plain clients load the same plugins; TJ fails clearly when the two lists differ. Written up as [decision D3](../architecture/README.md#decisions-before-building).
 - [ ] **Plugins you enabled in a client yourself.** (owner: Tommy) The sources don't say whether a TJ session still loads them. *Recommendation:* no. A TJ session loads only the repository's selection.
-- [ ] **How TJ decides when to delegate.** (owner: Tommy) The plan requires it; the core design doesn't yet say how. *Recommendation:* design it before the [Codex delegation step](../architecture/README.md#65-step-5-delegation-on-codex-and-tj-open), with the 29 Nov 2026 failure as its acceptance case.
+- [ ] **How TJ decides when to delegate.** (owner: Tommy) The plan requires it; the core design doesn't yet say how. *Recommendation:* design it before the [Codex delegation step](../architecture/README.md#65-step-5-delegation-on-codex-and-tj-open), with the 29 Nov 2026 failure as its acceptance case. Written up as [decision D6](../architecture/README.md#decisions-before-building), with who assesses the lane as [D2](../architecture/README.md#decisions-before-building).
 - [ ] **Codex's feedback command.** (owner: Tommy) The core design removes only Claude's `SendFeedback`. *Recommendation:* remove Codex's equivalent too, or record the gap.
 - [ ] **The clients' own memory features.** (owner: Tommy) *Recommendation:* TJ launches each client with its memory switched off where the client offers a switch, and the plan records a gap where it doesn't.
 - [ ] **Plain `claude` and `codex`.** (owner: Tommy) TJ Agents kept them as native entry points. *Recommendation:* they keep working, unmanaged, with none of TJ's guarantees.

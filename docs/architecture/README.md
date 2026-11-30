@@ -151,11 +151,11 @@ TJ is several ordinary programs (processes) on your machine. Each one has one jo
 | Process | Started by | Runs until | Owns |
 | --- | --- | --- | --- |
 | `tj codex` or `tj claude` (a **session process**) | You, in a terminal tab | You close the tab or end the session | One session: its driver, its clients, the Codex relay and the answers to TJ's tools |
-| `tj runtime` (the **background runtime**) | The first session process, when none is running | No session is open and no pull-request wait remains | The marketplace feed, plugin copies, pull-request waits and messages between sessions |
+| `tj runtime` (the **background runtime**) | The first session process, when none is running ([its lifecycle](#starting-and-stopping-the-runtime)) | No session is open and no pull-request wait remains | The marketplace feed, plugin copies, pull-request waits, messages between sessions, and ending the clients of a session that was killed outright |
 | `tj mcp` | Claude's own screen, or a Codex app-server resuming an older thread | Its client ends | A small bridge serving TJ's tools over MCP and forwarding each call to the session process |
 | `tj acp` | The ACP client `tj open` starts | You close that view | One headless Claude subagent, shown to the ACP client |
 | `tj watch` (the monitor) | Claude's own screen, as a plugin monitor | The screen closes | Notices into Claude's screen, until TJ's view replaces it |
-| Claude Code and Codex | The session process, each in a process group of its own | Their session process ends | Unchanged client behaviour |
+| Claude Code and Codex | The session process, each in a process group of its own, the interactive one holding the terminal ([ending a session](#the-terminal-process-groups-and-ending-a-session)) | Their session process ends | Unchanged client behaviour |
 
 Each tab is its own session, and sessions of either client can run side by side, sharing one `tj runtime`. That is how sessions message each other. The two diagrams below show one session each.
 
@@ -247,7 +247,41 @@ flowchart TB
 
 Every TJ process reads and writes one SQLite database, `workflows.sqlite3` ([store](#25-store)).
 
-A **process group** (a job object on Windows) is how the operating system ends a program together with every program it started. TJ puts each client in its own group, so closing a session never leaves an orphaned app-server or subagent running.
+### Starting and stopping the runtime
+
+Every session needs the one runtime, and any session may be the first to start, so the runtime's life has rules:
+
+| Concern | Design |
+| --- | --- |
+| Where it listens | Linux: `$XDG_RUNTIME_DIR/tjentic/runtime.sock`. That folder belongs to you alone (mode 0700) and is emptied when you log out, and the path stays well under the 108 bytes a socket path may have. Windows: a named pipe whose name includes your user ID. |
+| Only one runs | Before it touches the socket, the runtime takes an exclusive lock on `runtime.lock` beside it, with the standard library's `File::try_lock` (stable since Rust 1.89; TJ's toolchain is 1.95), so no crate is needed. The operating system drops the lock when the process ends, even when it is killed outright, so a lock is never stale. A runtime that finds the lock taken exits at once, successfully. |
+| Starting | A session connects to the socket. If nothing answers, it starts `tj runtime` and retries for up to 5 seconds, waiting 50 ms and doubling. Two sessions starting at once both start a runtime; one wins the lock, the other exits, and both sessions connect to the winner. |
+| A stale socket | A runtime that crashed leaves its socket file behind on Linux, and connecting to it is refused. Only the runtime holding the lock removes and re-creates the file, so no session ever deletes a live runtime's socket. A Windows pipe disappears with its process. |
+| Version handshake | The first message each way carries a protocol number, raised on any incompatible change, and the `tj` build (version and commit). The same build carries on. On a different build, the runtime checks whether its own executable file has been replaced since it started, by file identity with the `file-id` crate TJ already uses. If it has, `tj` was upgraded: the runtime tells every session it is retiring, finishes its current store write, releases the lock and exits, and the new session starts the new runtime. If it hasn't, the runtime stays. Either way a session whose protocol number doesn't match runs without a runtime, keeps its conversation, and shows in `tj status` that it needs a restart for updates. |
+| Detaching | The runtime must outlive the tab that started it. Linux: it starts in a new session (`setsid`, `process-wrap`'s `ProcessSession`), with no controlling terminal, its standard input and output on `/dev/null` and its log in `$XDG_STATE_HOME/tjentic/runtime.log`, so closing the tab, which signals the tab's own session, doesn't reach it. Windows: it starts with `DETACHED_PROCESS`, `CREATE_NEW_PROCESS_GROUP` and `CREATE_BREAKAWAY_FROM_JOB`, and is never put in a session's job object. Whether a Windows Terminal tab's job allows that breakaway is checked in step 2c; if it doesn't, the plan records the gap. |
+| Ending | It exits 30 seconds after the last session leaves when no pull-request wait remains, so a quick restart reuses it. |
+
+### The terminal, process groups and ending a session
+
+A **process group** is a set of processes the operating system can signal together. On Windows the nearest thing is a **job object**. A tab's **foreground** group is the one allowed to read the terminal.
+
+**Interactive clients.** A program outside the foreground group is stopped by the operating system as soon as it reads the terminal. Codex's terminal, started in a group of its own without the foreground, stayed stopped (state `T`) for 8 seconds; given the foreground, it ran ✔. So for Codex's terminal and Claude's screen, TJ on Linux:
+
+1. Saves the terminal's settings, then starts the client in a process group of its own and hands it the foreground (`tcsetpgrp`, through the `nix` crate, which `process-wrap` already uses, so TJ itself needs no `unsafe`). TJ ignores the `SIGTTOU` signal while it does this, because handing over and taking back the foreground from outside it would otherwise stop TJ.
+2. Never reads the terminal while the client runs. The client puts the terminal in raw mode, so Ctrl+C reaches the client as a key, not as a signal to TJ.
+3. When the client exits, takes the foreground back and restores the saved settings, so a client that crashed in raw mode doesn't leave the tab unusable.
+
+On Windows there is no foreground group: the client shares the console, TJ doesn't read console input while it runs, and TJ ignores console Ctrl+C events.
+
+**Other children,** the app-server, headless Claude and each subagent, get a group of their own on Linux and join the session's job object on Windows. They read and write pipes, never the terminal.
+
+**What "ending" means.** A group is ended only when something signals it, and a process killed outright can't. A child group outlived its parent killed with `SIGKILL` in a test ✔. So:
+
+| Case | Linux | Windows |
+| --- | --- | --- |
+| The session ends normally: the client exits, you end the session, or the tab closes and sends `SIGHUP` | TJ sends `SIGTERM` to each child group, waits 5 seconds, then sends `SIGKILL` to the group | TJ closes the job object. It is created with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` (`process-wrap`'s `JobObject` with `KillOnDrop`), so every process in it ends at once |
+| TJ is killed outright | Each direct child gets `SIGTERM` from the kernel (`PR_SET_PDEATHSIG`, `process-wrap`'s `PropagateThreadDeath`). Grandchildren aren't signalled by that, so the runtime, which sees the session's socket close, ends every group the store recorded for that session. It first checks each group leader's start time, so a process ID the system has reused is never signalled. If the runtime is gone too, the next `tj` to start does the same sweep. | The kernel closes TJ's handle to the job when TJ dies, however it dies, and kill-on-close ends every process in it |
+| A grandchild leaves its group, for example by calling `setsid` | Not ended: it is out of TJ's reach. A cgroup, through systemd's user scope, would reach it on Linux systems that have one; the plan records the gap | Can't happen: TJ's job doesn't allow breakaway |
 
 ---
 
@@ -348,7 +382,13 @@ stateDiagram-v2
 
 The port traits below are sketches for reading, not final code. Rust allows `async fn` in a trait, and generics pick the implementation at compile time.
 
-Both the session process and the runtime run tokio's single-threaded runtime, so TJ's own futures never cross threads and its domain needs no `Send` bounds or `Arc<Mutex<…>>`. Where a library such as `rmcp` asks for `Send`, its adapter meets that at the edge.
+Both the session process and the runtime run tokio's single-threaded runtime, so TJ's own futures never cross threads and its domain needs no `Send` bounds or `Arc<Mutex<…>>`. Where a library such as `rmcp` asks for `Send`, its adapter meets that at the edge. Three rules keep that one thread responsive and correct:
+
+| Rule | How |
+| --- | --- |
+| Tasks stay on the one thread | TJ's own tasks start with `tokio::task::spawn_local` inside a `LocalSet`, so they need no `Send`. A tool call that takes long, such as `wait_agent` or a merge waiting for its checks, runs as its own task, so the session keeps reading the client while it waits. |
+| `select!` loses nothing | The session loop waits on several things at once with `tokio::select!`, which drops every branch that didn't finish. So each branch must be cancel-safe: dropping it must lose nothing. Each driver reads its client in a task of its own that owns the reader, decodes whole messages and sends each finished `Event` into a channel; `Driver::next` only receives from that channel, which tokio documents as cancel-safe. The runtime connection works the same way. Writes, such as an answer or a reload, are never `select!` branches, because a dropped write could send half a message. |
+| Blocking work stays off the loop | Diesel's SQLite calls block. Each process has one store thread that owns its one connection; async code sends it a job and awaits the reply. `gh` and the clients are child processes, which `tokio::process` awaits without blocking. |
 
 Domain values and their transitions are plain synchronous Rust. A use case in `service.rs` is `async` only because it awaits a port; it does no I/O itself.
 
@@ -722,6 +762,7 @@ Each check ran on 29 or 30 Nov 2026 against the installed Claude Code 2.1.332 an
 | Claude reload | `reload_plugins` answered with `error_count: 0`; the next request listed the changed and the new skill, and the skill's body was new. |
 | Claude control | `set_model`, `apply_flag_settings` with `effortLevel`, and `interrupt` each took effect on the next request. |
 | Claude interactive | No skill reload without `/reload-plugins`; `--permission-prompt-tool` unused; channels unavailable; the subagent view's message box reached only the subagent. |
+| Foreground and ending | 30 Nov 2026, in `tmux`. A small Python starter put `codex --no-alt-screen` in a process group of its own: without `tcsetpgrp` its state stayed `T` (stopped) for 8 seconds; with it, `S` (running). A parent that started `sleep` in a group of its own was killed with `SIGKILL`; the `sleep` kept running, adopted by another process, until its group was signalled. |
 | Permission prompts | 30 Nov 2026, the loopback model asking for `touch <file>`. Headless Claude with `--permission-prompt-tool stdio` sent `can_use_tool` for `Bash`; a deny answer reached the model as an error result and no file appeared; an allow answer ran it. `echo hi` ran without asking. With `--permission-prompts none` the call was refused with "this session has no approval surface" and no request reached TJ. A Codex thread started with `approvalPolicy: "untrusted"` and `sandbox: "read-only"` sent `item/commandExecution/requestApproval` to the connection that started it; `decline` left no file and the turn completed. |
 
 </details>

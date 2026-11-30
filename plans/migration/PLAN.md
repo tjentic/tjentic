@@ -48,6 +48,7 @@ Carry forward the Codex `--remote` acceptance case, which passed on Windows and 
 - Codex can't approve a native `spawnAgent` before the child starts.
 - Codex fixes dynamic tools at thread start. Attaching the terminal to a TJ-started thread before its first turn fails with "no rollout found" ✔; a `thread/inject_items` right after `thread/start` works around it ✔, and the relay makes it unnecessary. A thread TJ starts can't be marked as a child, so it doesn't appear in the terminal's own subagent cycle ✔; `tj open` gives it a view of its own. `thread/resume` takes no tools, but a thread keeps those it started with ✔; a thread TJ didn't start with its tools gets them through `tj mcp`.
 - The app-server is experimental. Generate TJ's types from the pinned version's schema and rerun native CI on every client upgrade. CI still pins Claude 2.1.296.
+- On Linux, a process that leaves its process group with `setsid` is out of TJ's reach when its session ends; only a cgroup would reach it ([core design](../../docs/architecture/README.md#the-terminal-process-groups-and-ending-a-session)).
 - Codex has no per-session way to install a plugin: `plugin/install` writes the user's global `config.toml` ✔. TJ writes the plugin folder itself and enables plugins per thread ✔, which relies on Codex's undocumented folder layout; native CI checks it on every Codex upgrade.
 
 ### Core rebuild

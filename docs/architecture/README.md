@@ -1055,7 +1055,7 @@ The default policy, in order:
 | Cost | Answer |
 | --- | --- |
 | TJ must speak the terminal's WebSocket transport | `tokio-tungstenite`; checked with a working relay ✔ |
-| A protocol change can break the relay | The relay reads only `thread/start` and TJ's tool calls, typed from the pinned schema. Native CI runs on every client upgrade. |
+| A protocol change can break the relay | The relay reads only `thread/start`, `thread/resume`, `thread/fork`, the collaboration mode on `turn/start` and `thread/settings/update`, and TJ's tool calls, typed from the pinned schema. Native CI runs on every client upgrade. |
 | Windows | Whether Codex's `unix://` works on Windows is unchecked ([Codex on Windows](#7-open-questions)) |
 | Socket paths | Codex maps every `unix://` path to a link under `/tmp/codex-daemon-<uid>/` ✔; TJ creates the relay socket itself and gives the app-server a short path |
 

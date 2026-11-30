@@ -14,3 +14,6 @@ enabled = true
 
 [plugins."rust@tjentic"]
 enabled = true
+
+[plugins."documentation@tjentic"]
+enabled = true

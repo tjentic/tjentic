@@ -2,6 +2,8 @@
 
 Keep shared contributor instructions here. The root `CLAUDE.md` imports this file with `@AGENTS.md`.
 
+Read the [vision](docs/vision/README.md) first. It says what TJentic is, who it's for, who owns what and what TJ never does.
+
 ## Principles
 
 These come from the maintainer and govern every change. Where TJentic doesn't meet one yet, the gap and its next step belong in the [plan](plans/migration/PLAN.md).

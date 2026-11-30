@@ -364,7 +364,7 @@ On Windows there is no foreground group: the client shares the console, TJ doesn
 | --- | --- | --- |
 | The session ends normally: the client exits, you end the session, or the tab closes and sends `SIGHUP` | TJ sends `SIGTERM` to each child group, waits 5 seconds, then sends `SIGKILL` to the group | TJ closes the job object. It is created with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` (`process-wrap`'s `JobObject` with `KillOnDrop`), so every process in it ends at once |
 | TJ is killed outright | Each direct child gets `SIGTERM` from the kernel (`PR_SET_PDEATHSIG`, `process-wrap`'s `PropagateThreadDeath`). The signal follows the thread that started the child, so TJ starts children only from its one runtime thread, never from `spawn_blocking`. Grandchildren aren't signalled by that, so the runtime, which sees the session's socket close, ends every group the store recorded for that session. It first checks each group leader's start time, so a process ID the system has reused is never signalled. If the runtime is gone too, the next `tj` to start does the same sweep. | The kernel closes TJ's handle to the job when TJ dies, however it dies, and kill-on-close ends every process in it |
-| A grandchild leaves its group, for example by calling `setsid` | Not ended: it is out of TJ's reach. A cgroup, through systemd's user scope, would reach it on Linux systems that have one; the plan records the gap | Can't happen: TJ's job doesn't allow breakaway |
+| A grandchild leaves its group, for example by calling `setsid`, as each of Claude's background shells does ✔ | A group signal misses it. `SIGTERM` comes first in every case above, and Claude ends its own shells on it ✔. Before a `SIGKILL`, TJ lists the child's descendants by parent ID through the process table, and afterwards ends each one still alive, checking its start time. One whose parent was already gone before TJ looked is out of reach; a cgroup, through systemd's user scope, would reach it on Linux systems that have one, and the plan records the gap | Can't happen: TJ's job doesn't allow breakaway |
 
 ---
 
@@ -824,7 +824,13 @@ The first three rows held for the `--append-system-prompt` flag, for `initialize
 
 A skill can also run in a subagent of its own. The [headless Claude step](#66-step-6-claude-driver-headless) checks whether TJ can set that subagent's lane; if it can't, the plan records the gap.
 
-**Live updates.** When a pin moves, the driver waits for the current turn to end, ends the headless process and starts a new one with `--resume <session>`, the new revisions' `--plugin-dir` folders and the new conventions in `appendSystemPrompt`. With `--system-prompt-snapshot off`, the next request carried the new text and none of the old, also after a later `/compact` ✔. Each revision has its own folder, which is never changed, so nothing races a busy session. Old folders go once no session's `loaded` row names them, as for Codex.
+**Live updates.** When a pin moves, the driver waits for the current turn to end, ends the headless process and starts a new one with `--resume <session>`, the new revisions' `--plugin-dir` folders and the new conventions in `appendSystemPrompt`. It ends the process like this:
+
+1. It waits for the turn's `result`. Signalling mid-turn loses the reply, while closing standard input mid-turn lets the turn finish (third review).
+2. It closes standard input. Claude exits then, unless one of its background shells is running: with one, it was still running 10 seconds later ✔.
+3. After 2 seconds it sends `SIGTERM` to the process group. Claude's background shells each run in a session of their own, so the signal misses them, but Claude ends them itself on `SIGTERM` and exited within 0.2 seconds ✔. On `SIGKILL` it can't, and its shells survived ✔, so TJ never starts with `SIGKILL` ([ending a session](#the-terminal-process-groups-and-ending-a-session)).
+
+So a reload stops Claude's background shells, and the resumed conversation is told they stopped (third review). Work that must outlive a reload runs through TJ's process tool, whose processes belong to the `tj` session process rather than to Claude. With `--system-prompt-snapshot off`, the next request carried the new text and none of the old, also after a later `/compact` ✔. Each revision has its own folder, which is never changed, so nothing races a busy session. Old folders go once no session's `loaded` row names them, as for Codex.
 
 `reload_plugins` would reload skills without a restart: its reply lists the loaded plugins with an `error_count`, and the next request carried the changed skill description and the new skill ✔. But it can't change the system prompt, and Claude can't unload a plugin directory, so a second revision would load beside the first ✔. TJ doesn't use it.
 
@@ -1272,6 +1278,7 @@ Process groups on `process-wrap`, ending a session's children, the runtime's rea
 | --- | --- | --- |
 | Normal end | Ending a session process ends a dummy client and its grandchildren within 6 seconds | Integration, dummy processes |
 | Killed outright | After `kill -9` of the session process, the runtime ends the dummy client's group, grandchildren included, within 6 seconds. With the runtime killed too, the next `tj-listener` start ends it. | Integration, dummy processes |
+| A descendant in its own session | A dummy client starts a grandchild with `setsid`. If the dummy ends it on `SIGTERM`, as Claude does, ending the session leaves nothing; if it ignores `SIGTERM`, TJ ends the grandchild by its recorded process ID after the group's `SIGKILL` | Integration, dummy processes |
 | A reused process ID | A recorded group whose leader's start time differs from the record is not signalled | Unit, start times as data |
 | Foreground | An interactive dummy that reads the terminal runs rather than stops, and after it exits the terminal is back with TJ and its settings restored, also when the dummy crashed in raw mode | Native, `tmux`, Linux |
 | Windows end | Killing the session process ends the dummy and its grandchildren through the job object | Integration, Windows CI |
@@ -1392,6 +1399,7 @@ TJ's pin pull request and its merge under the marketplace's own `.tjentic/config
 | --- | --- | --- |
 | Standards once | `appendSystemPrompt` carries each selected publisher's text once, and none in an unselected control | Native |
 | A merge reaches a running headless session | The step 4a pin-move case and the step 4b merge case pass for an open headless Claude session, through a resume in a new process | Native |
+| Reload with a background shell | A headless session runs `sleep 600` with Claude's Bash in the background. On a pin move, the reload waits for the turn's `result`, the old process and the shell are gone within 3 seconds of standard input closing, the resumed conversation's first request carries the new conventions, and a dummy started with TJ's process tool is still running | Native |
 | Resume after a pin moved | A subagent runs a turn on pin A and is closed. The pin moves to B. After `resume_agent`, its first request's system prompt carries B's conventions and none of A's. Every Claude process TJ starts has `--system-prompt-snapshot off` on its command line. | Native |
 | Compaction | After `/compact` and after an automatic compaction, the first request's system prompt still carries the conventions once, and a reload never puts them in a user message | Native |
 | Tools | TJ's tools round-trip through `mcp_message` | Native |

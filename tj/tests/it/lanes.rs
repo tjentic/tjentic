@@ -238,3 +238,66 @@ fn an_empty_or_relative_settings_variable_falls_back_to_the_folder_under_home() 
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_settings_file_linked_to_a_missing_file_is_refused_by_name() {
+    let profile = Profile::new();
+    let directory = profile.folder().join("tjentic");
+    fs::create_dir_all(&directory).unwrap();
+    let file = directory.join("config.toml");
+    std::os::unix::fs::symlink(directory.join("missing.toml"), &file).unwrap();
+
+    let output = profile.run(profile.folder());
+
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{error}");
+    assert!(output.stdout.is_empty(), "{error}");
+    assert!(
+        error.contains(&format!("cannot read {}", file.display())),
+        "{error}"
+    );
+}
+
+#[test]
+fn control_characters_from_the_file_never_reach_the_terminal() {
+    for text in [
+        // An unknown key, which the TOML library quotes as it decodes it.
+        "[lanes.codex.L3]\n\"a\\u001b[2Jb\\u0007\\rc\\fd\\u007fe\\u009b31m\" = 1\n",
+        // Raw control characters, which the TOML library quotes in its excerpt of the file.
+        "[lanes.codex.L3]\nmodel = \"so\u{1b}[2Jl\u{7}\u{8}\"\n",
+    ] {
+        let profile = Profile::new();
+        let file = profile.write(SETTINGS, text);
+
+        let output = profile.run(profile.folder());
+
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(!output.status.success(), "{error}");
+        assert!(error.contains(&file.display().to_string()), "{error}");
+        assert!(
+            !error.chars().any(|c| c.is_control() && c != '\n'),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn the_help_says_which_file_is_read() {
+    let profile = Profile::new();
+
+    let output = profile
+        .command(profile.folder())
+        .arg("--help")
+        .output()
+        .unwrap();
+
+    let help = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{help}");
+    for part in [
+        "Only the [lanes] table of tjentic/config.toml",
+        "lanes.toml",
+    ] {
+        assert!(help.contains(part), "{part}: {help}");
+    }
+}

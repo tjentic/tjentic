@@ -1,45 +1,38 @@
-//! The `lanes` command: the lanes in force, as a table.
+//! The `lanes` command: each lane's model and effort after the `[lanes]` table of the user's
+//! `config.toml`, as a table.
 
 use std::io::Write;
 
 use anyhow::{Context, Result};
+use comfy_table::{Table, presets};
+use strum::VariantArray;
 use tj_listener::{
     config,
     domain::{client::Client, lane::Lane},
 };
 
-/// Print the model and effort of every lane on every client, after the user's overrides.
+/// Print the model and effort of every lane on every client, after the `[lanes]` table of the
+/// user's `config.toml`.
 pub(super) fn run() -> Result<()> {
     let variable = std::env::var_os(config::File::VARIABLE);
     let ladder = config::File::locate(variable, std::env::home_dir())?.ladder()?;
-    let mut rows = vec![["lane", "client", "model", "effort"].map(str::to_owned)];
-    for lane in Lane::ALL {
-        for client in Client::ALL {
+    let mut table = Table::new();
+    table
+        .load_style(presets::NOTHING)
+        .set_header(["lane", "client", "model", "effort"]);
+    for &lane in Lane::VARIANTS {
+        for &client in Client::VARIANTS {
             let setting = ladder.setting(lane, client);
-            rows.push(
-                [
-                    lane.name(),
-                    client.name(),
-                    setting.family().name(),
-                    setting.effort().as_str(),
-                ]
-                .map(str::to_owned),
-            );
+            table.add_row([
+                lane.to_string(),
+                client.to_string(),
+                setting.family().to_string(),
+                setting.effort().as_str().to_owned(),
+            ]);
         }
     }
-    // The last column needs no padding.
-    let [lane_width, client_width, model_width] = std::array::from_fn(|column| {
-        rows.iter()
-            .map(|row| row[column].chars().count())
-            .fold(0, usize::max)
-    });
-    let mut output = std::io::stdout().lock();
-    for [lane, client, model, effort] in &rows {
-        writeln!(
-            output,
-            "{lane:lane_width$}  {client:client_width$}  {model:model_width$}  {effort}"
-        )
-        .context("cannot print the lanes")?;
+    for column in table.column_iter_mut() {
+        column.set_padding((0, 2));
     }
-    Ok(())
+    writeln!(std::io::stdout().lock(), "{}", table.trim_fmt()).context("cannot print the lanes")
 }

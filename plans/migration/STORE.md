@@ -42,13 +42,13 @@ The Rust `tj-listener` binary now owns the session store, the legacy import and 
 
 | Operation | Single implementation |
 | --- | --- |
-| Schema and its upgrade, with a verified pre-upgrade copy, one upgrader at a time | `listener/src/sqlite.rs` (`Store::open`, schema 3 in `sqlite/003-sessions.sql`); `Store::snapshot` for previews |
+| Schema and its upgrade, with a verified pre-upgrade copy, one upgrader at a time | `tj/src/sqlite.rs` (`Store::open`, schema 3 in `sqlite/003-sessions.sql`); `Store::snapshot` for previews |
 | Record a launch, bind or take over its session, refuse a live duplicate | `Store::open_launch` (`tj-listener sessions open`), used by `tj claude`, `tj codex` and `tj recover --resume` |
 | Bind a new Codex thread once it exists; end a launch | `Store::bind_launch`, `Store::end_launch` |
 | Link a session to a tracker item; list links | `Store::link`, `Store::linked`, `Store::items` (`tj sessions …`) |
 | Claim, release and list worktrees | `Store::claim`, `Store::release`, `Store::claims` |
 | Import an Agent Store database | `Store::import_agent_store` (`tj sessions import`) |
-| List, search and resolve saved conversations | `listener/src/history/{claude,codex}.rs` and `tj-listener recover` |
+| List, search and resolve saved conversations | `tj/src/history/{claude,codex}.rs` and `tj-listener recover` |
 | Start the native host in the recorded directory | `tjentic.sessions.lease.lease`, then the host's launcher in `sessions/claude.py` and `sessions/codex.py` |
 
 The Python `Codex.search`, `Workspace` and raw `codex resume --no-daemon` path were removed with this change. Python's Codex app-server client remains for workflow turns and writer acquisition.
@@ -128,7 +128,7 @@ Both formats were rehearsed on disposable copies before any live cutover. The li
 - **Live Agent Store 0.2.1 and TJ workflow schema 2** (this machine, 28 November 2026, repeated on the reviewed build). `sessions import --dry-run` reported 20 sessions, 3 links and 3 references and left the workflow file byte-identical at schema 2. The import then added all 20, with identical host, id, directory and title, plus the 3 links. A second run added nothing and wrote its own backup. All 11 workflow tables, including the listener's waits and decision receipts, matched the pre-upgrade copy row for row. The legacy file's bytes were unchanged. `tj workflow status` read an existing item from the upgraded copy. The installed 0.0.0 listener refused the schema 3 copy, and restoring `workflows.sqlite3.v2.bak` let it open again.
 - **Agent Store 0.6.1 as written by the `e74cf48` binary.** The legacy CLI created a launch, a guarded registration, a claim, a resume to a second launch, two links and an ended Claude session. The import brought over both launches with their open markers, the claim under the new launch, the takeover receipt, the links with their roles and the ended state. The workflow rows were unchanged.
 
-Automated tests reproduce both formats (`listener/tests/it/import.rs`). No live database was changed by the rehearsal. During development, an unisolated smoke test briefly upgraded the live workflow database. It was reverted the same minute from a backup taken just before, and a dump comparison confirmed the result was identical. The test suite now isolates all state and profiles (`tests/conftest.py`). The cutover remains a decision for review.
+Automated tests reproduce both formats (`tj/tests/it/import.rs`). No live database was changed by the rehearsal. During development, an unisolated smoke test briefly upgraded the live workflow database. It was reverted the same minute from a backup taken just before, and a dump comparison confirmed the result was identical. The test suite now isolates all state and profiles (`tests/conftest.py`). The cutover remains a decision for review.
 
 ## Installed acceptance
 

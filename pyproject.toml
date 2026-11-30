@@ -14,7 +14,7 @@ build-backend = "setuptools.build_meta"
 
 [[tool.setuptools-rust.bins]]
 target = "tj-listener"
-path = "listener/Cargo.toml"
+path = "tj/Cargo.toml"
 
 [tool.setuptools.package-data]
 tjentic = ["py.typed", "workflows/*.sql", "watch/plugin/.claude-plugin/*.json", "watch/plugin/monitors/*.json"]
@@ -59,7 +59,7 @@ filterwarnings = ["error"]
 [tool.uv]
 cache-keys = [
     { file = "pyproject.toml" }, { file = "MANIFEST.in" },
-    { file = "listener/Cargo.toml" }, { file = "listener/Cargo.lock" },
-    { file = "listener/src/**/*.rs" }, { file = "listener/src/**/*.sql" },
+    { file = "tj/Cargo.toml" }, { file = "tj/Cargo.lock" },
+    { file = "tj/src/**/*.rs" }, { file = "tj/src/**/*.sql" },
     { file = "src/tjentic/workflows/*.sql" },
 ]

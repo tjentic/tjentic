@@ -109,7 +109,7 @@ flowchart TB
 | Scope | The core: the `tj` program, the Codex and Claude drivers, and the harness behind them |
 | Decided before this page | [Full control of Claude and Codex](../../plans/migration/PLAN.md#full-control-of-claude-and-codex) and [Core rebuild](../../plans/migration/PLAN.md#core-rebuild) |
 | Clients checked | Claude Code 2.1.332 and Codex 0.172.0, with throwaway profiles and a loopback model, 29 Nov 2026 (marked ✔) |
-| Standards followed | `rust-standards@9b78177` and `agent-standards@b6e4f5a` (this repository's pins today), `documentation-standards@67d98d4` |
+| Standards followed | `rust-standards@263f041`, including its `design-checklist` and `naming` conventions, `agent-standards@71f9b6e` and `documentation-standards@9574265`: the marketplace's pins on 30 Nov 2026 |
 
 ### In 30 seconds
 
@@ -258,7 +258,7 @@ Every session needs the one runtime, and any session may be the first to start, 
 | Starting | A session connects to the socket. If nothing answers, it starts `tj runtime` and retries for up to 5 seconds, waiting 50 ms and doubling. Two sessions starting at once both start a runtime; one wins the lock, the other exits, and both sessions connect to the winner. |
 | A stale socket | A runtime that crashed leaves its socket file behind on Linux, and connecting to it is refused. Only the runtime holding the lock removes and re-creates the file, so no session ever deletes a live runtime's socket. A Windows pipe disappears with its process. |
 | Version handshake | The first message each way carries a protocol number, raised on any incompatible change, and the `tj` build (version and commit). The same build carries on. On a different build, the runtime checks whether its own executable file has been replaced since it started, by file identity with the `file-id` crate TJ already uses. If it has, `tj` was upgraded: the runtime tells every session it is retiring, finishes its current store write, releases the lock and exits, and the new session starts the new runtime. If it hasn't, the runtime stays. Either way a session whose protocol number doesn't match runs without a runtime, keeps its conversation, and shows in `tj status` that it needs a restart for updates. |
-| Detaching | The runtime must outlive the tab that started it. Linux: it starts in a new session (`setsid`, `process-wrap`'s `ProcessSession`), with no controlling terminal, its standard input and output on `/dev/null` and its log in `$XDG_STATE_HOME/tjentic/runtime.log`, so closing the tab, which signals the tab's own session, doesn't reach it. Windows: it starts with `DETACHED_PROCESS`, `CREATE_NEW_PROCESS_GROUP` and `CREATE_BREAKAWAY_FROM_JOB`, and is never put in a session's job object. Whether a Windows Terminal tab's job allows that breakaway is checked in step 2c; if it doesn't, the plan records the gap. |
+| Detaching | The runtime must outlive the tab that started it. Linux: it starts in a new session (`setsid`, `process-wrap`'s `ProcessSession`), with no controlling terminal, its standard input and output on `/dev/null` and its log in `$XDG_STATE_HOME/tjentic/runtime.log`, so closing the tab, which signals the tab's own session, doesn't reach it. Windows: it starts with `DETACHED_PROCESS`, `CREATE_NEW_PROCESS_GROUP` and `CREATE_BREAKAWAY_FROM_JOB` (`process-wrap`'s `CreationFlags`), and is never put in a session's job object. Whether a Windows Terminal tab's job allows that breakaway is checked in step 2c; if it doesn't, the plan records the gap. |
 | Ending | It exits 30 seconds after the last session leaves when no pull-request wait remains, so a quick restart reuses it. |
 
 ### The terminal, process groups and ending a session
@@ -267,7 +267,7 @@ A **process group** is a set of processes the operating system can signal togeth
 
 **Interactive clients.** A program outside the foreground group is stopped by the operating system as soon as it reads the terminal. Codex's terminal, started in a group of its own without the foreground, stayed stopped (state `T`) for 8 seconds; given the foreground, it ran ✔. So for Codex's terminal and Claude's screen, TJ on Linux:
 
-1. Saves the terminal's settings, then starts the client in a process group of its own and hands it the foreground (`tcsetpgrp`, through the `nix` crate, which `process-wrap` already uses, so TJ itself needs no `unsafe`). TJ ignores the `SIGTTOU` signal while it does this, because handing over and taking back the foreground from outside it would otherwise stop TJ.
+1. Saves the terminal's settings, then starts the client in a process group of its own (the standard library's `process_group(0)`), hands it the foreground with `tcsetpgrp`, and sends the group `SIGCONT` in case the client read the terminal before the handoff and was stopped. TJ blocks the `SIGTTOU` signal on its own thread while it does this, because a process outside the foreground that changes the foreground is otherwise stopped. All of it goes through the `nix` crate's safe functions, which `process-wrap` depends on already, so TJ needs no `unsafe`.
 2. Never reads the terminal while the client runs. The client puts the terminal in raw mode, so Ctrl+C reaches the client as a key, not as a signal to TJ.
 3. When the client exits, takes the foreground back and restores the saved settings, so a client that crashed in raw mode doesn't leave the tab unusable.
 
@@ -280,7 +280,7 @@ On Windows there is no foreground group: the client shares the console, TJ doesn
 | Case | Linux | Windows |
 | --- | --- | --- |
 | The session ends normally: the client exits, you end the session, or the tab closes and sends `SIGHUP` | TJ sends `SIGTERM` to each child group, waits 5 seconds, then sends `SIGKILL` to the group | TJ closes the job object. It is created with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` (`process-wrap`'s `JobObject` with `KillOnDrop`), so every process in it ends at once |
-| TJ is killed outright | Each direct child gets `SIGTERM` from the kernel (`PR_SET_PDEATHSIG`, `process-wrap`'s `PropagateThreadDeath`). Grandchildren aren't signalled by that, so the runtime, which sees the session's socket close, ends every group the store recorded for that session. It first checks each group leader's start time, so a process ID the system has reused is never signalled. If the runtime is gone too, the next `tj` to start does the same sweep. | The kernel closes TJ's handle to the job when TJ dies, however it dies, and kill-on-close ends every process in it |
+| TJ is killed outright | Each direct child gets `SIGTERM` from the kernel (`PR_SET_PDEATHSIG`, `process-wrap`'s `PropagateThreadDeath`). The signal follows the thread that started the child, so TJ starts children only from its one runtime thread, never from `spawn_blocking`. Grandchildren aren't signalled by that, so the runtime, which sees the session's socket close, ends every group the store recorded for that session. It first checks each group leader's start time, so a process ID the system has reused is never signalled. If the runtime is gone too, the next `tj` to start does the same sweep. | The kernel closes TJ's handle to the job when TJ dies, however it dies, and kill-on-close ends every process in it |
 | A grandchild leaves its group, for example by calling `setsid` | Not ended: it is out of TJ's reach. A cgroup, through systemd's user scope, would reach it on Linux systems that have one; the plan records the gap | Can't happen: TJ's job doesn't allow breakaway |
 
 ---
@@ -289,7 +289,7 @@ On Windows there is no foreground group: the client shares the console, TJ doesn
 
 ### 2.1 Package layout
 
-The [Rust project layout standard](https://github.com/tjentic/rust-standards/blob/9b78177ffc0f7898dabef2f4817686fc1b65a6ec/standards/convention/project-layout.md) asks for one package unless a concrete reason splits it, and TJ has none yet. So TJ is one package.
+The [Rust project layout standard](https://github.com/tjentic/rust-standards/blob/263f0415132214dea3b9444e835e6e10d102e045/plugins/rust/skills/conventions/project-layout/SKILL.md) asks for one package unless a concrete reason splits it, and TJ has none yet. So TJ is one package.
 
 The generated Codex types ([Codex driver](#32-codex-driver)) are the likely exception. If they slow TJ's builds measurably, they move into a crate of their own, which the standard allows for compile time.
 
@@ -332,6 +332,7 @@ The layout follows the standard:
 | `sqlite` | Adapter | The Diesel store and its migrations | Listener, extended ([store](#25-store)) |
 | `history` | Adapter | Reading Claude and Codex transcripts for recovery | Listener, kept |
 | `processes` | Adapter | Process table and process groups | Listener, extended |
+| `marketplace` | Adapter | The marketplace manifest's wire types, converted into `plugin::Marketplace` | New, step 2a |
 | `revisions` | Adapter | Each pinned plugin revision's tree on disk, and the plugin directories TJ gives each session | New |
 | `workspace`, `worktree` | Adapter | A project's Git worktrees | Listener, kept |
 | `project`, `config` | Adapter | A project's checked-in plugin names, and your files under `~/.config/tjentic` | Listener's `project`, extended |
@@ -363,7 +364,7 @@ Each area is a module under `domain`, named for its concept. Types take the clea
 | `report` | `Report` | — | An error with its session, versions, command and output |
 | `item`, `tracker`, `forge`, `wait`, `owner`, `id`, `slug` | As today | As today | Tracker items, references and pull-request waits |
 
-A subagent's life is a state enum, as the [domain-design standard](https://github.com/tjentic/rust-standards/blob/9b78177ffc0f7898dabef2f4817686fc1b65a6ec/standards/convention/domain-design.md) asks. Each transition is a `&mut self` method on `Delegation` that returns an error when the move is not allowed, such as messaging a closed subagent. A crash is a state too, so it is recorded rather than lost.
+A subagent's life is a state enum, as the [domain-design standard](https://github.com/tjentic/rust-standards/blob/263f0415132214dea3b9444e835e6e10d102e045/plugins/rust/skills/conventions/domain-design/SKILL.md) asks. Each transition is a `&mut self` method on `Delegation` that returns an error when the move is not allowed, such as messaging a closed subagent. A crash is a state too, so it is recorded rather than lost.
 
 ```mermaid
 stateDiagram-v2
@@ -444,7 +445,7 @@ TJ's pin pull request ([live updates](#34-live-updates-and-pins)) is an `Update`
 
 ### 2.4 Dependencies
 
-Every general-purpose need is met by a maintained crate or an established tool, as [dependency selection](https://github.com/tjentic/rust-standards/blob/9b78177ffc0f7898dabef2f4817686fc1b65a6ec/standards/convention/dependency-selection.md) requires. The facts below were read from crates.io on 29 Nov 2026. "Dependents" counts crates that depend on it directly.
+Every general-purpose need is met by a maintained crate or an established tool, as [dependency selection](https://github.com/tjentic/rust-standards/blob/263f0415132214dea3b9444e835e6e10d102e045/plugins/rust/skills/conventions/dependency-selection/SKILL.md) requires. The facts below were read from crates.io on 29 Nov 2026. "Dependents" counts crates that depend on it directly.
 
 | Need | Choice | Compared | Observed |
 | --- | --- | --- | --- |
@@ -469,9 +470,106 @@ The listener's store stays. It uses one SQLite database, a busy timeout and imme
 | Change | Design |
 | --- | --- |
 | New tables | `reports`, `children` (each subagent and its state), `threads` (each conversation TJ drives, the tool set TJ gave it and the revision of conventions it last received), `loaded` (each session's revision of each plugin), `pins` (the marketplace commit TJ last read, and each plugin's pinned commit in it), and `messages` with `receipts` |
-| Who migrates | Today the listener applies Python's `schema.sql` and its own numbered files under SQLite's `user_version` ([store record](../../plans/migration/STORE.md#diesel)). At cutover `tj` becomes the only runner: Python's files move into `tj/` and the `user_version` chain continues, as the [Diesel migrations convention](https://github.com/tjentic/rust-standards/blob/9b78177ffc0f7898dabef2f4817686fc1b65a6ec/plugins/diesel/standards/convention/migrations.md) asks when another runner already owns the history. |
+| Who migrates | Today the listener applies Python's `schema.sql` and its own numbered files under SQLite's `user_version` ([store record](../../plans/migration/STORE.md#diesel)). At cutover `tj` becomes the only runner: Python's files move into `tj/` and the `user_version` chain continues, as the [Diesel migrations convention](https://github.com/tjentic/rust-standards/blob/263f0415132214dea3b9444e835e6e10d102e045/plugins/diesel/skills/conventions/migrations/SKILL.md) asks when another runner already owns the history. |
 | Two processes starting at once | A process migrates inside an immediate transaction. If that fails because another process applied the same migration a moment earlier, it runs the migrations again and carries on, as the Diesel migrations convention asks. |
 | Delivery | A new revision or a message is a row. A session records a receipt when its driver has delivered it, and a reconnecting session receives only rows without its receipt. The listener's pull-request waits already work this way. Delivery is at least once: a crash between delivering and recording the receipt can repeat one notice, which is harmless, and nothing is lost. |
+
+### 2.6 Design checklist for steps 2 and 3
+
+The [Rust design checklist](https://github.com/tjentic/rust-standards/blob/263f0415132214dea3b9444e835e6e10d102e045/plugins/rust/skills/conventions/design-checklist/SKILL.md) lists what a design decides before any code. These are its answers for steps 2 and 3, the first code you write. Each later step adds its answers here before it starts. The names are proposals that follow the [naming convention](https://github.com/tjentic/rust-standards/blob/263f0415132214dea3b9444e835e6e10d102e045/plugins/rust/skills/conventions/naming/SKILL.md).
+
+**Structure**
+
+| Decision | Answer |
+| --- | --- |
+| Crates | One package, `tj` ([package layout](#21-package-layout)). The generated Codex types move to a crate of their own only if the `typify` spike shows they slow builds measurably. |
+| Modules | **2a:** `domain::client`, `domain::lane`, `domain::plugin`, and three adapters: `marketplace` (the manifest's wire types), `project` (a repository's selection) and `config` (the `[lanes]` table). **2b:** `domain::standards`, `domain::report`, `domain::message`, and their tables in `sqlite`. **2c:** `ipc`, and `processes` grows process groups; `runtime` is a `cli` command built from them. **3:** `codex`, with `codex::protocol` (generated) and `codex::relay`; `domain::session` gains `Driver`, `Thread` and `Event`, and `domain::tool` arrives. No `shared` or `common` module. |
+| Visibility | As in [modules of `tj`](#22-modules-of-tj): `pub` only for what `main.rs` and `tests/it` use, everything else `pub(crate)` or private, nothing re-exported. |
+| Wiring | `main` reads the arguments, the environment (`XDG_*`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`), your `~/.config/tjentic/config.toml`, the clock, and the build's version and commit. It builds the store, `processes`, the runtime connection and the command's driver, and passes them to `session::service::run` as generic parameters. |
+| Names | Each new type takes its context from its module: `lane::Setting`, `plugin::Name`, `message::Body`, `codex::Driver`. Row types in `sqlite` keep the listener's `Row` suffix, because it says which of two representations of one concept a type is. |
+
+**Values.** Each value with a rule has a private field and one fallible constructor, so the rule is checked once.
+
+| Value | Rule | Built by | Error |
+| --- | --- | --- | --- |
+| `lane::Lane` | One of `L1` to `L6`. An enum, not a newtype. | `Lane::parse(&str)` | `UnknownLane { name }` |
+| `client::Model` | Not empty, no whitespace | `Model::new(String)` | `ModelError { Empty, Whitespace }` |
+| `client::Effort` | A non-empty lowercase word. Codex's schema leaves effort open, "a non-empty reasoning effort value advertised by the model" ✔, so it is a checked string, not an enum. | `Effort::new(String)` | `EffortError { Empty, Invalid { effort } }` |
+| `lane::Ladder` | A `Setting` for every lane on both clients. The defaults come from a `match` over `Lane`, so the compiler checks that none is missing. | `Ladder::default()`, then `ladder.with_overrides(&table)` | `OverrideError { Lane(UnknownLane), Model(ModelError), Effort(EffortError) }`, each with the file |
+| `plugin::Name` | Lowercase letters, digits and `-`, not empty | `Name::parse(&str)`; `Name::parse_qualified("rust@tjentic")` also refuses any other marketplace | `NameError { Empty, Invalid { name }, OtherMarketplace { name, marketplace } }` |
+| `forge::Oid` (kept) | 40 hexadecimal characters | `Oid::parse` | The listener's |
+| `plugin::Selection` | The names one repository selects, each with the file that named it, no duplicates | `Selection::new(entries)`, which keeps the first file for a repeated name | None: it can't fail |
+| `standards::Conventions` | Each convention once, ordered by plugin and name, and no task text | `Conventions::new(sources)` | None |
+| `message::Body` | Not empty | `Body::new(String)` | `EmptyBody` |
+| `ipc::SocketPath` (2c) | Shorter than the platform's limit: 108 bytes on Linux, including the closing zero byte | `SocketPath::new(PathBuf)` | `PathTooLong { path, limit }` |
+| `session::Group` (2c) | A process group's leader and the leader's start time | `Group::new(leader, started)` | None |
+
+**Entities.** Each has private fields read through getters, and an ID typed by the entity, so two kinds of ID can't be swapped.
+
+| Entity | ID | Why that form |
+| --- | --- | --- |
+| `delegation::Child` | `TypedUuid<Child>` | TJ assigns it in `delegate`, before the client has a thread, so it can be stored and shown at once |
+| `session::Thread` | `TypedUuid<Thread>` | The client assigns it: Codex thread IDs are UUIDv7 ✔ and Claude's `--session-id` must be a UUID ✔. A thread ID that isn't one is refused at the adapter's edge. |
+| `message::Message` | `TypedUuid<Message>` | The sender assigns it before sending, so sending again is the same message, not a second one |
+| `report::Report` | `Id<Report>` | The store assigns it as SQLite's row number, so `tj report 12` stays short |
+
+**Aggregates, state and behaviour**
+
+| Decision | Answer |
+| --- | --- |
+| Aggregates | `delegation::Delegation` is the one new root. It owns its `Child` values, holds its session and each child's `Thread` by ID, and every change is a `&mut self` method returning a `Result`. Its rules: a child's ID is unique, a closed child takes no message, and a child can't delegate. `plugin::Marketplace` is read whole and never changed, so it is a value, not an aggregate. |
+| State | `child::State` is `Running { waiting: Vec<permission::Prompt> }`, `Idle`, `Closed` or `Failed { report: Id<Report> }`, with the moves in the [state diagram](#23-domain-model). `waiting` is a list because Codex can ask about two commands of one turn at once. |
+| Behaviour | Each operation has a receiver: `Lane::parse`, `ladder.setting(lane, client)`, `marketplace.resolve(&selection)`, `Conventions::new`, `delivered.is_behind(&revision)`, `group.matches(started)`, `delegation.close(child)`. No new free functions and no new extension traits. |
+| Events | `Delegation` raises `delegation::Event`: `Finished`, `Failed` or `Waiting` (a permission prompt). The parent's conversation reacts with a notice, so the store's `save` writes each event into `messages` in the same transaction. Nothing else raises one: nobody reacts when a report is recorded, a lane is assessed or a row is delivered; commands read those. |
+
+**Boundaries**
+
+| Decision | Answer |
+| --- | --- |
+| Ports | `session::ports::Driver` (two real clients), `session::ports::Processes` (the process table, kept), and `plugin::ports::Feed`, `Pins` and `Revisions` (GitHub and disk). No port exists only to be mocked. The clock and the build's version are read in `main` and passed in. |
+| Wire and row types | `marketplace`'s `Manifest` and `Entry` convert into `plugin::Marketplace` with `TryFrom`, refusing a short pin or an unknown source kind. `project` reads `.tjentic/config.toml`, `.git/tjentic/config.toml` and the clients' settings into `plugin::Selection`. `codex::protocol` is generated, and `codex` converts it into `session::Event`, `tool::Call` and `permission::Prompt`. `ipc` frames are JSON lines it owns. `sqlite` has a row type per table. No domain type derives a serde or Diesel trait. |
+| Storage | Diesel, as selected. Each operation owns its one transaction: recording a report is one insert; sending a message inserts it with `on_conflict(id).do_nothing()` and then compares bodies, so a resend is harmless and a different body under one ID is a conflict; delivering inserts a receipt; a reconnecting session reads messages with no receipt of its own. Failures map to not found, conflict (a unique or foreign-key violation) and unavailable. Migrations continue the listener's `user_version` chain. `Message::restore` runs `Body::new`; `Report::restore` has no rule to check and returns `Self`. |
+
+**Errors.** One enum per fallible operation, beside it. A lower error crosses a layer inside a variant that names what failed, with the cause as its `#[source]`, added with `map_err` rather than a blanket `#[from]`.
+
+| Operation | Error and its variants |
+| --- | --- |
+| Reading `[lanes]` | `config::LanesError { Read { path, source }, Parse { path, source }, Override { path, source: OverrideError } }` |
+| Reading a selection | `project::SelectionError { Read { path, source }, Parse { path, source }, Name { path, source: NameError } }` |
+| Reading the manifest | `marketplace::ReadError { Parse(source), Pin { plugin, source }, Source { plugin, kind } }` |
+| Resolving a selection | `plugin::ResolveError { Unknown { plugin, named_in }, UnknownDependency { plugin, dependency } }` |
+| Building conventions | `revisions::ReadError { Missing { plugin, revision }, Read { path, source }, NotUtf8 { path } }`; `Conventions::new` itself can't fail |
+| Recording a report | `report::RecordError { Unavailable(source) }` |
+| Sending a message | `message::SendError { Conflict { id }, Unavailable(source) }` |
+| Listening (2c) | `ipc::ListenError { Locked, PathTooLong(PathTooLong), Bind(source) }`; `Locked` is how a second runtime learns to exit |
+| Connecting (2c) | `ipc::ConnectError { Start(source), Timeout, Protocol { ours, theirs } }` |
+| Ending a group (2c) | `processes::EndError { Signal { group, source } }`; a group already gone is `Ok(Ended::Gone)`, not an error |
+| Opening a Codex session (3) | `session::OpenError { Spawn(source), Handshake(source), Refused { method, message }, Exited { status } }` |
+| Answering or reloading (3) | `AnswerError { Closed, Write(source) }`; `ReloadError { Refused { method, message }, Closed }` |
+
+**Panics.** Nothing a client, a file, GitHub or the store sends can panic TJ: each returns an error. Two states are treated as impossible, each with an `expect` saying why:
+
+- A child's standard input after TJ asked for a pipe: `expect("stdin was piped")`.
+- A report's row number below zero: `expect("SQLite assigns positive row numbers and TJ never sets one")`.
+
+A closed channel is not one of them. When the store thread or a reader task has ended, the caller gets `Unavailable` or `None`. The `typify` spike checks that the generated code has no panics on input.
+
+**Crates compared** for the needs steps 2 and 3 add, read from crates.io on 30 Nov 2026. The others are in [dependencies](#24-dependencies).
+
+| Need | Compared | Chosen and why |
+| --- | --- | --- |
+| A lock only one runtime can hold | The standard library's `File::try_lock` (stable since 1.89); `fs4` 1.1.0 (485 dependents, updated Apr 2026); `fd-lock` 4.0.4 (180, Mar 2025); `fs2` 0.4.3 (1,578, no release since 2018) | The standard library. It makes the same system calls the crates wrap (`flock` on Unix, `LockFileEx` on Windows), nothing is written by hand, and it is maintained with the compiler. |
+| The terminal's foreground and signals | `nix` 0.32.0 (4,240 dependents, updated 17 Nov 2026); `rustix` 1.1.6 (2,494, 27 Oct 2026) | `nix`. `process-wrap` already depends on it, and its `tcsetpgrp`, `pthread_sigmask`, `killpg` and `tcsetattr` are safe functions. `rustix` has a safe `tcsetpgrp`, but its signal mask is an `unsafe fn`, which TJ's `unsafe_code = "forbid"` rules out (read in both crates' source). |
+| A process's start time | `sysinfo`, already a dependency | Kept. It gives start times to the second, enough to tell a reused process ID. |
+| A file's identity | `file-id` 0.2.3, already a dependency (25 dependents, part of the `notify` project) | Kept, for the runtime's upgrade check |
+| Codex wire types | The `typify` spike before step 3 | See [step 3](#63-step-3-codex-driver-and-relay) |
+
+**Tests and toolchain**
+
+| Decision | Answer |
+| --- | --- |
+| Tests | Each case in [the build order](#6-build-order) names its tier. Real files, real SQLite and real processes (a dummy `python -c "import time; time.sleep(600)"`, never a model) wherever a case touches them; in-memory fakes only for `Feed` in step 4a and for `gh` in the merge tool's tests. |
+| Toolchain | No change to the edition, the pinned 1.95 toolchain or the CI gate. Step 2c adds `tokio` without `rt-multi-thread`. Nothing needs `unsafe`, so `unsafe_code = "forbid"` stays. The native rig adds `tmux` for the terminal cases. |
 
 ---
 
@@ -737,7 +835,7 @@ Two findings shape this:
 | `watch_pull_request` | Registers a pull-request wait, as today | 3 |
 | `process` | The **process tool**: starts a background process for the session and returns its ID, lists the session's processes, and stops one by that ID. The recorded ID is the only way to stop a process, so no agent ever matches one by a pattern that could also match its own shell. | 2 |
 
-Drivers record their own failures as a `Report` too, so an error reaches the record even when the model never calls `report`. `tj report` lists them. Inside the code, each fallible operation returns its own `thiserror` enum, and only `main` and the command dispatch use `anyhow`, as the [error-handling standard](https://github.com/tjentic/rust-standards/blob/9b78177ffc0f7898dabef2f4817686fc1b65a6ec/standards/convention/error-handling.md) asks.
+Drivers record their own failures as a `Report` too, so an error reaches the record even when the model never calls `report`. `tj report` lists them. Inside the code, each fallible operation returns its own `thiserror` enum, and only `main` and the command dispatch use `anyhow`, as the [error-handling standard](https://github.com/tjentic/rust-standards/blob/263f0415132214dea3b9444e835e6e10d102e045/plugins/rust/skills/conventions/error-handling/SKILL.md) asks.
 
 <details>
 <summary>How the ✔ claims were checked</summary>
@@ -911,71 +1009,132 @@ Tommy's choices in the [TJ Agents move-over list](https://claude.ai/artifact/QPx
 
 Each step ends with an installed build that passes its acceptance cases on Linux, with the Rust gate green on Windows and Ubuntu, before the next step starts.
 
-Every step's pull request is reviewed with the Rust standards as a primary dimension. "Native" means the real installed client against a loopback model with throwaway profiles.
+Every step's pull request is reviewed with the Rust standards as a primary dimension. "Native" means the real installed client against a loopback model with throwaway profiles. The tier column says where each case's test lives, as the [testing convention](https://github.com/tjentic/rust-standards/blob/263f0415132214dea3b9444e835e6e10d102e045/plugins/rust/skills/conventions/testing/SKILL.md) asks: a unit test in the file it tests, the one integration binary `tests/it`, or the native rig that drives the installed binary.
 
 | Step | Builds | Depends on |
 | --- | --- | --- |
 | 1 | Package rename, rulesets, merge policy, CI | — |
-| 2 | Shared domain, store additions and the runtime skeleton | 1 |
-| 3 | Codex driver and relay | 2 |
-| 4 | Live updates and pins, with Codex reloads | 3 |
+| 2a | Lanes, clients and plugin selections: synchronous, no new crate | 1 |
+| 2b | Conventions, reports, messages and their tables: synchronous | 2a |
+| 2c | The runtime, its socket, process groups and `reqwest`: the first async code | 2b |
+| 3 | Codex driver and relay, after the `typify` spike | 2c |
+| 4a | Reading pins: live updates and Codex reloads | 3 |
+| 4b | Opening and merging pin pull requests | 4a |
 | 5 | Delegation on Codex and `tj open` | 3 |
-| 6 | Claude driver, headless | 4 |
+| 6 | Claude driver, headless | 4a |
 | 7 | Claude's own screen, Claude delegation and the ACP subagent view | 5, 6 |
 | 8 | Cutover to one `tj` | 7 |
 
-TJ's own view for your main Claude conversation (option C) comes after the core, once it passes the switch criteria.
+TJ's own view for your main Claude conversation (option C) comes after the core, once it passes the switch criteria, unless [decision D5](#decisions-before-building) makes it a step.
+
+**Running the Rust sessions before cutover.** Until step 8 the Python `tj` stays on your path, and the Rust binary is installed beside it as `tj-listener`. Each Rust step adds its commands there: `tj-listener codex` from step 3 and `tj-listener claude` from step 6. The Python `tj codex` and `tj claude` keep working unchanged, so you choose in each tab which one to run. Both use the one store, which both already migrate. The native rig runs the Rust commands by those names, and step 8 renames the binary to `tj` and removes Python's.
 
 ### 6.1 Step 1: package, rulesets, merge policy and CI
 
 Rename `listener/` to `tj/` with no behaviour change. The installed binary keeps the name `tj-listener` until step 8, so the Python `tj` keeps working.
 
-Then add `clients.toml`, provision branch rulesets on every TJentic repository, and add the checked-in merge-authority file ([merge policy](#7-open-questions)).
+Then add `clients.toml`, and the checked-in merge-authority file ([merge policy](#7-open-questions)). Whether the merge line leaves `AGENTS.md` now or when TJ's merge tool ships is [decision D1](#decisions-before-building). Every tjentic repository already has a ruleset requiring pull requests and passing checks (checked 30 Nov 2026), so this step checks them rather than adds them.
 
-| Case | Passes when |
-| --- | --- |
-| Nothing moved changed behaviour | Every existing Rust and Python test passes unchanged, and the native recovery and item-creation jobs pass |
-| Rulesets hold | A pull request without passing required checks cannot merge on any `tjentic/*` repository |
-| One client pin | CI installs the versions in `clients.toml`, so Claude Code is no longer 2.1.296 in CI |
+| Case | Passes when | Tier |
+| --- | --- | --- |
+| Nothing moved changed behaviour | Every existing Rust and Python test passes unchanged, and the native recovery and item-creation jobs pass | Existing |
+| Rulesets hold | A pull request without passing required checks cannot merge on any `tjentic/*` repository | A script over GitHub's ruleset API, in CI |
+| One client pin | CI installs the versions in `clients.toml`, so Claude Code is no longer 2.1.296 in CI | CI |
 
-### 6.2 Step 2: shared domain, store and runtime skeleton
+### 6.2 Step 2: the shared domain, in three parts
 
-Add the `client`, `lane`, `plugin` (a project's plugin names, not pins), `standards`, `tool`, `report` and `message` areas, the new tables, process groups, the `ipc` socket and `tj runtime` built from the listener's `serve`. Switch HTTP to `reqwest`.
+Step 2 is where you start writing the core, so it comes in three small parts. The first two are plain synchronous Rust; async code arrives only in the third.
 
-| Case | Passes when |
-| --- | --- |
-| Unknown lane | `Lane::parse("L7")` and a `[lanes]` table with an unknown lane are refused, naming it |
-| Two-repo selection | Two unrelated fixture repositories with different selections produce different `Selection`s from the same profile |
-| Personal selection | A plugin selected in one repository's `.git/tjentic/` is selected there and in its worktrees, and not in another repository. Nothing in `~/.config/tjentic` selects a plugin. |
-| Same standards as today | The convention text TJ builds for a pin equals what the publisher's hook prints today for that pin |
-| Report | A recorded `Report` holds session, `tj` and client versions, command and output |
-| Containment | Ending a session process ends a dummy client and its grandchildren; a test process, not a model |
-| Delivered once | A session that reconnects after the runtime restarts receives each undelivered row once and no delivered row again |
-| Migrations | An empty database and a copy of the current schema both migrate; two processes starting together both succeed |
+#### Step 2a: lanes, clients and plugin selections
+
+Add `domain::client`, `domain::lane` and `domain::plugin` (a repository's plugin names and the marketplace's list, with pins as the listener's `forge::Oid`), the `marketplace` adapter that reads a manifest from TJ's copy, the `project` adapter's reading of a repository's selection, and the `config` adapter's `[lanes]` table. It needs no async code and no new crate: `toml`, `serde_json`, `thiserror` and `newtype-uuid` are already dependencies. It is the step to learn enums, newtypes, `Result` and unit tests on. The installed check is `tj-listener selection`, which prints the repository's resolved plugins and their pins, reading the marketplace's manifest through the listener's existing GitHub client. Its types are in the [design checklist answers](#26-design-checklist-for-steps-2-and-3).
+
+The selection's source depends on [decision D3](#decisions-before-building).
+
+| Case | Passes when | Tier |
+| --- | --- | --- |
+| Unknown lane | `Lane::parse("L7")` is refused, naming `L7` | Unit |
+| Unknown lane in a file | A `[lanes]` table naming `L7` is refused, naming the lane and the file | Integration, real file |
+| A full ladder | Every lane has a model and effort for both clients, and an override replaces only the lane it names | Unit |
+| Two-repo selection | Two unrelated fixture repositories with different selections produce different `Selection`s from the same profile | Integration, real files |
+| Personal selection | A plugin selected in one repository's `.git/tjentic/` is selected there and in its worktrees, and not in another repository. Nothing in `~/.config/tjentic` selects a plugin. | Integration, real Git worktrees |
+| Dependencies | Selecting `diesel` also brings `rust` | Unit |
+| Unknown plugin | A name the marketplace doesn't list is refused with the name and the file that named it | Unit, and integration for the file |
+| An old identity | `rust@tjentic-rust` is refused, naming it, rather than read as `rust` | Unit |
+| A short pin | A manifest whose `sha` isn't 40 hexadecimal characters is refused | Unit |
+
+#### Step 2b: conventions, reports and messages
+
+Add `domain::standards` (the convention text built from a revision's `skills/conventions/`), `domain::report`, `domain::message`, and the `reports`, `messages` and `receipts` tables with their migration. Still synchronous: Diesel as the listener already uses it.
+
+| Case | Passes when | Tier |
+| --- | --- | --- |
+| Conventions from a fixture | A checked-in publisher tree, `tests/it/fixtures/publisher/`, with two conventions, one task and one file outside `skills/`, produces exactly the checked-in `expected-conventions.md`: each convention once, in name order, and no task text. The expected file is written and reviewed by hand once, never generated. | Integration, real files |
+| Report | A recorded `Report` holds session, `tj` and client versions, command and output, and `tj-listener report` lists it by number | Integration, real SQLite |
+| Delivered once | Rows without a session's receipt are returned to it, and a row with one never is | Integration, real SQLite |
+| One message, however often sent | Sending the same message ID twice stores one row; the same ID with a different body is a conflict | Unit and integration |
+| Migrations | An empty database and a copy of the current schema both migrate; two processes starting together both succeed | Integration, real SQLite, two processes |
+
+#### Step 2c: the runtime, its socket and process groups
+
+Add tokio (single-threaded), the `ipc` adapter on `interprocess`, `tj-listener runtime` from the listener's `serve` with the [lifecycle rules](#starting-and-stopping-the-runtime), process groups on `process-wrap` with the [foreground handoff](#the-terminal-process-groups-and-ending-a-session), and the switch from `ureq` to `reqwest`. The Python launcher is pointed at the new command in the same step.
+
+| Case | Passes when | Tier |
+| --- | --- | --- |
+| One runtime | Two sessions starting at once leave one lock holder and one socket, and both are connected | Integration, real processes |
+| Stale socket | A runtime killed with `SIGKILL` leaves its socket; the next session starts a runtime that replaces it, and no session ever removed a live runtime's socket | Integration, real processes |
+| Upgrade | With a runtime running, replacing its executable and starting a session of the new build retires it, and the new session starts the new one. A session whose protocol number differs keeps its conversation and shows "restart for updates" in `tj status`. Two test builds differ only in their build string. | Integration, real processes |
+| Detached | Closing the tab that started the runtime leaves it serving the other sessions | Native, `tmux` |
+| Idle exit | With no session and no wait, the runtime exits after its 30-second grace | Integration |
+| Delivered once across a restart | A session that reconnects after the runtime restarts receives each undelivered row once and no delivered row again | Integration, real SQLite and processes |
+| Normal end | Ending a session process ends a dummy client and its grandchildren within 6 seconds | Integration, dummy processes |
+| Killed outright | After `kill -9` of the session process, the runtime ends the dummy client's group, grandchildren included, within 6 seconds. With the runtime killed too, the next `tj-listener` start ends it. | Integration, dummy processes |
+| A reused process ID | A recorded group whose leader's start time differs from the record is not signalled | Unit, start times as data |
+| Foreground | An interactive dummy that reads the terminal runs rather than stops, and after it exits the terminal is back with TJ and its settings restored, also when the dummy crashed in raw mode | Native, `tmux`, Linux |
+| Windows end | Killing the session process ends the dummy and its grandchildren through the job object | Integration, Windows CI |
+| Short socket paths | Every socket path TJ creates is under the platform's limit, and a path that would be too long is refused with an error rather than handed to Codex, which silently remaps it | Unit |
+| Full links | Every pull request or issue TJ names in its own output (`tj status`, notices, tool results) is a full URL, never a bare `#14` | Unit |
+| HTTP swap | The Azure adapter's existing tests pass on `reqwest` | Integration, existing |
 
 ### 6.3 Step 3: Codex driver and relay
 
-`tj codex` in Rust: app-server, relay, standards, TJ's tools and the existing recovery rules.
+`tj codex` in Rust, run as `tj-listener codex`: app-server, relay, standards, TJ's tools, the process tool and the existing recovery rules.
 
-| Case | Passes when |
-| --- | --- |
-| Generated types | `typify` generates `src/codex/protocol.rs` from the pinned schema, it compiles, and regenerating it in CI changes nothing |
-| Standards once | The first request carries each selected publisher's text once, and an unselected control repository gets none |
-| Tools | `create_item` and `watch_pull_request` round-trip from the terminal; the terminal never sees TJ's tool calls |
-| Main thread | The relay adds TJ's tools to the main thread and not to the hidden title thread |
-| One repository's plugins | Two sessions in two repositories with different selections share one `CODEX_HOME`. Each thread's first request lists only its own repository's plugins, a plain `codex` started afterwards lists none of them, and `config.toml` is unchanged byte for byte |
-| Resumed thread | A thread TJ started keeps TJ's tools after a resume in a new app-server, and a Codex session from before cutover, resumed by `tj codex`, has TJ's tools through `tj mcp` |
-| Resume after a pin moved | A thread runs a turn on pin A and its session closes. The marketplace pin moves to B. Resumed through `tj codex`, the terminal's `/resume` and `tj open`, its first request carries B's conventions in a developer message after A's, and B's skill list, with no other step. A thread resumed again with no pin move gets no second copy. |
-| Terminal resume and fork | The terminal's `/resume` of a TJ thread passes through with the repository's plugins; its `/resume` of a thread TJ never gave tools is refused with the `tj codex resume <id>` hint; its `/fork` gives a thread with TJ's tools, current standards and the store's record of both |
-| Recovery | The six steps of the [native recovery harness](../../plans/migration/STORE.md#installed-acceptance) pass for Codex |
-| Close | Closing the tab ends the launch and the app-server's process group |
-| No stray spawning | No `codex_tui` tool or native tool starts work outside TJ |
+**Before this step, a `typify` spike.** The pinned schema is large: the v2 bundle is 864 KB, with 885 definitions, 319 `anyOf` and 72 `oneOf` ✔. A throwaway branch, built outside `/tmp`, runs `typify` on it and records:
+
+- whether it generates code that compiles, and how long a clean build of it takes;
+- how it renders the `anyOf` (mostly "this or null", which should become `Option`) and the `oneOf` (tagged enums);
+- whether 20 messages captured from the loopback logs, such as `thread/start`, `item/tool/call`, `turn/completed` and `item/commandExecution/requestApproval`, decode and encode back unchanged;
+- whether any generated code can panic on input.
+
+The result settles [Codex wire types](#7-open-questions): `typify`, `codex-codes`, or hand-written types for the methods TJ uses.
+
+| Case | Passes when | Tier |
+| --- | --- | --- |
+| Generated types | `typify` generates `src/codex/protocol.rs` from the pinned schema, it compiles, and regenerating it in CI changes nothing | CI |
+| Standards once | The first request carries each selected publisher's text once, and an unselected control repository gets none | Native |
+| Tools | `create_item` and `watch_pull_request` round-trip from the terminal; the terminal never sees TJ's tool calls | Native |
+| Main thread | The relay adds TJ's tools to the main thread and not to the hidden title thread | Native |
+| One repository's plugins | Two sessions in two repositories with different selections share one `CODEX_HOME`. Each thread's first request lists only its own repository's plugins, a plain `codex` started afterwards lists none of them, and `config.toml` is unchanged byte for byte | Native |
+| Resumed thread | A thread TJ started keeps TJ's tools after a resume in a new app-server, and a Codex session from before cutover, resumed by `tj codex`, has TJ's tools through `tj mcp` | Native |
+| Resume after a pin moved | A thread runs a turn on pin A and its session closes. The marketplace pin moves to B. Resumed through `tj codex`, the terminal's `/resume` and `tj open`, its first request carries B's conventions in a developer message after A's, and B's skill list, with no other step. A thread resumed again with no pin move gets no second copy. | Native |
+| Terminal resume and fork | The terminal's `/resume` of a TJ thread passes through with the repository's plugins; its `/resume` of a thread TJ never gave tools is refused with the `tj codex resume <id>` hint; its `/fork` gives a thread with TJ's tools, current standards and the store's record of both | Native |
+| Recovery | The six steps of the [native recovery harness](../../plans/migration/STORE.md#installed-acceptance) pass for Codex | Native |
+| Close | Closing the tab ends the launch and the app-server's process group | Native |
+| No stray spawning | No `codex_tui` tool or native tool starts work outside TJ | Native |
+| Own shell survives | A dummy long-running process (`python -c "import time; time.sleep(600)"`) started through the process tool is stopped by its ID through the tool when the agent is asked to clean up, and the agent's shell and session keep running | Native |
+| Pattern kill refused | `pkill -f <pattern>`, `killall <name>` and `kill $(pgrep -f <pattern>)` are refused by Codex before they run, because TJ launched it with them disallowed; or the plan records that Codex can't refuse them | Native |
+| App-server socket | A crashed app-server's socket is found refused and replaced at the next launch, and no socket path TJ gives Codex is over the limit | Integration, real processes |
+| Clickable references | A bare `#14` in the agent's text reaches the terminal as a link to that repository's pull request or issue, through the relay; or the plan records that the terminal can't show one | Native |
+| Merge tool, if D1 schedules it here | The tool merges the full 40-character head, merges stacked pull requests base first, stops the chain at the first failure, and deletes a branch only once its pull request shows merged. `tj approve` approves the pull requests you name, as you, and TJ merges each at its exact head once its checks pass. | Integration against a fake `gh`, then native against a disposable repository |
 
 ### 6.4 Step 4: live updates and pins
 
-The `Feed` port with its GitHub adapter following the marketplace, the reading of the marketplace's pins, the check that every named plugin exists, revision downloads and Codex reloads. Last comes TJ's pin pull request and its merge under the marketplace's own `.tjentic/config.toml`, which this step adds.
-
 Nothing opens the marketplace's pin pull requests today ([the pin gap](#34-live-updates-and-pins)). If [decision D7](#decisions-before-building) installs Renovate before this step, TJ reuses its pull requests; installing its GitHub App needs Tommy in the browser as organisation owner.
+
+#### Step 4a: reading pins
+
+The `Feed` port with its GitHub adapter following the marketplace, the reading of the marketplace's pins, the check that every named plugin exists, revision downloads and Codex reloads. Here a pin is moved by hand, or by Renovate under D7, so the cases can run before TJ opens pin pull requests.
 
 | Case | Passes when |
 | --- | --- |
@@ -988,13 +1147,21 @@ Nothing opens the marketplace's pin pull requests today ([the pin gap](#34-live-
 | Second project | One marketplace move reloads open sessions in two projects, and each reloads only the plugins its project names |
 | Reconnect | After the runtime restarts, or the network drops and returns, the next move still arrives once |
 | Unknown plugin | A project that names a plugin the marketplace doesn't list fails to launch, and a reload fails to apply, with an error naming the plugin and the file; no other plugin is skipped silently |
-| A merge reaches a running Codex session | The 29 Nov 2026 failure: a merge to agent-standards gets one pin pull request in the marketplace and none in any project. TJ opens it within 10 seconds, it merges once the marketplace's required check passes, and an idle open Codex session uses the new `lanes` rules within 10 seconds of that merge, with no restart ([PR #28](https://github.com/tjentic/tjentic/pull/28)). |
+| A pin move reaches a running Codex session | Once the marketplace's pin for agent-standards moves, an idle open Codex session uses the new `lanes` rules within 10 seconds, with no restart |
 | Launch after a pin moves | A new session in any project starts on the marketplace's new pins with no `tj plugins update` |
+| Free polling | 304 answers leave `x-ratelimit-remaining` unchanged |
+
+#### Step 4b: opening and merging pin pull requests
+
+TJ's pin pull request and its merge under the marketplace's own `.tjentic/config.toml`, which this step adds.
+
+| Case | Passes when |
+| --- | --- |
+| A merge reaches a running Codex session | The 29 Nov 2026 failure, end to end: a merge to agent-standards gets one pin pull request in the marketplace and none in any project. TJ opens it within 10 seconds, it merges once the marketplace's required check passes, and an idle open Codex session uses the new `lanes` rules within 10 seconds of that merge, with no restart ([PR #28](https://github.com/tjentic/tjentic/pull/28)). |
 | A quick gate for pins | A pin-only pull request in the marketplace finishes its required `gate` check within 5 minutes; any other change runs the full suite |
 | No merge without policy | The marketplace's committed `.tjentic/config.toml` has `merge = "agents"` before TJ merges its pins. Without it, TJ leaves the pin pull request open and shows it in `tj status`. The file is added in this step, not before. |
 | No duplicate pin pull requests | With a pin pull request already open for the same merge, a person's or Renovate's, TJ reuses it |
 | Catch-up | A publisher merge made while no TJ was running gets its pin pull request when the next runtime starts, because the runtime compares each publisher's head with its pin at start |
-| Free polling | 304 answers leave `x-ratelimit-remaining` unchanged |
 
 ### 6.5 Step 5: delegation on Codex and `tj open`
 
@@ -1112,4 +1279,4 @@ The Rust `tj` replaces the Python package; publishers drop their SessionStart ho
 | WebSocket | A two-way message connection that starts as an HTTP request |
 | Worktree | An extra checkout of the same Git repository in another folder, on its own branch |
 
-Sources, read 29 Nov 2026: [migration plan](../../plans/migration/PLAN.md), [store record](../../plans/migration/STORE.md), [TJ Agents sources](../../plans/migration/SOURCES.md), [contributor principles](../../AGENTS.md), [rust-standards@9b78177](https://github.com/tjentic/rust-standards/tree/9b78177ffc0f7898dabef2f4817686fc1b65a6ec/standards/convention), [documentation-standards@67d98d4](https://github.com/tjentic/documentation-standards/tree/67d98d4a1769b09e79749dae3f17d5d77b6144f9/standards/convention), [ACP v1 schema](https://github.com/agentclientprotocol/agent-client-protocol/tree/main/schema/v1), [Codex 0.172.0 release](https://github.com/openai/codex/releases/tag/rust-v0.172.0), [`claude-codes`](https://github.com/meawoppl/rust-code-agent-sdks), [TJ Agents move-over list](https://claude.ai/artifact/QPxUzPUV6CWveFcvLcrv26), [pin movement](https://github.com/tjentic/tjentic/pull/29), and the installed Claude Code 2.1.332 and Codex 0.172.0.
+Sources, read 29 Nov 2026: [migration plan](../../plans/migration/PLAN.md), [store record](../../plans/migration/STORE.md), [TJ Agents sources](../../plans/migration/SOURCES.md), [contributor principles](../../AGENTS.md), [rust-standards@263f041](https://github.com/tjentic/rust-standards/tree/263f0415132214dea3b9444e835e6e10d102e045/plugins/rust/skills/conventions), [documentation-standards@9574265](https://github.com/tjentic/documentation-standards/tree/95742659a625a4a57c74c5426d3838369ea813ee/plugins/documentation/skills/conventions), [ACP v1 schema](https://github.com/agentclientprotocol/agent-client-protocol/tree/main/schema/v1), [Codex 0.172.0 release](https://github.com/openai/codex/releases/tag/rust-v0.172.0), [`claude-codes`](https://github.com/meawoppl/rust-code-agent-sdks), [TJ Agents move-over list](https://claude.ai/artifact/QPxUzPUV6CWveFcvLcrv26), [pin movement](https://github.com/tjentic/tjentic/pull/29), and the installed Claude Code 2.1.332 and Codex 0.172.0.

@@ -64,12 +64,20 @@ Tommy hasn't read [PR #39](https://github.com/tjentic/tjentic/pull/39)'s changes
 | What passed on 1 December 2026 | Evidence |
 | --- | --- |
 | Every acceptance case in the design | Unit tests beside `domain::plugin`, `marketplace` and `project::selection`, and `tj/tests/it/selection.rs`, with real Git repositories, worktrees and remotes |
-| The tests of the selection rule fail without it | By hand: ignoring the merge base failed one unit and one integration case, and ignoring the default branch failed eight integration cases |
+| The tests of the selection rule fail without it | By hand, before the review: ignoring the merge base failed one unit and one integration case, and ignoring the default branch failed eight integration cases |
+| Each review fix | Its test failed before the fix and passed after it, except the two error-enum changes, which have no behaviour to test |
 | The installed command, built into a scratch folder with scratch profiles, on this machine's repositories and a fresh clone of the marketplace | This repository listed its nine plugins. The old `readme-layout`, `full-control` and `rust-store-recovery` worktrees listed the same nine from `origin/main`, `agent-standards` none, and `rust-standards` its two. Nothing was written to the scratch profiles. |
-| The local Rust gate, Rust 1.100 | Format and Clippy clean, and every test but one passed with temporary files under the home folder (see below). CI on the pull request runs the pinned 1.95 on Linux and Windows. |
+| The local Rust gate, Rust 1.100 | Format and Clippy clean. 159 library, 4 binary and 138 integration tests passed, and one library test failed for the reason below. CI on the pull request runs the pinned 1.95 on Linux and Windows. |
 
 | What failed | Cause and fix |
 | --- | --- |
+| The first CI run: Clippy 1.95 on Windows refused the error that names two files | A path is larger on Windows, and the local Clippy, 1.100 on Linux, passed it. The paths are boxed. |
+| `dev:review` of [`14fc249`](https://github.com/tjentic/tjentic/commit/14fc24980d1b05caec3b82e6a87a65e0c8e26365): with `GIT_DIR` set, as in a hook, another repository's selection was read | The directory decides the repository |
+| The same review: a stale `origin/HEAD` was skipped, so another branch's selection loaded, and a remote name with a `/` was never found | Each remote's `HEAD` is asked for, and a dangling one is refused with its repair |
+| The same review: a linked settings folder on a commit read as no settings, and a linked file was read in a checkout but refused once merged | Links are refused in both places |
+| The same review: a blobless clone failed with only Git's `bad file` | The refusal gives the `git show` command that fetches the file |
+| The same review: a settings file broken where a branch left the default branch stopped that branch for good | It counts as enabling nothing there, and TJ says so |
+| The same review: a manifest with a byte order mark was refused, and two error enums were shared by operations with different outcomes | The mark is skipped, and each operation has its own enum |
 | `workspace::tests::a_plain_directory_matches_only_its_own_sessions`, on `main` too | Not this change. This machine has an empty `~/.git` folder, so a temporary folder under home looks like a broken repository to `Workspace`. It passes with `TMPDIR` outside home. |
 
 **Removed:** the second copy of the rule for a settings file that need not exist, now `config`'s `read_if_present`, which `[lanes]` uses too; the table layout inside `lanes`, now shared; and the design's reading of plugin names from `.tjentic/`, which decision D3 had already rejected.
@@ -86,6 +94,8 @@ Tommy hasn't read [PR #39](https://github.com/tjentic/tjentic/pull/39)'s changes
 | A plugin's source isn't read | Step 2h, with the downloader |
 | Only the repository root's `.claude/settings.json` and `.codex/config.toml` are read. Codex also reads a `.codex/config.toml` in a subfolder, and the Python `tj` selects from it. | Step 3, which decides what a thread in a subfolder gets |
 | In a shallow clone with no merge base, everything the checkout enables counts as the branch's addition | No step yet: a follow-up |
+| TJ never contacts a remote while it selects, so after a stale `origin/HEAD` or in a blobless clone you run the Git command the refusal names | Step 2h or 3, once TJ reaches the network at launch: decide whether TJ runs it |
+| `workspace`, which lists a project's worktrees, still lets `GIT_DIR` point Git at another repository | No step yet: a follow-up |
 | The Python `tj` still refuses an old branch ([#42](https://github.com/tjentic/tjentic/issues/42)); this rule is in Rust only | [#42](https://github.com/tjentic/tjentic/issues/42), or step 8's cutover |
 
 ### Full control of Claude and Codex

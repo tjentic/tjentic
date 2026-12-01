@@ -121,39 +121,18 @@ Tommy hasn't read [PR #39](https://github.com/tjentic/tjentic/pull/39)'s changes
 | Decided while building | Why |
 | --- | --- |
 | The `revisions` adapter starts in 2c, and `plugin::Revision` comes forward from 2h | Reading a tree is I/O, which `domain` doesn't do, and a tree on disk is one revision's |
-| `Conventions::new` takes each revision with its `standards::Convention`s and refuses one plugin at two revisions, and its `Display` is the text: each convention inside `<convention name="<plugin>:<name>">` | The tag names each convention as both clients name the skill |
+| `Conventions::new` takes the conventions of any number of revisions, and its `Display` is the text: each convention inside `<convention name="<plugin>:<name>">` | The tag names each convention as both clients name the skill |
 | A convention's frontmatter is left out, by dev-standards' review resolver's line rule, written by hand | Neither client shows frontmatter to the model. The frontmatter crates aren't maintained or parse YAML the clients needn't accept. |
-| A symbolic link inside a tree is refused | Through it any file on the machine could go in front of the model, and the review resolver refuses one too |
 
-`dev:review` of `e70bd6e..3a84b19`: Claude's built-in `code-review`, at high effort, and the selected conventions. Each finding was fixed on the branch with a test that fails without the fix, apart from the race, which gives nothing away:
+PR #143 also shipped code no caller needs, against personal's proportionate-implementation convention, which TJentic didn't select until [#145](https://github.com/tjentic/tjentic/issues/145). Its reviews raised cases no caller produces, and each was answered with more code instead of being dropped. [#147](https://github.com/tjentic/tjentic/issues/147) removed:
 
-| Finding | Fixed |
-| --- | --- |
-| A link in `skills/conventions/` to a stray file refused the whole revision | A link is refused only where a convention would be read through it |
-| A link at `<plugin>/` or `<commit>/` was followed | Refused |
-| `Conventions` could mix one plugin's conventions from two revisions | Refused, as below |
-| A quote in a convention's folder name could end its tag | The name is escaped as an attribute, with `html-escape`, which TJ already uses |
-| A `SKILL.md` with no text, or a NUL byte, went through, where the review resolver refuses it | Refused, as below |
-| The design didn't name `revisions::ErrorExt` | Named in the design's behaviour row |
-| A link put in place between the check and the read is followed | Not changed: only someone who can already write TJ's trees can do it, and they can already put any text in them |
-
-The review of the fixes, `3a84b19..47825c6`, at medium effort, found these. The three code fixes each have a test that fails without them; the other two corrected the documents' wording:
-
-| Finding | Fixed |
-| --- | --- |
-| A `SKILL.md` that is a broken link was passed over instead of refused | A link at `SKILL.md` is refused before TJ looks for the file |
-| A revision with no conventions didn't claim its plugin, so an older revision's rules could win | `Conventions::new` takes each revision with its conventions, and refuses one plugin at two revisions, naming both |
-| The plan said the review resolver refuses a link at a plugin's folder | It doesn't for Claude, so the design says TJ is stricter: the folder of trees is TJ's own |
-| The documents said any NUL byte is refused | Only one after the frontmatter is, as in the resolver; the documents say so |
-| One error variant covered both empty text and a NUL byte | Split into `Empty` and `NulByte` |
-
-The review of `47825c6..df4e9e7` found no defect. It raised five small points, and all five are fixed:
-
-- A convention given twice within one revision keeps its first text again, with a test.
-- `ConventionsError` is an enum, as the Rust standards ask.
-- A caller can read the two revisions an error names, through `ConventionsError::TwoRevisions`'s fields.
-- The plan no longer claims tests for the two wording fixes.
-- The test for no text is split from the test for a NUL byte.
+- the refusal of one plugin at two revisions (`ConventionsError`), which the marketplace's one pin per plugin rules out;
+- a first-wins rule for a duplicate convention;
+- escaping a convention's name;
+- the `Empty` and `NulByte` refusals;
+- six symbolic-link checks, replaced by step 2h's unpacking skipping links;
+- byte order mark and line-ending normalisation;
+- their tests.
 
 | Open decision, from [PR #143](https://github.com/tjentic/tjentic/pull/143) | Today | Recommendation |
 | --- | --- | --- |
@@ -164,8 +143,7 @@ The review of `47825c6..df4e9e7` found no defect. It raised five small points, a
 | Nothing puts a tree on disk or reads the conventions outside the tests | Step 2h writes the trees; steps 3 and 6 send the text |
 | Nothing records which revision a thread's instructions hold (`standards::Delivered`) | Step 3 |
 | The frontmatter rule is written twice, in dev-standards' Python resolver and in `revisions`, so changing one means changing the other | No step yet: a follow-up |
-| A convention's text that holds `</convention>` ends its tag early. The text is the publisher's, which the project selected, and TJ puts it in whole. | No step yet: decide with the publisher layout's check |
-| In this session `dev:review`'s resolver found none of the nine selected plugins in Claude's plugin list, so its convention pass read them from `~/.claude/plugins/cache/tjentic/` by hand | The publisher layout's [open question 3](#open-questions) |
+| Claude records a plugin install only under the worktree path a Claude session started in. In a worktree an agent creates and works in by path, `dev:review`'s resolver finds none of the selected plugins and applies no conventions; it reports each as a gap. Step 2c's reviews ran so, and the conventions were read by hand. | The publisher layout's [open question 3](#open-questions), and step 3, where TJ delivers the conventions itself |
 
 ### Full control of Claude and Codex
 

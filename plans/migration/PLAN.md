@@ -150,7 +150,8 @@ The review of the fixes, `3a84b19..47825c6`, at medium effort, found these. The 
 The review of `47825c6..df4e9e7` found no defect. It raised five small points, and all five are fixed:
 
 - A convention given twice within one revision keeps its first text again, with a test.
-- `ConventionsError` is an enum, as the Rust standards ask, so a caller can read the two revisions.
+- `ConventionsError` is an enum, as the Rust standards ask.
+- A caller can read the two revisions an error names, through `ConventionsError::TwoRevisions`'s fields.
 - The plan no longer claims tests for the two wording fixes.
 - The test for no text is split from the test for a NUL byte.
 

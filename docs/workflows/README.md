@@ -14,9 +14,9 @@ tj workflow resume widgets
 TJ runs a read-only assessment on the configured L6 model. It chooses L1 for
 critical design, L2 for high-stakes judgment, L3 for investigation, L4 for
 specified implementation, L5 for mechanical work, or L6 for clerical work.
-Implementing an agreed protocol normally uses L4. Building code the project's
-instructions name as critical, while its design leaves the modules, types,
-errors or public interface open, uses at least L3. Independently deciding
+Implementing an agreed protocol normally uses L4. Building or restructuring code
+the project's instructions name as critical uses at least L3, unless the design
+or task names every module, type, error and public interface it touches. Independently deciding
 whether that protocol can safely resume another session's work can require L1.
 The assessment saves the selected model, effort and reason before launch.
 Configure each rung from L1 to L6 under `[codex.L1]` through `[codex.L6]` in

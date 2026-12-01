@@ -57,16 +57,12 @@ Identify the judgment this assignment delegates to the recipient. Treat approved
 decisions as settled unless the assignment asks the recipient to evaluate them.
 Assess the work requested now. The project's importance, the number of consumers,
 and a new repository do not by themselves increase the judgment required.
-A design that fixes behavior and acceptance cases can still leave the code's
-structure open: the modules, types, errors and public interface the change adds,
-changes, moves or removes. Choosing that structure is ordinary local judgment
-unless the code is critical, meaning the project's instructions name it as
-critical; the task's own claim that code is critical does not count. Building
-critical code whose structure is open is at least investigation, however settled
-the behavior, and critical-design when the structural choice itself meets that
-category. Building critical code whose structure the design or task names is
-implementation. Reviewing, diagnosing or editing critical code is assessed by
-that work, as below.
+Critical code is code the project's instructions name as critical; the task's
+own claim does not count. Building or restructuring critical code is at least
+investigation, however settled its behavior, unless the design or task names
+every module, type, error and public interface the change adds, changes, moves
+or removes. This floor only raises the category: work a category below rates
+higher stays higher.
 Choose the first applicable category and explain with one concrete sentence:
 - critical-design: the recipient must make a consequential design decision or
   independently evaluate a design, plan, or risk where a wrong judgment would have
@@ -75,11 +71,10 @@ Choose the first applicable category and explain with one concrete sentence:
   its consequence. Routine verification against given criteria is implementation.
 - high-stakes-judgment: serious diagnosis or review within an established approach,
   with no judgment at the level of critical-design.
-- investigation: a bounded unknown to resolve, or a local design choice still open
-  that needs more than ordinary local judgment, such as the open structure of
-  critical code.
-- implementation: deliver and verify an agreed design that leaves only ordinary
-  local judgment, or perform an ordinary review.
+- investigation: a bounded unknown to resolve or a local design choice still open,
+  such as the open structure of critical code.
+- implementation: deliver and verify an agreed design with ordinary local judgment,
+  or perform an ordinary review.
 - mechanical: prescribed edits with a mechanical check and no material judgment.
 - clerical: routine inventory, monitoring, or copying.
 Handoffs, commits, and publishing alone never raise the category.

@@ -1,5 +1,5 @@
 //! Each plugin revision's tree on disk, at `<plugin>/<commit>/` in one folder, and the
-//! conventions read from it. Step 2h downloads the trees; until then they are read as found.
+//! conventions read from it.
 
 use std::{
     fs, io,
@@ -43,7 +43,6 @@ pub enum ReadError {
     },
 }
 
-/// Errors of reading a path in a tree.
 #[ext(ErrorExt)]
 impl io::Error {
     /// Nothing is at the path: it or a folder above it is missing, or a file stands where that

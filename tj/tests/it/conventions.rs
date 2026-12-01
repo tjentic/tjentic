@@ -17,7 +17,10 @@ use tj_listener::{
 use super::SHA;
 
 fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it/fixtures")
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("it")
+        .join("fixtures")
 }
 
 /// The fixture plugin at the commit its tree is under.
@@ -42,9 +45,17 @@ impl Trees {
         self.folder.path().join("publisher").join(SHA)
     }
 
+    /// A path in the publisher's tree, given with `/`, with the platform's separators, as TJ
+    /// names it.
+    fn path(&self, relative: &str) -> PathBuf {
+        relative
+            .split('/')
+            .fold(self.tree(), |path, part| path.join(part))
+    }
+
     /// Write a file of the publisher's tree, creating the folders above it.
     fn put(&self, file: &str, bytes: &[u8]) -> PathBuf {
-        let path = self.tree().join(file);
+        let path = self.path(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, bytes).unwrap();
         path
@@ -93,7 +104,7 @@ fn only_a_folder_with_a_skill_file_is_a_convention() {
 #[test]
 fn an_unreadable_convention_is_refused_by_name() {
     let trees = Trees::new();
-    let file = trees.tree().join("skills/conventions/naming/SKILL.md");
+    let file = trees.path("skills/conventions/naming/SKILL.md");
     fs::create_dir_all(&file).unwrap();
 
     let error = trees.text().unwrap_err();
@@ -155,8 +166,7 @@ fn a_convention_folder_whose_name_is_not_utf8_is_refused_by_name() {
 
     let trees = Trees::new();
     let folder = trees
-        .tree()
-        .join("skills/conventions")
+        .path("skills/conventions")
         .join(OsStr::from_bytes(b"caf\xe9"));
     fs::create_dir_all(&folder).unwrap();
     fs::write(folder.join("SKILL.md"), "Name it.").unwrap();

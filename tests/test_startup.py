@@ -1,8 +1,10 @@
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -666,7 +668,7 @@ def test_claude_update_restores_the_copies_it_removed_when_a_removal_fails(
     installs.refuse("uninstall", stale)
     with pytest.raises(TjenticError, match="Claude plugin command failed: uninstall"):
         update_claude(stale)
-    assert installs.commands() == ["update", "uninstall", "uninstall", "install"]
+    assert installs.commands() == ["update", *["uninstall"] * 2, *["install"] * 2]
     assert {record["projectPath"] for record in installs.records()} == {
         str(sibling),
         str(stale),
@@ -675,7 +677,10 @@ def test_claude_update_restores_the_copies_it_removed_when_a_removal_fails(
 
 @pytest.mark.parametrize("removal_fails", [False, True])
 def test_claude_update_reports_each_copy_it_could_not_restore(
-    checkout: Path, installs: NativeInstalls, removal_fails: bool
+    checkout: Path,
+    installs: NativeInstalls,
+    capsys: pytest.CaptureFixture[str],
+    removal_fails: bool,
 ) -> None:
     stale, sibling = worktrees(checkout)
     head = git(installs.publisher, "rev-parse", "HEAD")
@@ -684,42 +689,51 @@ def test_claude_update_reports_each_copy_it_could_not_restore(
     installs.refuse("install", sibling)
     if removal_fails:
         installs.refuse("uninstall", stale)
-    with pytest.raises(TjenticError, match="publisher unreachable") as failure:
+    expected = "uninstall" if removal_fails else f"in each of: {sibling}"
+    with pytest.raises(TjenticError, match=re.escape(expected)):
         update_claude(stale)
-    message = str(failure.value)
-    repair = f"not reinstalled in {sibling}: run `claude plugin install team@project"
-    assert repair in message
-    assert ("command failed: uninstall" in message) is removal_fails
+    printed = capsys.readouterr().out
+    assert "claude plugin install team@project --scope local` in each of" in printed
+    assert f"not reinstalled in {sibling}: " in printed
+    assert "publisher unreachable" in printed
     assert [record["projectPath"] for record in installs.records()] == [str(stale)]
 
 
-@pytest.mark.parametrize("interruption", [KeyboardInterrupt, FileNotFoundError])
-def test_claude_update_restores_removed_copies_when_it_is_interrupted(
+@pytest.mark.parametrize("during", ["uninstall", "install"])
+@pytest.mark.parametrize("restore_fails", [False, True])
+def test_claude_update_leaves_an_interrupted_repair_recoverable(
     checkout: Path,
     installs: NativeInstalls,
     monkeypatch: pytest.MonkeyPatch,
-    interruption: type[BaseException],
+    capsys: pytest.CaptureFixture[str],
+    during: str,
+    restore_fails: bool,
 ) -> None:
     stale, sibling = worktrees(checkout)
     head = git(installs.publisher, "rev-parse", "HEAD")
     for project in (sibling, stale):
         installs.register(project, "0" * 40, head)
+    if restore_fails:
+        installs.refuse("install", sibling)
     run = subprocess.run
+    interrupted: list[list[str]] = []
 
     def interrupt(
         command: list[str], **options: object
     ) -> subprocess.CompletedProcess[str]:
-        if "uninstall" in command and options.get("cwd") == stale:
-            raise interruption
-        return run(command, **options)  # type: ignore[call-overload,no-any-return]
+        result: subprocess.CompletedProcess[str] = run(command, **options)  # type: ignore[call-overload]
+        if during in command and options.get("cwd") == stale and not interrupted:
+            interrupted.append(command)
+            raise KeyboardInterrupt("stopped")  # After Claude has acted.
+        return result
 
     monkeypatch.setattr("tjentic.hosts.claude.plugins.subprocess.run", interrupt)
-    with pytest.raises(interruption):
+    with pytest.raises(KeyboardInterrupt, match="stopped"):
         update_claude(stale)
-    assert {record["projectPath"] for record in installs.records()} == {
-        str(sibling),
-        str(stale),
-    }
+    assert "claude plugin install team@project" in capsys.readouterr().out
+    restored = {record["projectPath"] for record in installs.records()}
+    assert str(stale) in restored
+    assert (str(sibling) in restored) is not restore_fails
 
 
 def test_check_startup_reports_a_claude_install_without_a_registry_entry(
@@ -750,8 +764,12 @@ def test_claude_update_removes_nothing_when_claudes_state_cannot_be_read(
     assert installs.commands() == []
 
 
+@pytest.mark.parametrize("failure", [TjenticError, OSError])
 def test_claude_update_brings_other_plugins_current_when_one_publisher_fails(
-    checkout: Path, installs: NativeInstalls
+    checkout: Path,
+    installs: NativeInstalls,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: type[Exception],
 ) -> None:
     stale, _ = worktrees(checkout)
     selected = resolve_claude(stale)
@@ -761,7 +779,15 @@ def test_claude_update_brings_other_plugins_current_when_one_publisher_fails(
         revisions={gone: None, **selected.revisions},
         sources={gone: PackageSource((checkout / "gone").as_uri(), "")},
     )
-    with pytest.raises(TjenticError, match="current commit of gone@project"):
+    head = published_head
+
+    def read(identity: str, source: PackageSource, env: Mapping[str, str]) -> str:
+        if identity == gone and failure is OSError:
+            raise OSError("publisher folder is gone")
+        return head(identity, source, env)
+
+    monkeypatch.setattr("tjentic.hosts.claude.plugins.published_head", read)
+    with pytest.raises(TjenticError, match="gone@project: "):
         claude.update(catalog, stale, [gone, IDENTITY], environment(stale))
     assert claude.installation(stale, IDENTITY, environment(stale)) is not None
 

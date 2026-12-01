@@ -6,6 +6,7 @@ import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 
+from tjentic.git_environment import without_git_location
 from tjentic.hosts.host import Host
 from tjentic.plugins.catalog import Catalog, PackageSource
 from tjentic.plugins.tree import PackageTree, TreeError
@@ -85,7 +86,11 @@ def published_tree(
                     f"{proof}^{{commit}}",
                 ],
                 cwd=store,
-                env={**environment, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""},
+                env={
+                    **without_git_location(environment),
+                    "GIT_NO_LAZY_FETCH": "1",
+                    "GIT_ALLOW_PROTOCOL": "",
+                },
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -127,7 +132,10 @@ def published_tree(
             result = subprocess.run(
                 ["git", "-c", "core.longpaths=true", "--no-replace-objects", *args],
                 cwd=store,
-                env={**environment, "GIT_TERMINAL_PROMPT": "0"},
+                env={
+                    **without_git_location(environment),
+                    "GIT_TERMINAL_PROMPT": "0",
+                },
                 capture_output=True,
                 check=False,
                 timeout=90,

@@ -10,6 +10,7 @@ from functools import partial
 from pathlib import Path
 
 from tjentic.errors import TjenticError
+from tjentic.git_environment import without_git_location
 
 
 class TreeError(TjenticError):
@@ -64,6 +65,7 @@ class PackageTree:
     def read(
         cls, checkout: Path, revision: str, subdir: str, environment: Mapping[str, str]
     ) -> "PackageTree":
+        environment = without_git_location(environment)
         result = subprocess.run(
             [
                 "git",

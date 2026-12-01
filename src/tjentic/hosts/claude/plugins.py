@@ -219,26 +219,31 @@ def update(
         _plugin_command(where, environment, *args)
 
     def reinstall(identity: str, places: list[Path]) -> None:
-        removed, failures = [], []
+        restore = f"`claude plugin install {identity} --scope local`"
+        # Said first, so a run that stops partway has already told how to recover.
+        print(
+            f"Reinstalling {identity}. If this stops, run {restore} in each of: "
+            f"{', '.join(map(str, places))}",
+            flush=True,
+        )
+        failed = []
         try:
             for place in places:
                 invoke(place, "uninstall", identity, "--scope", "local", "--keep-data")
-                removed.append(place)
-        except TjenticError as error:
-            failures.append(f"{error}")
         finally:
-            # Even after an interrupt, and in the order Claude listed them.
-            for place in removed:
+            # In the order Claude listed them. Installing a copy that is still there
+            # changes nothing, so this also covers a removal that stopped midway.
+            for place in places:
                 try:
                     invoke(place, "install", identity, "--scope", "local")
-                except (OSError, TjenticError) as error:
-                    failures.append(
-                        f"{identity} was not reinstalled in {place}: run "
-                        f"`claude plugin install {identity} --scope local` there "
-                        f"({error})."
-                    )
-            if failures:
-                raise TjenticError("; ".join(failures))
+                except (OSError, ValueError, TjenticError) as error:
+                    print(f"{identity} was not reinstalled in {place}: {error}")
+                    failed.append(str(place))
+        if failed:
+            raise TjenticError(
+                f"Claude did not reinstall {identity}. Run {restore} in each of: "
+                f"{', '.join(failed)}"
+            )
 
     def bring_current(identity: str) -> None:
         if ready(identity):
@@ -267,10 +272,10 @@ def update(
     for identity in plugins:
         try:
             bring_current(identity)
-        except TjenticError as error:
-            failures.append(str(error))
+        except (OSError, TjenticError) as error:
+            failures.append(f"{identity}: {str(error).rstrip('.')}.")
     if failures:
-        raise TjenticError("; ".join(failures))
+        raise TjenticError(" ".join(failures))
 
 
 def _unrepaired(identity: str, records: list[dict[str, object]]) -> str:

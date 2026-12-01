@@ -104,7 +104,7 @@ flowchart TB
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed 29 Nov 2026, revised 30 Nov 2026 and approved by Tommy that day in [PR #30](https://github.com/tjentic/tjentic/pull/30). He settled the seven [decisions before building](#decisions-before-building) on 30 Nov 2026. Step 1 merged in [PR #37](https://github.com/tjentic/tjentic/pull/37). Step 2a is built, and its pull request waits for Tommy's review. |
+| Status | Proposed 29 Nov 2026, revised 30 Nov 2026 and approved by Tommy that day in [PR #30](https://github.com/tjentic/tjentic/pull/30). He settled the seven [decisions before building](#decisions-before-building) on 30 Nov 2026. Step 1 merged in [PR #37](https://github.com/tjentic/tjentic/pull/37). Step 2a merged in [PR #38](https://github.com/tjentic/tjentic/pull/38), and its standards fixes in [PR #39](https://github.com/tjentic/tjentic/pull/39). |
 | Owner | Tommy (maintainer) |
 | Scope | The core: the `tj` program, the Codex and Claude drivers, and the harness behind them |
 | Decided before this page | [Full control of Claude and Codex](../../plans/migration/PLAN.md#full-control-of-claude-and-codex) and [Core rebuild](../../plans/migration/PLAN.md#core-rebuild) |
@@ -689,12 +689,11 @@ A closed channel is not one of them. When the store thread or a reader task has 
 | --- | --- |
 | Modules | `domain::merge`, with its use cases in `merge/service.rs`; the `forge` port gains reading required checks, merging at a head and deleting a branch; the `github` adapter implements them with `gh`; `cli` gains `approve` |
 | Values | `merge::Policy` is `Agents` or `People`, read only from the committed `.tjentic/config.toml`. `merge::Chain` holds stacked pull requests base first, built by `Chain::new(pulls)`, which refuses a cycle or a pull request whose base isn't the one before it: `StackError { Cycle, Broken { pull } }`. A head is a full `forge::Oid`, so a short SHA can't be represented. |
-| Review | A precondition of marking a pull request ready for a person's review and of merging it: a `dev:review` of its exact head has completed and every finding is resolved. How TJ learns that is [still to design before step 3](#7-open-questions), and so are any exemptions. |
 | Entities | `merge::Approval`, with `Id<Approval>` from the store: the pull request, the head you approved, and when. `approval.covers(head)` is true only for that exact head, so a push after approval needs a new one. |
 | State | `approval::State` is `Waiting`, `Merged { at }` or `Void { head }`, the last when the head moved |
 | Ports | The extended `forge` port, because GitHub is an external boundary; `merge::ports::Approvals` for storage |
 | Storage | One table, `approvals`: repository, number, head, approved at, state. Approving several pull requests is one transaction; merging one updates its row after GitHub reports it merged. |
-| Errors | `merge::MergeError { NotGranted, NotReviewed { head }, NoRequiredChecks, ChecksPending, ChecksFailed { check }, HeadMoved { expected, current }, NotMergeable { reason }, Forge(source) }`, where `NotReviewed` means no completed `dev:review` of that exact head with every finding resolved; `merge::ChainError { Stopped { at, source: MergeError } }`, which leaves every later pull request untouched; `merge::DeleteError { NotMerged { pull }, Forge(source) }`, so a branch is deleted only after its pull request shows merged; `approve::ApproveError { NotOpen { pull }, NotFound { pull }, Unavailable(source) }` |
+| Errors | `merge::MergeError { NotGranted, NoRequiredChecks, ChecksPending, ChecksFailed { check }, HeadMoved { expected, current }, NotMergeable { reason }, Forge(source) }`; `merge::ChainError { Stopped { at, source: MergeError } }`, which leaves every later pull request untouched; `merge::DeleteError { NotMerged { pull }, Forge(source) }`, so a branch is deleted only after its pull request shows merged; `approve::ApproveError { NotOpen { pull }, NotFound { pull }, Unavailable(source) }` |
 | Panics | None |
 | Tests | Integration against a fake `gh`, a script on `PATH` that records each call and answers from fixtures; then native against a disposable repository. The cases are in [step 3](#63-step-3-codex-driver-and-relay). |
 
@@ -1000,7 +999,7 @@ Two findings shape this:
 | `report` | Records an error with session, `tj` and client versions, command and output, and offers an issue in this repository through `tj item create` | 2d (the record), 3 (the tool) |
 | `create_item` | Creates a tracker item once, as today | 3 |
 | `watch_pull_request` | Registers a pull-request wait, as today | 3 |
-| `merge` ([decision D1](#decisions-before-building)) | Merges a pull request at its exact head once its required checks pass and a `dev:review` of that head has completed with every finding resolved, where the repository's `.tjentic/config.toml` allows it or you approved that head with `tj approve`. Merges stacked pull requests base first, stops at the first failure, and deletes a branch only after its pull request shows merged. | 3 (Codex), 6 (Claude) |
+| `merge` ([decision D1](#decisions-before-building)) | Merges a pull request at its exact head once its required checks pass, where the repository's `.tjentic/config.toml` allows it or you approved that head with `tj approve`. Merges stacked pull requests base first, stops at the first failure, and deletes a branch only after its pull request shows merged. | 3 (Codex), 6 (Claude) |
 | `process` | The **process tool**: starts a background process for the session and returns its ID, lists the session's processes, and stops one by that ID. The recorded ID is the only way to stop a process, so no agent ever matches one by a pattern that could also match its own shell. | 3 (Codex), 6 (Claude) |
 
 Drivers record their own failures as a `Report` too, so an error reaches the record even when the model never calls `report`. `tj report` lists them. Inside the code, each fallible operation returns its own `thiserror` enum, and only `main` and the command dispatch use `anyhow`, as the [error-handling standard](https://github.com/tjentic/rust-standards/blob/263f0415132214dea3b9444e835e6e10d102e045/plugins/rust/skills/conventions/error-handling/SKILL.md) asks.
@@ -1357,6 +1356,8 @@ The switch from `ureq` to `reqwest`, and what a session needs at launch:
 
 ### 6.3 Step 3: Codex driver and relay
 
+**Gate: design first** ([open question](#7-open-questions)). Step 3 doesn't start until a design for when TJ marks a pull request ready for a person's review, or merges it, is written and Tommy has approved it.
+
 `tj codex` in Rust, run as `tj-listener codex`: app-server, relay, standards, TJ's tools, the process tool and the existing recovery rules. It uses the marketplace commit and revisions step 2h reads and writes; following the marketplace while a session runs comes in step 4a.
 
 **Before this step, a `typify` spike.** The pinned schema is large: the v2 bundle is 864 KB, with 885 definitions, 319 `anyOf` and 72 `oneOf` ✔. A throwaway branch, built outside `/tmp`, runs `typify` on it and records:
@@ -1391,7 +1392,6 @@ The result settles [Codex wire types](#7-open-questions): `typify`, `codex-codes
 | App-server socket | A crashed app-server's socket is found refused and replaced at the next launch, and no socket path TJ gives Codex is over the limit | Integration, real processes |
 | Clickable references | A bare `#14` in the agent's text reaches the terminal as a link to that repository's pull request or issue, through the relay; or the plan records that the terminal can't show one | Native |
 | Merge tool and `tj approve` ([D1](#decisions-before-building)) | The tool merges the full 40-character head, merges stacked pull requests base first, stops the chain at the first failure, and deletes a branch only once its pull request shows merged. `tj approve` approves the pull requests you name, as you, and TJ merges each at its exact head once its checks pass. | Integration against a fake `gh`, then native against a disposable repository |
-| Reviewed before ready | TJ marks a pull request ready for a person's review, or merges it, only when a `dev:review` of its exact head has completed and every finding is resolved. On 30 November and 1 December 2026 pull requests were called ready after ad-hoc reviews that ran only half of `dev:review`. Source: Tommy, 1 December 2026. | Integration against a fake `gh`, then native |
 
 ### 6.4 Step 4: live updates and pins
 
@@ -1466,7 +1466,7 @@ TJ's pin pull request and its merge under the marketplace's own `.tjentic/config
 | Errors | A failed control request and an unexpected exit each produce a `Report` | Integration, a dummy process standing in for Claude |
 | Own shell survives | The step 3 case, for headless Claude | Native |
 | Pattern kill refused | `pkill -f <pattern>`, `killall <name>` and `kill $(pgrep -f <pattern>)` are refused before they run, because TJ launched Claude with them in `--disallowedTools`; whether the rule also catches them inside `$(...)` and pipelines is recorded, and the plan records any gap | Native |
-| Merge tool ([D1](#decisions-before-building)) | The step 3 merge tool and "Reviewed before ready" cases, for headless Claude | Integration against a fake `gh`, then native |
+| Merge tool ([D1](#decisions-before-building)) | The step 3 merge tool case, for headless Claude | Integration against a fake `gh`, then native |
 
 ### 6.7 Step 7: Claude's own screen, Claude delegation and the ACP subagent view
 
@@ -1534,8 +1534,7 @@ Decided in [D5](#decisions-before-building). TJ runs your main Claude conversati
 - [ ] **Which ACP client** draws TJ's view (owner: Tommy). *Recommendation:* try Nori CLI, Toad and CodeCompanion.nvim in step 7 against the switch criteria, and keep whichever passes; you already use Neovim.
 - [ ] **A client version TJ was not built for** (owner: Tommy). *Recommendation:* start anyway, warn once and record a `Report`, rather than refuse, so an automatic client update never stops your work. Native CI on the new version decides when `clients.toml` moves.
 - [ ] **Codex on Windows** (owner: Tommy). *Recommendation:* check `unix://` on Windows in step 3; Windows 10 and later have Unix sockets. If Codex refuses it, listen on `ws://127.0.0.1` with `--ws-auth capability-token`. The terminal then sends the token through `--remote-auth-token-env`, so only TJ's terminal can connect.
-- [ ] **How TJ learns that a `dev:review` of a head completed** (owner: Tommy; to design before step 3). The merge tool's "Reviewed before ready" precondition needs a record TJ can trust, not an agent's word. *Recommendation:* TJ runs the review itself, delegating `dev:review` of the exact head and storing its findings and their resolution, so `NotReviewed` is checked against TJ's own record.
-- [ ] **Exemptions from "Reviewed before ready"** (owner: Tommy). Whether the marketplace's pin pull requests ([step 4](#64-step-4-live-updates-and-pins)) and merges of heads you approved with `tj approve` need a `dev:review`. *Recommendation:* exempt a pin pull request that TJ checks changes only pins, since its required `gate` check covers it and a review would hold every live update for hours; exempt a head you approved with `tj approve`, since you then decided on that exact head; require the review everywhere else.
+- [ ] **Review before ready** (owner: Tommy; designed before step 3 starts). TJ marks a pull request ready for a person's review, or merges it, only when a `dev:review` of its whole base-to-head diff at that exact head has completed with every finding resolved (Tommy, 1 December 2026). To design: how TJ records a review without needing delegation, which arrives in step 5; how "ready" is controlled, including `gh pr ready` and creating a pull request that isn't a draft; what a change of base does; whether pin pull requests or heads approved with `tj approve` are exempt, and if so how an agent is kept from running `tj approve`; and repositories that don't select the dev plugin.
 - [ ] **`tj workflow` at cutover** (owner: Tommy). *Recommendation:* retire it at step 8 unless you still use it; finish, wait and hold come back on the drivers afterwards.
 
 ---

@@ -665,19 +665,42 @@ fn a_committed_link_in_place_of_a_settings_folder_is_not_read_as_no_file() {
 
 #[cfg(unix)]
 #[test]
-fn a_broken_link_in_place_of_a_settings_file_is_refused() {
-    for file in [".codex/config.toml", ".git/tjentic/config.toml"] {
+fn a_link_in_place_of_a_checkouts_settings_is_refused() {
+    for (link, target) in [
+        (".claude", "outside"),
+        (".claude/settings.json", "outside/settings.json"),
+        (".codex/config.toml", "missing"),
+    ] {
         let profile = Profile::new();
+        profile.path("outside/settings.json").put("{}");
         let root = profile.repository("project");
-        let link = root.join(file);
+        let link = root.join(link);
         fs::create_dir_all(link.parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink(profile.path("missing"), &link).unwrap();
+        std::os::unix::fs::symlink(profile.path(target), &link).unwrap();
 
         let refusal = profile.refusal(&root);
 
         assert!(
-            refusal.contains("symbolic link to a missing target") && refusal.contains(file),
-            "{refusal}"
+            refusal.contains("symbolic link") && refusal.contains(".c"),
+            "{link:?}: {refusal}"
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_broken_link_in_place_of_the_personal_layer_is_refused() {
+    let profile = Profile::new();
+    let root = profile.repository("project");
+    let link = root.join(".git/tjentic/config.toml");
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(profile.path("missing"), &link).unwrap();
+
+    let refusal = profile.refusal(&root);
+
+    assert!(
+        refusal.contains("symbolic link to a missing target")
+            && refusal.contains(".git/tjentic/config.toml"),
+        "{refusal}"
+    );
 }

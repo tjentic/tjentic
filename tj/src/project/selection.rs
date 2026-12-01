@@ -63,6 +63,15 @@ pub enum ReadError {
         #[source]
         source: config::ReadError,
     },
+    /// A client's settings file, or its folder, is a symbolic link in the checkout.
+    #[error(
+        "{} is reached through a symbolic link: the repository must hold the file itself",
+        .path.display()
+    )]
+    Linked {
+        /// The file.
+        path: PathBuf,
+    },
     /// A settings file does not list plugins in the expected shape.
     #[error("cannot parse the plugins in {location}")]
     Parse {
@@ -265,7 +274,13 @@ impl Checkout {
                     .into_enabled(),
             );
         }
-        let path = self.0.root().join(file.folder).join(file.name);
+        let folder = self.0.root().join(file.folder);
+        let path = folder.join(file.name);
+        // A link would be read here, perhaps from outside the repository, and refused once
+        // committed.
+        if folder.is_symlink() || path.is_symlink() {
+            return Err(ReadError::Linked { path });
+        }
         let text = path
             .read_if_present()
             .map_err(|source| ReadError::File {

@@ -632,8 +632,8 @@ The [Rust design checklist](https://github.com/tjentic/rust-standards/blob/263f0
 | Operation | Error and its variants |
 | --- | --- |
 | Locating your settings | `config::LocateError`, when neither the settings variable nor the home folder is an absolute path |
-| Reading `[lanes]` | `config::LanesError { Read { path, source }, Link { path, link }, Parse { path, source }, Table { path, source: TableError } }`. A missing file is not an error: it gives the default ladder. A symbolic link to a missing target, in place of the file, its `tjentic` folder or the settings folder, is `Link`, naming the link. |
-| Converting a `[lanes]` table | `config::TableError { Client(client::ParseError), Lane { client, source: lane::ParseError }, Override(OverrideError) }`. Each names what failed, "invalid client table", "cannot override a codex lane" or "invalid lane table", and keeps the cause as its source. |
+| Reading `[lanes]` | `config::LanesError { Read { path, source }, Link { path, link }, Parse { path, source }, Table { path, source: TableError } }`. A missing file is not an error: it gives the default ladder. A symbolic link to a missing target, in place of the file or of any folder above it, is `Link`, naming the link. |
+| Converting a `[lanes]` table | `config::TableError { Client(client::ParseError), Lane { client, source: lane::ParseError }, Override(OverrideError) }`. Each names what failed, "invalid client table", "cannot override a <client> lane" or "invalid lane table", and keeps the cause as its source. |
 | Building an override | `lane::OverrideError`, in the values table |
 | Reading a selection | `project::SelectionError { Read { path, source }, Parse { path, source }, Name { path, source: NameError }, Differ { plugin, present_in, missing_from } }`. `Differ` is the "two client settings differ" refusal of [decision D3](#decisions-before-building): a plugin one client's settings enable and the other's don't, with both files. |
 | Reading the manifest | `marketplace::ReadError { Parse(source), Pin { plugin, source }, Source { plugin, kind } }` |
@@ -1253,7 +1253,7 @@ The file is `tjentic/config.toml` in `XDG_CONFIG_HOME`, or else `~/.config`; on 
 | A release or another client's family | A `[lanes]` table naming a release such as `gpt-6.1-sol`, or the other client's family, is refused, naming the client, the lane, the file, the refused text and that client's families | Unit, and integration for the file |
 | An unknown client or key | A `[lanes]` table naming a client TJ doesn't drive, even with no lane under it, or a key other than `model` and `effort`, is refused, naming it and the file | Unit for the client, and integration for the file |
 | An unreadable file | A `config.toml` that exists and can't be read is refused, naming it | Integration, real file |
-| A broken link | A `config.toml`, its `tjentic` folder or the settings folder that is a symbolic link to a missing target is refused, naming the link, rather than giving the defaults; a linked folder whose target exists but holds no file gives the defaults | Integration, real links, Unix |
+| A broken link | A `config.toml`, or any folder above it up to and beyond the settings folder, that is a symbolic link to a missing target is refused, naming the link, rather than giving the defaults; a linked folder whose target exists but holds no file gives the defaults | Integration, real links, Unix |
 | Control characters | A key or value in the file holding escape sequences, lone carriage returns, `DEL` or C1 controls, as TOML escapes or raw, reaches the terminal escaped, in TJ's messages, the TOML library's and its excerpt of the file. The line endings of a CRLF file and its tabs are printed as they are. | Unit, and integration for the file |
 | What is read | `tj-listener lanes --help` says that only the `[lanes]` table of `config.toml` is read and that the Python `tj` launches from `lanes.toml` | Integration |
 | Equal settings | Overrides that end at the built-in settings leave a ladder equal to the default one | Unit |
@@ -1390,6 +1390,7 @@ The result settles [Codex wire types](#7-open-questions): `typify`, `codex-codes
 | App-server socket | A crashed app-server's socket is found refused and replaced at the next launch, and no socket path TJ gives Codex is over the limit | Integration, real processes |
 | Clickable references | A bare `#14` in the agent's text reaches the terminal as a link to that repository's pull request or issue, through the relay; or the plan records that the terminal can't show one | Native |
 | Merge tool and `tj approve` ([D1](#decisions-before-building)) | The tool merges the full 40-character head, merges stacked pull requests base first, stops the chain at the first failure, and deletes a branch only once its pull request shows merged. `tj approve` approves the pull requests you name, as you, and TJ merges each at its exact head once its checks pass. | Integration against a fake `gh`, then native against a disposable repository |
+| Reviewed before ready | TJ marks a pull request ready for a person's review, or merges it, only when a `dev:review` of its exact head has completed and every finding is resolved. On 30 November and 1 December 2026 pull requests were called ready after ad-hoc reviews that ran only half of `dev:review`. Source: Tommy, 1 December 2026. | Integration against a fake `gh`, then native |
 
 ### 6.4 Step 4: live updates and pins
 

@@ -117,9 +117,15 @@ struct RemoteHead {
 /// A commit's file cannot be read.
 #[derive(Debug, Error)]
 pub enum FileError {
-    /// A query failed.
-    #[error("git could not read the commit")]
-    Git(#[source] GitError),
+    /// A query failed, as one does for contents that a partial clone hasn't fetched.
+    #[error("git could not read it; in a partial clone, `git show {object}` fetches it")]
+    Git {
+        /// The file, as `<commit>:<path>`.
+        object: String,
+        /// Why.
+        #[source]
+        source: GitError,
+    },
     /// The path holds something other than a file, or passes through a symbolic link or a
     /// submodule.
     #[error("it is not a regular file there")]
@@ -341,12 +347,16 @@ impl Worktree {
     /// The bytes of a regular file as `commit` holds it, or `None` where it holds nothing.
     /// `file` is relative to the root, with `/` between its parts.
     pub(crate) fn file_at(&self, commit: &Oid, file: &str) -> Result<Option<Vec<u8>>, FileError> {
-        let entry = self.entry_at(commit, file)?;
+        let unread = |source| FileError::Git {
+            object: format!("{}:{file}", commit.as_str()),
+            source,
+        };
+        let entry = self.entry_at(commit, file).map_err(unread)?;
         if entry.is_empty() {
             // `ls-tree` also prints nothing where a folder above the file is a link or a
             // submodule, which a checkout reads through.
             for (end, _) in file.match_indices('/') {
-                let above = self.entry_at(commit, &file[..end])?;
+                let above = self.entry_at(commit, &file[..end]).map_err(unread)?;
                 if !above.is_empty() && !above.starts_with("040000 tree ") {
                     return Err(FileError::NotRegular);
                 }
@@ -362,15 +372,14 @@ impl Worktree {
         self.git(&["cat-file", "blob", object])
             .and_then(Answer::printed)
             .map(Some)
-            .map_err(FileError::Git)
+            .map_err(unread)
     }
 
     /// What `commit` holds at `path`, as `<mode> <type> <object>\t<path>`, or nothing.
-    fn entry_at(&self, commit: &Oid, path: &str) -> Result<String, FileError> {
+    fn entry_at(&self, commit: &Oid, path: &str) -> Result<String, GitError> {
         let entry = self
             .git(&["ls-tree", "-z", commit.as_str(), "--", path])
-            .and_then(Answer::printed)
-            .map_err(FileError::Git)?;
+            .and_then(Answer::printed)?;
         Ok(String::from_utf8_lossy(&entry).into_owned())
     }
 

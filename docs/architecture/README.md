@@ -1280,6 +1280,7 @@ The installed check is `tj-listener selection`, which prints the repository's re
 | The default branch | The one a remote's `HEAD` names, `origin`'s where several do. The local branch stands for it when it already contains it, as after a merge not yet pushed. Without such a remote it is the primary worktree's commit, and before the first commit there is none. A remote `HEAD` that names a branch which is gone is refused, with the `git remote set-head` command that repairs it. |
 | Each client's list | The default branch's, plus what the checkout enables that the file didn't enable where the branch left the default branch, committed or not. So a branch's removal takes effect only once merged. |
 | Links | A client's settings file or folder that is a symbolic link is refused, in the checkout and on a commit. So is a commit where it is a submodule. |
+| Partial clones | TJ never fetches while it selects. A commit's settings file that the clone hasn't fetched is refused, with the `git show` command that fetches it. |
 | What a file enables | Claude: a plugin set to `true`. Codex: a listed plugin unless `enabled = false`, or `[plugins._default]` turns off the ones that don't say, as Codex 0.172.0 reads it. |
 | Replaced marketplaces | `tjentic-project`, `tjentic-rust`, `tjentic-python` and `tjentic-learning` are left out and named. Any other marketplace than `tjentic` is refused. |
 | The two clients | Their lists must be the same |

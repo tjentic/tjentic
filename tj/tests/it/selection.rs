@@ -9,6 +9,7 @@ use std::{
 
 use easy_ext::ext;
 use tempfile::TempDir;
+use url::Url;
 
 /// The fixture marketplace: each plugin, the digit its pin repeats and what it depends on.
 const PLUGINS: [(&str, char, &str); 7] = [
@@ -535,6 +536,43 @@ fn a_remote_with_a_slash_in_its_name_has_a_default_branch() {
 
     assert_eq!(profile.selected(&clone), ["python", "rust"]);
     assert!(table.contains("at team/fork/main"), "{table}");
+}
+
+#[test]
+fn a_partial_clone_missing_a_settings_file_says_how_to_fetch_it() {
+    let profile = Profile::new();
+    let upstream = profile.repository("upstream");
+    upstream.enable(&["rust@tjentic"]);
+    profile.commit(&upstream);
+    profile.git(&upstream, &["config", "uploadpack.allowFilter", "true"]);
+    profile.git(
+        &upstream,
+        &["config", "uploadpack.allowAnySHA1InWant", "true"],
+    );
+    let url = Url::from_directory_path(&upstream).unwrap();
+    profile.git(
+        profile.home.path(),
+        &["clone", "-q", "--filter=blob:none", url.as_str(), "clone"],
+    );
+    let clone = profile.path("clone");
+    // The default branch moves, and a fetch brings the commit without its files' contents.
+    upstream.enable(&["rust@tjentic", "dev@tjentic"]);
+    profile.commit(&upstream);
+    profile.git(&clone, &["fetch", "-q"]);
+    let commit = profile.git(&clone, &["rev-parse", "origin/main"]);
+
+    for file in [".claude/settings.json", ".codex/config.toml"] {
+        let wanted = format!("{}:{file}", commit.trim_end());
+
+        let refusal = profile.refusal(&clone);
+
+        assert!(
+            refusal.contains(&format!("`git show {wanted}` fetches it")),
+            "{refusal}"
+        );
+        profile.git(&clone, &["show", &wanted]);
+    }
+    assert_eq!(profile.selected(&clone), ["dev", "rust"]);
 }
 
 #[test]

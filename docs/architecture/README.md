@@ -1429,6 +1429,7 @@ The result settles [Codex wire types](#7-open-questions): `typify`, `codex-codes
 | --- | --- | --- |
 | Generated types | `typify` generates `src/codex/protocol.rs` from the pinned schema, it compiles, and regenerating it in CI changes nothing | CI |
 | Standards once | The first request carries each selected publisher's text once, and an unselected control repository gets none | Native |
+| Personal projects | A repository you own that doesn't select `personal@tjentic` in both clients' settings is refused at launch, naming the missing selection; one that selects it gets the personal conventions in the first request. TJentic never selected it until 1 Dec 2026, so step 2c was built without its proportionate-implementation rule ([#145](https://github.com/tjentic/tjentic/issues/145)). | Native |
 | Newest release | Each Codex family resolves to the newest release Codex's model list offers, so a newly released model is used with no change to TJ or the settings file, as the Python `tj` does today ([`codex.py`](../../src/tjentic/sessions/codex.py)). Source: Tommy, 2026-11-30. | Unit for the choice, and native |
 | Lane the client can't run | A lane whose model or effort the client doesn't offer is refused at launch, naming the lane, and the file only when an override set it: a built-in lane comes from no file, and `Ladder` records no source today | Native |
 | Tools | `create_item` and `watch_pull_request` round-trip from the terminal; the terminal never sees TJ's tool calls | Native |

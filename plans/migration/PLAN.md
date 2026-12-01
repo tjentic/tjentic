@@ -65,9 +65,9 @@ Tommy hasn't read [PR #39](https://github.com/tjentic/tjentic/pull/39)'s changes
 | --- | --- |
 | Every acceptance case in the design | Unit tests beside `domain::plugin`, `marketplace` and `project::selection`, and `tj/tests/it/selection.rs`, with real Git repositories, worktrees and remotes |
 | The tests of the selection rule fail without it | By hand, before the review: ignoring the merge base failed one unit and one integration case, and ignoring the default branch failed eight integration cases |
-| Each review fix | Its test failed before the fix and passed after it, except the two error-enum changes, which have no behaviour to test |
-| The installed command, built into a scratch folder with scratch profiles, on this machine's repositories and a fresh clone of the marketplace | This repository listed its nine plugins. The old `readme-layout`, `full-control` and `rust-store-recovery` worktrees listed the same nine from `origin/main`, `agent-standards` none, and `rust-standards` its two. Nothing was written to the scratch profiles. |
-| The local Rust gate, Rust 1.100 | Format and Clippy clean. 159 library, 4 binary and 138 integration tests passed, and one library test failed for the reason below. CI on the pull request runs the pinned 1.95 on Linux and Windows. |
+| Each review fix | Its test failed before the fix and passed after it, except changes to error enums, names and comments, which have no behaviour to test |
+| The installed command, built after the last fix into a scratch folder with scratch profiles, on this machine's repositories and a fresh clone of the marketplace | This repository listed its nine plugins. The old `readme-layout`, `full-control` and `rust-store-recovery` worktrees listed the same nine, `agent-standards` none, and `rust-standards` its two. Nothing was written to the scratch profiles. |
+| The local Rust gate, Rust 1.100 | Format and Clippy clean. 159 library, 4 binary and 142 integration tests passed, and one library test failed for the reason below. CI on the pull request runs the pinned 1.95 on Linux and Windows. |
 
 | What failed | Cause and fix |
 | --- | --- |
@@ -78,6 +78,10 @@ Tommy hasn't read [PR #39](https://github.com/tjentic/tjentic/pull/39)'s changes
 | The same review: a blobless clone failed with only Git's `bad file` | The refusal gives the `git show` command that fetches the file |
 | The same review: a settings file broken where a branch left the default branch stopped that branch for good | It counts as enabling nothing there, and TJ says so |
 | The same review: a manifest with a byte order mark was refused, and two error enums were shared by operations with different outcomes | The mark is skipped, and each operation has its own enum |
+| A second `dev:review`, of those fixes up to [`4db1197`](https://github.com/tjentic/tjentic/commit/4db11970074b3bb9b330b28e2f68e299fbfc5766): a remote named by a URL, which a partial fetch writes, refused every selection | It is passed over |
+| The same review: the repair printed for a stale `origin/HEAD` failed until the new branch was fetched | The refusal gives the fetch first, and the step a single-branch clone needs |
+| The same review: a linked settings folder with no settings behind it was refused | Only settings behind a link are refused |
+| The same review: a refusal caused by an unreadable old file didn't mention it, a comment overstated what a client loads, and a link test didn't check which file was named | The refusal names the file, and both are corrected |
 | `workspace::tests::a_plain_directory_matches_only_its_own_sessions`, on `main` too | Not this change. This machine has an empty `~/.git` folder, so a temporary folder under home looks like a broken repository to `Workspace`. It passes with `TMPDIR` outside home. |
 
 **Removed:** the second copy of the rule for a settings file that need not exist, now `config`'s `read_if_present`, which `[lanes]` uses too; the table layout inside `lanes`, now shared; and the design's reading of plugin names from `.tjentic/`, which decision D3 had already rejected.

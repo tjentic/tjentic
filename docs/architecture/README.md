@@ -633,7 +633,7 @@ The [Rust design checklist](https://github.com/tjentic/rust-standards/blob/263f0
 | --- | --- |
 | Locating your settings | `config::LocateError`, when neither the settings variable nor the home folder is an absolute path |
 | Reading `[lanes]` | `config::LanesError { Read { path, source }, Link { path, link }, Parse { path, source }, Table { path, source: TableError } }`. A missing file is not an error: it gives the default ladder. A symbolic link to a missing target, in place of the file or of any folder above it, is `Link`, naming the link. |
-| Converting a `[lanes]` table | `config::TableError { Client(client::ParseError), Lane { client, source: lane::ParseError }, Override(OverrideError) }`. Each names what failed, "invalid client table", "cannot override a <client> lane" or "invalid lane table", and keeps the cause as its source. |
+| Converting a `[lanes]` table | `config::TableError { Client(client::ParseError), Lane { client, source: lane::ParseError }, Override(OverrideError) }`. Each names what failed, `invalid client table`, `cannot override a <client> lane` or `invalid lane table`, and keeps the cause as its source. |
 | Building an override | `lane::OverrideError`, in the values table |
 | Reading a selection | `project::SelectionError { Read { path, source }, Parse { path, source }, Name { path, source: NameError }, Differ { plugin, present_in, missing_from } }`. `Differ` is the "two client settings differ" refusal of [decision D3](#decisions-before-building): a plugin one client's settings enable and the other's don't, with both files. |
 | Reading the manifest | `marketplace::ReadError { Parse(source), Pin { plugin, source }, Source { plugin, kind } }` |
@@ -689,11 +689,12 @@ A closed channel is not one of them. When the store thread or a reader task has 
 | --- | --- |
 | Modules | `domain::merge`, with its use cases in `merge/service.rs`; the `forge` port gains reading required checks, merging at a head and deleting a branch; the `github` adapter implements them with `gh`; `cli` gains `approve` |
 | Values | `merge::Policy` is `Agents` or `People`, read only from the committed `.tjentic/config.toml`. `merge::Chain` holds stacked pull requests base first, built by `Chain::new(pulls)`, which refuses a cycle or a pull request whose base isn't the one before it: `StackError { Cycle, Broken { pull } }`. A head is a full `forge::Oid`, so a short SHA can't be represented. |
+| Review | A precondition of marking a pull request ready for a person's review and of merging it: a `dev:review` of its exact head has completed and every finding is resolved. How TJ learns that is [still to design before step 3](#7-open-questions), and so are any exemptions. |
 | Entities | `merge::Approval`, with `Id<Approval>` from the store: the pull request, the head you approved, and when. `approval.covers(head)` is true only for that exact head, so a push after approval needs a new one. |
 | State | `approval::State` is `Waiting`, `Merged { at }` or `Void { head }`, the last when the head moved |
 | Ports | The extended `forge` port, because GitHub is an external boundary; `merge::ports::Approvals` for storage |
 | Storage | One table, `approvals`: repository, number, head, approved at, state. Approving several pull requests is one transaction; merging one updates its row after GitHub reports it merged. |
-| Errors | `merge::MergeError { NotGranted, NoRequiredChecks, ChecksPending, ChecksFailed { check }, HeadMoved { expected, current }, NotMergeable { reason }, Forge(source) }`; `merge::ChainError { Stopped { at, source: MergeError } }`, which leaves every later pull request untouched; `merge::DeleteError { NotMerged { pull }, Forge(source) }`, so a branch is deleted only after its pull request shows merged; `approve::ApproveError { NotOpen { pull }, NotFound { pull }, Unavailable(source) }` |
+| Errors | `merge::MergeError { NotGranted, NotReviewed { head }, NoRequiredChecks, ChecksPending, ChecksFailed { check }, HeadMoved { expected, current }, NotMergeable { reason }, Forge(source) }`, where `NotReviewed` means no completed `dev:review` of that exact head with every finding resolved; `merge::ChainError { Stopped { at, source: MergeError } }`, which leaves every later pull request untouched; `merge::DeleteError { NotMerged { pull }, Forge(source) }`, so a branch is deleted only after its pull request shows merged; `approve::ApproveError { NotOpen { pull }, NotFound { pull }, Unavailable(source) }` |
 | Panics | None |
 | Tests | Integration against a fake `gh`, a script on `PATH` that records each call and answers from fixtures; then native against a disposable repository. The cases are in [step 3](#63-step-3-codex-driver-and-relay). |
 
@@ -999,7 +1000,7 @@ Two findings shape this:
 | `report` | Records an error with session, `tj` and client versions, command and output, and offers an issue in this repository through `tj item create` | 2d (the record), 3 (the tool) |
 | `create_item` | Creates a tracker item once, as today | 3 |
 | `watch_pull_request` | Registers a pull-request wait, as today | 3 |
-| `merge` ([decision D1](#decisions-before-building)) | Merges a pull request at its exact head once its required checks pass, where the repository's `.tjentic/config.toml` allows it or you approved that head with `tj approve`. Merges stacked pull requests base first, stops at the first failure, and deletes a branch only after its pull request shows merged. | 3 (Codex), 6 (Claude) |
+| `merge` ([decision D1](#decisions-before-building)) | Merges a pull request at its exact head once its required checks pass and a `dev:review` of that head has completed with every finding resolved, where the repository's `.tjentic/config.toml` allows it or you approved that head with `tj approve`. Merges stacked pull requests base first, stops at the first failure, and deletes a branch only after its pull request shows merged. | 3 (Codex), 6 (Claude) |
 | `process` | The **process tool**: starts a background process for the session and returns its ID, lists the session's processes, and stops one by that ID. The recorded ID is the only way to stop a process, so no agent ever matches one by a pattern that could also match its own shell. | 3 (Codex), 6 (Claude) |
 
 Drivers record their own failures as a `Report` too, so an error reaches the record even when the model never calls `report`. `tj report` lists them. Inside the code, each fallible operation returns its own `thiserror` enum, and only `main` and the command dispatch use `anyhow`, as the [error-handling standard](https://github.com/tjentic/rust-standards/blob/263f0415132214dea3b9444e835e6e10d102e045/plugins/rust/skills/conventions/error-handling/SKILL.md) asks.
@@ -1253,7 +1254,7 @@ The file is `tjentic/config.toml` in `XDG_CONFIG_HOME`, or else `~/.config`; on 
 | A release or another client's family | A `[lanes]` table naming a release such as `gpt-6.1-sol`, or the other client's family, is refused, naming the client, the lane, the file, the refused text and that client's families | Unit, and integration for the file |
 | An unknown client or key | A `[lanes]` table naming a client TJ doesn't drive, even with no lane under it, or a key other than `model` and `effort`, is refused, naming it and the file | Unit for the client, and integration for the file |
 | An unreadable file | A `config.toml` that exists and can't be read is refused, naming it | Integration, real file |
-| A broken link | A `config.toml`, or any folder above it up to and beyond the settings folder, that is a symbolic link to a missing target is refused, naming the link, rather than giving the defaults; a linked folder whose target exists but holds no file gives the defaults | Integration, real links, Unix |
+| A broken link | A `config.toml`, or any folder above it, that is a symbolic link to a missing target is refused, naming the link, rather than giving the defaults; a linked folder whose target exists but holds no file gives the defaults | Integration, real links, Unix |
 | Control characters | A key or value in the file holding escape sequences, lone carriage returns, `DEL` or C1 controls, as TOML escapes or raw, reaches the terminal escaped, in TJ's messages, the TOML library's and its excerpt of the file. The line endings of a CRLF file and its tabs are printed as they are. | Unit, and integration for the file |
 | What is read | `tj-listener lanes --help` says that only the `[lanes]` table of `config.toml` is read and that the Python `tj` launches from `lanes.toml` | Integration |
 | Equal settings | Overrides that end at the built-in settings leave a ladder equal to the default one | Unit |
@@ -1465,7 +1466,7 @@ TJ's pin pull request and its merge under the marketplace's own `.tjentic/config
 | Errors | A failed control request and an unexpected exit each produce a `Report` | Integration, a dummy process standing in for Claude |
 | Own shell survives | The step 3 case, for headless Claude | Native |
 | Pattern kill refused | `pkill -f <pattern>`, `killall <name>` and `kill $(pgrep -f <pattern>)` are refused before they run, because TJ launched Claude with them in `--disallowedTools`; whether the rule also catches them inside `$(...)` and pipelines is recorded, and the plan records any gap | Native |
-| Merge tool ([D1](#decisions-before-building)) | The step 3 merge tool case, for headless Claude | Integration against a fake `gh`, then native |
+| Merge tool ([D1](#decisions-before-building)) | The step 3 merge tool and "Reviewed before ready" cases, for headless Claude | Integration against a fake `gh`, then native |
 
 ### 6.7 Step 7: Claude's own screen, Claude delegation and the ACP subagent view
 
@@ -1533,6 +1534,8 @@ Decided in [D5](#decisions-before-building). TJ runs your main Claude conversati
 - [ ] **Which ACP client** draws TJ's view (owner: Tommy). *Recommendation:* try Nori CLI, Toad and CodeCompanion.nvim in step 7 against the switch criteria, and keep whichever passes; you already use Neovim.
 - [ ] **A client version TJ was not built for** (owner: Tommy). *Recommendation:* start anyway, warn once and record a `Report`, rather than refuse, so an automatic client update never stops your work. Native CI on the new version decides when `clients.toml` moves.
 - [ ] **Codex on Windows** (owner: Tommy). *Recommendation:* check `unix://` on Windows in step 3; Windows 10 and later have Unix sockets. If Codex refuses it, listen on `ws://127.0.0.1` with `--ws-auth capability-token`. The terminal then sends the token through `--remote-auth-token-env`, so only TJ's terminal can connect.
+- [ ] **How TJ learns that a `dev:review` of a head completed** (owner: Tommy; to design before step 3). The merge tool's "Reviewed before ready" precondition needs a record TJ can trust, not an agent's word. *Recommendation:* TJ runs the review itself, delegating `dev:review` of the exact head and storing its findings and their resolution, so `NotReviewed` is checked against TJ's own record.
+- [ ] **Exemptions from "Reviewed before ready"** (owner: Tommy). Whether the marketplace's pin pull requests ([step 4](#64-step-4-live-updates-and-pins)) and merges of heads you approved with `tj approve` need a `dev:review`. *Recommendation:* exempt a pin pull request that TJ checks changes only pins, since its required `gate` check covers it and a review would hold every live update for hours; exempt a head you approved with `tj approve`, since you then decided on that exact head; require the review everywhere else.
 - [ ] **`tj workflow` at cutover** (owner: Tommy). *Recommendation:* retire it at step 8 unless you still use it; finish, wait and hold come back on the drivers afterwards.
 
 ---

@@ -21,6 +21,8 @@ The [handoff assessment](https://github.com/tjentic/tjentic/pull/8) and [termina
 
 Merged in [PR #38](https://github.com/tjentic/tjentic/pull/38), all six CI checks passing. [PR #39](https://github.com/tjentic/tjentic/pull/39) brought it to the Rust standards and merged once reviewed and green (Tommy, 1 December 2026). Last local gate, Rust 1.100: 126 library, 4 binary and 111 integration tests.
 
+Tommy hasn't read [PR #39](https://github.com/tjentic/tjentic/pull/39)'s changes himself. He asked for it to be reviewed with `dev:review` and merged; agents reviewed it, in a fresh review, a second pass and two `dev:review` runs.
+
 | What failed | Fix |
 | --- | --- |
 | Before the merge: a designed name Clippy refused, an empty client table accepted, equal ladders comparing unequal, panics on a closed pipe, a model with control characters, mixed Windows separators, no test of an unreadable file | [PR #38](https://github.com/tjentic/tjentic/pull/38) |

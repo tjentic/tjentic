@@ -7,17 +7,15 @@ name: Require item
 # for the caller and this file.
 #
 # It does nothing unless `.tjentic/config.toml` sets `items = "required"`, at the tip of the pull
-# request's base branch or at its head. Then the description must link an issue in a GitHub
-# repository that `.tjentic/tracker.toml` selects at the base branch's tip. It supports GitHub
-# issues only. A tracker in another private repository is unsupported, because the job's token
-# can't see it, so GitHub doesn't render links to its issues for the check.
+# request's base branch or at its head. An invalid `items` at the head fails only when it differs
+# from the base tip's; an invalid one at the base tip warns and requires an item.
 #
-# Both files are judged the same way. At the head, an unusable file fails the check only when it
-# differs from the base tip's, so a branch that merely inherited it isn't blamed. At the base tip,
-# an unusable `items` warns and requires an item, and a missing or unusable tracker file warns and
-# falls back to this repository's issues, so the pull request that repairs either can pass. A
-# usable tracker file is UTF-8 TOML whose `[trackers]` table has a tracker with
-# `provider = "github"` and a `repository` written OWNER/NAME.
+# Then the description must link an issue in a repository that `.tjentic/tracker.toml` selects:
+# the `repository` of each tracker with `provider = "github"`, written OWNER/NAME. The tracker
+# file is read from the base branch's tip only; TJ's own parser judges the pull request's copy.
+# It supports GitHub issues only. A project that tracks only in Azure Boards, or in a private
+# repository elsewhere, which the job's token can't see, isn't supported: like a missing or
+# unreadable tracker file, it falls back to this repository's issues with a warning.
 #
 # The caller sets `concurrency:`: a group here would take the caller's workflow name and cancel
 # the caller's own run.
@@ -71,23 +69,23 @@ jobs:
             python3 -c '
           import sys, tomllib
           try:
-              value = tomllib.loads(sys.stdin.buffer.read().decode()).get("items", "optional")
+              value = tomllib.loads(sys.stdin.buffer.read().decode("utf-8-sig")).get("items", "optional")
           except (UnicodeDecodeError, tomllib.TOMLDecodeError):
               value = None
           print(value if value in ("required", "optional") else "invalid")'
           }
 
-          # Each GitHub repository that usable tracker.toml text selects, in lower case. Exits
-          # nonzero, saying why on standard error, when the text is not usable.
+          # Each repository that tracker.toml text selects for GitHub issues, in lower case. Exits
+          # nonzero, saying why on standard error, when it selects none.
           trackers() {
             python3 -c '
           import re, sys, tomllib
           try:
-              trackers = tomllib.loads(sys.stdin.buffer.read().decode()).get("trackers")
+              trackers = tomllib.loads(sys.stdin.buffer.read().decode("utf-8-sig")).get("trackers")
           except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
-              sys.exit(f"it is not valid UTF-8 TOML: {error}.")
+              sys.exit(f"it is not valid UTF-8 TOML ({error})")
           if not isinstance(trackers, dict):
-              sys.exit("it has no [trackers] table.")
+              sys.exit("it has no [trackers] table")
           part = re.compile(r"[A-Za-z0-9._-]+")
           selected = []
           for tracker in trackers.values():
@@ -98,10 +96,7 @@ jobs:
               if len(parts) == 2 and all(part.fullmatch(p) and p not in (".", "..") for p in parts):
                   selected.append(repository.lower())
           if not selected:
-              sys.exit(
-                  "it selects no tracker with provider = \"github\" and a repository written"
-                  " OWNER/NAME, and this check supports GitHub issues only."
-              )
+              sys.exit("it selects no tracker with provider = \"github\" and a repository written OWNER/NAME")
           print("\n".join(selected))'
           }
 
@@ -123,28 +118,30 @@ jobs:
             exit 0
           fi
 
+          # The tracker file at the base tip chooses the repositories, falling back to this one.
+          # The job's token can't see a private repository elsewhere, nor render links to it.
           read_file .tjentic/tracker.toml "$base"
-          base_tracker="$found:$text"
-          accepted=${REPOSITORY,,}
-          base_usable=false
+          accepted=""
           if [ "$found" = false ]; then
-            echo "::warning file=.tjentic/tracker.toml::$base_ref has no tracker file, so issues in $REPOSITORY count."
+            why="$base_ref has no tracker file"
           elif selected=$(trackers <<<"$text" 2>"$RUNNER_TEMP/why"); then
-            accepted=$selected
-            base_usable=true
+            for candidate in $selected; do
+              if gh api "repos/$candidate" --silent 2>"$RUNNER_TEMP/error"; then
+                accepted+="${accepted:+$'\n'}$candidate"
+              elif grep -q "HTTP 404" "$RUNNER_TEMP/error"; then
+                echo "::warning file=.tjentic/tracker.toml::This check cannot see $candidate, so its issues don't count."
+              else
+                cat "$RUNNER_TEMP/error" >&2
+                exit 1
+              fi
+            done
+            why="the repositories it selects on $base_ref can't be seen"
           else
-            echo "::warning file=.tjentic/tracker.toml::Ignoring it on $base_ref, so issues in $REPOSITORY count: $(tr '\n' ' ' <"$RUNNER_TEMP/why")"
+            why="the tracker file on $base_ref is not usable: $(paste -sd ' ' "$RUNNER_TEMP/why")"
           fi
-          read_file .tjentic/tracker.toml "$head"
-          if [ "$found" = true ] && [ "$found:$text" != "$base_tracker" ] \
-            && ! trackers <<<"$text" >/dev/null 2>"$RUNNER_TEMP/why"; then
-            if [ "$base_usable" = true ]; then
-              advice="Fix it here, or update the branch from its base, whose file is usable."
-            else
-              advice="Fix it here."
-            fi
-            echo "::error file=.tjentic/tracker.toml::This pull request's tracker file is not usable: $(tr '\n' ' ' <"$RUNNER_TEMP/why")$advice"
-            exit 1
+          if [ -z "$accepted" ]; then
+            echo "::warning file=.tjentic/tracker.toml::Issues in $REPOSITORY count, because $why. This check supports GitHub issues only."
+            accepted=${REPOSITORY,,}
           fi
 
           # GitHub renders each real reference as a link that says whether it is an issue or a

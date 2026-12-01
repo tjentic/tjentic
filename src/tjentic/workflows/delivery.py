@@ -14,7 +14,13 @@ async def deliver(
     *,
     environment: Mapping[str, str],
 ) -> str:
-    async with connect(command, environment=environment) as codex:
+    row = db.execute(
+        "SELECT directory FROM deliveries WHERE id=?", (delivery,)
+    ).fetchone()
+    assert row is not None
+    async with connect(
+        command, directory=Path(row["directory"]), environment=environment
+    ) as codex:
         return await deliver_to(db, codex, delivery)
 
 

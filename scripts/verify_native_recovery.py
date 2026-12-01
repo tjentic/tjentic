@@ -30,6 +30,7 @@ from uuid import uuid4
 import pexpect
 from native_hosts.process import run
 from native_hosts.registry import Client, Fixture
+from native_project_switches import retire_selection
 from verify_native_startup import (
     Capture,
     is_user_request,
@@ -313,6 +314,10 @@ def verify(
         str(billing),
         revision,
     )
+    # A third whose own settings name only retired plugins, as old folders do.
+    old = temp / "old"
+    run(source, env, "git", "worktree", "add", "-q", "--detach", str(old), revision)
+    retire_selection(old, env)
     inventory, elsewhere, scratch = (
         temp / "inventory",
         temp / "elsewhere",
@@ -324,6 +329,8 @@ def verify(
     rules: dict[str, dict[str, str]] = {}
     for host in (codex, claude):
         host.trust_projects(env, source, project, billing, inventory, scratch)
+        if host is claude:
+            host.trust_projects(env, old)
         for checkout in (project, billing):
             run(checkout, env, "tj", "plugins", "update", "--host", host.name)
             host.authorize(checkout, env)
@@ -347,6 +354,10 @@ def verify(
         server,
         "Billing ledger: the invoice totals are off by one.",
     )
+    for host in (codex, claude):
+        stale = open_terminal(host.name, [], old, env)
+        started.append(stale)
+        ask(stale, host, server, f"Release notes: the {host.name} summary is late.")
     doomed = open_terminal("claude", [], scratch, env)
     started.append(doomed)
     ask(doomed, claude, server, "Scratch: a throwaway experiment.")
@@ -378,6 +389,11 @@ def verify(
             True,
         ),
     }
+    for host in (codex, claude):
+        recorded = [row for row in everything if row["cwd"] == str(old)]
+        sessions[f"old {host.name}"] = Session(
+            host, new_id(recorded, known, host.name), old, True
+        )
     gone = Session(
         claude,
         new_id([r for r in everything if r["cwd"] == str(scratch)], known, "claude"),

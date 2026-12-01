@@ -1,11 +1,16 @@
 import asyncio
+import json
 import sqlite3
+import sys
+import tomllib
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from tjentic import standards
 from tjentic.errors import TjenticError
+from tjentic.hosts.codex.plugins import launch_options
 from tjentic.hosts.host import Host
 from tjentic.listener import listener_path
 from tjentic.sessions import codex
@@ -64,6 +69,111 @@ def test_create_resolves_current_release_in_each_family(
     assert [params["model"] for _, params in calls[2:]] == [
         slug for _, slug in families
     ]
+
+
+def settings(options: list[str]) -> dict[str, object]:
+    """The configuration Codex reads from `-c` pairs."""
+    assert options[::2] == ["-c"] * (len(options) // 2)
+    return tomllib.loads("\n".join(options[1::2]))
+
+
+def profile(checkout: Path) -> dict[str, str]:
+    return {"CODEX_HOME": str(checkout.parent / "codex-profile")}
+
+
+STALE_SELECTION = {
+    "marketplaces": {
+        "tjentic": {"source_type": "git", "source": "https://example.org/tjentic.git"}
+    },
+    "plugins": {
+        "rust@tjentic": {"enabled": True},
+        "rust@tjentic-project": {"enabled": False},
+    },
+}
+
+
+def test_launch_options_load_the_current_selection_in_a_stale_branch(
+    stale_branch: Path,
+) -> None:
+    options = launch_options(stale_branch, profile(stale_branch))
+    assert settings(options) == STALE_SELECTION
+
+
+@pytest.mark.parametrize(
+    ("levels", "loads"),
+    [
+        ({}, False),
+        ({"project": "trusted"}, True),
+        ({"project": "untrusted"}, False),
+        ({"stale": "trusted"}, True),
+        ({"project": "trusted", "stale": "untrusted"}, False),
+        ({"project": "untrusted", "stale": "trusted"}, True),
+    ],
+)
+def test_launch_options_keep_codex_project_trust(
+    stale_branch: Path, levels: dict[str, str], loads: bool
+) -> None:
+    environment = profile(stale_branch)
+    (Path(environment["CODEX_HOME"]) / "config.toml").write_text(
+        "".join(
+            f"[projects.{json.dumps(str(stale_branch.parent / name))}]\n"
+            f'trust_level = "{level}"\n'
+            for name, level in levels.items()
+        ),
+        encoding="utf-8",
+    )
+    assert bool(launch_options(stale_branch, environment)) is loads
+
+
+def test_launch_options_keep_dotted_names_local_sources_and_refs(
+    stale_branch: Path,
+) -> None:
+    (stale_branch / ".codex/config.toml").write_text(
+        '[marketplaces.workshop]\nsource_type = "local"\nsource = "tools"\n'
+        'ref = "candidate"\n[plugins."draft.two@workshop"]\nenabled = true\n',
+        encoding="utf-8",
+    )
+    loaded = settings(launch_options(stale_branch, profile(stale_branch)))
+    assert loaded["plugins"] == {
+        "draft.two@workshop": {"enabled": True},
+        "rust@tjentic": {"enabled": True},
+    }
+    assert isinstance(loaded["marketplaces"], dict)
+    assert loaded["marketplaces"]["workshop"] == {
+        "source_type": "local",
+        "source": str(stale_branch / "tools"),
+        "ref": "candidate",
+    }
+
+
+def test_launch_options_are_empty_for_a_missing_directory(tmp_path: Path) -> None:
+    assert launch_options(tmp_path / "gone", {}) == []
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_lane_assessment_loads_the_current_selection_in_a_stale_branch(
+    stale_branch: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(standards, "verify", MagicMock())
+    scenario = tmp_path / "assess.json"
+    scenario.write_text("{}", encoding="utf-8")
+    fake = Path(__file__).parent / "fixtures/codex.py"
+    environment = profile(stale_branch)
+    client = Codex(MagicMock(), MagicMock(), environment)
+    with pytest.raises(TjenticError, match="lane assessment failed"):
+        asyncio.run(
+            client.assess(
+                [sys.executable, str(fake), str(scenario)],
+                stale_branch,
+                "Assess this.",
+                {},
+                "gpt-6-luna",
+                effort="low",
+            )
+        )
+    argv = json.loads(scenario.with_suffix(".log").read_text("utf-8"))["argv"]
+    assert argv[0] == "exec"
+    assert set(launch_options(stale_branch, environment)) <= set(argv)
 
 
 @pytest.mark.parametrize("value", [10**40, True, "yesterday"])

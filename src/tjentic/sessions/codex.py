@@ -18,6 +18,7 @@ from uuid import UUID
 from tjentic import standards
 from tjentic.errors import TjenticError
 from tjentic.hosts.codex.options import interactive_options
+from tjentic.hosts.codex.plugins import launch_options
 from tjentic.hosts.host import Host
 from tjentic.sessions.launch import ModelSettings as ModelSettings
 from tjentic.sessions.lease import Lease, lease
@@ -333,6 +334,7 @@ class Codex:
             standards.verify, Host.CODEX, directory, self.environment
         )
         model = await self._model(model)
+        selection = await asyncio.to_thread(launch_options, directory, self.environment)
         with tempfile.TemporaryDirectory(prefix="tj-assessment-") as temp:
             path = Path(temp)
             schema_file = path / "schema.json"
@@ -352,6 +354,7 @@ class Codex:
                     'approval_policy="never"',
                     "-c",
                     f"model_reasoning_effort={json.dumps(effort)}",
+                    *selection,
                     "--output-schema",
                     str(schema_file),
                     "--output-last-message",
@@ -459,14 +462,18 @@ class Codex:
 async def connect(
     command: Sequence[str],
     *,
-    directory: Path | None = None,
+    directory: Path,
     environment: Mapping[str, str],
 ) -> AsyncIterator[Codex]:
+    """Start an app server whose threads load the selection for `directory`."""
+    selection = await asyncio.to_thread(launch_options, directory, environment)
     process = await asyncio.create_subprocess_exec(
         *command,
         "app-server",
+        *selection,
         env=environment,
-        cwd=directory,
+        # A caller reports a missing session directory itself.
+        cwd=directory if directory.is_dir() else None,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
@@ -520,7 +527,9 @@ async def terminal(
     with lease(watch, identity, environment, directory=start, codex=command) as held:
         directory = held.directory
 
-        async with connect(command, environment=environment) as codex:
+        async with connect(
+            command, directory=directory.resolve(), environment=environment
+        ) as codex:
             if identity is not None:
                 # Codex can replay the original startup instructions on exact resume.
                 # Place the capability in the resumed context without a model turn.
@@ -568,8 +577,9 @@ async def terminal(
         args.extend(["--cd", str(directory)])
         if identity is not None:
             args.append(str(identity))
+        selection = await asyncio.to_thread(launch_options, directory, environment)
         with held.terminal(
-            [*command, *interactive_options(watch, directory), *args],
+            [*command, *interactive_options(watch, directory), *selection, *args],
             Host.CODEX.child_environment(environment),
         ) as process:
             result = await asyncio.to_thread(process.wait)
@@ -672,7 +682,9 @@ async def _bind_new_thread(
     instructions: str,
 ) -> None:
     try:
-        async with connect(command, environment=environment) as codex:
+        async with connect(
+            command, directory=held.directory, environment=environment
+        ) as codex:
             thread = await _attested_thread(
                 codex, held.directory, started, instructions
             )

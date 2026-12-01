@@ -6,11 +6,14 @@ import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
 
+from tjentic import standards
 from tjentic.cli import main
+from tjentic.hosts.codex.plugins import launch_options
 from tjentic.workflows import runner
 from tjentic.workflows.runner import bind_worktree
 from tjentic.workflows.store import database
@@ -332,6 +335,48 @@ def test_previously_managed_codex_requires_the_native_writer_to_be_released(
         tmp_path, scenario, {"pages": [[later]]}, "--resume", session_id
     )
     assert released.returncode == 0, released.stderr
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.parametrize(
+    ("command", "resume"), [("codex", False), ("codex", True), ("recover", True)]
+)
+def test_every_codex_process_loads_the_current_selection_in_a_stale_branch(
+    command: str,
+    resume: bool,
+    session_id: str,
+    stale_branch: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    profile = {"CODEX_HOME": str(tmp_path / "codex-profile")}
+    monkeypatch.setenv("CODEX_HOME", profile["CODEX_HOME"])
+    monkeypatch.setattr(standards, "verify", MagicMock())
+    scenario = tmp_path / "stale.json"
+    scenario.write_text(
+        json.dumps({"pages": [[thread(session_id, stale_branch)]]}), encoding="utf-8"
+    )
+    monkeypatch.chdir(tmp_path if resume else stale_branch)
+    assert (
+        main(
+            [command, *(["--resume", session_id] if resume else [])],
+            codex_command=[sys.executable, str(FAKE), str(scenario)],
+        )
+        == 0
+    )
+    selection = launch_options(stale_branch, profile)
+    assert any("rust@tjentic" in option for option in selection)
+    terminal = next(row["argv"] for row in messages(scenario) if "argv" in row)
+    assert isinstance(terminal, list)
+    assert " ".join(selection) in " ".join(terminal)
+    servers = [
+        json.loads(line)
+        for line in scenario.with_suffix(".servers").read_text("utf-8").splitlines()
+    ]
+    # A resume ends with the server that takes the writer. The listener's earlier
+    # servers only read saved sessions.
+    assert servers[-1] == ["app-server", *selection]
+    assert resume or servers == [["app-server", *selection]] * 2
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])

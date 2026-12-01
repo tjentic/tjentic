@@ -1,4 +1,4 @@
-"""Check this checkout against its repository's locally recorded contributor policy."""
+"""Decide which plugins a session in this checkout loads, and find its worktrees."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import Self
 
 from tjentic.errors import TjenticError
-from tjentic.hosts.host import Host
 from tjentic.plugins.catalog import Catalog, ReadFile, read_file
 
 type Select = Callable[[Path, Path, ReadFile], Catalog | None]
@@ -62,6 +61,18 @@ class _Repository:
                 f"Cannot read Git contributor policy in {self.root}: {reason}"
             )
         return result.stdout
+
+    def merge_base(self, other: _Snapshot) -> _Snapshot | None:
+        """Read the commit where this checkout and `other` parted, if they share one."""
+        head = self.git(
+            "rev-parse", "--verify", "--quiet", "HEAD^{commit}", missing=True
+        ).strip()
+        if not head:
+            return None
+        commit = self.git(
+            "merge-base", head.decode("ascii"), other.commit, missing=True
+        ).strip()
+        return _Snapshot(self, "merge base", commit.decode("ascii")) if commit else None
 
     def default(self) -> _Snapshot | None:
         output = self.git(
@@ -131,27 +142,94 @@ class _Snapshot:
         return self.repo.git("cat-file", "blob", oid.decode("ascii"))
 
 
-def checked_selection(
-    directory: Path, host: Host, select: Select, environment: Mapping[str, str]
-) -> tuple[Catalog | None, list[str]]:
-    """Require this checkout to declare the plugins selected on its default branch."""
+@dataclass(frozen=True, slots=True)
+class Selection:
+    """What a session in one checkout loads.
+
+    `root` is the checkout, when there is one. `dropped` names the plugins the
+    checkout's own settings enable that the session must not load.
+    """
+
+    root: Path | None = None
+    catalog: Catalog | None = None
+    dropped: tuple[str, ...] = ()
+
+    @property
+    def plugins(self) -> list[str]:
+        return sorted(self.catalog.revisions) if self.catalog else []
+
+    def require_native(self) -> None:
+        """Refuse a checkout that still selects its standards as Markdown files."""
+        if (
+            self.catalog is None
+            and self.root
+            and (self.root / ".tjentic" / "standards.toml").is_file()
+        ):
+            raise TjenticError(
+                "This checkout selects Markdown files in .tjentic/standards.toml. "
+                "Migrate to native SessionStart plugins before continuing."
+            )
+
+
+def session_selection(
+    directory: Path, select: Select, environment: Mapping[str, str]
+) -> Selection:
+    """Combine the default branch's selection with what this checkout added to it.
+
+    The checkout's files are only read, so a branch cut before the selection changed
+    still starts with the current plugins.
+    """
     repo = _Repository.discover(directory, environment)
     if repo is None:
-        return None, []
-    catalog = select(repo.root, directory, read_file)
-    active = sorted(catalog.revisions) if catalog else []
-    default = repo.default()
-    if default and (policy := select(repo.root, directory, default.read)):
-        missing = sorted(set(policy.revisions).difference(active))
-        if missing:
-            raise TjenticError(
-                f"This checkout is missing {host} contributor plugins selected on "
-                f"{default.branch}: {', '.join(missing)}. Update this branch or "
-                "restore its tracked host settings before continuing."
+        return Selection()
+    checkout = select(repo.root, directory, read_file)
+    default = base = checkout
+    if branch := repo.default():
+        default = select(repo.root, directory, branch.read)
+        parted = repo.merge_base(branch)
+        base = select(repo.root, directory, parted.read) if parted else None
+    catalog = Catalog.for_branch(
+        repo.root, default=default, base=base, checkout=checkout
+    )
+    own = checkout.revisions.keys() if checkout else set()
+    loaded = catalog.revisions.keys() if catalog else set()
+    return Selection(repo.root, catalog, tuple(sorted(own - loaded)))
+
+
+@dataclass(frozen=True, slots=True)
+class Worktrees:
+    """The worktrees of one repository, the main one first."""
+
+    roots: tuple[Path, ...]
+
+    @classmethod
+    def of(cls, directory: Path, environment: Mapping[str, str]) -> Self:
+        repo = _Repository.discover(directory, environment)
+        if repo is None:
+            return cls(())
+        records = repo.git("worktree", "list", "--porcelain", "-z").split(b"\0")
+        return cls(
+            tuple(
+                Path(os.fsdecode(record.removeprefix(b"worktree "))).resolve()
+                for record in records
+                if record.startswith(b"worktree ")
             )
-    if catalog is None and (repo.root / ".tjentic" / "standards.toml").is_file():
-        raise TjenticError(
-            "This checkout selects Markdown files in .tjentic/standards.toml. "
-            "Migrate to native SessionStart plugins before continuing."
         )
-    return catalog, active
+
+    def holds(self, directory: Path) -> bool:
+        """Whether an existing directory belongs to one of these worktrees.
+
+        A repository nested inside a worktree is a different repository.
+        """
+        resolved = directory.resolve()
+        if not resolved.is_dir():
+            return False
+        root = next(
+            (
+                path
+                for path in (resolved, *resolved.parents)
+                if (path / ".git").exists()
+            ),
+            None,
+        )
+        return root in self.roots

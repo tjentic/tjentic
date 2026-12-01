@@ -3,6 +3,7 @@
 import json
 import subprocess
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -38,6 +39,24 @@ def _commit(repo: Path, env: dict[str, str], message: str) -> None:
     )
 
 
+def retire_selection(repo: Path, env: dict[str, str]) -> None:
+    """Commit settings that name only a replaced marketplace, as old branches do."""
+    identity = "old-rules@tjentic-project"
+    write(
+        repo / ".claude/settings.json",
+        json.dumps({"enabledPlugins": {identity: True}}),
+    )
+    write(
+        repo / ".codex/config.toml",
+        f"[plugins.{json.dumps(identity)}]\nenabled = true\n",
+    )
+    _commit(repo, env, "Select the retired copies")
+
+
+def _publisher(temp: Path, plugin: str) -> Path:
+    return temp / (plugin + "-publisher")
+
+
 def _project(
     temp: Path,
     env: dict[str, str],
@@ -50,7 +69,7 @@ def _project(
     rule: str,
     matcher: bool = False,
 ) -> Project:
-    publisher = temp / (plugin + "-publisher")
+    publisher = _publisher(temp, plugin)
     run(temp, env, "git", "init", "--quiet", str(publisher))
     write(
         publisher / ".claude-plugin/plugin.json",
@@ -77,6 +96,7 @@ def _project(
     )
     repo = temp / repository
     run(temp, env, "git", "init", "--quiet", str(repo))
+    retire_selection(repo, env)
     case = Project(repo, market, plugin, document, rule)
     # Both native marketplace CLIs accept HTTPS Git sources. Git serves this
     # synthetic publisher from disk in the disposable user's profile.
@@ -131,8 +151,14 @@ def verify_project_switches(
         document="notes/house-style.txt",
         rule="Address me as Rowan and sign each letter with a sunflower.",
     )
+    # A worktree whose branch was cut before the project selected its plugin.
+    old = temp / "shipping-desk-old"
+    run(first.root, env, "git", "worktree", "add", "-q", "--detach", str(old), "HEAD~1")
     for host in hosts:
         host.trust_projects(env, first.root, second.root)
+        if host.name == "claude":
+            # Codex trusts a worktree through its main worktree; Claude asks for each.
+            host.trust_projects(env, old)
         for case in (first, second):
             run(case.root, env, "tj", "plugins", "update", "--host", host.name)
             if not host.authorize(case.root, env):
@@ -153,6 +179,7 @@ def verify_project_switches(
             (first.root, first.rules, second.rules),
             (second.root, second.rules, first.rules),
             (first.root, first.rules, second.rules),
+            (old, first.rules, second.rules),
             (control, {}, first.rules | second.rules),
         ):
             if repo != control:
@@ -160,3 +187,18 @@ def verify_project_switches(
             check_request(
                 host, repo, env, server, selected, 1, excluded | previous_rules
             )
+
+        # The publisher moves on, and the old worktree repairs the shared install.
+        first = replace(first, rule=f"Record the tide for every {host.name} departure.")
+        publisher = _publisher(temp, first.plugin)
+        write(publisher / first.document, first.rule)
+        _commit(publisher, env, "Publish a newer rule")
+        run(old, env, "tj", "plugins", "update", "--host", host.name)
+        host.authorize(old, env)
+        for repo in (first.root, old):
+            run(repo, env, "tj", "plugins", "check", "--host", host.name)
+            check_request(
+                host, repo, env, server, first.rules, 1, second.rules | previous_rules
+            )
+        if run(old, env, "git", "status", "--porcelain").stdout:
+            raise AssertionError(f"{host.name} changed the old worktree's files")

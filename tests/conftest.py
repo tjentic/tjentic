@@ -24,6 +24,57 @@ def private_state(
 
 
 @pytest.fixture
+def stale_branch(tmp_path: Path) -> Path:
+    """A worktree cut before its repository moved to the `tjentic` marketplace.
+
+    The main worktree is its sibling `project`, and Codex trusts it.
+    """
+    project, branch = tmp_path / "project", tmp_path / "stale"
+
+    def git(*args: str) -> None:
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=test@example.org",
+                "-c",
+                "commit.gpgsign=false",
+                *args,
+            ],
+            cwd=project,
+            check=True,
+            capture_output=True,
+        )
+
+    def select(plugin: str) -> None:
+        market = plugin.partition("@")[2]
+        (project / ".codex/config.toml").write_text(
+            f'[marketplaces.{market}]\nsource_type = "git"\n'
+            f'source = "https://example.org/{market}.git"\n'
+            f'[plugins."{plugin}"]\nenabled = true\n',
+            encoding="utf-8",
+        )
+        git("add", ".")
+        git("commit", "-qm", f"Select {plugin}")
+
+    (project / ".codex").mkdir(parents=True)
+    git("init", "-q", "--initial-branch=trunk")
+    select("rust@tjentic-project")
+    git("tag", "before-move")
+    select("rust@tjentic")
+    git("worktree", "add", "-q", "-b", "work", str(branch), "before-move")
+    profile = tmp_path / "codex-profile"
+    profile.mkdir()
+    (profile / "config.toml").write_text(
+        f'[projects.{json.dumps(str(project))}]\ntrust_level = "trusted"\n',
+        encoding="utf-8",
+    )
+    return branch
+
+
+@pytest.fixture
 def editorial(tmp_path: Path) -> Path:
     project = tmp_path / "project"
     subprocess.run(

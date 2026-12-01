@@ -23,6 +23,7 @@ from tjentic.plugins.startup import (
     require_revision,
 )
 from tjentic.plugins.tree import PackageTree, TreeError
+from tjentic.plugins.worktree import Worktrees, session_selection
 
 HOST = Host.CODEX
 
@@ -62,6 +63,83 @@ def selected(root: Path, directory: Path, read: ReadFile = read_file) -> Catalog
         except (KeyError, TypeError, ValueError) as error:
             raise TjenticError(f"Invalid Codex marketplace {name}: {error}") from error
     return Catalog.project(root, active, markets)
+
+
+def launch_options(directory: Path, environment: Mapping[str, str]) -> list[str]:
+    """Settings that make Codex load this checkout's selection, whatever it holds.
+
+    Every Codex process needs them: Codex otherwise enables only what the folder's own
+    configuration names. The values are inline tables because Codex splits a `-c` key
+    on every dot.
+    """
+    if not directory.is_dir():
+        return []
+    selection = session_selection(directory, selected, environment)
+    if not _trusts(directory, environment):
+        return []
+    enabled = dict.fromkeys(selection.plugins, True)
+    plugins = {
+        identity: {"enabled": on}
+        for identity, on in (enabled | dict.fromkeys(selection.dropped, False)).items()
+    }
+    markets = _declarations(selection.catalog) if selection.catalog else {}
+    options: list[str] = []
+    for key, table in (("marketplaces", markets), ("plugins", plugins)):
+        if table:
+            options.extend(("-c", f"{key}={_toml(table)}"))
+    return options
+
+
+def _declarations(catalog: Catalog) -> dict[str, dict[str, str]]:
+    declarations = {}
+    for name, publisher in catalog.marketplaces.items():
+        if publisher is None:
+            continue
+        declaration = {"source_type": "git", "source": publisher.source}
+        if publisher.local:
+            location = (catalog.root / publisher.source).resolve()
+            declaration = {"source_type": "local", "source": str(location)}
+        if publisher.ref:
+            declaration["ref"] = publisher.ref
+        declarations[name] = declaration
+    return declarations
+
+
+def _toml(value: object) -> str:
+    if isinstance(value, dict):
+        pairs = (f"{_toml(key)}={_toml(item)}" for key, item in value.items())
+        return "{" + ",".join(pairs) + "}"
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _trusts(directory: Path, environment: Mapping[str, str]) -> bool:
+    """Whether Codex loads this checkout's own settings.
+
+    A `-c` setting skips that gate, so TJ passes none for a folder Codex does not
+    trust. Codex takes the nearest record: the directory, its worktree's root, then
+    the repository's main worktree.
+    """
+    config = HOST.profile(environment) / "config.toml"
+    contents = read_file(config)
+    if contents is None:
+        return False
+    try:
+        projects = tomllib.loads(contents.decode("utf-8")).get("projects", {})
+        levels = {
+            Path(path).resolve(): level
+            for path, settings in projects.items()
+            if (level := settings.get("trust_level"))
+        }
+    except (AttributeError, TypeError, ValueError) as error:
+        raise TjenticError(f"Invalid {config}: {error}") from error
+    current = directory.resolve()
+    worktrees = Worktrees.of(current, environment)
+    roots = [root for root in worktrees.roots if current.is_relative_to(root)]
+    candidates = [current, *sorted(roots, key=lambda root: -len(root.parts))[:1]]
+    candidates.extend(worktrees.roots[:1])
+    return next(
+        (levels[path] == "trusted" for path in candidates if path in levels), False
+    )
 
 
 def _plugin_command(
@@ -112,6 +190,7 @@ def retire_replaced(root: Path, environment: Mapping[str, str]) -> None:
 def resolve(
     catalog: Catalog, directory: Path, environment: Mapping[str, str], *, refresh: bool
 ) -> Catalog:
+    options = launch_options(directory, environment)
     if refresh:
         for name, publisher in catalog.marketplaces.items():
             if publisher is None:
@@ -119,7 +198,15 @@ def resolve(
             if publisher.local:
                 continue
             result = subprocess.run(
-                [*HOST.command(), "plugin", "marketplace", "upgrade", name, "--json"],
+                [
+                    *HOST.command(),
+                    "plugin",
+                    "marketplace",
+                    "upgrade",
+                    name,
+                    "--json",
+                    *options,
+                ],
                 cwd=directory,
                 env=environment,
                 capture_output=True,
@@ -132,7 +219,7 @@ def resolve(
                     f"Codex cannot refresh the declared marketplace {name}. "
                     f"Check project trust and source. {result.stderr.strip()}"
                 )
-    with codex_server(directory, environment) as client:
+    with codex_server(directory, environment, options) as client:
         result_data = client.request(
             "plugin/list",
             {
@@ -179,7 +266,8 @@ def update(
     """Install from this worktree's marketplace, preserving account-wide enablement."""
     catalog = _with_published_trees(catalog, plugins, environment, acquire=True)
     config = HOST.profile(environment) / "config.toml"
-    with codex_server(directory, environment) as client:
+    options = launch_options(directory, environment)
+    with codex_server(directory, environment, options) as client:
         for identity in plugins:
             pin = catalog.revisions[identity]
             if (
@@ -495,7 +583,8 @@ def check_startup(
     environment: Mapping[str, str],
 ) -> None:
     catalog = _with_published_trees(catalog, plugins, environment, acquire=False)
-    with codex_server(directory, environment) as client:
+    options = launch_options(directory, environment)
+    with codex_server(directory, environment, options) as client:
         result = client.request("config/read", {"cwd": str(directory)})
         features = as_object(as_object(result.get("config")).get("features") or {})
         if features.get("plugins") is False:

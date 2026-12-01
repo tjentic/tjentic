@@ -6,8 +6,10 @@ import subprocess
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
+from typing import Self
 
 from tjentic.errors import TjenticError
+from tjentic.plugins.replaced import is_replaced
 from tjentic.plugins.tree import PackageTree
 
 type ReadFile = Callable[[Path], bytes | None]
@@ -205,7 +207,7 @@ class Catalog:
         root: Path,
         enabled: set[str],
         publishers: dict[str, Marketplace],
-    ) -> Catalog | None:
+    ) -> Self | None:
         if not enabled:
             return None
         revisions: dict[str, str | None] = {}
@@ -218,6 +220,39 @@ class Catalog:
             markets[market] = publishers.get(market)
             revisions[identity] = None
         return cls(root, revisions, markets, {}, {}, {})
+
+    @classmethod
+    def for_branch(
+        cls,
+        root: Path,
+        *,
+        default: Self | None,
+        base: Self | None,
+        checkout: Self | None,
+    ) -> Self | None:
+        """Select the default branch's plugins and the ones this checkout added.
+
+        `base` is what the checkout selected where the two branches parted. A plugin or
+        marketplace declaration the checkout removed stays until that is merged, and a
+        replaced marketplace is never selected.
+        """
+        shared = default.revisions.keys() if default else set()
+        own = checkout.revisions.keys() if checkout else set()
+        parted = base.revisions.keys() if base else set()
+        enabled = {
+            identity
+            for identity in shared | (own - parted)
+            if not is_replaced(identity)
+        }
+        publishers = {}
+        for name in {identity.partition("@")[2] for identity in enabled}:
+            mine = checkout.marketplaces.get(name) if checkout else None
+            before = base.marketplaces.get(name) if base else None
+            current = default.marketplaces if default else {}
+            changed = mine is not None and (mine != before or name not in current)
+            if publisher := mine if changed else current.get(name):
+                publishers[name] = publisher
+        return cls.project(root, enabled, publishers)
 
     def resolved(
         self, manifests: Mapping[str, Path], environment: Mapping[str, str]

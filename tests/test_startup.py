@@ -14,6 +14,7 @@ from tjentic.hosts.codex.server import codex_server
 from tjentic.hosts.host import Host
 from tjentic.plugins.catalog import Catalog
 from tjentic.plugins.publisher import published_tree
+from tjentic.plugins.worktree import session_selection
 from tjentic.standards import verify
 
 IDENTITY = "team@project"
@@ -159,6 +160,8 @@ def codex_fixture(
     source.write_text(
         "import json, sys\n"
         "from pathlib import Path\n"
+        "with Path('server.log').open('a') as log:\n"
+        " print(json.dumps(sys.argv[1:]), file=log)\n"
         "for line in sys.stdin:\n"
         " m = json.loads(line)\n"
         " if 'id' not in m: continue\n"
@@ -269,7 +272,9 @@ def claude_fixture(
     policy: str = "enabled",
     commands: tuple[str, ...] = ("first", "second"),
     matcher: str = "",
+    current: Path | None = None,
 ) -> None:
+    """List one local record per project; only `current` holds the pinned commit."""
     plugin = checkout.parent / "plugin"
     installed = checkout.parent / "native-claude-cache"
     shutil.copytree(
@@ -277,7 +282,7 @@ def claude_fixture(
     )
     published_tree(
         Host.CLAUDE,
-        resolve_claude(checkout),
+        resolve_claude(current or checkout),
         IDENTITY,
         git(plugin, "rev-parse", "HEAD"),
         environment(checkout),
@@ -301,7 +306,7 @@ def claude_fixture(
                     {
                         **row,
                         "gitCommitSha": git(plugin, "rev-parse", "HEAD")
-                        if row["projectPath"] == str(checkout)
+                        if row["projectPath"] == str(current or checkout)
                         else "0" * 40,
                     }
                     for row in rows
@@ -376,16 +381,124 @@ def test_check_startup_rejects_another_claude_project(
         verify(Host.CLAUDE, checkout, environment(checkout))
 
 
-def test_check_startup_matches_exact_linked_claude_installation(
+def worktrees(checkout: Path) -> tuple[Path, Path]:
+    """A branch cut before the selection and a sibling that has it."""
+    git(checkout, "commit", "--allow-empty", "-qm", "before the selection")
+    stale, sibling = checkout.parent / "stale", checkout.parent / "sibling"
+    git(checkout, "worktree", "add", "--detach", str(stale))
+    git(checkout, "add", ".")
+    git(checkout, "commit", "-qm", "select the team plugin")
+    git(checkout, "worktree", "add", "--detach", str(sibling))
+    return stale, sibling
+
+
+def test_check_startup_accepts_a_claude_install_recorded_for_a_sibling_worktree(
     checkout: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    git(checkout, "add", ".")
-    git(checkout, "commit", "-qm", "project")
-    linked = checkout.parent / "sibling"
-    git(checkout, "worktree", "add", "--detach", str(linked))
-    claude_fixture(linked, monkeypatch, [checkout, linked])
-    verify(Host.CLAUDE, linked, environment(linked))
+    stale, sibling = worktrees(checkout)
+    claude_fixture(stale, monkeypatch, [sibling], current=sibling)
+    verify(Host.CLAUDE, stale, environment(stale))
+
+
+@pytest.mark.parametrize("current", ["first", "own"])
+def test_check_startup_reads_the_first_claude_record_of_the_repository(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, current: str
+) -> None:
+    _, sibling = worktrees(checkout)
+    holder = checkout if current == "first" else sibling
+    claude_fixture(sibling, monkeypatch, [checkout, sibling], current=holder)
+    if current == "first":
+        verify(Host.CLAUDE, sibling, environment(sibling))
+    else:
+        with pytest.raises(TjenticError, match="found 0000"):
+            verify(Host.CLAUDE, sibling, environment(sibling))
+
+
+def test_check_startup_skips_the_claude_record_of_a_deleted_worktree(
+    checkout: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stale, sibling = worktrees(checkout)
+    deleted = checkout.parent / "deleted"
+    claude_fixture(stale, monkeypatch, [deleted, sibling], current=sibling)
+    verify(Host.CLAUDE, stale, environment(stale))
+
+
+@pytest.mark.parametrize(
+    ("registered", "commands"),
+    [
+        (None, ["install"]),
+        ("stale", ["update"]),
+        ("damaged", ["update", "uninstall", "install"]),
+    ],
+)
+def test_claude_update_repairs_the_copy_claude_loads_for_the_repository(
+    checkout: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    registered: str | None,
+    commands: list[str],
+) -> None:
+    stale, sibling = worktrees(checkout)
+    publisher = checkout.parent / "plugin"
+    head = git(publisher, "rev-parse", "HEAD")
+    cache = checkout.parent / "profile/plugins/cache"
+    registry = checkout.parent / "profile/plugins/installed_plugins.json"
+    if registered:
+        revision = head if registered == "damaged" else "0" * 40
+        shutil.copytree(
+            publisher, cache / revision, ignore=shutil.ignore_patterns(".git")
+        )
+        (cache / revision / "hooks/hooks.json").write_text("{}", encoding="utf-8")
+        record = {
+            "scope": "local",
+            "projectPath": str(sibling),
+            "installPath": str(cache / revision),
+            "gitCommitSha": revision,
+        }
+        save(registry, {"plugins": {IDENTITY: [record]}})
+    scenario = checkout.parent / "claude.json"
+    save(
+        scenario,
+        {"registry": str(registry), "publisher": str(publisher), "cache": str(cache)},
+    )
+    fake = Path(__file__).parent / "fixtures/claude.py"
+    monkeypatch.setattr(
+        Host, "command", lambda host: [sys.executable, str(fake), str(scenario)]
+    )
+    selected = session_selection(stale, claude.selected, environment(stale)).catalog
+    assert selected is not None
+    catalog = claude.resolve(selected, stale, environment(stale), refresh=False)
+    claude.update(catalog, stale, [IDENTITY], environment(stale))
+    log = scenario.with_suffix(".log").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line)[0] for line in log] == commands
+    installed = claude.installation(stale, IDENTITY, environment(stale))
+    assert installed is not None
+    assert installed.revision == head
+
+
+def test_check_startup_asks_codex_for_the_selection_a_stale_branch_lacks(
+    checkout: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stale, _ = worktrees(checkout)
+    save_trust(checkout.parent / "profile", checkout)
+    codex_fixture(stale, monkeypatch, "trusted")
+    verify(Host.CODEX, stale, environment(stale))
+    started = (stale / "server.log").read_text(encoding="utf-8").splitlines()
+    assert started
+    assert all(
+        'plugins={"team@project"={"enabled"=true}}' in json.loads(line)
+        for line in started
+    )
+
+
+def save_trust(profile: Path, project: Path) -> None:
+    profile.mkdir(parents=True, exist_ok=True)
+    (profile / "config.toml").write_text(
+        f'[projects.{json.dumps(str(project))}]\ntrust_level = "trusted"\n',
+        encoding="utf-8",
+    )
 
 
 def test_check_startup_rejects_modified_codex_package(

@@ -10,7 +10,7 @@ def main() -> int:
     scenario = Path(sys.argv[1])
     config = json.loads(scenario.read_text(encoding="utf-8"))
     log = scenario.with_suffix(".log")
-    if sys.argv[2:] != ["app-server"]:
+    if "app-server" not in sys.argv[2:]:
         # The interactive terminal: record how TJ started it.
         with log.open("a", encoding="utf-8") as stream:
             launch = {
@@ -37,6 +37,8 @@ def main() -> int:
                         file=rollout,
                     )
         return int(config.get("exit_code", 0))
+    with scenario.with_suffix(".servers").open("a", encoding="utf-8") as stream:
+        print(json.dumps(sys.argv[2:]), file=stream)
     for line in sys.stdin:
         msg = json.loads(line)
         method = msg["method"]

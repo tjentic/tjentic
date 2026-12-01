@@ -21,6 +21,7 @@ from tjentic.plugins.startup import (
     require_revision,
 )
 from tjentic.plugins.tree import TreeError
+from tjentic.plugins.worktree import Worktrees
 
 HOST = Host.CLAUDE
 _REMOVABLE_SCOPES = ("user", "project", "local")
@@ -189,35 +190,40 @@ def update(
     def invoke(*args: str) -> None:
         _plugin_command(catalog.root, environment, *args)
 
+    worktrees = Worktrees.of(directory, environment)
+
+    def records(identity: str) -> list[dict[str, object]]:
+        return _repository_records(
+            _claude_rows(directory, environment), identity, worktrees
+        )
+
     for identity in stale:
         pin = catalog.revisions[identity]
-        invoke("install", identity, "--scope", "local")
+        found = records(identity)
+        if not found or found[0].get("enabled") is not True:
+            invoke("install", identity, "--scope", "local")
         if pin is None or not ready(identity):
+            # Claude updates the copy it loads, whichever worktree installed it.
+            invoke("update", identity, "--scope", str(records(identity)[0]["scope"]))
+        if not ready(identity):
             # A native registration can retain a correct SHA for a damaged cache.
-            # Reinstall for this checkout, retaining the plugin's user data.
-            invoke("uninstall", identity, "--scope", "local", "--keep-data")
+            # Replace this repository's local copies, retaining the plugin's user data.
+            for record in records(identity):
+                if record["scope"] == "local":
+                    _plugin_command(
+                        Path(str(record["projectPath"])),
+                        environment,
+                        "uninstall",
+                        identity,
+                        "--scope",
+                        "local",
+                        "--keep-data",
+                    )
             invoke("install", identity, "--scope", "local")
         if not ready(identity):
             raise TjenticError(
                 f"Claude did not install the selected revision of {identity}."
             )
-
-
-def _primary_worktree(directory: Path) -> Path:
-    result = subprocess.run(
-        ["git", "worktree", "list", "--porcelain", "-z"],
-        cwd=directory,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=False,
-    )
-    record = result.stdout.partition("\0")[0]
-    if result.returncode or not record.startswith("worktree "):
-        raise StartupError(
-            f"Git could not identify the primary worktree for {directory}."
-        )
-    return Path(record.removeprefix("worktree ")).resolve()
 
 
 def _claude_rows(
@@ -250,45 +256,45 @@ def _claude_rows(
         ) from error
 
 
-def _claude_installation(
-    rows: list[dict[str, object]],
-    directory: Path,
-    identity: str,
-    main_project: Path,
-    profile: Path,
-    *,
-    selected: bool = True,
-) -> Installation | None:
-    applicable: list[tuple[tuple[int, int], dict[str, object]]] = []
+def _repository_records(
+    rows: list[dict[str, object]], identity: str, worktrees: Worktrees
+) -> list[dict[str, object]]:
+    """The installs Claude considers in this repository, the one it loads first.
+
+    A local or project install applies to every worktree of the repository where it was
+    made. Claude loads the first one it lists, even over a later install made in the
+    current directory, and ignores one whose directory is gone.
+    """
+    records = []
     for row in rows:
         if row.get("id") != identity:
             continue
         scope = row.get("scope")
-        rank = {"managed": 4, "local": 3, "project": 2, "user": 1}.get(str(scope))
-        if rank is None:
+        if scope not in ("managed", "local", "project", "user"):
             raise StartupError(
                 f"Unknown Claude installation scope {scope} for {identity}."
             )
-        depth = 0
         if scope in ("project", "local"):
-            scoped = row.get("projectPath")
-            if not isinstance(scoped, str):
+            project = row.get("projectPath")
+            if not isinstance(project, str) or not worktrees.holds(Path(project)):
                 continue
-            project = Path(scoped).resolve()
-            if directory.is_relative_to(project):
-                depth = len(project.parts)
-            elif project != main_project:
-                continue
-        applicable.append(((rank, depth), row))
-    if not applicable:
+        records.append(row)
+    return sorted(records, key=lambda record: record["scope"] != "managed")
+
+
+def _claude_installation(
+    rows: list[dict[str, object]],
+    directory: Path,
+    identity: str,
+    worktrees: Worktrees,
+    profile: Path,
+    *,
+    selected: bool = True,
+) -> Installation | None:
+    records = _repository_records(rows, identity, worktrees)
+    if not records:
         return None
-    best = max(rank for rank, row in applicable)
-    matches = [row for rank, row in applicable if rank == best]
-    if len(matches) != 1:
-        raise StartupError(
-            f"Ambiguous Claude installation of {identity} in {directory}."
-        )
-    row = matches[0]
+    row = records[0]
     if row.get("enabled") is not True:
         if not selected:
             return None
@@ -425,7 +431,7 @@ def installation(
         _claude_rows(directory, environment),
         directory,
         identity,
-        _primary_worktree(directory),
+        Worktrees.of(directory, environment),
         HOST.profile(environment),
     )
 
@@ -460,11 +466,11 @@ def check_startup(
     environment: Mapping[str, str],
 ) -> None:
     rows = _claude_rows(directory, environment)
-    main_project = _primary_worktree(directory)
+    worktrees = Worktrees.of(directory, environment)
     profile = HOST.profile(environment)
     installations = {}
     for identity in plugins:
-        install = _claude_installation(rows, directory, identity, main_project, profile)
+        install = _claude_installation(rows, directory, identity, worktrees, profile)
         selected_install = require_revision(
             identity, install, catalog.revisions[identity]
         )
@@ -506,7 +512,7 @@ def check_startup(
         }
         for other in aliases:
             alias = _claude_installation(
-                rows, directory, other, main_project, profile, selected=False
+                rows, directory, other, worktrees, profile, selected=False
             )
             selected_install.check_alias(
                 identity,

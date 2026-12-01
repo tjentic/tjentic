@@ -98,7 +98,7 @@ async def dispatch(
     identity = request["id"]
     row = item(db, request["item"])
     root = verify_tree(db, row)
-    async with connect(command, environment=environment) as codex:
+    async with connect(command, directory=root, environment=environment) as codex:
         delivery = db.execute(
             "SELECT * FROM deliveries WHERE id=?", (identity,)
         ).fetchone()

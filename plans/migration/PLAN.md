@@ -2,7 +2,7 @@
 
 ## Current checkpoint
 
-**1 December 2026.** The current work is the [core rebuild](#core-rebuild): TJentic's core is rebuilt in Rust around a driver per client before any feature is added. Tommy approved the [core design](../../docs/architecture/README.md) in [PR #30](https://github.com/tjentic/tjentic/pull/30) on 30 November 2026, after settling its seven [decisions before building](../../docs/architecture/README.md#decisions-before-building). [Step 1](../../docs/architecture/README.md#61-step-1-package-rulesets-merge-policy-and-ci) merged in [PR #37](https://github.com/tjentic/tjentic/pull/37) with its checks passing: `listener/` is now `tj/`, `clients.toml` pins the clients CI installs, `.tjentic/config.toml` holds `merge = "agents"`, `plugin-tools` and `renovate-config` have the `main` ruleset, and a "Rulesets hold" check runs on every pull request and daily. [Step 2a](#step-2a-lanes-and-clients), lanes and clients, merged in [PR #38](https://github.com/tjentic/tjentic/pull/38), and [PR #39](https://github.com/tjentic/tjentic/pull/39) brought it to the Rust standards, merged once reviewed and green as Tommy asked on 1 December 2026. Step 2b is next and has not started. TJentic tracks its work in this repository's GitHub Issues ([tracker selection](../../.tjentic/tracker.toml)). Items for the remaining TJ Agents capabilities are filed only after the maintainer has reviewed the move-over list, one line per capability. Recovery merged in [PR #12](https://github.com/tjentic/tjentic/pull/12). Agent messaging, status subscriptions and dependency waits remain later workflow work. [Legacy sources and authoring evidence](SOURCES.md) · [Managed workflow roadmap](#managed-workflow-roadmap)
+**1 December 2026.** The current work is the [core rebuild](#core-rebuild): TJentic's core is rebuilt in Rust around a driver per client before any feature is added. Tommy approved the [core design](../../docs/architecture/README.md) in [PR #30](https://github.com/tjentic/tjentic/pull/30) on 30 November 2026, after settling its seven [decisions before building](../../docs/architecture/README.md#decisions-before-building). [Step 1](../../docs/architecture/README.md#61-step-1-package-rulesets-merge-policy-and-ci) merged in [PR #37](https://github.com/tjentic/tjentic/pull/37) with its checks passing: `listener/` is now `tj/`, `clients.toml` pins the clients CI installs, `.tjentic/config.toml` holds `merge = "agents"`, `plugin-tools` and `renovate-config` have the `main` ruleset, and a "Rulesets hold" check runs on every pull request and daily. [Step 2a](#step-2a-lanes-and-clients), lanes and clients, merged in [PR #38](https://github.com/tjentic/tjentic/pull/38), and [PR #39](https://github.com/tjentic/tjentic/pull/39) brought it to the Rust standards, merged once reviewed and green as Tommy asked on 1 December 2026. [Step 2b](#step-2b-plugin-selections-and-the-marketplace), plugin selections and the marketplace, is delivered by [PR #136](https://github.com/tjentic/tjentic/pull/136). TJentic tracks its work in this repository's GitHub Issues ([tracker selection](../../.tjentic/tracker.toml)). Items for the remaining TJ Agents capabilities are filed only after the maintainer has reviewed the move-over list, one line per capability. Recovery merged in [PR #12](https://github.com/tjentic/tjentic/pull/12). Agent messaging, status subscriptions and dependency waits remain later workflow work. [Legacy sources and authoring evidence](SOURCES.md) · [Managed workflow roadmap](#managed-workflow-roadmap)
 
 | Capability | Verified state | Where to resume |
 | --- | --- | --- |
@@ -54,6 +54,39 @@ Tommy hasn't read [PR #39](https://github.com/tjentic/tjentic/pull/39)'s changes
 | Only the error report `main` prints escapes control characters. What a command prints itself doesn't pass through it, and Unicode format characters such as bidirectional overrides aren't escaped. | No step yet: a follow-up |
 | `Client` doesn't yet answer a client's executable or profile variable | Steps 3 and 6, each with the driver that uses them |
 | On 30 November 2026 a session launched by an installed `tj` built before [`0f3f7cf`](https://github.com/tjentic/tjentic/commit/0f3f7cf) installed `rust@tjentic-project` (`9b78177`) beside `rust@tjentic` (`263f041`) for one worktree. The old copy's SessionStart hook loaded stale conventions without the naming file, so the writing and reviewing agents checked step 2a against old rules. | [Step 4a](../../docs/architecture/README.md#step-4a-live-updates), case "One copy of each standard": a managed session loads exactly one copy of each selected standards plugin, the marketplace's pinned one, and an installed `tj` that is behind either updates itself or refuses to launch, saying why |
+
+### Step 2b: plugin selections and the marketplace
+
+[Design and acceptance cases](../../docs/architecture/README.md#step-2b-plugin-selections-and-the-marketplace).
+
+[PR #136](https://github.com/tjentic/tjentic/pull/136) closes [#45](https://github.com/tjentic/tjentic/issues/45). `tj-listener selection --marketplace <folder>` prints a project's plugins, their pins and the file that selects each. It follows the selection rule of [#42](https://github.com/tjentic/tjentic/issues/42): the default branch's plugins, plus what the branch adds, minus replaced marketplaces.
+
+| What passed on 1 December 2026 | Evidence |
+| --- | --- |
+| Every acceptance case in the design | Unit tests beside `domain::plugin`, `marketplace` and `project::selection`, and `tj/tests/it/selection.rs`, with real Git repositories, worktrees and remotes |
+| The tests of the selection rule fail without it | By hand: ignoring the merge base failed one unit and one integration case, and ignoring the default branch failed eight integration cases |
+| The installed command, built into a scratch folder with scratch profiles, on this machine's repositories and a fresh clone of the marketplace | This repository listed its nine plugins. The old `readme-layout`, `full-control` and `rust-store-recovery` worktrees listed the same nine from `origin/main`, `agent-standards` none, and `rust-standards` its two. Nothing was written to the scratch profiles. |
+| The local Rust gate, Rust 1.100 | Format and Clippy clean, and every test but one passed with temporary files under the home folder (see below). CI on the pull request runs the pinned 1.95 on Linux and Windows. |
+
+| What failed | Cause and fix |
+| --- | --- |
+| `workspace::tests::a_plain_directory_matches_only_its_own_sessions`, on `main` too | Not this change. This machine has an empty `~/.git` folder, so a temporary folder under home looks like a broken repository to `Workspace`. It passes with `TMPDIR` outside home. |
+
+**Removed:** the second copy of the rule for a settings file that need not exist, now `config`'s `read_if_present`, which `[lanes]` uses too; the table layout inside `lanes`, now shared; and the design's reading of plugin names from `.tjentic/`, which decision D3 had already rejected.
+
+| Open decision, from [PR #136](https://github.com/tjentic/tjentic/pull/136) | Today | Recommendation |
+| --- | --- | --- |
+| A repository whose committed settings enable a plugin from another marketplace, such as one of Claude's official plugins | Refused, as the design says, so TJ can't select anything there. An employer's repository could be one. | Leave such a plugin out of TJ's selection and name it, as a replaced one is, so the repository still launches. Decide before step 3. |
+| The personal layer's format | `plugins = ["work@tjentic"]` in `tjentic/config.toml` in the clone's Git folder | Keep it: it is spelled as the clients' settings spell a plugin |
+| A misspelled key there, such as `plugin = [...]` | Silently ignored, like a misspelled `[lanes]` table | The same answer as the [step 2a](#step-2a-lanes-and-clients) decision |
+
+| Gap left by step 2b | Closes in |
+| --- | --- |
+| TJ keeps no copy of the marketplace, so `selection` needs `--marketplace` | Step 2h |
+| A plugin's source isn't read | Step 2h, with the downloader |
+| Only the repository root's `.claude/settings.json` and `.codex/config.toml` are read. Codex also reads a `.codex/config.toml` in a subfolder, and the Python `tj` selects from it. | Step 3, which decides what a thread in a subfolder gets |
+| In a shallow clone with no merge base, everything the checkout enables counts as the branch's addition | No step yet: a follow-up |
+| The Python `tj` still refuses an old branch ([#42](https://github.com/tjentic/tjentic/issues/42)); this rule is in Rust only | [#42](https://github.com/tjentic/tjentic/issues/42), or step 8's cutover |
 
 ### Full control of Claude and Codex
 
@@ -141,7 +174,7 @@ Keep the store, recovery and tracker adapters, which are already Rust, and the n
 | `tj` updates itself before it starts a session | An installed `tj` that is behind updates itself first, and refuses to start, saying why, when it can't. Closes the stale-copy gap of [step 2a](#step-2a-lanes-and-clients) sooner than step 4a. |
 | Audit the Python Codex launcher as step 3's first task | Each behaviour of `src/tjentic/sessions/codex.py` and the Codex plugin adapter, `src/tjentic/hosts/codex/plugins.py`, is either kept as a Rust acceptance case or dropped with a reason |
 
-**Next action:** build step 2b, which has not started, in the design's [order](../../docs/architecture/README.md#6-build-order); [step 2a](#step-2a-lanes-and-clients) is merged. Before step 3 starts, the review-before-ready requirement above is designed and Tommy approves it. The agent writes each part, and Tommy reads its pull request once it is built; a lesson on it is offered then and runs in a new session ([learning-standards PR #6](https://github.com/tjentic/learning-standards/pull/6)). The private `voice` and `tjshell` can't have a ruleset on the organisation's free plan, so TJ's merge check, built in step 3, must refuse them; step 1's "Rulesets hold" check covers the public repositories only, because CI's token can't see private ones. The "Rulesets hold" check is not yet a required check on `main`. Step 5 waits for the design of when TJ delegates, and step 9, TJ's own view for the main Claude conversation, ends the core.
+**Next action:** build [step 2c](../../docs/architecture/README.md#step-2c-conventions), conventions from a revision's tree, in the design's [order](../../docs/architecture/README.md#6-build-order), once [step 2b](#step-2b-plugin-selections-and-the-marketplace) is merged. Before step 3 starts, the review-before-ready requirement above is designed and Tommy approves it. The agent writes each part, and Tommy reads its pull request once it is built; a lesson on it is offered then and runs in a new session ([learning-standards PR #6](https://github.com/tjentic/learning-standards/pull/6)). The private `voice` and `tjshell` can't have a ruleset on the organisation's free plan, so TJ's merge check, built in step 3, must refuse them; step 1's "Rulesets hold" check covers the public repositories only, because CI's token can't see private ones. The "Rulesets hold" check is not yet a required check on `main`. Step 5 waits for the design of when TJ delegates, and step 9, TJ's own view for the main Claude conversation, ends the core.
 
 ### Learning and tutoring
 

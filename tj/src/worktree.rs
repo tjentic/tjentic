@@ -116,8 +116,17 @@ struct Answer {
 }
 
 impl Answer {
-    /// Run `git` with `arguments` after the options it already has.
+    /// Run `git` with `arguments` after the options it already has. The variables that point
+    /// Git at a repository, as a hook's do, are removed, so that the directory decides it.
     fn ask(mut git: Command, arguments: &[&str]) -> Result<Self, GitError> {
+        for variable in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_COMMON_DIR",
+            "GIT_OBJECT_DIRECTORY",
+        ] {
+            git.env_remove(variable);
+        }
         let output = git.args(arguments).output().map_err(GitError::Execute)?;
         Ok(Self {
             command: arguments.join(" "),

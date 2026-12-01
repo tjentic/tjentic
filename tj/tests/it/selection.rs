@@ -150,15 +150,20 @@ impl Profile {
         worktree
     }
 
-    fn run(&self, directory: &Path) -> Output {
-        self.command(env!("CARGO_BIN_EXE_tj-listener"))
+    /// `selection` for the project at `directory`.
+    fn selection(&self, directory: &Path) -> Command {
+        let mut command = self.command(env!("CARGO_BIN_EXE_tj-listener"));
+        command
             .arg("selection")
             .arg("--directory")
             .arg(directory)
             .arg("--marketplace")
-            .arg(self.path("marketplace"))
-            .output()
-            .unwrap()
+            .arg(self.path("marketplace"));
+        command
+    }
+
+    fn run(&self, directory: &Path) -> Output {
+        self.selection(directory).output().unwrap()
     }
 
     /// What a successful run prints, and what it says it left out.
@@ -510,6 +515,35 @@ fn a_replaced_identity_reaches_the_terminal_escaped() {
         "{left_out:?}"
     );
     assert!(!left_out.contains('\u{1b}'), "{left_out:?}");
+}
+
+#[test]
+fn the_directory_decides_the_repository_whatever_git_is_pointed_at() {
+    let profile = Profile::new();
+    let named = profile.repository("named");
+    named.enable(&["rust@tjentic"]);
+    profile.commit(&named);
+    let other = profile.repository("other");
+    other.enable(&["python@tjentic"]);
+    profile.commit(&other);
+
+    // As in a Git hook of the other repository.
+    let output = profile
+        .selection(&named)
+        .env("GIT_DIR", other.join(".git"))
+        .env("GIT_COMMON_DIR", other.join(".git"))
+        .env("GIT_WORK_TREE", &other)
+        .env("GIT_OBJECT_DIRECTORY", other.join(".git").join("objects"))
+        .output()
+        .unwrap();
+
+    let table = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && table.contains("\nrust "),
+        "{table}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!table.contains("python"), "{table}");
 }
 
 #[test]

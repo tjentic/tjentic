@@ -515,7 +515,8 @@ fn a_remote_head_that_names_a_gone_branch_is_refused_with_the_repair() {
             "refs/remotes/origin/HEAD names refs/remotes/origin/main",
             "`git fetch origin`",
             "`git remote set-head origin --auto`",
-            "`git remote set-branches origin '*'` first",
+            // Double quotes reach Git as `*` from cmd.exe too, which keeps single ones.
+            "`git remote set-branches origin \"*\"` first",
         ] {
             assert!(refusal.contains(part), "{part}: {refusal}");
         }

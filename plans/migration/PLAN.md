@@ -111,6 +111,7 @@ Tommy hasn't read [PR #39](https://github.com/tjentic/tjentic/pull/39)'s changes
 | TJ never contacts a remote while it selects, so after a stale `origin/HEAD` or in a blobless clone you run the Git command the refusal names | Step 2h or 3, once TJ reaches the network at launch: decide whether TJ runs it |
 | `workspace`, which lists a project's worktrees, still lets `GIT_DIR` point Git at another repository | No step yet: a follow-up |
 | The Python `tj` still refuses an old branch ([#42](https://github.com/tjentic/tjentic/issues/42)); this rule is in Rust only | [#42](https://github.com/tjentic/tjentic/issues/42), or step 8's cutover |
+| A repository you own can leave out `personal@tjentic`. TJentic did until 1 Dec 2026 ([#145](https://github.com/tjentic/tjentic/issues/145)). Tommy decided that day that each personal repository selects it in its own settings and that TJ refuses to launch in one that doesn't. | Step 3's [personal projects](../../docs/architecture/README.md#63-step-3-codex-driver-and-relay) case |
 
 ### Step 2c: conventions
 

@@ -176,6 +176,26 @@ def test_lane_assessment_loads_the_current_selection_in_a_stale_branch(
     assert set(launch_options(stale_branch, environment)) <= set(argv)
 
 
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_server_that_only_reads_threads_skips_the_selection(
+    stale_branch: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (stale_branch / ".codex/config.toml").write_text("not [valid", encoding="utf-8")
+    monkeypatch.chdir(stale_branch)
+    scenario = tmp_path / "read.json"
+    scenario.write_text("{}", encoding="utf-8")
+    fake = Path(__file__).parent / "fixtures/codex.py"
+    command = [sys.executable, str(fake), str(scenario)]
+
+    async def read_only() -> None:
+        async with codex.connect(command, environment=profile(stale_branch)):
+            pass
+
+    asyncio.run(read_only())
+    started = scenario.with_suffix(".servers").read_text(encoding="utf-8")
+    assert json.loads(started) == ["app-server"]
+
+
 @pytest.mark.parametrize("value", [10**40, True, "yesterday"])
 def test_invalid_history_dates_are_reported(tmp_path: Path, value: object) -> None:
     metadata = {

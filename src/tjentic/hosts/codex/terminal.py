@@ -48,14 +48,16 @@ async def recipient(
 ) -> RecipientLaunch:
     target = receiver or requested
     directory = root
+    if target:
+        async with codex.connect(command, environment=environment) as client:
+            session = await client.find(UUID(target), workflow=True)
+        directory = session.directory.resolve()
+        if worktree(directory) != root:
+            raise TjenticError("The recipient is in a different worktree.")
     async with codex.connect(
-        command, directory=root, environment=environment
+        command, directory=directory, environment=environment
     ) as client:
         if target:
-            session = await client.find(UUID(target), workflow=True)
-            directory = session.directory.resolve()
-            if worktree(directory) != root:
-                raise TjenticError("The recipient is in a different worktree.")
             await client.acquire(session.id, directory)
             model = settings.model
         else:

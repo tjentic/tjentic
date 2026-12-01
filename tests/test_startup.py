@@ -3,6 +3,7 @@ import os
 import shutil
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -14,7 +15,7 @@ from tjentic.hosts.codex.server import codex_server
 from tjentic.hosts.host import Host
 from tjentic.plugins.catalog import Catalog
 from tjentic.plugins.publisher import published_tree
-from tjentic.plugins.worktree import session_selection
+from tjentic.plugins.worktree import ReadSettings, session_selection
 from tjentic.standards import verify
 
 IDENTITY = "team@project"
@@ -259,9 +260,14 @@ def test_check_startup_accepts_complete_trusted_codex_hooks(
     verify(Host.CODEX, checkout, environment(checkout))
 
 
-def resolve_claude(checkout: Path) -> Catalog:
-    catalog = claude.selected(checkout, checkout)
+def selected_catalog(checkout: Path, read: ReadSettings) -> Catalog:
+    catalog = session_selection(checkout, read, environment(checkout)).catalog
     assert catalog is not None
+    return catalog
+
+
+def resolve_claude(checkout: Path) -> Catalog:
+    catalog = selected_catalog(checkout, claude.settings)
     return claude.resolve(catalog, checkout, environment(checkout), refresh=False)
 
 
@@ -425,59 +431,212 @@ def test_check_startup_skips_the_claude_record_of_a_deleted_worktree(
     verify(Host.CLAUDE, stale, environment(stale))
 
 
-@pytest.mark.parametrize(
-    ("registered", "commands"),
-    [
-        (None, ["install"]),
-        ("disabled", ["install", "update"]),
-        ("stale", ["update"]),
-        ("damaged", ["update", "uninstall", "install"]),
-    ],
-)
-def test_claude_update_repairs_the_copy_claude_loads_for_the_repository(
-    checkout: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    registered: str | None,
-    commands: list[str],
+@pytest.mark.parametrize("layout", ["bare", "separate"])
+def test_check_startup_shares_claude_installs_only_where_claude_does(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch, layout: str
+) -> None:
+    git(checkout, "add", ".")
+    git(checkout, "commit", "-qm", "select the team plugin")
+    clone = checkout.parent / "clone"
+    options = (
+        ["--bare"]
+        if layout == "bare"
+        else [f"--separate-git-dir={checkout.parent / 'metadata'}"]
+    )
+    git(checkout.parent, "clone", "-q", *options, str(checkout), str(clone))
+    first, second = checkout.parent / "first", checkout.parent / "second"
+    for worktree in (first, second):
+        git(clone, "worktree", "add", "-q", "--detach", str(worktree))
+    if layout == "bare":
+        claude_fixture(second, monkeypatch, [first], current=first)
+        verify(Host.CLAUDE, second, environment(second))
+    else:
+        claude_fixture(clone, monkeypatch, [first], current=first)
+        with pytest.raises(TjenticError, match="missing"):
+            verify(Host.CLAUDE, clone, environment(clone))
+        claude_fixture(clone, monkeypatch, [clone])
+        verify(Host.CLAUDE, clone, environment(clone))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory permissions")
+def test_check_startup_skips_a_claude_record_it_cannot_read(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     stale, sibling = worktrees(checkout)
-    publisher = checkout.parent / "plugin"
-    head = git(publisher, "rev-parse", "HEAD")
-    cache = checkout.parent / "profile/plugins/cache"
-    registry = checkout.parent / "profile/plugins/installed_plugins.json"
-    if registered:
-        revision = head if registered == "damaged" else "0" * 40
+    private = checkout.parent / "private"
+    (private / "project").mkdir(parents=True)
+    claude_fixture(stale, monkeypatch, [private / "project", sibling], current=sibling)
+    private.chmod(0)
+    try:
+        verify(Host.CLAUDE, stale, environment(stale))
+    finally:
+        private.chmod(0o700)
+
+
+@dataclass(frozen=True, slots=True)
+class NativeInstalls:
+    """A disposable Claude profile whose plugin commands record what TJ runs."""
+
+    checkout: Path
+    scenario: Path
+
+    @property
+    def publisher(self) -> Path:
+        return self.checkout.parent / "plugin"
+
+    @property
+    def registry(self) -> Path:
+        return self.checkout.parent / "profile/plugins/installed_plugins.json"
+
+    def register(
+        self, project: Path, revision: str, version: str, **extra: object
+    ) -> None:
+        installed = self.checkout.parent / "profile/plugins/cache" / revision
         shutil.copytree(
-            publisher, cache / revision, ignore=shutil.ignore_patterns(".git")
+            self.publisher,
+            installed,
+            ignore=shutil.ignore_patterns(".git"),
+            dirs_exist_ok=True,
         )
-        (cache / revision / "hooks/hooks.json").write_text("{}", encoding="utf-8")
-        record: dict[str, object] = {
-            "scope": "local",
-            "projectPath": str(sibling),
-            "installPath": str(cache / revision),
-            "gitCommitSha": revision,
-        }
-        if registered == "disabled":
-            record |= {"scope": "project", "enabled": False}
-        save(registry, {"plugins": {IDENTITY: [record]}})
+        records = self.records()
+        records.append(
+            {
+                "scope": "local",
+                "projectPath": str(project),
+                "installPath": str(installed),
+                "gitCommitSha": revision,
+                "version": version,
+            }
+            | extra
+        )
+        save(self.registry, {"plugins": {IDENTITY: records}})
+
+    def records(self) -> list[dict[str, object]]:
+        if not self.registry.is_file():
+            return []
+        data = json.loads(self.registry.read_text(encoding="utf-8"))
+        return list(data["plugins"][IDENTITY])
+
+    def commands(self) -> list[str]:
+        log = self.scenario.with_suffix(".log")
+        return [
+            json.loads(line)[0] for line in log.read_text(encoding="utf-8").splitlines()
+        ]
+
+
+def update_claude(directory: Path) -> None:
+    selected = selected_catalog(directory, claude.settings)
+    catalog = claude.resolve(selected, directory, environment(directory), refresh=False)
+    claude.update(catalog, directory, [IDENTITY], environment(directory))
+
+
+@pytest.fixture
+def installs(checkout: Path, monkeypatch: pytest.MonkeyPatch) -> NativeInstalls:
     scenario = checkout.parent / "claude.json"
+    native = NativeInstalls(checkout, scenario)
+    cache = checkout.parent / "profile/plugins/cache"
     save(
         scenario,
-        {"registry": str(registry), "publisher": str(publisher), "cache": str(cache)},
+        {
+            "registry": str(native.registry),
+            "publisher": str(native.publisher),
+            "cache": str(cache),
+        },
     )
     fake = Path(__file__).parent / "fixtures/claude.py"
     monkeypatch.setattr(
         Host, "command", lambda host: [sys.executable, str(fake), str(scenario)]
     )
-    selected = session_selection(stale, claude.selected, environment(stale)).catalog
-    assert selected is not None
-    catalog = claude.resolve(selected, stale, environment(stale), refresh=False)
-    claude.update(catalog, stale, [IDENTITY], environment(stale))
-    log = scenario.with_suffix(".log").read_text(encoding="utf-8").splitlines()
-    assert [json.loads(line)[0] for line in log] == commands
-    installed = claude.installation(stale, IDENTITY, environment(stale))
-    assert installed is not None
-    assert installed.revision == head
+    return native
+
+
+@pytest.mark.parametrize(
+    ("registered", "commands"),
+    [
+        (None, ["install"]),
+        ("disabled", ["install", "update"]),
+        ("older version", ["update"]),
+        ("same version", ["update", "uninstall", "install"]),
+        ("damaged", ["update", "uninstall", "install"]),
+    ],
+)
+def test_claude_update_repairs_the_copy_claude_loads_for_the_repository(
+    checkout: Path,
+    installs: NativeInstalls,
+    registered: str | None,
+    commands: list[str],
+) -> None:
+    stale, sibling = worktrees(checkout)
+    head = git(installs.publisher, "rev-parse", "HEAD")
+    if registered == "damaged":
+        installs.register(sibling, head, head)
+        installed = checkout.parent / "profile/plugins/cache" / head
+        (installed / "hooks/hooks.json").write_text("{}", encoding="utf-8")
+    elif registered == "disabled":
+        installs.register(sibling, "0" * 40, "old", scope="project", enabled=False)
+    elif registered:
+        version = head if registered == "same version" else "old"
+        installs.register(sibling, "0" * 40, version)
+    update_claude(stale)
+    assert installs.commands() == commands
+    installed_now = claude.installation(stale, IDENTITY, environment(stale))
+    assert installed_now is not None
+    assert installed_now.revision == head
+    if registered:
+        assert installs.records()[0]["projectPath"] == str(sibling)
+
+
+def test_claude_update_keeps_every_worktrees_copy_in_claudes_order(
+    checkout: Path, installs: NativeInstalls
+) -> None:
+    stale, sibling = worktrees(checkout)
+    head = git(installs.publisher, "rev-parse", "HEAD")
+    for project in (sibling, stale):
+        installs.register(project, "0" * 40, head)
+    update_claude(stale)
+    assert installs.commands() == [
+        "update",
+        "uninstall",
+        "uninstall",
+        "install",
+        "install",
+    ]
+    assert [record["projectPath"] for record in installs.records()] == [
+        str(sibling),
+        str(stale),
+    ]
+
+
+def test_claude_update_moves_an_unpinned_plugin_whose_version_is_unchanged(
+    checkout: Path, installs: NativeInstalls
+) -> None:
+    stale, sibling = worktrees(checkout)
+    publisher = installs.publisher
+    git(publisher, "branch", "-M", "main")
+    old = git(publisher, "rev-parse", "HEAD")
+    save(publisher / ".claude-plugin/plugin.json", {"name": "team", "version": "1"})
+    git(publisher, "commit", "-qam", "version one")
+    installs.register(sibling, old, "1")
+    pin(checkout, {"source": "url", "url": publisher.as_uri(), "ref": "main"})
+    update_claude(stale)
+    assert installs.commands() == ["update", "uninstall", "install"]
+    assert installs.records()[0]["gitCommitSha"] == git(publisher, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_claude_update_names_a_shared_install_it_cannot_replace(
+    checkout: Path, installs: NativeInstalls, scope: str
+) -> None:
+    stale, sibling = worktrees(checkout)
+    head = git(installs.publisher, "rev-parse", "HEAD")
+    installs.register(sibling, "0" * 40, head, scope=scope)
+    before = installs.records()
+    with pytest.raises(
+        TjenticError, match=f"claude plugin uninstall team@project --scope {scope}"
+    ):
+        update_claude(stale)
+    assert installs.commands() == ["update"]
+    assert installs.records() == before
 
 
 def test_check_startup_asks_codex_for_the_selection_a_stale_branch_lacks(
@@ -772,8 +931,7 @@ def publish_subdirectory(checkout: Path) -> Path:
 
 
 def update_codex(checkout: Path) -> None:
-    catalog = codex.selected(checkout, checkout)
-    assert catalog is not None
+    catalog = selected_catalog(checkout, codex.settings)
     catalog = codex.resolve(catalog, checkout, environment(checkout), refresh=True)
     codex.update(catalog, checkout, [IDENTITY], environment(checkout))
 
@@ -813,8 +971,7 @@ def test_codex_refuses_a_changed_publisher_subdirectory_copy(
     offline = {**environment(checkout), "GIT_ALLOW_PROTOCOL": ""}
     with pytest.raises(TjenticError, match=r"differs from|Incomplete installed"):
         verify(Host.CODEX, checkout, offline)
-    catalog = codex.selected(checkout, checkout)
-    assert catalog is not None
+    catalog = selected_catalog(checkout, codex.settings)
     catalog = codex.resolve(catalog, checkout, offline, refresh=False)
     revision = catalog.revisions[IDENTITY]
     assert revision is not None

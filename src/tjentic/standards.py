@@ -12,14 +12,14 @@ from tjentic.hosts.claude import plugins as claude
 from tjentic.hosts.codex import plugins as codex
 from tjentic.hosts.host import Host
 from tjentic.locking import exclusive
-from tjentic.plugins.catalog import Catalog, ReadFile, read_file
+from tjentic.plugins.catalog import Catalog, ReadFile, Settings, read_file
 from tjentic.plugins.worktree import session_selection
 
 
 class _Adapter(Protocol):
-    def selected(
+    def settings(
         self, root: Path, directory: Path, read: ReadFile = read_file
-    ) -> Catalog | None: ...
+    ) -> Settings: ...
 
     def resolve(
         self,
@@ -77,7 +77,7 @@ def add_command(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -
 def verify(host: Host, directory: Path, environment: Mapping[str, str]) -> None:
     """Guard managed launches while leaving projects without a selection alone."""
     adapter = _ADAPTERS[host]
-    selection = session_selection(directory, adapter.selected, environment)
+    selection = session_selection(directory, adapter.settings, environment)
     selection.require_native()
     if catalog := selection.catalog:
         catalog.check_legacy(directory)
@@ -98,7 +98,7 @@ def run(
             "Outside a host session, pass --host codex or --host claude."
         )
     adapter = _ADAPTERS[host]
-    selection = session_selection(directory, adapter.selected, environment)
+    selection = session_selection(directory, adapter.settings, environment)
     selection.require_native()
     catalog, plugins = selection.catalog, selection.plugins
     if catalog is None:

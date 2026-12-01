@@ -1,7 +1,8 @@
-"""Decide which plugins a session in this checkout loads, and find its worktrees."""
+"""Decide which plugins a session in this checkout loads."""
 
 from __future__ import annotations
 
+import logging
 import os
 import subprocess
 from collections.abc import Callable, Mapping
@@ -10,9 +11,11 @@ from pathlib import Path
 from typing import Self
 
 from tjentic.errors import TjenticError
-from tjentic.plugins.catalog import Catalog, ReadFile, read_file
+from tjentic.plugins.catalog import Catalog, ReadFile, Settings, read_file
 
-type Select = Callable[[Path, Path, ReadFile], Catalog | None]
+type ReadSettings = Callable[[Path, Path, ReadFile], Settings]
+
+_log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +76,12 @@ class _Repository:
             "merge-base", head.decode("ascii"), other.commit, missing=True
         ).strip()
         return _Snapshot(self, "merge base", commit.decode("ascii")) if commit else None
+
+    def main_worktree(self) -> Path:
+        """The repository's main checkout, or this one when it has none."""
+        record = self.git("worktree", "list", "--porcelain", "-z").partition(b"\0")[0]
+        main = Path(os.fsdecode(record.removeprefix(b"worktree "))).resolve()
+        return main if (main / ".git").exists() else self.root
 
     def default(self) -> _Snapshot | None:
         output = self.git(
@@ -147,16 +156,23 @@ class Selection:
     """What a session in one checkout loads.
 
     `root` is the checkout, when there is one. `dropped` names the plugins the
-    checkout's own settings enable that the session must not load.
+    checkout's own settings enable that the session must not load, and `added` the
+    ones it loads that those settings lack.
     """
 
     root: Path | None = None
     catalog: Catalog | None = None
     dropped: tuple[str, ...] = ()
+    added: tuple[str, ...] = ()
 
     @property
     def plugins(self) -> list[str]:
         return sorted(self.catalog.revisions) if self.catalog else []
+
+    @property
+    def matches_checkout(self) -> bool:
+        """Whether the checkout's own settings already enable exactly this."""
+        return not self.dropped and not self.added
 
     def require_native(self) -> None:
         """Refuse a checkout that still selects its standards as Markdown files."""
@@ -172,7 +188,7 @@ class Selection:
 
 
 def session_selection(
-    directory: Path, select: Select, environment: Mapping[str, str]
+    directory: Path, read_settings: ReadSettings, environment: Mapping[str, str]
 ) -> Selection:
     """Combine the default branch's selection with what this checkout added to it.
 
@@ -182,54 +198,34 @@ def session_selection(
     repo = _Repository.discover(directory, environment)
     if repo is None:
         return Selection()
-    checkout = select(repo.root, directory, read_file)
-    default = base = checkout
+    checkout = read_settings(repo.root, directory, read_file)
+    default = checkout
+    base: Settings | None = checkout
     if branch := repo.default():
-        default = select(repo.root, directory, branch.read)
-        parted = repo.merge_base(branch)
-        base = select(repo.root, directory, parted.read) if parted else None
+        default = read_settings(repo.root, directory, branch.read)
+        base = None
+        try:
+            if parted := repo.merge_base(branch):
+                base = read_settings(repo.root, directory, parted.read)
+        except TjenticError as error:
+            _log.warning("keeping every plugin this checkout names: %s", error)
     catalog = Catalog.for_branch(
-        repo.root, default=default, base=base, checkout=checkout
+        repo.root,
+        default=default,
+        base=base,
+        checkout=checkout,
+        main_worktree=repo.main_worktree(),
     )
-    own = checkout.revisions.keys() if checkout else set()
-    loaded = catalog.revisions.keys() if catalog else set()
-    return Selection(repo.root, catalog, tuple(sorted(own - loaded)))
+    loaded = frozenset(catalog.revisions if catalog else ())
+    return Selection(
+        repo.root,
+        catalog,
+        tuple(sorted(checkout.plugins - loaded)),
+        tuple(sorted(loaded - checkout.plugins)),
+    )
 
 
-@dataclass(frozen=True, slots=True)
-class Worktrees:
-    """The worktrees of one repository, the main one first."""
-
-    roots: tuple[Path, ...]
-
-    @classmethod
-    def of(cls, directory: Path, environment: Mapping[str, str]) -> Self:
-        repo = _Repository.discover(directory, environment)
-        if repo is None:
-            return cls(())
-        records = repo.git("worktree", "list", "--porcelain", "-z").split(b"\0")
-        return cls(
-            tuple(
-                Path(os.fsdecode(record.removeprefix(b"worktree "))).resolve()
-                for record in records
-                if record.startswith(b"worktree ")
-            )
-        )
-
-    def holds(self, directory: Path) -> bool:
-        """Whether an existing directory belongs to one of these worktrees.
-
-        A repository nested inside a worktree is a different repository.
-        """
-        resolved = directory.resolve()
-        if not resolved.is_dir():
-            return False
-        root = next(
-            (
-                path
-                for path in (resolved, *resolved.parents)
-                if (path / ".git").exists()
-            ),
-            None,
-        )
-        return root in self.roots
+def checkout_roots(directory: Path, environment: Mapping[str, str]) -> tuple[Path, ...]:
+    """The root of this checkout, then of its repository's main worktree."""
+    repo = _Repository.discover(directory, environment)
+    return (repo.root, repo.main_worktree()) if repo else ()

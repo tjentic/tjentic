@@ -1,5 +1,4 @@
 import json
-import shutil
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
@@ -12,7 +11,7 @@ from tjentic.hosts.claude import plugins as claude
 from tjentic.hosts.codex import plugins as codex
 from tjentic.hosts.host import Host
 from tjentic.plugins.catalog import Marketplace
-from tjentic.plugins.worktree import Selection, Worktrees, session_selection
+from tjentic.plugins.worktree import Selection, session_selection
 from tjentic.standards import verify
 
 BOTH = ["captions@editorial", "voice@editorial"]
@@ -73,7 +72,7 @@ def _commit(root: Path, message: str) -> None:
 
 
 def _selection(checkout: Path, host: Host) -> Selection:
-    select = codex.selected if host is Host.CODEX else claude.selected
+    select = codex.settings if host is Host.CODEX else claude.settings
     return session_selection(checkout, select, {})
 
 
@@ -277,24 +276,102 @@ def test_branch_can_add_a_plugin_while_keeping_the_default_selection(
     assert "archived@editorial" in capsys.readouterr().out
 
 
-def test_worktrees_hold_their_own_directories_only(
-    adopted: Path, tmp_path: Path
+@pytest.mark.parametrize("host", list(Host))
+def test_unreadable_merge_base_keeps_every_plugin_the_checkout_names(
+    moved: Path, host: Host
 ) -> None:
-    sibling = tmp_path / "sibling"
-    _git(adopted, "worktree", "add", "-q", "--detach", str(sibling))
-    nested = adopted / "vendor"
-    _git(adopted, "init", "-q", str(nested))
-    deleted = tmp_path / "deleted"
-    _git(adopted, "worktree", "add", "-q", "--detach", str(deleted))
-    shutil.rmtree(deleted)
-    (sibling / "docs").mkdir()
-    worktrees = Worktrees.of(sibling, {})
-    assert worktrees.roots[0] == adopted
-    assert worktrees.holds(adopted)
-    assert worktrees.holds(sibling / "docs")
-    assert not worktrees.holds(nested)
-    assert not worktrees.holds(deleted)
-    assert not worktrees.holds(tmp_path)
+    for name in (".claude/settings.json", ".codex/config.toml"):
+        (moved / name).write_text("not [valid", encoding="utf-8")
+    _commit(moved, "Break the settings")
+    _git(moved, "tag", "broken")
+    _declare(moved, ["dev@tjentic"])
+    _commit(moved, "Repair them")
+    checkout = _branch(moved, "broken")
+    _declare(checkout, ["draft@workshop"])
+    assert _selection(checkout, host).plugins == ["dev@tjentic", "draft@workshop"]
+
+
+@pytest.mark.parametrize("host", list(Host))
+def test_default_declaration_wins_where_the_branch_never_changed_it(
+    tmp_path: Path, host: Host
+) -> None:
+    project = tmp_path / "project"
+    subprocess.run(
+        ["git", "init", "-q", "--initial-branch=trunk", str(project)], check=True
+    )
+    old, new = "https://example.org/old.git", "https://example.org/new.git"
+    _declare(project, [], {"tjentic": old})
+    _commit(project, "Declare the marketplace")
+    checkout = _branch(project, "trunk")
+    _declare(checkout, ["extra@tjentic"], {"tjentic": old})
+    _declare(project, ["core@tjentic"], {"tjentic": new})
+    _commit(project, "Move the marketplace")
+    catalog = _selection(checkout, host).catalog
+    assert catalog is not None
+    assert catalog.marketplaces == {"tjentic": Marketplace(new)}
+
+
+@pytest.mark.parametrize("host", list(Host))
+def test_branch_declaration_applies_to_plugins_only_the_default_selects(
+    moved: Path, host: Host
+) -> None:
+    checkout = _branch(moved, "trunk")
+    candidate = "https://example.org/candidate.git"
+    _declare(checkout, [], {"tjentic": candidate})
+    catalog = _selection(checkout, host).catalog
+    assert catalog is not None
+    assert catalog.marketplaces["tjentic"] == Marketplace(candidate)
+
+
+@pytest.mark.parametrize("host", list(Host))
+def test_inherited_local_marketplace_is_read_from_the_main_worktree(
+    tmp_path: Path, host: Host
+) -> None:
+    project = tmp_path / "project"
+    subprocess.run(
+        ["git", "init", "-q", "--initial-branch=trunk", str(project)], check=True
+    )
+    _git(project, "commit", "--allow-empty", "-qm", "Before the marketplace")
+    checkout = _branch(project, "trunk")
+    (project / ".claude").mkdir()
+    (project / ".claude/settings.json").write_text(
+        json.dumps(
+            {
+                "enabledPlugins": {"voice@house": True},
+                "extraKnownMarketplaces": {
+                    "house": {"source": {"source": "directory", "path": "./market"}}
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (project / ".codex").mkdir()
+    (project / ".codex/config.toml").write_text(
+        '[marketplaces.house]\nsource_type = "local"\nsource = "./market"\n'
+        '[plugins."voice@house"]\nenabled = true\n',
+        encoding="utf-8",
+    )
+    _commit(project, "Add a local marketplace")
+    catalog = _selection(checkout, host).catalog
+    assert catalog is not None
+    assert catalog.marketplaces == {
+        "house": Marketplace(str(project / "market"), local=True)
+    }
+    own = _selection(project, host).catalog
+    assert own is not None
+    assert own.marketplaces == {"house": Marketplace("./market", local=True)}
+
+
+def test_unused_declaration_of_an_unknown_kind_does_not_refuse(moved: Path) -> None:
+    settings = moved / ".claude/settings.json"
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    data["extraKnownMarketplaces"]["later"] = {"source": {"source": "npm"}}
+    settings.write_text(json.dumps(data), encoding="utf-8")
+    assert _selection(moved, Host.CLAUDE).plugins == ["dev@tjentic", "rust@tjentic"]
+    data["enabledPlugins"]["voice@later"] = True
+    settings.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(TjenticError, match="unsupported marketplace source npm"):
+        _selection(moved, Host.CLAUDE)
 
 
 def test_unrelated_project_with_no_policy_can_launch(tmp_path: Path) -> None:

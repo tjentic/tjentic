@@ -24,7 +24,7 @@ async def bind(
     *,
     environment: Mapping[str, str],
 ) -> sqlite3.Row:
-    async with connect(command, directory=Path.cwd(), environment=environment) as codex:
+    async with connect(command, environment=environment) as codex:
         session = await codex.find(thread, workflow=True)
     directory = session.directory.resolve()
     tree = Worktree.discover(directory)

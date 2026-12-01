@@ -373,10 +373,12 @@ def test_every_codex_process_loads_the_current_selection_in_a_stale_branch(
         json.loads(line)
         for line in scenario.with_suffix(".servers").read_text("utf-8").splitlines()
     ]
-    # A resume ends with the server that takes the writer. The listener's earlier
-    # servers only read saved sessions.
-    assert servers[-1] == ["app-server", *selection]
-    assert resume or servers == [["app-server", *selection]] * 2
+    # A resume ends with the server that takes the writer; the listener's earlier
+    # servers only read saved sessions, as does the one that records a new thread.
+    if resume:
+        assert servers[-1] == ["app-server", *selection]
+    else:
+        assert servers == [["app-server", *selection], ["app-server"]]
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])

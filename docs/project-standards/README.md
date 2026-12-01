@@ -41,12 +41,16 @@ A session loads the plugins selected on the project's default branch, plus any t
 
 - The default branch is the remote's as last fetched, or the local branch when it already contains that commit. A repository without a remote uses its main worktree's commit.
 - A plugin that a branch removes stays selected until the removal is merged. This includes a removal that reached the checkout from a default branch newer than the last fetch.
-- A marketplace declaration that a branch changes applies on that branch.
+- A marketplace declaration that a branch changes applies on that branch. A relative local marketplace that the checkout doesn't declare is read from the main worktree.
+- When TJ can't read what the branch selected where it left the default branch, the session keeps every plugin the checkout names.
 - A [replaced marketplace](#replaced-marketplaces) is never selected.
 
-Codex enables only what a folder's settings name, so TJ starts every Codex process with the selection as `-c` settings. It does so only in a folder Codex trusts, directly or through the repository's main worktree. Codex still asks you to review a plugin's hooks, and shows them only in a folder whose own settings enable the plugin.
+Codex enables only what a folder's settings name, so TJ passes the selection as `-c` settings to each Codex process that starts or resumes a session. It does so only in a folder Codex trusts, directly or through the repository's main worktree. Two cases get no selection:
 
-Claude applies a local or project install to every worktree of the repository and loads the first one it lists. TJ checks that copy, and `tj plugins update` updates it from any worktree. Claude also keeps loading an installed plugin that an old checkout's settings still enable.
+- A pull-request wake resumes its thread in Codex's shared daemon. TJ refuses the wake when the folder's own settings differ from the selection; resume that session with `tj recover --resume`.
+- Codex asks you to review a plugin's hooks only in a folder whose own settings enable the plugin.
+
+Claude applies a local or project install to a repository's linked worktrees, though not between a submodule or separate Git directory's main checkout and its worktrees. It loads the first install it lists. TJ checks that copy, and `tj plugins update` updates it from any worktree, reinstalling the repository's local installs where they were if an update isn't enough. It names the command to run for a user or project install it can't update. Claude also keeps loading an installed plugin that an old checkout's settings still enable.
 
 ## Replaced marketplaces
 

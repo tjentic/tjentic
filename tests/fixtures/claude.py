@@ -1,8 +1,8 @@
 """A local Claude plugin CLI double with the native client's repository-wide installs.
 
 Like Claude Code, it loads the first record of a repository, updates that record from
-any worktree, ignores an install that is already registered for a directory and
-uninstalls only the running directory's own record.
+any worktree only when the plugin's version changed, ignores an install that is already
+registered for a directory and uninstalls only the running directory's own record.
 """
 
 import json
@@ -44,7 +44,13 @@ def main() -> int:
         text=True,
     ).stdout.strip()
     installed = Path(config["cache"]) / head
-    current = {"installPath": str(installed), "gitCommitSha": head}
+    manifest = publisher / ".claude-plugin/plugin.json"
+    version = json.loads(manifest.read_text(encoding="utf-8")).get("version", head)
+    current = {
+        "installPath": str(installed),
+        "gitCommitSha": head,
+        "version": version,
+    }
 
     def copy() -> None:
         shutil.rmtree(installed, ignore_errors=True)
@@ -57,7 +63,7 @@ def main() -> int:
             record.pop("enabled", None)
     elif command == "update":
         loaded = next(r for r in records if r["scope"] == scope)
-        if loaded["gitCommitSha"] != head:
+        if loaded["version"] != version:
             copy()
             loaded.update(current)
     elif command == "uninstall":

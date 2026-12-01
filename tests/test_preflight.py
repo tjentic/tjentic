@@ -5,11 +5,14 @@ import subprocess
 import sys
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import MagicMock
 from uuid import UUID
 
 import pytest
 
+from tjentic import standards
 from tjentic.errors import TjenticError
+from tjentic.listener import Worktree
 from tjentic.watch.preflight import verify
 
 
@@ -70,3 +73,47 @@ def test_offline_check_validates_the_exact_thread_directory_and_worktree_binding
         .splitlines()
     ]
     assert requests == ["initialize", "initialized", "thread/read"] * 3
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.parametrize("current", [True, False])
+def test_wake_is_refused_where_the_folders_settings_differ_from_the_selection(
+    stale_branch: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    current: bool,
+) -> None:
+    monkeypatch.setattr(standards, "verify", MagicMock())
+    folder = stale_branch.parent / "project" if current else stale_branch
+    tree = Worktree.discover(folder)
+    owner = UUID("019a0000-0000-7000-8000-000000000001")
+    with closing(sqlite3.connect(tmp_path / "workflows.sqlite3")) as db, db:
+        db.executescript(
+            "CREATE TABLE items (id, worktree, git_dir);"
+            "CREATE TABLE worktree_ids (item, device, inode);"
+        )
+        db.execute(
+            "INSERT INTO items VALUES('widget-id',?,?)",
+            (str(tree.root), str(tree.git_dir)),
+        )
+        db.execute(
+            "INSERT INTO worktree_ids VALUES('widget-id',?,?)",
+            (tree.device, tree.inode),
+        )
+    response = tmp_path / "scenario.json"
+    response.write_text(
+        json.dumps({"thread": {"id": str(owner), "cwd": str(folder), "updatedAt": 1}}),
+        encoding="utf-8",
+    )
+    command = [
+        sys.executable,
+        str(Path(__file__).parent / "fixtures/codex.py"),
+        str(response),
+    ]
+    environment = {"CODEX_HOME": str(tmp_path / "codex-profile")}
+    check = verify(tmp_path, "widget-id", owner, command, environment)
+    if current:
+        asyncio.run(check)
+    else:
+        with pytest.raises(TjenticError, match="tj recover --resume"):
+            asyncio.run(check)

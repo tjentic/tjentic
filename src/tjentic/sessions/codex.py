@@ -462,18 +462,25 @@ class Codex:
 async def connect(
     command: Sequence[str],
     *,
-    directory: Path,
+    directory: Path | None = None,
     environment: Mapping[str, str],
 ) -> AsyncIterator[Codex]:
-    """Start an app server whose threads load the selection for `directory`."""
-    selection = await asyncio.to_thread(launch_options, directory, environment)
+    """Start an app server whose threads load the selection for `directory`.
+
+    Omit it only for a server that reads saved threads and starts or resumes none.
+    """
+    selection = (
+        await asyncio.to_thread(launch_options, directory, environment)
+        if directory
+        else []
+    )
     process = await asyncio.create_subprocess_exec(
         *command,
         "app-server",
         *selection,
         env=environment,
         # A caller reports a missing session directory itself.
-        cwd=directory if directory.is_dir() else None,
+        cwd=directory if directory and directory.is_dir() else None,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
@@ -682,9 +689,7 @@ async def _bind_new_thread(
     instructions: str,
 ) -> None:
     try:
-        async with connect(
-            command, directory=held.directory, environment=environment
-        ) as codex:
+        async with connect(command, environment=environment) as codex:
             thread = await _attested_thread(
                 codex, held.directory, started, instructions
             )

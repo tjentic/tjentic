@@ -9,7 +9,13 @@ from pathlib import Path
 from tjentic.errors import TjenticError
 from tjentic.hosts.codex.server import CodexServer, codex_server
 from tjentic.hosts.host import Host
-from tjentic.plugins.catalog import Catalog, Marketplace, ReadFile, read_file
+from tjentic.plugins.catalog import (
+    Catalog,
+    Marketplace,
+    ReadFile,
+    Settings,
+    read_file,
+)
 from tjentic.plugins.publisher import published_tree
 from tjentic.plugins.replaced import REPLACED_MARKETPLACES, is_replaced
 from tjentic.plugins.startup import (
@@ -23,12 +29,12 @@ from tjentic.plugins.startup import (
     require_revision,
 )
 from tjentic.plugins.tree import PackageTree, TreeError
-from tjentic.plugins.worktree import Worktrees, session_selection
+from tjentic.plugins.worktree import checkout_roots, session_selection
 
 HOST = Host.CODEX
 
 
-def selected(root: Path, directory: Path, read: ReadFile = read_file) -> Catalog | None:
+def settings(root: Path, directory: Path, read: ReadFile = read_file) -> Settings:
     enabled: dict[str, bool] = {}
     declarations: dict[str, dict[str, object]] = {}
     path = root
@@ -45,24 +51,32 @@ def selected(root: Path, directory: Path, read: ReadFile = read_file) -> Catalog
                         enabled[key] = settings["enabled"]
             except (AttributeError, TypeError, ValueError) as error:
                 raise TjenticError(f"Invalid {config}: {error}") from error
-    active = {key for key, on in enabled.items() if on is True}
+    active = frozenset(key for key, on in enabled.items() if on is True)
+    used = {key.partition("@")[2] for key in active}
     markets = {}
-    for name in {key.partition("@")[2] for key in active}.intersection(declarations):
-        description = declarations[name]
+    for name, description in declarations.items():
         try:
-            source = description["source"]
-            kind = description["source_type"]
-            ref = description.get("ref")
-            if (
-                not isinstance(source, str)
-                or kind not in ("git", "local")
-                or (ref is not None and not isinstance(ref, str))
-            ):
-                raise ValueError("expected a local or Git marketplace source")
-            markets[name] = Marketplace(source, ref, local=kind == "local")
+            markets[name] = _marketplace(description)
         except (KeyError, TypeError, ValueError) as error:
-            raise TjenticError(f"Invalid Codex marketplace {name}: {error}") from error
-    return Catalog.project(root, active, markets)
+            # Only a declaration these files select from has to be usable.
+            if name in used:
+                raise TjenticError(
+                    f"Invalid Codex marketplace {name}: {error}"
+                ) from error
+    return Settings(active, markets)
+
+
+def _marketplace(description: dict[str, object]) -> Marketplace:
+    source = description["source"]
+    kind = description["source_type"]
+    ref = description.get("ref")
+    if (
+        not isinstance(source, str)
+        or kind not in ("git", "local")
+        or (ref is not None and not isinstance(ref, str))
+    ):
+        raise ValueError("expected a local or Git marketplace source")
+    return Marketplace(source, ref, local=kind == "local")
 
 
 def launch_options(directory: Path, environment: Mapping[str, str]) -> list[str]:
@@ -74,7 +88,7 @@ def launch_options(directory: Path, environment: Mapping[str, str]) -> list[str]
     """
     if not directory.is_dir():
         return []
-    selection = session_selection(directory, selected, environment)
+    selection = session_selection(directory, settings, environment)
     if not _trusts(directory, environment):
         return []
     enabled = dict.fromkeys(selection.plugins, True)
@@ -133,10 +147,7 @@ def _trusts(directory: Path, environment: Mapping[str, str]) -> bool:
     except (AttributeError, TypeError, ValueError) as error:
         raise TjenticError(f"Invalid {config}: {error}") from error
     current = directory.resolve()
-    worktrees = Worktrees.of(current, environment)
-    roots = [root for root in worktrees.roots if current.is_relative_to(root)]
-    candidates = [current, *sorted(roots, key=lambda root: -len(root.parts))[:1]]
-    candidates.extend(worktrees.roots[:1])
+    candidates = (current, *checkout_roots(current, environment))
     return next(
         (levels[path] == "trusted" for path in candidates if path in levels), False
     )
@@ -634,7 +645,8 @@ def _check_trust(identity: str, selected: list[dict[str, object]]) -> None:
         ):
             raise StartupError(
                 f"{identity} hook is disabled or {hook.get('trustStatus')}. "
-                "Open Codex here and review the selected hooks in /hooks."
+                "Open Codex in a folder whose own settings enable the plugin and "
+                "review its hooks in /hooks."
             )
         if hook.get("handlerType") != "command" or hook.get("async") is not False:
             raise StartupError(

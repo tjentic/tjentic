@@ -10,7 +10,7 @@ from tjentic.plugins.worktree import session_selection
 
 
 def selection(project: Path, env: dict[str, str]) -> list[str]:
-    return session_selection(project, plugins.selected, env).plugins
+    return session_selection(project, plugins.settings, env).plugins
 
 
 MANIFEST_DIRECTORIES = (".codex-plugin", ".claude-plugin", ".cursor-plugin")

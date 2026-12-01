@@ -8,8 +8,8 @@ from tjentic.errors import TjenticError
 from tjentic.hosts.claude import plugins as claude
 from tjentic.hosts.codex import plugins as codex
 from tjentic.hosts.host import Host
-from tjentic.plugins.catalog import Marketplace, PackageSource
-from tjentic.plugins.worktree import session_selection
+from tjentic.plugins.catalog import Catalog, Marketplace, PackageSource, read_file
+from tjentic.plugins.worktree import ReadSettings, session_selection
 
 SOURCE = "https://example.org/engineering/editorial.git"
 PLUGIN = "voice@editorial"
@@ -58,6 +58,12 @@ def declare(root: Path, source: str, ref: str) -> None:
     )
 
 
+def session_catalog(project: Path, read: ReadSettings) -> Catalog | None:
+    """The catalog of a folder that is not yet a repository."""
+    settings = read(project, project, read_file)
+    return Catalog.project(project, set(settings.plugins), dict(settings.marketplaces))
+
+
 @pytest.mark.parametrize("host", list(Host))
 def test_native_project_selects_a_separate_publisher_and_checks_its_source_and_pin(
     tmp_path: Path,
@@ -81,7 +87,7 @@ def test_native_project_selects_a_separate_publisher_and_checks_its_source_and_p
     git(publisher, "commit", "-qm", "Publish a plugin")
     revision = git(publisher, "rev-parse", "HEAD")
     declare(project, SOURCE, revision)
-    select = codex.selected if host is Host.CODEX else claude.selected
+    select = codex.settings if host is Host.CODEX else claude.settings
     selection = session_selection(project, select, {})
     catalog = selection.catalog
     assert catalog is not None
@@ -114,7 +120,7 @@ def test_old_worktree_selects_plugin_and_marketplace_from_the_primary_worktree(
     declare(project, SOURCE, "main")
     git(project, "add", ".")
     git(project, "commit", "-qm", "Adopt the publisher")
-    select = codex.selected if host is Host.CODEX else claude.selected
+    select = codex.settings if host is Host.CODEX else claude.settings
     selection = session_selection(sibling, select, {})
     assert selection.plugins == [PLUGIN]
     assert selection.catalog is not None
@@ -161,7 +167,7 @@ def test_marketplace_preserves_the_published_plugin_source(
     git(publisher, "init", "-q")
     git(publisher, "add", ".")
     git(publisher, "commit", "-qm", "Publish a plugin")
-    catalog = claude.selected(tmp_path, tmp_path)
+    catalog = session_catalog(tmp_path, claude.settings)
     assert catalog is not None
     assert catalog.package_source(PLUGIN) is None
     resolved = catalog.resolved({"editorial": manifest}, {})
@@ -192,8 +198,8 @@ def test_selection_ignores_a_marketplace_manifest_in_the_project(
         ),
         encoding="utf-8",
     )
-    for select in (claude.selected, codex.selected):
-        catalog = select(editorial, editorial)
+    for select in (claude.settings, codex.settings):
+        catalog = session_catalog(editorial, select)
         assert catalog is not None
         assert catalog.revisions == {
             "captions@editorial": None,
@@ -229,7 +235,7 @@ def test_project_can_enable_a_marketplace_already_known_to_the_native_host(
     (project / ".codex/config.toml").write_text(
         f'[plugins."{PLUGIN}"]\nenabled=true\n', encoding="utf-8"
     )
-    select = codex.selected if host is Host.CODEX else claude.selected
+    select = codex.settings if host is Host.CODEX else claude.settings
     selection = session_selection(project, select, {})
     catalog = selection.catalog
     assert selection.plugins == [PLUGIN]

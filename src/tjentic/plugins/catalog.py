@@ -4,7 +4,7 @@ import json
 import re
 import subprocess
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Self
 
@@ -84,6 +84,18 @@ class Marketplace:
                     "Run tj plugins update here."
                 )
         return head
+
+
+@dataclass(frozen=True, slots=True)
+class Settings:
+    """What a host's settings in one revision of a project enable and declare."""
+
+    plugins: frozenset[str] = frozenset()
+    marketplaces: Mapping[str, Marketplace] = field(default_factory=dict)
+
+    @property
+    def used_marketplaces(self) -> set[str]:
+        return {identity.partition("@")[2] for identity in self.plugins}
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,32 +238,38 @@ class Catalog:
         cls,
         root: Path,
         *,
-        default: Self | None,
-        base: Self | None,
-        checkout: Self | None,
+        default: Settings,
+        base: Settings | None,
+        checkout: Settings,
+        main_worktree: Path,
     ) -> Self | None:
         """Select the default branch's plugins and the ones this checkout added.
 
-        `base` is what the checkout selected where the two branches parted. A plugin or
-        marketplace declaration the checkout removed stays until that is merged, and a
-        replaced marketplace is never selected.
+        `base` is what the checkout selected where the two branches parted, or `None`
+        when that cannot be known. A plugin or marketplace declaration the checkout
+        removed stays until that is merged, and a replaced marketplace is never
+        selected. A relative local marketplace the checkout lacks is read from the
+        main worktree.
         """
-        shared = default.revisions.keys() if default else set()
-        own = checkout.revisions.keys() if checkout else set()
-        parted = base.revisions.keys() if base else set()
+        added = checkout.plugins - (base.plugins if base else frozenset())
         enabled = {
             identity
-            for identity in shared | (own - parted)
+            for identity in default.plugins | added
             if not is_replaced(identity)
         }
         publishers = {}
         for name in {identity.partition("@")[2] for identity in enabled}:
-            mine = checkout.marketplaces.get(name) if checkout else None
-            before = base.marketplaces.get(name) if base else None
-            current = default.marketplaces if default else {}
-            changed = mine is not None and (mine != before or name not in current)
-            if publisher := mine if changed else current.get(name):
-                publishers[name] = publisher
+            mine = checkout.marketplaces.get(name)
+            theirs = default.marketplaces.get(name)
+            changed = base is not None and mine != base.marketplaces.get(name)
+            unknown = theirs is None and name not in default.used_marketplaces
+            if mine and (changed or unknown):
+                publishers[name] = mine
+            elif theirs:
+                if theirs.local and mine != theirs:
+                    location = (main_worktree / theirs.source).resolve()
+                    theirs = replace(theirs, source=str(location))
+                publishers[name] = theirs
         return cls.project(root, enabled, publishers)
 
     def resolved(

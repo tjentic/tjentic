@@ -57,6 +57,13 @@ Identify the judgment this assignment delegates to the recipient. Treat approved
 decisions as settled unless the assignment asks the recipient to evaluate them.
 Assess the work requested now. The project's importance, the number of consumers,
 and a new repository do not by themselves increase the judgment required.
+A design that fixes behavior and acceptance cases leaves the code's structure
+open unless it, or the assignment, names every module, type, error and public
+function the change adds. Choosing that structure is ordinary local judgment
+unless the code is critical: the project's instructions name it as critical, or
+later planned work builds on what it adds. Then the structure is a local design
+choice still open, however settled the behavior. Being critical raises the
+category only this way: critical code whose structure is settled is implementation.
 Choose the first applicable category and explain with one concrete sentence:
 - critical-design: the recipient must make a consequential design decision or
   independently evaluate a design, plan, or risk where a wrong judgment would have
@@ -65,9 +72,10 @@ Choose the first applicable category and explain with one concrete sentence:
   its consequence. Routine verification against given criteria is implementation.
 - high-stakes-judgment: serious diagnosis or review within an established approach,
   with no judgment at the level of critical-design.
-- investigation: a bounded unknown to resolve or a local design choice still open.
-- implementation: deliver and verify an agreed design with ordinary local judgment,
-  or perform an ordinary review.
+- investigation: a bounded unknown to resolve or a local design choice still open,
+  such as the structure of critical code.
+- implementation: deliver and verify an agreed design that leaves only ordinary
+  local judgment, or perform an ordinary review.
 - mechanical: prescribed edits with a mechanical check and no material judgment.
 - clerical: routine inventory, monitoring, or copying.
 Handoffs, commits, and publishing alone never raise the category.

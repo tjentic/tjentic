@@ -3,7 +3,7 @@ use file_id::FileId;
 use std::{
     io,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Output},
     string::FromUtf8Error,
 };
 use thiserror::Error;
@@ -29,10 +29,10 @@ pub enum GitError {
     #[error("could not execute git")]
     Execute(#[source] io::Error),
     /// Git rejected the query.
-    #[error("git rev-parse {option} failed: {message}")]
+    #[error("git {command} failed: {message}")]
     Rejected {
-        /// The requested revision or path.
-        option: &'static str,
+        /// The command's arguments.
+        command: String,
         /// Git's diagnostic.
         message: String,
     },
@@ -69,26 +69,100 @@ pub enum HeadError {
     Oid(#[from] OidError),
 }
 
+/// The branch whose committed files a repository's sessions start from.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Branch {
+    name: String,
+    commit: Oid,
+}
+
+impl Branch {
+    /// The ref it was read from, short enough to show.
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub(crate) fn commit(&self) -> &Oid {
+        &self.commit
+    }
+}
+
+/// Git could not tell what the default branch is, or where the checked-out branch left it.
+#[derive(Debug, Error)]
+pub enum BranchError {
+    /// A query failed.
+    #[error("git could not answer")]
+    Git(#[source] GitError),
+    /// Git named something that is not a commit.
+    #[error("git named no commit")]
+    Oid(#[source] OidError),
+}
+
+/// A commit's file cannot be read.
+#[derive(Debug, Error)]
+pub enum FileError {
+    /// A query failed.
+    #[error("git could not read the commit")]
+    Git(#[source] GitError),
+    /// The path holds a folder, a symbolic link or a submodule.
+    #[error("it is not a regular file there")]
+    NotRegular,
+}
+
+/// A Git command that has run.
+struct Answer {
+    command: String,
+    output: Output,
+}
+
+impl Answer {
+    /// Run `git` with `arguments` after the options it already has.
+    fn ask(mut git: Command, arguments: &[&str]) -> Result<Self, GitError> {
+        let output = git.args(arguments).output().map_err(GitError::Execute)?;
+        Ok(Self {
+            command: arguments.join(" "),
+            output,
+        })
+    }
+
+    /// What the command printed, or its diagnostic when it failed.
+    fn printed(self) -> Result<Vec<u8>, GitError> {
+        if self.output.status.success() {
+            Ok(self.output.stdout)
+        } else {
+            Err(GitError::Rejected {
+                command: self.command,
+                message: String::from_utf8_lossy(&self.output.stderr)
+                    .trim_end()
+                    .to_owned(),
+            })
+        }
+    }
+
+    /// [`Self::printed`], with `None` for exit status 1, by which a quiet query answers "none"
+    /// or "no".
+    fn found(self) -> Result<Option<Vec<u8>>, GitError> {
+        if self.output.status.code() == Some(1) {
+            Ok(None)
+        } else {
+            self.printed().map(Some)
+        }
+    }
+
+    /// The one line the command printed.
+    fn line(self) -> Result<String, GitError> {
+        let mut value = String::from_utf8(self.printed()?).map_err(GitError::Encoding)?;
+        if value.ends_with('\n') {
+            value.pop();
+        }
+        Ok(value)
+    }
+}
+
 fn rev_parse(directory: &Path, option: &'static str) -> Result<String, GitError> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(directory)
-        .args(["rev-parse", option])
-        .output()
-        .map_err(GitError::Execute)?;
-    if !output.status.success() {
-        return Err(GitError::Rejected {
-            option,
-            message: String::from_utf8_lossy(&output.stderr)
-                .trim_end()
-                .to_owned(),
-        });
-    }
-    let mut value = String::from_utf8(output.stdout).map_err(GitError::Encoding)?;
-    if value.ends_with('\n') {
-        value.pop();
-    }
-    Ok(value)
+    let mut git = Command::new("git");
+    git.arg("-C").arg(directory);
+    Answer::ask(git, &["rev-parse", option])?.line()
 }
 
 impl Worktree {
@@ -147,5 +221,148 @@ impl Worktree {
         Ok(Oid::parse(
             &rev_parse(&self.root, "HEAD^{commit}").map_err(HeadError::Git)?,
         )?)
+    }
+
+    /// The Git folder that every worktree of this clone shares.
+    pub(crate) fn common_dir(&self) -> Result<PathBuf, GitError> {
+        let folder = self
+            .git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?
+            .line()?;
+        Ok(PathBuf::from(folder).components().collect())
+    }
+
+    /// The default branch of the remote that names one, `origin` where several do. The local
+    /// branch stands for it when it already contains it, as after a merge not yet pushed.
+    /// Without such a remote it is the primary worktree's commit, and there is none before the
+    /// first commit.
+    pub(crate) fn default_branch(&self) -> Result<Option<Branch>, BranchError> {
+        const PRIMARY: &str = "main-worktree/HEAD";
+        let listed = self
+            .git(&[
+                "for-each-ref",
+                "--format=%(refname) %(symref) %(objectname)",
+                "refs/remotes/*/HEAD",
+            ])
+            .and_then(Answer::printed)
+            .map_err(BranchError::Git)?;
+        let listed = String::from_utf8(listed)
+            .map_err(|source| BranchError::Git(GitError::Encoding(source)))?;
+        // Ref names hold no spaces, and a `HEAD` that names no branch leaves that field empty.
+        let heads: Vec<[&str; 3]> = listed
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split(' ');
+                Some([fields.next()?, fields.next()?, fields.next()?])
+            })
+            .filter(|[_, target, _]| !target.is_empty())
+            .collect();
+        let head = heads
+            .iter()
+            .find(|[name, ..]| *name == "refs/remotes/origin/HEAD")
+            .or(match heads.as_slice() {
+                [only] => Some(only),
+                _ => None,
+            });
+        let Some(&[name, target, commit]) = head else {
+            return Ok(self.commit(PRIMARY)?.map(|commit| Branch {
+                name: PRIMARY.to_owned(),
+                commit,
+            }));
+        };
+        let remote = Oid::parse(commit).map_err(BranchError::Oid)?;
+        if let Some(branch) = name
+            .strip_suffix("HEAD")
+            .and_then(|prefix| target.strip_prefix(prefix))
+            && let Some(local) = self.commit(&format!("refs/heads/{branch}"))?
+            && self
+                .is_ancestor(&remote, &local)
+                .map_err(BranchError::Git)?
+        {
+            return Ok(Some(Branch {
+                name: branch.to_owned(),
+                commit: local,
+            }));
+        }
+        Ok(Some(Branch {
+            name: target.trim_start_matches("refs/remotes/").to_owned(),
+            commit: remote,
+        }))
+    }
+
+    /// Where the checked-out branch left `commit`: every merge base of the two. There is none
+    /// before the first commit or between unrelated histories.
+    pub(crate) fn merge_bases(&self, commit: &Oid) -> Result<Vec<Oid>, BranchError> {
+        if self.commit("HEAD")?.is_none() {
+            return Ok(Vec::new());
+        }
+        let found = self
+            .git(&["merge-base", "--all", "HEAD", commit.as_str()])
+            .and_then(Answer::found)
+            .map_err(BranchError::Git)?;
+        String::from_utf8_lossy(&found.unwrap_or_default())
+            .lines()
+            .map(|line| Oid::parse(line).map_err(BranchError::Oid))
+            .collect()
+    }
+
+    /// The bytes of a regular file as `commit` holds it, or `None` where it holds nothing.
+    /// `file` is relative to the root, with `/` between its parts.
+    pub(crate) fn file_at(&self, commit: &Oid, file: &str) -> Result<Option<Vec<u8>>, FileError> {
+        let entry = self
+            .git(&["ls-tree", "-z", commit.as_str(), "--", file])
+            .and_then(Answer::printed)
+            .map_err(FileError::Git)?;
+        if entry.is_empty() {
+            return Ok(None);
+        }
+        // `<mode> <type> <object>\t<path>`
+        let entry = String::from_utf8_lossy(&entry);
+        let mut fields = entry.split([' ', '\t']);
+        let (Some("100644" | "100755"), Some("blob"), Some(object)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            return Err(FileError::NotRegular);
+        };
+        self.git(&["cat-file", "blob", object])
+            .and_then(Answer::printed)
+            .map(Some)
+            .map_err(FileError::Git)
+    }
+
+    /// Run a query of this repository's history. It ignores replacement objects, and a partial
+    /// clone must not contact its promisor remote just to answer it.
+    fn git(&self, arguments: &[&str]) -> Result<Answer, GitError> {
+        let mut git = Command::new("git");
+        git.arg("--no-replace-objects")
+            .arg("-C")
+            .arg(&self.root)
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_ALLOW_PROTOCOL", "");
+        Answer::ask(git, arguments)
+    }
+
+    /// The commit that `revision` names, if it names one.
+    fn commit(&self, revision: &str) -> Result<Option<Oid>, BranchError> {
+        let revision = format!("{revision}^{{commit}}");
+        self.git(&["rev-parse", "--verify", "--quiet", &revision])
+            .and_then(Answer::found)
+            .map_err(BranchError::Git)?
+            .map(|line| {
+                Oid::parse(String::from_utf8_lossy(&line).trim_end()).map_err(BranchError::Oid)
+            })
+            .transpose()
+    }
+
+    /// Whether `descendant`'s history holds `ancestor`.
+    fn is_ancestor(&self, ancestor: &Oid, descendant: &Oid) -> Result<bool, GitError> {
+        let answer = self
+            .git(&[
+                "merge-base",
+                "--is-ancestor",
+                ancestor.as_str(),
+                descendant.as_str(),
+            ])?
+            .found()?;
+        Ok(answer.is_some())
     }
 }

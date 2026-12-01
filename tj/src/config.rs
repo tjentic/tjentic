@@ -1,8 +1,15 @@
 //! The user's own `config.toml`: where it is, and its `[lanes]` table, which overrides TJ's
 //! default lanes. Only that table is read here; the Python `tj` reads `lanes.toml` until cutover.
+//! Also how TJ reads any settings file that need not exist.
 
-use std::{collections::BTreeMap, ffi::OsString, fs, io, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    fs, io,
+    path::{Path, PathBuf},
+};
 
+use easy_ext::ext;
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -22,6 +29,42 @@ pub struct File(PathBuf);
     File::VARIABLE
 )]
 pub struct LocateError;
+
+/// Why a settings file that is there, or should be, cannot be read.
+#[derive(Debug, Error)]
+pub enum ReadError {
+    /// The file exists and cannot be read.
+    #[error("cannot read the file")]
+    Io(#[source] io::Error),
+    /// The file is missing because it or a folder above it is a symbolic link to nothing.
+    #[error("{} is a symbolic link to a missing target", .link.display())]
+    Link {
+        /// The link whose target is missing.
+        link: PathBuf,
+    },
+}
+
+/// Settings files, which need not exist.
+#[ext(PathExt)]
+pub(crate) impl Path {
+    /// This file's text, or `None` where there is no file. A symbolic link to a missing target,
+    /// in place of the file or of any folder above it, is refused rather than read as no file.
+    fn read_if_present(&self) -> Result<Option<String>, ReadError> {
+        match fs::read_to_string(self) {
+            Ok(text) => Ok(Some(text)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => match self
+                .ancestors()
+                .find(|path| path.is_symlink() && !path.exists())
+            {
+                None => Ok(None),
+                Some(link) => Err(ReadError::Link {
+                    link: link.to_owned(),
+                }),
+            },
+            Err(source) => Err(ReadError::Io(source)),
+        }
+    }
+}
 
 /// Why the user's `config.toml` gives no ladder.
 #[derive(Debug, Error)]
@@ -157,25 +200,19 @@ impl File {
     /// symbolic link to a missing target in its place, or in place of any folder above it, is
     /// refused.
     pub fn ladder(&self) -> Result<Ladder, LanesError> {
-        let text = match fs::read_to_string(&self.0) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return match self
-                    .0
-                    .ancestors()
-                    .find(|path| path.is_symlink() && !path.exists())
-                {
-                    None => Ok(Ladder::default()),
-                    Some(link) => Err(LanesError::Link {
-                        path: self.0.clone(),
-                        link: link.to_owned(),
-                    }),
-                };
-            }
-            Err(source) => {
+        let text = match self.0.read_if_present() {
+            Ok(Some(text)) => text,
+            Ok(None) => return Ok(Ladder::default()),
+            Err(ReadError::Io(source)) => {
                 return Err(LanesError::Read {
                     path: self.0.clone(),
                     source,
+                });
+            }
+            Err(ReadError::Link { link }) => {
+                return Err(LanesError::Link {
+                    path: self.0.clone(),
+                    link,
                 });
             }
         };

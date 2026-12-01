@@ -1,11 +1,14 @@
 mod items;
 mod lanes;
 mod recover;
+mod selection;
 mod sessions;
 
 use crate::hosts::{Transport, claude::watch::Monitor, codex::watch::Queue};
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand};
+use comfy_table::{Table, presets};
+use easy_ext::ext;
 use std::{
     collections::{HashMap, hash_map::Entry},
     fs::{File, OpenOptions, TryLockError},
@@ -55,6 +58,20 @@ impl Address {
     }
 }
 
+/// The tables that commands print.
+#[ext(TableExt)]
+impl Table {
+    /// The rows as aligned columns two spaces apart, without borders or trailing spaces.
+    fn aligned(&self) -> String {
+        let mut table = self.clone();
+        table.load_style(presets::NOTHING);
+        for column in table.column_iter_mut() {
+            column.set_padding((0, 2));
+        }
+        table.trim_fmt()
+    }
+}
+
 #[derive(Subcommand)]
 enum Action {
     /// Inspect a Git worktree without opening the workflow database.
@@ -76,6 +93,15 @@ enum Action {
     /// Rust tj replaces it, the Python tj still launches sessions on the lanes in its own
     /// lanes.toml, which this command doesn't read.
     Lanes,
+    /// Print the plugins this project's sessions load, and the commit the marketplace pins each
+    /// to.
+    ///
+    /// The project's selection is read from .claude/settings.json and .codex/config.toml, which
+    /// must enable the same plugins: those of the default branch, and those this branch adds.
+    /// Plugins of marketplaces that tjentic replaced are left out. The plugins listed in
+    /// tjentic/config.toml in the repository's Git folder are added. Until the Rust tj keeps its
+    /// own copy of the marketplace, --marketplace names one.
+    Selection(selection::Selection),
     #[command(flatten)]
     Workflow(Workflow),
 }
@@ -410,6 +436,7 @@ pub(crate) fn run() -> Result<()> {
     match args.command {
         Action::Worktree { directory } => describe(&directory),
         Action::Lanes => lanes::run(),
+        Action::Selection(selection) => selection.run(),
         Action::Recover(recover) => recover::run(&state()?, &recover, &std::env::current_dir()?),
         Action::Sessions(command) => sessions::run(&state()?, command, chrono::Utc::now()),
         Action::Items(command) => command.run(

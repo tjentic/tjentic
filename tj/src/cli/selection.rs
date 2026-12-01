@@ -1,0 +1,70 @@
+//! The `selection` command: the plugins a project's sessions load, and the commit the
+//! marketplace pins each to.
+
+use std::{io::Write, path::PathBuf};
+
+use anyhow::{Context, Result};
+use clap::Args;
+use comfy_table::Table;
+use tj_listener::{marketplace, project::selection::Checkout, worktree::Worktree};
+
+use super::TableExt;
+use crate::StrExt;
+
+#[derive(Args)]
+pub(super) struct Selection {
+    /// A directory in the project's Git worktree [default: the current directory]
+    #[arg(long)]
+    directory: Option<PathBuf>,
+    /// A folder holding a copy of the tjentic/marketplace repository
+    #[arg(long)]
+    marketplace: PathBuf,
+}
+
+impl Selection {
+    pub(super) fn run(&self) -> Result<()> {
+        let directory = match &self.directory {
+            Some(directory) => directory.clone(),
+            None => std::env::current_dir().context("cannot read the current directory")?,
+        };
+        let worktree = Worktree::discover(&directory)
+            .with_context(|| format!("{} selects no plugins", directory.display()))?;
+        let selection = Checkout::new(worktree).selection()?;
+        let marketplace = marketplace::Folder::new(&self.marketplace).read()?;
+        let plugins = marketplace.resolve(&selection)?;
+        for (identity, location) in selection.replaced() {
+            let note = format!(
+                "left out {identity}, which {location} enables: the tjentic marketplace replaced its marketplace"
+            );
+            writeln!(std::io::stderr().lock(), "{}", note.for_terminal())
+                .context("cannot print what was left out")?;
+        }
+        let printed = if plugins.is_empty() {
+            "this project selects no plugins".to_owned()
+        } else {
+            let mut table = Table::new();
+            table.set_header(["plugin", "pin", "selected by"]);
+            for plugin in &plugins {
+                let selected_by = match selection.location(plugin.name()) {
+                    Some(location) => location.to_string(),
+                    None => format!(
+                        "needed by {}",
+                        plugins
+                            .iter()
+                            .filter(|other| other.dependencies().contains(plugin.name()))
+                            .map(|other| other.name().as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                };
+                table.add_row([
+                    plugin.name().to_string(),
+                    plugin.pin().commit().as_str().to_owned(),
+                    selected_by.for_terminal(),
+                ]);
+            }
+            table.aligned()
+        };
+        writeln!(std::io::stdout().lock(), "{printed}").context("cannot print the selection")
+    }
+}

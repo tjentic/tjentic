@@ -3,7 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use petgraph::{graphmap::DiGraphMap, visit::Dfs};
@@ -250,22 +250,23 @@ impl Marketplace {
 /// A settings file that names a plugin: the file in the checkout, or as a commit holds it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Location {
-    file: PathBuf,
-    revision: Option<String>,
+    // Boxed, so that an error naming two files stays small on Windows too.
+    file: Box<Path>,
+    revision: Option<Box<str>>,
 }
 
 impl Location {
     pub(crate) fn new(file: PathBuf) -> Self {
         Self {
-            file,
+            file: file.into(),
             revision: None,
         }
     }
 
     pub(crate) fn committed(file: PathBuf, revision: String) -> Self {
         Self {
-            file,
-            revision: Some(revision),
+            file: file.into(),
+            revision: Some(revision.into()),
         }
     }
 }

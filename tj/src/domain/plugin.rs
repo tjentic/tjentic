@@ -310,14 +310,22 @@ pub(crate) struct Versions {
     default: Option<Listing>,
     /// What the file enabled where this branch left the default branch.
     base: BTreeSet<String>,
+    /// The versions there that could not be read, which count as enabling nothing.
+    unread: Vec<Location>,
     checkout: Listing,
 }
 
 impl Versions {
-    pub(crate) fn new(default: Option<Listing>, base: BTreeSet<String>, checkout: Listing) -> Self {
+    pub(crate) fn new(
+        default: Option<Listing>,
+        base: BTreeSet<String>,
+        unread: Vec<Location>,
+        checkout: Listing,
+    ) -> Self {
         Self {
             default,
             base,
+            unread,
             checkout,
         }
     }
@@ -377,6 +385,7 @@ impl Versions {
 pub struct Selection {
     names: BTreeMap<Name, Location>,
     replaced: BTreeMap<String, Location>,
+    unread: Vec<Location>,
 }
 
 /// Why a project's settings give no selection.
@@ -415,6 +424,7 @@ impl Selection {
         Self {
             names,
             replaced: BTreeMap::new(),
+            unread: Vec::new(),
         }
     }
 
@@ -445,6 +455,7 @@ impl Selection {
             .collect::<Result<Vec<_>, _>>()?;
         let mut selection = Self::new(ours.names.into_iter().chain(personal));
         selection.replaced = replaced;
+        selection.unread = [&claude.unread[..], &codex.unread[..]].concat();
         Ok(selection)
     }
 
@@ -467,6 +478,12 @@ impl Selection {
     /// The file that selects the plugin, or `None` for a plugin that is not selected itself.
     pub fn location(&self, name: &Name) -> Option<&Location> {
         self.names.get(name)
+    }
+
+    /// The files that could not be read where the branch left the default branch, so that what
+    /// the checkout enables in them counts as the branch's own.
+    pub fn unread(&self) -> &[Location] {
+        &self.unread
     }
 
     /// What was left out because the marketplace replaced its own: each `plugin@marketplace`
@@ -526,7 +543,7 @@ mod tests {
 
     /// A client's file where the branch changed nothing and there is no default branch.
     fn uncommitted(file: &str, enabled: &[&str]) -> Versions {
-        Versions::new(None, BTreeSet::new(), listing(file, enabled))
+        Versions::new(None, BTreeSet::new(), Vec::new(), listing(file, enabled))
     }
 
     /// A client's file on the default branch, at the merge base and in the checkout.
@@ -538,6 +555,7 @@ mod tests {
         Versions::new(
             Some(committed),
             listing(file, base).into_enabled(),
+            Vec::new(),
             listing(file, checkout),
         )
     }
@@ -753,6 +771,24 @@ mod tests {
             Selection::from_settings(&versions("claude"), &versions("codex"), None).unwrap();
 
         assert_eq!(selected(&selection), [""; 0]);
+    }
+
+    #[test]
+    fn a_version_that_could_not_be_read_is_reported_for_either_client() {
+        let unread = |file: &str| Location::committed(file.into(), "base".to_owned());
+        let versions = |file: &str| {
+            Versions::new(
+                None,
+                BTreeSet::new(),
+                vec![unread(file)],
+                listing(file, &[]),
+            )
+        };
+
+        let selection =
+            Selection::from_settings(&versions("claude"), &versions("codex"), None).unwrap();
+
+        assert_eq!(selection.unread(), [unread("claude"), unread("codex")]);
     }
 
     #[test]

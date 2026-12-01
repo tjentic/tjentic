@@ -268,11 +268,20 @@ impl Checkout {
             .map(|branch| self.committed(file, branch.commit(), branch.name()))
             .transpose()?;
         let mut base = BTreeSet::new();
+        let mut unread = Vec::new();
         for commit in bases {
-            base.extend(
-                self.committed(file, commit, commit.as_str())?
-                    .into_enabled(),
-            );
+            match self.committed(file, commit, commit.as_str()) {
+                Ok(listing) => base.extend(listing.into_enabled()),
+                // A client loads nothing from such a file, and nothing can repair an old commit.
+                Err(
+                    ReadError::Parse { location, .. }
+                    | ReadError::Committed {
+                        location,
+                        source: worktree::FileError::NotRegular,
+                    },
+                ) => unread.push(location),
+                Err(error) => return Err(error),
+            }
         }
         let folder = self.0.root().join(file.folder);
         let path = folder.join(file.name);
@@ -290,7 +299,7 @@ impl Checkout {
             .unwrap_or_default();
         // An absent file reads as an empty one, which each client takes as no settings.
         let checkout = file.listing(&text, Location::new(path))?;
-        Ok(Versions::new(default, base, checkout))
+        Ok(Versions::new(default, base, unread, checkout))
     }
 
     /// What `commit`, shown as `revision`, enables in the file. Nothing where it has no file.

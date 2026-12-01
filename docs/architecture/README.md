@@ -1281,6 +1281,7 @@ The installed check is `tj-listener selection`, which prints the repository's re
 | Each client's list | The default branch's, plus what the checkout enables that the file didn't enable where the branch left the default branch, committed or not. So a branch's removal takes effect only once merged. |
 | Links | A client's settings file or folder that is a symbolic link is refused, in the checkout and on a commit. So is a commit where it is a submodule. |
 | Partial clones | TJ never fetches while it selects. A commit's settings file that the clone hasn't fetched is refused, with the `git show` command that fetches it. |
+| A bad file in the past | Where the branch left the default branch, a settings file that doesn't parse or isn't a regular file counts as enabling nothing, and TJ says so. Bad files on the default branch or in the checkout are refused. |
 | What a file enables | Claude: a plugin set to `true`. Codex: a listed plugin unless `enabled = false`, or `[plugins._default]` turns off the ones that don't say, as Codex 0.172.0 reads it. |
 | Replaced marketplaces | `tjentic-project`, `tjentic-rust`, `tjentic-python` and `tjentic-learning` are left out and named. Any other marketplace than `tjentic` is refused. |
 | The two clients | Their lists must be the same |

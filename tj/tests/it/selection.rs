@@ -576,6 +576,29 @@ fn a_partial_clone_missing_a_settings_file_says_how_to_fetch_it() {
 }
 
 #[test]
+fn a_file_broken_where_the_branch_left_counts_as_enabling_nothing_there() {
+    let profile = Profile::new();
+    let main = profile.repository("project");
+    main.join(".claude").join("settings.json").put("{");
+    main.enable_codex(&["rust@tjentic"]);
+    profile.commit(&main);
+    let old = profile.worktree(&main, "old");
+    main.enable(&["rust@tjentic", "dev@tjentic"]);
+    profile.commit(&main);
+    old.enable(&["rust@tjentic", "python@tjentic"]);
+    profile.commit(&old);
+
+    let (_, notes) = profile.printed(&old);
+
+    assert_eq!(profile.selected(&old), ["dev", "python", "rust"]);
+    assert!(
+        notes.contains("could not read .claude/settings.json at ")
+            && notes.contains("counts as enabling nothing"),
+        "{notes}"
+    );
+}
+
+#[test]
 fn a_broken_committed_file_is_refused_naming_it_and_the_commit() {
     let profile = Profile::new();
     let root = profile.repository("project");

@@ -32,10 +32,17 @@ impl Selection {
         let selection = Checkout::new(worktree).selection()?;
         let marketplace = marketplace::Folder::new(&self.marketplace).read()?;
         let plugins = marketplace.resolve(&selection)?;
-        for (identity, location) in selection.replaced() {
-            let note = format!(
+        let unread = selection.unread().iter().map(|location| {
+            format!(
+                "could not read {location}, where this branch left the default branch: it counts as enabling nothing there"
+            )
+        });
+        let left_out = selection.replaced().map(|(identity, location)| {
+            format!(
                 "left out {identity}, which {location} enables: the tjentic marketplace replaced its marketplace"
-            );
+            )
+        });
+        for note in unread.chain(left_out) {
             writeln!(std::io::stderr().lock(), "{}", note.for_terminal())
                 .context("cannot print what was left out")?;
         }

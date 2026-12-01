@@ -1227,7 +1227,7 @@ Then add `clients.toml`, and the checked-in merge-authority file ([merge policy]
 
 ### 6.2 Step 2: the shared foundation, in eight parts
 
-Step 2 is where the agent starts writing the core. It comes in small parts, each with its own pull request that you can read whole once it is built. 2a adds two new domain modules, and each later part at most one, with its tables. The agent doesn't teach while it writes: a lesson on the finished change is offered after the pull request is built and runs in a new session ([learning-standards PR #6](https://github.com/tjentic/learning-standards/pull/6), not yet merged). The first five parts are plain synchronous Rust; async code arrives in the sixth. The types are in the [design checklist answers](#26-design-checklist-for-steps-2-and-3).
+Step 2 is where the agent starts writing the core. It comes in small parts, each with its own pull request that you can read whole once it is built. 2a adds two new domain modules, and each later part at most one, with its tables. The agent doesn't teach while it writes: a lesson on the finished change is offered after the pull request is built and runs in a new session ([learning-standards PR #6](https://github.com/tjentic/learning-standards/pull/6)). The first five parts are plain synchronous Rust; async code arrives in the sixth. The types are in the [design checklist answers](#26-design-checklist-for-steps-2-and-3).
 
 #### Step 2a: lanes and clients
 

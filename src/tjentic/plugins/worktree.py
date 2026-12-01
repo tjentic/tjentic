@@ -12,6 +12,7 @@ from typing import Self
 
 from tjentic.errors import TjenticError
 from tjentic.plugins.catalog import Catalog, ReadFile, Settings, read_file
+from tjentic.plugins.git_environment import without_git_location
 
 type ReadSettings = Callable[[Path, Path, ReadFile], Settings]
 
@@ -25,6 +26,7 @@ class _Repository:
 
     @classmethod
     def discover(cls, directory: Path, environment: Mapping[str, str]) -> Self | None:
+        environment = without_git_location(environment)
         result = subprocess.run(
             ["git", "rev-parse", "--show-toplevel"],
             cwd=directory,
@@ -84,24 +86,32 @@ class _Repository:
         return main if (main / ".git").exists() else self.root
 
     def default(self) -> _Snapshot | None:
-        output = self.git(
-            "for-each-ref",
-            "--format=%(symref) %(objectname)",
-            "refs/remotes/*/HEAD",
-        )
-        refs = dict(
-            line.split()
-            for line in os.fsdecode(output).splitlines()
-            if line.startswith("refs/remotes/")
-        )
-        ref = next(
-            (name for name in refs if name.startswith("refs/remotes/origin/")), None
-        )
-        if ref is None and len(refs) == 1:
-            ref = next(iter(refs))
-        if ref:
+        """Read the branch a remote's `HEAD` names, `origin`'s where several do."""
+        heads = {}
+        # A remote named by a URL, as a partial fetch records one, has no HEAD.
+        for remote in ("origin", *os.fsdecode(self.git("remote")).splitlines()):
+            if ":" not in remote and (
+                target := self.git(
+                    "symbolic-ref",
+                    "--quiet",
+                    f"refs/remotes/{remote}/HEAD",
+                    missing=True,
+                ).strip()
+            ):
+                heads[remote] = os.fsdecode(target)
+        if "origin" in heads or len(heads) == 1:
+            remote = "origin" if "origin" in heads else next(iter(heads))
+            ref = heads[remote]
+            published = self.git(
+                "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", missing=True
+            ).strip()
+            if not published:
+                raise TjenticError(
+                    f"{remote}/HEAD in {self.root} names a branch that is gone. Run "
+                    f"git fetch {remote}, then git remote set-head {remote} --auto."
+                )
             # The local default branch may contain an adoption commit not pushed yet.
-            local = "refs/heads/" + ref.split("/", 3)[3]
+            local = "refs/heads/" + ref.removeprefix(f"refs/remotes/{remote}/")
             commit = self.git(
                 "rev-parse",
                 "--verify",
@@ -112,12 +122,12 @@ class _Repository:
             if commit and not self.git(
                 "rev-list",
                 "--max-count=1",
-                refs[ref],
+                published.decode("ascii"),
                 "--not",
                 commit.decode("ascii"),
             ):
                 return _Snapshot(self, local, commit.decode("ascii"))
-            return _Snapshot(self, ref, refs[ref])
+            return _Snapshot(self, ref, published.decode("ascii"))
 
         # This ref always denotes the primary worktree, even from a detached sibling.
         commit = self.git(
@@ -157,24 +167,32 @@ class Selection:
 
     `root` is the checkout, when there is one. `dropped` names the plugins the
     checkout's own settings enable that the session must not load, and `added` the
-    ones it loads that those settings lack. `redeclared` says a marketplace it loads
-    from is declared differently there.
+    ones it loads that those settings lack. `redeclared` names the marketplaces it
+    loads from that are declared differently there.
     """
 
     root: Path | None = None
     catalog: Catalog | None = None
     dropped: tuple[str, ...] = ()
     added: tuple[str, ...] = ()
-    redeclared: bool = False
+    redeclared: tuple[str, ...] = ()
 
     @property
     def plugins(self) -> list[str]:
         return sorted(self.catalog.revisions) if self.catalog else []
 
     @property
-    def matches_checkout(self) -> bool:
-        """Whether the checkout's own settings already load exactly this."""
-        return not (self.dropped or self.added or self.redeclared)
+    def checkout_edits(self) -> list[str]:
+        """What to change so the checkout's own settings load exactly this."""
+        edits = []
+        if self.added:
+            edits.append(f"enable {', '.join(self.added)}")
+        if self.dropped:
+            edits.append(f"disable {', '.join(self.dropped)}")
+        if self.redeclared:
+            markets = ", ".join(self.redeclared)
+            edits.append(f"declare {markets} as the default branch does")
+        return edits
 
     def require_native(self) -> None:
         """Refuse a checkout that still selects its standards as Markdown files."""
@@ -225,9 +243,12 @@ def session_selection(
         catalog,
         tuple(sorted(checkout.plugins - loaded)),
         tuple(sorted(loaded - checkout.plugins)),
-        any(
-            checkout.marketplaces.get(name) != publisher
-            for name, publisher in publishers.items()
+        tuple(
+            sorted(
+                name
+                for name, publisher in publishers.items()
+                if checkout.marketplaces.get(name) != publisher
+            )
         ),
     )
 

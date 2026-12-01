@@ -9,6 +9,7 @@ from pathlib import Path, PurePosixPath
 from typing import Self
 
 from tjentic.errors import TjenticError
+from tjentic.plugins.git_environment import without_git_location
 from tjentic.plugins.replaced import is_replaced
 from tjentic.plugins.tree import PackageTree
 
@@ -371,7 +372,11 @@ def _git(directory: Path, environment: Mapping[str, str], *args: str) -> str:
     result = subprocess.run(
         ["git", "--no-replace-objects", *args],
         cwd=directory,
-        env={**environment, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""},
+        env={
+            **without_git_location(environment),
+            "GIT_NO_LAZY_FETCH": "1",
+            "GIT_ALLOW_PROTOCOL": "",
+        },
         capture_output=True,
         text=True,
         encoding="utf-8",

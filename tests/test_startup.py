@@ -3,7 +3,7 @@ import os
 import shutil
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pytest
@@ -518,9 +518,9 @@ class NativeInstalls:
         data = json.loads(self.registry.read_text(encoding="utf-8"))
         return list(data["plugins"][IDENTITY])
 
-    def refuse_uninstall(self, project: Path) -> None:
+    def refuse(self, command: str, project: Path) -> None:
         settings = json.loads(self.scenario.read_text(encoding="utf-8"))
-        save(self.scenario, settings | {"refuse_uninstall": str(project)})
+        save(self.scenario, settings | {f"refuse_{command}": str(project)})
 
     def commands(self) -> list[str]:
         log = self.scenario.with_suffix(".log")
@@ -565,6 +565,7 @@ def installs(checkout: Path, monkeypatch: pytest.MonkeyPatch) -> NativeInstalls:
         ("older version", ["update"]),
         ("same version", ["update", "uninstall", "install"]),
         ("damaged", ["update", "uninstall", "install"]),
+        ("no receipt", ["update"]),
     ],
 )
 def test_claude_update_repairs_the_copy_claude_loads_for_the_repository(
@@ -581,6 +582,8 @@ def test_claude_update_repairs_the_copy_claude_loads_for_the_repository(
         (installed / "hooks/hooks.json").write_text("{}", encoding="utf-8")
     elif registered == "disabled":
         installs.register(sibling, "0" * 40, "old", scope="project", enabled=False)
+    elif registered == "no receipt":
+        installs.register(sibling, "0" * 40, "old", gitCommitSha=None)
     elif registered:
         version = head if registered == "same version" else "old"
         installs.register(sibling, "0" * 40, version)
@@ -659,7 +662,7 @@ def test_claude_update_restores_the_copies_it_removed_when_a_removal_fails(
     head = git(installs.publisher, "rev-parse", "HEAD")
     for project in (sibling, stale):
         installs.register(project, "0" * 40, head)
-    installs.refuse_uninstall(stale)
+    installs.refuse("uninstall", stale)
     with pytest.raises(TjenticError, match="Claude plugin command failed: uninstall"):
         update_claude(stale)
     assert installs.commands() == ["update", "uninstall", "uninstall", "install"]
@@ -667,6 +670,35 @@ def test_claude_update_restores_the_copies_it_removed_when_a_removal_fails(
         str(sibling),
         str(stale),
     }
+
+
+def test_claude_update_reinstalls_the_other_copies_when_one_install_fails(
+    checkout: Path, installs: NativeInstalls
+) -> None:
+    stale, sibling = worktrees(checkout)
+    head = git(installs.publisher, "rev-parse", "HEAD")
+    for project in (sibling, stale):
+        installs.register(project, "0" * 40, head)
+    installs.refuse("install", sibling)
+    with pytest.raises(TjenticError, match="Run tj plugins update --host claude"):
+        update_claude(stale)
+    assert [record["projectPath"] for record in installs.records()] == [str(stale)]
+
+
+def test_claude_update_brings_other_plugins_current_when_one_publisher_fails(
+    checkout: Path, installs: NativeInstalls
+) -> None:
+    stale, _ = worktrees(checkout)
+    selected = resolve_claude(stale)
+    gone = "gone@project"
+    catalog = replace(
+        selected,
+        revisions={gone: None, **selected.revisions},
+        sources={gone: PackageSource((checkout / "gone").as_uri(), "")},
+    )
+    with pytest.raises(TjenticError, match="current commit of gone@project"):
+        claude.update(catalog, stale, [gone, IDENTITY], environment(stale))
+    assert claude.installation(stale, IDENTITY, environment(stale)) is not None
 
 
 @pytest.mark.parametrize(

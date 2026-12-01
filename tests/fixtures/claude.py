@@ -56,6 +56,9 @@ def main() -> int:
         shutil.rmtree(installed, ignore_errors=True)
         shutil.copytree(publisher, installed, ignore=shutil.ignore_patterns(".git"))
 
+    if command == "install" and here == config.get("refuse_install"):
+        print("publisher unreachable", file=sys.stderr)
+        return 1
     if command == "install" and not own:
         copy()
         records.append({"scope": scope, "projectPath": here, **current})

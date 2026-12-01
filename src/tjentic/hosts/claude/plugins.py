@@ -17,6 +17,7 @@ from tjentic.plugins.catalog import (
     Settings,
     read_file,
 )
+from tjentic.plugins.git_environment import without_git_location
 from tjentic.plugins.publisher import published_head, published_tree
 from tjentic.plugins.replaced import REPLACED_MARKETPLACES, is_replaced
 from tjentic.plugins.startup import (
@@ -189,22 +190,21 @@ def update(
         found = records(identity)
         return bool(found) and found[0].get("enabled") is True
 
-    def current_commit(identity: str) -> str | None:
-        if pin := catalog.revisions[identity]:
-            return pin
-        source = catalog.package_source(identity)
-        if source and isinstance(source.location, str):
-            return published_head(identity, source, environment)
-        return None
-
-    wanted = {identity: current_commit(identity) for identity in plugins}
-
     def ready(identity: str) -> bool:
         if not enabled(identity):
             return False
-        commit = wanted[identity]
-        installed = installation(directory, identity, environment)
-        if installed is None or (commit and installed.revision != commit):
+        try:
+            installed = installation(directory, identity, environment)
+        except StartupError:
+            return False  # Such as a record without its Git receipt.
+        if installed is None:
+            return False
+        commit = catalog.revisions[identity]
+        source = catalog.package_source(identity)
+        if commit is None and source and isinstance(source.location, str):
+            # Read each time: the publisher can move while Claude installs.
+            commit = published_head(identity, source, environment)
+        if commit and installed.revision != commit:
             return False
         tree = published_tree(
             HOST, catalog, identity, installed.revision, environment, acquire=True
@@ -226,10 +226,21 @@ def update(
                 removed.append(place)
         finally:
             # In the order Claude listed them, even when a later removal failed.
+            failures = []
             for place in removed:
-                invoke(place, "install", identity, "--scope", "local")
+                try:
+                    invoke(place, "install", identity, "--scope", "local")
+                except TjenticError as error:
+                    failures.append(f"{place}: {error}")
+            if failures:
+                raise TjenticError(
+                    f"Claude did not reinstall {identity}. Run tj plugins update "
+                    f"--host claude again. {' '.join(failures)}"
+                )
 
-    for identity in [identity for identity in plugins if not ready(identity)]:
+    def bring_current(identity: str) -> None:
+        if ready(identity):
+            return
         if not enabled(identity):
             invoke(catalog.root, "install", identity, "--scope", "local")
         if not ready(identity) and (found := records(identity)):
@@ -250,6 +261,15 @@ def update(
         if not ready(identity):
             raise TjenticError(_unrepaired(identity, records(identity)))
 
+    failures = []
+    for identity in plugins:
+        try:
+            bring_current(identity)
+        except TjenticError as error:
+            failures.append(str(error))
+    if failures:
+        raise TjenticError("\n".join(failures))
+
 
 def _unrepaired(identity: str, records: list[dict[str, object]]) -> str:
     message = f"Claude did not install the selected revision of {identity}."
@@ -263,7 +283,8 @@ def _unrepaired(identity: str, records: list[dict[str, object]]) -> str:
     where = f"In {shared['projectPath']}, run" if scope == "project" else "Run"
     return (
         f"{message} Its {scope} install is in the way, and TJ leaves that to you. "
-        f"{where} `claude plugin uninstall {identity} --scope {scope}`, then run "
+        f"{where} `claude plugin uninstall {identity} --scope {scope} --keep-data`, "
+        "then run "
         "`tj plugins update --host claude` in this checkout."
     )
 
@@ -274,8 +295,6 @@ def _settings_root(directory: Path, environment: Mapping[str, str]) -> Path | No
     Linked worktrees share their main worktree, or a bare repository itself. A checkout
     whose Git directory is kept elsewhere, as a submodule's is, stands alone.
     """
-    # An inherited repository location would answer for every directory.
-    located = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")
     try:
         result = subprocess.run(
             [
@@ -287,11 +306,7 @@ def _settings_root(directory: Path, environment: Mapping[str, str]) -> Path | No
                 "--git-common-dir",
             ],
             cwd=directory,
-            env={
-                name: value
-                for name, value in environment.items()
-                if name not in located
-            },
+            env=without_git_location(environment),
             capture_output=True,
             check=False,
         )

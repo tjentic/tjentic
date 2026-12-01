@@ -35,12 +35,14 @@ def published_head(
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         raise TreeError(failure) from error
+    if result.returncode:
+        raise TreeError(f"{failure} {result.stderr.strip()}")
     found = dict(line.split("\t")[::-1] for line in result.stdout.splitlines())
     for name in names:
         # An annotated tag lists its commit under the peeled name.
         if commit := found.get(f"{name}^{{}}") or found.get(name):
             return commit
-    raise TreeError(failure)
+    raise TreeError(f"{failure} It has no ref {ref}.")
 
 
 def published_tree(

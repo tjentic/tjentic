@@ -128,5 +128,10 @@ def test_wake_is_refused_where_the_folders_settings_differ_from_the_selection(
     if differs is None:
         asyncio.run(check)
     else:
-        with pytest.raises(TjenticError, match="merging the default branch"):
+        edits = (
+            "declare tjentic as the default branch does"
+            if differs == "marketplace"
+            else "enable rust@tjentic; disable rust@tjentic-project"
+        )
+        with pytest.raises(TjenticError, match=edits):
             asyncio.run(check)

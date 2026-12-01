@@ -40,12 +40,11 @@ async def verify(
         )
     standards.verify(Host.CODEX, directory, environment)
     selection = session_selection(directory, codex.settings, environment)
-    if not selection.matches_checkout:
+    if edits := selection.checkout_edits:
         # The wake resumes in Codex's shared daemon, which TJ passes no selection.
         raise TjenticError(
-            f"The plugin settings in {directory} differ from the project's current "
-            "selection, which a Codex wake cannot load. Update that checkout's "
-            "settings, for example by merging the default branch, to receive it."
+            f"A Codex wake loads only what {directory} itself sets. To receive it, "
+            f"change that checkout's plugin settings: {'; '.join(edits)}."
         )
 
 

@@ -210,6 +210,43 @@ def test_unrelated_history_keeps_everything_the_checkout_names(
     assert _selection(checkout, host).plugins == sorted([*BOTH, "draft@workshop"])
 
 
+def test_inherited_git_location_never_reads_another_repository(
+    moved: Path, tmp_path: Path
+) -> None:
+    other = tmp_path / "other"
+    subprocess.run(["git", "init", "-q", str(other)], check=True)
+    _declare(other, ["theirs@tjentic"])
+    _commit(other, "Another repository")
+    select = claude.settings
+    inherited = {"GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other)}
+    selection = session_selection(moved, select, inherited)
+    assert selection.plugins == ["dev@tjentic", "rust@tjentic"]
+
+
+@pytest.mark.parametrize("remote", ["origin", "team/mirror"])
+def test_a_remote_head_that_names_a_missing_branch_refuses_with_its_repair(
+    adopted: Path, remote: str
+) -> None:
+    _git(adopted, "remote", "add", remote, "https://example.org/project.git")
+    head = f"refs/remotes/{remote}/HEAD"
+    _git(adopted, "symbolic-ref", head, f"refs/remotes/{remote}/gone")
+    with pytest.raises(TjenticError, match=f"git remote set-head {remote} --auto"):
+        _selection(adopted, Host.CODEX)
+
+
+def test_a_remote_with_a_slash_in_its_name_gives_the_default_branch(
+    adopted: Path,
+) -> None:
+    _git(adopted, "remote", "add", "team/mirror", "https://example.org/project.git")
+    published = "refs/remotes/team/mirror/trunk"
+    _git(adopted, "update-ref", published, "HEAD")
+    _git(adopted, "symbolic-ref", "refs/remotes/team/mirror/HEAD", published)
+    checkout = _branch(adopted, "before-adoption")
+    _git(adopted, "switch", "-q", "--detach", "before-adoption")
+    _git(adopted, "branch", "-f", "trunk", "before-adoption")
+    assert _selection(checkout, Host.CLAUDE).plugins == BOTH
+
+
 @pytest.mark.parametrize("nested", [True, False])
 @pytest.mark.parametrize("host", list(Host))
 def test_pre_adoption_worktree_selects_the_adopted_plugins(

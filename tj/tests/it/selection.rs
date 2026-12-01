@@ -840,7 +840,7 @@ fn a_committed_link_in_place_of_a_settings_folder_is_refused_whatever_is_behind_
     for (target, file) in [
         ("shared", "shared/settings.json"),
         ("shared", "shared/skill"),
-        ("../outside", "elsewhere"),
+        ("../outside", "../outside/settings.json"),
     ] {
         let profile = Profile::new();
         let main = profile.repository("project");
@@ -916,6 +916,20 @@ fn a_link_in_place_of_a_checkouts_settings_is_refused_by_name() {
             "{target}: {refusal}"
         );
     }
+}
+
+#[test]
+fn a_file_in_place_of_the_personal_layers_folder_is_refused() {
+    let profile = Profile::new();
+    let root = profile.repository("project");
+    root.join(".git").join("tjentic").put("settings");
+
+    let refusal = profile.refusal(&root);
+
+    assert!(
+        refusal.contains(&shown("tjentic", "config.toml")),
+        "{refusal}"
+    );
 }
 
 #[cfg(unix)]

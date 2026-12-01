@@ -48,19 +48,26 @@ pub enum ReadError {
 #[ext(PathExt)]
 pub(crate) impl Path {
     /// This file's text, or `None` where there is no file. A symbolic link to a missing target,
-    /// in place of the file or of any folder above it, is refused rather than read as no file.
+    /// in place of the file or of any folder above it, and a file in place of such a folder are
+    /// refused rather than read as no file.
     fn read_if_present(&self) -> Result<Option<String>, ReadError> {
         match fs::read_to_string(self) {
             Ok(text) => Ok(Some(text)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => match self
-                .ancestors()
-                .find(|path| path.is_symlink() && !path.exists())
-            {
-                None => Ok(None),
-                Some(link) => Err(ReadError::Link {
-                    link: link.to_owned(),
-                }),
-            },
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if let Some(link) = self
+                    .ancestors()
+                    .find(|path| path.is_symlink() && !path.exists())
+                {
+                    return Err(ReadError::Link {
+                        link: link.to_owned(),
+                    });
+                }
+                // Windows reports a file in place of a folder as nothing found.
+                if self.ancestors().skip(1).any(Path::is_file) {
+                    return Err(ReadError::Io(io::ErrorKind::NotADirectory.into()));
+                }
+                Ok(None)
+            }
             Err(source) => Err(ReadError::Io(source)),
         }
     }

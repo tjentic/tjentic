@@ -90,7 +90,7 @@ pub(crate) impl Path {
     }
 }
 
-/// The text of a file TJ reads: a settings file, a manifest or a skill.
+/// The text of a settings file or manifest.
 #[ext(StrExt)]
 pub(crate) impl str {
     /// The text after the byte order mark that some Windows editors start a file with.

@@ -2,6 +2,7 @@ import json
 import os
 import stat
 import subprocess
+import sys
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
@@ -83,6 +84,7 @@ def _plugin_command(
         capture_output=True,
         text=True,
         encoding="utf-8",
+        errors="replace",
         check=False,
     )
     if result.returncode:
@@ -224,26 +226,27 @@ def update(
         print(
             f"Reinstalling {identity}. If this stops, run {restore} in each of: "
             f"{', '.join(map(str, places))}",
+            file=sys.stderr,
             flush=True,
         )
-        failed = []
+        problems = []
         try:
             for place in places:
                 invoke(place, "uninstall", identity, "--scope", "local", "--keep-data")
+        except (OSError, TjenticError) as error:
+            problems.append(f"{error}")
         finally:
             # In the order Claude listed them. Installing a copy that is still there
             # changes nothing, so this also covers a removal that stopped midway.
             for place in places:
                 try:
                     invoke(place, "install", identity, "--scope", "local")
-                except (OSError, ValueError, TjenticError) as error:
-                    print(f"{identity} was not reinstalled in {place}: {error}")
-                    failed.append(str(place))
-        if failed:
-            raise TjenticError(
-                f"Claude did not reinstall {identity}. Run {restore} in each of: "
-                f"{', '.join(failed)}"
-            )
+                except (OSError, TjenticError) as error:
+                    problems.append(
+                        f"If {place} lacks the plugin, run {restore} there ({error})."
+                    )
+        if problems:
+            raise TjenticError(" ".join(problems))
 
     def bring_current(identity: str) -> None:
         if ready(identity):

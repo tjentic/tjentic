@@ -57,7 +57,8 @@ def main() -> int:
         shutil.copytree(publisher, installed, ignore=shutil.ignore_patterns(".git"))
 
     if command == "install" and here == config.get("refuse_install"):
-        print("publisher unreachable", file=sys.stderr)
+        # Native output is not always valid UTF-8.
+        sys.stderr.buffer.write(b"publisher unreachable \xff\n")
         return 1
     if command == "install" and not own:
         copy()
@@ -70,7 +71,10 @@ def main() -> int:
             copy()
             loaded.update(current)
     elif command == "uninstall":
-        if not own or here == config.get("refuse_uninstall"):
+        if here == config.get("refuse_uninstall"):
+            sys.stderr.buffer.write(b"removal refused \xff\n")
+            return 1
+        if not own:
             print("not installed in local scope", file=sys.stderr)
             return 1
         records.remove(own[0])

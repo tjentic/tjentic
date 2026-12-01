@@ -689,13 +689,14 @@ def test_claude_update_reports_each_copy_it_could_not_restore(
     installs.refuse("install", sibling)
     if removal_fails:
         installs.refuse("uninstall", stale)
-    expected = "uninstall" if removal_fails else f"in each of: {sibling}"
-    with pytest.raises(TjenticError, match=re.escape(expected)):
+    expected = f"If {sibling} lacks the plugin, run `claude plugin install"
+    with pytest.raises(TjenticError, match=re.escape(expected)) as failure:
         update_claude(stale)
-    printed = capsys.readouterr().out
-    assert "claude plugin install team@project --scope local` in each of" in printed
-    assert f"not reinstalled in {sibling}: " in printed
-    assert "publisher unreachable" in printed
+    message = str(failure.value)
+    assert "publisher unreachable" in message
+    assert ("removal refused" in message) is removal_fails
+    announced = capsys.readouterr().err
+    assert "claude plugin install team@project --scope local` in each of" in announced
     assert [record["projectPath"] for record in installs.records()] == [str(stale)]
 
 
@@ -730,7 +731,7 @@ def test_claude_update_leaves_an_interrupted_repair_recoverable(
     monkeypatch.setattr("tjentic.hosts.claude.plugins.subprocess.run", interrupt)
     with pytest.raises(KeyboardInterrupt, match="stopped"):
         update_claude(stale)
-    assert "claude plugin install team@project" in capsys.readouterr().out
+    assert "claude plugin install team@project" in capsys.readouterr().err
     restored = {record["projectPath"] for record in installs.records()}
     assert str(stale) in restored
     assert (str(sibling) in restored) is not restore_fails

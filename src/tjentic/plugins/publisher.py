@@ -27,7 +27,7 @@ def published_head(
     try:
         result = subprocess.run(
             ["git", "ls-remote", "--", str(source.location), *patterns],
-            env={**environment, "GIT_TERMINAL_PROMPT": "0"},
+            env={**without_git_location(environment), "GIT_TERMINAL_PROMPT": "0"},
             capture_output=True,
             text=True,
             encoding="utf-8",

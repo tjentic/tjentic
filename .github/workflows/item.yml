@@ -1,8 +1,9 @@
 name: Item
 
-# `pull_request_target` runs this file and the check from the base branch, so a pull request
+# `pull_request_target` runs this file and the check from the default branch, so a pull request
 # cannot replace the check that judges it. It is safe here: no job checks out or runs the pull
-# request's code, and the token is read-only.
+# request's code, and the token is read-only. GitHub blocks the trigger in public repositories
+# unless an Actions event policy allows it, so this repository's policy allows it for this file.
 on:
   pull_request_target: # zizmor: ignore[dangerous-triggers]
     types: [opened, edited, reopened, synchronize]

@@ -2,12 +2,15 @@ name: Require item
 
 # Call it from a `pull_request_target` workflow with the types opened, edited, reopened and
 # synchronize, granting contents, issues and pull-requests read. Under that trigger both files run
-# from the base branch, so a pull request cannot edit the check that judges it.
+# from the default branch, so a pull request cannot edit the check that judges it. A public
+# repository must allow `pull_request_target` for the caller in an Actions event policy.
 #
-# It does nothing unless `.tjentic/config.toml` sets `items = "required"`, at the base branch's tip
-# or at the pull request's head. Then the description must link an issue in a GitHub repository
-# that `.tjentic/tracker.toml` selects, or in this repository when there is no tracker file.
-# It supports GitHub issues only: a project that selects only Azure Boards fails.
+# It does nothing unless `.tjentic/config.toml` sets `items = "required"`, at the tip of the pull
+# request's base branch or at its head. Then the description must link an issue in a GitHub
+# repository that `.tjentic/tracker.toml` selects at the base branch's tip, or in this repository
+# when there is no tracker file. It supports GitHub issues only: a project that selects only Azure
+# Boards fails. A tracker in another private repository is unsupported, because the job's token
+# can't see it, so GitHub doesn't render links to its issues for the check.
 #
 # The caller sets `concurrency:`: a group here would take the caller's workflow name and cancel
 # the caller's own run.
@@ -43,15 +46,16 @@ jobs:
           base=$(jq -r '.base.ref | @uri' <<<"$pull")
           head=$(jq -r '.head.sha' <<<"$pull")
 
-          # A file of this repository at a ref, or nothing when it is missing.
+          # Sets `found` and `text` to a file of this repository at a ref.
           read_file() {
-            local text
-            if ! text=$(gh api -H "Accept: application/vnd.github.raw" \
+            if text=$(gh api -H "Accept: application/vnd.github.raw" \
               "repos/$REPOSITORY/contents/$1?ref=$2" 2>"$RUNNER_TEMP/error"); then
-              grep -q "HTTP 404" "$RUNNER_TEMP/error" || { cat "$RUNNER_TEMP/error" >&2; return 1; }
-              text=""
+              found=true
+              return
             fi
-            printf '%s' "$text"
+            grep -q "HTTP 404" "$RUNNER_TEMP/error" || { cat "$RUNNER_TEMP/error" >&2; return 1; }
+            found=false
+            text=""
           }
 
           # `items` from config.toml text: "optional" when missing, "invalid" when unreadable.
@@ -65,8 +69,28 @@ jobs:
           print(value if value in ("required", "optional") else "invalid")'
           }
 
-          base_items=$(read_file .tjentic/config.toml "$base" | items)
-          head_items=$(read_file .tjentic/config.toml "$head" | items)
+          # Each GitHub repository that tracker.toml text selects, in lower case. Exits nonzero,
+          # saying why on standard error, when the file is not a valid selection.
+          trackers() {
+            python3 -c '
+          import sys, tomllib
+          try:
+              trackers = tomllib.loads(sys.stdin.read()).get("trackers", {})
+          except tomllib.TOMLDecodeError as error:
+              sys.exit(f"cannot parse it: {error}")
+          if not isinstance(trackers, dict) or not all(isinstance(t, dict) for t in trackers.values()):
+              sys.exit("trackers must be a table of tables")
+          for tracker in trackers.values():
+              if tracker.get("provider") == "github":
+                  if not isinstance(tracker.get("repository"), str):
+                      sys.exit("a github tracker needs a repository")
+                  print(tracker["repository"].lower())'
+          }
+
+          read_file .tjentic/config.toml "$base"
+          base_items=$(items <<<"$text")
+          read_file .tjentic/config.toml "$head"
+          head_items=$(items <<<"$text")
           if [ "$head_items" = invalid ]; then
             echo "::error file=.tjentic/config.toml::items must be \"required\" or \"optional\", in valid TOML."
             exit 1
@@ -80,27 +104,29 @@ jobs:
             exit 0
           fi
 
-          trackers=$(read_file .tjentic/tracker.toml "$base")
-          if [ -z "$trackers" ]; then
-            accepted=${REPOSITORY,,}
-          else
-            accepted=$(python3 -c '
-          import sys, tomllib
-          try:
-              trackers = tomllib.loads(sys.stdin.read()).get("trackers", {})
-          except tomllib.TOMLDecodeError as error:
-              sys.exit(f"::error file=.tjentic/tracker.toml::cannot parse it: {error}")
-          for tracker in trackers.values():
-              if isinstance(tracker, dict) and tracker.get("provider") == "github":
-                  print(str(tracker.get("repository", "")).lower())' <<<"$trackers")
-            if [ -z "$accepted" ]; then
-              echo "::error file=.tjentic/tracker.toml::This check supports GitHub issues only, and the project selects no GitHub tracker."
-              exit 1
+          read_file .tjentic/tracker.toml "$head"
+          if [ "$found" = true ] && ! trackers <<<"$text" >/dev/null 2>"$RUNNER_TEMP/why"; then
+            echo "::error file=.tjentic/tracker.toml::$(tr '\n' ' ' <"$RUNNER_TEMP/why")"
+            exit 1
+          fi
+
+          read_file .tjentic/tracker.toml "$base"
+          accepted=${REPOSITORY,,}
+          if [ "$found" = true ]; then
+            if selected=$(trackers <<<"$text" 2>"$RUNNER_TEMP/why"); then
+              if [ -z "$selected" ]; then
+                echo "::error file=.tjentic/tracker.toml::This check supports GitHub issues only, and the project selects no GitHub tracker."
+                exit 1
+              fi
+              accepted=$selected
+            else
+              echo "::warning file=.tjentic/tracker.toml::Ignoring it on $base, so issues in $REPOSITORY count: $(tr '\n' ' ' <"$RUNNER_TEMP/why")"
             fi
           fi
 
           # GitHub renders each real reference as a link that says whether it is an issue or a
-          # pull request; code, comments and anchors are not rendered as links.
+          # pull request; code, comments and anchors are not rendered as links. A markdown link
+          # with its own text has no `data-url`, only `href`.
           linked=$(gh api "repos/$REPOSITORY/issues/$NUMBER" \
             -H "Accept: application/vnd.github.full+json" --jq '.body_html // ""' \
             | python3 -c '
@@ -111,7 +137,8 @@ jobs:
               def handle_starttag(self, tag, attrs):
                   link = dict(attrs)
                   if tag == "a" and link.get("data-hovercard-type") == "issue":
-                      print(link.get("data-url") or "")
+                      url = link.get("data-url") or link.get("href") or ""
+                      print(url.split("#")[0].split("?")[0])
 
           Issues().feed(sys.stdin.read())')
           for url in $linked; do

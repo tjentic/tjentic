@@ -641,6 +641,30 @@ fn a_committed_link_in_place_of_a_settings_file_is_refused() {
 
 #[cfg(unix)]
 #[test]
+fn a_committed_link_in_place_of_a_settings_folder_is_not_read_as_no_file() {
+    let profile = Profile::new();
+    let main = profile.repository("project");
+    main.join("shared")
+        .join("settings.json")
+        .put(r#"{"enabledPlugins": {"rust@tjentic": true}}"#);
+    std::os::unix::fs::symlink("shared", main.join(".claude")).unwrap();
+    main.enable_codex(&["rust@tjentic"]);
+    profile.commit(&main);
+    let branch = profile.worktree(&main, "branch");
+    fs::remove_file(branch.join(".claude")).unwrap();
+    branch.enable_claude(&["rust@tjentic"]);
+
+    let refusal = profile.refusal(&branch);
+
+    assert!(
+        refusal.contains(".claude/settings.json at main-worktree/HEAD")
+            && refusal.contains("not a regular file"),
+        "{refusal}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn a_broken_link_in_place_of_a_settings_file_is_refused() {
     for file in [".codex/config.toml", ".git/tjentic/config.toml"] {
         let profile = Profile::new();

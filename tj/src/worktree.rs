@@ -120,7 +120,8 @@ pub enum FileError {
     /// A query failed.
     #[error("git could not read the commit")]
     Git(#[source] GitError),
-    /// The path holds a folder, a symbolic link or a submodule.
+    /// The path holds something other than a file, or passes through a symbolic link or a
+    /// submodule.
     #[error("it is not a regular file there")]
     NotRegular,
 }
@@ -340,15 +341,18 @@ impl Worktree {
     /// The bytes of a regular file as `commit` holds it, or `None` where it holds nothing.
     /// `file` is relative to the root, with `/` between its parts.
     pub(crate) fn file_at(&self, commit: &Oid, file: &str) -> Result<Option<Vec<u8>>, FileError> {
-        let entry = self
-            .git(&["ls-tree", "-z", commit.as_str(), "--", file])
-            .and_then(Answer::printed)
-            .map_err(FileError::Git)?;
+        let entry = self.entry_at(commit, file)?;
         if entry.is_empty() {
+            // `ls-tree` also prints nothing where a folder above the file is a link or a
+            // submodule, which a checkout reads through.
+            for (end, _) in file.match_indices('/') {
+                let above = self.entry_at(commit, &file[..end])?;
+                if !above.is_empty() && !above.starts_with("040000 tree ") {
+                    return Err(FileError::NotRegular);
+                }
+            }
             return Ok(None);
         }
-        // `<mode> <type> <object>\t<path>`
-        let entry = String::from_utf8_lossy(&entry);
         let mut fields = entry.split([' ', '\t']);
         let (Some("100644" | "100755"), Some("blob"), Some(object)) =
             (fields.next(), fields.next(), fields.next())
@@ -359,6 +363,15 @@ impl Worktree {
             .and_then(Answer::printed)
             .map(Some)
             .map_err(FileError::Git)
+    }
+
+    /// What `commit` holds at `path`, as `<mode> <type> <object>\t<path>`, or nothing.
+    fn entry_at(&self, commit: &Oid, path: &str) -> Result<String, FileError> {
+        let entry = self
+            .git(&["ls-tree", "-z", commit.as_str(), "--", path])
+            .and_then(Answer::printed)
+            .map_err(FileError::Git)?;
+        Ok(String::from_utf8_lossy(&entry).into_owned())
     }
 
     /// Run a query of this repository's history. It ignores replacement objects, and a partial

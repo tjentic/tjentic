@@ -1,8 +1,15 @@
 //! The user's own `config.toml`: where it is, and its `[lanes]` table, which overrides TJ's
 //! default lanes. Only that table is read here; the Python `tj` reads `lanes.toml` until cutover.
+//! Also how TJ reads any settings file that need not exist.
 
-use std::{collections::BTreeMap, ffi::OsString, fs, io, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    fs, io,
+    path::{Path, PathBuf},
+};
 
+use easy_ext::ext;
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -22,6 +29,75 @@ pub struct File(PathBuf);
     File::VARIABLE
 )]
 pub struct LocateError;
+
+/// Why a settings file that is there, or should be, cannot be read.
+#[derive(Debug, Error)]
+pub enum ReadError {
+    /// The file exists and cannot be read.
+    #[error("cannot read the file")]
+    Io(#[source] io::Error),
+    /// There is no file because a file is where a folder above it belongs.
+    #[error("{} is a file where a folder belongs", .file.display())]
+    NotFolder {
+        /// The file in the way.
+        file: PathBuf,
+    },
+    /// The file is missing because it or a folder above it is a symbolic link to nothing.
+    #[error("{} is a symbolic link to a missing target", .link.display())]
+    Link {
+        /// The link whose target is missing.
+        link: PathBuf,
+    },
+}
+
+/// Settings files, which need not exist.
+#[ext(PathExt)]
+pub(crate) impl Path {
+    /// This file's text, or `None` where there is no file. A symbolic link to a missing target,
+    /// in place of the file or of any folder above it, and a file in place of such a folder are
+    /// refused rather than read as no file.
+    fn read_if_present(&self) -> Result<Option<String>, ReadError> {
+        match fs::read_to_string(self) {
+            Ok(text) => Ok(Some(text)),
+            // For a file in place of a folder, Linux says so and Windows that nothing is there.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                if let Some(link) = self
+                    .ancestors()
+                    .find(|path| path.is_symlink() && !path.exists())
+                {
+                    return Err(ReadError::Link {
+                        link: link.to_owned(),
+                    });
+                }
+                if let Some(file) = self.ancestors().skip(1).find(|path| path.is_file()) {
+                    return Err(ReadError::NotFolder {
+                        file: file.to_owned(),
+                    });
+                }
+                if error.kind() == io::ErrorKind::NotFound {
+                    Ok(None)
+                } else {
+                    Err(ReadError::Io(error))
+                }
+            }
+            Err(source) => Err(ReadError::Io(source)),
+        }
+    }
+}
+
+/// The text of a settings file or manifest.
+#[ext(StrExt)]
+pub(crate) impl str {
+    /// The text after the byte order mark that some Windows editors start a file with.
+    fn without_byte_order_mark(&self) -> &str {
+        self.strip_prefix('\u{feff}').unwrap_or(self)
+    }
+}
 
 /// Why the user's `config.toml` gives no ladder.
 #[derive(Debug, Error)]
@@ -46,6 +122,18 @@ pub enum LanesError {
         path: PathBuf,
         /// The link whose target is missing.
         link: PathBuf,
+    },
+    /// The file is missing because a file is where a folder above it belongs.
+    #[error(
+        "cannot read {}: {} is a file where a folder belongs",
+        .path.display(),
+        .file.display()
+    )]
+    NotFolder {
+        /// The settings file.
+        path: PathBuf,
+        /// The file in the way.
+        file: PathBuf,
     },
     /// The file is not TOML, or `[lanes]` does not hold tables of `model` and `effort`.
     #[error("cannot parse the lanes in {}", .path.display())]
@@ -155,27 +243,27 @@ impl File {
 
     /// The default ladder with this file's overrides. A missing file gives the defaults, but a
     /// symbolic link to a missing target in its place, or in place of any folder above it, is
-    /// refused.
+    /// refused, as is a file in place of such a folder.
     pub fn ladder(&self) -> Result<Ladder, LanesError> {
-        let text = match fs::read_to_string(&self.0) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return match self
-                    .0
-                    .ancestors()
-                    .find(|path| path.is_symlink() && !path.exists())
-                {
-                    None => Ok(Ladder::default()),
-                    Some(link) => Err(LanesError::Link {
-                        path: self.0.clone(),
-                        link: link.to_owned(),
-                    }),
-                };
-            }
-            Err(source) => {
+        let text = match self.0.read_if_present() {
+            Ok(Some(text)) => text,
+            Ok(None) => return Ok(Ladder::default()),
+            Err(ReadError::Io(source)) => {
                 return Err(LanesError::Read {
                     path: self.0.clone(),
                     source,
+                });
+            }
+            Err(ReadError::Link { link }) => {
+                return Err(LanesError::Link {
+                    path: self.0.clone(),
+                    link,
+                });
+            }
+            Err(ReadError::NotFolder { file }) => {
+                return Err(LanesError::NotFolder {
+                    path: self.0.clone(),
+                    file,
                 });
             }
         };

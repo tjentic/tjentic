@@ -4,12 +4,14 @@
 use std::io::Write;
 
 use anyhow::{Context, Result};
-use comfy_table::{Table, presets};
+use comfy_table::Table;
 use strum::VariantArray;
 use tj_listener::{
     config,
     domain::{client::Client, lane::Lane},
 };
+
+use super::TableExt;
 
 /// Print the model and effort of every lane on every client, after the `[lanes]` table of the
 /// user's `config.toml`.
@@ -17,9 +19,7 @@ pub(super) fn run() -> Result<()> {
     let variable = std::env::var_os(config::File::VARIABLE);
     let ladder = config::File::locate(variable, std::env::home_dir())?.ladder()?;
     let mut table = Table::new();
-    table
-        .load_style(presets::NOTHING)
-        .set_header(["lane", "client", "model", "effort"]);
+    table.set_header(["lane", "client", "model", "effort"]);
     for &lane in Lane::VARIANTS {
         for &client in Client::VARIANTS {
             let setting = ladder.setting(lane, client);
@@ -31,8 +31,5 @@ pub(super) fn run() -> Result<()> {
             ]);
         }
     }
-    for column in table.column_iter_mut() {
-        column.set_padding((0, 2));
-    }
-    writeln!(std::io::stdout().lock(), "{}", table.trim_fmt()).context("cannot print the lanes")
+    writeln!(std::io::stdout().lock(), "{}", table.aligned()).context("cannot print the lanes")
 }

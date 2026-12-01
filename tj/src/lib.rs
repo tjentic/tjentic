@@ -14,15 +14,17 @@ mod excerpt;
 pub mod github;
 /// Saved native conversations.
 pub mod history;
+/// The plugin marketplace's manifest.
+pub mod marketplace;
 /// The operating system's process table.
 pub mod processes;
-/// The trackers a project selects for new items.
+/// What a project selects in its own files: its plugins, and the trackers for new items.
 pub mod project;
 /// The SQLite repository shared with managed terminal sessions.
 pub mod sqlite;
 /// A project's registered Git worktrees.
 pub mod workspace;
-/// Registered Git worktrees and their filesystem identities.
+/// Registered Git worktrees, their filesystem identities and their default branch's files.
 pub mod worktree;
 
 /// The native session identifier used by both supported hosts.

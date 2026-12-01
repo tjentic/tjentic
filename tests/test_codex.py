@@ -1,20 +1,31 @@
 import asyncio
 import json
 import sqlite3
+import subprocess
 import sys
 import tomllib
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
+from uuid import UUID
 
 import pytest
 
 from tjentic import standards
 from tjentic.errors import TjenticError
 from tjentic.hosts.codex.plugins import launch_options
+from tjentic.hosts.codex.terminal import recipient
 from tjentic.hosts.host import Host
 from tjentic.listener import listener_path
 from tjentic.sessions import codex
-from tjentic.sessions.codex import Codex, Model, Session, receipt
+from tjentic.sessions.codex import (
+    Codex,
+    Model,
+    ModelSettings,
+    Session,
+    TerminalLaunch,
+    receipt,
+)
 from tjentic.watch.native import Watch
 
 
@@ -194,6 +205,43 @@ def test_server_that_only_reads_threads_skips_the_selection(
     asyncio.run(read_only())
     started = scenario.with_suffix(".servers").read_text(encoding="utf-8")
     assert json.loads(started) == ["app-server"]
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_recipient_in_a_subdirectory_loads_that_directorys_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    nested = root / "captions"
+    nested.mkdir()
+    identity = UUID("019a0000-0000-7000-8000-000000000002")
+    client = AsyncMock(spec=Codex)
+    updated = datetime(2026, 1, 1, tzinfo=UTC)
+    client.find.return_value = Session(identity, nested, "", updated)
+    client.terminal_launch.return_value = TerminalLaunch(
+        ("resume", str(identity)), ModelSettings("gpt-6-luna", "low")
+    )
+    connection = MagicMock()
+    connection.return_value.__aenter__.return_value = client
+    monkeypatch.setattr(codex, "connect", connection)
+    opened = asyncio.run(
+        recipient(
+            ["codex"],
+            root,
+            "Check the captions",
+            ModelSettings("gpt-6-luna", "low"),
+            "Assignment",
+            None,
+            str(identity),
+            {},
+            Watch(Host.CODEX, tmp_path, tmp_path, tmp_path, tmp_path),
+        )
+    )
+    assert opened.directory == nested
+    served = [call.kwargs.get("directory") for call in connection.call_args_list]
+    assert served == [None, nested]
+    client.acquire.assert_awaited_once_with(identity, nested)
 
 
 @pytest.mark.parametrize("value", [10**40, True, "yesterday"])

@@ -157,13 +157,15 @@ class Selection:
 
     `root` is the checkout, when there is one. `dropped` names the plugins the
     checkout's own settings enable that the session must not load, and `added` the
-    ones it loads that those settings lack.
+    ones it loads that those settings lack. `redeclared` says a marketplace it loads
+    from is declared differently there.
     """
 
     root: Path | None = None
     catalog: Catalog | None = None
     dropped: tuple[str, ...] = ()
     added: tuple[str, ...] = ()
+    redeclared: bool = False
 
     @property
     def plugins(self) -> list[str]:
@@ -171,8 +173,8 @@ class Selection:
 
     @property
     def matches_checkout(self) -> bool:
-        """Whether the checkout's own settings already enable exactly this."""
-        return not self.dropped and not self.added
+        """Whether the checkout's own settings already load exactly this."""
+        return not (self.dropped or self.added or self.redeclared)
 
     def require_native(self) -> None:
         """Refuse a checkout that still selects its standards as Markdown files."""
@@ -217,11 +219,16 @@ def session_selection(
         main_worktree=repo.main_worktree(),
     )
     loaded = frozenset(catalog.revisions if catalog else ())
+    publishers = catalog.marketplaces if catalog else {}
     return Selection(
         repo.root,
         catalog,
         tuple(sorted(checkout.plugins - loaded)),
         tuple(sorted(loaded - checkout.plugins)),
+        any(
+            checkout.marketplaces.get(name) != publisher
+            for name, publisher in publishers.items()
+        ),
     )
 
 

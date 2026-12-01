@@ -101,10 +101,6 @@ async def dispatch(
     delivery = db.execute("SELECT * FROM deliveries WHERE id=?", (identity,)).fetchone()
     # The server loads the selection of the directory its thread runs in.
     selected = Path(delivery["directory"]) if delivery else root
-    if delivery is None and request["requested_thread"]:
-        async with connect(command, environment=environment) as codex:
-            found = await codex.find(UUID(request["requested_thread"]), workflow=True)
-        selected = found.directory.resolve()
     async with connect(command, directory=selected, environment=environment) as codex:
         opened = None
         lane = None

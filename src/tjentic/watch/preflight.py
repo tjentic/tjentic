@@ -43,9 +43,9 @@ async def verify(
     if not selection.matches_checkout:
         # The wake resumes in Codex's shared daemon, which TJ passes no selection.
         raise TjenticError(
-            f"The settings in {directory} differ from the project's current plugin "
-            "selection, which a Codex wake cannot load. Resume the session with "
-            "tj recover --resume."
+            f"The plugin settings in {directory} differ from the project's current "
+            "selection, which a Codex wake cannot load. Update that checkout's "
+            "settings, for example by merging the default branch, to receive it."
         )
 
 

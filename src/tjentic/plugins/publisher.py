@@ -7,8 +7,40 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from tjentic.hosts.host import Host
-from tjentic.plugins.catalog import Catalog
+from tjentic.plugins.catalog import Catalog, PackageSource
 from tjentic.plugins.tree import PackageTree, TreeError
+
+
+def published_head(
+    identity: str, source: PackageSource, environment: Mapping[str, str]
+) -> str:
+    """The commit that a plugin source without a pin points at now."""
+    ref = source.ref or "HEAD"
+    names = (
+        [ref]
+        if ref == "HEAD" or ref.startswith("refs/")
+        else [f"refs/heads/{ref}", f"refs/tags/{ref}"]
+    )
+    patterns = [*names, *(f"{name}^{{}}" for name in names)]
+    failure = f"Cannot read the current commit of {identity} from its publisher."
+    try:
+        result = subprocess.run(
+            ["git", "ls-remote", "--", str(source.location), *patterns],
+            env={**environment, "GIT_TERMINAL_PROMPT": "0"},
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+            timeout=90,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise TreeError(failure) from error
+    found = dict(line.split("\t")[::-1] for line in result.stdout.splitlines())
+    for name in names:
+        # An annotated tag lists its commit under the peeled name.
+        if commit := found.get(f"{name}^{{}}") or found.get(name):
+            return commit
+    raise TreeError(failure)
 
 
 def published_tree(

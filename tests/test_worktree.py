@@ -291,6 +291,23 @@ def test_unreadable_merge_base_keeps_every_plugin_the_checkout_names(
     assert _selection(checkout, host).plugins == ["dev@tjentic", "draft@workshop"]
 
 
+@pytest.mark.parametrize("adds", [True, False])
+@pytest.mark.parametrize("host", list(Host))
+def test_unknown_merge_base_takes_a_declaration_only_for_the_branchs_own_plugin(
+    moved: Path, host: Host, adds: bool
+) -> None:
+    checkout = _branch(moved, "trunk")
+    _git(checkout, "switch", "-q", "--orphan", "alone")
+    candidate = "https://example.org/candidate.git"
+    own = ["draft@tjentic"] if adds else []
+    _declare(checkout, ["dev@tjentic", *own], {"tjentic": candidate})
+    _commit(checkout, "Start again")
+    catalog = _selection(checkout, host).catalog
+    assert catalog is not None
+    expected = candidate if adds else "https://example.org/market.git"
+    assert catalog.marketplaces["tjentic"] == Marketplace(expected)
+
+
 @pytest.mark.parametrize("host", list(Host))
 def test_default_declaration_wins_where_the_branch_never_changed_it(
     tmp_path: Path, host: Host

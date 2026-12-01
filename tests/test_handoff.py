@@ -323,36 +323,3 @@ def test_retry_reconciles_the_receiver_reply_and_only_moves_one_item(
                     argparse.Namespace(to=None, next="Different"),
                     SENDER,
                 )
-
-
-@pytest.mark.allow_hosts(["127.0.0.1"])
-def test_handoff_to_a_subdirectory_session_loads_that_directorys_selection(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    repo = tmp_path / "repo"
-    subprocess.run(["git", "init", "-q", str(repo)], check=True)
-    nested = repo / "captions"
-    nested.mkdir()
-    host = AsyncMock(spec=Codex)
-    host.find.return_value = Session(
-        RECEIVER, nested, "", datetime(2026, 1, 1, tzinfo=UTC)
-    )
-    host.received.return_value = "Not yet."
-    connection = MagicMock()
-    connection.return_value.__aenter__.return_value = host
-    monkeypatch.setattr("tjentic.workflows.handoff.connect", connection)
-    args = argparse.Namespace(to=RECEIVER, next="Check the captions.")
-    with database(tmp_path / "state") as db:
-        with db:
-            db.execute(
-                "INSERT INTO items(id,name,thread,directory,worktree,git_dir,"
-                "command,phase) VALUES('X','X',?,?,?,?,'[]','assigned')",
-                (SENDER, str(repo), str(repo), str(repo / ".git")),
-            )
-        request = offer(db, item(db, "X"), args, SENDER)
-        asyncio.run(
-            dispatch(db, ["codex"], request, tmp_path / "lanes", environment={})
-        )
-    served = [call.kwargs.get("directory") for call in connection.call_args_list]
-    assert served == [None, nested]
-    host.acquire.assert_awaited_once_with(RECEIVER, nested)

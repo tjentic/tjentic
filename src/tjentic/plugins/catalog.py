@@ -248,8 +248,9 @@ class Catalog:
         `base` is what the checkout selected where the two branches parted, or `None`
         when that cannot be known. A plugin or marketplace declaration the checkout
         removed stays until that is merged, and a replaced marketplace is never
-        selected. A relative local marketplace the checkout lacks is read from the
-        main worktree.
+        selected. With no `base`, the checkout's declaration applies only to a
+        marketplace it takes a plugin from that the default branch does not. A
+        relative local marketplace the checkout lacks is read from the main worktree.
         """
         added = checkout.plugins - (base.plugins if base else frozenset())
         enabled = {
@@ -257,11 +258,14 @@ class Catalog:
             for identity in default.plugins | added
             if not is_replaced(identity)
         }
+        own_markets = Settings(added - default.plugins).used_marketplaces
         publishers = {}
         for name in {identity.partition("@")[2] for identity in enabled}:
             mine = checkout.marketplaces.get(name)
             theirs = default.marketplaces.get(name)
-            changed = base is not None and mine != base.marketplaces.get(name)
+            changed = (
+                mine != base.marketplaces.get(name) if base else name in own_markets
+            )
             unknown = theirs is None and name not in default.used_marketplaces
             if mine and (changed or unknown):
                 publishers[name] = mine

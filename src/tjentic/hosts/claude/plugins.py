@@ -17,7 +17,7 @@ from tjentic.plugins.catalog import (
     Settings,
     read_file,
 )
-from tjentic.plugins.publisher import published_tree
+from tjentic.plugins.publisher import published_head, published_tree
 from tjentic.plugins.replaced import REPLACED_MARKETPLACES, is_replaced
 from tjentic.plugins.startup import (
     Installation,
@@ -189,12 +189,22 @@ def update(
         found = records(identity)
         return bool(found) and found[0].get("enabled") is True
 
+    def current_commit(identity: str) -> str | None:
+        if pin := catalog.revisions[identity]:
+            return pin
+        source = catalog.package_source(identity)
+        if source and isinstance(source.location, str):
+            return published_head(identity, source, environment)
+        return None
+
+    wanted = {identity: current_commit(identity) for identity in plugins}
+
     def ready(identity: str) -> bool:
         if not enabled(identity):
             return False
-        pin = catalog.revisions[identity]
+        commit = wanted[identity]
         installed = installation(directory, identity, environment)
-        if installed is None or (pin and installed.revision != pin):
+        if installed is None or (commit and installed.revision != commit):
             return False
         tree = published_tree(
             HOST, catalog, identity, installed.revision, environment, acquire=True
@@ -205,54 +215,56 @@ def update(
             return False
         return True
 
-    stale = [
-        identity
-        for identity in plugins
-        if not catalog.revisions[identity] or not ready(identity)
-    ]
-    if not stale:
-        return
-
     def invoke(where: Path, *args: str) -> None:
         _plugin_command(where, environment, *args)
 
-    for identity in stale:
-        unpinned = catalog.revisions[identity] is None
+    def reinstall(identity: str, places: list[Path]) -> None:
+        removed: list[Path] = []
+        try:
+            for place in places:
+                invoke(place, "uninstall", identity, "--scope", "local", "--keep-data")
+                removed.append(place)
+        finally:
+            # In the order Claude listed them, even when a later removal failed.
+            for place in removed:
+                invoke(place, "install", identity, "--scope", "local")
+
+    for identity in [identity for identity in plugins if not ready(identity)]:
         if not enabled(identity):
             invoke(catalog.root, "install", identity, "--scope", "local")
-        if (unpinned or not ready(identity)) and (found := records(identity)):
+        if not ready(identity) and (found := records(identity)):
             # Claude updates the copy it loads, whichever worktree installed it.
             loaded = found[0]
             where = Path(str(loaded.get("projectPath") or catalog.root))
             invoke(where, "update", identity, "--scope", str(loaded["scope"]))
-        found = records(identity)
-        if (unpinned or not ready(identity)) and found and found[0]["scope"] == "local":
-            # A registration keeps its commit through a damaged cache or an unchanged
-            # version. Reinstall every local copy where it was, in the order Claude
-            # lists them, retaining the plugin's user data.
-            places = [
-                Path(str(record["projectPath"]))
-                for record in found
-                if record["scope"] == "local"
-            ]
-            for place in places:
-                invoke(place, "uninstall", identity, "--scope", "local", "--keep-data")
-            for place in places:
-                invoke(place, "install", identity, "--scope", "local")
+        if not ready(identity):
+            found = records(identity)
+            local = [record for record in found if record["scope"] == "local"]
+            # A reinstalled copy is listed last, behind any shared install.
+            if local and len(local) == len(found):
+                # A registration keeps its commit through a damaged cache or an
+                # unchanged version. Replace every local copy where it was,
+                # retaining the plugin's user data.
+                places = [Path(str(record["projectPath"])) for record in local]
+                reinstall(identity, places)
         if not ready(identity):
             raise TjenticError(_unrepaired(identity, records(identity)))
 
 
 def _unrepaired(identity: str, records: list[dict[str, object]]) -> str:
     message = f"Claude did not install the selected revision of {identity}."
-    if not records or (scope := records[0]["scope"]) not in ("user", "project"):
+    shared = next(
+        (record for record in records if record["scope"] in ("user", "project")), None
+    )
+    if shared is None:
         return message
     # Removing it changes the user's settings or a worktree's tracked ones.
-    place = f" in {records[0]['projectPath']}" if scope == "project" else ""
+    scope = shared["scope"]
+    where = f"In {shared['projectPath']}, run" if scope == "project" else "Run"
     return (
-        f"{message} It loads the {scope} install{place}, which its update leaves "
-        f"unchanged. Run claude plugin uninstall {identity} --scope {scope}{place}, "
-        "then tj plugins update --host claude."
+        f"{message} Its {scope} install is in the way, and TJ leaves that to you. "
+        f"{where} `claude plugin uninstall {identity} --scope {scope}`, then run "
+        "`tj plugins update --host claude` in this checkout."
     )
 
 
@@ -262,6 +274,8 @@ def _settings_root(directory: Path, environment: Mapping[str, str]) -> Path | No
     Linked worktrees share their main worktree, or a bare repository itself. A checkout
     whose Git directory is kept elsewhere, as a submodule's is, stands alone.
     """
+    # An inherited repository location would answer for every directory.
+    located = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")
     try:
         result = subprocess.run(
             [
@@ -273,7 +287,11 @@ def _settings_root(directory: Path, environment: Mapping[str, str]) -> Path | No
                 "--git-common-dir",
             ],
             cwd=directory,
-            env=environment,
+            env={
+                name: value
+                for name, value in environment.items()
+                if name not in located
+            },
             capture_output=True,
             check=False,
         )

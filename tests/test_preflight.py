@@ -76,15 +76,28 @@ def test_offline_check_validates_the_exact_thread_directory_and_worktree_binding
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
-@pytest.mark.parametrize("current", [True, False])
+@pytest.mark.parametrize("differs", [None, "plugins", "marketplace"])
 def test_wake_is_refused_where_the_folders_settings_differ_from_the_selection(
     stale_branch: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    current: bool,
+    differs: str | None,
 ) -> None:
     monkeypatch.setattr(standards, "verify", MagicMock())
-    folder = stale_branch.parent / "project" if current else stale_branch
+    main = stale_branch.parent / "project"
+    folder = stale_branch if differs == "plugins" else main
+    if differs == "marketplace":
+        # The same plugins, from a source the default branch moved after this one left.
+        folder = stale_branch.parent / "behind"
+        git = ["git", "-c", "user.name=F", "-c", "user.email=f@example.org"]
+        git += ["-c", "commit.gpgsign=false"]
+        subprocess.run(
+            [*git, "worktree", "add", "-q", str(folder)], cwd=main, check=True
+        )
+        config = main / ".codex/config.toml"
+        moved = config.read_text(encoding="utf-8").replace(".org/", ".org/moved/")
+        config.write_text(moved, encoding="utf-8")
+        subprocess.run([*git, "commit", "-qam", "Move"], cwd=main, check=True)
     tree = Worktree.discover(folder)
     owner = UUID("019a0000-0000-7000-8000-000000000001")
     with closing(sqlite3.connect(tmp_path / "workflows.sqlite3")) as db, db:
@@ -112,8 +125,8 @@ def test_wake_is_refused_where_the_folders_settings_differ_from_the_selection(
     ]
     environment = {"CODEX_HOME": str(tmp_path / "codex-profile")}
     check = verify(tmp_path, "widget-id", owner, command, environment)
-    if current:
+    if differs is None:
         asyncio.run(check)
     else:
-        with pytest.raises(TjenticError, match="tj recover --resume"):
+        with pytest.raises(TjenticError, match="merging the default branch"):
             asyncio.run(check)

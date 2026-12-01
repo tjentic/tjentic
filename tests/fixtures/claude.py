@@ -67,7 +67,7 @@ def main() -> int:
             copy()
             loaded.update(current)
     elif command == "uninstall":
-        if not own:
+        if not own or here == config.get("refuse_uninstall"):
             print("not installed in local scope", file=sys.stderr)
             return 1
         records.remove(own[0])

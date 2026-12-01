@@ -13,8 +13,9 @@ from tjentic.hosts.claude import plugins as claude
 from tjentic.hosts.codex import plugins as codex
 from tjentic.hosts.codex.server import codex_server
 from tjentic.hosts.host import Host
-from tjentic.plugins.catalog import Catalog
-from tjentic.plugins.publisher import published_tree
+from tjentic.plugins.catalog import Catalog, PackageSource
+from tjentic.plugins.publisher import published_head, published_tree
+from tjentic.plugins.tree import TreeError
 from tjentic.plugins.worktree import ReadSettings, session_selection
 from tjentic.standards import verify
 
@@ -288,7 +289,7 @@ def claude_fixture(
     )
     published_tree(
         Host.CLAUDE,
-        resolve_claude(current or checkout),
+        resolve_claude(checkout),
         IDENTITY,
         git(plugin, "rev-parse", "HEAD"),
         environment(checkout),
@@ -517,8 +518,14 @@ class NativeInstalls:
         data = json.loads(self.registry.read_text(encoding="utf-8"))
         return list(data["plugins"][IDENTITY])
 
+    def refuse_uninstall(self, project: Path) -> None:
+        settings = json.loads(self.scenario.read_text(encoding="utf-8"))
+        save(self.scenario, settings | {"refuse_uninstall": str(project)})
+
     def commands(self) -> list[str]:
         log = self.scenario.with_suffix(".log")
+        if not log.is_file():
+            return []
         return [
             json.loads(line)[0] for line in log.read_text(encoding="utf-8").splitlines()
         ]
@@ -607,20 +614,91 @@ def test_claude_update_keeps_every_worktrees_copy_in_claudes_order(
     ]
 
 
-def test_claude_update_moves_an_unpinned_plugin_whose_version_is_unchanged(
-    checkout: Path, installs: NativeInstalls
+@pytest.mark.parametrize("ref", ["main", None])
+@pytest.mark.parametrize("behind", [True, False])
+def test_claude_update_reinstalls_an_unpinned_plugin_only_when_it_is_behind(
+    checkout: Path, installs: NativeInstalls, ref: str | None, behind: bool
 ) -> None:
     stale, sibling = worktrees(checkout)
     publisher = installs.publisher
     git(publisher, "branch", "-M", "main")
-    old = git(publisher, "rev-parse", "HEAD")
     save(publisher / ".claude-plugin/plugin.json", {"name": "team", "version": "1"})
     git(publisher, "commit", "-qam", "version one")
+    old = git(publisher, "rev-parse", "HEAD")
     installs.register(sibling, old, "1")
-    pin(checkout, {"source": "url", "url": publisher.as_uri(), "ref": "main"})
+    if behind:
+        git(publisher, "commit", "-qm", "same version", "--allow-empty")
+    source = {"source": "url", "url": publisher.as_uri()}
+    pin(checkout, source | ({"ref": ref} if ref else {}))
     update_claude(stale)
-    assert installs.commands() == ["update", "uninstall", "install"]
+    assert installs.commands() == (["update", "uninstall", "install"] if behind else [])
     assert installs.records()[0]["gitCommitSha"] == git(publisher, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("scope", ["project", "user"])
+def test_claude_update_leaves_a_shared_install_listed_behind_a_local_one(
+    checkout: Path, installs: NativeInstalls, scope: str
+) -> None:
+    stale, sibling = worktrees(checkout)
+    head = git(installs.publisher, "rev-parse", "HEAD")
+    installs.register(sibling, "0" * 40, head)
+    installs.register(stale, "1" * 40, "old", scope=scope)
+    before = installs.records()
+    with pytest.raises(
+        TjenticError, match=f"claude plugin uninstall team@project --scope {scope}"
+    ):
+        update_claude(stale)
+    assert installs.commands() == ["update"]
+    assert installs.records() == before
+
+
+def test_claude_update_restores_the_copies_it_removed_when_a_removal_fails(
+    checkout: Path, installs: NativeInstalls
+) -> None:
+    stale, sibling = worktrees(checkout)
+    head = git(installs.publisher, "rev-parse", "HEAD")
+    for project in (sibling, stale):
+        installs.register(project, "0" * 40, head)
+    installs.refuse_uninstall(stale)
+    with pytest.raises(TjenticError, match="Claude plugin command failed: uninstall"):
+        update_claude(stale)
+    assert installs.commands() == ["update", "uninstall", "uninstall", "install"]
+    assert {record["projectPath"] for record in installs.records()} == {
+        str(sibling),
+        str(stale),
+    }
+
+
+@pytest.mark.parametrize(
+    "ref", [None, "release", "light", "annotated", "refs/heads/release"]
+)
+def test_published_head_reads_the_commit_a_floating_source_names(
+    checkout: Path, ref: str | None
+) -> None:
+    publisher = checkout.parent / "plugin"
+    git(publisher, "branch", "release")
+    git(publisher, "tag", "light")
+    git(publisher, "tag", "-a", "annotated", "-m", "a tag object")
+    head = git(publisher, "rev-parse", "HEAD")
+    source = PackageSource(publisher.as_uri(), "", ref)
+    assert published_head(IDENTITY, source, environment(checkout)) == head
+    with pytest.raises(TreeError, match="current commit"):
+        published_head(
+            IDENTITY,
+            PackageSource(publisher.as_uri(), "", "missing"),
+            environment(checkout),
+        )
+
+
+def test_check_startup_ignores_an_inherited_git_directory(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = checkout.parent / "unrelated"
+    git(checkout.parent, "init", "-q", str(other))
+    claude_fixture(checkout, monkeypatch, [other], current=other)
+    inherited = {"GIT_DIR": str(checkout / ".git"), "GIT_WORK_TREE": str(checkout)}
+    inherited = environment(checkout) | inherited
+    assert claude.installation(checkout, IDENTITY, inherited) is None
 
 
 @pytest.mark.parametrize("scope", ["project", "user"])

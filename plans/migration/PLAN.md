@@ -67,7 +67,7 @@ Tommy hasn't read [PR #39](https://github.com/tjentic/tjentic/pull/39)'s changes
 | The tests of the selection rule fail without it | By hand, before the review: ignoring the merge base failed one unit and one integration case, and ignoring the default branch failed eight integration cases |
 | Each review fix | Its test failed before the fix and passed after it, except changes to error enums, names and comments, which have no behaviour to test |
 | The installed command, built after the last fix into a scratch folder with scratch profiles, on this machine's repositories and a fresh clone of the marketplace | This repository listed its nine plugins. The old `readme-layout`, `full-control` and `rust-store-recovery` worktrees listed the same nine, `agent-standards` none, and `rust-standards` its two. Nothing was written to the scratch profiles. |
-| The local Rust gate, Rust 1.100 | Format and Clippy clean. 159 library, 4 binary and 141 integration tests passed, and one library test failed for the reason below. CI on the pull request runs the pinned 1.95 on Linux and Windows. |
+| The local Rust gate, Rust 1.100 | Format and Clippy clean. 159 library, 4 binary and 143 integration tests passed, and one library test failed for the reason below. CI on the pull request runs the pinned 1.95 on Linux and Windows. |
 
 | What failed | Cause and fix |
 | --- | --- |
@@ -84,6 +84,8 @@ Tommy hasn't read [PR #39](https://github.com/tjentic/tjentic/pull/39)'s changes
 | The same review: a refusal caused by an unreadable old file didn't mention it, a comment overstated what a client loads, and a link test didn't check which file was named | The refusal names the file, and both are corrected |
 | A third `dev:review`, up to [`718721d`](https://github.com/tjentic/tjentic/commit/718721d904a7a97c9319f1d4c8ab2fce98c60bff): accepting an empty linked folder read unseen settings as none, in a blobless clone and through a submodule, and passed a link out of the repository until it merged | Reverted: every linked settings folder is refused |
 | The same review: the printed `set-branches` command broke the refspec in Windows `cmd.exe`, and a refusal could blame an unrelated old file | Double quotes, and only a difference between the clients names the unread files, all of them |
+| A fourth `dev:review`, up to [`2c2726f`](https://github.com/tjentic/tjentic/commit/2c2726fbab2b841c5c02d771c2d3aa7d658e5e79): an unreadable old file was left out of one refusal it caused and added to others it couldn't | It is named exactly where it can be the cause |
+| The same review: a link written as a file, as on Windows without link support, could read as no settings; the refusals named a file where the folder was the problem; the reverted decision had no test; and the design's error table was stale | The folder is checked and named, with tests for each linked and submodule case, and the table is corrected |
 | `workspace::tests::a_plain_directory_matches_only_its_own_sessions`, on `main` too | Not this change. This machine has an empty `~/.git` folder, so a temporary folder under home looks like a broken repository to `Workspace`. It passes with `TMPDIR` outside home. |
 
 **Removed:** the second copy of the rule for a settings file that need not exist, now `config`'s `read_if_present`, which `[lanes]` uses too; the table layout inside `lanes`, now shared; and the design's reading of plugin names from `.tjentic/`, which decision D3 had already rejected.
@@ -101,6 +103,7 @@ Tommy hasn't read [PR #39](https://github.com/tjentic/tjentic/pull/39)'s changes
 | A plugin's source isn't read | Step 2h, with the downloader |
 | Only the repository root's `.claude/settings.json` and `.codex/config.toml` are read. Codex also reads a `.codex/config.toml` in a subfolder, and the Python `tj` selects from it. | Step 3, which decides what a thread in a subfolder gets |
 | In a shallow clone with no merge base, everything the checkout enables counts as the branch's addition | No step yet: a follow-up |
+| A `.claude` or `.codex` folder that a branch alone makes a submodule is read through in its checkout, and refused once the default branch holds it | No step yet: a follow-up |
 | TJ never contacts a remote while it selects, so after a stale `origin/HEAD` or in a blobless clone you run the Git command the refusal names | Step 2h or 3, once TJ reaches the network at launch: decide whether TJ runs it |
 | `workspace`, which lists a project's worktrees, still lets `GIT_DIR` point Git at another repository | No step yet: a follow-up |
 | The Python `tj` still refuses an old branch ([#42](https://github.com/tjentic/tjentic/issues/42)); this rule is in Rust only | [#42](https://github.com/tjentic/tjentic/issues/42), or step 8's cutover |

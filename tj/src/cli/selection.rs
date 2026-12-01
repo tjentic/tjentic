@@ -44,7 +44,7 @@ impl Selection {
         });
         for note in unread.chain(left_out) {
             writeln!(std::io::stderr().lock(), "{}", note.for_terminal())
-                .context("cannot print what was left out")?;
+                .context("cannot print a note")?;
         }
         let printed = if plugins.is_empty() {
             "this project selects no plugins".to_owned()

@@ -87,15 +87,23 @@ impl Branch {
     }
 }
 
-/// Git could not tell what the default branch is, or where the checked-out branch left it.
+/// A query about commits got no answer.
 #[derive(Debug, Error)]
-pub enum BranchError {
-    /// A query failed.
+pub enum QueryError {
+    /// Git failed.
     #[error("git could not answer")]
     Git(#[source] GitError),
     /// Git named something that is not a commit.
     #[error("git named no commit")]
     Oid(#[source] OidError),
+}
+
+/// Why the default branch cannot be told.
+#[derive(Debug, Error)]
+pub enum DefaultError {
+    /// The repository cannot be asked.
+    #[error("cannot ask the repository about its remotes")]
+    Query(#[source] QueryError),
     /// A remote's `HEAD` names a branch that is gone, as after the remote renames its default.
     #[error(
         "refs/remotes/{remote}/HEAD names {target}, which does not exist: run `git remote set-head {remote} --auto`"
@@ -267,22 +275,27 @@ impl Worktree {
     /// branch stands for it when it already contains it, as after a merge not yet pushed.
     /// Without such a remote it is the primary worktree's commit, and there is none before the
     /// first commit.
-    pub(crate) fn default_branch(&self) -> Result<Option<Branch>, BranchError> {
+    pub(crate) fn default_branch(&self) -> Result<Option<Branch>, DefaultError> {
         const PRIMARY: &str = "main-worktree/HEAD";
-        let Some(RemoteHead { remote, target }) = self.remote_head()? else {
-            return Ok(self.commit(PRIMARY)?.map(|commit| Branch {
+        let Some(RemoteHead { remote, target }) =
+            self.remote_head().map_err(DefaultError::Query)?
+        else {
+            let primary = self.commit(PRIMARY).map_err(DefaultError::Query)?;
+            return Ok(primary.map(|commit| Branch {
                 name: PRIMARY.to_owned(),
                 commit,
             }));
         };
-        let Some(commit) = self.commit(&target)? else {
-            return Err(BranchError::Dangling { remote, target });
+        let Some(commit) = self.commit(&target).map_err(DefaultError::Query)? else {
+            return Err(DefaultError::Dangling { remote, target });
         };
         if let Some(branch) = target.strip_prefix(&format!("refs/remotes/{remote}/"))
-            && let Some(local) = self.commit(&format!("refs/heads/{branch}"))?
+            && let Some(local) = self
+                .commit(&format!("refs/heads/{branch}"))
+                .map_err(DefaultError::Query)?
             && self
                 .is_ancestor(&commit, &local)
-                .map_err(BranchError::Git)?
+                .map_err(|source| DefaultError::Query(QueryError::Git(source)))?
         {
             return Ok(Some(Branch {
                 name: branch.to_owned(),
@@ -297,13 +310,13 @@ impl Worktree {
 
     /// The `HEAD` that names the default branch: `origin`'s, or else the only remote's. A
     /// `HEAD` whose branch is gone still counts, and one that names no branch doesn't.
-    fn remote_head(&self) -> Result<Option<RemoteHead>, BranchError> {
+    fn remote_head(&self) -> Result<Option<RemoteHead>, QueryError> {
         let remotes = self
             .git(&["remote"])
             .and_then(Answer::printed)
-            .map_err(BranchError::Git)?;
+            .map_err(QueryError::Git)?;
         let remotes = String::from_utf8(remotes)
-            .map_err(|source| BranchError::Git(GitError::Encoding(source)))?;
+            .map_err(|source| QueryError::Git(GitError::Encoding(source)))?;
         let mut heads = Vec::new();
         for remote in remotes.lines() {
             let head = format!("refs/remotes/{remote}/HEAD");
@@ -311,7 +324,7 @@ impl Worktree {
             let Some(target) = self
                 .git(&["symbolic-ref", "--quiet", &head])
                 .and_then(Answer::found)
-                .map_err(BranchError::Git)?
+                .map_err(QueryError::Git)?
             else {
                 continue;
             };
@@ -330,17 +343,17 @@ impl Worktree {
 
     /// Where the checked-out branch left `commit`: every merge base of the two. There is none
     /// before the first commit or between unrelated histories.
-    pub(crate) fn merge_bases(&self, commit: &Oid) -> Result<Vec<Oid>, BranchError> {
+    pub(crate) fn merge_bases(&self, commit: &Oid) -> Result<Vec<Oid>, QueryError> {
         if self.commit("HEAD")?.is_none() {
             return Ok(Vec::new());
         }
         let found = self
             .git(&["merge-base", "--all", "HEAD", commit.as_str()])
             .and_then(Answer::found)
-            .map_err(BranchError::Git)?;
+            .map_err(QueryError::Git)?;
         String::from_utf8_lossy(&found.unwrap_or_default())
             .lines()
-            .map(|line| Oid::parse(line).map_err(BranchError::Oid))
+            .map(|line| Oid::parse(line).map_err(QueryError::Oid))
             .collect()
     }
 
@@ -396,13 +409,13 @@ impl Worktree {
     }
 
     /// The commit that `revision` names, if it names one.
-    fn commit(&self, revision: &str) -> Result<Option<Oid>, BranchError> {
+    fn commit(&self, revision: &str) -> Result<Option<Oid>, QueryError> {
         let revision = format!("{revision}^{{commit}}");
         self.git(&["rev-parse", "--verify", "--quiet", &revision])
             .and_then(Answer::found)
-            .map_err(BranchError::Git)?
+            .map_err(QueryError::Git)?
             .map(|line| {
-                Oid::parse(String::from_utf8_lossy(&line).trim_end()).map_err(BranchError::Oid)
+                Oid::parse(String::from_utf8_lossy(&line).trim_end()).map_err(QueryError::Oid)
             })
             .transpose()
     }

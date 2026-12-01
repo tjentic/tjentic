@@ -61,10 +61,21 @@ pub enum ManifestError {
         /// The name the manifest gives.
         name: String,
     },
-    /// An entry's name is not a plugin name.
+    /// One of its plugins is refused.
     #[error("invalid plugin entry")]
+    Entry(#[source] EntryError),
+    /// Two entries have one name.
+    #[error("a plugin is listed twice")]
+    Duplicate(#[source] DuplicateError),
+}
+
+/// Why one plugin's entry is refused.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum EntryError {
+    /// The entry's name is not a plugin name.
+    #[error("invalid plugin name")]
     Name(#[source] NameError),
-    /// An entry's commit is not a full one.
+    /// The entry's commit is not a full one.
     #[error("invalid pin for {plugin}")]
     Pin {
         /// The entry.
@@ -73,7 +84,7 @@ pub enum ManifestError {
         #[source]
         source: PinError,
     },
-    /// An entry is published in a way TJ does not know how to fetch.
+    /// The plugin is published in a way TJ does not know how to fetch.
     #[error("{plugin} has the source kind {kind:?}, which TJ does not know")]
     Source {
         /// The entry.
@@ -81,7 +92,7 @@ pub enum ManifestError {
         /// The kind it names.
         kind: String,
     },
-    /// An entry's dependency is not a plugin name.
+    /// A dependency is not a plugin name.
     #[error("invalid dependency of {plugin}")]
     Dependency {
         /// The entry.
@@ -90,9 +101,6 @@ pub enum ManifestError {
         #[source]
         source: NameError,
     },
-    /// Two entries have one name.
-    #[error("a plugin is listed twice")]
-    Duplicate(#[source] DuplicateError),
 }
 
 /// The parts of the manifest read here.
@@ -120,13 +128,13 @@ struct Source {
 }
 
 impl TryFrom<Entry> for Plugin {
-    type Error = ManifestError;
+    type Error = EntryError;
 
-    fn try_from(entry: Entry) -> Result<Self, ManifestError> {
-        let name = Name::parse(&entry.name).map_err(ManifestError::Name)?;
+    fn try_from(entry: Entry) -> Result<Self, EntryError> {
+        let name = Name::parse(&entry.name).map_err(EntryError::Name)?;
         // The two kinds a Git commit pins: a repository, or one of its folders.
         if !matches!(entry.source.kind.as_str(), "url" | "git-subdir") {
-            return Err(ManifestError::Source {
+            return Err(EntryError::Source {
                 plugin: name,
                 kind: entry.source.kind,
             });
@@ -134,7 +142,7 @@ impl TryFrom<Entry> for Plugin {
         let pin = match Pin::parse(&entry.source.sha) {
             Ok(pin) => pin,
             Err(source) => {
-                return Err(ManifestError::Pin {
+                return Err(EntryError::Pin {
                     plugin: name,
                     source,
                 });
@@ -148,7 +156,7 @@ impl TryFrom<Entry> for Plugin {
         {
             Ok(dependencies) => dependencies,
             Err(source) => {
-                return Err(ManifestError::Dependency {
+                return Err(EntryError::Dependency {
                     plugin: name,
                     source,
                 });
@@ -171,7 +179,8 @@ impl TryFrom<Manifest> for Marketplace {
             .plugins
             .into_iter()
             .map(Plugin::try_from)
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(ManifestError::Entry)?;
         Marketplace::new(plugins).map_err(ManifestError::Duplicate)
     }
 }
@@ -258,10 +267,10 @@ mod tests {
 
             assert_eq!(
                 error,
-                ManifestError::Pin {
+                ManifestError::Entry(EntryError::Pin {
                     plugin: name("rust"),
                     source: Pin::parse(text).unwrap_err()
-                }
+                })
             );
         }
     }
@@ -273,10 +282,10 @@ mod tests {
 
             assert_eq!(
                 error,
-                ManifestError::Source {
+                ManifestError::Entry(EntryError::Source {
                     plugin: name("rust"),
                     kind: kind.to_owned()
-                }
+                })
             );
         }
     }
@@ -301,17 +310,19 @@ mod tests {
 
         assert_eq!(
             read(&entry("Rust", "url", PIN)),
-            Err(ManifestError::Name(Name::parse("Rust").unwrap_err()))
+            Err(ManifestError::Entry(EntryError::Name(
+                Name::parse("Rust").unwrap_err()
+            )))
         );
         assert_eq!(
             read(&rust.replace(
                 r#""name": "rust","#,
                 r#""name": "rust", "dependencies": ["dev@other"],"#
             )),
-            Err(ManifestError::Dependency {
+            Err(ManifestError::Entry(EntryError::Dependency {
                 plugin: name("rust"),
                 source: Name::parse("dev@other").unwrap_err()
-            })
+            }))
         );
         assert!(matches!(
             read(&format!("{rust}, {rust}")),

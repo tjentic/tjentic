@@ -596,7 +596,7 @@ The [Rust design checklist](https://github.com/tjentic/rust-standards/blob/263f0
 | `plugin::Name` | Lowercase letters, digits and `-`, not empty | `Name::parse(&str)` for the marketplace's bare names; `Name::parse_qualified("rust@tjentic")` for settings, which also refuses text naming no marketplace or another one | `NameError { Empty, Invalid { name }, Unqualified { name }, OtherMarketplace { name, marketplace } }` |
 | `plugin::Pin` | A commit of 40 hexadecimal digits. `forge::Oid` also takes SHA-256 names, which aren't marketplace pins. | `Pin::parse(&str)` | `PinError { text }` |
 | `forge::Oid` (kept) | 40 hexadecimal characters | `Oid::parse` | The listener's |
-| `plugin::Selection` | The names one checkout's sessions load, each once with the file that named it, and what was left out because its marketplace was replaced ([the selection rule](#step-2b-plugin-selections-and-the-marketplace)) | `Selection::from_settings(claude, codex, personal)`, which keeps the first file for a repeated name | `SelectError { Name { location, source: NameError }, Differ { plugin, present_in, missing_from } }` |
+| `plugin::Selection` | The names one checkout's sessions load, each once with the file that named it, with what was left out because its marketplace was replaced and the files that couldn't be read where the branch left the default branch ([the selection rule](#step-2b-plugin-selections-and-the-marketplace)) | `Selection::from_settings(claude, codex, personal)`, which keeps the first file for a repeated name | `SelectError { Name { location, source: NameError }, Differ { plugin, present_in, missing_from } }` |
 | `standards::Conventions` | Each convention once, ordered by plugin and name, and no task text | `Conventions::new(sources)` | None |
 | `message::Body` | Not empty | `Body::new(String)` | `EmptyBody` |
 | `ipc::SocketPath` (2f) | Shorter than the platform's limit: 108 bytes on Linux, including the closing zero byte | `SocketPath::new(PathBuf)` | `PathTooLong { path, limit }` |
@@ -638,7 +638,7 @@ The [Rust design checklist](https://github.com/tjentic/rust-standards/blob/263f0
 | Building an override | `lane::OverrideError`, in the values table |
 | Reading a selection | `project::selection::ReadError { DefaultBranch(source), MergeBase { branch, source }, CommonDir(source), Committed { location, source }, File { path, source }, Linked { path }, Parse { location, source }, Select(source) }`. `File` covers a link to a missing target, as for `[lanes]`. |
 | Checking a selection | `plugin::SelectError { Name { location, source: NameError }, Differ { plugin, present_in, missing_from } }`. `Differ` is the "two client settings differ" refusal of [decision D3](#decisions-before-building): a plugin one client's settings enable and the other's don't, with both files. |
-| Reading the manifest | `marketplace::ReadError { Read { path, source }, Parse { path, source }, Manifest { path, source: ManifestError } }`, with `ManifestError { Marketplace { name }, Name(source), Pin { plugin, source }, Source { plugin, kind }, Dependency { plugin, source }, Duplicate(source) }` |
+| Reading the manifest | `marketplace::ReadError { Read { path, source }, Parse { path, source }, Manifest { path, source: ManifestError } }`, with `ManifestError { Marketplace { name }, Entry(source: EntryError), Duplicate(source) }` and `EntryError { Name(source), Pin { plugin, source }, Source { plugin, kind }, Dependency { plugin, source } }` |
 | Resolving a selection | `plugin::ResolveError { Unknown { plugin, named_in }, UnknownDependency { plugin, dependency } }` |
 | Building conventions | `revisions::ReadError { Missing { plugin, revision }, Read { path, source }, NotUtf8 { path } }`; `Conventions::new` itself can't fail |
 | Recording a report | `report::RecordError { Unavailable(source) }` |
@@ -1277,6 +1277,7 @@ The installed check is `tj-listener selection`, which prints the repository's re
 
 | Part | Rule |
 | --- | --- |
+| The repository | The directory's, whatever `GIT_DIR` and Git's other location variables say, as a hook sets them |
 | The default branch | The one a remote's `HEAD` names, `origin`'s where several do. The local branch stands for it when it already contains it, as after a merge not yet pushed. Without such a remote it is the primary worktree's commit, and before the first commit there is none. A remote `HEAD` that names a branch which is gone is refused, with the `git remote set-head` command that repairs it. |
 | Each client's list | The default branch's, plus what the checkout enables that the file didn't enable where the branch left the default branch, committed or not. So a branch's removal takes effect only once merged. |
 | Links | A client's settings file or folder that is a symbolic link is refused, in the checkout and on a commit. So is a commit where it is a submodule. |
@@ -1296,6 +1297,7 @@ The installed check is `tj-listener selection`, which prints the repository's re
 | Unknown plugin | A name the marketplace doesn't list is refused with the name and the file that named it | Unit, and integration for the file |
 | An old identity | `rust@tjentic-rust` is refused as a name, naming it, rather than read as `rust` | Unit |
 | A short pin | A manifest whose `sha` isn't 40 hexadecimal characters is refused | Unit |
+| Awkward repositories | A remote `HEAD` that dangles, a remote name with a `/`, a partial clone missing a settings file, linked settings, a broken file where the branch left, and Git variables that point elsewhere each give what the rule above says | Integration, real Git |
 | An old branch | A branch cut before the default branch changed its selection loads the default branch's, plus its own additions, and its removals wait for the merge | Unit, and integration with real Git worktrees |
 | A replaced marketplace | Its plugin, on the default branch or added by a branch, is left out and named; in the personal layer it is refused | Unit and integration |
 | The default branch | Each row of the rule above that picks it | Integration, real remotes |

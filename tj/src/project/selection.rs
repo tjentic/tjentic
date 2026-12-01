@@ -20,7 +20,7 @@ use crate::{
         forge::Oid,
         plugin::{self, Listing, Location, SelectError, Versions},
     },
-    worktree::{self, Branch, BranchError, GitError, Worktree},
+    worktree::{self, Branch, DefaultError, GitError, QueryError, Worktree},
 };
 
 /// A worktree of a repository that selects plugins.
@@ -32,7 +32,7 @@ pub struct Checkout(Worktree);
 pub enum ReadError {
     /// The default branch cannot be told.
     #[error("cannot find the repository's default branch")]
-    DefaultBranch(#[source] BranchError),
+    DefaultBranch(#[source] DefaultError),
     /// The point where the checked-out branch left the default branch cannot be told.
     #[error("cannot find where this branch left {branch}")]
     MergeBase {
@@ -40,7 +40,7 @@ pub enum ReadError {
         branch: String,
         /// Why.
         #[source]
-        source: BranchError,
+        source: QueryError,
     },
     /// The Git folder that holds the personal layer cannot be found.
     #[error("cannot find the repository's Git folder")]

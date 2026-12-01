@@ -3,7 +3,9 @@ name = "tjentic"
 version = "0.0.0"
 description = "Terminal tooling for Claude Code and Codex"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "tomlkit>=0.15",
+]
 
 [project.scripts]
 tj = "tjentic.cli:main"

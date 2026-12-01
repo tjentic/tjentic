@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -887,10 +888,11 @@ def test_check_startup_asks_codex_for_the_selection_a_stale_branch_lacks(
     verify(Host.CODEX, stale, environment(stale))
     started = (stale / "server.log").read_text(encoding="utf-8").splitlines()
     assert started
-    assert all(
-        'plugins={"team@project"={"enabled"=true}}' in json.loads(line)
-        for line in started
-    )
+    for line in started:
+        selection = [arg for arg in json.loads(line) if arg.startswith("plugins=")]
+        assert [tomllib.loads(arg)["plugins"] for arg in selection] == [
+            {"team@project": {"enabled": True}}
+        ]
 
 
 def save_trust(profile: Path, project: Path) -> None:

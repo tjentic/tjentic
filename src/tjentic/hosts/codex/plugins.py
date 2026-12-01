@@ -6,6 +6,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 
+import tomlkit
+
 from tjentic.errors import TjenticError
 from tjentic.hosts.codex.server import CodexServer, codex_server
 from tjentic.hosts.host import Host
@@ -100,7 +102,9 @@ def launch_options(directory: Path, environment: Mapping[str, str]) -> list[str]
     options: list[str] = []
     for key, table in (("marketplaces", markets), ("plugins", plugins)):
         if table:
-            options.extend(("-c", f"{key}={_toml(table)}"))
+            value = tomlkit.inline_table()
+            value.update(table)
+            options.extend(("-c", f"{key}={value.as_string()}"))
     return options
 
 
@@ -117,13 +121,6 @@ def _declarations(catalog: Catalog) -> dict[str, dict[str, str]]:
             declaration["ref"] = publisher.ref
         declarations[name] = declaration
     return declarations
-
-
-def _toml(value: object) -> str:
-    if isinstance(value, dict):
-        pairs = (f"{_toml(key)}={_toml(item)}" for key, item in value.items())
-        return "{" + ",".join(pairs) + "}"
-    return json.dumps(value, ensure_ascii=False)
 
 
 def _trusts(directory: Path, environment: Mapping[str, str]) -> bool:

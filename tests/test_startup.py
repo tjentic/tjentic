@@ -687,9 +687,49 @@ def test_claude_update_reports_each_copy_it_could_not_restore(
     with pytest.raises(TjenticError, match="publisher unreachable") as failure:
         update_claude(stale)
     message = str(failure.value)
-    assert f"In {sibling}, run `claude plugin install team@project" in message
+    repair = f"not reinstalled in {sibling}: run `claude plugin install team@project"
+    assert repair in message
     assert ("command failed: uninstall" in message) is removal_fails
     assert [record["projectPath"] for record in installs.records()] == [str(stale)]
+
+
+@pytest.mark.parametrize("interruption", [KeyboardInterrupt, FileNotFoundError])
+def test_claude_update_restores_removed_copies_when_it_is_interrupted(
+    checkout: Path,
+    installs: NativeInstalls,
+    monkeypatch: pytest.MonkeyPatch,
+    interruption: type[BaseException],
+) -> None:
+    stale, sibling = worktrees(checkout)
+    head = git(installs.publisher, "rev-parse", "HEAD")
+    for project in (sibling, stale):
+        installs.register(project, "0" * 40, head)
+    run = subprocess.run
+
+    def interrupt(
+        command: list[str], **options: object
+    ) -> subprocess.CompletedProcess[str]:
+        if "uninstall" in command and options.get("cwd") == stale:
+            raise interruption
+        return run(command, **options)  # type: ignore[call-overload,no-any-return]
+
+    monkeypatch.setattr("tjentic.hosts.claude.plugins.subprocess.run", interrupt)
+    with pytest.raises(interruption):
+        update_claude(stale)
+    assert {record["projectPath"] for record in installs.records()} == {
+        str(sibling),
+        str(stale),
+    }
+
+
+def test_check_startup_reports_a_claude_install_without_a_registry_entry(
+    checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claude_fixture(checkout, monkeypatch, [checkout])
+    registry = checkout.parent / "profile/plugins/installed_plugins.json"
+    save(registry, {"plugins": {}})
+    with pytest.raises(TjenticError, match="no matching Git install receipt"):
+        verify(Host.CLAUDE, checkout, environment(checkout))
 
 
 def test_claude_update_removes_nothing_when_claudes_state_cannot_be_read(

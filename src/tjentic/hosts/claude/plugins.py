@@ -220,24 +220,25 @@ def update(
 
     def reinstall(identity: str, places: list[Path]) -> None:
         removed, failures = [], []
-        for place in places:
-            try:
+        try:
+            for place in places:
                 invoke(place, "uninstall", identity, "--scope", "local", "--keep-data")
-            except TjenticError as error:
-                failures.append(str(error))
-                break
-            removed.append(place)
-        # In the order Claude listed them, even when a later removal failed.
-        for place in removed:
-            try:
-                invoke(place, "install", identity, "--scope", "local")
-            except TjenticError as error:
-                failures.append(
-                    f"{error} In {place}, run "
-                    f"`claude plugin install {identity} --scope local`."
-                )
-        if failures:
-            raise TjenticError(" ".join(failures))
+                removed.append(place)
+        except TjenticError as error:
+            failures.append(f"{error}")
+        finally:
+            # Even after an interrupt, and in the order Claude listed them.
+            for place in removed:
+                try:
+                    invoke(place, "install", identity, "--scope", "local")
+                except (OSError, TjenticError) as error:
+                    failures.append(
+                        f"{identity} was not reinstalled in {place}: run "
+                        f"`claude plugin install {identity} --scope local` there "
+                        f"({error})."
+                    )
+            if failures:
+                raise TjenticError("; ".join(failures))
 
     def bring_current(identity: str) -> None:
         if ready(identity):
@@ -269,7 +270,7 @@ def update(
         except TjenticError as error:
             failures.append(str(error))
     if failures:
-        raise TjenticError("\n".join(failures))
+        raise TjenticError("; ".join(failures))
 
 
 def _unrepaired(identity: str, records: list[dict[str, object]]) -> str:
@@ -422,7 +423,7 @@ def _claude_installation(
     registry = as_object(
         read_object(profile / "plugins" / "installed_plugins.json").get("plugins")
     )
-    for entry in as_rows(registry.get(identity)):
+    for entry in as_rows(registry.get(identity, [])):
         if all(
             entry.get(key) == row.get(key)
             for key in ("scope", "installPath", "projectPath")

@@ -248,9 +248,8 @@ def test_a_marketplace_the_default_branch_leaves_to_the_host_is_named_for_remova
     adopted: Path,
 ) -> None:
     checkout = _branch(adopted, "trunk")
-    for repository in (checkout,):
-        _declare(repository, BOTH, {"editorial": "https://example.org/own.git"})
-        _commit(repository, "Declare the marketplace")
+    _declare(checkout, BOTH, {"editorial": "https://example.org/own.git"})
+    _commit(checkout, "Declare the marketplace")
     _git(adopted, "merge", "-q", "work")
     _declare(adopted, BOTH)
     _commit(adopted, "Leave the marketplace to the host")

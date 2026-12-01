@@ -599,6 +599,30 @@ fn a_file_broken_where_the_branch_left_counts_as_enabling_nothing_there() {
 }
 
 #[test]
+fn a_remote_named_by_its_url_is_passed_over() {
+    let profile = Profile::new();
+    let upstream = profile.repository("upstream");
+    upstream.enable(&["rust@tjentic"]);
+    profile.commit(&upstream);
+    profile.git(profile.home.path(), &["clone", "-q", "upstream", "clone"]);
+    let clone = profile.path("clone");
+    // Git lists a remote for any setting under its name, such as one a partial fetch from a
+    // URL writes.
+    profile.git(
+        &clone,
+        &[
+            "config",
+            "remote.https://example.invalid/x.git.prune",
+            "true",
+        ],
+    );
+
+    let (table, _) = profile.printed(&clone);
+
+    assert!(table.contains("at main\n"), "{table}");
+}
+
+#[test]
 fn a_broken_committed_file_is_refused_naming_it_and_the_commit() {
     let profile = Profile::new();
     let root = profile.repository("project");

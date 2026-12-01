@@ -320,6 +320,16 @@ impl Worktree {
         let mut heads = Vec::new();
         for remote in remotes.lines() {
             let head = format!("refs/remotes/{remote}/HEAD");
+            // A remote can be named by a URL, as a partial fetch from one writes it. No ref is
+            // under such a name, and asking for one is an error.
+            if self
+                .git(&["check-ref-format", &head])
+                .and_then(Answer::found)
+                .map_err(QueryError::Git)?
+                .is_none()
+            {
+                continue;
+            }
             // `for-each-ref` would leave out a `HEAD` whose branch is gone.
             let Some(target) = self
                 .git(&["symbolic-ref", "--quiet", &head])

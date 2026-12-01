@@ -69,7 +69,12 @@ enum Action {
     Sessions(sessions::Command),
     /// Create tracker items once, in the tracker the project selects.
     Items(items::Items),
-    /// Print each lane's model and effort for each client, after your overrides.
+    /// Print each lane's model and effort for each client, after the [lanes] table of your
+    /// config.toml.
+    ///
+    /// Only the [lanes] table of tjentic/config.toml in your settings folder is read. Until the
+    /// Rust tj replaces it, the Python tj still launches sessions on the lanes in its own
+    /// lanes.toml, which this command doesn't read.
     Lanes,
     #[command(flatten)]
     Workflow(Workflow),

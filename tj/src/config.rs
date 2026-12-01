@@ -1,5 +1,5 @@
 //! The user's own `config.toml`: where it is, and its `[lanes]` table, which overrides TJ's
-//! default lanes.
+//! default lanes. Only that table is read here; the Python `tj` reads `lanes.toml` until cutover.
 
 use std::{collections::BTreeMap, ffi::OsString, fs, io, path::PathBuf};
 
@@ -8,7 +8,7 @@ use thiserror::Error;
 
 use crate::domain::{
     client::{self, Client},
-    lane::{Ladder, Override, OverrideError},
+    lane::{self, Ladder, Lane, Override, OverrideError},
 };
 
 /// The user's `config.toml`, which need not exist.
@@ -35,6 +35,18 @@ pub enum LanesError {
         #[source]
         source: io::Error,
     },
+    /// The file is missing because it or a folder above it is a symbolic link to nothing.
+    #[error(
+        "cannot read {}: {} is a symbolic link to a missing target",
+        .path.display(),
+        .link.display()
+    )]
+    Link {
+        /// The settings file.
+        path: PathBuf,
+        /// The link whose target is missing.
+        link: PathBuf,
+    },
     /// The file is not TOML, or `[lanes]` does not hold tables of `model` and `effort`.
     #[error("cannot parse the lanes in {}", .path.display())]
     Parse {
@@ -44,24 +56,35 @@ pub enum LanesError {
         #[source]
         source: toml::de::Error,
     },
-    /// A table in `[lanes]` names a client TJ doesn't drive.
-    #[error("invalid client in the lanes of {}", .path.display())]
-    Client {
-        /// The settings file.
-        path: PathBuf,
-        /// Why the client's name is refused.
-        #[source]
-        source: client::ParseError,
-    },
-    /// An override in `[lanes]` is refused.
+    /// A table in `[lanes]` is refused.
     #[error("invalid lanes in {}", .path.display())]
-    Override {
+    Table {
         /// The settings file.
         path: PathBuf,
-        /// Which override, and why.
+        /// Which table, and why.
         #[source]
-        source: OverrideError,
+        source: TableError,
     },
+}
+
+/// Why a table in `[lanes]` is refused.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum TableError {
+    /// The table names a client TJ doesn't drive.
+    #[error("invalid client table")]
+    Client(#[source] client::ParseError),
+    /// The table names no lane.
+    #[error("cannot override a {client} lane")]
+    Lane {
+        /// The client the table addresses.
+        client: Client,
+        /// Why the lane's name is refused.
+        #[source]
+        source: lane::ParseError,
+    },
+    /// The lane's model or effort is refused.
+    #[error("invalid lane table")]
+    Override(#[source] OverrideError),
 }
 
 /// The parts of the file read here. Its other tables belong to other features.
@@ -80,22 +103,24 @@ struct Entry {
     effort: Option<String>,
 }
 
-impl TryFrom<Document> for Vec<Override> {
-    type Error = client::ParseError;
+impl TryFrom<Document> for Ladder {
+    type Error = TableError;
 
-    fn try_from(document: Document) -> Result<Self, client::ParseError> {
+    fn try_from(document: Document) -> Result<Self, TableError> {
         let mut overrides = Vec::new();
         for (name, lanes) in document.lanes {
             // Parsed for each table, so that one holding no lane is checked too.
-            let client = Client::parse(&name)?;
-            overrides.extend(lanes.into_iter().map(|(lane, entry)| Override {
-                client,
-                lane,
-                model: entry.model,
-                effort: entry.effort,
-            }));
+            let client = Client::parse(&name).map_err(TableError::Client)?;
+            for (name, entry) in lanes {
+                let lane =
+                    Lane::parse(&name).map_err(|source| TableError::Lane { client, source })?;
+                overrides.push(
+                    Override::parse(client, lane, entry.model.as_deref(), entry.effort)
+                        .map_err(TableError::Override)?,
+                );
+            }
         }
-        Ok(overrides)
+        Ok(Ladder::default().with_overrides(overrides))
     }
 }
 
@@ -128,11 +153,25 @@ impl File {
         Ok(Self(folder.join("tjentic").join("config.toml")))
     }
 
-    /// The default ladder with this file's overrides. A missing file gives the defaults.
+    /// The default ladder with this file's overrides. A missing file gives the defaults, but a
+    /// symbolic link to a missing target in its place, or in place of any folder above it, is
+    /// refused.
     pub fn ladder(&self) -> Result<Ladder, LanesError> {
         let text = match fs::read_to_string(&self.0) {
             Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Ladder::default()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return match self
+                    .0
+                    .ancestors()
+                    .find(|path| path.is_symlink() && !path.exists())
+                {
+                    None => Ok(Ladder::default()),
+                    Some(link) => Err(LanesError::Link {
+                        path: self.0.clone(),
+                        link: link.to_owned(),
+                    }),
+                };
+            }
             Err(source) => {
                 return Err(LanesError::Read {
                     path: self.0.clone(),
@@ -144,17 +183,10 @@ impl File {
             path: self.0.clone(),
             source,
         })?;
-        let overrides =
-            Vec::<Override>::try_from(document).map_err(|source| LanesError::Client {
-                path: self.0.clone(),
-                source,
-            })?;
-        Ladder::default()
-            .with_overrides(overrides)
-            .map_err(|source| LanesError::Override {
-                path: self.0.clone(),
-                source,
-            })
+        Ladder::try_from(document).map_err(|source| LanesError::Table {
+            path: self.0.clone(),
+            source,
+        })
     }
 }
 
@@ -209,8 +241,39 @@ mod tests {
         let document: Document = toml::from_str("[lanes.gemini]\n").unwrap();
 
         assert_eq!(
-            Vec::<Override>::try_from(document),
-            Err(Client::parse("gemini").unwrap_err())
+            Ladder::try_from(document),
+            Err(TableError::Client(Client::parse("gemini").unwrap_err()))
         );
+    }
+
+    #[test]
+    fn a_refused_table_names_what_failed_and_keeps_the_cause_as_its_source() {
+        for (text, message, cause) in [
+            (
+                "[lanes.gemini]\n",
+                "invalid client table",
+                Client::parse("gemini").unwrap_err().to_string(),
+            ),
+            (
+                "[lanes.codex.L7]\n",
+                "cannot override a codex lane",
+                Lane::parse("L7").unwrap_err().to_string(),
+            ),
+            (
+                "[lanes.codex.L3]\nmodel = \"opus\"\n",
+                "invalid lane table",
+                Override::parse(Client::Codex, Lane::L3, Some("opus"), None)
+                    .unwrap_err()
+                    .to_string(),
+            ),
+        ] {
+            let document: Document = toml::from_str(text).unwrap();
+
+            let error = Ladder::try_from(document).unwrap_err();
+
+            assert_eq!(error.to_string(), message);
+            let source = std::error::Error::source(&error).map(ToString::to_string);
+            assert_eq!(source, Some(cause), "{text}");
+        }
     }
 }

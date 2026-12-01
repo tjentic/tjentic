@@ -1,13 +1,15 @@
 //! Capability lanes: how much model and effort a delegated piece of work gets.
 
-use std::collections::HashMap;
-
+use enum_map::{Enum, EnumMap};
+use strum::{Display, VariantArray};
 use thiserror::Error;
 
 use super::client::{Client, Effort, EffortError, Family, FamilyError};
 
 /// A capability lane, from L1 (most capable) to L6 (cheapest).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Display, VariantArray, strum::VariantNames, Enum,
+)]
 pub enum Lane {
     /// Consequential design and evaluations with equally serious consequences.
     L1,
@@ -25,35 +27,26 @@ pub enum Lane {
 
 /// The text does not name a lane.
 #[derive(Debug, Error, PartialEq, Eq)]
-#[error("unknown lane {name:?}: expected L1, L2, L3, L4, L5 or L6")]
+#[error(
+    "unknown lane {name:?}: expected one of {}",
+    <Lane as strum::VariantNames>::VARIANTS.join(", ")
+)]
 pub struct ParseError {
     name: String,
 }
 
 impl Lane {
-    /// Every lane, from L1 to L6.
-    pub const ALL: [Self; 6] = [Self::L1, Self::L2, Self::L3, Self::L4, Self::L5, Self::L6];
-
     /// Accept a lane's exact name. Any other text is an error, never a default lane.
+    /// Looked up in `strum`'s list, because its `EnumString` would add a public `FromStr` and
+    /// `TryFrom<&str>` that no caller needs.
     pub(crate) fn parse(name: &str) -> Result<Self, ParseError> {
-        Self::ALL
-            .into_iter()
-            .find(|lane| lane.name() == name)
+        Self::VARIANTS
+            .iter()
+            .copied()
+            .find(|lane| lane.to_string() == name)
             .ok_or_else(|| ParseError {
                 name: name.to_owned(),
             })
-    }
-
-    /// The lane's name, such as `L3`.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::L1 => "L1",
-            Self::L2 => "L2",
-            Self::L3 => "L3",
-            Self::L4 => "L4",
-            Self::L5 => "L5",
-            Self::L6 => "L6",
-        }
     }
 }
 
@@ -81,37 +74,58 @@ impl Setting {
 }
 
 /// A setting for every lane on every client: each client's defaults, except where overridden.
-/// Only settings that differ from the default are kept, so ladders with the same settings are
-/// equal.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Ladder {
-    overrides: HashMap<(Client, Lane), Setting>,
+    settings: EnumMap<Lane, EnumMap<Client, Setting>>,
 }
 
-/// A requested change to one lane on one client, with its lane, model and effort as written and
-/// not yet checked.
+impl Default for Ladder {
+    fn default() -> Self {
+        Self {
+            settings: EnumMap::from_fn(|lane| {
+                EnumMap::from_fn(|client: Client| client.default_setting(lane))
+            }),
+        }
+    }
+}
+
+impl Ladder {
+    /// The model family and effort of `lane` on `client`.
+    pub fn setting(&self, lane: Lane, client: Client) -> &Setting {
+        &self.settings[lane][client]
+    }
+
+    /// Apply the overrides in order. Each replaces only the fields it gives, on its own lane and
+    /// client.
+    pub(crate) fn with_overrides(mut self, overrides: impl IntoIterator<Item = Override>) -> Self {
+        for change in overrides {
+            let setting = &mut self.settings[change.lane][change.client];
+            if let Some(family) = change.family {
+                setting.family = family;
+            }
+            if let Some(effort) = change.effort {
+                setting.effort = effort;
+            }
+        }
+        self
+    }
+}
+
+/// A change to one lane on one client: its model family, its effort or both. The family is
+/// always one of the client's.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Override {
-    pub(crate) client: Client,
-    pub(crate) lane: String,
-    pub(crate) model: Option<String>,
-    pub(crate) effort: Option<String>,
+    client: Client,
+    lane: Lane,
+    family: Option<Family>,
+    effort: Option<Effort>,
 }
 
-/// Why an override cannot change a ladder.
+/// Why an override's model or effort is refused.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum OverrideError {
-    /// The override names no lane.
-    #[error("cannot override a {} lane", .client.name())]
-    Lane {
-        /// The client the override addresses.
-        client: Client,
-        /// Why the lane's name is refused.
-        #[source]
-        source: ParseError,
-    },
-    /// The override gives text that names no model family of the client.
-    #[error("cannot override the model of {} lane {}", .client.name(), .lane.name())]
+    /// The model names no model family of the client.
+    #[error("cannot override the model of {client} lane {lane}")]
     Model {
         /// The client the override addresses.
         client: Client,
@@ -121,8 +135,8 @@ pub enum OverrideError {
         #[source]
         source: FamilyError,
     },
-    /// The override gives text that is not an effort.
-    #[error("cannot override the effort of {} lane {}", .client.name(), .lane.name())]
+    /// The effort is empty or not a lowercase word.
+    #[error("cannot override the effort of {client} lane {lane}")]
     Effort {
         /// The client the override addresses.
         client: Client,
@@ -134,48 +148,38 @@ pub enum OverrideError {
     },
 }
 
-impl Ladder {
-    /// The model family and effort of `lane` on `client`.
-    pub fn setting(&self, lane: Lane, client: Client) -> Setting {
-        self.overrides
-            .get(&(client, lane))
-            .cloned()
-            .unwrap_or_else(|| client.default_setting(lane))
-    }
-
-    /// Apply the overrides in order. Each replaces only the fields it gives, on its own lane and
-    /// client.
-    pub(crate) fn with_overrides(
-        mut self,
-        overrides: impl IntoIterator<Item = Override>,
+impl Override {
+    /// Accept a change to `lane` on `client` with its model and effort as written, either of which
+    /// may be left out.
+    pub(crate) fn parse(
+        client: Client,
+        lane: Lane,
+        model: Option<&str>,
+        effort: Option<String>,
     ) -> Result<Self, OverrideError> {
-        for change in overrides {
-            let client = change.client;
-            let lane = Lane::parse(&change.lane)
-                .map_err(|source| OverrideError::Lane { client, source })?;
-            let mut setting = self.setting(lane, client);
-            if let Some(model) = change.model {
-                setting.family =
-                    Family::parse(&model, client).map_err(|source| OverrideError::Model {
-                        client,
-                        lane,
-                        source,
-                    })?;
-            }
-            if let Some(effort) = change.effort {
-                setting.effort = Effort::new(effort).map_err(|source| OverrideError::Effort {
+        let family = model
+            .map(|model| Family::parse(model, client))
+            .transpose()
+            .map_err(|source| OverrideError::Model {
+                client,
+                lane,
+                source,
+            })?;
+        let effort =
+            effort
+                .map(Effort::new)
+                .transpose()
+                .map_err(|source| OverrideError::Effort {
                     client,
                     lane,
                     source,
                 })?;
-            }
-            if setting == client.default_setting(lane) {
-                self.overrides.remove(&(client, lane));
-            } else {
-                self.overrides.insert((client, lane), setting);
-            }
-        }
-        Ok(self)
+        Ok(Self {
+            client,
+            lane,
+            family,
+            effort,
+        })
     }
 }
 
@@ -183,13 +187,8 @@ impl Ladder {
 mod tests {
     use super::*;
 
-    fn change(client: Client, lane: &str, model: Option<&str>, effort: Option<&str>) -> Override {
-        Override {
-            client,
-            lane: lane.to_owned(),
-            model: model.map(str::to_owned),
-            effort: effort.map(str::to_owned),
-        }
+    fn change(client: Client, lane: Lane, model: Option<&str>, effort: Option<&str>) -> Override {
+        Override::parse(client, lane, model, effort.map(str::to_owned)).unwrap()
     }
 
     fn setting(family: Family, effort: &str) -> Setting {
@@ -198,8 +197,8 @@ mod tests {
 
     #[test]
     fn every_lane_parses_from_its_name() {
-        for lane in Lane::ALL {
-            assert_eq!(Lane::parse(lane.name()), Ok(lane));
+        for &lane in Lane::VARIANTS {
+            assert_eq!(Lane::parse(&lane.to_string()), Ok(lane));
         }
     }
 
@@ -210,7 +209,7 @@ mod tests {
 
             assert_eq!(
                 error.to_string(),
-                format!("unknown lane {text:?}: expected L1, L2, L3, L4, L5 or L6")
+                format!("unknown lane {text:?}: expected one of L1, L2, L3, L4, L5, L6")
             );
         }
     }
@@ -226,21 +225,24 @@ mod tests {
     fn a_default_ladder_has_a_model_and_effort_for_every_lane_on_every_client() {
         let ladder = Ladder::default();
 
-        for client in Client::ALL {
-            for lane in Lane::ALL {
-                assert_eq!(ladder.setting(lane, client), client.default_setting(lane));
+        for &client in Client::VARIANTS {
+            for &lane in Lane::VARIANTS {
+                assert_eq!(ladder.setting(lane, client), &client.default_setting(lane));
             }
         }
     }
 
     #[test]
     fn an_override_changes_only_its_lane_on_its_client() {
-        let ladder = Ladder::default()
-            .with_overrides([change(Client::Codex, "L3", Some("astra"), Some("max"))])
-            .unwrap();
+        let ladder = Ladder::default().with_overrides([change(
+            Client::Codex,
+            Lane::L3,
+            Some("astra"),
+            Some("max"),
+        )]);
 
-        for client in Client::ALL {
-            for lane in Lane::ALL {
+        for &client in Client::VARIANTS {
+            for &lane in Lane::VARIANTS {
                 let expected = if (client, lane) == (Client::Codex, Lane::L3) {
                     setting(Family::Astra, "max")
                 } else {
@@ -248,7 +250,7 @@ mod tests {
                 };
                 assert_eq!(
                     ladder.setting(lane, client),
-                    expected,
+                    &expected,
                     "{client:?} {lane:?}"
                 );
             }
@@ -257,63 +259,55 @@ mod tests {
 
     #[test]
     fn an_override_replaces_only_the_fields_it_gives() {
-        let ladder = Ladder::default()
-            .with_overrides([change(Client::Codex, "L3", Some("terra"), None)])
-            .unwrap();
+        let ladder = Ladder::default().with_overrides([change(
+            Client::Codex,
+            Lane::L3,
+            Some("terra"),
+            None,
+        )]);
         assert_eq!(
             ladder.setting(Lane::L3, Client::Codex),
-            setting(Family::Terra, "high")
+            &setting(Family::Terra, "high")
         );
 
-        let ladder = ladder
-            .with_overrides([change(Client::Codex, "L3", None, Some("max"))])
-            .unwrap();
+        let ladder = ladder.with_overrides([change(Client::Codex, Lane::L3, None, Some("max"))]);
         assert_eq!(
             ladder.setting(Lane::L3, Client::Codex),
-            setting(Family::Terra, "max")
+            &setting(Family::Terra, "max")
         );
     }
 
     #[test]
     fn overrides_that_end_at_the_default_leave_the_default_ladder() {
-        let repeated = change(Client::Codex, "L3", Some("sol"), Some("high"));
+        let repeated = change(Client::Codex, Lane::L3, Some("sol"), Some("high"));
         assert_eq!(
             Ladder::default().with_overrides([repeated]),
-            Ok(Ladder::default())
+            Ladder::default()
         );
 
-        let changed = Ladder::default()
-            .with_overrides([change(Client::Codex, "L3", Some("terra"), None)])
-            .unwrap();
+        let changed = Ladder::default().with_overrides([change(
+            Client::Codex,
+            Lane::L3,
+            Some("terra"),
+            None,
+        )]);
         assert_ne!(changed, Ladder::default());
-        let reverted = changed.with_overrides([change(Client::Codex, "L3", Some("sol"), None)]);
-        assert_eq!(reverted, Ok(Ladder::default()));
+        let reverted = changed.with_overrides([change(Client::Codex, Lane::L3, Some("sol"), None)]);
+        assert_eq!(reverted, Ladder::default());
     }
 
     #[test]
     fn a_refused_override_names_its_client_lane_and_field() {
-        let refusal = |change| Ladder::default().with_overrides([change]).unwrap_err();
-
-        let error = refusal(change(Client::Codex, "L7", None, None));
-        assert_eq!(error.to_string(), "cannot override a codex lane");
-        assert_eq!(
-            error,
-            OverrideError::Lane {
-                client: Client::Codex,
-                source: Lane::parse("L7").unwrap_err(),
-            }
-        );
-
         for (client, name) in [
             (Client::Codex, ""),
             (Client::Codex, "gpt-6.1-sol"),
             (Client::Codex, "opus"),
             (Client::Claude, "sol"),
         ] {
-            let error = refusal(change(client, "L3", Some(name), None));
+            let error = Override::parse(client, Lane::L3, Some(name), None).unwrap_err();
             assert_eq!(
                 error.to_string(),
-                format!("cannot override the model of {} lane L3", client.name())
+                format!("cannot override the model of {client} lane L3")
             );
             assert_eq!(
                 error,
@@ -325,7 +319,8 @@ mod tests {
             );
         }
 
-        let error = refusal(change(Client::Claude, "L4", None, Some("")));
+        let error =
+            Override::parse(Client::Claude, Lane::L4, None, Some(String::new())).unwrap_err();
         assert_eq!(
             error.to_string(),
             "cannot override the effort of claude lane L4"

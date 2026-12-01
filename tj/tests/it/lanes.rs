@@ -238,3 +238,133 @@ fn an_empty_or_relative_settings_variable_falls_back_to_the_folder_under_home() 
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_missing_target_on_the_way_to_the_file_is_refused_by_name() {
+    for depth in 0..3 {
+        let profile = Profile::new();
+        let file = profile.folder().join("tjentic").join("config.toml");
+        let link = file.ancestors().nth(depth).unwrap();
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(profile.home.path().join("missing"), link).unwrap();
+
+        let output = profile.run(profile.folder());
+
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{error}");
+        assert!(output.stdout.is_empty(), "{error}");
+        assert!(
+            error.contains(&format!(
+                "cannot read {}: {} is a symbolic link to a missing target",
+                file.display(),
+                link.display()
+            )),
+            "{error}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_missing_target_above_the_settings_folder_is_refused_by_name() {
+    let profile = Profile::new();
+    let link = profile.home.path().join("dotfiles");
+    std::os::unix::fs::symlink(profile.home.path().join("missing"), &link).unwrap();
+    let folder = link.join("config");
+
+    let output = profile.run(&folder);
+
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{error}");
+    assert!(output.stdout.is_empty(), "{error}");
+    assert!(
+        error.contains(&format!(
+            "cannot read {}: {} is a symbolic link to a missing target",
+            folder.join("tjentic").join("config.toml").display(),
+            link.display()
+        )),
+        "{error}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_settings_folder_without_the_file_gives_the_defaults() {
+    let profile = Profile::new();
+    let target = profile.home.path().join("elsewhere");
+    fs::create_dir_all(&target).unwrap();
+    fs::create_dir_all(profile.folder()).unwrap();
+    std::os::unix::fs::symlink(&target, profile.folder().join("tjentic")).unwrap();
+
+    assert_eq!(profile.table(profile.folder()), DEFAULTS);
+}
+
+#[test]
+fn control_characters_from_the_file_never_reach_the_terminal() {
+    for text in [
+        // An unknown key, which the TOML library quotes as it decodes it.
+        "[lanes.codex.L3]\n\"a\\u001b[2Jb\\u0007\\rc\\fd\\u007fe\\u009b31m\" = 1\n",
+        // Raw control characters, which the TOML library quotes in its excerpt of the file.
+        "[lanes.codex.L3]\nmodel = \"so\u{1b}[2Jl\u{7}\u{8}\r\"\n",
+    ] {
+        let profile = Profile::new();
+        let file = profile.write(SETTINGS, text);
+
+        let output = profile.run(profile.folder());
+
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(!output.status.success(), "{error}");
+        assert!(error.contains(&file.display().to_string()), "{error}");
+        assert!(
+            !error.chars().any(|c| c.is_control() && c != '\n'),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn line_endings_and_tabs_in_the_file_are_printed_as_they_are() {
+    for (text, kept) in [
+        (
+            "[lanes.codex.L3]\r\ntier = \"sol\"\r\n",
+            "tier = \"sol\"\r\n",
+        ),
+        ("[lanes.codex.L3]\n\ttier = \"sol\"\n", "\ttier = \"sol\"\n"),
+    ] {
+        let profile = Profile::new();
+        let file = profile.write(SETTINGS, text);
+
+        let output = profile.run(profile.folder());
+
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(!output.status.success(), "{error}");
+        // Without the path, whose separators on Windows can look like escapes.
+        let error = error.replace(&file.display().to_string(), "");
+        assert!(error.contains(kept), "{error:?}");
+        assert!(
+            !error.contains(r"\r") && !error.contains(r"\t"),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn the_help_says_which_file_is_read() {
+    let profile = Profile::new();
+
+    let output = profile
+        .command(profile.folder())
+        .arg("--help")
+        .output()
+        .unwrap();
+
+    let help = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{help}");
+    for part in [
+        "Only the [lanes] table of tjentic/config.toml",
+        "lanes.toml",
+    ] {
+        assert!(help.contains(part), "{part}: {help}");
+    }
+}

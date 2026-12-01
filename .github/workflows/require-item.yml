@@ -1,0 +1,87 @@
+name: Require item
+
+# Call it from a `pull_request` workflow with the types opened, edited, reopened and synchronize,
+# granting contents, issues and pull-requests read. It does nothing unless the project's
+# `.tjentic/config.toml` sets `items = "required"`. The caller sets `concurrency:`: a group here
+# would take the caller's workflow name and cancel the caller's own run.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  linked:
+    name: Linked item
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      # Reads the description from the API, not the event, so a re-run sees the latest edit.
+      - name: Check that the pull request links an issue when the project requires one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if [ -z "$NUMBER" ]; then
+            echo "::error::Call this workflow from a pull_request event."
+            exit 1
+          fi
+          pull=$(gh api "repos/$REPOSITORY/pulls/$NUMBER")
+
+          # `items` from .tjentic/config.toml at a commit: "optional" when the file or key is missing.
+          setting() {
+            local text
+            if ! text=$(gh api -H "Accept: application/vnd.github.raw" \
+              "repos/$REPOSITORY/contents/.tjentic/config.toml?ref=$1" 2>"$RUNNER_TEMP/error"); then
+              grep -q "HTTP 404" "$RUNNER_TEMP/error" || { cat "$RUNNER_TEMP/error" >&2; return 1; }
+              text=""
+            fi
+            printf '%s' "$text" | python3 -c \
+              'import sys, tomllib; print(tomllib.load(sys.stdin.buffer).get("items", "optional"))'
+          }
+
+          # The base or the head turning it on is enough, so a pull request cannot exempt itself.
+          required=false
+          for sha in $(jq -r '.base.sha, .head.sha' <<<"$pull"); do
+            value=$(setting "$sha")
+            case "$value" in
+              required) required=true ;;
+              optional) ;;
+              *)
+                echo "::error file=.tjentic/config.toml::items at $sha must be \"required\" or \"optional\"."
+                exit 1
+                ;;
+            esac
+          done
+          if [ "$required" = false ]; then
+            echo "Not required: .tjentic/config.toml does not set items = \"required\"."
+            exit 0
+          fi
+
+          # Issue URLs, and `#N` or `owner/repo#N` where GitHub links them: not inside a word or
+          # an HTML comment, and not a heading anchor such as `#61-step`.
+          references=$(jq -r '.body // ""' <<<"$pull" \
+            | perl -0777 -ne 's/<!--.*?-->//gs; print "$&\n" while
+                m{https://github\.com/[\w.-]+/[\w.-]+/issues/\d+|(?<![\w/#&])(?:[\w.-]+/[\w.-]+)?#\d+(?![\w-])}g' \
+            | sed -E "s|^https://github\.com/([^/]+/[^/]+)/issues/|\1#|; s|^#|$REPOSITORY#|" \
+            | sort -u)
+          for reference in $references; do
+            if kind=$(gh api "repos/${reference%#*}/issues/${reference##*#}" \
+              --jq 'if .pull_request then "pull request" else "issue" end' 2>/dev/null); then
+              if [ "$kind" = issue ]; then
+                echo "Links issue $reference."
+                exit 0
+              fi
+              echo "$reference is a pull request, not an item."
+            else
+              echo "Cannot read $reference as an issue."
+            fi
+          done
+          echo "::error::This pull request links no issue. Add \"Closes #N\" to its description for the issue it finishes, or \"Refs #N\" for one it advances. Saving the description runs this check again."
+          exit 1

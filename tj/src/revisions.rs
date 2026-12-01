@@ -51,6 +51,13 @@ pub enum ReadError {
         /// The file or folder.
         path: PathBuf,
     },
+    /// A convention's file has no text after its frontmatter, or holds a NUL byte, which no
+    /// text does. dev-standards' review resolver refuses both.
+    #[error("{} is not a convention: it has no text after its frontmatter, or holds a NUL byte", .path.display())]
+    NotText {
+        /// The file.
+        path: PathBuf,
+    },
 }
 
 #[ext(ErrorExt)]
@@ -101,12 +108,18 @@ impl Folder {
     /// tree, in no order. Nothing else is read: not its tasks, nothing outside `skills/` and
     /// nothing deeper, where Claude finds no skill. An entry without a `SKILL.md` isn't a
     /// convention, as neither client loads it as a skill, and a tree without
-    /// `skills/conventions/` has none.
+    /// `skills/conventions/` has none. A symbolic link that a convention would be read through,
+    /// from the plugin's folder down to its `SKILL.md`, is refused; the folder of trees may be
+    /// reached through one.
     pub fn conventions(&self, revision: &Revision) -> Result<Vec<Convention>, ReadError> {
-        let tree = self
-            .0
-            .join(revision.plugin().as_str())
-            .join(revision.pin().commit().as_str());
+        let plugin = self.0.join(revision.plugin().as_str());
+        let tree = plugin.join(revision.pin().commit().as_str());
+        if let Some(link) = [plugin, tree.clone()]
+            .into_iter()
+            .find(|path| path.is_symlink())
+        {
+            return Err(ReadError::Linked { path: link });
+        }
         match fs::metadata(&tree) {
             Ok(metadata) if metadata.is_dir() => {}
             Err(source) if !source.is_absent() => {
@@ -144,24 +157,32 @@ impl Folder {
                 source,
             })?;
             let file = entry.path().join("SKILL.md");
+            match fs::metadata(&file) {
+                Ok(_) => {}
+                Err(error) if error.is_absent() => continue,
+                Err(source) => return Err(ReadError::Read { path: file, source }),
+            }
             if let Some(link) = [entry.path(), file.clone()]
                 .into_iter()
                 .find(|path| path.is_symlink())
             {
                 return Err(ReadError::Linked { path: link });
             }
-            let bytes = match fs::read(&file) {
-                Ok(bytes) => bytes,
-                Err(error) if error.is_absent() => continue,
-                Err(source) => return Err(ReadError::Read { path: file, source }),
-            };
+            let bytes = fs::read(&file).map_err(|source| ReadError::Read {
+                path: file.clone(),
+                source,
+            })?;
             let name = entry
                 .file_name()
                 .into_string()
                 .map_err(|_| ReadError::NotUtf8 { path: entry.path() })?;
-            let text = String::from_utf8(bytes).map_err(|_| ReadError::NotUtf8 { path: file })?;
+            let text =
+                String::from_utf8(bytes).map_err(|_| ReadError::NotUtf8 { path: file.clone() })?;
             let text = Skill::new(&text).text().to_owned();
-            conventions.push(Convention::new(revision.plugin().clone(), name, text));
+            if text.trim().is_empty() || text.contains('\0') {
+                return Err(ReadError::NotText { path: file });
+            }
+            conventions.push(Convention::new(revision.clone(), name, text));
         }
         Ok(conventions)
     }

@@ -23,6 +23,14 @@ fn fixtures() -> PathBuf {
         .join("fixtures")
 }
 
+/// `relative`, given with `/`, under `folder`, with the platform's separators.
+fn join(folder: &Path, relative: &str) -> PathBuf {
+    relative
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .fold(folder.to_path_buf(), |path, part| path.join(part))
+}
+
 /// The fixture plugin at the commit its tree is under.
 fn publisher() -> Revision {
     Revision::new(Name::parse("publisher").unwrap(), Pin::parse(SHA).unwrap())
@@ -45,12 +53,9 @@ impl Trees {
         self.folder.path().join("publisher").join(SHA)
     }
 
-    /// A path in the publisher's tree, given with `/`, with the platform's separators, as TJ
-    /// names it.
+    /// A path in the publisher's tree, given with `/`, as TJ names it.
     fn path(&self, relative: &str) -> PathBuf {
-        relative
-            .split('/')
-            .fold(self.tree(), |path, part| path.join(part))
+        join(&self.tree(), relative)
     }
 
     /// Write a file of the publisher's tree, creating the folders above it.
@@ -159,6 +164,29 @@ fn a_convention_that_is_not_utf8_is_refused_by_name() {
     );
 }
 
+#[test]
+fn a_convention_with_no_text_is_refused_by_name() {
+    for bytes in [
+        &b"---\nname: naming\ndescription: Use when.\n---\n \n\t\n"[..],
+        b"",
+        b"# Naming\n\0\n",
+    ] {
+        let trees = Trees::new();
+        let file = trees.put("skills/conventions/naming/SKILL.md", bytes);
+
+        let error = trees.text().unwrap_err();
+
+        assert!(
+            matches!(&error, ReadError::NotText { path } if *path == file),
+            "{bytes:?}: {error:?}"
+        );
+        assert!(
+            error.to_string().contains(&file.display().to_string()),
+            "{error}"
+        );
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_convention_folder_whose_name_is_not_utf8_is_refused_by_name() {
@@ -181,26 +209,25 @@ fn a_convention_folder_whose_name_is_not_utf8_is_refused_by_name() {
 
 #[cfg(unix)]
 #[test]
-fn a_link_inside_the_tree_is_refused_naming_it() {
+fn a_link_a_convention_would_be_read_through_is_refused_naming_it() {
     use std::os::unix::fs::symlink;
 
-    const SKILL: &str = "skills/conventions/naming/SKILL.md";
+    let skill = format!("publisher/{SHA}/skills/conventions/naming/SKILL.md");
     for linked in [
-        "skills",
-        "skills/conventions",
-        "skills/conventions/naming",
-        SKILL,
+        "publisher".to_owned(),
+        format!("publisher/{SHA}"),
+        format!("publisher/{SHA}/skills"),
+        format!("publisher/{SHA}/skills/conventions"),
+        format!("publisher/{SHA}/skills/conventions/naming"),
+        skill.clone(),
     ] {
         let trees = Trees::new();
         // What the link leads to holds a convention, so following it would read one.
         let outside = trees.folder.path().join("outside");
-        let file = SKILL[linked.len()..]
-            .split('/')
-            .filter(|part| !part.is_empty())
-            .fold(outside.clone(), |path, part| path.join(part));
+        let file = join(&outside, &skill[linked.len()..]);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(&file, "A file outside the tree.").unwrap();
-        let link = trees.path(linked);
+        let link = join(trees.folder.path(), &linked);
         fs::create_dir_all(link.parent().unwrap()).unwrap();
         symlink(&outside, &link).unwrap();
 
@@ -215,6 +242,29 @@ fn a_link_inside_the_tree_is_refused_naming_it() {
             "{error}"
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_conventions_folder_to_something_else_is_passed_over() {
+    use std::os::unix::fs::symlink;
+
+    let trees = Trees::new();
+    trees.put("skills/conventions/naming/SKILL.md", b"Name it.");
+    let readme = trees.put("README.md", b"Not a convention.");
+    symlink(&readme, trees.path("skills/conventions/README.md")).unwrap();
+    let notes = trees.put("notes/drafts.md", b"No skill file.");
+    symlink(
+        notes.parent().unwrap(),
+        trees.path("skills/conventions/notes"),
+    )
+    .unwrap();
+    symlink(trees.path("gone"), trees.path("skills/conventions/gone")).unwrap();
+
+    assert_eq!(
+        trees.text().unwrap(),
+        "<convention name=\"publisher:naming\">\nName it.\n</convention>\n"
+    );
 }
 
 #[cfg(unix)]

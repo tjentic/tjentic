@@ -157,4 +157,14 @@ mod tests {
             assert_eq!(text(file), file);
         }
     }
+
+    #[test]
+    fn frontmatter_closes_at_a_line_of_exactly_three_dashes() {
+        for (file, after) in [
+            ("---\nname: naming\n--- \n---\nA rule.", "A rule."),
+            ("---\n---", ""),
+        ] {
+            assert_eq!(text(file), after, "{file:?}");
+        }
+    }
 }

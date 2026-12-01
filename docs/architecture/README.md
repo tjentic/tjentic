@@ -1398,6 +1398,7 @@ The switch from `ureq` to `reqwest`, and what a session needs at launch:
 | HTTP swap | The Azure adapter's existing tests pass on `reqwest` | Integration, existing |
 | Downloaded once | Two sessions needing the same revision cause one download, served from a local HTTP server in the test, and both get the same folder | Integration, real files and a local server |
 | Whole or nothing | A download or unpack cut off halfway leaves no folder under `revisions/` or Codex's cache, and the next start writes it whole | Integration, real files |
+| No links unpacked | A tarball holding a symbolic link, to a file outside it, unpacks into a tree without that link | Integration, real files |
 | Newest sorts last | Each new Codex copy's folder name sorts after every earlier one, as text and as a version | Unit |
 | Old copies kept while used | A folder that any open session's `loaded` row names is never deleted; once none does, the runtime deletes it | Integration, real SQLite and files |
 | Recorded before launch | A session's `loaded` rows exist before its client starts: a newer generation written while a session is starting doesn't get its chosen folder deleted | Integration, real SQLite and files |

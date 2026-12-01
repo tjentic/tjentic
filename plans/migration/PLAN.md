@@ -2,7 +2,7 @@
 
 ## Current checkpoint
 
-**1 December 2026.** The current work is the [core rebuild](#core-rebuild): TJentic's core is rebuilt in Rust around a driver per client before any feature is added. Tommy approved the [core design](../../docs/architecture/README.md) in [PR #30](https://github.com/tjentic/tjentic/pull/30) on 30 November 2026, after settling its seven [decisions before building](../../docs/architecture/README.md#decisions-before-building). [Step 1](../../docs/architecture/README.md#61-step-1-package-rulesets-merge-policy-and-ci) merged in [PR #37](https://github.com/tjentic/tjentic/pull/37) with its checks passing: `listener/` is now `tj/`, `clients.toml` pins the clients CI installs, `.tjentic/config.toml` holds `merge = "agents"`, `plugin-tools` and `renovate-config` have the `main` ruleset, and a "Rulesets hold" check runs on every pull request and daily. [Step 2a](#step-2a-lanes-and-clients), lanes and clients, merged in [PR #38](https://github.com/tjentic/tjentic/pull/38), and [PR #39](https://github.com/tjentic/tjentic/pull/39) brought it to the Rust standards, merged once reviewed and green as Tommy asked on 1 December 2026. [Step 2b](#step-2b-plugin-selections-and-the-marketplace), plugin selections and the marketplace, is delivered by [PR #136](https://github.com/tjentic/tjentic/pull/136). TJentic tracks its work in this repository's GitHub Issues ([tracker selection](../../.tjentic/tracker.toml)). Items for the remaining TJ Agents capabilities are filed only after the maintainer has reviewed the move-over list, one line per capability. Recovery merged in [PR #12](https://github.com/tjentic/tjentic/pull/12). Agent messaging, status subscriptions and dependency waits remain later workflow work. [Legacy sources and authoring evidence](SOURCES.md) · [Managed workflow roadmap](#managed-workflow-roadmap)
+**1 December 2026.** The current work is the [core rebuild](#core-rebuild): TJentic's core is rebuilt in Rust around a driver per client before any feature is added. Tommy approved the [core design](../../docs/architecture/README.md) in [PR #30](https://github.com/tjentic/tjentic/pull/30) on 30 November 2026, after settling its seven [decisions before building](../../docs/architecture/README.md#decisions-before-building). [Step 1](../../docs/architecture/README.md#61-step-1-package-rulesets-merge-policy-and-ci) merged in [PR #37](https://github.com/tjentic/tjentic/pull/37) with its checks passing: `listener/` is now `tj/`, `clients.toml` pins the clients CI installs, `.tjentic/config.toml` holds `merge = "agents"`, `plugin-tools` and `renovate-config` have the `main` ruleset, and a "Rulesets hold" check runs on every pull request and daily. [Step 2a](#step-2a-lanes-and-clients), lanes and clients, merged in [PR #38](https://github.com/tjentic/tjentic/pull/38), and [PR #39](https://github.com/tjentic/tjentic/pull/39) brought it to the Rust standards, merged once reviewed and green as Tommy asked on 1 December 2026. [Step 2b](#step-2b-plugin-selections-and-the-marketplace), plugin selections and the marketplace, is delivered by [PR #136](https://github.com/tjentic/tjentic/pull/136), and [step 2c](#step-2c-conventions), conventions from a revision's tree, by [PR #143](https://github.com/tjentic/tjentic/pull/143). TJentic tracks its work in this repository's GitHub Issues ([tracker selection](../../.tjentic/tracker.toml)). Items for the remaining TJ Agents capabilities are filed only after the maintainer has reviewed the move-over list, one line per capability. Recovery merged in [PR #12](https://github.com/tjentic/tjentic/pull/12). Agent messaging, status subscriptions and dependency waits remain later workflow work. [Legacy sources and authoring evidence](SOURCES.md) · [Managed workflow roadmap](#managed-workflow-roadmap)
 
 | Capability | Verified state | Where to resume |
 | --- | --- | --- |
@@ -112,6 +112,61 @@ Tommy hasn't read [PR #39](https://github.com/tjentic/tjentic/pull/39)'s changes
 | `workspace`, which lists a project's worktrees, still lets `GIT_DIR` point Git at another repository | No step yet: a follow-up |
 | The Python `tj` still refuses an old branch ([#42](https://github.com/tjentic/tjentic/issues/42)); this rule is in Rust only | [#42](https://github.com/tjentic/tjentic/issues/42), or step 8's cutover |
 
+### Step 2c: conventions
+
+[Design, decisions and acceptance cases](../../docs/architecture/README.md#step-2c-conventions).
+
+[PR #143](https://github.com/tjentic/tjentic/pull/143) closes [#46](https://github.com/tjentic/tjentic/issues/46). `revisions::Folder` reads a plugin revision's `skills/conventions/<name>/SKILL.md` files from its tree at `<plugin>/<commit>/`, and `standards::Conventions` turns them into the text put in front of the model. Nothing calls it yet. The design left the code's structure open, so the building agent decided it and recorded it in the design's [step 2c answers](../../docs/architecture/README.md#26-design-checklist-for-steps-2-and-3) before writing code. Tommy hasn't read the change.
+
+| Decided while building | Why |
+| --- | --- |
+| The `revisions` adapter starts in 2c, and `plugin::Revision` comes forward from 2h | Reading a tree is I/O, which `domain` doesn't do, and a tree on disk is one revision's |
+| `Conventions::new` takes each revision with its `standards::Convention`s and refuses one plugin at two revisions, and its `Display` is the text: each convention inside `<convention name="<plugin>:<name>">` | The tag names each convention as both clients name the skill |
+| A convention's frontmatter is left out, by dev-standards' review resolver's line rule, written by hand | Neither client shows frontmatter to the model. The frontmatter crates aren't maintained or parse YAML the clients needn't accept. |
+| A symbolic link inside a tree is refused | Through it any file on the machine could go in front of the model, and the review resolver refuses one too |
+
+`dev:review` of `e70bd6e..3a84b19`: Claude's built-in `code-review`, at high effort, and the selected conventions. Each finding was fixed on the branch with a test that fails without the fix, apart from the race, which gives nothing away:
+
+| Finding | Fixed |
+| --- | --- |
+| A link in `skills/conventions/` to a stray file refused the whole revision | A link is refused only where a convention would be read through it |
+| A link at `<plugin>/` or `<commit>/` was followed | Refused |
+| `Conventions` could mix one plugin's conventions from two revisions | Refused, as below |
+| A quote in a convention's folder name could end its tag | The name is escaped as an attribute, with `html-escape`, which TJ already uses |
+| A `SKILL.md` with no text, or a NUL byte, went through, where the review resolver refuses it | Refused, as below |
+| The design didn't name `revisions::ErrorExt` | Named in the design's behaviour row |
+| A link put in place between the check and the read is followed | Not changed: only someone who can already write TJ's trees can do it, and they can already put any text in them |
+
+The review of the fixes, `3a84b19..47825c6`, at medium effort, found these. The three code fixes each have a test that fails without them; the other two corrected the documents' wording:
+
+| Finding | Fixed |
+| --- | --- |
+| A `SKILL.md` that is a broken link was passed over instead of refused | A link at `SKILL.md` is refused before TJ looks for the file |
+| A revision with no conventions didn't claim its plugin, so an older revision's rules could win | `Conventions::new` takes each revision with its conventions, and refuses one plugin at two revisions, naming both |
+| The plan said the review resolver refuses a link at a plugin's folder | It doesn't for Claude, so the design says TJ is stricter: the folder of trees is TJ's own |
+| The documents said any NUL byte is refused | Only one after the frontmatter is, as in the resolver; the documents say so |
+| One error variant covered both empty text and a NUL byte | Split into `Empty` and `NulByte` |
+
+The review of `47825c6..df4e9e7` found no defect. It raised five small points, and all five are fixed:
+
+- A convention given twice within one revision keeps its first text again, with a test.
+- `ConventionsError` is an enum, as the Rust standards ask.
+- A caller can read the two revisions an error names, through `ConventionsError::TwoRevisions`'s fields.
+- The plan no longer claims tests for the two wording fixes.
+- The test for no text is split from the test for a NUL byte.
+
+| Open decision, from [PR #143](https://github.com/tjentic/tjentic/pull/143) | Today | Recommendation |
+| --- | --- | --- |
+| The form of the text | Each convention's text after its frontmatter, inside `<convention name="<plugin>:<name>">`, a blank line between them | Keep it. Steps 3 and 6 send it as the instructions, and their native cases show the model reading it. |
+
+| Gap left by step 2c | Closes in |
+| --- | --- |
+| Nothing puts a tree on disk or reads the conventions outside the tests | Step 2h writes the trees; steps 3 and 6 send the text |
+| Nothing records which revision a thread's instructions hold (`standards::Delivered`) | Step 3 |
+| The frontmatter rule is written twice, in dev-standards' Python resolver and in `revisions`, so changing one means changing the other | No step yet: a follow-up |
+| A convention's text that holds `</convention>` ends its tag early. The text is the publisher's, which the project selected, and TJ puts it in whole. | No step yet: decide with the publisher layout's check |
+| In this session `dev:review`'s resolver found none of the nine selected plugins in Claude's plugin list, so its convention pass read them from `~/.claude/plugins/cache/tjentic/` by hand | The publisher layout's [open question 3](#open-questions) |
+
 ### Full control of Claude and Codex
 
 **Decided 29 November 2026.** TJentic replaces its launcher-only session layer with a driver it owns for each client. A ✔ marks a control point checked that day on Claude Code 2.1.332 and Codex 0.172.0, with throwaway profiles and a loopback model.
@@ -202,7 +257,7 @@ Keep the store, recovery and tracker adapters, which are already Rust, and the n
 | `tj` updates itself before it starts a session | An installed `tj` that is behind updates itself first, and refuses to start, saying why, when it can't. Closes the stale-copy gap of [step 2a](#step-2a-lanes-and-clients) sooner than step 4a. |
 | Audit the Python Codex launcher as step 3's first task | Each behaviour of `src/tjentic/sessions/codex.py` and the Codex plugin adapter, `src/tjentic/hosts/codex/plugins.py`, is either kept as a Rust acceptance case or dropped with a reason |
 
-**Next action:** build [step 2c](../../docs/architecture/README.md#step-2c-conventions), conventions from a revision's tree, in the design's [order](../../docs/architecture/README.md#6-build-order), once [step 2b](#step-2b-plugin-selections-and-the-marketplace) is merged. Before step 3 starts, the review-before-ready requirement above is designed and Tommy approves it. The agent writes each part, and Tommy reads its pull request once it is built; a lesson on it is offered then and runs in a new session ([learning-standards PR #6](https://github.com/tjentic/learning-standards/pull/6)). The private `voice` and `tjshell` can't have a ruleset on the organisation's free plan, so TJ's merge check, built in step 3, must refuse them; step 1's "Rulesets hold" check covers the public repositories only, because CI's token can't see private ones. The "Rulesets hold" check is not yet a required check on `main`. Step 5 waits for the design of when TJ delegates, and step 9, TJ's own view for the main Claude conversation, ends the core.
+**Next action:** build [step 2d](../../docs/architecture/README.md#step-2d-reports), reports ([#47](https://github.com/tjentic/tjentic/issues/47)), in the design's [order](../../docs/architecture/README.md#6-build-order), once [step 2c](#step-2c-conventions) is merged. Before step 3 starts, the review-before-ready requirement above is designed and Tommy approves it. The agent writes each part, and Tommy reads its pull request once it is built; a lesson on it is offered then and runs in a new session ([learning-standards PR #6](https://github.com/tjentic/learning-standards/pull/6)). The private `voice` and `tjshell` can't have a ruleset on the organisation's free plan, so TJ's merge check, built in step 3, must refuse them; step 1's "Rulesets hold" check covers the public repositories only, because CI's token can't see private ones. The "Rulesets hold" check is not yet a required check on `main`. Step 5 waits for the design of when TJ delegates, and step 9, TJ's own view for the main Claude conversation, ends the core.
 
 ### Learning and tutoring
 

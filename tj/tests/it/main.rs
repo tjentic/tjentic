@@ -3,6 +3,8 @@
 #[cfg(test)]
 mod azure;
 #[cfg(test)]
+mod conventions;
+#[cfg(test)]
 mod dispatch;
 #[cfg(test)]
 mod github;

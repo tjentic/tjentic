@@ -429,6 +429,7 @@ def test_check_startup_skips_the_claude_record_of_a_deleted_worktree(
     ("registered", "commands"),
     [
         (None, ["install"]),
+        ("disabled", ["install", "update"]),
         ("stale", ["update"]),
         ("damaged", ["update", "uninstall", "install"]),
     ],
@@ -450,12 +451,14 @@ def test_claude_update_repairs_the_copy_claude_loads_for_the_repository(
             publisher, cache / revision, ignore=shutil.ignore_patterns(".git")
         )
         (cache / revision / "hooks/hooks.json").write_text("{}", encoding="utf-8")
-        record = {
+        record: dict[str, object] = {
             "scope": "local",
             "projectPath": str(sibling),
             "installPath": str(cache / revision),
             "gitCommitSha": revision,
         }
+        if registered == "disabled":
+            record |= {"scope": "project", "enabled": False}
         save(registry, {"plugins": {IDENTITY: [record]}})
     scenario = checkout.parent / "claude.json"
     save(

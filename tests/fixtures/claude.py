@@ -26,7 +26,7 @@ def main() -> int:
     if command == "list":
         rows = []
         for identity, records in data["plugins"].items():
-            rows += [{**record, "id": identity, "enabled": True} for record in records]
+            rows += [{"enabled": True, **record, "id": identity} for record in records]
         print(json.dumps(rows))
         return 0
     identity = options[0]
@@ -53,6 +53,8 @@ def main() -> int:
     if command == "install" and not own:
         copy()
         records.append({"scope": scope, "projectPath": here, **current})
+        for record in records:
+            record.pop("enabled", None)
     elif command == "update":
         loaded = next(r for r in records if r["scope"] == scope)
         if loaded["gitCommitSha"] != head:

@@ -165,7 +165,20 @@ def update(
     plugins: list[str],
     environment: Mapping[str, str],
 ) -> None:
+    worktrees = Worktrees.of(directory, environment)
+
+    def records(identity: str) -> list[dict[str, object]]:
+        return _repository_records(
+            _claude_rows(directory, environment), identity, worktrees
+        )
+
+    def enabled(identity: str) -> bool:
+        found = records(identity)
+        return bool(found) and found[0].get("enabled") is True
+
     def ready(identity: str) -> bool:
+        if not enabled(identity):
+            return False
         pin = catalog.revisions[identity]
         installed = installation(directory, identity, environment)
         if installed is None or (pin and installed.revision != pin):
@@ -190,21 +203,13 @@ def update(
     def invoke(*args: str) -> None:
         _plugin_command(catalog.root, environment, *args)
 
-    worktrees = Worktrees.of(directory, environment)
-
-    def records(identity: str) -> list[dict[str, object]]:
-        return _repository_records(
-            _claude_rows(directory, environment), identity, worktrees
-        )
-
     for identity in stale:
         pin = catalog.revisions[identity]
-        found = records(identity)
-        if not found or found[0].get("enabled") is not True:
+        if not enabled(identity):
             invoke("install", identity, "--scope", "local")
-        if pin is None or not ready(identity):
+        if (pin is None or not ready(identity)) and (found := records(identity)):
             # Claude updates the copy it loads, whichever worktree installed it.
-            invoke("update", identity, "--scope", str(records(identity)[0]["scope"]))
+            invoke("update", identity, "--scope", str(found[0]["scope"]))
         if not ready(identity):
             # A native registration can retain a correct SHA for a damaged cache.
             # Replace this repository's local copies, retaining the plugin's user data.

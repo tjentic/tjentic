@@ -327,6 +327,7 @@ def verify(
         run(temp, env, "git", "init", "--quiet", str(directory))
     elsewhere.mkdir()
     rules: dict[str, dict[str, str]] = {}
+    plugins: dict[str, list[str]] = {}
     for host in (codex, claude):
         host.trust_projects(env, source, project, billing, inventory, scratch)
         if host is claude:
@@ -336,6 +337,9 @@ def verify(
             host.authorize(checkout, env)
             run(checkout, env, "tj", "plugins", "check", "--host", host.name)
         rules[host.name] = json.loads(publisher_reference(project, env, host.name))
+        plugins[host.name] = json.loads(
+            publisher_reference(project, env, host.name, "--selected")
+        )
     known = {str(row["id"]) for row in listing(elsewhere, env, "--all")}
 
     # Before shutdown: TJ-managed Codex, then native Codex and Claude sessions.
@@ -443,6 +447,16 @@ def verify(
         )
         packet = ask(terminal, session.host, server, f"Resumed {name}.")
         check_resumed(session, packet, rules[session.host.name], env, elsewhere, logs)
+        if session.directory == old:
+            # A publisher needs no startup hook; its skills carry the plugin's name.
+            absent = [
+                identity
+                for identity in plugins[session.host.name]
+                if not occurrences(packet, identity.partition("@")[0] + ":")
+            ]
+            if absent or not plugins[session.host.name]:
+                raise AssertionError(f"{name} resumed without {absent or 'plugins'}")
+            print(f"{name}: all {len(plugins[session.host.name])} plugins' skills sent")
         duplicate = tj(elsewhere, env, "recover", "--resume", session.id)
         if not duplicate.returncode or "already open" not in duplicate.stderr:
             raise AssertionError(f"duplicate resume of {name}: {duplicate.stderr}")

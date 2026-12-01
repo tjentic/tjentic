@@ -194,7 +194,8 @@ def verify_project_switches(
         write(publisher / first.document, first.rule)
         _commit(publisher, env, "Publish a newer rule")
         run(old, env, "tj", "plugins", "update", "--host", host.name)
-        host.authorize(old, env)
+        # A native client reviews hooks only where its own settings enable them.
+        host.authorize(first.root, env)
         for repo in (first.root, old):
             run(repo, env, "tj", "plugins", "check", "--host", host.name)
             check_request(

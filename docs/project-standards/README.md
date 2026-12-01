@@ -33,7 +33,22 @@ source = "https://github.com/tjentic/marketplace.git"
 enabled = true
 ```
 
-To use another publisher's marketplace, declare its source the same way and enable its IDs. The publisher chooses which instructions its native `SessionStart` hook delivers. TJ checks the selection for the checkout where the session opens, including linked worktrees. A project with several marketplaces can select a different publisher than another project in the same host profile. Run `tj plugins update --dry-run` in either checkout to see its selection. If the host profile already provides a Git-backed marketplace, the project can simply enable its plugin ID, and TJ uses the pins that marketplace has in that profile.
+To use another publisher's marketplace, declare its source the same way and enable its IDs. The publisher chooses which instructions its native `SessionStart` hook delivers. A project with several marketplaces can select a different publisher than another project in the same host profile. Run `tj plugins update --dry-run` in either checkout to see its selection. If the host profile already provides a Git-backed marketplace, the project can simply enable its plugin ID, and TJ uses the pins that marketplace has in that profile.
+
+## What a session loads
+
+A session loads the plugins selected on the project's default branch, plus any the checkout's own branch added, so a session saved in an old worktree resumes with the current plugins. TJ only reads the worktree's files.
+
+- The default branch is the remote's as last fetched, or the local branch when it already contains that commit. A repository without a remote uses its main worktree's commit.
+- A plugin that a branch removes stays selected until the removal is merged. This includes a removal that reached the checkout from a default branch newer than the last fetch.
+- A marketplace declaration that a branch changes applies on that branch.
+- A [replaced marketplace](#replaced-marketplaces) is never selected.
+
+Codex enables only what a folder's settings name, so TJ starts every Codex process with the selection as `-c` settings. It does so only in a folder Codex trusts, directly or through the repository's main worktree. Codex still asks you to review a plugin's hooks, and shows them only in a folder whose own settings enable the plugin.
+
+Claude applies a local or project install to every worktree of the repository and loads the first one it lists. TJ checks that copy, and `tj plugins update` updates it from any worktree. Claude also keeps loading an installed plugin that an old checkout's settings still enable.
+
+## Replaced marketplaces
 
 `tj plugins update` also removes the plugins and marketplaces that the central marketplace replaced: `tjentic-project`, `tjentic-rust`, `tjentic-python` and `tjentic-learning`. It removes them for both hosts at every scope, because Claude loads the first install record it finds for a plugin and a stale one would shadow the new one. It touches nothing else.
 

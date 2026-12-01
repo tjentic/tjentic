@@ -36,6 +36,12 @@ pub enum ReadError {
     /// The file exists and cannot be read.
     #[error("cannot read the file")]
     Io(#[source] io::Error),
+    /// There is no file because a file is where a folder above it belongs.
+    #[error("{} is a file where a folder belongs", .file.display())]
+    NotFolder {
+        /// The file in the way.
+        file: PathBuf,
+    },
     /// The file is missing because it or a folder above it is a symbolic link to nothing.
     #[error("{} is a symbolic link to a missing target", .link.display())]
     Link {
@@ -53,7 +59,13 @@ pub(crate) impl Path {
     fn read_if_present(&self) -> Result<Option<String>, ReadError> {
         match fs::read_to_string(self) {
             Ok(text) => Ok(Some(text)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            // For a file in place of a folder, Linux says so and Windows that nothing is there.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
                 if let Some(link) = self
                     .ancestors()
                     .find(|path| path.is_symlink() && !path.exists())
@@ -62,11 +74,16 @@ pub(crate) impl Path {
                         link: link.to_owned(),
                     });
                 }
-                // Windows reports a file in place of a folder as nothing found.
-                if self.ancestors().skip(1).any(Path::is_file) {
-                    return Err(ReadError::Io(io::ErrorKind::NotADirectory.into()));
+                if let Some(file) = self.ancestors().skip(1).find(|path| path.is_file()) {
+                    return Err(ReadError::NotFolder {
+                        file: file.to_owned(),
+                    });
                 }
-                Ok(None)
+                if error.kind() == io::ErrorKind::NotFound {
+                    Ok(None)
+                } else {
+                    Err(ReadError::Io(error))
+                }
             }
             Err(source) => Err(ReadError::Io(source)),
         }
@@ -105,6 +122,18 @@ pub enum LanesError {
         path: PathBuf,
         /// The link whose target is missing.
         link: PathBuf,
+    },
+    /// The file is missing because a file is where a folder above it belongs.
+    #[error(
+        "cannot read {}: {} is a file where a folder belongs",
+        .path.display(),
+        .file.display()
+    )]
+    NotFolder {
+        /// The settings file.
+        path: PathBuf,
+        /// The file in the way.
+        file: PathBuf,
     },
     /// The file is not TOML, or `[lanes]` does not hold tables of `model` and `effort`.
     #[error("cannot parse the lanes in {}", .path.display())]
@@ -214,7 +243,7 @@ impl File {
 
     /// The default ladder with this file's overrides. A missing file gives the defaults, but a
     /// symbolic link to a missing target in its place, or in place of any folder above it, is
-    /// refused.
+    /// refused, as is a file in place of such a folder.
     pub fn ladder(&self) -> Result<Ladder, LanesError> {
         let text = match self.0.read_if_present() {
             Ok(Some(text)) => text,
@@ -229,6 +258,12 @@ impl File {
                 return Err(LanesError::Link {
                     path: self.0.clone(),
                     link,
+                });
+            }
+            Err(ReadError::NotFolder { file }) => {
+                return Err(LanesError::NotFolder {
+                    path: self.0.clone(),
+                    file,
                 });
             }
         };

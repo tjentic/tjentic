@@ -889,7 +889,10 @@ fn a_file_in_place_of_a_settings_folder_is_refused() {
 
     let refusal = profile.refusal(&root);
 
-    assert!(refusal.contains(".claude is not a folder"), "{refusal}");
+    assert!(
+        refusal.contains(".claude is a file where a folder belongs"),
+        "{refusal}"
+    );
 }
 
 #[cfg(unix)]
@@ -927,7 +930,8 @@ fn a_file_in_place_of_the_personal_layers_folder_is_refused() {
     let refusal = profile.refusal(&root);
 
     assert!(
-        refusal.contains(&shown("tjentic", "config.toml")),
+        refusal.contains(&shown("tjentic", "config.toml"))
+            && refusal.contains("tjentic is a file where a folder belongs"),
         "{refusal}"
     );
 }

@@ -72,12 +72,6 @@ pub enum ReadError {
         /// The link.
         path: PathBuf,
     },
-    /// Something other than a folder is where a client's settings folder belongs.
-    #[error("{} is not a folder: the repository must hold a folder there", .path.display())]
-    NotFolder {
-        /// The path.
-        path: PathBuf,
-    },
     /// A settings file does not list plugins in the expected shape.
     #[error("cannot parse the plugins in {location}")]
     Parse {
@@ -320,11 +314,6 @@ impl Checkout {
         // committed.
         if let Some(link) = [&folder, &path].into_iter().find(|path| path.is_symlink()) {
             return Err(ReadError::Linked { path: link.clone() });
-        }
-        // A checkout without symbolic link support writes a link as a file, under which
-        // Windows reports no settings file rather than an error.
-        if folder.exists() && !folder.is_dir() {
-            return Err(ReadError::NotFolder { path: folder });
         }
         let text = path
             .read_if_present()

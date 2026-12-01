@@ -11,8 +11,8 @@
 ### In 30 seconds
 
 - Before any command that starts a session or writes plugin settings, `tj` compares the commit it was built from with the commit its source's branch names now. It reads the first from the install's own record and the second with `git ls-remote`, which took 0.5 to 0.7 seconds here.
-- If it is behind, `tj` copies the workflow database, has uv rebuild it from the branch with its build folders under `~/.cache`, checks the new commit, and replaces itself with the new build, which starts the session. A build took 30 seconds when only TJ's code changed and 158 seconds from cold. A PR listener still running the old build hands over to the new one.
-- If it can't check or can't update, `tj` starts nothing and says why, what to do, and that `claude` or `codex` still run on their own. That covers being offline, a failed build, a build that changed nothing, an install uv doesn't manage, and Windows.
+- If it is behind, `tj` copies the workflow database, has uv rebuild it from the branch with its build folders under `~/.cache`, checks the new commit, and replaces itself with the new build, which starts the session. A build took 30 seconds when only TJ's code changed and 158 seconds from cold. A PR listener still running the old build hands over to the new one when the update asks it to.
+- If it can't check or can't update, `tj` starts nothing and says why and what to do. A person at a plain shell is also told that `claude` and `codex` still run on their own; an agent is told to report it instead. That covers being offline, a failed build, a build that changed nothing, an install uv doesn't manage, and Windows.
 - A checkout run in place starts as it is. A build installed from a folder or a wheel, or pinned to a commit, starts with a one-line notice, because none follows a branch.
 - Tests never reach a real install, cache or database: pytest runs an editable install, which is never checked, and the tests pass in a fake install, a local bare repository for GitHub and a fake `uv`.
 
@@ -39,7 +39,7 @@ The obvious shortcuts fail:
 | --- | --- | --- |
 | The check and the update in the Python launcher, for the commands in [2.1](#21-commands-that-check-first) | The Rust session commands, `tj-listener codex` from step 3 and `tj-listener claude` from step 6. Each gets the same check, in Rust, in the step that adds it. | `git ls-remote`, for the source's current commit |
 | A checked copy of the workflow database before each update | The runtime's own upgrade handshake, which [step 2f](../architecture/README.md#step-2f-tokio-and-the-runtime) builds from `serve` | `uv tool upgrade`, which builds and installs |
-| The PR listener's `serve` handing over when its program file is replaced | Keeping plugins current, which is [step 4a](../architecture/README.md#step-4a-live-updates) | The install's [PEP 610](https://peps.python.org/pep-0610/) record, `direct_url.json` |
+| The PR listener's `serve` handing over to the new build when the update asks it to | Keeping plugins current, which is [step 4a](../architecture/README.md#step-4a-live-updates) | The install's [PEP 610](https://peps.python.org/pep-0610/) record, `direct_url.json` |
 | The install guide, which moves to a Git install, and the `verify_native_*` scripts, which refuse a tracking `tj` | Updating Claude Code or Codex, which `clients.toml` pins | The workflow database file |
 | Tests | Prebuilt wheels, which would make an update take seconds ([open questions](#9-open-questions)) | |
 
@@ -65,18 +65,20 @@ Each step runs before the command does anything else, so nothing is half-started
 | Step | What `tj` does | Why |
 | --- | --- | --- |
 | 1. Read this build | `cli.main` reads `direct_url.json` from the `tjentic` distribution's metadata and sorts the install into one of the kinds in [D3](#4-decisions). Only an install that follows a branch or tag goes on; the others start as D3 says. | uv and pip write this record for every install from Git, a folder or an archive. Here it holds `https://github.com/tjentic/tjentic.git`, `requested_revision` `main` and `commit_id` `f2cfe3e…`. |
-| 2. Read the source | Runs `git ls-remote` for `refs/heads/<rev>` and `refs/tags/<rev>` (`HEAD` when no revision was recorded) at the recorded URL. It runs from the cache folder, with `GIT_TERMINAL_PROMPT=0`, SSH in batch mode unless you set `GIT_SSH_COMMAND`, and a 30-second limit. | The same URL and transport uv installs from, any Git host, no login ([D2](#4-decisions)). The neutral folder keeps the checkout you're in from changing how Git reads the URL. |
+| 2. Read the source | Runs `git ls-remote` for `refs/heads/<rev>` and `refs/tags/<rev>` (`HEAD` when no revision was recorded) at the recorded URL. It runs from the cache folder, with `GIT_TERMINAL_PROMPT=0` and a 30-second limit. When neither `GIT_SSH_COMMAND` nor Git's `core.sshCommand` is set, it also sets `GIT_SSH_COMMAND=ssh -o BatchMode=yes`, and step 7 gives uv the same environment, so both fetch the same way. | The same URL and transport uv installs from, any Git host, no login ([D2](#4-decisions)). The neutral folder keeps the checkout you're in from changing how Git reads the URL. |
 | 3. Stop if current | If the source names this build's commit, the command goes on | The common case costs one `git ls-remote` |
 | 4. Check it can update | Refuses on Windows, without a `uv-receipt.toml` in the install's environment, or without `uv` on `PATH` | Each is a case where the update would fail part-way or touch the wrong install ([D5 and D10](#4-decisions)) |
 | 5. Wait for the update lock | Takes `tjentic-update.lock` in the install's environment folder. If another `tj` holds it, prints that it is waiting and blocks. Then reads `direct_url.json` again: if another `tj` has already installed a different commit, skips to step 9 with no build. | The lock belongs to the install being replaced, so every `tj` that could replace it shares it, whatever state folder each one uses ([D8](#4-decisions)) |
 | 6. Copy the database | Copies the database the command would use, found as `cli` finds it (`tjentic/`, or the older `tjterm/`), to `workflows.sqlite3.<UTC time>.<commit>.bak`, and keeps the three newest such copies | Once uv installs, any `tj` can run the new build, which may migrate or change the data ([D7](#4-decisions)) |
 | 7. Update | Runs `uv tool upgrade --reinstall-package tjentic tjentic` from the cache folder, with the output shown in the terminal ([D5](#4-decisions)) | uv builds before it touches the install, so a failed build leaves the old one working |
 | 8. Check the result | Reads `direct_url.json` again. If the commit hasn't changed, refuses. | uv exits 0 and says "Nothing to upgrade" even when it reinstalls, so its output can't tell success from no change |
-| 9. Start the new build | Releases the lock and replaces the process with the new build's `tj`, with the same arguments | The running process holds the old code in memory, and new modules would load from the new build, so the command must run again in a fresh process ([D9](#4-decisions)) |
+| 9. Start the new build | If a PR listener holds `pr-listener.lock` in the state folder, writes `pr-listener.handover` beside it. Then releases the update lock and replaces the process with the new build's `tj`, with the same arguments. | The running process holds the old code in memory, and new modules would load from the new build, so the command must run again in a fresh process ([D9](#4-decisions)) |
 
 The new build runs the check again. If `main` moved during the build, it updates once more. Each extra round needs another merge during a build, so in practice there is at most one.
 
-**The PR listener hands over.** A `tj-listener serve` started by the old build would otherwise run until its waits end, and sessions on the new build keep adding waits, so it might never end. It also holds a database connection opened before the new build migrated it. So `serve` records its program file's identity when it starts, with the `file-id` crate it already depends on, and checks it every second while it waits between rounds. Once the file is replaced, it releases its lock, starts `serve` from the same path, which is now the new build, and exits.
+**The PR listener hands over.** A `tj-listener serve` started by the old build would otherwise run until its waits end, and sessions on the new build keep adding waits, so it might never end. It also holds a database connection opened before the new build migrated it. So `serve` records the path it was started from and its start time. While it sleeps between rounds, it looks for `pr-listener.handover` every second. A request written after it started makes it delete the request, release its lock, start `serve` from the recorded path, which now holds the new build, and exit. It ignores and deletes an older request, so a request left when no listener ran can't make a later one restart itself.
+
+Only the update writes the request. A program file replaced any other way, such as a contributor's `uv tool install --force .` or a pinned rollback, leaves `serve` running, as it does today. Otherwise a development build would restart against your real state folder and migrate the real database with no copy taken.
 
 ---
 
@@ -95,7 +97,7 @@ The new build runs the check again. If `main` moved during the build, it updates
 | D9. Starting the new build | Decided | `os.execv` of the new `tj` with the same arguments |
 | D10. Windows | Decided until checked natively | Refuse, with the command to run |
 | D11. Where the code lives | Decided | The Python launcher, until step 8 moves it into Rust |
-| D12. The running PR listener | Decided | `serve` hands over to the new build when its program file is replaced |
+| D12. The running PR listener | Decided | `serve` hands over to the new build when the update asks it to |
 
 <details>
 <summary>D1. What "behind" means</summary>
@@ -171,13 +173,15 @@ Both clients need the network for every turn, so an offline session can do littl
 
 `<cache>` is `$XDG_CACHE_HOME`, or `~/.cache` when it is unset. A new `folders.cache` reads it from the environment passed in, as `folders.state` does. Running from the cache folder keeps a `uv.toml` or `[tool.uv]` in the checkout you're in from changing the build.
 
-`--reinstall-package tjentic` refreshes and rebuilds `tjentic` alone, the tool's only package. A probe with a throwaway tool, installed from a local bare repository at `main` and moved three times, picked up each new commit with this flag. It did the same with no flag at all, but the flag makes the rebuild certain. The `--reinstall` the item suggested also refreshes the build backends from PyPI on every update, so a PyPI outage or a bad `setuptools` release would fail the update even when nothing about them changed.
+`--reinstall-package tjentic` refreshes and rebuilds `tjentic` alone, the tool's only package. A probe with a throwaway tool, installed from a local bare repository at `main` and moved three times, picked up each new commit with this flag. It did the same with no flag at all, but the flag makes the rebuild certain. The `--reinstall` the item suggested also forces a refresh of the build backends on every update.
+
+The build still depends on PyPI. Every source build resolves `setuptools>=77` and `setuptools-rust>=1.12`, unpinned, and uv's cached index answer is fresh only briefly. So a new backend release reaches the next update, and a PyPI outage most likely fails it; the second wasn't probed. CI runs only on pull requests and pushes to `main`, so a backend release that breaks the build can break updates before any CI run shows it. The refusal names the pinned install, which keeps you working until it is fixed.
 
 | Option | Chosen | Rejected because |
 | --- | --- | --- |
 | **uv rebuilds `tjentic` from the source** | Yes | |
 | `--reinstall` | | Re-resolves the build backends from PyPI on every update |
-| Pin `setuptools` and `setuptools-rust` exactly | | Nothing would move the pins: Renovate isn't installed on this repository. The required `checks` jobs run `uv build` on every pull request, so a backend release that breaks the build turns CI red as soon as it breaks updates. |
+| Pin `setuptools` and `setuptools-rust` exactly, or pass build constraints | | Nothing would move the pins: Renovate isn't installed on this repository. `uv tool upgrade` takes no build constraints; `uv tool install` does, but the constraints would come from the old build and hold back the new source's own requirements. |
 | Prebuilt wheels from CI | Deferred | It needs a publishing workflow and a place to host each build. Kept as an [open question](#9-open-questions). |
 | Refuse with the command to run | | You would type the command each time, which the update exists to avoid |
 | Leave `TMPDIR` and `CARGO_TARGET_DIR` alone | | The build lands in `/tmp`, and every build starts cold |
@@ -255,7 +259,7 @@ The lock waits with a blocking `flock`. Windows refuses before it locks ([D10](#
 | --- | --- | --- | --- |
 | D10. Windows | Update in place; update from a helper that waits for `tj` to exit; refuse with the command | **Refuse with the command**, to run from a plain shell once every `tj` and `tj-listener` is closed. Windows can't replace a running program, and `tj.exe` and often `tj-listener.exe serve` run during the update, so uv would fail part-way. A helper is a second program to build and test for one platform no one uses yet. | Windows doesn't update itself until a native Windows check shows it can ([open questions](#9-open-questions)) |
 | D11. Where the code lives | Python launcher; a new `tj-listener` command the launcher calls | **The Python launcher.** Python starts every session until step 8, the process that must replace itself is Python's, and the standard library reads the record and copies the database. A Rust command would be replaced by uv while it runs the update. | Step 8 rewrites it in Rust with the rest of the launcher, and steps 3 and 6 add the check to the Rust session commands. The build's pull request adds both to the plan. |
-| D12. The running PR listener | Leave it to step 2f; the updater stops whatever holds `pr-listener.lock`; `serve` hands over itself | **`serve` hands over.** Left alone, it may never retire, since new sessions keep adding waits. Stopping it from Python needs its process ID, which nothing records, and a different way per platform. The hand-over is the file-identity check step 2f designs for the runtime, applied now to the loop the runtime grows from. | Up to a second of the old `serve` running against a migrated database, and one small Rust change in this pull request |
+| D12. The running PR listener | Leave it to step 2f; the updater stops whatever holds `pr-listener.lock`; `serve` hands over whenever its program file is replaced; `serve` hands over when the update asks | **`serve` hands over when the update asks.** Left alone, it may never retire, since new sessions keep adding waits. Stopping it from Python needs its process ID, which nothing records, and a different way per platform. Handing over on any replacement, the file-identity check step 2f designs for the runtime, would also restart a contributor's development build against the real database. | The old `serve` runs against the migrated database until its current round and any delivery in progress finish. One small Rust change rides in this pull request. |
 
 </details>
 
@@ -263,7 +267,12 @@ The lock waits with a blocking `flock`. Windows refuses before it locks ([D10](#
 
 ## 5. What `tj` prints
 
-Everything goes to standard error. The command shown is the one you ran. A refusal exits with status 1, as every `tj` error does, and starts nothing. Every refusal while a build is behind ends with: `claude and codex still run on their own.`
+Everything goes to standard error. The command shown is the one you ran. A refusal exits with status 1, as every `tj` error does, and starts nothing.
+
+Who reads a refusal depends on where the command ran, which `Host.current` tells from the environment:
+
+- **At a plain shell,** a person ran it. Every refusal while a build is behind ends with `claude and codex still run on their own.`, and a failed build names the pinned install below.
+- **Inside a managed session,** an agent ran `tj handoff` or `tj workflow`. The refusal ends with `Report this to the user. Don't start claude or codex directly or reinstall tj to get round it.` instead. Starting a client directly would be a delegation with no lane, and pinning would stop updates quietly: both are mistakes TJ prevents.
 
 | When | `tj` prints |
 | --- | --- |
@@ -273,7 +282,7 @@ Everything goes to standard error. The command shown is the one you ran. A refus
 | The source can't be reached (if D4 stays "refuse") | `tj: can't tell whether this build (f2cfe3e) is current: git ls-remote https://github.com/tjentic/tjentic.git failed: <git's message>. Nothing started, because an old build must not run. Check the network, then run tj claude again.` |
 | The branch is gone | `tj: https://github.com/tjentic/tjentic.git has no branch or tag named main, which this build follows. Nothing started. Install tj again from a branch that exists.` |
 | `git` or `uv` missing | `tj: can't update this build (f2cfe3e) to 8ec272b: uv isn't on PATH. Nothing started.` |
-| The build failed | `tj: the update from f2cfe3e to 8ec272b failed: uv exited with status 2; its output is above. f2cfe3e is still installed, and nothing started. Run tj claude again once the cause is fixed, or keep this build with: uv tool install --force 'git+https://github.com/tjentic/tjentic.git@f2cfe3e…'` (the full commit) |
+| The build failed | `tj: the update from f2cfe3e to 8ec272b failed: uv exited with status 2; its output is above. f2cfe3e is still installed, and nothing started. Run tj claude again once the cause is fixed, or keep this build with: uv tool install --force 'git+https://github.com/tjentic/tjentic.git@f2cfe3e…'` (the full commit; at a plain shell only) |
 | Stopped with Ctrl-C | `tj: the update from f2cfe3e to 8ec272b was stopped. Nothing started; tj claude tries again.` |
 | uv changed nothing | `tj: uv finished, but tj is still at f2cfe3e instead of 8ec272b. Nothing started.` |
 | The copy failed | `tj: can't copy the workflow database before updating: <reason>. Nothing started, and the database is as this build left it.` |
@@ -288,14 +297,16 @@ Everything goes to standard error. The command shown is the one you ran. A refus
 
 | Risk | What is done about it |
 | --- | --- |
-| A broken build on your machine stops every session | Causes outside TJ's code: PyPI or crates.io down during a build that needs them, a bad `setuptools` release, a toolchain download. Each fails the update, and nothing starts through `tj` until it is fixed. The refusal names the pinned install that keeps the current build, and says the clients still run on their own, so the cause can be fixed from a plain session. Required CI builds the same source on every pull request, so a cause in the source shows there first. |
+| A broken build on your machine stops every session | Causes outside TJ's code: PyPI or crates.io down during a build that needs them, a bad `setuptools` release, a toolchain download. Each fails the update, and nothing starts through `tj` until it is fixed. At a plain shell, the refusal names the pinned install that keeps the current build, and says the clients still run on their own. Required CI builds the same source on every pull request, so a cause in the source shows there first; a new backend release can break updates before any CI run ([D5](#4-decisions)). |
+| An agent works round a refusal | Inside a session, the refusal tells the agent to report to the user and names neither the clients nor the pinned install ([what tj prints](#5-what-tj-prints)) |
 | A regression on `main` reaches the next session at once | Agents merge their own pull requests. Rollback is the pinned install in [running it](#8-running-it). Following a branch that moves only after a check was rejected in D1. |
 | Load on GitHub | One `git ls-remote` per gated command, a few dozen a day. Cold builds also download crates from crates.io. |
 | Nobody else hears of a refusal | The person who ran the command sees it. Nothing else depends on a session starting. |
 | Callers that install `tj` differently | CI's native jobs install a wheel, so they get the notice and no update. The `verify_native_*` scripts find `tj` on `PATH`, which on a developer's machine can be the real tracking install. They will refuse one, so a scratch run can't update the real install. |
 | An agent's `tj handoff` builds inside its command | The agent's tool shows the build and may hit its own time limit. A killed update starts nothing, and the next command retries it. |
 | Sessions already open see the new build | Their own Python process keeps the old code, but helpers they start afterwards, such as `tj-listener register`, run the new build. A changed argument fails with an error and writes no data; restarting the session fixes it. The runtime's protocol number in [step 2f](../architecture/README.md#step-2f-tokio-and-the-runtime) ends this. |
-| A PR listener on the old build reads a migrated database | `serve` hands over within a second of the file being replaced ([section 3](#3-the-plan)). The new build migrates on its first open, under the store's upgrade lock. |
+| A PR listener on the old build reads a migrated database | `serve` hands over once its current round and any delivery in progress finish ([section 3](#3-the-plan)). The new build migrates on its first open, under the store's upgrade lock. |
+| A development build restarts the listener against real data | Only the update asks `serve` to hand over, so a contributor's install over the real one changes nothing until a command runs it, as today |
 | An install interrupted part-way | uv builds first and installs in under a second, so only an interrupt in that second can leave a half-written install. Then `tj` may not start at all, and `uv tool install --force git+https://github.com/tjentic/tjentic.git@main` repairs it. Not verified: whether uv's install is atomic. |
 | A new build damages the data | The copy from [D7](#4-decisions) is taken before uv runs, and the store's own `.vN.bak` copy before any schema upgrade. Pruning keeps three and never touches a `.vN.bak`. |
 | Updating again and again | Each round needs a new merge during the build. The check after uv ([section 3](#3-the-plan), step 8) refuses an update that installs nothing new, so a stale uv cache can't loop. |
@@ -333,7 +344,10 @@ The tests mirror the modules: `tests/update/test_installation.py`, `test_git.py`
 | Not a uv tool | A Git install with no receipt, behind its source, refuses with the install command | `test_check.py::test_install_without_receipt_refuses` |
 | Windows | On Windows CI, a behind install refuses with the command, and uv never runs | `test_check.py::test_windows_refuses_with_the_command` |
 | Which commands check | Every command in [2.1](#21-commands-that-check-first) marked "yes", given a behind install, reaches uv before its own work. Every one marked "no" never reads the source. | `test_cli.py::test_session_commands_check_for_updates` |
-| Hand-over | A `serve` started from a copy of `tj-listener`, with a wait pending, exits within two seconds of the copy being replaced by another file, and a `serve` from the new file holds `pr-listener.lock` | `dispatch.rs::serve_hands_over_when_its_program_is_replaced` |
+| Hand-over | A sleeping `serve`, started from a copy of `tj-listener` with a wait pending, exits within two seconds of a new file replacing the copy and a hand-over request appearing. A `serve` from the new file then holds `pr-listener.lock`. | `dispatch.rs::serve_hands_over_when_asked` |
+| No request, no hand-over | Replacing the copy without a request leaves the first `serve` running; a request older than its start is deleted and ignored | `dispatch.rs::serve_stays_without_a_request` |
+| The update asks | After an update with `pr-listener.lock` held by another process, `pr-listener.handover` exists; with the lock free, it doesn't | `test_check.py::test_update_asks_a_running_listener_to_hand_over` |
+| Refusal inside a session | With a session's variable set, a failed build's refusal tells the agent to report it and names neither the clients nor the pinned install | `test_check.py::test_refusal_in_a_session_names_no_workaround` |
 | Scripts refuse a tracking `tj` | `verify_native_startup.py` and its siblings stop with an error when the `tj` on `PATH` is a Git install that follows a branch | By hand, recorded in the pull request: the scripts aren't importable from the tests |
 | Installed, end to end | On Linux, with scratch `HOME`, `XDG_*`, `UV_TOOL_DIR` and `UV_TOOL_BIN_DIR`: a real `uv tool install` from a local clone at A, then a commit B on its `main`. The installed `tj claude`, with a stand-in `claude` on `PATH`, builds and installs B, copies the database and starts the stand-in from build B. | `scripts/verify_self_update.py`, run by hand and recorded in the pull request |
 
@@ -353,7 +367,7 @@ Without the change, every automated case fails on `main` today: the command star
 
 **Rollback.**
 
-1. Close every `tj` tab. Check that no `tj-listener` remains: `serve` runs in its own process group, and `pgrep -f tj-listener` lists it.
+1. Close every `tj` tab. `serve` runs in its own process group, so it outlives them: stop it with `pkill -f 'tj-listener.*serve'`, and check that `pgrep -f tj-listener` lists nothing.
 2. Install the earlier build pinned to its commit: `uv tool install --force 'git+https://github.com/tjentic/tjentic.git@<commit>'`.
 3. Delete `workflows.sqlite3-journal` if there is one, so SQLite can't apply it to the restored file. Copy the newest `workflows.sqlite3.<time>.<commit>.bak` for that commit over `workflows.sqlite3`.
 4. The pinned build starts with its notice and isn't updated. To follow `main` again, install from `@main`.
@@ -377,6 +391,7 @@ Given up on rollback: anything written to the database after the copy, such as n
 | --- | --- | --- |
 | This design | This page's pull request, `Refs #61` | Proposed; waits for Tommy, including D4 |
 | The check, the copy, the hand-over, the scripts' refusal, the install guide and the tests in [section 7](#7-the-tests) | One pull request, `Closes #61` | Not started; waits for this design to be accepted |
+| If D4 stays "refuse": narrow step 2h's "Offline start" case in the [core design](../architecture/README.md#step-2h-http-on-tokio-the-marketplace-at-launch-and-plugin-revisions) | The build's pull request | Waits for Tommy's choice |
 | The first install of a build with the check | None: step 2 of [running it](#8-running-it) | Waits for #42 |
 
 ---
@@ -388,10 +403,10 @@ The answers to the [Python design checklist](https://github.com/tjentic/python-s
 | Decision | Answer |
 | --- | --- |
 | Distribution | The existing `tjentic` distribution |
-| Modules | A new package, `tjentic.update`, whose `__init__.py` only re-exports. `installation` holds how this `tj` was installed and from which commit. `git` is the `git ls-remote` adapter, `uv` the `uv tool upgrade` adapter, and `check` the check and the replacing of the process. `tjentic.workflows.store` gains the database copy, `tjentic.folders` gains `cache`, and `tjentic.locking` gains a blocking `wait`. No catch-all module. |
+| Modules | A new package, `tjentic.update`, whose `__init__.py` only re-exports. `installation` holds how this `tj` was installed and from which commit. `git` is the `git ls-remote` adapter, `uv` the `uv tool upgrade` adapter, and `check` the check and the replacing of the process. `tjentic.workflows.store` gains the database copy, `tjentic.listener` gains `request_handover`, `tjentic.folders` gains `cache`, and `tjentic.locking` gains a blocking `wait`. No catch-all module. |
 | Public API | `tjentic.update` re-exports `require_current`, `Installation`, `Origin` and `Source`. `installation`: `Installation`, `Origin`, `Source`. `git`: `head`, `SourceError`. `uv`: `upgrade`, `BuildError`. `check`: `require_current`, `UpdateError`. Anything else is underscored. |
 | Entry point and I/O | `tjentic.cli.main` reads `os.environ`, the arguments, the clock and the install (through `importlib.metadata` and `sysconfig`), and passes them to `require_current` with `os.execv`. `main` takes `installation` and `replace` as keyword arguments, as it takes `codex_command`. Nothing below reads the process. Importing a module does no I/O. |
-| Dependency direction | `cli` → `update.check` → `update.git`, `update.uv`, `update.installation`, `workflows.store`, `folders`, `locking` → `errors`. Each error is defined in the module that raises it and rooted at `TjenticError`, so no module imports one above it. |
+| Dependency direction | `cli` → `update.check` → `update.git`, `update.uv`, `update.installation`, `workflows.store`, `listener`, `folders`, `locking` → `errors`. Each error is defined in the module that raises it and rooted at `TjenticError`, so no module imports one above it. |
 | Records and values | `Installation`, frozen: origin, commit, source, environment folder and scripts folder. `Installation.read(distribution, scripts)` checks that a Git origin has a 40-character commit and a URL. `Source`, frozen: URL and revision, which is `HEAD` when none was recorded. |
 | Closed choices | `Origin`: `TRACKING`, `PINNED`, `EDITABLE`, `FOLDER` and `UNRECORDED`. Each member carries whether it is checked, and its notice if any. |
 | Dispatch | None beyond `Origin`'s data. The gated commands are one set in `cli`. |
@@ -410,14 +425,14 @@ The [Rust design checklist](https://github.com/tjentic/rust-standards/blob/263f0
 
 | Decision | Answer |
 | --- | --- |
-| Crates, modules, visibility | The existing `tj` crate. A private `Program` type in `cli.rs` beside `serve`: the path the process was started from and that file's identity. No new module, nothing exported. |
-| Wiring and names | `serve` reads its program's path and identity once, when it starts. `Program::is_replaced` compares the identity now. The name says what it is; there's no category word. |
+| Crates, modules, visibility | The existing `tj` crate. A private `HandOver` type in `cli.rs` beside `serve`: the request file's path, the path `serve` started from and its start time. No new module, nothing exported. |
+| Wiring and names | `serve` reads `std::env::current_exe()` and the time once, when it starts, and spawns its successor from that recorded path. It can't use `start()`, whose `current_exe()` ends in " (deleted)" on Linux once the file is replaced. The name says what it is; there's no category word. |
 | Values, entities, aggregates, state, events | None |
-| Behaviour | `Program::current()` and `program.is_replaced()` |
-| Ports, wire and row types, storage | None. `file-id` is read directly, as the core design already chose for the runtime. The store is unchanged. |
-| Error enums | Reading the path or identity at start-up fails `serve` through its existing `anyhow` result. A missing file afterwards, as during uv's swap, counts as not yet replaced, and the next second checks again. |
+| Behaviour | `HandOver::new(state)` and `hand_over.is_requested()`, which deletes a stale request |
+| Ports, wire and row types, storage | None. The store is unchanged. |
+| Error enums | Reading the path at start-up fails `serve` through its existing `anyhow` result. A request that can't be read or deleted is logged to `pr-listener.log` and checked again a second later. |
 | Panics | None |
-| Crates compared | `file-id` 0.2.3, already a dependency and [compared in the core design](../architecture/README.md#26-design-checklist-for-steps-2-and-3). No new crate. |
+| Crates compared | None needed: the standard library reads a file's modification time. `file-id` stays unused here. |
 | Tests | The hand-over case in [section 7](#7-the-tests), in `tests/it/dispatch.rs`, with real processes and the existing fake `gh` |
 | Toolchain | No change, and no `unsafe` |
 
@@ -433,6 +448,7 @@ Status: proposed, 1 Dec 2026. D4 waits for Tommy's choice.
 | Date | Change |
 | --- | --- |
 | 1 Dec 2026 | Proposed |
+| 1 Dec 2026 | Revised after the review's second pass: the PR listener hands over only when the update asks, so a development build installed by hand can't restart it against real data; inside a session, a refusal tells the agent to report it instead of naming workarounds; D5 states the remaining PyPI exposure accurately and why build constraints don't fit; SSH batch mode only when no SSH command is set, and the same for uv; rollback says how to stop the listener; a delivery row for narrowing step 2h. |
 | 1 Dec 2026 | Revised after an independent review: `--reinstall-package` instead of `--reinstall`, so updates don't re-resolve the build backends; refusals name the pinned install and the clients run on their own; the lock moved to the install, and the copy follows the state folder `cli` uses; D4 marked undecided over its conflict with step 2h; the PR listener now hands over instead of being left to step 2f; `cli.main` takes the install, so tests don't patch internals; errors defined where raised, with no cycle; copies named by time; rollback stops the listener and the journal; options added to D8, D10 to D12; the `verify_native_*` scripts refuse a tracking install. |
 
 </details>
@@ -449,6 +465,6 @@ Not verified: uv replacing a running `tj` on Windows, and whether uv's install s
 | Install record | `direct_url.json` in the installed distribution's metadata, as [PEP 610](https://peps.python.org/pep-0610/) defines it |
 | Tracking install | An install from Git that follows a branch or tag |
 | Pinned install | An install from Git at one commit |
-| Hand-over | The PR listener's `serve` starting the new build in its place once its program file is replaced |
+| Hand-over | The PR listener's `serve` starting the new build in its place when the update asks it to |
 
 Sources, read 1 Dec 2026: [#61](https://github.com/tjentic/tjentic/issues/61), [#42](https://github.com/tjentic/tjentic/issues/42), the [plan](../../plans/migration/PLAN.md), the [core design](../architecture/README.md), [`AGENTS.md`](../../AGENTS.md), `src/tjentic/cli.py`, `src/tjentic/folders.py`, `src/tjentic/locking.py`, `src/tjentic/listener.py`, `src/tjentic/workflows/handoff.py`, `src/tjentic/workflows/runner.py`, `tj/src/sqlite.rs`, `tj/src/cli.rs`, `tj/tests/it/dispatch.rs`, `.github/workflows/`, [PEP 610](https://peps.python.org/pep-0610/), `uv tool upgrade --help` (uv 0.13.10), and the install record of the installed `tj`.

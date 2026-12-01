@@ -1,9 +1,16 @@
 name: Require item
 
-# Call it from a `pull_request` workflow with the types opened, edited, reopened and synchronize,
-# granting contents, issues and pull-requests read. It does nothing unless the project's
-# `.tjentic/config.toml` sets `items = "required"`. The caller sets `concurrency:`: a group here
-# would take the caller's workflow name and cancel the caller's own run.
+# Call it from a `pull_request_target` workflow with the types opened, edited, reopened and
+# synchronize, granting contents, issues and pull-requests read. Under that trigger both files run
+# from the base branch, so a pull request cannot edit the check that judges it.
+#
+# It does nothing unless `.tjentic/config.toml` sets `items = "required"`, at the base branch's tip
+# or at the pull request's head. Then the description must link an issue in a GitHub repository
+# that `.tjentic/tracker.toml` selects, or in this repository when there is no tracker file.
+# It supports GitHub issues only: a project that selects only Azure Boards fails.
+#
+# The caller sets `concurrency:`: a group here would take the caller's workflow name and cancel
+# the caller's own run.
 on:
   workflow_call:
 
@@ -20,7 +27,7 @@ jobs:
       issues: read
       pull-requests: read
     steps:
-      # Reads the description from the API, not the event, so a re-run sees the latest edit.
+      # Reads everything through the API at run time, so a re-run sees the latest description.
       - name: Check that the pull request links an issue when the project requires one
         env:
           GH_TOKEN: ${{ github.token }}
@@ -29,59 +36,91 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$NUMBER" ]; then
-            echo "::error::Call this workflow from a pull_request event."
+            echo "::error::Call this workflow from a pull_request_target event."
             exit 1
           fi
           pull=$(gh api "repos/$REPOSITORY/pulls/$NUMBER")
+          base=$(jq -r '.base.ref | @uri' <<<"$pull")
+          head=$(jq -r '.head.sha' <<<"$pull")
 
-          # `items` from .tjentic/config.toml at a commit: "optional" when the file or key is missing.
-          setting() {
+          # A file of this repository at a ref, or nothing when it is missing.
+          read_file() {
             local text
             if ! text=$(gh api -H "Accept: application/vnd.github.raw" \
-              "repos/$REPOSITORY/contents/.tjentic/config.toml?ref=$1" 2>"$RUNNER_TEMP/error"); then
+              "repos/$REPOSITORY/contents/$1?ref=$2" 2>"$RUNNER_TEMP/error"); then
               grep -q "HTTP 404" "$RUNNER_TEMP/error" || { cat "$RUNNER_TEMP/error" >&2; return 1; }
               text=""
             fi
-            printf '%s' "$text" | python3 -c \
-              'import sys, tomllib; print(tomllib.load(sys.stdin.buffer).get("items", "optional"))'
+            printf '%s' "$text"
           }
 
-          # The base or the head turning it on is enough, so a pull request cannot exempt itself.
-          required=false
-          for sha in $(jq -r '.base.sha, .head.sha' <<<"$pull"); do
-            value=$(setting "$sha")
-            case "$value" in
-              required) required=true ;;
-              optional) ;;
-              *)
-                echo "::error file=.tjentic/config.toml::items at $sha must be \"required\" or \"optional\"."
-                exit 1
-                ;;
-            esac
-          done
-          if [ "$required" = false ]; then
+          # `items` from config.toml text: "optional" when missing, "invalid" when unreadable.
+          items() {
+            python3 -c '
+          import sys, tomllib
+          try:
+              value = tomllib.loads(sys.stdin.read()).get("items", "optional")
+          except tomllib.TOMLDecodeError:
+              value = None
+          print(value if value in ("required", "optional") else "invalid")'
+          }
+
+          base_items=$(read_file .tjentic/config.toml "$base" | items)
+          head_items=$(read_file .tjentic/config.toml "$head" | items)
+          if [ "$head_items" = invalid ]; then
+            echo "::error file=.tjentic/config.toml::items must be \"required\" or \"optional\", in valid TOML."
+            exit 1
+          fi
+          if [ "$base_items" = invalid ]; then
+            echo "::warning file=.tjentic/config.toml::items on $base is not valid, so an item is required."
+            base_items=required
+          fi
+          if [ "$base_items" != required ] && [ "$head_items" != required ]; then
             echo "Not required: .tjentic/config.toml does not set items = \"required\"."
             exit 0
           fi
 
-          # Issue URLs, and `#N` or `owner/repo#N` where GitHub links them: not inside a word or
-          # an HTML comment, and not a heading anchor such as `#61-step`.
-          references=$(jq -r '.body // ""' <<<"$pull" \
-            | perl -0777 -ne 's/<!--.*?-->//gs; print "$&\n" while
-                m{https://github\.com/[\w.-]+/[\w.-]+/issues/\d+|(?<![\w/#&])(?:[\w.-]+/[\w.-]+)?#\d+(?![\w-])}g' \
-            | sed -E "s|^https://github\.com/([^/]+/[^/]+)/issues/|\1#|; s|^#|$REPOSITORY#|" \
-            | sort -u)
-          for reference in $references; do
-            if kind=$(gh api "repos/${reference%#*}/issues/${reference##*#}" \
-              --jq 'if .pull_request then "pull request" else "issue" end' 2>/dev/null); then
-              if [ "$kind" = issue ]; then
-                echo "Links issue $reference."
-                exit 0
-              fi
-              echo "$reference is a pull request, not an item."
-            else
-              echo "Cannot read $reference as an issue."
+          trackers=$(read_file .tjentic/tracker.toml "$base")
+          if [ -z "$trackers" ]; then
+            accepted=${REPOSITORY,,}
+          else
+            accepted=$(python3 -c '
+          import sys, tomllib
+          try:
+              trackers = tomllib.loads(sys.stdin.read()).get("trackers", {})
+          except tomllib.TOMLDecodeError as error:
+              sys.exit(f"::error file=.tjentic/tracker.toml::cannot parse it: {error}")
+          for tracker in trackers.values():
+              if isinstance(tracker, dict) and tracker.get("provider") == "github":
+                  print(str(tracker.get("repository", "")).lower())' <<<"$trackers")
+            if [ -z "$accepted" ]; then
+              echo "::error file=.tjentic/tracker.toml::This check supports GitHub issues only, and the project selects no GitHub tracker."
+              exit 1
             fi
+          fi
+
+          # GitHub renders each real reference as a link that says whether it is an issue or a
+          # pull request; code, comments and anchors are not rendered as links.
+          linked=$(gh api "repos/$REPOSITORY/issues/$NUMBER" \
+            -H "Accept: application/vnd.github.full+json" --jq '.body_html // ""' \
+            | python3 -c '
+          import sys
+          from html.parser import HTMLParser
+
+          class Issues(HTMLParser):
+              def handle_starttag(self, tag, attrs):
+                  link = dict(attrs)
+                  if tag == "a" and link.get("data-hovercard-type") == "issue":
+                      print(link.get("data-url") or "")
+
+          Issues().feed(sys.stdin.read())')
+          for url in $linked; do
+            issue_repository=$(sed -E 's|^https://github\.com/([^/]+/[^/]+)/issues/[0-9]+$|\1|' <<<"$url")
+            if grep -qxF "${issue_repository,,}" <<<"$accepted"; then
+              echo "Links issue $url."
+              exit 0
+            fi
+            echo "$url is not in a tracker this project selects."
           done
-          echo "::error::This pull request links no issue. Add \"Closes #N\" to its description for the issue it finishes, or \"Refs #N\" for one it advances. Saving the description runs this check again."
+          echo "::error::This pull request links no issue in $(paste -sd ' ' <<<"$accepted"). Add \"Closes #N\" to its description for the issue it finishes, or \"Refs #N\" for one it advances (OWNER/REPO#N for another repository). Saving the description runs this check again."
           exit 1

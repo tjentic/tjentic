@@ -331,6 +331,10 @@ impl Versions {
         }
     }
 
+    pub(crate) fn unread(&self) -> &[Location] {
+        &self.unread
+    }
+
     /// The file that would have to enable `plugin` for this client to load it: the checkout's,
     /// or the default branch's where the checkout enables it only as the branch inherited it.
     fn file_lacking(&self, plugin: &Name) -> &Location {

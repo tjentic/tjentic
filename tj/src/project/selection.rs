@@ -84,6 +84,18 @@ pub enum ReadError {
     /// The files name plugins TJ refuses.
     #[error("cannot select this project's plugins")]
     Select(#[source] SelectError),
+    /// The files name plugins TJ refuses, and an old version of one could not be read, which
+    /// may be why.
+    #[error(
+        "cannot select this project's plugins (could not read {location}, where this branch left the default branch, so what the checkout enables there counts as the branch's own)"
+    )]
+    SelectPastUnread {
+        /// The first file that could not be read.
+        location: Location,
+        /// What is refused.
+        #[source]
+        source: Box<SelectError>,
+    },
 }
 
 /// Why a settings file's text lists no plugins.
@@ -253,8 +265,15 @@ impl Checkout {
         let claude = self.versions(&CLAUDE, default.as_ref(), &bases)?;
         let codex = self.versions(&CODEX, default.as_ref(), &bases)?;
         let personal = self.personal()?;
-        plugin::Selection::from_settings(&claude, &codex, personal.as_ref())
-            .map_err(ReadError::Select)
+        plugin::Selection::from_settings(&claude, &codex, personal.as_ref()).map_err(|source| {
+            match claude.unread().iter().chain(codex.unread()).next() {
+                Some(location) => ReadError::SelectPastUnread {
+                    location: location.clone(),
+                    source: Box::new(source),
+                },
+                None => ReadError::Select(source),
+            }
+        })
     }
 
     fn versions(

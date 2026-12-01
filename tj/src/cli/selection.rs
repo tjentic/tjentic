@@ -30,8 +30,6 @@ impl Selection {
         let worktree = Worktree::discover(&directory)
             .with_context(|| format!("{} selects no plugins", directory.display()))?;
         let selection = Checkout::new(worktree).selection()?;
-        let marketplace = marketplace::Folder::new(&self.marketplace).read()?;
-        let plugins = marketplace.resolve(&selection)?;
         let unread = selection.unread().iter().map(|location| {
             format!(
                 "could not read {location}, where this branch left the default branch: it counts as enabling nothing there"
@@ -46,6 +44,8 @@ impl Selection {
             writeln!(std::io::stderr().lock(), "{}", note.for_terminal())
                 .context("cannot print a note")?;
         }
+        let marketplace = marketplace::Folder::new(&self.marketplace).read()?;
+        let plugins = marketplace.resolve(&selection)?;
         let printed = if plugins.is_empty() {
             "this project selects no plugins".to_owned()
         } else {

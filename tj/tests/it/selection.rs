@@ -845,10 +845,14 @@ fn a_committed_folder_link_that_leaves_the_repository_is_refused() {
 #[cfg(unix)]
 #[test]
 fn a_link_in_place_of_a_checkouts_settings_is_refused() {
-    for (link, target) in [
-        (".claude", "outside"),
-        (".claude/settings.json", "outside/settings.json"),
-        (".codex/config.toml", "missing"),
+    for (link, target, refused) in [
+        (".claude", "outside", ".claude/settings.json"),
+        (
+            ".claude/settings.json",
+            "outside/settings.json",
+            ".claude/settings.json",
+        ),
+        (".codex/config.toml", "missing", ".codex/config.toml"),
     ] {
         let profile = Profile::new();
         profile.path("outside/settings.json").put("{}");
@@ -860,7 +864,7 @@ fn a_link_in_place_of_a_checkouts_settings_is_refused() {
         let refusal = profile.refusal(&root);
 
         assert!(
-            refusal.contains("symbolic link") && refusal.contains(".c"),
+            refusal.contains(&format!("{refused} is reached through a symbolic link")),
             "{link:?}: {refusal}"
         );
     }

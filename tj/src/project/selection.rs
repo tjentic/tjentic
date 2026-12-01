@@ -290,7 +290,9 @@ impl Checkout {
         for commit in bases {
             match self.committed(file, commit, commit.as_str()) {
                 Ok(listing) => base.extend(listing.into_enabled()),
-                // A client loads nothing from such a file, and nothing can repair an old commit.
+                // Nothing can repair an old commit, so a version TJ can't read there counts as
+                // enabling nothing. All the checkout enables in that file then counts as the
+                // branch's own, even what a client read through a link at the time.
                 Err(
                     ReadError::Parse { location, .. }
                     | ReadError::Committed {

@@ -100,7 +100,7 @@ pub enum QueryError {
 
 /// Why the default branch cannot be told.
 #[derive(Debug, Error)]
-pub enum DefaultError {
+pub enum DefaultBranchError {
     /// The repository cannot be asked.
     #[error("cannot ask the repository about its remotes")]
     Query(#[source] QueryError),
@@ -294,27 +294,27 @@ impl Worktree {
     /// branch stands for it when it already contains it, as after a merge not yet pushed.
     /// Without such a remote it is the primary worktree's commit, and there is none before the
     /// first commit.
-    pub(crate) fn default_branch(&self) -> Result<Option<Branch>, DefaultError> {
+    pub(crate) fn default_branch(&self) -> Result<Option<Branch>, DefaultBranchError> {
         const PRIMARY: &str = "main-worktree/HEAD";
         let Some(RemoteHead { remote, target }) =
-            self.remote_head().map_err(DefaultError::Query)?
+            self.remote_head().map_err(DefaultBranchError::Query)?
         else {
-            let primary = self.commit(PRIMARY).map_err(DefaultError::Query)?;
+            let primary = self.commit(PRIMARY).map_err(DefaultBranchError::Query)?;
             return Ok(primary.map(|commit| Branch {
                 name: PRIMARY.to_owned(),
                 commit,
             }));
         };
-        let Some(commit) = self.commit(&target).map_err(DefaultError::Query)? else {
-            return Err(DefaultError::Dangling { remote, target });
+        let Some(commit) = self.commit(&target).map_err(DefaultBranchError::Query)? else {
+            return Err(DefaultBranchError::Dangling { remote, target });
         };
         if let Some(branch) = target.strip_prefix(&format!("refs/remotes/{remote}/"))
             && let Some(local) = self
                 .commit(&format!("refs/heads/{branch}"))
-                .map_err(DefaultError::Query)?
+                .map_err(DefaultBranchError::Query)?
             && self
                 .is_ancestor(&commit, &local)
-                .map_err(|source| DefaultError::Query(QueryError::Git(source)))?
+                .map_err(|source| DefaultBranchError::Query(QueryError::Git(source)))?
         {
             return Ok(Some(Branch {
                 name: branch.to_owned(),

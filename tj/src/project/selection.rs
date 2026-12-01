@@ -20,7 +20,7 @@ use crate::{
         forge::Oid,
         plugin::{self, Listing, Location, SelectError, Versions},
     },
-    worktree::{self, Branch, DefaultError, GitError, QueryError, Worktree},
+    worktree::{self, Branch, DefaultBranchError, GitError, QueryError, Worktree},
 };
 
 /// A worktree of a repository that selects plugins.
@@ -32,7 +32,7 @@ pub struct Checkout(Worktree);
 pub enum ReadError {
     /// The default branch cannot be told.
     #[error("cannot find the repository's default branch")]
-    DefaultBranch(#[source] DefaultError),
+    DefaultBranch(#[source] DefaultBranchError),
     /// The point where the checked-out branch left the default branch cannot be told.
     #[error("cannot find where this branch left {branch}")]
     MergeBase {
@@ -89,7 +89,7 @@ pub enum ReadError {
     #[error(
         "cannot select this project's plugins (could not read {location}, where this branch left the default branch, so what the checkout enables there counts as the branch's own)"
     )]
-    SelectPastUnread {
+    SelectWithUnread {
         /// The first file that could not be read.
         location: Location,
         /// What is refused.
@@ -267,7 +267,7 @@ impl Checkout {
         let personal = self.personal()?;
         plugin::Selection::from_settings(&claude, &codex, personal.as_ref()).map_err(|source| {
             match claude.unread().iter().chain(codex.unread()).next() {
-                Some(location) => ReadError::SelectPastUnread {
+                Some(location) => ReadError::SelectWithUnread {
                     location: location.clone(),
                     source: Box::new(source),
                 },

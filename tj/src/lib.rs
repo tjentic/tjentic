@@ -20,6 +20,8 @@ pub mod marketplace;
 pub mod processes;
 /// What a project selects in its own files: its plugins, and the trackers for new items.
 pub mod project;
+/// Each plugin revision's tree on disk.
+pub mod revisions;
 /// The SQLite repository shared with managed terminal sessions.
 pub mod sqlite;
 /// A project's registered Git worktrees.

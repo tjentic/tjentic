@@ -137,7 +137,7 @@ Tommy hasn't read [PR #39](https://github.com/tjentic/tjentic/pull/39)'s changes
 | The design didn't name `revisions::ErrorExt` | Named in the design's behaviour row |
 | A link put in place between the check and the read is followed | Not changed: only someone who can already write TJ's trees can do it, and they can already put any text in them |
 
-The review of the fixes, `3a84b19..47825c6`, at medium effort, found these, each fixed with a test that fails without the fix:
+The review of the fixes, `3a84b19..47825c6`, at medium effort, found these. The three code fixes each have a test that fails without them; the other two corrected the documents' wording:
 
 | Finding | Fixed |
 | --- | --- |
@@ -146,6 +146,13 @@ The review of the fixes, `3a84b19..47825c6`, at medium effort, found these, each
 | The plan said the review resolver refuses a link at a plugin's folder | It doesn't for Claude, so the design says TJ is stricter: the folder of trees is TJ's own |
 | The documents said any NUL byte is refused | Only one after the frontmatter is, as in the resolver; the documents say so |
 | One error variant covered both empty text and a NUL byte | Split into `Empty` and `NulByte` |
+
+The review of `47825c6..df4e9e7` found no defect. It raised five small points, and all five are fixed:
+
+- A convention given twice within one revision keeps its first text again, with a test.
+- `ConventionsError` is an enum, as the Rust standards ask, so a caller can read the two revisions.
+- The plan no longer claims tests for the two wording fixes.
+- The test for no text is split from the test for a NUL byte.
 
 | Open decision, from [PR #143](https://github.com/tjentic/tjentic/pull/143) | Today | Recommendation |
 | --- | --- | --- |

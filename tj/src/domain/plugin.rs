@@ -45,7 +45,7 @@ pub enum NameError {
 
 impl Name {
     /// Accept a name as the marketplace lists it, such as `rust`.
-    pub(crate) fn parse(name: &str) -> Result<Self, NameError> {
+    pub fn parse(name: &str) -> Result<Self, NameError> {
         if name.is_empty() {
             Err(NameError::Empty)
         } else if name
@@ -102,7 +102,7 @@ pub struct PinError {
 impl Pin {
     /// Accept a full 40-digit commit. [`Oid`] also accepts the 64 digits of a SHA-256 name,
     /// which the clients don't take as a marketplace pin.
-    pub(crate) fn parse(text: &str) -> Result<Self, PinError> {
+    pub fn parse(text: &str) -> Result<Self, PinError> {
         Oid::parse(text)
             .ok()
             .filter(|commit| commit.as_str().len() == 40)
@@ -115,6 +115,34 @@ impl Pin {
     /// The pinned commit.
     pub fn commit(&self) -> &Oid {
         &self.0
+    }
+}
+
+/// A plugin at the commit the marketplace pins it to: what one tree on disk holds.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Revision {
+    plugin: Name,
+    pin: Pin,
+}
+
+impl Revision {
+    /// The revision of `plugin` that `pin` names.
+    pub fn new(plugin: Name, pin: Pin) -> Self {
+        Self { plugin, pin }
+    }
+
+    pub(crate) fn plugin(&self) -> &Name {
+        &self.plugin
+    }
+
+    pub(crate) fn pin(&self) -> &Pin {
+        &self.pin
+    }
+}
+
+impl fmt::Display for Revision {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} at {}", self.plugin, self.pin.commit().as_str())
     }
 }
 
@@ -640,6 +668,13 @@ mod tests {
         ] {
             assert_eq!(Pin::parse(&text), Err(PinError { text }));
         }
+    }
+
+    #[test]
+    fn a_revision_names_its_plugin_and_whole_commit() {
+        let revision = Revision::new(name("rust"), Pin::parse(&"A".repeat(40)).unwrap());
+
+        assert_eq!(revision.to_string(), format!("rust at {PIN}"));
     }
 
     #[test]

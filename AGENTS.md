@@ -2,7 +2,9 @@
 
 Keep shared contributor instructions here. The root `CLAUDE.md` imports this file with `@AGENTS.md`.
 
-Read the [vision](docs/vision/README.md) first. It says what TJentic is, who it's for, who owns what and what TJ never does.
+Read the [vision](designs/vision.md) first. It says what TJentic is, who it's for, who owns what and what TJ never does.
+
+Designs live in `designs/<change>.md` and never under `docs/`, which says how TJ works now (`dev:design`). The docs check enforces this in CI.
 
 ## Principles
 
@@ -13,7 +15,7 @@ These come from the maintainer and govern every change. Where TJentic doesn't me
 - **Full control over both clients.** That is why sessions start with `tj claude` and `tj codex` rather than the clients' own commands. Claude's interactive terminal accepts no outside control, so TJentic drives Claude programmatically and draws the conversation itself.
 - **Nothing is kept current by hand.** One marketplace holds every plugin pin. TJentic keeps those pins up to date and reloads plugins in running sessions whenever it needs to. Nobody edits a pin by hand. Until TJentic opens pin pull requests itself, Renovate moves them, about every four hours, and the [plan](plans/migration/PLAN.md) records that gap.
 - **TJentic requires the lane for delegated work and chooses the model and effort.** The agent states each delegation's lane and its reason, and TJentic turns the lane into a model and effort and refuses a delegation that has no lane, so no agent picks a model. Until TJentic's Claude driver does this ([plan](plans/migration/PLAN.md#full-control-of-claude-and-codex), step 2), run the `agent:lanes` skill before every delegation and pass the model and effort it gives. Source: Tommy, 2026-11-30. The Rust core under `tj/` is critical code, built to the selected standards and the plan by a capable model: a change to its structure, adding, removing, renaming, moving or reshaping a module, type, error or public interface, is L3 or a more capable lane unless the design or task already decides each part of it, its shape and where it lives (Tommy, 2026-12-01).
-- **Agents merge their own pull requests** once the required checks pass. This is the repository's grant of merge authority. TJentic builds its merge tool and `tj approve` in step 3 of the [core design](docs/architecture/README.md#63-step-3-codex-driver-and-relay), and this line stays until the tool ships (Tommy, 2026-11-30).
+- **Agents merge their own pull requests** once the required checks pass. This is the repository's grant of merge authority. TJentic builds its merge tool and `tj approve` in step 3 of the [core design](designs/core.md#63-step-3-codex-driver-and-relay), and this line stays until the tool ships (Tommy, 2026-11-30).
 - **Standards hold conventions and tasks; TJentic holds the harness.** Anything that changes or enhances how the agent runs is part of TJentic: you get it by using TJ, and without TJ you don't. Examples: stopping processes, reloading plugins, choosing lanes, merging, moving pins. A standards plugin holds conventions, the rules work follows, and tasks, procedures such as review or design. Deterministic work is TJentic's code, not a skill: a rule asking agents to do a deterministic step correctly is a TJentic gap. Source: Tommy, 2026-11-30.
 
 Source: Tommy, 2026-11-29, except where a principle gives its own.

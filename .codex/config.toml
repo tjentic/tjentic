@@ -29,3 +29,6 @@ enabled = true
 
 [plugins."learning@tjentic"]
 enabled = true
+
+[plugins."personal@tjentic"]
+enabled = true

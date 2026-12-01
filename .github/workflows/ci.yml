@@ -59,3 +59,7 @@ jobs:
           manifest=https://raw.githubusercontent.com/tjentic/marketplace/main/.claude-plugin/marketplace.json
           source_spec=$(curl --fail --silent --show-error --location --retry 3 "$manifest" | jq -er '.plugins[] | select(.name == "python") | .source | .url + "@" + .sha')
           uv tool run --isolated --python 3.14 --from "git+${source_spec}" check-python-standards --root .
+      - name: Check the documentation against the documentation standards
+        if: runner.os == 'Linux'
+        run: |
+          uv tool run --from "git+https://github.com/tjentic/documentation-standards.git@9be78011085c20c562461abf14b3c12cd3787a8c#subdirectory=packages/check-docs" check-docs --root .

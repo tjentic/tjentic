@@ -136,8 +136,11 @@ pub enum FileError {
     },
     /// The path holds something other than a file, or passes through a symbolic link or a
     /// submodule.
-    #[error("it is not a regular file there")]
-    NotRegular,
+    #[error("{at} is a link or a submodule there, or the wrong kind of entry")]
+    NotRegular {
+        /// The file, or the folder above it that is in the way.
+        at: String,
+    },
 }
 
 /// A Git command that has run.
@@ -381,7 +384,9 @@ impl Worktree {
             for (end, _) in file.match_indices('/') {
                 let above = self.entry_at(commit, &file[..end]).map_err(unread)?;
                 if !above.is_empty() && !above.starts_with("040000 tree ") {
-                    return Err(FileError::NotRegular);
+                    return Err(FileError::NotRegular {
+                        at: file[..end].to_owned(),
+                    });
                 }
             }
             return Ok(None);
@@ -390,7 +395,9 @@ impl Worktree {
         let (Some("100644" | "100755"), Some("blob"), Some(object)) =
             (fields.next(), fields.next(), fields.next())
         else {
-            return Err(FileError::NotRegular);
+            return Err(FileError::NotRegular {
+                at: file.to_owned(),
+            });
         };
         self.git(&["cat-file", "blob", object])
             .and_then(Answer::printed)

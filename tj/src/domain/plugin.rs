@@ -331,8 +331,19 @@ impl Versions {
         }
     }
 
-    pub(crate) fn unread(&self) -> &[Location] {
-        &self.unread
+    /// The versions of this file that could not be read, when `error` is about an entry of
+    /// the checkout's file. They may be why TJ counted that entry as the branch's own.
+    pub(crate) fn unread_behind(&self, error: &SelectError) -> &[Location] {
+        let (SelectError::Name { location, .. }
+        | SelectError::Differ {
+            present_in: location,
+            ..
+        }) = error;
+        if *location == self.checkout.location {
+            &self.unread
+        } else {
+            &[]
+        }
     }
 
     /// The file that would have to enable `plugin` for this client to load it: the checkout's,

@@ -647,6 +647,8 @@ fn a_refusal_after_an_unreadable_old_file_names_that_file() {
         ),
         // Both add a plugin that the marketplace doesn't list.
         ("dev@tjentic", "gone@tjentic", "no plugin gone"),
+        // Only Claude counts a plugin of another marketplace as the branch's own.
+        ("x@other", "x@other", "invalid plugin in"),
     ] {
         let profile = Profile::new();
         let main = profile.repository("project");
@@ -672,36 +674,42 @@ fn a_refusal_after_an_unreadable_old_file_names_that_file() {
 }
 
 #[test]
-fn a_difference_names_every_unreadable_old_file_and_other_refusals_none() {
+fn a_refusal_names_an_unreadable_old_file_only_where_it_could_be_the_cause() {
     let profile = Profile::new();
     let main = profile.repository("project");
-    main.join(".claude").join("settings.json").put("{");
+    main.enable_claude(&["rust@tjentic"]);
     main.join(".codex").join("config.toml").put("[");
     profile.commit(&main);
     let old = profile.worktree(&main, "old");
     main.enable(&["rust@tjentic"]);
     profile.commit(&main);
+
+    // Counting more Codex plugins as the branch's own can't make Codex lack one.
+    old.enable_claude(&["rust@tjentic", "dev@tjentic"]);
+    old.enable_codex(&["rust@tjentic"]);
+    let refusal = profile.refusal(&old);
+    assert!(
+        refusal.contains("dev@tjentic is enabled in") && !refusal.contains("could not read"),
+        "{refusal}"
+    );
+
+    // It can make Claude lack one.
     old.enable_claude(&["rust@tjentic"]);
     old.enable_codex(&["rust@tjentic", "dev@tjentic"]);
-
     let refusal = profile.refusal(&old);
+    assert!(
+        refusal.contains("dev@tjentic is enabled in")
+            && refusal.contains("could not read .codex/config.toml at "),
+        "{refusal}"
+    );
 
-    for part in [
-        "dev@tjentic is enabled in",
-        ".claude/settings.json at ",
-        ".codex/config.toml at ",
-    ] {
-        assert!(refusal.contains(part), "{part}: {refusal}");
-    }
-
+    // The personal layer's mistakes have nothing to do with it.
     old.enable(&["rust@tjentic"]);
     main.join(".git")
         .join("tjentic")
         .join("config.toml")
         .put("plugins = [\"rust\"]\n");
-
     let refusal = profile.refusal(&old);
-
     assert!(
         refusal.contains("names no marketplace") && !refusal.contains("could not read"),
         "{refusal}"
@@ -813,63 +821,99 @@ fn a_committed_link_in_place_of_a_settings_file_is_refused() {
     fs::create_dir(root.join(".claude")).unwrap();
     std::os::unix::fs::symlink("../shared.json", root.join(".claude/settings.json")).unwrap();
     profile.commit(&root);
-
-    let refusal = profile.refusal(&root);
-
-    assert!(
-        refusal.contains("not a regular file") && refusal.contains(".claude/settings.json at"),
-        "{refusal}"
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn a_committed_link_in_place_of_a_settings_folder_is_not_read_as_no_file() {
-    let profile = Profile::new();
-    let main = profile.repository("project");
-    main.join("shared")
-        .join("settings.json")
-        .put(r#"{"enabledPlugins": {"rust@tjentic": true}}"#);
-    std::os::unix::fs::symlink("shared", main.join(".claude")).unwrap();
-    main.enable_codex(&["rust@tjentic"]);
-    profile.commit(&main);
-    let branch = profile.worktree(&main, "branch");
-    fs::remove_file(branch.join(".claude")).unwrap();
-    branch.enable_claude(&["rust@tjentic"]);
+    let branch = profile.worktree(&root, "branch");
+    fs::remove_file(branch.join(".claude/settings.json")).unwrap();
 
     let refusal = profile.refusal(&branch);
 
     assert!(
         refusal.contains(".claude/settings.json at main-worktree/HEAD")
-            && refusal.contains("not a regular file"),
+            && refusal.contains(".claude/settings.json is a link"),
         "{refusal}"
     );
 }
 
 #[cfg(unix)]
 #[test]
-fn a_link_in_place_of_a_checkouts_settings_is_refused() {
-    for (link, target, refused) in [
-        (".claude", "outside", ".claude/settings.json"),
-        (
-            ".claude/settings.json",
-            "outside/settings.json",
-            ".claude/settings.json",
-        ),
-        (".codex/config.toml", "missing", ".codex/config.toml"),
+fn a_committed_link_in_place_of_a_settings_folder_is_refused_whatever_is_behind_it() {
+    // Settings behind it, none, and a folder out of the repository.
+    for (target, file) in [
+        ("shared", "shared/settings.json"),
+        ("shared", "shared/skill"),
+        ("../outside", "elsewhere"),
+    ] {
+        let profile = Profile::new();
+        let main = profile.repository("project");
+        main.join(file).put("{}");
+        std::os::unix::fs::symlink(target, main.join(".claude")).unwrap();
+        profile.commit(&main);
+        let branch = profile.worktree(&main, "branch");
+        fs::remove_file(branch.join(".claude")).unwrap();
+
+        let refusal = profile.refusal(&branch);
+
+        assert!(
+            refusal.contains(".claude/settings.json at main-worktree/HEAD")
+                && refusal.contains(": .claude is a link"),
+            "{target}: {refusal}"
+        );
+    }
+}
+
+#[test]
+fn a_committed_submodule_in_place_of_a_settings_folder_is_refused() {
+    let profile = Profile::new();
+    let main = profile.repository("project");
+    profile.commit(&main);
+    let commit = profile.git(&main, &["rev-parse", "HEAD"]);
+    let entry = format!("160000,{},.claude", commit.trim_end());
+    profile.git(&main, &["update-index", "--add", "--cacheinfo", &entry]);
+    profile.git(&main, &["commit", "-q", "-m", "Add a submodule"]);
+    let branch = profile.worktree(&main, "branch");
+
+    let refusal = profile.refusal(&branch);
+
+    assert!(
+        refusal.contains(".claude/settings.json at main-worktree/HEAD")
+            && refusal.contains(": .claude is a link or a submodule"),
+        "{refusal}"
+    );
+}
+
+#[test]
+fn a_file_in_place_of_a_settings_folder_is_refused() {
+    // As a checkout without symbolic link support writes a link.
+    let profile = Profile::new();
+    let root = profile.repository("project");
+    root.join(".claude").put(".agents");
+
+    let refusal = profile.refusal(&root);
+
+    assert!(refusal.contains(".claude is not a folder"), "{refusal}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_place_of_a_checkouts_settings_is_refused_by_name() {
+    for (link, target) in [
+        (".claude", "outside"),
+        (".claude", "outside/empty"),
+        (".claude/settings.json", "outside/settings.json"),
+        (".codex/config.toml", "missing"),
     ] {
         let profile = Profile::new();
         profile.path("outside/settings.json").put("{}");
+        fs::create_dir(profile.path("outside/empty")).unwrap();
         let root = profile.repository("project");
-        let link = root.join(link);
-        fs::create_dir_all(link.parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink(profile.path(target), &link).unwrap();
+        let path = root.join(link);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(profile.path(target), &path).unwrap();
 
         let refusal = profile.refusal(&root);
 
         assert!(
-            refusal.contains(&format!("{refused} is reached through a symbolic link")),
-            "{link:?}: {refusal}"
+            refusal.contains(&format!("{link} is a symbolic link")),
+            "{target}: {refusal}"
         );
     }
 }

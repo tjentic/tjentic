@@ -65,11 +65,17 @@ pub enum ReadError {
     },
     /// A client's settings file, or its folder, is a symbolic link in the checkout.
     #[error(
-        "{} is reached through a symbolic link: the repository must hold the file itself",
+        "{} is a symbolic link: the repository must hold the file or folder itself",
         .path.display()
     )]
     Linked {
-        /// The file.
+        /// The link.
+        path: PathBuf,
+    },
+    /// Something other than a folder is where a client's settings folder belongs.
+    #[error("{} is not a folder: the repository must hold a folder there", .path.display())]
+    NotFolder {
+        /// The path.
         path: PathBuf,
     },
     /// A settings file does not list plugins in the expected shape.
@@ -84,15 +90,14 @@ pub enum ReadError {
     /// The files name plugins TJ refuses.
     #[error("cannot select this project's plugins")]
     Select(#[source] SelectError),
-    /// The clients differ, and old versions of their files could not be read, which may be
-    /// why.
+    /// An entry is refused, and old versions of its file could not be read, which may be why.
     #[error(
         "cannot select this project's plugins (could not read {unread}, where this branch left the default branch, so what the checkout enables there counts as the branch's own)"
     )]
     SelectWithUnread {
         /// The files that could not be read, joined by `and`.
         unread: String,
-        /// How the clients differ.
+        /// What is refused.
         #[source]
         source: Box<SelectError>,
     },
@@ -266,14 +271,12 @@ impl Checkout {
         let codex = self.versions(&CODEX, default.as_ref(), &bases)?;
         let personal = self.personal()?;
         plugin::Selection::from_settings(&claude, &codex, personal.as_ref()).map_err(|source| {
-            let unread: Vec<String> = claude
-                .unread()
-                .iter()
-                .chain(codex.unread())
+            let unread: Vec<String> = [&claude, &codex]
+                .into_iter()
+                .flat_map(|versions| versions.unread_behind(&source))
                 .map(Location::to_string)
                 .collect();
-            // Counting inherited plugins as the branch's own can only make the clients differ.
-            if unread.is_empty() || !matches!(source, SelectError::Differ { .. }) {
+            if unread.is_empty() {
                 ReadError::Select(source)
             } else {
                 ReadError::SelectWithUnread {
@@ -305,7 +308,7 @@ impl Checkout {
                     ReadError::Parse { location, .. }
                     | ReadError::Committed {
                         location,
-                        source: worktree::FileError::NotRegular,
+                        source: worktree::FileError::NotRegular { .. },
                     },
                 ) => unread.push(location),
                 Err(error) => return Err(error),
@@ -315,8 +318,13 @@ impl Checkout {
         let path = folder.join(file.name);
         // A link would be read here, perhaps from outside the repository, and refused once
         // committed.
-        if folder.is_symlink() || path.is_symlink() {
-            return Err(ReadError::Linked { path });
+        if let Some(link) = [&folder, &path].into_iter().find(|path| path.is_symlink()) {
+            return Err(ReadError::Linked { path: link.clone() });
+        }
+        // A checkout without symbolic link support writes a link as a file, under which
+        // Windows reports no settings file rather than an error.
+        if folder.exists() && !folder.is_dir() {
+            return Err(ReadError::NotFolder { path: folder });
         }
         let text = path
             .read_if_present()

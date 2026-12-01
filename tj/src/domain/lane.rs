@@ -38,7 +38,7 @@ pub struct ParseError {
 impl Lane {
     /// Accept a lane's exact name. Any other text is an error, never a default lane.
     /// Looked up in `strum`'s list, because its `EnumString` would add a public `FromStr` and
-    /// `TryFrom<&str>` returning its own error, a second way to build the value.
+    /// `TryFrom<&str>` that no caller needs.
     pub(crate) fn parse(name: &str) -> Result<Self, ParseError> {
         Self::VARIANTS
             .iter()
@@ -135,7 +135,7 @@ pub enum OverrideError {
         #[source]
         source: FamilyError,
     },
-    /// The effort is not an effort.
+    /// The effort is empty or not a lowercase word.
     #[error("cannot override the effort of {client} lane {lane}")]
     Effort {
         /// The client the override addresses.

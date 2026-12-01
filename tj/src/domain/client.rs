@@ -31,7 +31,7 @@ pub struct ParseError {
 impl Client {
     /// Accept a client's exact name. Any other text is an error, never a default client.
     /// Looked up in `strum`'s list, because its `EnumString` would add a public `FromStr` and
-    /// `TryFrom<&str>` returning its own error, a second way to build the value.
+    /// `TryFrom<&str>` that no caller needs.
     pub(crate) fn parse(name: &str) -> Result<Self, ParseError> {
         Self::VARIANTS
             .iter()
@@ -106,8 +106,8 @@ pub struct FamilyError {
 
 impl Family {
     /// Accept the exact name of one of the client's families.
-    /// Looked up among them, because `strum`'s `EnumString` would add a public `FromStr` that
-    /// accepts any client's family.
+    /// Looked up among them, because `strum`'s `EnumString` would add a public `FromStr` and
+    /// `TryFrom<&str>` that no caller needs and that accept any client's family.
     pub(crate) fn parse(name: &str, client: Client) -> Result<Self, FamilyError> {
         client
             .families()

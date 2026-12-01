@@ -267,6 +267,29 @@ fn a_link_to_a_missing_target_on_the_way_to_the_file_is_refused_by_name() {
 
 #[cfg(unix)]
 #[test]
+fn a_link_to_a_missing_target_above_the_settings_folder_is_refused_by_name() {
+    let profile = Profile::new();
+    let link = profile.home.path().join("dotfiles");
+    std::os::unix::fs::symlink(profile.home.path().join("missing"), &link).unwrap();
+    let folder = link.join("config");
+
+    let output = profile.run(&folder);
+
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{error}");
+    assert!(output.stdout.is_empty(), "{error}");
+    assert!(
+        error.contains(&format!(
+            "cannot read {}: {} is a symbolic link to a missing target",
+            folder.join("tjentic").join("config.toml").display(),
+            link.display()
+        )),
+        "{error}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn a_linked_settings_folder_without_the_file_gives_the_defaults() {
     let profile = Profile::new();
     let target = profile.home.path().join("elsewhere");
@@ -292,10 +315,7 @@ fn control_characters_from_the_file_never_reach_the_terminal() {
 
         let error = String::from_utf8(output.stderr).unwrap();
         assert!(!output.status.success(), "{error}");
-        let path = file.display().to_string();
-        assert!(error.contains(&path), "{error}");
-        // Without the path, whose separators on Windows can look like escapes.
-        let error = error.replace(&path, "");
+        assert!(error.contains(&file.display().to_string()), "{error}");
         assert!(
             !error.chars().any(|c| c.is_control() && c != '\n'),
             "{error:?}"

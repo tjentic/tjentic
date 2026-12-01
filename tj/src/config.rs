@@ -35,7 +35,7 @@ pub enum LanesError {
         #[source]
         source: io::Error,
     },
-    /// The file, its `tjentic` folder or the settings folder is a symbolic link to nothing.
+    /// The file is missing because it or a folder above it is a symbolic link to nothing.
     #[error(
         "cannot read {}: {} is a symbolic link to a missing target",
         .path.display(),
@@ -154,8 +154,8 @@ impl File {
     }
 
     /// The default ladder with this file's overrides. A missing file gives the defaults, but a
-    /// symbolic link to a missing target in its place, or in place of its `tjentic` folder or the
-    /// settings folder, is refused.
+    /// symbolic link to a missing target in its place, or in place of any folder above it, is
+    /// refused.
     pub fn ladder(&self) -> Result<Ladder, LanesError> {
         let text = match fs::read_to_string(&self.0) {
             Ok(text) => text,
@@ -163,7 +163,6 @@ impl File {
                 return match self
                     .0
                     .ancestors()
-                    .take(3)
                     .find(|path| path.is_symlink() && !path.exists())
                 {
                     None => Ok(Ladder::default()),

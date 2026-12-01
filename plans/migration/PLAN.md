@@ -121,7 +121,7 @@ Tommy hasn't read [PR #39](https://github.com/tjentic/tjentic/pull/39)'s changes
 | Decided while building | Why |
 | --- | --- |
 | The `revisions` adapter starts in 2c, and `plugin::Revision` comes forward from 2h | Reading a tree is I/O, which `domain` doesn't do, and a tree on disk is one revision's |
-| `Conventions::new` takes `standards::Convention` values from any number of revisions, and its `Display` is the text: each convention inside `<convention name="<plugin>:<name>">` | The tag names each convention as both clients name the skill |
+| `Conventions::new` takes each revision with its `standards::Convention`s and refuses one plugin at two revisions, and its `Display` is the text: each convention inside `<convention name="<plugin>:<name>">` | The tag names each convention as both clients name the skill |
 | A convention's frontmatter is left out, by dev-standards' review resolver's line rule, written by hand | Neither client shows frontmatter to the model. The frontmatter crates aren't maintained or parse YAML the clients needn't accept. |
 | A symbolic link inside a tree is refused | Through it any file on the machine could go in front of the model, and the review resolver refuses one too |
 
@@ -130,12 +130,22 @@ Tommy hasn't read [PR #39](https://github.com/tjentic/tjentic/pull/39)'s changes
 | Finding | Fixed |
 | --- | --- |
 | A link in `skills/conventions/` to a stray file refused the whole revision | A link is refused only where a convention would be read through it |
-| A link at `<plugin>/` or `<commit>/` was followed | Refused, as the review resolver refuses a linked package |
-| `Conventions` could mix one plugin's conventions from two revisions | Each plugin keeps the revision its first convention comes from |
+| A link at `<plugin>/` or `<commit>/` was followed | Refused |
+| `Conventions` could mix one plugin's conventions from two revisions | Refused, as below |
 | A quote in a convention's folder name could end its tag | The name is escaped as an attribute, with `html-escape`, which TJ already uses |
-| A `SKILL.md` with no text, or a NUL byte, went through, where the review resolver refuses it | Refused as `NotText` |
+| A `SKILL.md` with no text, or a NUL byte, went through, where the review resolver refuses it | Refused, as below |
 | The design didn't name `revisions::ErrorExt` | Named in the design's behaviour row |
 | A link put in place between the check and the read is followed | Not changed: only someone who can already write TJ's trees can do it, and they can already put any text in them |
+
+The review of the fixes, `3a84b19..47825c6`, at medium effort, found these, each fixed with a test that fails without the fix:
+
+| Finding | Fixed |
+| --- | --- |
+| A `SKILL.md` that is a broken link was passed over instead of refused | A link at `SKILL.md` is refused before TJ looks for the file |
+| A revision with no conventions didn't claim its plugin, so an older revision's rules could win | `Conventions::new` takes each revision with its conventions, and refuses one plugin at two revisions, naming both |
+| The plan said the review resolver refuses a link at a plugin's folder | It doesn't for Claude, so the design says TJ is stricter: the folder of trees is TJ's own |
+| The documents said any NUL byte is refused | Only one after the frontmatter is, as in the resolver; the documents say so |
+| One error variant covered both empty text and a NUL byte | Split into `Empty` and `NulByte` |
 
 | Open decision, from [PR #143](https://github.com/tjentic/tjentic/pull/143) | Today | Recommendation |
 | --- | --- | --- |

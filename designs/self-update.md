@@ -5,7 +5,7 @@
 | Status | Proposed 1 Dec 2026, for Tommy's approval. One decision needs his choice: [D4](#4-decisions), going offline. |
 | Item | [#61](https://github.com/tjentic/tjentic/issues/61) |
 | Behaviour approved | Tommy, 1 Dec 2026: an installed `tj` that is behind updates itself first, and refuses to start, saying why, when it can't ([plan](../plans/migration/PLAN.md#core-rebuild)) |
-| Scope | The Python launcher in `src/tjentic`, which starts every session until [step 8](../docs/architecture/README.md#68-step-8-cutover-to-one-tj) of the core, and the PR listener's `serve` loop |
+| Scope | The Python launcher in `src/tjentic`, which starts every session until [step 8](core.md#68-step-8-cutover-to-one-tj) of the core, and the PR listener's `serve` loop |
 | Code read | `main` at `8ec272b`, 1 Dec 2026 |
 
 ### In 30 seconds
@@ -38,8 +38,8 @@ The obvious shortcuts fail:
 | Inside | Outside | Talks to |
 | --- | --- | --- |
 | The check and the update in the Python launcher, for the commands in [2.1](#21-commands-that-check-first) | The Rust session commands, `tj-listener codex` from step 3 and `tj-listener claude` from step 6. Each gets the same check, in Rust, in the step that adds it. | `git ls-remote`, for the source's current commit |
-| A checked copy of the workflow database before each update | The runtime's own upgrade handshake, which [step 2f](../docs/architecture/README.md#step-2f-tokio-and-the-runtime) builds from `serve` | `uv tool upgrade`, which builds and installs |
-| The PR listener's `serve` handing over to the new build when the update asks it to | Keeping plugins current, which is [step 4a](../docs/architecture/README.md#step-4a-live-updates) | The install's [PEP 610](https://peps.python.org/pep-0610/) record, `direct_url.json` |
+| A checked copy of the workflow database before each update | The runtime's own upgrade handshake, which [step 2f](core.md#step-2f-tokio-and-the-runtime) builds from `serve` | `uv tool upgrade`, which builds and installs |
+| The PR listener's `serve` handing over to the new build when the update asks it to | Keeping plugins current, which is [step 4a](core.md#step-4a-live-updates) | The install's [PEP 610](https://peps.python.org/pep-0610/) record, `direct_url.json` |
 | The install guide, which moves to a Git install, and the `verify_native_*` scripts, which refuse a tracking `tj` | Updating Claude Code or Codex, which `clients.toml` pins | The workflow database file |
 | Tests | Prebuilt wheels, which would make an update take seconds ([open questions](#9-open-questions)) | |
 
@@ -148,7 +148,7 @@ Refusing a folder install was rejected: [contributors test an installed build](.
 <details>
 <summary>D4. When the source can't be reached: your choice</summary>
 
-The conflict: #61's acceptance, which you approved, says `tj` refuses when it is offline. The [core design](../docs/architecture/README.md#step-2h-http-on-tokio-the-marketplace-at-launch-and-plugin-revisions)'s step 2h, also approved, has an "Offline start" case: with GitHub unreachable, a session starts on the marketplace commit TJ last read. With this check in front, that case can't pass.
+The conflict: #61's acceptance, which you approved, says `tj` refuses when it is offline. The [core design](core.md#step-2h-http-on-tokio-the-marketplace-at-launch-and-plugin-revisions)'s step 2h, also approved, has an "Offline start" case: with GitHub unreachable, a session starts on the marketplace commit TJ last read. With this check in front, that case can't pass.
 
 | Option | What happens offline | Trade-off |
 | --- | --- | --- |
@@ -304,7 +304,7 @@ Who reads a refusal depends on where the command ran, which `Host.current` tells
 | Nobody else hears of a refusal | The person who ran the command sees it. Nothing else depends on a session starting. |
 | Callers that install `tj` differently | CI's native jobs install a wheel, so they get the notice and no update. The `verify_native_*` scripts find `tj` on `PATH`, which on a developer's machine can be the real tracking install. They will refuse one, so a scratch run can't update the real install. |
 | An agent's `tj handoff` builds inside its command | The agent's tool shows the build and may hit its own time limit. A killed update starts nothing, and the next command retries it. |
-| Sessions already open see the new build | Their own Python process keeps the old code, but helpers they start afterwards, such as `tj-listener register`, run the new build. A changed argument fails with an error and writes no data; restarting the session fixes it. The runtime's protocol number in [step 2f](../docs/architecture/README.md#step-2f-tokio-and-the-runtime) ends this. |
+| Sessions already open see the new build | Their own Python process keeps the old code, but helpers they start afterwards, such as `tj-listener register`, run the new build. A changed argument fails with an error and writes no data; restarting the session fixes it. The runtime's protocol number in [step 2f](core.md#step-2f-tokio-and-the-runtime) ends this. |
 | A PR listener on the old build reads a migrated database | `serve` hands over once its current round and any delivery in progress finish ([section 3](#3-the-plan)). The new build migrates on its first open, under the store's upgrade lock. |
 | A development build restarts the listener against real data | Only the update asks `serve` to hand over, so a contributor's install over the real one changes nothing until a command runs it, as today |
 | An install interrupted part-way | uv builds first and installs in under a second, so only an interrupt in that second can leave a half-written install. Then `tj` may not start at all, and `uv tool install --force git+https://github.com/tjentic/tjentic.git@main` repairs it. Not verified: whether uv's install is atomic. |
@@ -379,7 +379,7 @@ Given up on rollback: anything written to the database after the copy, such as n
 ## 9. Open questions
 
 - [ ] [D4](#4-decisions): refuse while GitHub is unreachable and narrow step 2h's "Offline start" case, or start a build checked within the last 12 hours? Recommendation: refuse. (owner: Tommy)
-- [ ] Can uv replace a running `tj` on Windows, for example by renaming the running files? If a native Windows check shows it can, Windows updates itself too. (owner: whoever builds the Windows native rig for [step 8](../docs/architecture/README.md#68-step-8-cutover-to-one-tj))
+- [ ] Can uv replace a running `tj` on Windows, for example by renaming the running files? If a native Windows check shows it can, Windows updates itself too. (owner: whoever builds the Windows native rig for [step 8](core.md#68-step-8-cutover-to-one-tj))
 - [ ] Should the end-to-end case run as a native CI job? It costs two builds per run, about 4 minutes. (owner: Tommy)
 - [ ] Should CI publish a wheel for each commit on `main`, so an update takes seconds instead of a build? (owner: Tommy, after step 8)
 
@@ -391,7 +391,7 @@ Given up on rollback: anything written to the database after the copy, such as n
 | --- | --- | --- |
 | This design | This page's pull request, `Refs #61` | Proposed; waits for Tommy, including D4 |
 | The check, the copy, the hand-over, the scripts' refusal, the install guide and the tests in [section 7](#7-the-tests) | One pull request, `Closes #61` | Not started; waits for this design to be accepted |
-| If D4 stays "refuse": narrow step 2h's "Offline start" case in the [core design](../docs/architecture/README.md#step-2h-http-on-tokio-the-marketplace-at-launch-and-plugin-revisions) | The build's pull request | Waits for Tommy's choice |
+| If D4 stays "refuse": narrow step 2h's "Offline start" case in the [core design](core.md#step-2h-http-on-tokio-the-marketplace-at-launch-and-plugin-revisions) | The build's pull request | Waits for Tommy's choice |
 | The first install of a build with the check | None: step 2 of [running it](#8-running-it) | Waits for #42 |
 
 ---
@@ -468,4 +468,4 @@ Not verified: uv replacing a running `tj` on Windows, and whether uv's install s
 | Pinned install | An install from Git at one commit |
 | Hand-over | The PR listener's `serve` starting the new build in its place when the update asks it to |
 
-Sources, read 1 Dec 2026: [#61](https://github.com/tjentic/tjentic/issues/61), [#42](https://github.com/tjentic/tjentic/issues/42), the [plan](../plans/migration/PLAN.md), the [core design](../docs/architecture/README.md), [`AGENTS.md`](../AGENTS.md), `src/tjentic/cli.py`, `src/tjentic/folders.py`, `src/tjentic/locking.py`, `src/tjentic/listener.py`, `src/tjentic/workflows/handoff.py`, `src/tjentic/workflows/runner.py`, `tj/src/sqlite.rs`, `tj/src/cli.rs`, `tj/tests/it/dispatch.rs`, `.github/workflows/`, [PEP 610](https://peps.python.org/pep-0610/), `uv tool upgrade --help` (uv 0.13.10), and the install record of the installed `tj`.
+Sources, read 1 Dec 2026: [#61](https://github.com/tjentic/tjentic/issues/61), [#42](https://github.com/tjentic/tjentic/issues/42), the [plan](../plans/migration/PLAN.md), the [core design](core.md), [`AGENTS.md`](../AGENTS.md), `src/tjentic/cli.py`, `src/tjentic/folders.py`, `src/tjentic/locking.py`, `src/tjentic/listener.py`, `src/tjentic/workflows/handoff.py`, `src/tjentic/workflows/runner.py`, `tj/src/sqlite.rs`, `tj/src/cli.rs`, `tj/tests/it/dispatch.rs`, `.github/workflows/`, [PEP 610](https://peps.python.org/pep-0610/), `uv tool upgrade --help` (uv 0.13.10), and the install record of the installed `tj`.

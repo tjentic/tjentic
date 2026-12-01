@@ -675,6 +675,16 @@ def test_claude_update_restores_the_copies_it_removed_when_a_removal_fails(
     }
 
 
+def test_claude_update_reads_native_output_that_is_not_utf8(
+    checkout: Path, installs: NativeInstalls
+) -> None:
+    stale, _ = worktrees(checkout)
+    settings = json.loads(installs.scenario.read_text(encoding="utf-8"))
+    save(installs.scenario, settings | {"noisy": True})
+    update_claude(stale)
+    assert installs.commands() == ["install"]
+
+
 @pytest.mark.parametrize("removal_fails", [False, True])
 def test_claude_update_reports_each_copy_it_could_not_restore(
     checkout: Path,
@@ -694,7 +704,7 @@ def test_claude_update_reports_each_copy_it_could_not_restore(
         update_claude(stale)
     message = str(failure.value)
     assert "publisher unreachable" in message
-    assert ("removal refused" in message) is removal_fails
+    assert ("removal refused \N{REPLACEMENT CHARACTER}." in message) is removal_fails
     announced = capsys.readouterr().err
     assert "claude plugin install team@project --scope local` in each of" in announced
     assert [record["projectPath"] for record in installs.records()] == [str(stale)]
@@ -731,7 +741,9 @@ def test_claude_update_leaves_an_interrupted_repair_recoverable(
     monkeypatch.setattr("tjentic.hosts.claude.plugins.subprocess.run", interrupt)
     with pytest.raises(KeyboardInterrupt, match="stopped"):
         update_claude(stale)
-    assert "claude plugin install team@project" in capsys.readouterr().err
+    announced = capsys.readouterr().err
+    assert "claude plugin install team@project" in announced
+    assert (f"If {sibling} lacks the plugin" in announced) is restore_fails
     restored = {record["projectPath"] for record in installs.records()}
     assert str(stale) in restored
     assert (str(sibling) in restored) is not restore_fails

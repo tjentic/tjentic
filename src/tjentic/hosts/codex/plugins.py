@@ -163,6 +163,7 @@ def _plugin_command(
         capture_output=True,
         text=True,
         encoding="utf-8",
+        errors="replace",
         check=False,
     )
     if result.returncode:
@@ -223,6 +224,7 @@ def resolve(
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
+                errors="replace",
                 check=False,
             )
             if result.returncode:
@@ -401,6 +403,7 @@ def _codex_installation(
         capture_output=True,
         text=True,
         encoding="utf-8",
+        errors="replace",
         check=False,
     )
     if head.returncode:
@@ -437,6 +440,7 @@ def _marketplace_receipt(root: Path, status: bytes, revision: str) -> bool:
         capture_output=True,
         text=True,
         encoding="utf-8",
+        errors="replace",
         check=False,
     )
     sparse = receipt.get("sparse_paths")

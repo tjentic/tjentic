@@ -380,6 +380,7 @@ def _git(directory: Path, environment: Mapping[str, str], *args: str) -> str:
         capture_output=True,
         text=True,
         encoding="utf-8",
+        errors="replace",
         check=False,
     )
     if result.returncode:

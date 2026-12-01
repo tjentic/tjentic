@@ -23,6 +23,8 @@ def main() -> int:
         if registry.is_file()
         else {"plugins": {}}
     )
+    if config.get("noisy"):
+        sys.stderr.buffer.write(b"notice \xff\n")
     if command == "list":
         rows = []
         for identity, records in data["plugins"].items():
@@ -72,7 +74,7 @@ def main() -> int:
             loaded.update(current)
     elif command == "uninstall":
         if here == config.get("refuse_uninstall"):
-            sys.stderr.buffer.write(b"removal refused \xff\n")
+            sys.stderr.buffer.write(b"removal refused \xff")
             return 1
         if not own:
             print("not installed in local scope", file=sys.stderr)

@@ -31,6 +31,7 @@ def published_head(
             capture_output=True,
             text=True,
             encoding="utf-8",
+            errors="replace",
             check=False,
             timeout=90,
         )
@@ -94,6 +95,7 @@ def published_tree(
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
+                errors="replace",
                 check=False,
             )
             if target.returncode or target.stdout.strip() != revision:

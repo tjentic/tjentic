@@ -229,12 +229,18 @@ def update(
             file=sys.stderr,
             flush=True,
         )
-        problems = []
+        problems: list[str] = []
+
+        def report(problem: str) -> None:
+            # At once too, so an interrupt can't drop what has already failed.
+            print(problem, file=sys.stderr, flush=True)
+            problems.append(problem)
+
         try:
             for place in places:
                 invoke(place, "uninstall", identity, "--scope", "local", "--keep-data")
         except (OSError, TjenticError) as error:
-            problems.append(f"{error}")
+            report(f"{str(error).rstrip('.')}.")
         finally:
             # In the order Claude listed them. Installing a copy that is still there
             # changes nothing, so this also covers a removal that stopped midway.
@@ -242,7 +248,7 @@ def update(
                 try:
                     invoke(place, "install", identity, "--scope", "local")
                 except (OSError, TjenticError) as error:
-                    problems.append(
+                    report(
                         f"If {place} lacks the plugin, run {restore} there ({error})."
                     )
         if problems:
@@ -361,6 +367,7 @@ def _claude_rows(
             capture_output=True,
             text=True,
             encoding="utf-8",
+            errors="replace",
             check=False,
             timeout=30,
             env=environment,
@@ -472,6 +479,7 @@ def _control(
             capture_output=True,
             text=True,
             encoding="utf-8",
+            errors="replace",
             check=False,
             timeout=20,
         )

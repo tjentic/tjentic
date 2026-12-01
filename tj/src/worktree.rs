@@ -3,7 +3,7 @@ use file_id::FileId;
 use std::{
     io,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Output},
     string::FromUtf8Error,
 };
 use thiserror::Error;
@@ -29,10 +29,10 @@ pub enum GitError {
     #[error("could not execute git")]
     Execute(#[source] io::Error),
     /// Git rejected the query.
-    #[error("git rev-parse {option} failed: {message}")]
+    #[error("git {command} failed: {message}")]
     Rejected {
-        /// The requested revision or path.
-        option: &'static str,
+        /// The command's arguments.
+        command: String,
         /// Git's diagnostic.
         message: String,
     },
@@ -69,26 +69,143 @@ pub enum HeadError {
     Oid(#[from] OidError),
 }
 
+/// The branch whose committed files a repository's sessions start from.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Branch {
+    name: String,
+    commit: Oid,
+}
+
+impl Branch {
+    /// The ref it was read from, short enough to show.
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub(crate) fn commit(&self) -> &Oid {
+        &self.commit
+    }
+}
+
+/// A query about commits got no answer.
+#[derive(Debug, Error)]
+pub enum QueryError {
+    /// Git failed.
+    #[error("git could not answer")]
+    Git(#[source] GitError),
+    /// Git named something that is not a commit.
+    #[error("git named no commit")]
+    Oid(#[source] OidError),
+}
+
+/// Why the default branch cannot be told.
+#[derive(Debug, Error)]
+pub enum DefaultBranchError {
+    /// The repository cannot be asked.
+    #[error("cannot ask the repository about its remotes")]
+    Query(#[source] QueryError),
+    /// A remote's `HEAD` names a branch that is gone, as after the remote renames its default.
+    #[error(
+        "refs/remotes/{remote}/HEAD names {target}, which does not exist: run `git fetch {remote}` and then `git remote set-head {remote} --auto`; a clone of a single branch needs `git remote set-branches {remote} \"*\"` first"
+    )]
+    Dangling {
+        /// The remote.
+        remote: String,
+        /// The ref its `HEAD` names.
+        target: String,
+    },
+}
+
+/// A remote's `HEAD`: the remote and the ref that its `HEAD` names.
+struct RemoteHead {
+    remote: String,
+    target: String,
+}
+
+/// A commit's file cannot be read.
+#[derive(Debug, Error)]
+pub enum FileError {
+    /// A query failed, as one does for contents that a partial clone hasn't fetched.
+    #[error("git could not read it; in a partial clone, `git show {object}` fetches it")]
+    Git {
+        /// The file, as `<commit>:<path>`.
+        object: String,
+        /// Why.
+        #[source]
+        source: GitError,
+    },
+    /// The path holds something other than a file, or passes through a symbolic link or a
+    /// submodule.
+    #[error("{at} is a link or a submodule there, or the wrong kind of entry")]
+    NotRegular {
+        /// The file, or the folder above it that is in the way.
+        at: String,
+    },
+}
+
+/// A Git command that has run.
+struct Answer {
+    command: String,
+    output: Output,
+}
+
+impl Answer {
+    /// Run `git` with `arguments` after the options it already has. The variables that point
+    /// Git at a repository, as a hook's do, are removed, so that the directory decides it.
+    fn ask(mut git: Command, arguments: &[&str]) -> Result<Self, GitError> {
+        for variable in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_COMMON_DIR",
+            "GIT_OBJECT_DIRECTORY",
+        ] {
+            git.env_remove(variable);
+        }
+        let output = git.args(arguments).output().map_err(GitError::Execute)?;
+        Ok(Self {
+            command: arguments.join(" "),
+            output,
+        })
+    }
+
+    /// What the command printed, or its diagnostic when it failed.
+    fn printed(self) -> Result<Vec<u8>, GitError> {
+        if self.output.status.success() {
+            Ok(self.output.stdout)
+        } else {
+            Err(GitError::Rejected {
+                command: self.command,
+                message: String::from_utf8_lossy(&self.output.stderr)
+                    .trim_end()
+                    .to_owned(),
+            })
+        }
+    }
+
+    /// [`Self::printed`], with `None` for exit status 1, by which a quiet query answers "none"
+    /// or "no".
+    fn found(self) -> Result<Option<Vec<u8>>, GitError> {
+        if self.output.status.code() == Some(1) {
+            Ok(None)
+        } else {
+            self.printed().map(Some)
+        }
+    }
+
+    /// The one line the command printed.
+    fn line(self) -> Result<String, GitError> {
+        let mut value = String::from_utf8(self.printed()?).map_err(GitError::Encoding)?;
+        if value.ends_with('\n') {
+            value.pop();
+        }
+        Ok(value)
+    }
+}
+
 fn rev_parse(directory: &Path, option: &'static str) -> Result<String, GitError> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(directory)
-        .args(["rev-parse", option])
-        .output()
-        .map_err(GitError::Execute)?;
-    if !output.status.success() {
-        return Err(GitError::Rejected {
-            option,
-            message: String::from_utf8_lossy(&output.stderr)
-                .trim_end()
-                .to_owned(),
-        });
-    }
-    let mut value = String::from_utf8(output.stdout).map_err(GitError::Encoding)?;
-    if value.ends_with('\n') {
-        value.pop();
-    }
-    Ok(value)
+    let mut git = Command::new("git");
+    git.arg("-C").arg(directory);
+    Answer::ask(git, &["rev-parse", option])?.line()
 }
 
 impl Worktree {
@@ -147,5 +264,189 @@ impl Worktree {
         Ok(Oid::parse(
             &rev_parse(&self.root, "HEAD^{commit}").map_err(HeadError::Git)?,
         )?)
+    }
+
+    /// The Git folder that every worktree of this clone shares.
+    pub(crate) fn common_dir(&self) -> Result<PathBuf, GitError> {
+        let folder = self
+            .git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?
+            .line()?;
+        Ok(PathBuf::from(folder).components().collect())
+    }
+
+    /// The default branch of the remote that names one, `origin` where several do. The local
+    /// branch stands for it when it already contains it, as after a merge not yet pushed.
+    /// Without such a remote it is the primary worktree's commit, and there is none before the
+    /// first commit.
+    pub(crate) fn default_branch(&self) -> Result<Option<Branch>, DefaultBranchError> {
+        const PRIMARY: &str = "main-worktree/HEAD";
+        let Some(RemoteHead { remote, target }) =
+            self.remote_head().map_err(DefaultBranchError::Query)?
+        else {
+            let primary = self.commit(PRIMARY).map_err(DefaultBranchError::Query)?;
+            return Ok(primary.map(|commit| Branch {
+                name: PRIMARY.to_owned(),
+                commit,
+            }));
+        };
+        let Some(commit) = self.commit(&target).map_err(DefaultBranchError::Query)? else {
+            return Err(DefaultBranchError::Dangling { remote, target });
+        };
+        if let Some(branch) = target.strip_prefix(&format!("refs/remotes/{remote}/"))
+            && let Some(local) = self
+                .commit(&format!("refs/heads/{branch}"))
+                .map_err(DefaultBranchError::Query)?
+            && self
+                .is_ancestor(&commit, &local)
+                .map_err(|source| DefaultBranchError::Query(QueryError::Git(source)))?
+        {
+            return Ok(Some(Branch {
+                name: branch.to_owned(),
+                commit: local,
+            }));
+        }
+        Ok(Some(Branch {
+            name: target.trim_start_matches("refs/remotes/").to_owned(),
+            commit,
+        }))
+    }
+
+    /// The `HEAD` that names the default branch: `origin`'s, or else the only remote's. A
+    /// `HEAD` whose branch is gone still counts, and one that names no branch doesn't.
+    fn remote_head(&self) -> Result<Option<RemoteHead>, QueryError> {
+        let remotes = self
+            .git(&["remote"])
+            .and_then(Answer::printed)
+            .map_err(QueryError::Git)?;
+        let remotes = String::from_utf8(remotes)
+            .map_err(|source| QueryError::Git(GitError::Encoding(source)))?;
+        let mut heads = Vec::new();
+        for remote in remotes.lines() {
+            let head = format!("refs/remotes/{remote}/HEAD");
+            // A remote can be named by a URL, as a partial fetch from one writes it. No ref is
+            // under such a name, and asking for one is an error.
+            if self
+                .git(&["check-ref-format", &head])
+                .and_then(Answer::found)
+                .map_err(QueryError::Git)?
+                .is_none()
+            {
+                continue;
+            }
+            // `for-each-ref` would leave out a `HEAD` whose branch is gone.
+            let Some(target) = self
+                .git(&["symbolic-ref", "--quiet", &head])
+                .and_then(Answer::found)
+                .map_err(QueryError::Git)?
+            else {
+                continue;
+            };
+            let head = RemoteHead {
+                remote: remote.to_owned(),
+                target: String::from_utf8_lossy(&target).trim_end().to_owned(),
+            };
+            if remote == "origin" {
+                return Ok(Some(head));
+            }
+            heads.push(head);
+        }
+        let last = heads.pop();
+        Ok(last.filter(|_| heads.is_empty()))
+    }
+
+    /// Where the checked-out branch left `commit`: every merge base of the two. There is none
+    /// before the first commit or between unrelated histories.
+    pub(crate) fn merge_bases(&self, commit: &Oid) -> Result<Vec<Oid>, QueryError> {
+        if self.commit("HEAD")?.is_none() {
+            return Ok(Vec::new());
+        }
+        let found = self
+            .git(&["merge-base", "--all", "HEAD", commit.as_str()])
+            .and_then(Answer::found)
+            .map_err(QueryError::Git)?;
+        String::from_utf8_lossy(&found.unwrap_or_default())
+            .lines()
+            .map(|line| Oid::parse(line).map_err(QueryError::Oid))
+            .collect()
+    }
+
+    /// The bytes of a regular file as `commit` holds it, or `None` where it holds nothing.
+    /// `file` is relative to the root, with `/` between its parts.
+    pub(crate) fn file_at(&self, commit: &Oid, file: &str) -> Result<Option<Vec<u8>>, FileError> {
+        let unread = |source| FileError::Git {
+            object: format!("{}:{file}", commit.as_str()),
+            source,
+        };
+        let entry = self.entry_at(commit, file).map_err(unread)?;
+        if entry.is_empty() {
+            // `ls-tree` also prints nothing where a folder above the file is a link or a
+            // submodule, which a checkout reads through.
+            for (end, _) in file.match_indices('/') {
+                let above = self.entry_at(commit, &file[..end]).map_err(unread)?;
+                if !above.is_empty() && !above.starts_with("040000 tree ") {
+                    return Err(FileError::NotRegular {
+                        at: file[..end].to_owned(),
+                    });
+                }
+            }
+            return Ok(None);
+        }
+        let mut fields = entry.split([' ', '\t']);
+        let (Some("100644" | "100755"), Some("blob"), Some(object)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            return Err(FileError::NotRegular {
+                at: file.to_owned(),
+            });
+        };
+        self.git(&["cat-file", "blob", object])
+            .and_then(Answer::printed)
+            .map(Some)
+            .map_err(unread)
+    }
+
+    /// What `commit` holds at `path`, as `<mode> <type> <object>\t<path>`, or nothing.
+    fn entry_at(&self, commit: &Oid, path: &str) -> Result<String, GitError> {
+        let entry = self
+            .git(&["ls-tree", "-z", commit.as_str(), "--", path])
+            .and_then(Answer::printed)?;
+        Ok(String::from_utf8_lossy(&entry).into_owned())
+    }
+
+    /// Run a query of this repository's history. It ignores replacement objects, and a partial
+    /// clone must not contact its promisor remote just to answer it.
+    fn git(&self, arguments: &[&str]) -> Result<Answer, GitError> {
+        let mut git = Command::new("git");
+        git.arg("--no-replace-objects")
+            .arg("-C")
+            .arg(&self.root)
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_ALLOW_PROTOCOL", "");
+        Answer::ask(git, arguments)
+    }
+
+    /// The commit that `revision` names, if it names one.
+    fn commit(&self, revision: &str) -> Result<Option<Oid>, QueryError> {
+        let revision = format!("{revision}^{{commit}}");
+        self.git(&["rev-parse", "--verify", "--quiet", &revision])
+            .and_then(Answer::found)
+            .map_err(QueryError::Git)?
+            .map(|line| {
+                Oid::parse(String::from_utf8_lossy(&line).trim_end()).map_err(QueryError::Oid)
+            })
+            .transpose()
+    }
+
+    /// Whether `descendant`'s history holds `ancestor`.
+    fn is_ancestor(&self, ancestor: &Oid, descendant: &Oid) -> Result<bool, GitError> {
+        let answer = self
+            .git(&[
+                "merge-base",
+                "--is-ancestor",
+                ancestor.as_str(),
+                descendant.as_str(),
+            ])?
+            .found()?;
+        Ok(answer.is_some())
     }
 }

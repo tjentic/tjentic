@@ -1,7 +1,10 @@
-//! The trackers a project selects for new items: `.tjentic/tracker.toml` in its Git worktree.
+//! What a project selects in its own files: its plugins ([`selection`]), and the trackers for
+//! new items in `.tjentic/tracker.toml`.
 //!
-//! A project names each destination and whether TJ may create items there. The selection is
-//! explicit: neither the code host nor a Git remote chooses a tracker.
+//! A project names each tracker destination and whether TJ may create items there. The tracker
+//! selection is explicit: neither the code host nor a Git remote chooses a tracker.
+
+pub mod selection;
 
 use std::{
     collections::BTreeMap,

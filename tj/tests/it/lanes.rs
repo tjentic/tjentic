@@ -239,6 +239,28 @@ fn an_empty_or_relative_settings_variable_falls_back_to_the_folder_under_home() 
     }
 }
 
+#[test]
+fn a_file_in_place_of_a_folder_above_the_settings_file_is_refused_by_name() {
+    let profile = Profile::new();
+    let folder = profile.folder().join("tjentic");
+    fs::create_dir_all(profile.folder()).unwrap();
+    fs::write(&folder, "settings").unwrap();
+
+    let output = profile.run(profile.folder());
+
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{error}");
+    assert!(output.stdout.is_empty(), "{error}");
+    assert!(
+        error.contains(&format!(
+            "cannot read {}: {} is a file where a folder belongs",
+            folder.join("config.toml").display(),
+            folder.display()
+        )),
+        "{error}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn a_link_to_a_missing_target_on_the_way_to_the_file_is_refused_by_name() {

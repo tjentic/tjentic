@@ -60,5 +60,6 @@ jobs:
           source_spec=$(curl --fail --silent --show-error --location --retry 3 "$manifest" | jq -er '.plugins[] | select(.name == "python") | .source | .url + "@" + .sha')
           uv tool run --isolated --python 3.14 --from "git+${source_spec}" check-python-standards --root .
       - name: Check the documentation against the documentation standards
+        if: runner.os == 'Linux'
         run: |
           uv tool run --from "git+https://github.com/tjentic/documentation-standards.git@defb8d432213c125d4557b497b0b40e300b3f14d#subdirectory=packages/check-docs" check-docs --root .

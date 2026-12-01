@@ -1,9 +1,9 @@
 use crate::domain::forge::{Oid, OidError};
 use file_id::FileId;
 use std::{
-    io::{self, Write},
+    io,
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Command, Output},
     string::FromUtf8Error,
 };
 use thiserror::Error;
@@ -147,14 +147,9 @@ struct Answer {
 }
 
 impl Answer {
-    /// Run `git` with `arguments` after the options it already has.
-    fn ask(git: Command, arguments: &[&str]) -> Result<Self, GitError> {
-        Self::ask_with(git, arguments, "")
-    }
-
-    /// [`Self::ask`], with `input` on the command's standard input. The variables that point
+    /// Run `git` with `arguments` after the options it already has. The variables that point
     /// Git at a repository, as a hook's do, are removed, so that the directory decides it.
-    fn ask_with(mut git: Command, arguments: &[&str], input: &str) -> Result<Self, GitError> {
+    fn ask(mut git: Command, arguments: &[&str]) -> Result<Self, GitError> {
         for variable in [
             "GIT_DIR",
             "GIT_WORK_TREE",
@@ -163,21 +158,7 @@ impl Answer {
         ] {
             git.env_remove(variable);
         }
-        let mut child = git
-            .args(arguments)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(GitError::Execute)?;
-        // The input is one line, which a pipe holds whole, and dropping the pipe ends it.
-        child
-            .stdin
-            .take()
-            .expect("stdin was piped")
-            .write_all(input.as_bytes())
-            .map_err(GitError::Execute)?;
-        let output = child.wait_with_output().map_err(GitError::Execute)?;
+        let output = git.args(arguments).output().map_err(GitError::Execute)?;
         Ok(Self {
             command: arguments.join(" "),
             output,
@@ -399,12 +380,7 @@ impl Worktree {
             // submodule, which a checkout reads through.
             for (end, _) in file.match_indices('/') {
                 let above = self.entry_at(commit, &file[..end]).map_err(unread)?;
-                if above.is_empty() || above.starts_with("040000 tree ") {
-                    continue;
-                }
-                if !above.starts_with("120000 ")
-                    || self.leads_somewhere(commit, file).map_err(unread)?
-                {
+                if !above.is_empty() && !above.starts_with("040000 tree ") {
                     return Err(FileError::NotRegular);
                 }
             }
@@ -430,34 +406,16 @@ impl Worktree {
         Ok(String::from_utf8_lossy(&entry).into_owned())
     }
 
-    /// Whether `path`, followed through the links that `commit` holds, names something or
-    /// leaves the repository, where Git cannot look.
-    fn leads_somewhere(&self, commit: &Oid, path: &str) -> Result<bool, GitError> {
-        let answer = Answer::ask_with(
-            self.history(),
-            &["cat-file", "--batch-check", "--follow-symlinks"],
-            &format!("{}:{path}\n", commit.as_str()),
-        )?
-        .printed()?;
-        // A link whose end is not in the commit is answered `dangling <size>`.
-        Ok(!answer.starts_with(b"dangling "))
-    }
-
-    /// Run a query of this repository's history.
+    /// Run a query of this repository's history. It ignores replacement objects, and a partial
+    /// clone must not contact its promisor remote just to answer it.
     fn git(&self, arguments: &[&str]) -> Result<Answer, GitError> {
-        Answer::ask(self.history(), arguments)
-    }
-
-    /// Git for a query of this repository's history. It ignores replacement objects, and a
-    /// partial clone must not contact its promisor remote just to answer it.
-    fn history(&self) -> Command {
         let mut git = Command::new("git");
         git.arg("--no-replace-objects")
             .arg("-C")
             .arg(&self.root)
             .env("GIT_NO_LAZY_FETCH", "1")
             .env("GIT_ALLOW_PROTOCOL", "");
-        git
+        Answer::ask(git, arguments)
     }
 
     /// The commit that `revision` names, if it names one.

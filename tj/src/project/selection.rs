@@ -307,7 +307,7 @@ impl Checkout {
         let path = folder.join(file.name);
         // A link would be read here, perhaps from outside the repository, and refused once
         // committed.
-        if path.is_symlink() || (folder.is_symlink() && path.exists()) {
+        if folder.is_symlink() || path.is_symlink() {
             return Err(ReadError::Linked { path });
         }
         let text = path

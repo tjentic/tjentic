@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import re
@@ -707,6 +708,29 @@ def test_claude_update_reports_each_copy_it_could_not_restore(
     assert ("removal refused \N{REPLACEMENT CHARACTER}." in message) is removal_fails
     announced = capsys.readouterr().err
     assert "claude plugin install team@project --scope local` in each of" in announced
+    assert [record["projectPath"] for record in installs.records()] == [str(stale)]
+
+
+class HungUpTerminal(io.StringIO):
+    """Accept the announcement, then fail as a closed terminal does."""
+
+    def write(self, text: str) -> int:
+        if "lacks the plugin" in text:
+            raise OSError("Input/output error")
+        return super().write(text)
+
+
+def test_claude_update_keeps_restoring_when_it_can_no_longer_report(
+    checkout: Path, installs: NativeInstalls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stale, sibling = worktrees(checkout)
+    head = git(installs.publisher, "rev-parse", "HEAD")
+    for project in (sibling, stale):
+        installs.register(project, "0" * 40, head)
+    installs.refuse("install", sibling)
+    monkeypatch.setattr(sys, "stderr", HungUpTerminal())
+    with pytest.raises(TjenticError, match="lacks the plugin"):
+        update_claude(stale)
     assert [record["projectPath"] for record in installs.records()] == [str(stale)]
 
 

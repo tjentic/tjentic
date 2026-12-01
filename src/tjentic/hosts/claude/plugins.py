@@ -232,9 +232,11 @@ def update(
         problems: list[str] = []
 
         def report(problem: str) -> None:
-            # At once too, so an interrupt can't drop what has already failed.
-            print(problem, file=sys.stderr, flush=True)
             problems.append(problem)
+            # At once too, so an interrupt can't drop it. A closed terminal must
+            # not stop the copies being restored.
+            with suppress(OSError, ValueError):
+                print(problem, file=sys.stderr, flush=True)
 
         try:
             for place in places:

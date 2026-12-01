@@ -20,6 +20,9 @@ HANDOFF_HINT = (
     "Continue the user's other work here."
 )
 
+# The `=` form keeps this variadic flag from swallowing the next argument.
+DISALLOW_VENDOR_FEEDBACK = "--disallowedTools=SendFeedback"
+
 
 class Model(StrEnum):
     OPUS = "opus"
@@ -39,6 +42,7 @@ def arguments(session: UUID, *, resume: bool) -> list[str]:
         # Rebuild the prompt even when Claude originally opened the conversation.
         "--system-prompt-snapshot",
         "off",
+        DISALLOW_VENDOR_FEEDBACK,
         "--append-system-prompt",
         HANDOFF_HINT,
     ]
@@ -133,6 +137,7 @@ async def assess(
         json.dumps(schema),
         "--tools",
         "",
+        DISALLOW_VENDOR_FEEDBACK,
         "--no-session-persistence",
         "--max-turns",
         "1",

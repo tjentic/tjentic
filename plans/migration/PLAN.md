@@ -12,7 +12,6 @@ Gaps this leaves, with the step that owes each:
 - `codex queue --resume` resumes a thread in the shared daemon, which gets no selection, so a pull-request wake is held for a folder whose settings differ, with the reason only in `pr-listener.log`. Step 3: the relay loads the selection on each thread, and `tj status` shows a held wake.
 - A `-c` setting skips Codex's project trust, so TJ reads the trust records in Codex's user settings itself. Step 3: keep that check wherever the Codex driver enables a plugin.
 - Codex shows a plugin's hooks for review only where a folder's own settings enable it. The `tjentic` plugins ship none, and the core design removes publisher hooks.
-- The Python `tj` still passes an inherited `GIT_DIR` to the clients and to Git calls outside the selection, as before. Step 8: the cutover to Rust, where the directory decides the repository.
 
 | Capability | Verified state | Where to resume |
 | --- | --- | --- |

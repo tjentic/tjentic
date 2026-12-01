@@ -11,8 +11,8 @@ from pathlib import Path
 from typing import Self
 
 from tjentic.errors import TjenticError
+from tjentic.git_environment import without_git_location
 from tjentic.plugins.catalog import Catalog, ReadFile, Settings, read_file
-from tjentic.plugins.git_environment import without_git_location
 
 type ReadSettings = Callable[[Path, Path, ReadFile], Settings]
 
@@ -79,6 +79,16 @@ class _Repository:
         ).strip()
         return _Snapshot(self, "merge base", commit.decode("ascii")) if commit else None
 
+    def names_a_ref(self, name: str) -> bool:
+        result = subprocess.run(
+            ["git", "check-ref-format", name],
+            cwd=self.root,
+            env=self.environment,
+            capture_output=True,
+            check=False,
+        )
+        return not result.returncode
+
     def main_worktree(self) -> Path:
         """The repository's main checkout, or this one when it has none."""
         record = self.git("worktree", "list", "--porcelain", "-z").partition(b"\0")[0]
@@ -88,14 +98,12 @@ class _Repository:
     def default(self) -> _Snapshot | None:
         """Read the branch a remote's `HEAD` names, `origin`'s where several do."""
         heads = {}
-        # A remote named by a URL, as a partial fetch records one, has no HEAD.
         for remote in ("origin", *os.fsdecode(self.git("remote")).splitlines()):
-            if ":" not in remote and (
+            head = f"refs/remotes/{remote}/HEAD"
+            # A partial fetch records a remote named by its URL or path: not a ref.
+            if self.names_a_ref(head) and (
                 target := self.git(
-                    "symbolic-ref",
-                    "--quiet",
-                    f"refs/remotes/{remote}/HEAD",
-                    missing=True,
+                    "symbolic-ref", "--quiet", head, missing=True
                 ).strip()
             ):
                 heads[remote] = os.fsdecode(target)
@@ -168,7 +176,8 @@ class Selection:
     `root` is the checkout, when there is one. `dropped` names the plugins the
     checkout's own settings enable that the session must not load, and `added` the
     ones it loads that those settings lack. `redeclared` names the marketplaces it
-    loads from that are declared differently there.
+    loads from that are declared differently there, and `undeclared` those it takes
+    from the host though the checkout declares them.
     """
 
     root: Path | None = None
@@ -176,6 +185,7 @@ class Selection:
     dropped: tuple[str, ...] = ()
     added: tuple[str, ...] = ()
     redeclared: tuple[str, ...] = ()
+    undeclared: tuple[str, ...] = ()
 
     @property
     def plugins(self) -> list[str]:
@@ -192,6 +202,9 @@ class Selection:
         if self.redeclared:
             markets = ", ".join(self.redeclared)
             edits.append(f"declare {markets} as the default branch does")
+        if self.undeclared:
+            markets = ", ".join(self.undeclared)
+            edits.append(f"remove the declaration of {markets}")
         return edits
 
     def require_native(self) -> None:
@@ -238,18 +251,18 @@ def session_selection(
     )
     loaded = frozenset(catalog.revisions if catalog else ())
     publishers = catalog.marketplaces if catalog else {}
+    differing = {
+        name: publisher
+        for name, publisher in sorted(publishers.items())
+        if checkout.marketplaces.get(name) != publisher
+    }
     return Selection(
         repo.root,
         catalog,
         tuple(sorted(checkout.plugins - loaded)),
         tuple(sorted(loaded - checkout.plugins)),
-        tuple(
-            sorted(
-                name
-                for name, publisher in publishers.items()
-                if checkout.marketplaces.get(name) != publisher
-            )
-        ),
+        tuple(name for name, publisher in differing.items() if publisher),
+        tuple(name for name, publisher in differing.items() if not publisher),
     )
 
 

@@ -9,7 +9,7 @@ from pathlib import Path, PurePosixPath
 from typing import Self
 
 from tjentic.errors import TjenticError
-from tjentic.plugins.git_environment import without_git_location
+from tjentic.git_environment import without_git_location
 from tjentic.plugins.replaced import is_replaced
 from tjentic.plugins.tree import PackageTree
 

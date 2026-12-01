@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Self
 
 from tjentic.errors import TjenticError
+from tjentic.git_environment import without_git_location
 from tjentic.hosts.host import Host
 from tjentic.plugins.catalog import (
     Catalog,
@@ -17,7 +18,6 @@ from tjentic.plugins.catalog import (
     Settings,
     read_file,
 )
-from tjentic.plugins.git_environment import without_git_location
 from tjentic.plugins.publisher import published_head, published_tree
 from tjentic.plugins.replaced import REPLACED_MARKETPLACES, is_replaced
 from tjentic.plugins.startup import (
@@ -195,8 +195,8 @@ def update(
             return False
         try:
             installed = installation(directory, identity, environment)
-        except StartupError:
-            return False  # Such as a record without its Git receipt.
+        except ReceiptError:
+            return False  # A reinstall or update records it.
         if installed is None:
             return False
         commit = catalog.revisions[identity]
@@ -219,24 +219,25 @@ def update(
         _plugin_command(where, environment, *args)
 
     def reinstall(identity: str, places: list[Path]) -> None:
-        removed: list[Path] = []
-        try:
-            for place in places:
+        removed, failures = [], []
+        for place in places:
+            try:
                 invoke(place, "uninstall", identity, "--scope", "local", "--keep-data")
-                removed.append(place)
-        finally:
-            # In the order Claude listed them, even when a later removal failed.
-            failures = []
-            for place in removed:
-                try:
-                    invoke(place, "install", identity, "--scope", "local")
-                except TjenticError as error:
-                    failures.append(f"{place}: {error}")
-            if failures:
-                raise TjenticError(
-                    f"Claude did not reinstall {identity}. Run tj plugins update "
-                    f"--host claude again. {' '.join(failures)}"
+            except TjenticError as error:
+                failures.append(str(error))
+                break
+            removed.append(place)
+        # In the order Claude listed them, even when a later removal failed.
+        for place in removed:
+            try:
+                invoke(place, "install", identity, "--scope", "local")
+            except TjenticError as error:
+                failures.append(
+                    f"{error} In {place}, run "
+                    f"`claude plugin install {identity} --scope local`."
                 )
+        if failures:
+            raise TjenticError(" ".join(failures))
 
     def bring_current(identity: str) -> None:
         if ready(identity):
@@ -397,6 +398,10 @@ def _repository_records(
     return sorted(records, key=lambda record: record["scope"] != "managed")
 
 
+class ReceiptError(StartupError):
+    """Claude lists an install whose Git commit it did not record."""
+
+
 def _claude_installation(
     rows: list[dict[str, object]],
     directory: Path,
@@ -427,7 +432,7 @@ def _claude_installation(
                 return Installation(Path(path), revision)
     if not selected:
         return None
-    raise StartupError(f"Claude has no matching Git install receipt for {identity}.")
+    raise ReceiptError(f"Claude has no matching Git install receipt for {identity}.")
 
 
 def _control(

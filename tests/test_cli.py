@@ -438,6 +438,23 @@ def test_failed_recovery_never_launches_a_session(tmp_path: Path, case: str) -> 
     assert "argv" not in messages(scenario)[-1]
 
 
+@pytest.mark.parametrize(
+    "variable", ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"]
+)
+def test_tj_forgets_an_inherited_git_location(
+    variable: str,
+    editorial: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(variable, str(tmp_path / "another-repository"))
+    monkeypatch.chdir(editorial)
+    assert main(["plugins", "update", "--dry-run", "--host", "claude"]) == 0
+    # A command or client that tj starts inherits its environment.
+    probe = "import os, sys; sys.exit(sys.argv[1] in os.environ)"
+    subprocess.run([sys.executable, "-c", probe, variable], check=True)
+
+
 def test_invalid_uuid_is_refused_before_contacting_codex() -> None:
     with pytest.raises(SystemExit, match="2"):
         main(["recover", "--resume", "--last"])

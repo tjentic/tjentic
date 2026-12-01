@@ -11,6 +11,7 @@ from uuid import UUID
 
 from tjentic import folders, standards
 from tjentic.errors import TjenticError
+from tjentic.git_environment import forget_git_location
 from tjentic.hosts.host import Host
 from tjentic.hosts.terminal import NATIVE
 from tjentic.listener import listener_path
@@ -121,6 +122,7 @@ def _command_override(
 def main(
     argv: Sequence[str] | None = None, *, codex_command: Sequence[str] | None = None
 ) -> int:
+    forget_git_location(os.environ)
     parser = argparse.ArgumentParser(prog="tj", description="TJentic")
     parser.add_argument(
         "--version", action="version", version=f"tj {version('tjentic')}"

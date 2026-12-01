@@ -15,6 +15,7 @@ from tjentic.hosts.codex.server import codex_server
 from tjentic.hosts.host import Host
 from tjentic.plugins.catalog import Catalog, PackageSource
 from tjentic.plugins.publisher import published_head, published_tree
+from tjentic.plugins.startup import StartupError, read_object
 from tjentic.plugins.tree import TreeError
 from tjentic.plugins.worktree import ReadSettings, session_selection
 from tjentic.standards import verify
@@ -672,17 +673,41 @@ def test_claude_update_restores_the_copies_it_removed_when_a_removal_fails(
     }
 
 
-def test_claude_update_reinstalls_the_other_copies_when_one_install_fails(
-    checkout: Path, installs: NativeInstalls
+@pytest.mark.parametrize("removal_fails", [False, True])
+def test_claude_update_reports_each_copy_it_could_not_restore(
+    checkout: Path, installs: NativeInstalls, removal_fails: bool
 ) -> None:
     stale, sibling = worktrees(checkout)
     head = git(installs.publisher, "rev-parse", "HEAD")
     for project in (sibling, stale):
         installs.register(project, "0" * 40, head)
     installs.refuse("install", sibling)
-    with pytest.raises(TjenticError, match="Run tj plugins update --host claude"):
+    if removal_fails:
+        installs.refuse("uninstall", stale)
+    with pytest.raises(TjenticError, match="publisher unreachable") as failure:
         update_claude(stale)
+    message = str(failure.value)
+    assert f"In {sibling}, run `claude plugin install team@project" in message
+    assert ("command failed: uninstall" in message) is removal_fails
     assert [record["projectPath"] for record in installs.records()] == [str(stale)]
+
+
+def test_claude_update_removes_nothing_when_claudes_state_cannot_be_read(
+    checkout: Path, installs: NativeInstalls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stale, sibling = worktrees(checkout)
+    head = git(installs.publisher, "rev-parse", "HEAD")
+    installs.register(sibling, head, head)
+
+    def unreadable(path: Path) -> dict[str, object]:
+        if path == installs.registry:
+            raise StartupError(f"Cannot read {path}.")
+        return read_object(path)
+
+    monkeypatch.setattr("tjentic.hosts.claude.plugins.read_object", unreadable)
+    with pytest.raises(TjenticError, match="Cannot read"):
+        update_claude(stale)
+    assert installs.commands() == []
 
 
 def test_claude_update_brings_other_plugins_current_when_one_publisher_fails(

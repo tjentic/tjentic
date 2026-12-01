@@ -234,6 +234,30 @@ def test_a_remote_head_that_names_a_missing_branch_refuses_with_its_repair(
         _selection(adopted, Host.CODEX)
 
 
+@pytest.mark.parametrize(
+    "remote", ["../publisher", "/srv/publisher", "https://example.org/publisher.git"]
+)
+def test_a_remote_named_by_where_it_was_fetched_from_is_passed_over(
+    adopted: Path, remote: str
+) -> None:
+    _git(adopted, "config", f"remote.{remote}.url", remote)
+    assert _selection(adopted, Host.CODEX).plugins == BOTH
+
+
+def test_a_marketplace_the_default_branch_leaves_to_the_host_is_named_for_removal(
+    adopted: Path,
+) -> None:
+    checkout = _branch(adopted, "trunk")
+    for repository in (checkout,):
+        _declare(repository, BOTH, {"editorial": "https://example.org/own.git"})
+        _commit(repository, "Declare the marketplace")
+    _git(adopted, "merge", "-q", "work")
+    _declare(adopted, BOTH)
+    _commit(adopted, "Leave the marketplace to the host")
+    selection = _selection(checkout, Host.CODEX)
+    assert selection.checkout_edits == ["remove the declaration of editorial"]
+
+
 def test_a_remote_with_a_slash_in_its_name_gives_the_default_branch(
     adopted: Path,
 ) -> None:

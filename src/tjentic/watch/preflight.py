@@ -12,6 +12,7 @@ from uuid import UUID
 
 from tjentic import standards
 from tjentic.errors import TjenticError
+from tjentic.git_environment import forget_git_location
 from tjentic.hosts.codex import plugins as codex
 from tjentic.hosts.host import Host
 from tjentic.plugins.worktree import session_selection
@@ -49,6 +50,7 @@ async def verify(
 
 
 def main() -> int:
+    forget_git_location(os.environ)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("state", type=Path)
     parser.add_argument("item_key")

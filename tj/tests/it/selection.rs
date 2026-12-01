@@ -810,6 +810,40 @@ fn a_committed_link_in_place_of_a_settings_folder_is_not_read_as_no_file() {
 
 #[cfg(unix)]
 #[test]
+fn a_linked_folder_with_no_settings_behind_it_enables_nothing() {
+    let profile = Profile::new();
+    let main = profile.repository("project");
+    main.join(".agents").join("skill").put("shared");
+    std::os::unix::fs::symlink(".agents", main.join(".claude")).unwrap();
+    profile.commit(&main);
+    let branch = profile.worktree(&main, "branch");
+
+    assert_eq!(profile.selected(&main), [""; 0]);
+    assert_eq!(profile.selected(&branch), [""; 0]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_committed_folder_link_that_leaves_the_repository_is_refused() {
+    let profile = Profile::new();
+    profile.path("outside/skill").put("shared");
+    let main = profile.repository("project");
+    std::os::unix::fs::symlink("../outside", main.join(".claude")).unwrap();
+    profile.commit(&main);
+    let branch = profile.worktree(&main, "branch");
+    fs::remove_file(branch.join(".claude")).unwrap();
+
+    let refusal = profile.refusal(&branch);
+
+    assert!(
+        refusal.contains(".claude/settings.json at main-worktree/HEAD")
+            && refusal.contains("not a regular file"),
+        "{refusal}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn a_link_in_place_of_a_checkouts_settings_is_refused() {
     for (link, target) in [
         (".claude", "outside"),

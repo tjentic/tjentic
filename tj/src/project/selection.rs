@@ -84,15 +84,15 @@ pub enum ReadError {
     /// The files name plugins TJ refuses.
     #[error("cannot select this project's plugins")]
     Select(#[source] SelectError),
-    /// The files name plugins TJ refuses, and an old version of one could not be read, which
-    /// may be why.
+    /// The clients differ, and old versions of their files could not be read, which may be
+    /// why.
     #[error(
-        "cannot select this project's plugins (could not read {location}, where this branch left the default branch, so what the checkout enables there counts as the branch's own)"
+        "cannot select this project's plugins (could not read {unread}, where this branch left the default branch, so what the checkout enables there counts as the branch's own)"
     )]
     SelectWithUnread {
-        /// The first file that could not be read.
-        location: Location,
-        /// What is refused.
+        /// The files that could not be read, joined by `and`.
+        unread: String,
+        /// How the clients differ.
         #[source]
         source: Box<SelectError>,
     },
@@ -266,12 +266,20 @@ impl Checkout {
         let codex = self.versions(&CODEX, default.as_ref(), &bases)?;
         let personal = self.personal()?;
         plugin::Selection::from_settings(&claude, &codex, personal.as_ref()).map_err(|source| {
-            match claude.unread().iter().chain(codex.unread()).next() {
-                Some(location) => ReadError::SelectWithUnread {
-                    location: location.clone(),
+            let unread: Vec<String> = claude
+                .unread()
+                .iter()
+                .chain(codex.unread())
+                .map(Location::to_string)
+                .collect();
+            // Counting inherited plugins as the branch's own can only make the clients differ.
+            if unread.is_empty() || !matches!(source, SelectError::Differ { .. }) {
+                ReadError::Select(source)
+            } else {
+                ReadError::SelectWithUnread {
+                    unread: unread.join(" and "),
                     source: Box::new(source),
-                },
-                None => ReadError::Select(source),
+                }
             }
         })
     }

@@ -672,6 +672,43 @@ fn a_refusal_after_an_unreadable_old_file_names_that_file() {
 }
 
 #[test]
+fn a_difference_names_every_unreadable_old_file_and_other_refusals_none() {
+    let profile = Profile::new();
+    let main = profile.repository("project");
+    main.join(".claude").join("settings.json").put("{");
+    main.join(".codex").join("config.toml").put("[");
+    profile.commit(&main);
+    let old = profile.worktree(&main, "old");
+    main.enable(&["rust@tjentic"]);
+    profile.commit(&main);
+    old.enable_claude(&["rust@tjentic"]);
+    old.enable_codex(&["rust@tjentic", "dev@tjentic"]);
+
+    let refusal = profile.refusal(&old);
+
+    for part in [
+        "dev@tjentic is enabled in",
+        ".claude/settings.json at ",
+        ".codex/config.toml at ",
+    ] {
+        assert!(refusal.contains(part), "{part}: {refusal}");
+    }
+
+    old.enable(&["rust@tjentic"]);
+    main.join(".git")
+        .join("tjentic")
+        .join("config.toml")
+        .put("plugins = [\"rust\"]\n");
+
+    let refusal = profile.refusal(&old);
+
+    assert!(
+        refusal.contains("names no marketplace") && !refusal.contains("could not read"),
+        "{refusal}"
+    );
+}
+
+#[test]
 fn a_broken_committed_file_is_refused_naming_it_and_the_commit() {
     let profile = Profile::new();
     let root = profile.repository("project");

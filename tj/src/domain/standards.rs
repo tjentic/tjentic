@@ -36,17 +36,20 @@ pub struct Conventions {
 
 /// Why conventions cannot be put together.
 #[derive(Debug, Error)]
-#[error("{first} and {second} are two revisions of one plugin: a session holds one")]
-pub struct ConventionsError {
-    /// The revision given first.
-    first: Revision,
-    /// The other revision of its plugin.
-    second: Revision,
+pub enum ConventionsError {
+    /// One plugin is given at two revisions.
+    #[error("{first} and {second} are two revisions of one plugin: a session holds one")]
+    TwoRevisions {
+        /// The revision given first.
+        first: Revision,
+        /// The other revision of its plugin.
+        second: Revision,
+    },
 }
 
 impl Conventions {
-    /// Puts together each revision's conventions. A revision given twice counts once, and one
-    /// plugin at two revisions is refused, even when one of them has no conventions, as no
+    /// Puts together each revision's conventions. A convention given twice keeps its first
+    /// text, a revision given twice counts once, and one plugin at two revisions is refused, even when one of them has no conventions, as no
     /// choice between them would be right.
     pub fn new(
         revisions: impl IntoIterator<Item = (Revision, Vec<Convention>)>,
@@ -58,7 +61,7 @@ impl Conventions {
             match given.entry(plugin.clone()) {
                 Entry::Occupied(first) if *first.get() == revision => continue,
                 Entry::Occupied(first) => {
-                    return Err(ConventionsError {
+                    return Err(ConventionsError::TwoRevisions {
                         first: first.get().clone(),
                         second: revision,
                     });
@@ -68,7 +71,7 @@ impl Conventions {
                 }
             }
             for Convention { name, text } in conventions {
-                texts.insert((plugin.clone(), name), text);
+                texts.entry((plugin.clone(), name)).or_insert(text);
             }
         }
         Ok(Self { texts })
@@ -137,6 +140,20 @@ mod tests {
     }
 
     #[test]
+    fn a_convention_given_twice_keeps_its_first_text() {
+        let conventions = Conventions::new([at_old(
+            "rust",
+            &[("naming", "First."), ("naming", "Second.")],
+        )])
+        .unwrap();
+
+        assert_eq!(
+            conventions.to_string(),
+            "<convention name=\"rust:naming\">\nFirst.\n</convention>\n"
+        );
+    }
+
+    #[test]
     fn a_revision_given_twice_comes_out_once() {
         let rust = at_old("rust", &[("naming", "N")]);
 
@@ -159,7 +176,11 @@ mod tests {
 
             let error = Conventions::new(revisions).unwrap_err();
 
-            assert_eq!((&error.first, &error.second), (&first, &second));
+            let ConventionsError::TwoRevisions {
+                first: given_first,
+                second: given_second,
+            } = &error;
+            assert_eq!((given_first, given_second), (&first, &second));
             let message = error.to_string();
             for commit in [OLD, NEW] {
                 assert!(message.contains(commit), "{message}");

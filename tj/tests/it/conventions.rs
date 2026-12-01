@@ -170,14 +170,10 @@ fn a_convention_that_is_not_utf8_is_refused_by_name() {
 }
 
 #[test]
-fn a_convention_with_no_text_is_refused_by_name() {
-    for (bytes, nul) in [
-        (
-            &b"---\nname: naming\ndescription: Use when.\n---\n \n\t\n"[..],
-            false,
-        ),
-        (b"", false),
-        (b"# Naming\n\0\n", true),
+fn a_convention_with_no_text_is_refused_as_empty() {
+    for bytes in [
+        &b"---\nname: naming\ndescription: Use when.\n---\n \n\t\n"[..],
+        b"",
     ] {
         let trees = Trees::new();
         let file = trees.put("skills/conventions/naming/SKILL.md", bytes);
@@ -185,11 +181,7 @@ fn a_convention_with_no_text_is_refused_by_name() {
         let error = trees.text().unwrap_err();
 
         assert!(
-            match &error {
-                ReadError::Empty { path } => !nul && *path == file,
-                ReadError::NulByte { path } => nul && *path == file,
-                _ => false,
-            },
+            matches!(&error, ReadError::Empty { path } if *path == file),
             "{bytes:?}: {error:?}"
         );
         assert!(
@@ -197,6 +189,23 @@ fn a_convention_with_no_text_is_refused_by_name() {
             "{error}"
         );
     }
+}
+
+#[test]
+fn a_nul_byte_after_the_frontmatter_is_refused() {
+    let trees = Trees::new();
+    let file = trees.put("skills/conventions/naming/SKILL.md", b"# Naming\n\0\n");
+
+    let error = trees.text().unwrap_err();
+
+    assert!(
+        matches!(&error, ReadError::NulByte { path } if *path == file),
+        "{error:?}"
+    );
+    assert!(
+        error.to_string().contains(&file.display().to_string()),
+        "{error}"
+    );
 }
 
 #[test]

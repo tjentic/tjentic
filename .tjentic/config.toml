@@ -1,2 +1,4 @@
 # Merge authority for this repository. Only the committed file may set it.
 merge = "agents"
+# Whether every pull request must link an issue: "required", or "optional", the default.
+items = "required"

@@ -104,7 +104,7 @@ flowchart TB
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed 29 Nov 2026, revised 30 Nov 2026 and approved by Tommy that day in [PR #30](https://github.com/tjentic/tjentic/pull/30). He settled the seven [decisions before building](#decisions-before-building) on 30 Nov 2026. Step 1 merged in [PR #37](https://github.com/tjentic/tjentic/pull/37). Step 2a merged in [PR #38](https://github.com/tjentic/tjentic/pull/38), and its standards fixes in [PR #39](https://github.com/tjentic/tjentic/pull/39). Step 2b is delivered by [PR #136](https://github.com/tjentic/tjentic/pull/136), and step 2c by [PR #143](https://github.com/tjentic/tjentic/pull/143). |
+| Status | Proposed 29 Nov 2026, revised 30 Nov 2026 and approved by Tommy that day in [PR #30](https://github.com/tjentic/tjentic/pull/30). He settled the seven [decisions before building](#decisions-before-building) on 30 Nov 2026. Step 1 merged in [PR #37](https://github.com/tjentic/tjentic/pull/37). Step 2a merged in [PR #38](https://github.com/tjentic/tjentic/pull/38), and its standards fixes in [PR #39](https://github.com/tjentic/tjentic/pull/39). Step 2b is delivered by [PR #136](https://github.com/tjentic/tjentic/pull/136), and step 2c by [PR #143](https://github.com/tjentic/tjentic/pull/143). Steps 2i, 2j and 3b, for finished sessions, worktree cleanup and `tj recover`, are proposed in the [session lifecycle design](../session-lifecycle/README.md) ([#150](https://github.com/tjentic/tjentic/issues/150)), 1 Dec 2026. |
 | Owner | Tommy (maintainer) |
 | Scope | The core: the `tj` program, the Codex and Claude drivers, and the harness behind them |
 | Decided before this page | [Full control of Claude and Codex](../../plans/migration/PLAN.md#full-control-of-claude-and-codex) and [Core rebuild](../../plans/migration/PLAN.md#core-rebuild) |
@@ -244,7 +244,7 @@ TJ is several ordinary programs (processes) on your machine. Each one has one jo
 | Process | Started by | Runs until | Owns |
 | --- | --- | --- | --- |
 | `tj codex` or `tj claude` (a **session process**) | You, in a terminal tab | You close the tab or end the session | One session: its driver, its clients, the Codex relay and the answers to TJ's tools |
-| `tj runtime` (the **background runtime**) | The first session process, when none is running ([its lifecycle](#starting-and-stopping-the-runtime)) | No session is open and no pull-request wait remains | The marketplace feed, plugin copies, pull-request waits, messages between sessions, and ending the clients of a session that was killed outright |
+| `tj runtime` (the **background runtime**) | The first session process, when none is running ([its lifecycle](#starting-and-stopping-the-runtime)) | No session is open, no pull-request wait remains and no unfinished session has an open pull request | The marketplace feed, plugin copies, pull-request waits, messages between sessions, ending the clients of a session that was killed outright, and, from step 2i, finding finished work and removing its worktrees ([session lifecycle](../session-lifecycle/README.md)) |
 | `tj mcp` | Claude's own screen, or a Codex app-server resuming an older thread | Its client ends | A small bridge serving TJ's tools over MCP and forwarding each call to the session process |
 | `tj acp` | The ACP client `tj open` starts; from step 9, also `tj claude` | You close that view | One headless Claude subagent, shown to the ACP client; from step 9, your main conversation too |
 | `tj watch` (the monitor) | Claude's own screen, as a plugin monitor | The screen closes | Notices into Claude's screen, until step 9's view replaces it ([decision D4](#decisions-before-building)) |
@@ -351,8 +351,8 @@ Every session needs the one runtime, and any session may be the first to start, 
 | Starting | A session connects to the socket. If nothing answers, it starts `tj runtime` and retries for up to 5 seconds, waiting 50 ms and doubling. Two sessions starting at once both start a runtime; one wins the lock, the other exits, and both sessions connect to the winner. |
 | A stale socket | A runtime that crashed leaves its socket file behind on Linux, and connecting to it is refused. Only the runtime holding the lock removes and re-creates the file, so no session ever deletes a live runtime's socket. A Windows pipe disappears with its process. |
 | Version handshake | The first message each way carries a protocol number, raised on any incompatible change, and the `tj` build (version and commit). The same build carries on. On a different build, the runtime checks whether its own executable file has been replaced since it started, by file identity with the `file-id` crate TJ already uses. If it has, `tj` was upgraded: the runtime tells every session it is retiring, finishes its current store write, releases the lock and exits, and the new session starts the new runtime. If it hasn't, the runtime stays. Either way a session whose protocol number doesn't match runs without a runtime, keeps its conversation, and shows in `tj status` that it needs a restart for updates. |
-| Detaching | The runtime must outlive the tab that started it. Linux: it starts in a new session (`setsid`, `process-wrap`'s `ProcessSession`), with no controlling terminal, its standard input and output on `/dev/null` and its log in `$XDG_STATE_HOME/tjentic/runtime.log`, so closing the tab, which signals the tab's own session, doesn't reach it. Windows: it starts with `DETACHED_PROCESS`, `CREATE_NEW_PROCESS_GROUP` and `CREATE_BREAKAWAY_FROM_JOB` (`process-wrap`'s `CreationFlags`), and is never put in a session's job object. Whether a Windows Terminal tab's job allows that breakaway is checked in step 2f; if it doesn't, the plan records the gap. |
-| Ending | It exits 30 seconds after the last session leaves when no pull-request wait remains, so a quick restart reuses it. |
+| Detaching | The runtime must outlive the tab that started it. Linux: it starts in a new session (`setsid`, `process-wrap`'s `ProcessSession`), with no controlling terminal, its standard input and output on `/dev/null` and its log in `$XDG_STATE_HOME/tjentic/runtime.log`, so closing the tab, which signals the tab's own session, doesn't reach it. It also moves its working folder to your home folder, so it never keeps a worktree in use ([session lifecycle](../session-lifecycle/README.md#32-watching-for-it)). Windows: it starts with `DETACHED_PROCESS`, `CREATE_NEW_PROCESS_GROUP` and `CREATE_BREAKAWAY_FROM_JOB` (`process-wrap`'s `CreationFlags`), and is never put in a session's job object. Whether a Windows Terminal tab's job allows that breakaway is checked in step 2f; if it doesn't, the plan records the gap. |
+| Ending | It exits 30 seconds after the last session leaves when no pull-request wait remains and no unfinished session has an open pull request, so a quick restart reuses it. From step 2i it first looks at the forge once more, so a tab closed last is cleaned up ([session lifecycle](../session-lifecycle/README.md#32-watching-for-it)). |
 
 ### The terminal, process groups and ending a session
 
@@ -414,7 +414,7 @@ The layout follows the standard:
 | --- | --- | --- | --- |
 | `main.rs` | Composition root | Reads arguments, environment and the clock, builds the adapters and calls the domain | New |
 | `domain` | Domain | The areas in the [domain model](#23-domain-model) | Listener's `domain`, extended |
-| `cli` | Adapter | `clap` commands: `claude`, `codex`, `open`, `recover`, `sessions`, `item`, `report`, `status`, and the hidden `runtime`, `mcp` and `acp` | Listener's `cli`, extended |
+| `cli` | Adapter | `clap` commands: `claude`, `codex`, `open`, `recover`, `finish`, `sessions`, `item`, `report`, `status`, and the hidden `runtime`, `mcp` and `acp` | Listener's `cli`, extended |
 | `codex` | Adapter | Codex driver: app-server process, connection, relay, conversions from the protocol crate | New |
 | `claude` | Adapter | Claude driver: headless stream-json process, screen launch, control messages | New |
 | `acp` | Adapter | TJ's ACP agent side, serving one Claude subagent to an ACP client, and from step 9 your main conversation | New, step 7; extended in step 9 |
@@ -427,9 +427,9 @@ The layout follows the standard:
 | `processes` | Adapter | Process table and process groups | Listener, extended |
 | `marketplace` | Adapter | The marketplace manifest's wire types, converted into `plugin::Marketplace` | New, step 2b |
 | `revisions` | Adapter | Each pinned plugin revision's tree on disk, Codex's copies of them, and which copies are still in use | New: reading a tree in step 2c, the rest in step 2h |
-| `workspace`, `worktree` | Adapter | A project's Git worktrees | Listener, kept |
+| `workspace`, `worktree` | Adapter | A project's Git worktrees, and from step 2i their status, removal and branch deletion | Listener, kept and extended |
 | `project`, `config` | Adapter | A project's checked-in plugin names, and your files under `~/.config/tjentic` | Listener's `project`, extended |
-| `terminal` | Adapter | Opening a tab (Kitty first) for `tj open` | Rewrites Python `hosts/terminal.py` |
+| `terminal` | Adapter | Opening a tab (Kitty first) for `tj recover` from step 2j, and for `tj open` | Rewrites Python `hosts/terminal.py` |
 
 To read the code, start at `main.rs`, then `domain/session/service.rs` (the loop every session runs), then one driver: `codex.rs`.
 
@@ -446,7 +446,8 @@ Each area is a module under `domain`, named for its concept. Types take the clea
 | Area | Main types | Ports | What it decides |
 | --- | --- | --- | --- |
 | `client` | `Client` (`Claude`, `Codex`), an enum whose members answer their own facts, such as their built-in lanes and, once a driver needs them, executable and profile variable; `Family`, a model family one client offers, and `Effort` | — | Which client a session runs on. Replaces the listener's `owner::Host`. |
-| `session` | `Session`, `Launch`, `Handle`, `Placement`, `Wrapper`, `Link`, `Claim` (kept); `Start`, `Opened`, `Thread`, `Turn`, `Event` (new) | `Driver` (new), `Processes` (kept) | One conversation, the TJ process holding it, its worktree and tracker links, and what TJ needs from any client. Refuses a second writer. |
+| `session` | `Session`, `Launch`, `Handle`, `Placement`, `Wrapper`, `Link`, `Claim` (kept); `work::State`, `work::Outcome` (2i); `Start`, `Opened`, `Thread`, `Turn`, `Event` (new) | `Driver` (new), `Processes` (kept), `Tabs` (2j) | One conversation, the TJ process holding it, its worktree and tracker links, whether its work is finished, and what TJ needs from any client. Refuses a second writer. |
+| `cleanup` | `Removal`, `Checkout`, `Reason` (2i) | `Checkouts` | Whether a worktree may be removed, and the removal's journal ([session lifecycle](../session-lifecycle/README.md#34-removing-a-worktree)) |
 | `lane` | `Lane` (`L1` to `L6`), `Setting` (model family and effort), `Ladder`, `Assessment` (the lane and reason the delegating agent gave, as [decision D2](#decisions-before-building) decided) | — | Which model family and effort delegated work gets. An unknown lane or family is an error, never a fallback. |
 | `plugin` | `Name`, `Selection`, `Location`, `Marketplace`, `Plugin`, `Pin`, then `Revision` (2c), `Source` (2h), `Loaded`, `Moved` and `Update` | `Feed`, `Pins`, `Revisions` | Which plugins a project selects, whether the marketplace lists each, the pin it holds for each, what each session has loaded, and the pin pull request TJ opens |
 | `standards` | `Convention` and `Conventions` (2c), then `Delivered` (3) | — | The convention text put in front of the model, delivered once per revision |
@@ -562,7 +563,7 @@ The listener's store stays. It uses one SQLite database, a busy timeout and imme
 
 | Change | Design |
 | --- | --- |
-| New tables | `reports`, `children` (each subagent and its state), `threads` (each conversation TJ drives, the tool set TJ gave it, the revision of conventions its instructions hold and whether its history shows it), `loaded` (each open session's generation of each plugin), `copies` (each Codex copy TJ wrote), `approvals` (each pull request head you approved with `tj approve`), `pins` (the marketplace commit TJ last read, and each plugin's pinned commit in it), and `messages` with `receipts` |
+| New tables | `removals` (2i: each worktree TJ decided about, kept with its reason, being removed, or removed), and new columns on `sessions` for each session's work, outcome and branch (2i); `reports`, `children` (each subagent and its state), `threads` (each conversation TJ drives, the tool set TJ gave it, the revision of conventions its instructions hold and whether its history shows it), `loaded` (each open session's generation of each plugin), `copies` (each Codex copy TJ wrote), `approvals` (each pull request head you approved with `tj approve`), `pins` (the marketplace commit TJ last read, and each plugin's pinned commit in it), and `messages` with `receipts` |
 | Who migrates | Today the listener applies Python's `schema.sql` and its own numbered files under SQLite's `user_version` ([store record](../../plans/migration/STORE.md#diesel)). At cutover `tj` becomes the only runner: Python's files move into `tj/` and the `user_version` chain continues, as the [Diesel migrations convention](https://github.com/tjentic/rust-standards/blob/263f0415132214dea3b9444e835e6e10d102e045/plugins/diesel/skills/conventions/migrations/SKILL.md) asks when another runner already owns the history. |
 | Two processes starting at once | A process migrates inside an immediate transaction. If that fails because another process applied the same migration a moment earlier, it runs the migrations again and carries on, as the Diesel migrations convention asks. |
 | Delivery | A new revision or a message is a row. A session records a receipt when its driver has delivered it, and a reconnecting session receives only rows without its receipt. The listener's pull-request waits already work this way. Delivery is at least once: a crash between delivering and recording the receipt can repeat one notice, which is harmless, and nothing is lost. |
@@ -576,7 +577,7 @@ The [Rust design checklist](https://github.com/tjentic/rust-standards/blob/263f0
 | Decision | Answer |
 | --- | --- |
 | Crates | One package, `tj` ([package layout](#21-package-layout)). The generated Codex types move to a crate of their own only if the `typify` spike shows they slow builds measurably. |
-| Modules | **2a:** `domain::client`, `domain::lane`, the `config` adapter's `[lanes]` table, and the `cli::lanes` command. **2b:** `domain::plugin`, and the `marketplace` (the manifest's wire types) and `project::selection` (a repository's selection) adapters; `worktree` gains reading the default branch and a commit's files. **2c:** `domain::standards`, `plugin::Revision`, and the `revisions` adapter's reading of one revision's tree from disk, with its own answers below the crates compared. **2d:** `domain::report` and its table in `sqlite`. **2e:** `domain::message` and its two tables. **2f:** `ipc`; `runtime` is a `cli` command built on it. **2g:** `processes` grows process groups. **2h:** reading the marketplace at launch, and `revisions`. **3:** `codex`, with `codex::protocol` (generated) and `codex::relay`; `domain::session` gains `Driver`, `Thread` and `Event`, and `domain::tool` arrives. No `shared` or `common` module. |
+| Modules | **2a:** `domain::client`, `domain::lane`, the `config` adapter's `[lanes]` table, and the `cli::lanes` command. **2b:** `domain::plugin`, and the `marketplace` (the manifest's wire types) and `project::selection` (a repository's selection) adapters; `worktree` gains reading the default branch and a commit's files. **2c:** `domain::standards`, `plugin::Revision`, and the `revisions` adapter's reading of one revision's tree from disk, with its own answers below the crates compared. **2d:** `domain::report` and its table in `sqlite`. **2e:** `domain::message` and its two tables. **2f:** `ipc`; `runtime` is a `cli` command built on it. **2g:** `processes` grows process groups. **2h:** reading the marketplace at launch, and `revisions`. **3:** `codex`, with `codex::protocol` (generated) and `codex::relay`; `domain::session` gains `Driver`, `Thread` and `Event`, and `domain::tool` arrives. **2i, 2j and 3b:** answered in the [session lifecycle design](../session-lifecycle/README.md#101-rust). No `shared` or `common` module. |
 | Visibility | As in [modules of `tj`](#22-modules-of-tj): `pub` only for what `main.rs`, the binary's `cli` modules and `tests/it` use, and for the types that API exposes, such as a public error's source. Everything else is `pub(crate)` or private, and nothing is re-exported. |
 | Wiring | `main` reads the arguments, the environment (`XDG_*`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`), your `~/.config/tjentic/config.toml`, the clock, and the build's version and commit. It builds the store, `processes`, the runtime connection and the command's driver, and passes them to `session::service::run` as generic parameters. **2a:** `cli::lanes` reads the variable `config::File::VARIABLE` names (`XDG_CONFIG_HOME`, or `APPDATA` on Windows) and your home folder, passes both to `config::File::locate`, and writes the `Ladder` that `file.ladder()` gives to a locked standard output. |
 | Names | Each new type takes its context from its module: `lane::Setting`, `plugin::Name`, `message::Body`, `codex::Driver`. Row types in `sqlite` keep the listener's `Row` suffix, because it says which of two representations of one concept a type is. |
@@ -1224,7 +1225,10 @@ Every step's pull request is reviewed with the Rust standards as a primary dimen
 | 2f | tokio, and the runtime with its socket, lock and lifecycle | 2e |
 | 2g | Process groups, ending a session, and the terminal's foreground | 2f |
 | 2h | HTTP on tokio, the marketplace read at launch, and plugin revisions on disk | 2g |
+| 2i | Finished work and worktree cleanup, in the runtime, for every session ([session lifecycle](../session-lifecycle/README.md)). It needs neither 2h nor a driver, so it can be built beside 2h. | 2g |
+| 2j | `tj recover` reopens unfinished sessions in tabs | 2i |
 | 3 | Codex driver and relay, after the `typify` spike, and the design of [review before ready](#7-open-questions) | 2h |
+| 3b | Ending finished Codex sessions, and TJ's `worktree` and `finish` tools | 3, 2j |
 | 4a | Live updates: following the marketplace and reloading sessions | 3 |
 | 4b | Opening and merging pin pull requests | 4a |
 | 5 | Delegation on Codex and `tj open`, after the design of when TJ delegates ([D6](#decisions-before-building)) | 3 |
@@ -1249,7 +1253,7 @@ Then add `clients.toml`, and the checked-in merge-authority file ([merge policy]
 | Rulesets hold | A pull request without passing required checks cannot merge on any public `tjentic/*` repository, and TJ's merge check refuses the private ones | A script over GitHub's ruleset API, in CI |
 | One client pin | CI installs the versions in `clients.toml`, so Claude Code is no longer 2.1.296 in CI | CI |
 
-### 6.2 Step 2: the shared foundation, in eight parts
+### 6.2 Step 2: the shared foundation, in ten parts
 
 Step 2 is where the agent starts writing the core. It comes in small parts, each with its own pull request that you can read whole once it is built. 2a adds two new domain modules, and each later part at most one, with its tables. The agent doesn't teach while it writes: a lesson on the finished change is offered after the pull request is built and runs in a new session ([learning-standards PR #6](https://github.com/tjentic/learning-standards/pull/6)). The first five parts are plain synchronous Rust; async code arrives in the sixth. The types are in the [design checklist answers](#26-design-checklist-for-steps-2-and-3).
 
@@ -1407,6 +1411,16 @@ The switch from `ureq` to `reqwest`, and what a session needs at launch:
 | Launch reads the marketplace | A pin moved on the marketplace since the last launch is used by the next launch, with no runtime following it; an unchanged marketplace costs one 304 | Integration, a local HTTP server |
 | Offline start | With GitHub unreachable, a session starts on the marketplace commit TJ last read and the revisions already on disk, and records one `Report` | Integration |
 
+#### Step 2i: finished work and worktree cleanup
+
+Proposed, not yet accepted ([#150](https://github.com/tjentic/tjentic/issues/150)). The runtime records when a session's work is finished: its branch merged at the exact head, its item closed, or `tj-listener finish`. It removes finished worktrees under `.worktrees/` through the [ten gates](../session-lifecycle/README.md#34-removing-a-worktree), and completes Azure Boards items under `complete = "allow"`. `tj-listener status` lists finished sessions and kept worktrees with their reasons. It works for every session, whichever launcher started it, so it needs no driver: a finished session is ended for you only from step 3b, and until then its worktree waits for you to close its tab. `domain::cleanup` arrives, and `domain::session` gains `work`. The mechanism, decisions and checklist answers are in the [session lifecycle design](../session-lifecycle/README.md).
+
+Its acceptance cases are in the design's [step 2i table](../session-lifecycle/README.md#62-cases-by-step), with one for each [TJ Agents failure](../session-lifecycle/README.md#61-tj-agents-failures-as-acceptance-cases) the step covers. The first is today's: after step 2c merged in [PR #143](https://github.com/tjentic/tjentic/pull/143), its session still showed in `tj recover` like unfinished work, and its worktrees stayed until removed by hand.
+
+#### Step 2j: `tj recover` reopens unfinished sessions
+
+Proposed, not yet accepted. `tj-listener recover` with no arguments, in any checkout of a repository, first asks the forge what finished. Then it reopens every tracked, unfinished session of that repository at once, each in its recorded worktree, in a new tab of the current Kitty window, through each client's installed launcher. It reports each as reopened only once its launch binds. The `terminal` adapter arrives here for Kitty. The Python `tj recover` with no arguments hands over to it. Its cases are in the design's [step 2j table](../session-lifecycle/README.md#62-cases-by-step).
+
 ### 6.3 Step 3: Codex driver and relay
 
 **Gate: design first** ([open question](#7-open-questions)). Step 3 doesn't start until a design for when TJ marks a pull request ready for a person's review, or merges it, is written and Tommy has approved it.
@@ -1447,6 +1461,10 @@ The result settles [Codex wire types](#7-open-questions): `typify`, `codex-codes
 | Clickable references | A bare `#14` in the agent's text reaches the terminal as a link to that repository's pull request or issue, through the relay; or the plan records that the terminal can't show one | Native |
 | Merge tool and `tj approve` ([D1](#decisions-before-building)) | The tool merges the full 40-character head, merges stacked pull requests base first, stops the chain at the first failure, and deletes a branch only once its pull request shows merged. `tj approve` approves the pull requests you name, as you, and TJ merges each at its exact head once its checks pass. | Integration against a fake `gh`, then native against a disposable repository |
 | Reviewed before ready | TJ marks a pull request ready for a person's review, or merges it, only when a `dev:review` of its whole diff at that exact head has completed with every finding resolved. The design that gates this step settles how, and any exemptions. Source: Tommy, 1 December 2026. | Set by that design |
+
+#### Step 3b: ending finished sessions and TJ's worktree tool
+
+Proposed, not yet accepted. A finished Codex session ends between turns, after a minute of quiet, never while its tab is in front of you, and a turn you type holds it open. TJ ends the client's groups and exits, so the terminal closes the tab, and only then does the runtime remove the worktree ([ending a finished session](../session-lifecycle/README.md#33-ending-a-finished-session)). TJ's `worktree` tool creates and claims a session's worktree, and its `finish` tool lets an agent declare work with no pull request done, if Tommy accepts decision [L4](../session-lifecycle/README.md#4-decisions). `tj recover` reopens Codex sessions through `tj-listener codex resume`. Its cases are in the design's [step 3b table](../session-lifecycle/README.md#62-cases-by-step); Claude follows in step 7.
 
 ### 6.4 Step 4: live updates and pins
 
@@ -1504,6 +1522,7 @@ TJ's pin pull request and its merge under the marketplace's own `.tjentic/config
 | Parent turn | Whether `turn/start` with `parentTurnId` puts a TJ subagent in the terminal's `alt+→` cycle is recorded | Native, `tmux` |
 | A prompt with no view | A subagent asks to run `touch <file>` with no `tj open` view. It shows as waiting in `list_agents` and `tj status`, the parent gets a notice and its `wait_agent` returns, no file appears, and nothing answers for you. Opening it with `tj open` shows the prompt; allowing there creates the file. `close_agent` on a waiting subagent declines the prompt. | Native |
 | A pending prompt reaches a late view | A subagent waits on a prompt; `tj open` attaches afterwards and its terminal shows the prompt; answering there runs or refuses the command, and `tj status` stops showing "waiting for you" | Native, `tmux` |
+| Finished with a subagent ([session lifecycle](../session-lifecycle/README.md#33-ending-a-finished-session)) | A finished session with a running subagent, or one waiting on your permission, is not ended; it ends once the subagent finishes | Native |
 
 ### 6.6 Step 6: Claude driver, headless
 
@@ -1538,6 +1557,7 @@ TJ's pin pull request and its merge under the marketplace's own `.tjentic/config
 | Clickable references | A bare `#14` is a link in the ACP subagent view. On Claude's own screen, which TJ doesn't draw, it is a link only if Claude makes it one; otherwise the plan records the gap until step 9's view replaces the screen. | Native, `tmux` |
 | Known gap shown | After a merge, `tj status` marks a running Claude screen as behind the marketplace's pin, and the plan records the gap. The merge itself reaches that conversation only in step 9. | Native, `tmux` |
 | Resume after a pin moved | Your main conversation runs a turn on pin A and you close it. The pin moves to B. `tj claude --resume <id>` shows the conversation, and its first request's system prompt carries B's conventions and none of A's. The same holds for a conversation first started by plain `claude`, whose recorded prompt has no TJ text. | Native, `tmux` |
+| Finished Claude sessions ([session lifecycle](../session-lifecycle/README.md#33-ending-a-finished-session)) | A finished session on Claude's own screen ends between turns, with turns read from its transcript, or the plan records the gap until step 9. `tj recover` reopens Claude sessions through `tj-listener claude`, and the Python hand-over goes. The `worktree` and `finish` tools are offered there. | Native, `tmux` |
 
 ### 6.8 Step 8: cutover to one `tj`
 
@@ -1549,6 +1569,7 @@ The Rust `tj` replaces the Python package; publishers drop their SessionStart ho
 | Standards discovery | Two unrelated repositories with different selections, opened from the installed `tj` with the same profile, each get their own publishers' content on the first request | Native |
 | Without TJ | Each publisher's skills still work in plain Claude Code and Codex | Native |
 | Handoff | The routing cases from the closed [PR #11](https://github.com/tjentic/tjentic/pull/11) pass on the Rust handoff | Native |
+| Handoff into its own worktree ([session lifecycle](../session-lifecycle/README.md#37-where-a-sessions-worktree-comes-from)) | A handoff of separate work opens its recipient in a new worktree TJ creates from the fetched default branch, never in the sender's worktree when that holds another branch. On 1 Dec 2026 the handoff for [#150](https://github.com/tjentic/tjentic/issues/150) placed its recipient in `.worktrees/core-step-2a`, holding another session's branch. | Native |
 | One command | Only `tj` is on your path; `tj-listener` is gone, and `tj` runs the migrations Python ran | CI |
 
 ### 6.9 Step 9: TJ's own view for your main Claude conversation
@@ -1570,7 +1591,7 @@ Decided in [D5](#decisions-before-building). TJ runs your main Claude conversati
 | Resume after a pin moved | Step 7's resume case holds, now through TJ's view | Native, `tmux` |
 | Recovery | The six recovery harness steps pass for TJ's view | Native, `tmux` |
 | Clickable references | A bare `#14` is a link in the main conversation | Native, `tmux` |
-| Carried cases | Steps 6 and 7's process-tool, pattern-kill and no-stray-spawning cases hold for the main conversation | Native |
+| Carried cases | Steps 6 and 7's process-tool, pattern-kill and no-stray-spawning cases hold for the main conversation, and so do step 3b's cases for ending a finished session | Native |
 | Gap closed | `tj status` no longer marks the main conversation as behind the marketplace's pin, notices reach the view without `tj watch`, and the plan's entries for the monitor and for the screen's missing control are removed | Native, and the plan |
 | Done | Both clients run under the core, every function and type follows the selected Rust standards, and Tommy has read and understood each step | Review by Tommy |
 
@@ -1590,7 +1611,7 @@ Decided in [D5](#decisions-before-building). TJ runs your main Claude conversati
 - [ ] **A client version TJ was not built for** (owner: Tommy). *Recommendation:* start anyway, warn once and record a `Report`, rather than refuse, so an automatic client update never stops your work. Native CI on the new version decides when `clients.toml` moves.
 - [ ] **Codex on Windows** (owner: Tommy). *Recommendation:* check `unix://` on Windows in step 3; Windows 10 and later have Unix sockets. If Codex refuses it, listen on `ws://127.0.0.1` with `--ws-auth capability-token`. The terminal then sends the token through `--remote-auth-token-env`, so only TJ's terminal can connect.
 - [ ] **Review before ready** (owner: Tommy; designed before step 3 starts). TJ marks a pull request ready for a person's review, or merges it, only when a `dev:review` of its whole base-to-head diff at that exact head has completed with every finding resolved (Tommy, 1 December 2026). To design: how TJ records a review without needing delegation, which arrives in step 5; how "ready" is controlled, including `gh pr ready` and creating a pull request that isn't a draft; what a change of base does; how an agent is kept from running `tj approve`; whether pin pull requests or heads approved with `tj approve` are exempt; and repositories that don't select the dev plugin. *Recommendation:* none yet. Two earlier proposals were dropped: TJ delegating the review, since delegation arrives in step 5, and exempting approved heads, since an agent can run `tj approve`.
-- [ ] **`tj workflow` at cutover** (owner: Tommy). *Recommendation:* retire it at step 8 unless you still use it; finish, wait and hold come back on the drivers afterwards.
+- [ ] **`tj workflow` at cutover** (owner: Tommy). *Recommendation:* retire it at step 8 unless you still use it; wait and hold come back on the drivers afterwards, and finishing comes in steps 2i and 3b ([session lifecycle](../session-lifecycle/README.md)), if accepted.
 
 ---
 

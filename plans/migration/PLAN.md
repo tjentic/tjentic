@@ -144,7 +144,7 @@ PR #143 also shipped code no caller needs, against personal's proportionate-impl
 | Nothing puts a tree on disk or reads the conventions outside the tests | Step 2h writes the trees; steps 3 and 6 send the text |
 | Nothing records which revision a thread's instructions hold (`standards::Delivered`) | Step 3 |
 | The frontmatter rule is written twice, in dev-standards' Python resolver and in `revisions`, so changing one means changing the other | No step yet: a follow-up |
-| Claude records a plugin install only under the worktree path a Claude session started in. In a worktree an agent creates and works in by path, `dev:review`'s resolver finds none of the selected plugins and applies no conventions; it reports each as a gap. Step 2c's reviews ran so, and the conventions were read by hand. | The publisher layout's [open question 3](#open-questions), and step 3, where TJ delivers the conventions itself |
+| Claude records a plugin install only under the worktree path a Claude session started in. In a worktree an agent creates and works in by path, `dev:review`'s resolver found none of the selected plugins and applied no conventions; it reported each as a gap. Step 2c's reviews ran so. Sessions themselves load the plugins: Claude installs them when a session starts in a worktree. | Closed for reviews by [dev-standards#19](https://github.com/tjentic/dev-standards/pull/19): the resolver uses the newest install recorded for another folder. Step 3 removes the dependence, since TJ delivers the conventions itself |
 
 ### Full control of Claude and Codex
 

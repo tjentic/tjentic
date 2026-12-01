@@ -96,6 +96,22 @@ pub enum BranchError {
     /// Git named something that is not a commit.
     #[error("git named no commit")]
     Oid(#[source] OidError),
+    /// A remote's `HEAD` names a branch that is gone, as after the remote renames its default.
+    #[error(
+        "refs/remotes/{remote}/HEAD names {target}, which does not exist: run `git remote set-head {remote} --auto`"
+    )]
+    Dangling {
+        /// The remote.
+        remote: String,
+        /// The ref its `HEAD` names.
+        target: String,
+    },
+}
+
+/// A remote's `HEAD`: the remote and the ref that its `HEAD` names.
+struct RemoteHead {
+    remote: String,
+    target: String,
 }
 
 /// A commit's file cannot be read.
@@ -246,45 +262,19 @@ impl Worktree {
     /// first commit.
     pub(crate) fn default_branch(&self) -> Result<Option<Branch>, BranchError> {
         const PRIMARY: &str = "main-worktree/HEAD";
-        let listed = self
-            .git(&[
-                "for-each-ref",
-                "--format=%(refname) %(symref) %(objectname)",
-                "refs/remotes/*/HEAD",
-            ])
-            .and_then(Answer::printed)
-            .map_err(BranchError::Git)?;
-        let listed = String::from_utf8(listed)
-            .map_err(|source| BranchError::Git(GitError::Encoding(source)))?;
-        // Ref names hold no spaces, and a `HEAD` that names no branch leaves that field empty.
-        let heads: Vec<[&str; 3]> = listed
-            .lines()
-            .filter_map(|line| {
-                let mut fields = line.split(' ');
-                Some([fields.next()?, fields.next()?, fields.next()?])
-            })
-            .filter(|[_, target, _]| !target.is_empty())
-            .collect();
-        let head = heads
-            .iter()
-            .find(|[name, ..]| *name == "refs/remotes/origin/HEAD")
-            .or(match heads.as_slice() {
-                [only] => Some(only),
-                _ => None,
-            });
-        let Some(&[name, target, commit]) = head else {
+        let Some(RemoteHead { remote, target }) = self.remote_head()? else {
             return Ok(self.commit(PRIMARY)?.map(|commit| Branch {
                 name: PRIMARY.to_owned(),
                 commit,
             }));
         };
-        let remote = Oid::parse(commit).map_err(BranchError::Oid)?;
-        if let Some(branch) = name
-            .strip_suffix("HEAD")
-            .and_then(|prefix| target.strip_prefix(prefix))
+        let Some(commit) = self.commit(&target)? else {
+            return Err(BranchError::Dangling { remote, target });
+        };
+        if let Some(branch) = target.strip_prefix(&format!("refs/remotes/{remote}/"))
             && let Some(local) = self.commit(&format!("refs/heads/{branch}"))?
             && self
-                .is_ancestor(&remote, &local)
+                .is_ancestor(&commit, &local)
                 .map_err(BranchError::Git)?
         {
             return Ok(Some(Branch {
@@ -294,8 +284,41 @@ impl Worktree {
         }
         Ok(Some(Branch {
             name: target.trim_start_matches("refs/remotes/").to_owned(),
-            commit: remote,
+            commit,
         }))
+    }
+
+    /// The `HEAD` that names the default branch: `origin`'s, or else the only remote's. A
+    /// `HEAD` whose branch is gone still counts, and one that names no branch doesn't.
+    fn remote_head(&self) -> Result<Option<RemoteHead>, BranchError> {
+        let remotes = self
+            .git(&["remote"])
+            .and_then(Answer::printed)
+            .map_err(BranchError::Git)?;
+        let remotes = String::from_utf8(remotes)
+            .map_err(|source| BranchError::Git(GitError::Encoding(source)))?;
+        let mut heads = Vec::new();
+        for remote in remotes.lines() {
+            let head = format!("refs/remotes/{remote}/HEAD");
+            // `for-each-ref` would leave out a `HEAD` whose branch is gone.
+            let Some(target) = self
+                .git(&["symbolic-ref", "--quiet", &head])
+                .and_then(Answer::found)
+                .map_err(BranchError::Git)?
+            else {
+                continue;
+            };
+            let head = RemoteHead {
+                remote: remote.to_owned(),
+                target: String::from_utf8_lossy(&target).trim_end().to_owned(),
+            };
+            if remote == "origin" {
+                return Ok(Some(head));
+            }
+            heads.push(head);
+        }
+        let last = heads.pop();
+        Ok(last.filter(|_| heads.is_empty()))
     }
 
     /// Where the checked-out branch left `commit`: every merge base of the two. There is none

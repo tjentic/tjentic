@@ -488,6 +488,56 @@ fn the_default_is_origins_or_the_only_remotes_or_else_the_primary_worktrees() {
 }
 
 #[test]
+fn a_remote_head_that_names_a_gone_branch_is_refused_with_the_repair() {
+    let profile = Profile::new();
+    let upstream = profile.repository("upstream");
+    upstream.enable(&["rust@tjentic"]);
+    profile.commit(&upstream);
+    profile.git(profile.home.path(), &["clone", "-q", "upstream", "clone"]);
+    let clone = profile.path("clone");
+    let feature = profile.worktree(&clone, "feature");
+    feature.enable(&["rust@tjentic", "python@tjentic"]);
+    profile.commit(&feature);
+    // The remote renames its default branch, and a prune removes the old one.
+    profile.git(&upstream, &["branch", "-m", "trunk"]);
+    profile.git(&clone, &["fetch", "-q", "--prune"]);
+
+    let refusal = profile.refusal(&feature);
+
+    for part in [
+        "refs/remotes/origin/HEAD names refs/remotes/origin/main",
+        "git remote set-head origin --auto",
+    ] {
+        assert!(refusal.contains(part), "{part}: {refusal}");
+    }
+
+    profile.git(&clone, &["remote", "set-head", "origin", "--auto"]);
+    assert_eq!(profile.selected(&feature), ["python", "rust"]);
+}
+
+#[test]
+fn a_remote_with_a_slash_in_its_name_has_a_default_branch() {
+    let profile = Profile::new();
+    let upstream = profile.repository("upstream");
+    upstream.enable(&["rust@tjentic"]);
+    profile.commit(&upstream);
+    profile.git(
+        profile.home.path(),
+        &["clone", "-q", "-o", "team/fork", "upstream", "clone"],
+    );
+    let clone = profile.path("clone");
+    profile.git(&clone, &["switch", "-q", "-c", "feature"]);
+    profile.git(&clone, &["branch", "-q", "-D", "main"]);
+    clone.enable(&["python@tjentic"]);
+    profile.commit(&clone);
+
+    let (table, _) = profile.printed(&clone);
+
+    assert_eq!(profile.selected(&clone), ["python", "rust"]);
+    assert!(table.contains("at team/fork/main"), "{table}");
+}
+
+#[test]
 fn a_broken_committed_file_is_refused_naming_it_and_the_commit() {
     let profile = Profile::new();
     let root = profile.repository("project");

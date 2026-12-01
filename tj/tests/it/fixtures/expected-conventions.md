@@ -1,9 +1,4 @@
 <convention name="publisher:errors">
----
-name: errors
-description: Use when defining or reporting an error.
----
-
 # Errors
 
 Owns error types and their messages.
@@ -13,11 +8,6 @@ Owns error types and their messages.
 </convention>
 
 <convention name="publisher:naming">
----
-name: naming
-description: Use when naming a type, function or module.
----
-
 # Naming
 
 Owns how items are named.

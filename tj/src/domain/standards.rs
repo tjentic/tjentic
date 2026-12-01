@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, fmt};
 
 use super::plugin::Name;
 
-/// One convention of a plugin revision: its `SKILL.md` as written.
+/// One convention of a plugin revision: the text of its `SKILL.md` after the frontmatter.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Convention {
     plugin: Name,
@@ -22,9 +22,9 @@ impl Convention {
 
 /// The conventions of every selected plugin, each once, ordered by plugin and then name.
 ///
-/// Its `Display` is the text put in front of the model: each convention whole, frontmatter
-/// included, inside a `<convention>` tag naming it as both clients name the skill,
-/// `<plugin>:<name>`, with a blank line between conventions.
+/// Its `Display` is the text put in front of the model: each convention's text, without the
+/// blank lines and spaces around it, inside a `<convention>` tag naming it as both clients name
+/// the skill, `<plugin>:<name>`, with a blank line between conventions.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Conventions {
     texts: BTreeMap<(Name, String), String>,
@@ -49,7 +49,7 @@ impl fmt::Display for Conventions {
                 writeln!(f)?;
             }
             writeln!(f, "<convention name=\"{plugin}:{name}\">")?;
-            writeln!(f, "{}", text.trim_end())?;
+            writeln!(f, "{}", text.trim())?;
             writeln!(f, "</convention>")?;
         }
         Ok(())
@@ -100,16 +100,14 @@ mod tests {
     }
 
     #[test]
-    fn a_convention_keeps_its_frontmatter_and_loses_its_trailing_whitespace() {
-        let text = "---\r\nname: naming\r\n---\r\n\r\n# Naming\r\n\tIndented.\r\n\r\n  \n";
+    fn a_convention_loses_the_blank_lines_and_spaces_around_it() {
+        let text = "\n  \n# Naming\n\n\tIndented.\n\n  \n";
 
         let conventions = Conventions::new([convention("rust", "naming", text)]);
 
         assert_eq!(
             conventions.to_string(),
-            "<convention name=\"rust:naming\">\n\
-             ---\r\nname: naming\r\n---\r\n\r\n# Naming\r\n\tIndented.\n\
-             </convention>\n"
+            "<convention name=\"rust:naming\">\n# Naming\n\n\tIndented.\n</convention>\n"
         );
     }
 

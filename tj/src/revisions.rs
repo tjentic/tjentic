@@ -9,7 +9,10 @@ use std::{
 use easy_ext::ext;
 use thiserror::Error;
 
-use crate::domain::{plugin::Revision, standards::Convention};
+use crate::{
+    config::StrExt,
+    domain::{plugin::Revision, standards::Convention},
+};
 
 /// The folder holding each revision's tree, at `<plugin>/<commit>/`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -35,6 +38,13 @@ pub enum ReadError {
         #[source]
         source: io::Error,
     },
+    /// A folder or file the conventions are read through is a symbolic link, which could put
+    /// any file on the machine in front of the model.
+    #[error("{} is a symbolic link: a convention is read only from its own tree", .path.display())]
+    Linked {
+        /// The link.
+        path: PathBuf,
+    },
     /// A convention's file, or its folder's name, is not UTF-8.
     #[error("{} is not UTF-8", .path.display())]
     NotUtf8 {
@@ -52,6 +62,32 @@ impl io::Error {
             self.kind(),
             io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
         )
+    }
+}
+
+/// A convention's `SKILL.md`: frontmatter for the clients, then the text a session sees.
+struct Skill(String);
+
+impl Skill {
+    /// The file's text, without a byte order mark and with Windows line endings made Unix ones.
+    fn new(file: &str) -> Self {
+        Self(file.without_byte_order_mark().replace("\r\n", "\n"))
+    }
+
+    /// The text after the frontmatter, which neither client shows the model. As dev-standards'
+    /// review resolver reads it, frontmatter opens with a first line of `---` and closes at the
+    /// next such line; a file without a closing line has none.
+    fn text(&self) -> &str {
+        if let Some(rest) = self.0.strip_prefix("---\n") {
+            let mut end = 0;
+            for line in rest.split_inclusive('\n') {
+                end += line.len();
+                if line.strip_suffix('\n').unwrap_or(line) == "---" {
+                    return &rest[end..];
+                }
+            }
+        }
+        &self.0
     }
 }
 
@@ -83,7 +119,14 @@ impl Folder {
                 });
             }
         }
-        let folder = tree.join("skills").join("conventions");
+        let skills = tree.join("skills");
+        let folder = skills.join("conventions");
+        if let Some(link) = [skills, folder.clone()]
+            .into_iter()
+            .find(|path| path.is_symlink())
+        {
+            return Err(ReadError::Linked { path: link });
+        }
         let entries = match fs::read_dir(&folder) {
             Ok(entries) => entries,
             Err(error) if error.is_absent() => return Ok(Vec::new()),
@@ -101,6 +144,12 @@ impl Folder {
                 source,
             })?;
             let file = entry.path().join("SKILL.md");
+            if let Some(link) = [entry.path(), file.clone()]
+                .into_iter()
+                .find(|path| path.is_symlink())
+            {
+                return Err(ReadError::Linked { path: link });
+            }
             let bytes = match fs::read(&file) {
                 Ok(bytes) => bytes,
                 Err(error) if error.is_absent() => continue,
@@ -111,8 +160,51 @@ impl Folder {
                 .into_string()
                 .map_err(|_| ReadError::NotUtf8 { path: entry.path() })?;
             let text = String::from_utf8(bytes).map_err(|_| ReadError::NotUtf8 { path: file })?;
+            let text = Skill::new(&text).text().to_owned();
             conventions.push(Convention::new(revision.plugin().clone(), name, text));
         }
         Ok(conventions)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_frontmatter_is_left_out() {
+        let skill = Skill::new("---\nname: naming\ndescription: Use when.\n---\n\n# Naming\n");
+
+        assert_eq!(skill.text(), "\n# Naming\n");
+    }
+
+    #[test]
+    fn a_byte_order_mark_and_windows_line_endings_are_read_as_text() {
+        let skill = Skill::new("\u{feff}---\r\nname: naming\r\n---\r\n# Naming\r\nA rule.\r\n");
+
+        assert_eq!(skill.text(), "# Naming\nA rule.\n");
+    }
+
+    #[test]
+    fn text_without_frontmatter_is_kept_whole() {
+        for file in [
+            "# Naming\n---\nA rule.\n",
+            "---\nname: naming\n# Naming, with no closing line\n",
+            "--- \nname: naming\n---\n",
+            "---",
+        ] {
+            assert_eq!(Skill::new(file).text(), file);
+        }
+    }
+
+    #[test]
+    fn frontmatter_closes_at_a_line_of_exactly_three_dashes() {
+        for (file, text) in [
+            ("---\nname: naming\n--- \n---\nA rule.", "A rule."),
+            ("---\n---", ""),
+            ("---\nname: naming\n---", ""),
+        ] {
+            assert_eq!(Skill::new(file).text(), text, "{file:?}");
+        }
     }
 }

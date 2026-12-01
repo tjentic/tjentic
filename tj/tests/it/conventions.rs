@@ -178,3 +178,58 @@ fn a_convention_folder_whose_name_is_not_utf8_is_refused_by_name() {
         "{error:?}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_link_inside_the_tree_is_refused_naming_it() {
+    use std::os::unix::fs::symlink;
+
+    const SKILL: &str = "skills/conventions/naming/SKILL.md";
+    for linked in [
+        "skills",
+        "skills/conventions",
+        "skills/conventions/naming",
+        SKILL,
+    ] {
+        let trees = Trees::new();
+        // What the link leads to holds a convention, so following it would read one.
+        let outside = trees.folder.path().join("outside");
+        let file = SKILL[linked.len()..]
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .fold(outside.clone(), |path, part| path.join(part));
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "A file outside the tree.").unwrap();
+        let link = trees.path(linked);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        symlink(&outside, &link).unwrap();
+
+        let error = trees.text().unwrap_err();
+
+        assert!(
+            matches!(&error, ReadError::Linked { path } if *path == link),
+            "{linked}: {error:?}"
+        );
+        assert!(
+            error.to_string().contains(&link.display().to_string()),
+            "{error}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_of_trees_reached_through_a_link_is_read() {
+    let trees = Trees::new();
+    trees.put("skills/conventions/naming/SKILL.md", b"Name it.");
+    let link = tempfile::tempdir().unwrap();
+    let linked = link.path().join("trees");
+    std::os::unix::fs::symlink(trees.folder.path(), &linked).unwrap();
+
+    let conventions = Folder::new(&linked).conventions(&publisher()).unwrap();
+
+    assert_eq!(
+        Conventions::new(conventions).to_string(),
+        "<convention name=\"publisher:naming\">\nName it.\n</convention>\n"
+    );
+}

@@ -1278,7 +1278,7 @@ The installed check is `tj-listener selection`, which prints the repository's re
 | Part | Rule |
 | --- | --- |
 | The repository | The directory's, whatever `GIT_DIR` and Git's other location variables say, as a hook sets them |
-| The default branch | The one a remote's `HEAD` names, `origin`'s where several do. The local branch stands for it when it already contains it, as after a merge not yet pushed. Without such a remote it is the primary worktree's commit, and before the first commit there is none. A remote `HEAD` that names a branch which is gone is refused, with the `git remote set-head` command that repairs it. |
+| The default branch | The one a remote's `HEAD` names, `origin`'s where several do. The local branch stands for it when it already contains it, as after a merge not yet pushed. Without such a remote it is the primary worktree's commit, and before the first commit there is none. A remote `HEAD` that names a branch which is gone is refused, with the Git commands that repair it. A remote named by a URL has none. |
 | Each client's list | The default branch's, plus what the checkout enables that the file didn't enable where the branch left the default branch, committed or not. So a branch's removal takes effect only once merged. |
 | Links | A client's settings file or folder that is a symbolic link is refused, in the checkout and on a commit. So is a commit where it is a submodule. |
 | Partial clones | TJ never fetches while it selects. A commit's settings file that the clone hasn't fetched is refused, with the `git show` command that fetches it. |

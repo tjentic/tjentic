@@ -490,30 +490,43 @@ fn the_default_is_origins_or_the_only_remotes_or_else_the_primary_worktrees() {
 
 #[test]
 fn a_remote_head_that_names_a_gone_branch_is_refused_with_the_repair() {
-    let profile = Profile::new();
-    let upstream = profile.repository("upstream");
-    upstream.enable(&["rust@tjentic"]);
-    profile.commit(&upstream);
-    profile.git(profile.home.path(), &["clone", "-q", "upstream", "clone"]);
-    let clone = profile.path("clone");
-    let feature = profile.worktree(&clone, "feature");
-    feature.enable(&["rust@tjentic", "python@tjentic"]);
-    profile.commit(&feature);
-    // The remote renames its default branch, and a prune removes the old one.
-    profile.git(&upstream, &["branch", "-m", "trunk"]);
-    profile.git(&clone, &["fetch", "-q", "--prune"]);
+    for single_branch in [false, true] {
+        let profile = Profile::new();
+        let upstream = profile.repository("upstream");
+        upstream.enable(&["rust@tjentic"]);
+        profile.commit(&upstream);
+        let url = Url::from_directory_path(&upstream).unwrap();
+        let mut clone = vec!["clone", "-q", url.as_str(), "clone"];
+        if single_branch {
+            clone.push("--single-branch");
+        }
+        profile.git(profile.home.path(), &clone);
+        let clone = profile.path("clone");
+        let feature = profile.worktree(&clone, "feature");
+        feature.enable(&["rust@tjentic", "python@tjentic"]);
+        profile.commit(&feature);
+        // The remote renames its default branch, and a prune removes the old one.
+        profile.git(&upstream, &["branch", "-m", "trunk"]);
+        profile.git(&clone, &["remote", "prune", "origin"]);
 
-    let refusal = profile.refusal(&feature);
+        let refusal = profile.refusal(&feature);
 
-    for part in [
-        "refs/remotes/origin/HEAD names refs/remotes/origin/main",
-        "git remote set-head origin --auto",
-    ] {
-        assert!(refusal.contains(part), "{part}: {refusal}");
+        for part in [
+            "refs/remotes/origin/HEAD names refs/remotes/origin/main",
+            "`git fetch origin`",
+            "`git remote set-head origin --auto`",
+            "`git remote set-branches origin '*'` first",
+        ] {
+            assert!(refusal.contains(part), "{part}: {refusal}");
+        }
+
+        if single_branch {
+            profile.git(&clone, &["remote", "set-branches", "origin", "*"]);
+        }
+        profile.git(&clone, &["fetch", "-q", "origin"]);
+        profile.git(&clone, &["remote", "set-head", "origin", "--auto"]);
+        assert_eq!(profile.selected(&feature), ["python", "rust"]);
     }
-
-    profile.git(&clone, &["remote", "set-head", "origin", "--auto"]);
-    assert_eq!(profile.selected(&feature), ["python", "rust"]);
 }
 
 #[test]

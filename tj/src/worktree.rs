@@ -106,7 +106,7 @@ pub enum DefaultError {
     Query(#[source] QueryError),
     /// A remote's `HEAD` names a branch that is gone, as after the remote renames its default.
     #[error(
-        "refs/remotes/{remote}/HEAD names {target}, which does not exist: run `git remote set-head {remote} --auto`"
+        "refs/remotes/{remote}/HEAD names {target}, which does not exist: run `git fetch {remote}` and then `git remote set-head {remote} --auto`; a clone of a single branch needs `git remote set-branches {remote} '*'` first"
     )]
     Dangling {
         /// The remote.

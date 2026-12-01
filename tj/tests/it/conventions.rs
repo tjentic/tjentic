@@ -9,7 +9,7 @@ use tempfile::TempDir;
 use tj_listener::{
     domain::{
         plugin::{Name, Pin, Revision},
-        standards::Conventions,
+        standards::{Convention, Conventions},
     },
     revisions::{Folder, ReadError},
 };
@@ -29,6 +29,11 @@ fn join(folder: &Path, relative: &str) -> PathBuf {
         .split('/')
         .filter(|part| !part.is_empty())
         .fold(folder.to_path_buf(), |path, part| path.join(part))
+}
+
+/// The text put in front of the model for `revisions`.
+fn text(revisions: impl IntoIterator<Item = (Revision, Vec<Convention>)>) -> String {
+    Conventions::new(revisions).unwrap().to_string()
 }
 
 /// The fixture plugin at the commit its tree is under.
@@ -70,7 +75,7 @@ impl Trees {
     fn text(&self) -> Result<String, ReadError> {
         Folder::new(self.folder.path())
             .conventions(&publisher())
-            .map(|conventions| Conventions::new(conventions).to_string())
+            .map(|conventions| text([(publisher(), conventions)]))
     }
 }
 
@@ -81,7 +86,7 @@ fn a_revisions_conventions_are_its_convention_files_in_name_order() {
         .unwrap();
 
     let expected = fs::read_to_string(fixtures().join("expected-conventions.md")).unwrap();
-    assert_eq!(Conventions::new(conventions).to_string(), expected);
+    assert_eq!(text([(publisher(), conventions)]), expected);
 }
 
 #[test]
@@ -166,10 +171,13 @@ fn a_convention_that_is_not_utf8_is_refused_by_name() {
 
 #[test]
 fn a_convention_with_no_text_is_refused_by_name() {
-    for bytes in [
-        &b"---\nname: naming\ndescription: Use when.\n---\n \n\t\n"[..],
-        b"",
-        b"# Naming\n\0\n",
+    for (bytes, nul) in [
+        (
+            &b"---\nname: naming\ndescription: Use when.\n---\n \n\t\n"[..],
+            false,
+        ),
+        (b"", false),
+        (b"# Naming\n\0\n", true),
     ] {
         let trees = Trees::new();
         let file = trees.put("skills/conventions/naming/SKILL.md", bytes);
@@ -177,7 +185,11 @@ fn a_convention_with_no_text_is_refused_by_name() {
         let error = trees.text().unwrap_err();
 
         assert!(
-            matches!(&error, ReadError::NotText { path } if *path == file),
+            match &error {
+                ReadError::Empty { path } => !nul && *path == file,
+                ReadError::NulByte { path } => nul && *path == file,
+                _ => false,
+            },
             "{bytes:?}: {error:?}"
         );
         assert!(
@@ -185,6 +197,20 @@ fn a_convention_with_no_text_is_refused_by_name() {
             "{error}"
         );
     }
+}
+
+#[test]
+fn a_nul_byte_in_the_frontmatter_is_left_out_with_it() {
+    let trees = Trees::new();
+    trees.put(
+        "skills/conventions/naming/SKILL.md",
+        b"---\nname: na\0ming\n---\nName it.\n",
+    );
+
+    assert_eq!(
+        trees.text().unwrap(),
+        "<convention name=\"publisher:naming\">\nName it.\n</convention>\n"
+    );
 }
 
 #[cfg(target_os = "linux")]
@@ -246,6 +272,22 @@ fn a_link_a_convention_would_be_read_through_is_refused_naming_it() {
 
 #[cfg(unix)]
 #[test]
+fn a_skill_file_that_is_a_broken_link_is_refused() {
+    let trees = Trees::new();
+    let file = trees.path("skills/conventions/naming/SKILL.md");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(trees.path("gone"), &file).unwrap();
+
+    let error = trees.text().unwrap_err();
+
+    assert!(
+        matches!(&error, ReadError::Linked { path } if *path == file),
+        "{error:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn a_link_in_the_conventions_folder_to_something_else_is_passed_over() {
     use std::os::unix::fs::symlink;
 
@@ -279,7 +321,7 @@ fn a_folder_of_trees_reached_through_a_link_is_read() {
     let conventions = Folder::new(&linked).conventions(&publisher()).unwrap();
 
     assert_eq!(
-        Conventions::new(conventions).to_string(),
+        text([(publisher(), conventions)]),
         "<convention name=\"publisher:naming\">\nName it.\n</convention>\n"
     );
 }

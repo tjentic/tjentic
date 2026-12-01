@@ -51,10 +51,17 @@ pub enum ReadError {
         /// The file or folder.
         path: PathBuf,
     },
-    /// A convention's file has no text after its frontmatter, or holds a NUL byte, which no
-    /// text does. dev-standards' review resolver refuses both.
-    #[error("{} is not a convention: it has no text after its frontmatter, or holds a NUL byte", .path.display())]
-    NotText {
+    /// A convention's file has no text after its frontmatter, which dev-standards' review
+    /// resolver refuses too.
+    #[error("{} has no text after its frontmatter", .path.display())]
+    Empty {
+        /// The file.
+        path: PathBuf,
+    },
+    /// A convention's text, after its frontmatter, holds a NUL byte, which no text does and
+    /// dev-standards' review resolver refuses too.
+    #[error("{} holds a NUL byte after its frontmatter", .path.display())]
+    NulByte {
         /// The file.
         path: PathBuf,
     },
@@ -157,21 +164,26 @@ impl Folder {
                 source,
             })?;
             let file = entry.path().join("SKILL.md");
-            match fs::metadata(&file) {
-                Ok(_) => {}
+            // A linked skill file is refused whatever it leads to, even nothing.
+            if file.is_symlink() {
+                return Err(ReadError::Linked { path: file });
+            }
+            // A linked entry is refused only once it may hold a skill file; one that holds none
+            // is a stray entry, read through nothing.
+            let found = match fs::metadata(&file) {
+                Ok(_) => Ok(()),
                 Err(error) if error.is_absent() => continue,
-                Err(source) => return Err(ReadError::Read { path: file, source }),
+                Err(source) => Err(source),
+            };
+            if entry.path().is_symlink() {
+                return Err(ReadError::Linked { path: entry.path() });
             }
-            if let Some(link) = [entry.path(), file.clone()]
-                .into_iter()
-                .find(|path| path.is_symlink())
-            {
-                return Err(ReadError::Linked { path: link });
-            }
-            let bytes = fs::read(&file).map_err(|source| ReadError::Read {
-                path: file.clone(),
-                source,
-            })?;
+            let bytes = found
+                .and_then(|()| fs::read(&file))
+                .map_err(|source| ReadError::Read {
+                    path: file.clone(),
+                    source,
+                })?;
             let name = entry
                 .file_name()
                 .into_string()
@@ -179,10 +191,13 @@ impl Folder {
             let text =
                 String::from_utf8(bytes).map_err(|_| ReadError::NotUtf8 { path: file.clone() })?;
             let text = Skill::new(&text).text().to_owned();
-            if text.trim().is_empty() || text.contains('\0') {
-                return Err(ReadError::NotText { path: file });
+            if text.trim().is_empty() {
+                return Err(ReadError::Empty { path: file });
             }
-            conventions.push(Convention::new(revision.clone(), name, text));
+            if text.contains('\0') {
+                return Err(ReadError::NulByte { path: file });
+            }
+            conventions.push(Convention::new(name, text));
         }
         Ok(conventions)
     }

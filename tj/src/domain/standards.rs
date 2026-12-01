@@ -2,28 +2,25 @@
 //! `skills/conventions/`, and never its tasks.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, hash_map::Entry},
     fmt,
 };
+
+use thiserror::Error;
 
 use super::plugin::{Name, Revision};
 
 /// One convention of a plugin revision: the text of its `SKILL.md` after the frontmatter.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Convention {
-    revision: Revision,
     name: String,
     text: String,
 }
 
 impl Convention {
     /// `name` is the convention's folder, which both clients name the skill by.
-    pub(crate) fn new(revision: Revision, name: String, text: String) -> Self {
-        Self {
-            revision,
-            name,
-            text,
-        }
+    pub(crate) fn new(name: String, text: String) -> Self {
+        Self { name, text }
     }
 }
 
@@ -37,29 +34,44 @@ pub struct Conventions {
     texts: BTreeMap<(Name, String), String>,
 }
 
+/// Why conventions cannot be put together.
+#[derive(Debug, Error)]
+#[error("{first} and {second} are two revisions of one plugin: a session holds one")]
+pub struct ConventionsError {
+    /// The revision given first.
+    first: Revision,
+    /// The other revision of its plugin.
+    second: Revision,
+}
+
 impl Conventions {
-    /// Collects the conventions of any number of revisions. A convention given twice keeps its
-    /// first text. A plugin given at two revisions keeps only the conventions of the revision
-    /// its first convention comes from, so an old rule never sits beside a new one.
-    pub fn new(conventions: impl IntoIterator<Item = Convention>) -> Self {
-        let mut revisions = HashMap::new();
+    /// Puts together each revision's conventions. A revision given twice counts once, and one
+    /// plugin at two revisions is refused, even when one of them has no conventions, as no
+    /// choice between them would be right.
+    pub fn new(
+        revisions: impl IntoIterator<Item = (Revision, Vec<Convention>)>,
+    ) -> Result<Self, ConventionsError> {
+        let mut given: HashMap<Name, Revision> = HashMap::new();
         let mut texts = BTreeMap::new();
-        for Convention {
-            revision,
-            name,
-            text,
-        } in conventions
-        {
+        for (revision, conventions) in revisions {
             let plugin = revision.plugin().clone();
-            if *revisions
-                .entry(plugin.clone())
-                .or_insert_with(|| revision.clone())
-                == revision
-            {
-                texts.entry((plugin, name)).or_insert(text);
+            match given.entry(plugin.clone()) {
+                Entry::Occupied(first) if *first.get() == revision => continue,
+                Entry::Occupied(first) => {
+                    return Err(ConventionsError {
+                        first: first.get().clone(),
+                        second: revision,
+                    });
+                }
+                Entry::Vacant(slot) => {
+                    slot.insert(revision);
+                }
+            }
+            for Convention { name, text } in conventions {
+                texts.insert((plugin.clone(), name), text);
             }
         }
-        Self { texts }
+        Ok(Self { texts })
     }
 }
 
@@ -88,67 +100,78 @@ mod tests {
     const OLD: &str = "1111111111111111111111111111111111111111";
     const NEW: &str = "2222222222222222222222222222222222222222";
 
-    fn convention(plugin: &str, name: &str, text: &str) -> Convention {
-        convention_at(plugin, OLD, name, text)
+    fn revision(plugin: &str, commit: &str) -> Revision {
+        Revision::new(Name::parse(plugin).unwrap(), Pin::parse(commit).unwrap())
     }
 
-    fn convention_at(plugin: &str, commit: &str, name: &str, text: &str) -> Convention {
-        let revision = Revision::new(Name::parse(plugin).unwrap(), Pin::parse(commit).unwrap());
-        Convention::new(revision, name.to_owned(), text.to_owned())
+    /// `plugin` at `OLD`, with conventions given as `(name, text)`.
+    fn at_old(plugin: &str, conventions: &[(&str, &str)]) -> (Revision, Vec<Convention>) {
+        at(plugin, OLD, conventions)
+    }
+
+    fn at(plugin: &str, commit: &str, conventions: &[(&str, &str)]) -> (Revision, Vec<Convention>) {
+        let conventions = conventions
+            .iter()
+            .map(|(name, text)| Convention::new((*name).to_owned(), (*text).to_owned()))
+            .collect();
+        (revision(plugin, commit), conventions)
     }
 
     #[test]
     fn conventions_come_out_by_plugin_and_then_name() {
         let conventions = Conventions::new([
-            convention("rust", "testing", "T"),
-            convention("diesel", "persistence", "D"),
-            convention("rust", "naming", "N"),
-            convention("rust", "persistence", "P"),
-        ]);
+            at_old("rust", &[("testing", "T"), ("naming", "N")]),
+            at_old("diesel", &[("persistence", "D")]),
+            at_old("python", &[]),
+            at_old("dev", &[("persistence", "P")]),
+        ])
+        .unwrap();
 
         assert_eq!(
             conventions.to_string(),
-            "<convention name=\"diesel:persistence\">\nD\n</convention>\n\n\
+            "<convention name=\"dev:persistence\">\nP\n</convention>\n\n\
+             <convention name=\"diesel:persistence\">\nD\n</convention>\n\n\
              <convention name=\"rust:naming\">\nN\n</convention>\n\n\
-             <convention name=\"rust:persistence\">\nP\n</convention>\n\n\
              <convention name=\"rust:testing\">\nT\n</convention>\n"
         );
     }
 
     #[test]
-    fn a_convention_given_twice_comes_out_once_with_its_first_text() {
-        let conventions = Conventions::new([
-            convention("rust", "naming", "first"),
-            convention("rust", "naming", "second"),
-        ]);
+    fn a_revision_given_twice_comes_out_once() {
+        let rust = at_old("rust", &[("naming", "N")]);
+
+        let conventions = Conventions::new([rust.clone(), rust]).unwrap();
 
         assert_eq!(
             conventions.to_string(),
-            "<convention name=\"rust:naming\">\nfirst\n</convention>\n"
+            "<convention name=\"rust:naming\">\nN\n</convention>\n"
         );
     }
 
     #[test]
-    fn a_plugin_given_at_two_revisions_keeps_only_the_first_ones_conventions() {
-        let conventions = Conventions::new([
-            convention_at("rust", OLD, "naming", "Old naming."),
-            convention_at("diesel", NEW, "persistence", "Persistence."),
-            convention_at("rust", NEW, "naming", "New naming."),
-            convention_at("rust", NEW, "testing", "New testing."),
-        ]);
+    fn a_plugin_at_two_revisions_is_refused_naming_both() {
+        for revisions in [
+            [at("rust", NEW, &[]), at("rust", OLD, &[("naming", "Old.")])],
+            [at("rust", OLD, &[("naming", "Old.")]), at("rust", NEW, &[])],
+        ] {
+            let first = revisions[0].0.clone();
+            let second = revisions[1].0.clone();
 
-        assert_eq!(
-            conventions.to_string(),
-            "<convention name=\"diesel:persistence\">\nPersistence.\n</convention>\n\n\
-             <convention name=\"rust:naming\">\nOld naming.\n</convention>\n"
-        );
+            let error = Conventions::new(revisions).unwrap_err();
+
+            assert_eq!((&error.first, &error.second), (&first, &second));
+            let message = error.to_string();
+            for commit in [OLD, NEW] {
+                assert!(message.contains(commit), "{message}");
+            }
+        }
     }
 
     #[test]
     fn a_convention_loses_the_blank_lines_and_spaces_around_it() {
         let text = "\n  \n# Naming\n\n\tIndented.\n\n  \n";
 
-        let conventions = Conventions::new([convention("rust", "naming", text)]);
+        let conventions = Conventions::new([at_old("rust", &[("naming", text)])]).unwrap();
 
         assert_eq!(
             conventions.to_string(),
@@ -158,7 +181,7 @@ mod tests {
 
     #[test]
     fn a_quote_in_a_conventions_name_cannot_end_its_tag() {
-        let conventions = Conventions::new([convention("rust", "a\"> b & c", "N")]);
+        let conventions = Conventions::new([at_old("rust", &[("a\"> b & c", "N")])]).unwrap();
 
         assert_eq!(
             conventions.to_string(),
@@ -168,6 +191,6 @@ mod tests {
 
     #[test]
     fn no_conventions_give_no_text() {
-        assert_eq!(Conventions::new([]).to_string(), "");
+        assert_eq!(Conventions::new([]).unwrap().to_string(), "");
     }
 }

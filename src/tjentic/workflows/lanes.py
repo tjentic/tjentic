@@ -58,11 +58,13 @@ decisions as settled unless the assignment asks the recipient to evaluate them.
 Assess the work requested now. The project's importance, the number of consumers,
 and a new repository do not by themselves increase the judgment required.
 Critical code is code the project's instructions name as critical; the task's
-own claim does not count. Building or restructuring critical code is at least
-investigation, however settled its behavior, unless the design or task names
-every module, type, error and public interface the change adds, changes, moves
-or removes. This floor only raises the category: work a category below rates
-higher stays higher.
+own claim does not count. A change to critical code that adds, changes, moves or
+removes a module, type, error or public interface is investigation or a more
+capable category, however settled its behavior, unless the design or task
+already decides the shape of each one. A change that leaves the structure as it
+is, a review and a diagnosis are assessed by the categories below. Choosing the
+structure of other code is ordinary local judgment, part of implementation.
+If critical-design or high-stakes-judgment applies, use it.
 Choose the first applicable category and explain with one concrete sentence:
 - critical-design: the recipient must make a consequential design decision or
   independently evaluate a design, plan, or risk where a wrong judgment would have

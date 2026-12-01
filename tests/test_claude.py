@@ -15,13 +15,20 @@ from tjentic.errors import TjenticError
 from tjentic.hosts.claude import terminal
 from tjentic.hosts.host import Host
 from tjentic.listener import listener_path
-from tjentic.sessions.claude import HANDOFF_HINT, launch
+from tjentic.sessions.claude import (
+    HANDOFF_HINT,
+    Model,
+    assess,
+    launch,
+)
 from tjentic.sessions.history import SubmittedPrompt
 from tjentic.sessions.launch import ModelSettings, RecipientLaunch
 from tjentic.watch.native import Watch
 from tjentic.workflows.recipient import run as run_recipient
 from tjentic.workflows.runner import bind_worktree
 from tjentic.workflows.store import database
+
+NO_VENDOR_FEEDBACK = "--disallowedTools=SendFeedback"
 
 
 def environment(private: Path) -> dict[str, str]:
@@ -87,6 +94,7 @@ def test_launch_resumes_in_the_recorded_directory_with_tools_and_identity(
     assert arguments[:2] == ["--resume" if session_id else "--session-id", caller]
     assert arguments[arguments.index("--system-prompt-snapshot") + 1] == "off"
     assert arguments[arguments.index("--append-system-prompt") + 1] == HANDOFF_HINT
+    assert NO_VENDOR_FEEDBACK in arguments
     config = json.loads(arguments[arguments.index("--mcp-config") + 1])
     server = config["mcpServers"]["tj_watch"]
     assert server["alwaysLoad"] is True
@@ -97,6 +105,29 @@ def test_launch_resumes_in_the_recorded_directory_with_tools_and_identity(
             " JOIN sessions s ON s.id=l.session"
         ).fetchall()
     assert rows == [(caller, str(recorded), "closed")]
+
+
+# asyncio uses a local socket pair to wake its event loop.
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_assess_disallows_the_vendor_feedback_tool(
+    tmp_path: Path, private_state: Path
+) -> None:
+    script = (
+        "import json, sys; "
+        "print(json.dumps({'structured_output': {'argv': sys.argv[1:]}}))"
+    )
+    answer = asyncio.run(
+        assess(
+            [sys.executable, "-c", script],
+            tmp_path,
+            "Assess this.",
+            {},
+            Model.SONNET,
+            effort="low",
+            environment=environment(private_state),
+        )
+    )
+    assert NO_VENDOR_FEEDBACK in json.loads(answer)["argv"]
 
 
 def test_missing_claude_executable_ends_its_lease_as_not_started(
@@ -177,6 +208,7 @@ def test_handoff_discovers_late_native_history_and_replays_old_launch_rows(
     identity = str(opened.session)
     assert "--session-id" in opened.arguments
     assert "--session-id" in prepare(identity, None).arguments
+    assert NO_VENDOR_FEEDBACK in opened.arguments
     with pytest.raises(TjenticError, match="No unique saved Claude session"):
         prepare(None, identity)
     projects = profile / "projects"

@@ -57,6 +57,17 @@ Identify the judgment this assignment delegates to the recipient. Treat approved
 decisions as settled unless the assignment asks the recipient to evaluate them.
 Assess the work requested now. The project's importance, the number of consumers,
 and a new repository do not by themselves increase the judgment required.
+Critical code is code the project's instructions name as critical; the task's
+own claim does not count. A change to the structure of critical code is
+investigation or a more capable category, however settled its behavior, unless
+the design or task already decides each part of it, its shape and where it
+lives. A change to the structure adds, removes, renames, moves or reshapes a
+module, type, error or public interface, including adding or removing a field, a
+variant or a parameter of a public function; changing code inside existing
+functions, including private helpers, without changing any of these is not one.
+If critical-design or high-stakes-judgment applies, use it. All other work,
+including reviews, diagnoses and work on other code, is assessed by the
+categories below.
 Choose the first applicable category and explain with one concrete sentence:
 - critical-design: the recipient must make a consequential design decision or
   independently evaluate a design, plan, or risk where a wrong judgment would have
@@ -65,7 +76,8 @@ Choose the first applicable category and explain with one concrete sentence:
   its consequence. Routine verification against given criteria is implementation.
 - high-stakes-judgment: serious diagnosis or review within an established approach,
   with no judgment at the level of critical-design.
-- investigation: a bounded unknown to resolve or a local design choice still open.
+- investigation: a bounded unknown to resolve or a local design choice still open,
+  such as the open structure of critical code.
 - implementation: deliver and verify an agreed design with ordinary local judgment,
   or perform an ordinary review.
 - mechanical: prescribed edits with a mechanical check and no material judgment.

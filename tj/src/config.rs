@@ -66,6 +66,15 @@ pub(crate) impl Path {
     }
 }
 
+/// The text of a settings file or manifest.
+#[ext(StrExt)]
+pub(crate) impl str {
+    /// The text after the byte order mark that some Windows editors start a file with.
+    fn without_byte_order_mark(&self) -> &str {
+        self.strip_prefix('\u{feff}').unwrap_or(self)
+    }
+}
+
 /// Why the user's `config.toml` gives no ladder.
 #[derive(Debug, Error)]
 pub enum LanesError {

@@ -15,7 +15,7 @@ use serde::{Deserialize, de::IgnoredAny};
 use thiserror::Error;
 
 use crate::{
-    config::{self, PathExt},
+    config::{self, PathExt, StrExt},
     domain::{
         forge::Oid,
         plugin::{self, Listing, Location, SelectError, Versions},
@@ -216,10 +216,9 @@ impl Personal {
 }
 
 impl SettingsFile {
-    /// What this file's text at `location` enables. Windows editors may start it with a byte
-    /// order mark.
+    /// What this file's text at `location` enables.
     fn listing(&self, text: &str, location: Location) -> Result<Listing, ReadError> {
-        match (self.enabled)(text.strip_prefix('\u{feff}').unwrap_or(text)) {
+        match (self.enabled)(text.without_byte_order_mark()) {
             Ok(enabled) => Ok(Listing::new(location, enabled)),
             Err(source) => Err(ReadError::Parse { location, source }),
         }

@@ -11,7 +11,10 @@ use std::{
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::domain::plugin::{DuplicateError, Marketplace, Name, NameError, Pin, PinError, Plugin};
+use crate::{
+    config::StrExt,
+    domain::plugin::{DuplicateError, Marketplace, Name, NameError, Pin, PinError, Plugin},
+};
 
 /// A folder holding a copy of the marketplace repository.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -186,7 +189,7 @@ impl Folder {
             Ok(text) => text,
             Err(source) => return Err(ReadError::Read { path, source }),
         };
-        let manifest: Manifest = match serde_json::from_str(&text) {
+        let manifest: Manifest = match serde_json::from_str(text.without_byte_order_mark()) {
             Ok(manifest) => manifest,
             Err(source) => return Err(ReadError::Parse { path, source }),
         };

@@ -1223,6 +1223,7 @@ def test_codex_refuses_a_changed_publisher_subdirectory_copy(
         assert codex.installed_revision(server, checkout, IDENTITY, tree) is None
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows paths hold no line break")
 def test_a_checkout_whose_path_has_a_line_break_is_its_own_settings_root(
     tmp_path: Path,
 ) -> None:

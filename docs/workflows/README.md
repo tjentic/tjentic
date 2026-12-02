@@ -66,6 +66,12 @@ tj handoff "Review the parser change" --lane L4 --reason "Ordinary review of an 
 Choose the lane with the `agent:lanes` skill. TJ refuses a handoff without
 `--lane` and `--reason`, and it sets the model and effort from the lane.
 
+A handoff is for separate work: a different item or goal. Each item has one
+owning session, and its work stays in that tab, with subagents for parts that
+need a fresh context. TJ refuses to let a session hand off an item it owns. When
+that session's context is spent, pass `--successor`: the recipient takes the
+item over and TJ tells the sender to stop working on it.
+
 The receiving Claude Code or Codex conversation opens in another tab in the
 same window, in the item's worktree. TJ sends the assignment as the first prompt
 and transfers ownership when the native session records it.

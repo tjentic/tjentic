@@ -13,11 +13,14 @@ from tjentic.sessions.lease import lease
 from tjentic.watch.native import Watch
 
 HANDOFF_HINT = (
-    "When the user asks to hand off a task, run tj handoff 'TASK' --lane LANE "
-    "--reason 'WHY'. For a tracked item run "
-    "tj handoff ITEM --next ACTION --lane LANE --reason 'WHY'. "
-    "Here LANE is the lane the agent:lanes skill chose, L1 to L6, so run that "
-    "skill first and give its reason. TJ sets the model and effort. "
+    "A handoff opens a new session for separate work: a different item or goal. "
+    "Work on the item this session owns stays here, with subagents for parts that "
+    "need a fresh context. When the user asks to hand off separate work, run "
+    "tj handoff 'TASK' --lane LANE --reason 'WHY', or for a tracked item "
+    "tj handoff ITEM --next ACTION --lane LANE --reason 'WHY'. If they ask to hand "
+    "off this session's own item, say it stays here unless this context is spent. "
+    "LANE is the lane the agent:lanes skill chose, L1 to L6, so run that skill "
+    "first and give its reason. TJ sets the model and effort. "
     "Continue the user's other work here."
 )
 

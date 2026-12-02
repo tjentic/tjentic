@@ -37,6 +37,13 @@ from tjentic.workflows.store import (
     latest_check,
 )
 
+OWN_ITEM = (
+    "This session already owns {name}, so its work stays here: use a subagent for "
+    "a part that needs a fresh context. Hand it to a new session only when this "
+    "session's context is spent, with --successor; this session then stops working "
+    "on it."
+)
+
 
 def transfer(db: sqlite3.Connection, identity: str) -> sqlite3.Row:
     row: sqlite3.Row | None = db.execute(
@@ -468,6 +475,8 @@ async def handoff(
                         )
                 elif host != existing["host"]:
                     raise TjenticError("This item belongs to a different provider.")
+                elif caller and caller == existing["thread"] and not args.successor:
+                    raise TjenticError(OWN_ITEM.format(name=name))
                 request = offer(
                     db,
                     existing,
@@ -564,6 +573,12 @@ async def handoff(
                     result,
                     command or host.command(),
                     environment=environment,
+                )
+            if args.successor and result["state"] == "accepted":
+                print(
+                    f"This session no longer owns {name}. Stop working on it, and "
+                    "tell the user this tab has finished with it.",
+                    file=sys.stderr,
                 )
             receipt = dict(result)
             receipt["item"] = name

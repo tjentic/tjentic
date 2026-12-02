@@ -25,6 +25,7 @@ from tjentic.terminal import Kitty
 from tjentic.workflows.handoff import dispatch, handoff, offer, transfer
 from tjentic.workflows.lanes import Lane, LaneChoice
 from tjentic.workflows.recipient import run as run_recipient
+from tjentic.workflows.runner import bind_worktree
 from tjentic.workflows.store import database, find_item, item
 
 SENDER = "019a0000-0000-7000-8000-000000000001"
@@ -420,3 +421,66 @@ def test_retry_after_a_failed_first_launch_uses_the_lane_recorded_with_the_offer
     other = argparse.Namespace(**{**vars(new), "lane": Lane.L1})
     with pytest.raises(TjenticError, match="different assignment, lane or reason"):
         asyncio.run(run(other))
+
+
+# asyncio uses a local socket pair to wake its event loop.
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.parametrize("successor", [False, True])
+def test_a_session_hands_off_its_own_item_only_as_a_successor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, successor: bool
+) -> None:
+    # 2 December 2026: a session that owned tjentic#150 handed the same design work
+    # to a new tab and carried on with other work, leaving two tabs on one item.
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    monkeypatch.chdir(repo)
+    state = tmp_path / "state"
+    name = "https://github.com/tjentic/tjentic/issues/150"
+    with database(state) as db:
+        bind_worktree(db, name, repo, thread=SENDER, host=Host.CODEX)
+
+    class OfferedError(Exception):
+        pass
+
+    monkeypatch.setattr(
+        "tjentic.workflows.handoff.offer",
+        MagicMock(side_effect=OfferedError("offered")),
+    )
+    args = argparse.Namespace(
+        item=name,
+        next="Revise the design with the review",
+        accept=None,
+        retry=None,
+        cancel=None,
+        to=None,
+        lane=Lane.L1,
+        reason="Consequential design.",
+        successor=successor,
+    )
+
+    def run() -> int:
+        return asyncio.run(
+            handoff(
+                args,
+                ["codex"],
+                state,
+                SENDER,
+                tmp_path / "lanes.toml",
+                MagicMock(spec=Kitty),
+                None,
+                Host.CODEX,
+                environment={},
+            )
+        )
+
+    if successor:
+        with pytest.raises(OfferedError, match="offered"):
+            run()
+    else:
+        with pytest.raises(TjenticError, match=r"already owns .*--successor"):
+            run()
+        with database(state) as db:
+            owned = find_item(db, repo, name)
+            assert owned is not None
+            assert owned["thread"] == SENDER
+            assert db.execute("SELECT COUNT(*) FROM transfers").fetchone()[0] == 0

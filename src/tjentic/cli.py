@@ -179,6 +179,12 @@ def main(
         "--reason", help="why the delegation has that lane. Required with --lane"
     )
     transfer.add_argument(
+        "--successor",
+        action="store_true",
+        help="hand over an item this session owns because its context is spent; "
+        "this session stops working on it",
+    )
+    transfer.add_argument(
         "--host",
         type=Host,
         choices=list(Host),
@@ -255,7 +261,13 @@ def main(
         if args.item is not None and LaneChoice.stated(args.lane, args.reason) is None:
             transfer.error(MISSING_LANE)
         if (args.retry or args.cancel or args.accept) and (
-            args.to or args.next or args.sender or args.host or args.lane or args.reason
+            args.to
+            or args.next
+            or args.sender
+            or args.host
+            or args.lane
+            or args.reason
+            or args.successor
         ):
             transfer.error("retry or cancel takes the saved transfer ID alone")
     if args.command == "recover":

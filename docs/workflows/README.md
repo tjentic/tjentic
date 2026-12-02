@@ -69,8 +69,8 @@ Choose the lane with the `agent:lanes` skill. TJ refuses a handoff without
 A handoff is for separate work: a different item or goal. Each item has one
 owning session, and its work stays in that tab, with subagents for parts that
 need a fresh context. TJ refuses to let a session hand off an item it owns. When
-that session's context is spent, pass `--successor`: TJ tells the sender to stop
-working on the item once the recipient accepts it.
+that session's context is spent, pass `--successor`: TJ tells the sender at once
+that it must stop working on the item when the recipient accepts it.
 
 The receiving Claude Code or Codex conversation opens in another tab in the
 same window, in the item's worktree. TJ sends the assignment as the first prompt

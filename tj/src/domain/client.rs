@@ -32,7 +32,7 @@ impl Client {
     /// Accept a client's exact name. Any other text is an error, never a default client.
     /// Looked up in `strum`'s list, because its `EnumString` would add a public `FromStr` and
     /// `TryFrom<&str>` that no caller needs.
-    pub(crate) fn parse(name: &str) -> Result<Self, ParseError> {
+    pub fn parse(name: &str) -> Result<Self, ParseError> {
         Self::VARIANTS
             .iter()
             .copied()

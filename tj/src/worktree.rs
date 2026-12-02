@@ -631,12 +631,19 @@ impl Worktree {
             })?;
         }
         let path = folder.to_string_lossy();
-        self.git(&["worktree", "add", "--quiet", "--detach", &path, head.as_str()])
-            .and_then(Answer::printed)
-            .map_err(|source| DetachError::Add {
-                head: head.as_str().to_owned(),
-                source,
-            })?;
+        self.git(&[
+            "worktree",
+            "add",
+            "--quiet",
+            "--detach",
+            &path,
+            head.as_str(),
+        ])
+        .and_then(Answer::printed)
+        .map_err(|source| DetachError::Add {
+            head: head.as_str().to_owned(),
+            source,
+        })?;
         Ok(Detached {
             clone: self.root.clone(),
             folder: folder.to_owned(),
@@ -669,7 +676,10 @@ impl Worktree {
             .map_err(GitError::Execute)?
             .ok_or_else(|| GitError::Rejected {
                 command: arguments.join(" "),
-                message: format!("no answer within {} minutes", NETWORK_TIMEOUT.as_secs() / 60),
+                message: format!(
+                    "no answer within {} minutes",
+                    NETWORK_TIMEOUT.as_secs() / 60
+                ),
             })?;
         Ok(Answer {
             command: arguments.join(" "),

@@ -8,7 +8,7 @@ use tj_listener::escape::StrExt;
 
 fn main() -> ExitCode {
     match cli::run() {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(error) => {
             // TJ shows this line to the developer; keep each cause on it.
             // A failed write is ignored, because nothing is left to report it to.

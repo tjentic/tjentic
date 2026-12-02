@@ -4,6 +4,8 @@
 //! A project names each tracker destination and whether TJ may create items there. The tracker
 //! selection is explicit: neither the code host nor a Git remote chooses a tracker.
 
+/// The review procedures in `.tjentic/config.toml`.
+pub mod review;
 pub mod selection;
 
 use std::{

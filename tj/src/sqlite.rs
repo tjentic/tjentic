@@ -50,13 +50,12 @@ use crate::{
 use rows::{Pending, Scan, WaitRow};
 use schema::{pr_decisions, pr_deliverable, pr_eligible, pr_wait_snapshot, pr_waits};
 
+/// Python's workflow tables, which Python also creates on its own first use.
 const BASE: &str = include_str!("../../src/tjentic/workflows/schema.sql");
-const ITEM_IDS: &str = include_str!("../../src/tjentic/workflows/item_ids.sql");
-const FIRST: &str = include_str!("schema.sql");
-const DELIVERY: &str = include_str!("sqlite/002-delivery.sql");
-const SESSIONS: &str = include_str!("sqlite/003-sessions.sql");
-const ITEMS: &str = include_str!("sqlite/004-items.sql");
-const LAUNCH_ORIGIN: &str = include_str!("sqlite/005-launch-origin.sql");
+/// The listener's tables, built on [`BASE`].
+const SCHEMA: &str = include_str!("sqlite/schema.sql");
+/// The version a database built from [`BASE`] and [`SCHEMA`] records. Python's first use records 0,
+/// and any other version is an older or newer schema.
 const VERSION: i64 = 5;
 
 /// How long a connection waits for another connection's lock before failing.
@@ -315,6 +314,23 @@ fn open_connection(uri: &str) -> Result<SqliteConnection, StorageError> {
 /// Connections to a workflow database.
 #[ext(SqliteConnectionExt)]
 impl SqliteConnection {
+    /// Drop every view and table, inside the caller's transaction, so a schema can be built in
+    /// their place. Foreign keys are checked at commit, when no table remains to violate them.
+    fn clear(&mut self) -> Result<(), DieselError> {
+        self.batch_execute("PRAGMA defer_foreign_keys=ON")?;
+        for kind in ["view", "table"] {
+            let names: Vec<String> = sql::<Text>("SELECT name FROM sqlite_schema WHERE type=")
+                .bind::<Text, _>(kind)
+                .sql(" AND name NOT GLOB 'sqlite_*'")
+                .load(self)?;
+            for name in names {
+                // A name cannot be bound, so it is quoted as an identifier.
+                self.batch_execute(&format!("DROP {kind} \"{}\"", name.replace('"', "\"\"")))?;
+            }
+        }
+        Ok(())
+    }
+
     /// Run `operation` in a write transaction, reserved before it reads so that nothing it reads
     /// can change before it commits. The transaction commits only when `operation` succeeds;
     /// `failed` reports the database's own failure to begin, commit or roll it back.
@@ -474,67 +490,43 @@ impl Store {
         Ok(UserVersion::get(None, &mut self.connection).map_err(StorageError::from)?)
     }
 
-    /// Upgrade the schema to this build's version in one write transaction, first copying the
-    /// database file when it holds an older schema.
+    /// Build this schema in one write transaction. A database Python created holds only Python's
+    /// tables, which are kept. A database from an older schema is copied beside itself and
+    /// replaced, never upgraded.
     fn migrate(&mut self) -> Result<(), OpenError> {
         let file = &self.file;
-        // Retain the preview's rollback journal; do not change journal mode under another client.
-        self.connection.write(|e| OpenError::Storage(e.into()), |tx| {
-            let version: i64 = UserVersion::get(None, tx).map_err(StorageError::from)?;
-            // The write reservation keeps older clients from changing data between copy and
-            // upgrade.
-            let needs_backup = match version {
-                // Both fresh databases and the original Python workflow schema report version
-                // zero.
-                0 => select(sql::<Bool>("EXISTS(SELECT 1 FROM sqlite_schema)"))
-                    .get_result(tx)
-                    .map_err(StorageError::from)?,
-                1..VERSION => true,
-                _ => false,
-            };
-            if needs_backup {
-                file.preserve(version)?;
-            }
-            match version {
-                0 => {
-                    tx.batch_execute(BASE).map_err(StorageError::from)?;
-                    let has_id: bool = select(sql::<Bool>(
-                        "EXISTS(SELECT 1 FROM pragma_table_info('items') WHERE name='id')",
-                    ))
-                    .get_result(tx)
-                    .map_err(StorageError::from)?;
-                    if !has_id {
-                        tx.batch_execute(ITEM_IDS).map_err(StorageError::from)?;
+        // Retain Python's rollback journal; do not change journal mode under another client.
+        self.connection.write(
+            |e| OpenError::Storage(e.into()),
+            |tx| {
+                // The write reservation keeps other clients from changing data between copy and build.
+                let version: i64 = UserVersion::get(None, tx).map_err(StorageError::from)?;
+                match version {
+                    // Another opener built it while this one waited for the lock.
+                    VERSION => return Ok(()),
+                    0 => {
+                        let used: bool = select(sql::<Bool>("EXISTS(SELECT 1 FROM sqlite_schema)"))
+                            .get_result(tx)
+                            .map_err(StorageError::from)?;
+                        if used {
+                            file.preserve(version)?;
+                        }
                     }
-                    tx.batch_execute(
-                        "CREATE UNIQUE INDEX IF NOT EXISTS item_name_in_worktree ON items(worktree,name)",
-                    )
-                    .map_err(StorageError::from)?;
-                    tx.batch_execute(FIRST).map_err(StorageError::from)?;
+                    1..VERSION => {
+                        file.preserve(version)?;
+                        tx.clear().map_err(StorageError::from)?;
+                    }
+                    other => return Err(OpenError::Version(other)),
                 }
-                1..=VERSION => {}
-                other => return Err(OpenError::Version(other)),
-            }
-            if version < 2 {
-                tx.batch_execute(DELIVERY).map_err(StorageError::from)?;
-            }
-            if version < 3 {
-                tx.batch_execute(SESSIONS).map_err(StorageError::from)?;
-            }
-            if version < 4 {
-                tx.batch_execute(ITEMS).map_err(StorageError::from)?;
-            }
-            if version < 5 {
-                tx.batch_execute(LAUNCH_ORIGIN).map_err(StorageError::from)?;
-            }
-            if version < VERSION {
+                tx.batch_execute(BASE).map_err(StorageError::from)?;
+                tx.batch_execute(SCHEMA).map_err(StorageError::from)?;
                 UserVersion::set(VERSION, None, tx).map_err(StorageError::from)?;
-            }
-            Ok(())
-        })
+                Ok(())
+            },
+        )
     }
 
-    /// Open the local workflow database, atomically upgrading all older readers' data.
+    /// Open the local workflow database, building this schema if it holds another.
     pub fn open(state: &Path) -> Result<Self, OpenError> {
         if !state.is_absolute() {
             return Err(OpenError::RelativePath);

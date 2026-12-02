@@ -75,6 +75,6 @@ tj sessions items
 
 An item is a GitHub or Azure Boards URL, any other absolute URL, or `provider:scope:id`. A bare `42` is refused because a repository's Git remote does not decide its tracker.
 
-## Upgrade the session database
+## When the session database is replaced
 
-TJ keeps sessions, tracker links, managed launches and worktree claims in its workflow database. The first run of a version that changes the database upgrades it and keeps a copy of the previous one beside it as `workflows.sqlite3.vN.bak`, where N is the previous schema version (including 0 for the original workflow schema). To return to the previous TJ build, install it and restore that copy.
+TJ keeps sessions, tracker links, managed launches and worktree claims in its workflow database. TJ never upgrades that database. The first run of a build with a new schema copies the old database beside it as `workflows.sqlite3.vN.bak`, where N is the old schema version, and starts a new, empty one. Your conversations stay in Claude's and Codex's own history, so `tj recover` still finds them. Tracker links, worktree claims and pull-request waits stay only in the copy. To return to the previous TJ build, install it and restore that copy.

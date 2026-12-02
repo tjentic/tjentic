@@ -77,7 +77,7 @@ flowchart TB
 | The clone's Git folder | `tjentic/config.toml`, the personal layer's extra plugins | `tj-listener selection` |
 | Each client's own profile | The installed plugins, and the saved conversations recovery reads | The client, `tj plugins update`, `tj-listener recover` |
 
-A newer `tj-listener` upgrades the database the first time it opens it, so the [contributor instructions](../../AGENTS.md#verify-a-contribution) say how to point a development build at scratch folders.
+A `tj-listener` built for another schema replaces the database the first time it opens it, keeping the old one beside it, so the [contributor instructions](../../AGENTS.md#verify-a-contribution) say how to point a development build at scratch folders.
 
 ---
 

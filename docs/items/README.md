@@ -62,4 +62,4 @@ tj item resolve REQUEST_ID --created 42
 
 Only after confirming the tracker created nothing, run `tj item resolve REQUEST_ID --absent`. Repeat the original create command to send it again. After `--created`, a repeat returns the recorded item and finishes any outstanding parent link.
 
-The first run of this version upgrades TJ's workflow database. It keeps a copy of the previous one beside it, for example `workflows.sqlite3.v3.bak`. To return to an earlier TJ build, restore that copy.
+A TJ build with a new database schema replaces TJ's workflow database the first time it runs. The old database stays beside it as a copy, for example `workflows.sqlite3.v4.bak`, and the new one starts empty. To return to an earlier TJ build, restore that copy.

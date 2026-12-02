@@ -1,6 +1,7 @@
 mod items;
 mod lanes;
 mod recover;
+mod report;
 mod selection;
 mod sessions;
 
@@ -102,6 +103,9 @@ enum Action {
     /// tjentic/config.toml in the repository's Git folder are added. Until the Rust tj keeps its
     /// own copy of the marketplace, --marketplace names one.
     Selection(selection::Selection),
+    /// Print every error TJ recorded, by number, with its session, the tj and client versions,
+    /// the command and its output.
+    Report,
     #[command(flatten)]
     Workflow(Workflow),
 }
@@ -517,6 +521,7 @@ pub(crate) fn run() -> Result<()> {
         Action::Worktree { directory } => describe(&directory),
         Action::Lanes => lanes::run(),
         Action::Selection(selection) => selection.run(),
+        Action::Report => report::run(&state()?),
         Action::Recover(recover) => recover::run(&state()?, &recover, &std::env::current_dir()?),
         Action::Sessions(command) => sessions::run(&state()?, command, chrono::Utc::now()),
         Action::Items(command) => command.run(

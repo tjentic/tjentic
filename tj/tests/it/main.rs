@@ -15,6 +15,8 @@ mod lanes;
 #[cfg(test)]
 mod migrations;
 #[cfg(test)]
+mod reports;
+#[cfg(test)]
 mod selection;
 #[cfg(test)]
 mod sessions;

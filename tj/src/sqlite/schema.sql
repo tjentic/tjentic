@@ -146,3 +146,15 @@ CREATE TABLE item_requests(
     CHECK((state IN ('created','complete')) = (reference IS NOT NULL)),
     CHECK(state <> 'complete' OR detail IS NULL)
 );
+
+-- Errors TJ recorded, numbered by SQLite's row number. Nothing deletes one, so no number is
+-- reused. A report can come before its session's row, so it holds the session's handle, not a
+-- reference to `sessions`.
+CREATE TABLE reports(
+    id INTEGER PRIMARY KEY,
+    recorded_at TEXT NOT NULL,
+    host TEXT CHECK(host IN ('claude','codex')), native_id TEXT,
+    tj_version TEXT NOT NULL, client_version TEXT,
+    command TEXT NOT NULL, output TEXT NOT NULL,
+    CHECK((host IS NULL) = (native_id IS NULL))
+);

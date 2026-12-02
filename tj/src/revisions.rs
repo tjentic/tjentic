@@ -171,14 +171,18 @@ impl Tree {
                 path: folder.clone(),
                 source,
             })?;
-            let Some(text) = read_skill(&entry.path().join("SKILL.md"))? else {
+            let Some(skill) = Skill::read(&entry.path().join("SKILL.md"))? else {
                 continue;
             };
             let name = entry
                 .file_name()
                 .into_string()
                 .map_err(|_| ReadError::NotUtf8 { path: entry.path() })?;
-            conventions.push(Convention::new(self.revision.plugin().clone(), name, text));
+            conventions.push(Convention::new(
+                self.revision.plugin().clone(),
+                name,
+                skill.text().to_owned(),
+            ));
         }
         Ok(conventions)
     }
@@ -217,8 +221,8 @@ impl Tree {
                     })
                 })?
                 .path();
-            if let Some(text) = read_skill(&group.join(name).join("SKILL.md")).map_err(unread)? {
-                found.push(text);
+            if let Some(skill) = Skill::read(&group.join(name).join("SKILL.md")).map_err(unread)? {
+                found.push(skill.text().to_owned());
             }
         }
         match <[String; 1]>::try_from(found) {
@@ -232,22 +236,24 @@ impl Tree {
     }
 }
 
-/// A skill's text without its frontmatter, or `None` when there is no file.
-fn read_skill(file: &Path) -> Result<Option<String>, ReadError> {
-    let bytes = match fs::read(file) {
-        Ok(bytes) => bytes,
-        Err(error) if error.is_absent() => return Ok(None),
-        Err(source) => {
-            return Err(ReadError::Read {
-                path: file.to_owned(),
-                source,
-            });
-        }
-    };
-    let text = String::from_utf8(bytes).map_err(|_| ReadError::NotUtf8 {
-        path: file.to_owned(),
-    })?;
-    Ok(Some(Skill(text).text().to_owned()))
+impl Skill {
+    /// The `SKILL.md` at `file`, or `None` when there is no file.
+    fn read(file: &Path) -> Result<Option<Self>, ReadError> {
+        let bytes = match fs::read(file) {
+            Ok(bytes) => bytes,
+            Err(error) if error.is_absent() => return Ok(None),
+            Err(source) => {
+                return Err(ReadError::Read {
+                    path: file.to_owned(),
+                    source,
+                });
+            }
+        };
+        let text = String::from_utf8(bytes).map_err(|_| ReadError::NotUtf8 {
+            path: file.to_owned(),
+        })?;
+        Ok(Some(Self(text)))
+    }
 }
 
 #[cfg(test)]

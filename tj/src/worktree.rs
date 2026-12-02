@@ -4,7 +4,7 @@ use crate::{
         forge::{Oid, OidError},
         review::{
             Candidate, Change,
-            ports::{Checkout, PassError},
+            ports::{Checkout, CheckoutError},
         },
     },
 };
@@ -711,8 +711,8 @@ impl Detached {
 }
 
 impl Checkout for Detached {
-    fn require_unchanged(&self) -> Result<(), PassError> {
-        let unread = |source: GitError| PassError::Checkout(source.into());
+    fn require_unchanged(&self) -> Result<(), CheckoutError> {
+        let unread = |source: GitError| CheckoutError::Unreadable(source.into());
         let head = self
             .git(&["rev-parse", "HEAD"])
             .and_then(Answer::line)
@@ -727,7 +727,7 @@ impl Checkout for Detached {
             .and_then(Answer::printed)
             .map_err(unread)?;
         if !head.eq_ignore_ascii_case(self.head.as_str()) || !status.is_empty() {
-            return Err(PassError::Changed);
+            return Err(CheckoutError::Changed);
         }
         Ok(())
     }

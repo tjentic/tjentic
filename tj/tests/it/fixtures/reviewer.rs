@@ -1,8 +1,8 @@
 //! A Claude and Codex stand-in for `tj-listener review`'s two passes, named `claude` or `codex`.
 //!
 //! It records where and how each pass ran, then answers as the folder `FAKE_REVIEWER` names
-//! says: `native` and `judge` hold how that pass behaves (`answer`, `crash`, `error`, `hang` or
-//! `write`), `native-text` the built-in review's text and `findings.json` the second pass's
+//! says: `native` and `judge` hold how that pass behaves (`answer`, `blank`, `crash`, `error`,
+//! `hang`, `silent` or `write`), `native-text` the built-in review's text and `findings.json` the second pass's
 //! findings. Each call is appended to `log` there as one JSON line. As `codex app-server` it
 //! answers `model/list`.
 
@@ -146,11 +146,14 @@ fn main() {
         }
         "hang" => thread::sleep(Duration::from_mins(2)),
         "write" => fs::write("stray.txt", "written by the reviewer\n").unwrap(),
+        "silent" => return,
         _ => {}
     }
     let findings = read("findings.json")
         .unwrap_or_else(|| "{\"findings\":[],\"dismissed\":[],\"gaps\":[]}".to_owned());
-    let text = if step == "native" {
+    let text = if behaviour.trim() == "blank" {
+        String::new()
+    } else if step == "native" {
         read("native-text").unwrap_or_else(|| "No issues found.".to_owned())
     } else {
         findings.clone()

@@ -515,25 +515,36 @@ fn a_defect_or_standards_finding_fails_and_a_lone_preference_passes() {
 
 #[test]
 fn a_pass_without_a_trustworthy_result_fails_closed_with_an_error_status() {
-    for (file, text) in [
-        ("native", "crash"),
-        ("judge", "crash"),
-        ("native", "error"),
-        ("judge", "write"),
-        ("native", "write"),
-        ("findings.json", r#"{"findings":[],"gaps":[]}"#),
-        (
-            "findings.json",
-            &findings(&[&DEFECT.replace("\"native\":0", "\"native\":0,\"extra\":1")]),
-        ),
-    ] {
+    let extra = findings(&[&DEFECT.replace("\"native\":0", "\"native\":0,\"extra\":1")]);
+    let mut cases = vec![("claude", "native", "error")];
+    for host in ["claude", "codex"] {
+        cases.extend([
+            (host, "native", "crash"),
+            (host, "judge", "crash"),
+            (host, "judge", "write"),
+            (host, "native", "write"),
+            (host, "findings.json", r#"{"findings":[],"gaps":[]}"#),
+            (host, "findings.json", extra.as_str()),
+        ]);
+    }
+    cases.extend([
+        ("codex", "native", "silent"),
+        ("codex", "native", "blank"),
+        ("codex", "judge", "blank"),
+    ]);
+    for (host, file, text) in cases {
         let forge = Forge::new();
         forge.answer(file, text);
 
-        let output = forge.review(&[]);
+        let output = forge.command(&["7", "--host", host]).output().unwrap();
 
-        assert_eq!(code(&output), 2, "{file} {text}: {}", stderr(&output));
-        assert_eq!(forge.states(), ["pending", "error"], "{file} {text}");
+        assert_eq!(
+            code(&output),
+            2,
+            "{host} {file} {text}: {}",
+            stderr(&output)
+        );
+        assert_eq!(forge.states(), ["pending", "error"], "{host} {file} {text}");
         let [comment] = forge.comments().try_into().unwrap();
         assert!(
             comment.contains("**The review did not finish:**"),

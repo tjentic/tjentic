@@ -29,12 +29,12 @@ pub struct Candidate {
 
 impl Candidate {
     /// The change from `merge_base` to `head`.
-    pub fn new(merge_base: Oid, head: Oid) -> Self {
+    pub(crate) fn new(merge_base: Oid, head: Oid) -> Self {
         Self { merge_base, head }
     }
 
     /// The commit the pull request left its base branch at.
-    pub fn merge_base(&self) -> &Oid {
+    pub(crate) fn merge_base(&self) -> &Oid {
         &self.merge_base
     }
 
@@ -44,12 +44,12 @@ impl Candidate {
     }
 
     /// `<merge base>..<head>`, as Git takes a range.
-    pub fn range(&self) -> String {
+    pub(crate) fn range(&self) -> String {
         format!("{}..{}", self.merge_base.as_str(), self.head.as_str())
     }
 
     /// The range with seven-character IDs, for one-line messages.
-    pub fn short_range(&self) -> String {
+    pub(crate) fn short_range(&self) -> String {
         format!(
             "{}..{}",
             &self.merge_base.as_str()[..7],
@@ -72,7 +72,7 @@ pub enum Kind {
 
 impl Kind {
     /// Whether a finding of this kind fails the review.
-    pub fn blocks(self) -> bool {
+    pub(crate) fn blocks(self) -> bool {
         matches!(self, Self::Defect | Self::Standards)
     }
 }
@@ -98,10 +98,18 @@ pub struct Location {
     line: Option<u32>,
 }
 
+/// A finding that names no file, or says nothing.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("a finding has no {0}")]
+pub struct Blank(&'static str);
+
 impl Location {
     /// `file`, as the reviewer named it, and its `line`.
-    pub fn new(file: String, line: Option<u32>) -> Self {
-        Self { file, line }
+    pub(crate) fn new(file: String, line: Option<u32>) -> Result<Self, Blank> {
+        if file.trim().is_empty() {
+            return Err(Blank("file"));
+        }
+        Ok(Self { file, line })
     }
 }
 
@@ -128,8 +136,9 @@ pub struct Finding {
 
 impl Finding {
     /// A finding at `location`. `convention` names the rule a standards finding breaks, and
-    /// `native` the built-in reviewer's finding it keeps, counting from 0.
-    pub fn new(
+    /// `native` the built-in reviewer's finding it keeps, counting from 0. A finding must say
+    /// what is wrong.
+    pub(crate) fn new(
         location: Location,
         kind: Kind,
         severity: Severity,
@@ -137,8 +146,11 @@ impl Finding {
         summary: String,
         consequence: String,
         native: Option<u32>,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, Blank> {
+        if summary.trim().is_empty() {
+            return Err(Blank("summary"));
+        }
+        Ok(Self {
             location,
             kind,
             severity,
@@ -146,40 +158,38 @@ impl Finding {
             summary,
             consequence,
             native,
-        }
+        })
     }
 
-    /// Where it is.
-    pub fn location(&self) -> &Location {
+    pub(crate) fn location(&self) -> &Location {
         &self.location
     }
 
-    /// What it is.
-    pub fn kind(&self) -> Kind {
+    pub(crate) fn kind(&self) -> Kind {
         self.kind
     }
 
-    /// How serious it is.
-    pub fn severity(&self) -> Severity {
+    pub(crate) fn severity(&self) -> Severity {
         self.severity
     }
 
     /// The convention it breaks, as `<plugin>:<name>`.
-    pub fn convention(&self) -> Option<&str> {
+    pub(crate) fn convention(&self) -> Option<&str> {
         self.convention.as_deref()
     }
 
     /// What is wrong.
-    pub fn summary(&self) -> &str {
+    pub(crate) fn summary(&self) -> &str {
         &self.summary
     }
 
     /// What follows from it.
-    pub fn consequence(&self) -> &str {
+    pub(crate) fn consequence(&self) -> &str {
         &self.consequence
     }
+
     /// The built-in reviewer's finding it keeps, counting from 0.
-    pub fn native(&self) -> Option<u32> {
+    pub(crate) fn native(&self) -> Option<u32> {
         self.native
     }
 }
@@ -193,17 +203,15 @@ pub struct Dismissal {
 
 impl Dismissal {
     /// The built-in finding `native`, counting from 0, dropped for `reason`.
-    pub fn new(native: u32, reason: String) -> Self {
+    pub(crate) fn new(native: u32, reason: String) -> Self {
         Self { native, reason }
     }
 
-    /// The built-in finding, counting from 0.
-    pub fn native(&self) -> u32 {
+    pub(crate) fn native(&self) -> u32 {
         self.native
     }
 
-    /// Why it was dropped.
-    pub fn reason(&self) -> &str {
+    pub(crate) fn reason(&self) -> &str {
         &self.reason
     }
 }
@@ -218,7 +226,11 @@ pub struct Findings {
 
 impl Findings {
     /// The findings, the dismissed built-in findings, and what the reviewer couldn't check.
-    pub fn new(findings: Vec<Finding>, dismissed: Vec<Dismissal>, gaps: Vec<String>) -> Self {
+    pub(crate) fn new(
+        findings: Vec<Finding>,
+        dismissed: Vec<Dismissal>,
+        gaps: Vec<String>,
+    ) -> Self {
         Self {
             kept: findings,
             dismissed,
@@ -227,27 +239,27 @@ impl Findings {
     }
 
     /// The findings that fail the review.
-    pub fn blocking(&self) -> impl Iterator<Item = &Finding> {
+    pub(crate) fn blocking(&self) -> impl Iterator<Item = &Finding> {
         self.kept.iter().filter(|finding| finding.kind.blocks())
     }
 
     /// The findings that don't.
-    pub fn others(&self) -> impl Iterator<Item = &Finding> {
+    pub(crate) fn others(&self) -> impl Iterator<Item = &Finding> {
         self.kept.iter().filter(|finding| !finding.kind.blocks())
     }
 
     /// The built-in findings the second pass dropped.
-    pub fn dismissed(&self) -> &[Dismissal] {
+    pub(crate) fn dismissed(&self) -> &[Dismissal] {
         &self.dismissed
     }
 
     /// What the reviewer couldn't check.
-    pub fn gaps(&self) -> &[String] {
+    pub(crate) fn gaps(&self) -> &[String] {
         &self.gaps
     }
 
     /// `failure` when any finding blocks, otherwise `success`.
-    pub fn status(&self) -> Status {
+    pub(crate) fn status(&self) -> Status {
         if self.blocking().next().is_some() {
             Status::Failure
         } else {
@@ -358,12 +370,12 @@ pub struct Change {
 
 impl Change {
     /// Every path the change touches, a rename's old path and its new one included.
-    pub fn new(paths: Vec<String>) -> Self {
+    pub(crate) fn new(paths: Vec<String>) -> Self {
         Self { paths }
     }
 
     /// Whether every path is a Markdown file.
-    pub fn is_documentation(&self) -> bool {
+    pub(crate) fn is_documentation(&self) -> bool {
         !self.paths.is_empty()
             && self.paths.iter().all(|path| {
                 Path::new(path)
@@ -383,7 +395,7 @@ pub struct Procedures {
 
 impl Procedures {
     /// `review` for every pull request, and `documents` for documentation alone.
-    pub fn new(review: Option<Skill>, documents: Option<Skill>) -> Self {
+    pub(crate) fn new(review: Option<Skill>, documents: Option<Skill>) -> Self {
         Self { review, documents }
     }
 
@@ -411,8 +423,7 @@ impl Procedure {
         Self { skill, text }
     }
 
-    /// The skill it is.
-    pub fn skill(&self) -> &Skill {
+    pub(crate) fn skill(&self) -> &Skill {
         &self.skill
     }
 }
@@ -441,12 +452,12 @@ impl Standards {
     }
 
     /// The plugins applied, each at its pin.
-    pub fn revisions(&self) -> &[Revision] {
+    pub(crate) fn revisions(&self) -> &[Revision] {
         &self.revisions
     }
 
     /// The procedure the second pass follows.
-    pub fn procedure(&self) -> Option<&Procedure> {
+    pub(crate) fn procedure(&self) -> Option<&Procedure> {
         self.procedure.as_ref()
     }
 }
@@ -471,23 +482,19 @@ impl Reviewer {
         }
     }
 
-    /// The client.
-    pub fn client(&self) -> Client {
+    pub(crate) fn client(&self) -> Client {
         self.client
     }
 
-    /// The lane.
-    pub fn lane(&self) -> Lane {
+    pub(crate) fn lane(&self) -> Lane {
         self.lane
     }
 
-    /// The model, as the client names it.
-    pub fn model(&self) -> &str {
+    pub(crate) fn model(&self) -> &str {
         &self.model
     }
 
-    /// The effort.
-    pub fn effort(&self) -> &Effort {
+    pub(crate) fn effort(&self) -> &Effort {
         &self.effort
     }
 }
@@ -502,8 +509,8 @@ pub enum Outcome<'a> {
         /// The built-in reviewer's output.
         native: &'a str,
     },
-    /// A pass gave no usable result.
-    Incomplete(&'a ports::PassError),
+    /// A pass gave no result TJ can trust.
+    Incomplete(&'a ports::Unfinished),
 }
 
 /// A finished review, as TJ reports it on the pull request.
@@ -517,7 +524,7 @@ pub struct Report<'a> {
 
 impl<'a> Report<'a> {
     /// `reviewer`'s review of `candidate` with `standards`, ending in `outcome`.
-    pub fn new(
+    pub(crate) fn new(
         candidate: &'a Candidate,
         reviewer: &'a Reviewer,
         standards: &'a Standards,
@@ -531,28 +538,24 @@ impl<'a> Report<'a> {
         }
     }
 
-    /// The change reviewed.
-    pub fn candidate(&self) -> &'a Candidate {
+    pub(crate) fn candidate(&self) -> &'a Candidate {
         self.candidate
     }
 
-    /// Who reviewed.
-    pub fn reviewer(&self) -> &'a Reviewer {
+    pub(crate) fn reviewer(&self) -> &'a Reviewer {
         self.reviewer
     }
 
-    /// What was applied.
-    pub fn standards(&self) -> &'a Standards {
+    pub(crate) fn standards(&self) -> &'a Standards {
         self.standards
     }
 
-    /// How it ended.
-    pub fn outcome(&self) -> Outcome<'a> {
+    pub(crate) fn outcome(&self) -> Outcome<'a> {
         self.outcome
     }
 
     /// The status it sets: the findings' verdict, or `error` when a pass failed.
-    pub fn status(&self) -> Status {
+    pub(crate) fn status(&self) -> Status {
         match self.outcome {
             Outcome::Reviewed { findings, .. } => findings.status(),
             Outcome::Incomplete(_) => Status::Error,
@@ -580,28 +583,33 @@ impl fmt::Display for Report<'_> {
                 write!(
                     f,
                     "{} in {range}: {}, {}",
-                    counted(blocking, "blocking finding"),
-                    counted(defects, "defect"),
-                    counted(blocking - defects, "standards finding")
+                    Counted(blocking, "blocking finding"),
+                    Counted(defects, "defect"),
+                    Counted(blocking - defects, "standards finding")
                 )
             }
         }
     }
 }
 
-/// `number` of `noun`, in the plural unless it is one.
-fn counted(number: usize, noun: &str) -> String {
-    if number == 1 {
-        format!("1 {noun}")
-    } else {
-        format!("{number} {noun}s")
+/// A number of a noun, in the plural unless it is one.
+pub(crate) struct Counted<'a>(pub(crate) usize, pub(crate) &'a str);
+
+impl fmt::Display for Counted<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self(number, noun) = self;
+        if *number == 1 {
+            write!(f, "1 {noun}")
+        } else {
+            write!(f, "{number} {noun}s")
+        }
     }
 }
 
 /// The second pass's instructions: the range, the built-in reviewer's output, the conventions
 /// and the procedure.
 #[derive(Debug, Clone, Copy)]
-pub struct Brief<'a> {
+pub(crate) struct Brief<'a> {
     candidate: &'a Candidate,
     native: &'a str,
     standards: &'a Standards,
@@ -609,7 +617,7 @@ pub struct Brief<'a> {
 
 impl<'a> Brief<'a> {
     /// The instructions to check `candidate` after the built-in reviewer said `native`.
-    pub fn new(candidate: &'a Candidate, native: &'a str, standards: &'a Standards) -> Self {
+    pub(crate) fn new(candidate: &'a Candidate, native: &'a str, standards: &'a Standards) -> Self {
         Self {
             candidate,
             native,
@@ -678,7 +686,7 @@ mod tests {
 
     fn finding(kind: Kind) -> Finding {
         Finding::new(
-            Location::new("app.rs".to_owned(), Some(3)),
+            Location::new("app.rs".to_owned(), Some(3)).unwrap(),
             kind,
             Severity::Low,
             None,
@@ -686,6 +694,23 @@ mod tests {
             "y".to_owned(),
             None,
         )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_finding_names_a_file_and_says_what_is_wrong() {
+        assert_eq!(Location::new(" ".to_owned(), None), Err(Blank("file")));
+        let location = Location::new("a.rs".to_owned(), None).unwrap();
+        let blank = Finding::new(
+            location,
+            Kind::Defect,
+            Severity::Low,
+            None,
+            "\n".to_owned(),
+            "y".to_owned(),
+            None,
+        );
+        assert_eq!(blank, Err(Blank("summary")));
     }
 
     #[test]
@@ -739,7 +764,7 @@ mod tests {
         );
         let none = Findings::new(vec![finding(Kind::Preference)], Vec::new(), Vec::new());
         assert_eq!(line(&none), "No blocking findings in aaaaaaa..bbbbbbb");
-        let failed = ports::PassError::Interrupted;
+        let failed = ports::Unfinished::Pass(ports::PassError::Interrupted);
         let report = Report::new(
             &candidate,
             &reviewer,

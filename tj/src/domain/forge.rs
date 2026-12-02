@@ -47,7 +47,7 @@ impl Repository {
     }
 
     /// Whether `other` names the same repository. GitHub ignores the case of both parts.
-    pub fn is(&self, other: &Self) -> bool {
+    pub(crate) fn is(&self, other: &Self) -> bool {
         self.owner.eq_ignore_ascii_case(&other.owner) && self.name.eq_ignore_ascii_case(&other.name)
     }
 }

@@ -23,7 +23,7 @@ pub enum ProceduresError {
     /// The file can't be read at the commit.
     #[error("cannot read {FILE} at {commit}")]
     Read {
-        /// The commit.
+        /// The commit it was read at, such as the base branch's head.
         commit: String,
         /// Why.
         #[source]
@@ -32,7 +32,7 @@ pub enum ProceduresError {
     /// The file isn't text.
     #[error("{FILE} at {commit} is not UTF-8 text")]
     Encoding {
-        /// The commit.
+        /// The commit it was read at, such as the base branch's head.
         commit: String,
         /// Why.
         #[source]
@@ -41,7 +41,7 @@ pub enum ProceduresError {
     /// The file isn't TOML, or a procedure isn't text.
     #[error("{FILE} at {commit} is not valid settings")]
     Parse {
-        /// The commit.
+        /// The commit it was read at, such as the base branch's head.
         commit: String,
         /// Why.
         #[source]
@@ -68,9 +68,6 @@ struct Document {
 
 /// The procedures `worktree`'s repository names at `commit`, such as the base branch's head, so
 /// the pull request under review can't choose its own. A commit without the file names none.
-///
-/// A free function: it reads one file of a repository at one commit, which no single value
-/// owns.
 pub fn procedures(worktree: &Worktree, commit: &Oid) -> Result<Procedures, ProceduresError> {
     let at = || commit.as_str().to_owned();
     let Some(bytes) = worktree

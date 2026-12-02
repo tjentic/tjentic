@@ -3,7 +3,7 @@ use thiserror::Error;
 
 use super::{
     Brief, Candidate, Outcome, Report, Reviewer, Standards, Status,
-    ports::{Checkout, Forge, ForgeError, PassError, Passes},
+    ports::{Checkout, Forge, ForgeError, Passes, Unfinished},
 };
 
 /// The review's result could not be put on the pull request.
@@ -73,12 +73,12 @@ fn run(
     checkout: &impl Checkout,
     candidate: &Candidate,
     standards: &Standards,
-) -> Result<(String, super::Findings), PassError> {
-    let native = passes.native(candidate)?;
-    checkout.require_unchanged()?;
+) -> Result<(String, super::Findings), Unfinished> {
+    let native = passes.native(candidate).map_err(Unfinished::Pass)?;
+    checkout.require_unchanged().map_err(Unfinished::Checkout)?;
     let brief = Brief::new(candidate, &native, standards).to_string();
-    let findings = passes.judge(&brief)?;
-    checkout.require_unchanged()?;
+    let findings = passes.judge(&brief).map_err(Unfinished::Pass)?;
+    checkout.require_unchanged().map_err(Unfinished::Checkout)?;
     Ok((native, findings))
 }
 
@@ -87,6 +87,7 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
+    use crate::domain::review::ports::{CheckoutError, PassError};
     use crate::domain::{
         client::{Client, Effort},
         forge::Oid,
@@ -150,11 +151,11 @@ mod tests {
     }
 
     impl Checkout for Tree {
-        fn require_unchanged(&self) -> Result<(), PassError> {
+        fn require_unchanged(&self) -> Result<(), CheckoutError> {
             let mut checks = self.checks.borrow_mut();
             *checks += 1;
             if *checks > self.changed_after {
-                Err(PassError::Changed)
+                Err(CheckoutError::Changed)
             } else {
                 Ok(())
             }
@@ -163,7 +164,7 @@ mod tests {
 
     fn defect() -> Finding {
         Finding::new(
-            Location::new("a.rs".to_owned(), None),
+            Location::new("a.rs".to_owned(), None).unwrap(),
             Kind::Defect,
             Severity::High,
             None,
@@ -171,6 +172,7 @@ mod tests {
             "breaks".to_owned(),
             Some(0),
         )
+        .unwrap()
     }
 
     fn reviewed(

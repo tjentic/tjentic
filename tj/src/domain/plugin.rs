@@ -131,7 +131,7 @@ impl Revision {
         Self { plugin, pin }
     }
 
-    /// The plugin.
+    /// The plugin this is a commit of.
     pub fn plugin(&self) -> &Name {
         &self.plugin
     }

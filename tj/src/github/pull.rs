@@ -5,17 +5,21 @@ mod comment;
 
 use std::{error::Error, path::Path};
 
+use easy_ext::ext;
 use serde::Deserialize;
 use thiserror::Error;
 
 use self::comment::Comment;
 use super::api::{RequestError, api, read, read_in};
-use crate::domain::{
-    forge::{Oid, PullRef, Repository},
-    review::{
-        Candidate, Report, Reviewer,
-        ports::{Forge, ForgeError},
+use crate::{
+    domain::{
+        forge::{Oid, PullRef, Repository},
+        review::{
+            Candidate, Report, Reviewer,
+            ports::{Forge, ForgeError},
+        },
     },
+    excerpt::StrExt as _,
 };
 
 /// The status context a review sets, which rulesets require.
@@ -159,7 +163,7 @@ impl Pull {
         &self.head
     }
 
-    /// Its number.
+    /// Its number in its repository, as `#N` shows it.
     pub fn number(&self) -> u32 {
         self.number
     }
@@ -180,7 +184,7 @@ impl Pull {
         let fields = [
             format!("state={status}"),
             format!("context={CONTEXT}"),
-            format!("description={}", fit(description)),
+            format!("description={}", description.fit()),
             format!("target_url={target}"),
         ];
         let mut args = vec![format!(
@@ -240,15 +244,19 @@ impl Forge for Pull {
     }
 }
 
-/// `text` on one line, cut to fit a status's description.
-fn fit(text: &str) -> String {
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if line.chars().count() <= DESCRIPTION_LIMIT {
-        return line;
+/// Text as a status shows it.
+#[ext(StrExt)]
+impl str {
+    /// The text on one line, cut to fit a status's description.
+    fn fit(&self) -> String {
+        let line = self.one_line();
+        if line.chars().count() <= DESCRIPTION_LIMIT {
+            return line;
+        }
+        let mut cut: String = line.chars().take(DESCRIPTION_LIMIT - 1).collect();
+        cut.push('…');
+        cut
     }
-    let mut cut: String = line.chars().take(DESCRIPTION_LIMIT - 1).collect();
-    cut.push('…');
-    cut
 }
 
 /// A repository as GitHub returns it.
@@ -351,9 +359,9 @@ mod tests {
 
     #[test]
     fn a_description_is_one_line_within_the_limit() {
-        assert_eq!(fit(" a \n b "), "a b");
+        assert_eq!(" a \n b ".fit(), "a b");
         let long = "é".repeat(200);
-        let cut = fit(&long);
+        let cut = long.fit();
         assert_eq!(cut.chars().count(), DESCRIPTION_LIMIT);
         assert!(cut.ends_with('…'));
     }

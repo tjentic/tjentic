@@ -30,7 +30,7 @@ use thiserror::Error;
 use crate::{
     child::Reading,
     domain::review::{
-        Dismissal, Finding, Findings, Kind, Location, Severity,
+        Blank, Dismissal, Finding, Findings, Kind, Location, Severity,
         ports::{Cause, PassError},
     },
 };
@@ -198,16 +198,13 @@ impl Pass {
 
 /// The second pass's output isn't findings TJ can report.
 #[derive(Debug, Error)]
-pub enum FindingsError {
+pub(crate) enum FindingsError {
     /// It isn't JSON in [`SCHEMA`].
     #[error("the findings are not in TJ's schema")]
     Schema(#[source] serde_json::Error),
-    /// A rating isn't one the schema allows.
-    #[error("{0:?} is not a kind or severity TJ knows")]
-    Rating(String),
     /// A finding names no file, or says nothing.
-    #[error("a finding has no {0}")]
-    Blank(&'static str),
+    #[error("the findings are not complete")]
+    Blank(#[source] Blank),
 }
 
 /// The second pass's findings, as the client returns them in [`SCHEMA`].
@@ -226,14 +223,54 @@ struct Reported {
     file: String,
     #[serde(deserialize_with = "present")]
     line: Option<u32>,
-    kind: String,
-    severity: String,
+    kind: Rated,
+    severity: Graded,
     #[serde(deserialize_with = "present")]
     convention: Option<String>,
     summary: String,
     consequence: String,
     #[serde(deserialize_with = "present")]
     native: Option<u32>,
+}
+
+/// A finding's kind, as [`SCHEMA`] names it.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Rated {
+    Defect,
+    Standards,
+    Preference,
+}
+
+impl From<Rated> for Kind {
+    fn from(rated: Rated) -> Self {
+        match rated {
+            Rated::Defect => Self::Defect,
+            Rated::Standards => Self::Standards,
+            Rated::Preference => Self::Preference,
+        }
+    }
+}
+
+/// A finding's severity, as [`SCHEMA`] names it.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+enum Graded {
+    Critical,
+    High,
+    Medium,
+    Low,
+}
+
+impl From<Graded> for Severity {
+    fn from(graded: Graded) -> Self {
+        match graded {
+            Graded::Critical => Self::Critical,
+            Graded::High => Self::High,
+            Graded::Medium => Self::Medium,
+            Graded::Low => Self::Low,
+        }
+    }
 }
 
 /// One built-in finding the client dropped.
@@ -270,34 +307,16 @@ impl TryFrom<Reported> for Finding {
     type Error = FindingsError;
 
     fn try_from(reported: Reported) -> Result<Self, FindingsError> {
-        let kind = match reported.kind.as_str() {
-            "defect" => Kind::Defect,
-            "standards" => Kind::Standards,
-            "preference" => Kind::Preference,
-            _ => return Err(FindingsError::Rating(reported.kind)),
-        };
-        let severity = match reported.severity.as_str() {
-            "CRITICAL" => Severity::Critical,
-            "HIGH" => Severity::High,
-            "MEDIUM" => Severity::Medium,
-            "LOW" => Severity::Low,
-            _ => return Err(FindingsError::Rating(reported.severity)),
-        };
-        if reported.file.trim().is_empty() {
-            return Err(FindingsError::Blank("file"));
-        }
-        if reported.summary.trim().is_empty() {
-            return Err(FindingsError::Blank("summary"));
-        }
-        Ok(Finding::new(
-            Location::new(reported.file, reported.line),
-            kind,
-            severity,
+        Finding::new(
+            Location::new(reported.file, reported.line).map_err(FindingsError::Blank)?,
+            reported.kind.into(),
+            reported.severity.into(),
             reported.convention,
             reported.summary,
             reported.consequence,
             reported.native,
-        ))
+        )
+        .map_err(FindingsError::Blank)
     }
 }
 
@@ -392,11 +411,40 @@ mod tests {
     }
 
     #[test]
+    fn every_rating_the_schema_allows_is_one_tj_reads() {
+        let schema: serde_json::Value = serde_json::from_str(SCHEMA).unwrap();
+        let rating = |field: &str| {
+            schema["properties"]["findings"]["items"]["properties"][field]["enum"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|value| value.as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        for kind in rating("kind") {
+            let document = document("").replacen(r#""defect""#, &format!("{kind:?}"), 1);
+            let findings = Findings::try_from(Returned::parse(&document).unwrap()).unwrap();
+            let shown = findings.blocking().chain(findings.others()).next().unwrap();
+            assert_eq!(shown.kind().to_string(), kind);
+        }
+        for severity in rating("severity") {
+            let document = document("").replacen(r#""HIGH""#, &format!("{severity:?}"), 1);
+            let findings = Findings::try_from(Returned::parse(&document).unwrap()).unwrap();
+            let shown = findings.blocking().next().unwrap();
+            assert_eq!(shown.severity().to_string(), severity);
+        }
+    }
+
+    #[test]
     fn unknown_fields_ratings_and_blank_findings_are_refused() {
         assert!(Returned::parse(&document(r#","extra":1"#)).is_err());
+        for (from, to) in [(r#""defect""#, r#""bug""#), (r#""HIGH""#, r#""high""#)] {
+            assert!(
+                Returned::parse(&document("").replacen(from, to, 1)).is_err(),
+                "{to}"
+            );
+        }
         for (from, to) in [
-            (r#""defect""#, r#""bug""#),
-            (r#""HIGH""#, r#""high""#),
             (r#""file":"a.rs""#, r#""file":" ""#),
             (r#""summary":"s""#, r#""summary":"""#),
         ] {

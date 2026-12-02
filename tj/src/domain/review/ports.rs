@@ -13,7 +13,7 @@ pub enum PassError {
     /// The client could not be started.
     #[error("could not start {program}")]
     Start {
-        /// The client's program.
+        /// The program TJ ran, such as `claude`.
         program: String,
         /// Why.
         #[source]
@@ -22,7 +22,7 @@ pub enum PassError {
     /// The client failed, saying `said`.
     #[error("{program} failed ({status}): {said}")]
     Failed {
-        /// The client's program.
+        /// The program TJ ran.
         program: String,
         /// How it ended, such as `exit status: 1`.
         status: String,
@@ -32,7 +32,7 @@ pub enum PassError {
     /// The pass ran past its deadline and was stopped, with everything it started.
     #[error("{program} did not finish within {} seconds", .limit.as_secs())]
     Timeout {
-        /// The client's program.
+        /// The program TJ ran.
         program: String,
         /// The deadline.
         limit: Duration,
@@ -43,7 +43,7 @@ pub enum PassError {
     /// The client could not be waited for, so it was stopped.
     #[error("lost track of {program}")]
     Lost {
-        /// The client's program.
+        /// The program TJ ran.
         program: String,
         /// Why.
         #[source]
@@ -58,12 +58,28 @@ pub enum PassError {
         #[source]
         source: Cause,
     },
-    /// The checkout moved or has changes after the pass.
+}
+
+/// The checkout can't be trusted after a pass.
+#[derive(Debug, Error)]
+pub enum CheckoutError {
+    /// It moved off the head, or has a file changed or added.
     #[error("the reviewer changed the checkout, so its result can't be trusted")]
     Changed,
-    /// The checkout could not be checked after the pass.
+    /// Git could not say.
     #[error("could not check the checkout")]
-    Checkout(#[source] Cause),
+    Unreadable(#[source] Cause),
+}
+
+/// Why a review ended without a result TJ can trust.
+#[derive(Debug, Error)]
+pub enum Unfinished {
+    /// A pass failed.
+    #[error(transparent)]
+    Pass(PassError),
+    /// A pass left the checkout changed, or it couldn't be checked.
+    #[error(transparent)]
+    Checkout(CheckoutError),
 }
 
 /// The two passes of one client.
@@ -78,7 +94,7 @@ pub trait Passes {
 /// The checkout the passes run in.
 pub trait Checkout {
     /// Fail unless the checkout is still at the head, with nothing changed or added.
-    fn require_unchanged(&self) -> Result<(), PassError>;
+    fn require_unchanged(&self) -> Result<(), CheckoutError>;
 }
 
 /// GitHub could not do what the review asked.
@@ -92,7 +108,7 @@ pub struct ForgeError {
 
 impl ForgeError {
     /// GitHub could not do `action`, such as `set the review status`, because of `source`.
-    pub fn new(action: &'static str, source: Cause) -> Self {
+    pub(crate) fn new(action: &'static str, source: Cause) -> Self {
         Self { action, source }
     }
 }

@@ -2,7 +2,12 @@ use std::fmt;
 
 use display_full_error::DisplayFullErrorExt;
 
-use crate::domain::review::{Finding, Outcome, Report};
+use easy_ext::ext;
+
+use crate::{
+    domain::review::{Counted, Finding, Outcome, Report},
+    excerpt::StrExt as _,
+};
 
 /// GitHub refuses a comment over 65,536 characters. Lengths here count bytes, which are never
 /// fewer, so the comment fits whatever it holds.
@@ -77,7 +82,7 @@ impl<'a> Comment<'a> {
         } else {
             lines.push(format!(
                 "**{}.**",
-                counted(blocking.len(), "blocking finding")
+                Counted(blocking.len(), "blocking finding")
             ));
             lines.push(String::new());
             lines.extend(table(&blocking));
@@ -101,7 +106,7 @@ impl<'a> Comment<'a> {
                 findings
                     .dismissed()
                     .iter()
-                    .map(|item| format!("- {}: {}", item.native(), inline(item.reason()))),
+                    .map(|item| format!("- {}: {}", item.native(), item.reason().inline())),
             );
         }
         if !findings.gaps().is_empty() {
@@ -110,7 +115,7 @@ impl<'a> Comment<'a> {
                 findings
                     .gaps()
                     .iter()
-                    .map(|gap| format!("- {}", inline(gap))),
+                    .map(|gap| format!("- {}", gap.inline())),
             );
         }
         let mut lines = within(lines, LIMIT - NATIVE_ROOM);
@@ -134,7 +139,7 @@ impl fmt::Display for Comment<'_> {
                     String::new(),
                     format!(
                         "**The review did not finish:** {}",
-                        inline(&reason.to_string_full())
+                        reason.to_string_full().inline()
                     ),
                     String::new(),
                     "The `review` status is `error`, which blocks the merge. Run `tj review` \
@@ -151,38 +156,59 @@ impl fmt::Display for Comment<'_> {
     }
 }
 
-/// `number` of `noun`, in the plural unless it is one.
-fn counted(number: usize, noun: &str) -> String {
-    if number == 1 {
-        format!("1 {noun}")
-    } else {
-        format!("{number} {noun}s")
+/// Reviewer text as the comment shows it.
+#[ext(StrExt)]
+impl str {
+    /// The text as one inert line. An `@`, a link, a link definition, an address and an issue
+    /// reference get a word joiner, so nobody is notified and nothing links, and an image or
+    /// HTML tag is escaped, since a reader's browser would fetch its address.
+    fn inline(&self) -> String {
+        let mut line = self.one_line();
+        if let Some((end, _)) = line.char_indices().nth(ITEM_LIMIT) {
+            line.truncate(end);
+            line = format!("{line} {CUT}");
+        }
+        line.replace('\\', "\\\\")
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace("![", "!\\[")
+            .replace("](", "]\u{2060}(")
+            .replace("]:", "]\u{2060}:")
+            .replace('@', "@\u{2060}")
+            .replace("://", ":\u{2060}//")
+            .replace("www.", "www\u{2060}.")
+            .replace('#', "#\u{2060}")
+    }
+
+    /// The text in a table cell.
+    fn cell(&self) -> String {
+        self.inline().replace('|', "\\|")
+    }
+
+    /// The text split into runs of backticks and runs of anything else, each marked whether it
+    /// is backticks.
+    fn backtick_runs(&self) -> impl Iterator<Item = (&str, bool)> {
+        let mut rest = self;
+        std::iter::from_fn(move || {
+            let first = rest.chars().next()?;
+            let ticks = first == '`';
+            let end = rest
+                .find(|c: char| (c == '`') != ticks)
+                .unwrap_or(rest.len());
+            let (run, after) = rest.split_at(end);
+            rest = after;
+            Some((run, ticks))
+        })
     }
 }
 
-/// Reviewer text as one inert line. An `@`, a link, an address and an issue reference get a
-/// word joiner, so nobody is notified and nothing links, and an image or HTML tag is escaped,
-/// since a reader's browser would fetch its address.
-fn inline(text: &str) -> String {
-    let mut line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if let Some((end, _)) = line.char_indices().nth(ITEM_LIMIT) {
-        line.truncate(end);
-        line = format!("{line} {CUT}");
+/// A finding's summary and consequence, and the built-in finding it keeps.
+fn finding_text(finding: &Finding) -> String {
+    let text = format!("{} {}", finding.summary(), finding.consequence());
+    match finding.native() {
+        Some(native) => format!("{text} (built-in finding {native})"),
+        None => text,
     }
-    line.replace('\\', "\\\\")
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace("![", "!\\[")
-        .replace("](", "]\u{2060}(")
-        .replace('@', "@\u{2060}")
-        .replace("://", ":\u{2060}//")
-        .replace("www.", "www\u{2060}.")
-        .replace('#', "#\u{2060}")
-}
-
-/// Reviewer text in a table cell.
-fn cell(text: &str) -> String {
-    inline(text).replace('|', "\\|")
 }
 
 fn table(findings: &[&Finding]) -> Vec<String> {
@@ -193,11 +219,11 @@ fn table(findings: &[&Finding]) -> Vec<String> {
     rows.extend(findings.iter().map(|finding| {
         format!(
             "| {} | {} | {} | {} | {} |",
-            cell(&finding.location().to_string()),
+            finding.location().to_string().cell(),
             finding.kind(),
             finding.severity(),
-            cell(finding.convention().unwrap_or_default()),
-            cell(&format!("{} {}", finding.summary(), finding.consequence()))
+            finding.convention().unwrap_or_default().cell(),
+            finding_text(finding).cell()
         )
     }));
     rows
@@ -207,7 +233,9 @@ fn table(findings: &[&Finding]) -> Vec<String> {
 /// whole block within `limit` bytes.
 fn details(summary: &str, text: &str, limit: usize) -> Vec<String> {
     // A long run of backticks becomes a note, so the fence stays short.
-    let mut text = backtick_runs(text.trim())
+    let mut text = text
+        .trim()
+        .backtick_runs()
         .map(|(run, is_ticks)| {
             if is_ticks && run.len() >= 10 {
                 format!("[{} backticks]", run.len())
@@ -223,7 +251,8 @@ fn details(summary: &str, text: &str, limit: usize) -> Vec<String> {
         text.truncate(end);
         text = format!("{text}\n{CUT}");
     }
-    let longest = backtick_runs(&text)
+    let longest = text
+        .backtick_runs()
         .filter(|(_, is_ticks)| *is_ticks)
         .map(|(run, _)| run.len())
         .max()
@@ -239,22 +268,6 @@ fn details(summary: &str, text: &str, limit: usize) -> Vec<String> {
         String::new(),
         "</details>".to_owned(),
     ]
-}
-
-/// `text` split into runs of backticks and runs of anything else, each marked whether it is
-/// backticks.
-fn backtick_runs(text: &str) -> impl Iterator<Item = (&str, bool)> {
-    let mut rest = text;
-    std::iter::from_fn(move || {
-        let first = rest.chars().next()?;
-        let ticks = first == '`';
-        let end = rest
-            .find(|c: char| (c == '`') != ticks)
-            .unwrap_or(rest.len());
-        let (run, after) = rest.split_at(end);
-        rest = after;
-        Some((run, ticks))
-    })
 }
 
 /// The lines that fit in `limit` bytes, and a note of how many didn't.
@@ -286,14 +299,15 @@ mod tests {
         plugin::{Name, Pin, Revision},
         review::{
             Candidate, Dismissal, Findings, Kind, Location, Procedure, Reviewer, Severity, Skill,
-            Standards, ports::PassError,
+            Standards,
+            ports::{CheckoutError, Unfinished},
         },
         standards::Conventions,
     };
 
     fn finding(kind: Kind, summary: &str) -> Finding {
         Finding::new(
-            Location::new("src/a.rs".to_owned(), Some(7)),
+            Location::new("src/a.rs".to_owned(), Some(7)).unwrap(),
             kind,
             Severity::High,
             (kind == Kind::Standards).then(|| "dev:comments".to_owned()),
@@ -301,6 +315,7 @@ mod tests {
             "It breaks.".to_owned(),
             None,
         )
+        .unwrap()
     }
 
     struct Fixture {
@@ -380,7 +395,7 @@ mod tests {
     #[test]
     fn an_incomplete_review_says_why_and_that_the_status_blocks() {
         let fixture = Fixture::new();
-        let error = PassError::Changed;
+        let error = Unfinished::Checkout(CheckoutError::Changed);
         let text = fixture.comment(Outcome::Incomplete(&error));
         assert!(text.contains("**The review did not finish:** the reviewer changed the checkout"));
         assert!(text.contains("The `review` status is `error`"));
@@ -389,17 +404,17 @@ mod tests {
     #[test]
     fn reviewer_text_cannot_mention_link_or_embed() {
         assert_eq!(
-            inline("@team see ![x](https://e/a.png) <img src=x> a\\|b &amp;\nnext"),
+            "@team see ![x](https://e/a.png) <img src=x> a\\|b &amp;\nnext".inline(),
             "@\u{2060}team see !\\[x]\u{2060}(https:\u{2060}//e/a.png) &lt;img src=x> a\\\\|b &amp;amp; \
              next"
         );
         assert_eq!(
-            inline("www.e.com fixes other/repo#1 and #2"),
-            "www\u{2060}.e.com fixes other/repo#\u{2060}1 and #\u{2060}2"
+            "www.e.com fixes [x]: other/repo#1 and #2".inline(),
+            "www\u{2060}.e.com fixes [x]\u{2060}: other/repo#\u{2060}1 and #\u{2060}2"
         );
-        assert_eq!(cell("a|b"), "a\\|b");
-        assert_eq!(cell("a\\|b"), "a\\\\\\|b");
-        let long = inline(&"x".repeat(ITEM_LIMIT + 5));
+        assert_eq!("a|b".cell(), "a\\|b");
+        assert_eq!("a\\|b".cell(), "a\\\\\\|b");
+        let long = "x".repeat(ITEM_LIMIT + 5).inline();
         assert!(long.ends_with(CUT));
         assert!(long.starts_with(&"x".repeat(ITEM_LIMIT)));
     }

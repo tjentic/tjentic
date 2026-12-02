@@ -39,9 +39,13 @@ from tjentic.workflows.store import (
 
 OWN_ITEM = (
     "This session already owns {name}, so its work stays here: use a subagent for "
-    "a part that needs a fresh context. Hand it to a new session only when this "
+    "a part that needs a fresh context. Hand it to another session only when this "
     "session's context is spent, with --successor; this session then stops working "
     "on it."
+)
+SUCCESSOR = (
+    "When the recipient accepts {name}, this session no longer owns it: stop working "
+    "on it, and tell the user this tab has finished with it."
 )
 
 
@@ -52,6 +56,15 @@ def transfer(db: sqlite3.Connection, identity: str) -> sqlite3.Row:
     if row is None:
         raise TjenticError(f"Unknown transfer {identity}.")
     return row
+
+
+def offered_by(db: sqlite3.Connection, row: sqlite3.Row, caller: str) -> bool:
+    """Whether `caller` has an unanswered offer of the item, which a rerun repeats."""
+    last: sqlite3.Row | None = db.execute(
+        "SELECT sender,state FROM transfers WHERE item=? ORDER BY rowid DESC LIMIT 1",
+        (row["id"],),
+    ).fetchone()
+    return last is not None and last["state"] == "offered" and last["sender"] == caller
 
 
 def offer(
@@ -199,10 +212,11 @@ def record_decision(
                 f"TJ assignment {action}\nTransfer {identity} accepted. "
                 f"You own only item {owner['name']} in {owner['worktree']}.\n"
                 f"Carry out this next action: {request['next_action']}\n"
-                "Report the result here. This TJ session can hand off an item with "
-                "tj handoff ITEM --next ACTION --lane LANE --reason 'WHY' when "
-                "requested, where LANE is the lane the agent:lanes skill chose, "
-                "L1 to L6. TJ sets the model and effort."
+                "Report the result here. This item's work stays in this session, "
+                "with subagents for parts that need a fresh context. Hand off only "
+                "separate work, when requested, with tj handoff 'TASK' --lane LANE "
+                "--reason 'WHY', where LANE is the lane the agent:lanes skill "
+                "chose, L1 to L6. TJ sets the model and effort."
             )
             db.execute(
                 "INSERT INTO deliveries(id,thread,directory,prompt) VALUES(?,?,?,?)",
@@ -475,7 +489,12 @@ async def handoff(
                         )
                 elif host != existing["host"]:
                     raise TjenticError("This item belongs to a different provider.")
-                elif caller and caller == existing["thread"] and not args.successor:
+                elif (
+                    caller
+                    and caller == existing["thread"]
+                    and not args.successor
+                    and not offered_by(db, existing, caller)
+                ):
                     raise TjenticError(OWN_ITEM.format(name=name))
                 request = offer(
                     db,
@@ -486,6 +505,8 @@ async def handoff(
                         db, key, choice, root, args.next, config, host=host
                     ),
                 )
+                if args.successor and caller:
+                    print(SUCCESSOR.format(name=name), file=sys.stderr, flush=True)
             identity = request["id"]
             if args.cancel:
                 sent = db.execute(
@@ -573,12 +594,6 @@ async def handoff(
                     result,
                     command or host.command(),
                     environment=environment,
-                )
-            if args.successor and result["state"] == "accepted":
-                print(
-                    f"This session no longer owns {name}. Stop working on it, and "
-                    "tell the user this tab has finished with it.",
-                    file=sys.stderr,
                 )
             receipt = dict(result)
             receipt["item"] = name

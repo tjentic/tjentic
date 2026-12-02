@@ -1223,9 +1223,9 @@ def test_codex_refuses_a_changed_publisher_subdirectory_copy(
         assert codex.installed_revision(server, checkout, IDENTITY, tree) is None
 
 
-def test_a_checkout_whose_path_has_a_line_break_has_no_settings_root(
+def test_a_checkout_whose_path_has_a_line_break_is_its_own_settings_root(
     tmp_path: Path,
 ) -> None:
     checkout = tmp_path / "two\nlines"
     subprocess.run(["git", "init", "-q", str(checkout)], check=True)
-    assert claude._settings_root(checkout, {}) is None
+    assert claude._settings_root(checkout, {}) == checkout.resolve()

@@ -29,7 +29,8 @@ async def deliver_to(
     db: sqlite3.Connection, codex: Codex, delivery: str, *, new_thread: bool = False
 ) -> str:
     row = db.execute("SELECT * FROM deliveries WHERE id=?", (delivery,)).fetchone()
-    assert row is not None
+    if row is None:
+        raise TjenticError(f"No delivery {delivery}.")
     if row["state"] == "done":
         return str(row["reply"])
     identity = UUID(row["thread"])

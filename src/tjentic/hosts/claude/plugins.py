@@ -313,29 +313,23 @@ def _settings_root(directory: Path, environment: Mapping[str, str]) -> Path | No
     Linked worktrees share their main worktree, or a bare repository itself. A checkout
     whose Git directory is kept elsewhere, as a submodule's is, stands alone.
     """
-    try:
-        result = subprocess.run(
-            [
-                "git",
-                "rev-parse",
-                "--path-format=absolute",
-                "--show-toplevel",
-                "--git-dir",
-                "--git-common-dir",
-            ],
-            cwd=directory,
-            env=without_git_location(environment),
-            capture_output=True,
-            check=False,
-        )
-    except OSError:
-        return None  # The directory is gone or unreadable.
-    if result.returncode:
-        return None
-    lines = result.stdout.splitlines()
-    if len(lines) != 3:
-        return None  # A path with a line break in it can't be told apart.
-    top, own, common = (Path(os.fsdecode(line)).resolve() for line in lines)
+    found: list[Path] = []
+    for flag in ("--show-toplevel", "--git-dir", "--git-common-dir"):
+        # One value per call: a path may hold a line break.
+        try:
+            result = subprocess.run(
+                ["git", "rev-parse", "--path-format=absolute", flag],
+                cwd=directory,
+                env=without_git_location(environment),
+                capture_output=True,
+                check=False,
+            )
+        except OSError:
+            return None  # The directory is gone or unreadable.
+        if result.returncode:
+            return None
+        found.append(Path(os.fsdecode(result.stdout.removesuffix(b"\n"))).resolve())
+    top, own, common = found
     if common.name == ".git":
         return common.parent
     return top if own == common else common

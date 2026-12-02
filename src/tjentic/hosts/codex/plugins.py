@@ -48,9 +48,9 @@ def settings(root: Path, directory: Path, read: ReadFile = read_file) -> Setting
             try:
                 data = tomllib.loads(contents.decode("utf-8"))
                 declarations.update(data.get("marketplaces", {}))
-                for key, settings in data.get("plugins", {}).items():
-                    if "enabled" in settings:
-                        enabled[key] = settings["enabled"]
+                for key, record in data.get("plugins", {}).items():
+                    if "enabled" in record:
+                        enabled[key] = record["enabled"]
             except (AttributeError, TypeError, ValueError) as error:
                 raise TjenticError(f"Invalid {config}: {error}") from error
     active = frozenset(key for key, on in enabled.items() if on is True)
@@ -138,8 +138,8 @@ def _trusts(directory: Path, environment: Mapping[str, str]) -> bool:
         projects = tomllib.loads(contents.decode("utf-8")).get("projects", {})
         levels = {
             Path(path).resolve(): level
-            for path, settings in projects.items()
-            if (level := settings.get("trust_level"))
+            for path, record in projects.items()
+            if (level := record.get("trust_level"))
         }
     except (AttributeError, TypeError, ValueError) as error:
         raise TjenticError(f"Invalid {config}: {error}") from error

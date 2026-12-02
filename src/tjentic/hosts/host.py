@@ -59,6 +59,9 @@ class Host(StrEnum):
         if session is not None:
             child[self.session_variable] = str(session)
         child["TJ_HOST"] = self.value
+        if self is Host.CLAUDE:
+            # The tab keeps the title TJ gave it, which is also the session's name.
+            child["CLAUDE_CODE_DISABLE_TERMINAL_TITLE"] = "1"
         return child
 
     def command(self) -> list[str]:

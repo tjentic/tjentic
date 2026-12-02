@@ -218,6 +218,7 @@ def session_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SessionH
             lane=Lane.L1,
             reason="Consequential design.",
             successor=successor,
+            title=None,
         )
 
     return SessionHandoff(repo, state, SENDER, run, arguments)

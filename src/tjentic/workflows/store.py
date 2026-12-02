@@ -20,10 +20,15 @@ _log = logging.getLogger(__name__)
 
 # Python-only: the Rust listener embeds schema.sql as its baseline, and its Diesel
 # schema must match what it migrates. Until core step 8 moves handoffs to Rust, this
-# table lives here. It lists the items a handoff created for a new task.
+# table lives here. The first lists the items a handoff created for a new task, and
+# the second holds the tab title the caller gave an untracked task.
 _PYTHON_SCHEMA = """
 CREATE TABLE IF NOT EXISTS offer_items(
     item TEXT PRIMARY KEY REFERENCES items(id)
+);
+CREATE TABLE IF NOT EXISTS item_titles(
+    item TEXT PRIMARY KEY REFERENCES items(id),
+    title TEXT NOT NULL
 );
 """
 

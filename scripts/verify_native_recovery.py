@@ -39,7 +39,7 @@ from verify_native_startup import (
 
 TOOL = "watch_pull_request"
 IDENTITY = {
-    Client.CLAUDE: "When the user asks to hand off a task, run tj handoff",
+    Client.CLAUDE: "A handoff is for separate work: a different item or goal.",
     Client.CODEX: "This TJ-enabled terminal supports task handoff",
 }
 TRUST = re.compile(r"[Dd]o you trust|[Tt]rust (the|this) (files|folder|directory)")

@@ -35,7 +35,7 @@ def test_verdict_counts_defects_and_standards() -> None:
     )
 
     assert verdict(CANDIDATE, findings) == (
-        "3 blocking findings in aaaaaaa..bbbbbbb: 2 defects, 1 standards"
+        "3 blocking findings in aaaaaaa..bbbbbbb: 2 defects, 1 standards finding"
     )
 
 
@@ -57,8 +57,25 @@ def test_body_names_the_head_range_plugins_and_dropped_findings() -> None:
     assert f"`{'a' * 40}..{'b' * 40}`" in text
     assert "Procedure: dev:review." in text
     assert f"`dev@tjentic` at `{'c' * 12}`" in text
-    assert "**1 blocking findings.**" in text
+    assert "**1 blocking finding.**" in text
     assert "A \\| B. Breaks." in text
     assert "- 2: Not real." in text
     assert "- Not run." in text
     assert "native output" in text
+
+
+def test_body_keeps_reviewer_text_inside_its_cell_and_the_comment_limit() -> None:
+    findings = Findings.parse(
+        {
+            "findings": [{**FINDING, "file": "a|`b`.py", "convention": "p:x|y"}],
+            "dismissed": [],
+            "gaps": [],
+        }
+    )
+    standards = Standards((), "", None)
+
+    text = body(CANDIDATE, REVIEWER, standards, findings, "n" * 100_000)
+
+    assert "| a\\|\\`b\\`.py | defect | HIGH | p:x\\|y |" in text
+    assert len(text) < 65_536
+    assert "TJ cut the rest" in text

@@ -108,6 +108,12 @@ class Forge:
     def clone_of(self, repository: str) -> None:
         self._write_gh(repository)
 
+    def refuse_comments(self) -> None:
+        """Make GitHub refuse every comment, as it does one over its size limit."""
+        path = self.root / "gh.json"
+        scenario = json.loads(path.read_text(encoding="utf-8"))
+        path.write_text(json.dumps({**scenario, "refuse_comments": True}), "utf-8")
+
     def calls(self) -> list[dict[str, object]]:
         if not self.client_log.is_file():
             return []

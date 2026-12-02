@@ -171,7 +171,7 @@ def test_review_fails_on_a_defect_and_passes_a_lone_preference(forge: Forge) -> 
         "success",
         "failure",
     ]
-    assert "1 blocking findings" in forge.statuses()[-1]["description"]
+    assert "1 blocking finding in" in forge.statuses()[-1]["description"]
 
 
 @pytest.mark.parametrize(
@@ -258,3 +258,56 @@ def test_review_refuses_a_head_that_moved_before_any_status(forge: Forge) -> Non
         review(forge)
 
     assert forge.posts() == []
+
+
+def test_review_that_cannot_comment_still_replaces_pending(forge: Forge) -> None:
+    forge.refuse_comments()
+
+    with pytest.raises(TjenticError, match="422"):
+        review(forge)
+
+    assert [status["state"] for status in forge.statuses()] == ["pending", "error"]
+
+
+def test_review_of_a_rename_out_of_code_is_not_documentation_only(
+    forge: Forge,
+) -> None:
+    forge.configure(
+        'review = "dev:review"\nreview-documents = "documentation:review"\n'
+    )
+    work = forge.root / "author"
+    git(work, "checkout", "--quiet", "feature")
+    git(work, "rm", "--quiet", "app.py", "feature.py")
+    (work / "app.md").write_text("x = 2\n", encoding="utf-8")
+    git(work, "add", "app.md")
+    git(work, "commit", "--quiet", "-m", "Rename")
+    forge.publish({"notes.md": "notes\n"})
+    dev = _plugin(
+        forge.root / "dev",
+        {"skills/tasks/review/SKILL.md": "Code review."},
+    )
+    documentation = _plugin(
+        forge.root / "documentation",
+        {"skills/tasks/review/SKILL.md": "Documents review."},
+    )
+    installs = {
+        "dev@tjentic": Installation(dev, "a" * 40),
+        "documentation@tjentic": Installation(documentation, "c" * 40),
+    }
+
+    assert review(forge, installs=installs) == 0
+
+    assert '<procedure name="dev:review">' in str(forge.calls()[1]["stdin"])
+
+
+def test_review_keeps_claude_away_from_the_checkout_s_settings(forge: Forge) -> None:
+    assert review(forge) == 0
+
+    for call in forge.calls():
+        args = _strings(call, "args")
+        assert args[args.index("--setting-sources") + 1] == ""
+        allowed = args[args.index("--allowedTools") + 1]
+        assert "Read" not in allowed.split()
+        assert args[args.index("--disallowedTools") + 1].startswith(
+            "Bash(git diff --no-index"
+        )

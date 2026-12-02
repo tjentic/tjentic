@@ -62,13 +62,13 @@ sequenceDiagram
 
 | | Claude Code (2.1.334) | Codex (0.172.0) |
 | --- | --- | --- |
-| Pass 1, built in | `claude -p '/code-review <effort> <base>..<head>' --output-format json --no-session-persistence --setting-sources project --settings '{"disableAllHooks":true}' --model <m> --effort <e> --permission-mode dontAsk` | `codex -s read-only -a never exec review --base <merge base> --ephemeral --ignore-user-config -m <m> -c model_reasoning_effort=<e>` |
+| Pass 1, built in | `claude -p '/code-review <effort> <base>..<head>' --output-format json --no-session-persistence --setting-sources '' --settings '{"disableAllHooks":true}' --allowedTools '<read-only git commands>' --disallowedTools 'Bash(git diff --no-index:*)' --model <m> --effort <e> --permission-mode dontAsk` | `codex -s read-only -a never exec review --base <merge base> --ephemeral --ignore-user-config -m <m> -c model_reasoning_effort=<e>` |
 | What came back on a test repository | `"local_command": "code_review"` and a JSON array of `file`, `line`, `summary`, `failure_scenario` and `severity` (`important` or `nit`). It took 12 to 15 s. | Text: `- [P1] <title> — <path>:<lines>` and a body. It took 31 s. The app-server's `exitedReviewMode` item is a string too. |
 | Pass 2, conventions and rating | `claude -p <prompt> --json-schema <schema> --output-format json`, with the same isolation flags and read-only tools. Its `structured_output` held the findings. It took 19 s. | `codex -s read-only -a never exec --output-schema <file> --ephemeral --ignore-user-config -o <file> -`. Its output matched the schema. It took 68 s. |
 
 - **Which client.** Inside a session, `tj review` uses that session's client, which `Host.current` already identifies. From a shell, it needs `--host claude` or `--host codex`, as `tj plugins` does. Guessing would review with a client you didn't choose.
 - **Model and effort.** A review is ordinary review: lane L4, fixed, with no flag to change it. TJ maps L4 as `tj handoff` does in [`lanes.py`](../../src/tjentic/workflows/lanes.py): Claude Sonnet at `high`, and Codex's `terra` family at your `lanes.toml` effort, resolved to its newest release. The agent never picks a model.
-- **Project instructions, not your profile.** Claude loads only the project's settings and the `CLAUDE.md` files at the head. Without `project`, it dropped the project's `CLAUDE.md`. With it, a `SessionStart` hook in the head's `.claude/settings.json` ran, until `disableAllHooks` stopped it (both tested 2 Dec 2026). Codex ignores your `config.toml` but still reads `AGENTS.md` and your sign-in.
+- **Neither your profile nor the pull request's settings.** Claude loads no settings at all (`--setting-sources ''`): the head's `.claude/settings.json` is the pull request's, and it can allow tools or turn on MCP servers. Claude then doesn't load the head's `CLAUDE.md` either; it reads the head's instruction files as part of the change. It reads files inside the checkout without a rule, is refused outside it, and may run only read-only `git` commands, never `git diff --no-index`, which reads any file (tested 2 Dec 2026). The build first loaded the project's settings, as this section proposed; the review of [#189](https://github.com/tjentic/tjentic/pull/189) found that the pull request controls them. Codex ignores your `config.toml` but still reads `AGENTS.md` and your sign-in.
 - **No real TJ state.** TJ starts each pass with the parent session's identity variables removed, as `Host.child_environment` does. `XDG_STATE_HOME` (`LOCALAPPDATA` on Windows) points at the review's own folder, so a `tj` the reviewer runs finds no database. The client keeps no transcript.
 - **The command block.** A Claude session that `tj claude` launches refuses `gh api` calls on commit statuses, through `--disallowedTools 'Bash(gh api *statuses*)'`. In a test on 2 Dec 2026 that rule refused the call and still allowed other `gh api` calls. Codex has no rule that matches a command's arguments, and the [plan](../../plans/migration/PLAN.md) records that gap.
 - **Standard input.** Each pass gets its prompt as an argument or on standard input, which is then closed. A `codex exec` left with an open standard input waited for it and never finished (2 Dec 2026).
@@ -163,7 +163,8 @@ Pass 2 returns this shape. It is TJ's, and the same for both clients. Codex's `-
 | Pin pull requests stop moving | The bypass, the preset change and the "Rulesets hold" check (2.6). The first pin pull request after the change is watched until it merges. |
 | GitHub's auto-merge doesn't honour the bypass | `marketplace` moves to Renovate's API merge first. Rollout step 5 checks that the first pin pull request merges unattended. |
 | Codex's `terra` family is hidden from Codex's model list, which the launcher reads without hidden models. On 2 Dec 2026 `gpt-5.6-terra` was hidden here. | `tj review --host codex` refuses before setting any status, naming the lane and the model. The lane mapping is the launcher's, not this change's. |
-| The pull request's own settings run code in the review | Claude's hooks are switched off. Codex runs a plugin's hooks only once you've approved them. Both passes are read-only. |
+| The pull request's own settings run code in the review | Claude loads no settings and its hooks are off. Codex runs a plugin's hooks only once you've approved them. Both passes are read-only. |
+| The pull request's text steers the reviewer to read a secret, which the comment then publishes | Claude is refused reads outside the checkout. Codex's read-only sandbox still reads the whole disk, so `tj review --host codex` of a stranger's pull request can leak what your account can read. Review a stranger's pull request with Claude until TJ runs the reviewer in its own sandbox. |
 | A head that someone retargets to another base keeps its status | Accepted until core step 3's merge tool. The comment names the range, so a reader can see it. |
 | A large pull request runs past 30 minutes | `error`, saying it timed out. Split the pull request. |
 | Model cost | Each review is two L4 passes. Test runs cost $0.04 to $0.13 for each Claude pass. |
@@ -268,6 +269,7 @@ Status: Accepted by Tommy, 2 Dec 2026.
 
 | Date | Change |
 | --- | --- |
+| 2 Dec 2026 | Built in #189. Claude loads no settings, since the pull request controls the checkout's; any failure after `pending` sets `error`; renames count both paths for the documents-only choice |
 | 2 Dec 2026 | Accepted by Tommy, with the four open questions decided as [section 9](#9-decided-by-tommy) records: the `review` lines in `.tjentic/config.toml`, the interim limit and TJ's GitHub App as the next step, the dev-standards change, and pin-only bypass |
 | 2 Dec 2026 | Proposed |
 

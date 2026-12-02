@@ -22,6 +22,9 @@ def main() -> int:
         return 0
     if args[0] == "api" and args[1].endswith("/comments"):
         body = sys.stdin.read()
+        if scenario.get("refuse_comments"):
+            print("HTTP 422: Validation Failed", file=sys.stderr)
+            return 1
         with log.open("a", encoding="utf-8") as stream:
             print(json.dumps({"comment": body, "path": args[1]}), file=stream)
         count = sum(1 for _ in log.open(encoding="utf-8"))

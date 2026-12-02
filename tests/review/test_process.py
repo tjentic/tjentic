@@ -54,3 +54,12 @@ def test_run_stops_the_whole_pass_at_its_deadline(tmp_path: Path) -> None:
 
     run([sys.executable, "-c", "import time; time.sleep(4)"], tmp_path, {}, 30)
     assert not marker.exists()
+
+
+def test_run_reports_standard_output_when_standard_error_is_empty(
+    tmp_path: Path,
+) -> None:
+    code = 'import sys; print(\'{"result": "Invalid API key"}\'); sys.exit(1)'
+
+    with pytest.raises(ReviewIncompleteError, match="Invalid API key"):
+        run([sys.executable, "-c", code], tmp_path, {}, 30)

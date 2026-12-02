@@ -72,7 +72,11 @@ def _procedure_name(value: object) -> str | None:
 
 
 def body(contents: str) -> str:
-    """A skill's text without its frontmatter, by step 2c's line rule."""
+    """A skill's text without its frontmatter.
+
+    Frontmatter is the lines from a first line of exactly `---` to the next such line.
+    Without a closing line, the text is kept whole.
+    """
     lines = contents.removeprefix("﻿").replace("\r\n", "\n").split("\n")
     if lines[0] == "---" and "---" in lines[1:]:
         lines = lines[lines.index("---", 1) + 1 :]

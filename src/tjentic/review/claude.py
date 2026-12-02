@@ -12,20 +12,25 @@ from tjentic.sessions.launch import ModelSettings
 
 HOST = Host.CLAUDE
 
-# The project's own instructions load, while your settings, plugins and every hook stay
-# out. No transcript is kept.
+# No settings load: not yours, so your plugins stay out, and not the checkout's, since
+# a pull request controls them and they can allow tools or start MCP servers. Hooks are
+# off and no transcript is kept.
 _ISOLATION = [
     "--output-format",
     "json",
     "--no-session-persistence",
     "--setting-sources",
-    "project",
+    "",
     "--settings",
     json.dumps({"disableAllHooks": True}),
     "--permission-mode",
     "dontAsk",
 ]
-_READ_ONLY = "Read Grep Glob Bash(git diff:*) Bash(git show:*) Bash(git log:*)"
+# Claude reads files inside the checkout without a rule, and is refused outside it.
+_GIT = ("diff", "show", "log", "blame", "grep", "ls-files", "merge-base", "rev-parse")
+_READ_ONLY = " ".join(f"Bash(git {command}:*)" for command in _GIT)
+# `git diff --no-index` compares any two files on disk.
+_REFUSED = "Bash(git diff --no-index:*)"
 
 
 def model(settings: ModelSettings, environment: Mapping[str, str]) -> ModelSettings:
@@ -48,7 +53,17 @@ def _result(output: str) -> dict[str, object]:
 
 
 def _flags(settings: ModelSettings) -> list[str]:
-    return ["--model", settings.model, "--effort", settings.effort, *_ISOLATION]
+    return [
+        "--model",
+        settings.model,
+        "--effort",
+        settings.effort,
+        "--allowedTools",
+        _READ_ONLY,
+        "--disallowedTools",
+        _REFUSED,
+        *_ISOLATION,
+    ]
 
 
 def native(
@@ -92,8 +107,6 @@ def judge(
             "-p",
             "--json-schema",
             json.dumps(SCHEMA),
-            "--allowedTools",
-            _READ_ONLY,
             *_flags(settings),
         ],
         worktree,

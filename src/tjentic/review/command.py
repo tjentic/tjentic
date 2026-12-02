@@ -186,8 +186,30 @@ def _review(
     applied: selection.Standards,
     passes: _Pass,
 ) -> int:
+    """Set `pending`, review, and replace it with the result.
+
+    Whatever stops the review after `pending`, the head doesn't keep it: TJ tries to
+    set `error` before the failure goes on.
+    """
+    target.status(
+        State.PENDING, report.reviewing(target.candidate, who), target.pull.url
+    )
+    try:
+        return _conclude(target, reviewer, who, applied, passes)
+    except BaseException as error:
+        with suppress(TjenticError):
+            target.status(State.ERROR, report.failed(str(error)), target.pull.url)
+        raise
+
+
+def _conclude(
+    target: _Target,
+    reviewer: Reviewer,
+    who: report.Reviewer,
+    applied: selection.Standards,
+    passes: _Pass,
+) -> int:
     candidate, worktree = target.candidate, target.worktree
-    target.status(State.PENDING, report.reviewing(candidate, who), target.pull.url)
     try:
         native = reviewer.native(
             worktree,

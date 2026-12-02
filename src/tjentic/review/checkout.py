@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -101,7 +102,10 @@ def fetch(
 def checkout(
     clone: Path, candidate: Candidate, folder: Path, environment: Mapping[str, str]
 ) -> Iterator[Path]:
-    """A new worktree of `clone`, detached at the head, removed when the block ends."""
+    """A new worktree of `clone`, detached at the head, removed when the block ends.
+
+    Removal is best effort, so it never hides the review's own result or error.
+    """
     folder.parent.mkdir(parents=True, exist_ok=True)
     _git(
         clone,
@@ -116,13 +120,27 @@ def checkout(
     try:
         yield folder
     finally:
-        _git(clone, environment, "worktree", "remove", "--force", os.fspath(folder))
+        try:
+            _git(clone, environment, "worktree", "remove", "--force", os.fspath(folder))
+        except TjenticError:
+            shutil.rmtree(folder, ignore_errors=True)
+            with suppress(TjenticError):
+                _git(clone, environment, "worktree", "prune")
 
 
 def changed_paths(
     worktree: Path, candidate: Candidate, environment: Mapping[str, str]
 ) -> tuple[str, ...]:
-    listed = _git(worktree, environment, "diff", "--name-only", "-z", candidate.range)
+    """Every path the range touches; a rename lists its old path and its new one."""
+    listed = _git(
+        worktree,
+        environment,
+        "diff",
+        "--name-only",
+        "--no-renames",
+        "-z",
+        candidate.range,
+    )
     return tuple(path for path in listed.split("\0") if path)
 
 

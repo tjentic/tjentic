@@ -11,6 +11,9 @@ from tjentic.review.selection import Standards
 
 # GitHub's limit for a commit status's description.
 _DESCRIPTION_LIMIT = 140
+# The built-in output the comment keeps, well inside GitHub's 65,536-character limit
+# for a comment.
+_NATIVE_LIMIT = 40_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,28 +36,41 @@ def _header(candidate: Candidate, reviewer: Reviewer) -> list[str]:
     ]
 
 
+def _count(number: int, noun: str) -> str:
+    return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
+
+
+def _cell(text: str) -> str:
+    """Reviewer text as one table cell: one line, its pipes and backticks escaped."""
+    return " ".join(text.split()).replace("|", "\\|").replace("`", "\\`")
+
+
 def _table(findings: Iterable[Finding]) -> list[str]:
     rows = [
         "| Where | Kind | Severity | Convention | Finding |",
         "| --- | --- | --- | --- | --- |",
     ]
     for finding in findings:
-        text = f"{finding.summary} {finding.consequence}".replace("|", "\\|")
-        text = " ".join(text.split())
+        text = _cell(f"{finding.summary} {finding.consequence}")
         rows.append(
-            f"| `{finding.location}` | {finding.kind} | {finding.severity} "
-            f"| {finding.convention or ''} | {text} |"
+            f"| {_cell(finding.location)} | {finding.kind} | {finding.severity} "
+            f"| {_cell(finding.convention or '')} | {text} |"
         )
     return rows
 
 
 def _details(summary: str, text: str) -> list[str]:
+    text = text.strip()
+    if len(text) > _NATIVE_LIMIT:
+        text = (
+            text[:_NATIVE_LIMIT] + "\n[TJ cut the rest: it is too long for a comment.]"
+        )
     return [
         "",
         f"<details><summary>{summary}</summary>",
         "",
         "````text",
-        text.strip(),
+        text.replace("````", "` ` ` `"),
         "````",
         "",
         "</details>",
@@ -79,7 +95,7 @@ def body(
     lines.append("")
     blocking = findings.blocking
     if blocking:
-        lines.append(f"**{len(blocking)} blocking findings.**")
+        lines.append(f"**{_count(len(blocking), 'blocking finding')}.**")
         lines += ["", *_table(blocking)]
     else:
         lines.append("**No blocking findings.**")
@@ -125,8 +141,8 @@ def verdict(candidate: Candidate, findings: Findings) -> str:
     defects = sum(finding.kind is Kind.DEFECT for finding in blocking)
     rules = len(blocking) - defects
     return _fit(
-        f"{len(blocking)} blocking findings in {candidate.short_range}: "
-        f"{defects} defects, {rules} standards"
+        f"{_count(len(blocking), 'blocking finding')} in {candidate.short_range}: "
+        f"{_count(defects, 'defect')}, {_count(rules, 'standards finding')}"
     )
 
 

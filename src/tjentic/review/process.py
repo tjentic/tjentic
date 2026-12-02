@@ -56,17 +56,30 @@ def run(
             f"{name} did not finish within {timeout:.0f} seconds."
         ) from error
     if process.returncode:
-        detail = errors.strip().splitlines()[-1:] or ["no message"]
+        # Claude prints its JSON error on standard output, leaving standard error empty.
+        detail = errors.strip().splitlines()[-1:] or output.strip().splitlines()[-1:]
         raise ReviewIncompleteError(
-            f"{name} exited with {process.returncode}: {detail[0]}"
+            f"{name} exited with {process.returncode}: "
+            f"{detail[0] if detail else 'no message'}"
         )
     return output
 
 
+# How long a stopped pass gets to release its pipes.
+_RELEASE = 10
+
+
 def _stop(process: subprocess.Popen[str]) -> None:
     if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/T", "/F", "/PID", str(process.pid)],
+            capture_output=True,
+            check=False,
+        )
         process.kill()
     else:
         with suppress(ProcessLookupError):  # It ended on its own.
             os.killpg(process.pid, signal.SIGKILL)
-    process.communicate()
+    # A descendant that left the group can still hold the pipes open.
+    with suppress(subprocess.TimeoutExpired):
+        process.communicate(timeout=_RELEASE)

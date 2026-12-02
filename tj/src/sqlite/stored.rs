@@ -172,7 +172,8 @@ impl<ST, T: Class<ST>> Class<Nullable<ST>> for Option<T> {
     }
 }
 
-/// A `NOT NULL` text column read where NULL is allowed.
+/// A `NOT NULL` text column read where NULL is allowed, as a launch's wrapper start time is, through
+/// the reader it shares with a session's nullable one. A missing value is still refused there.
 impl<T: Class<Text>> Class<Text> for Option<T> {
     fn read(value: Option<SqliteValue<'_, '_, '_>>) -> Result<Self, Mismatch> {
         value.map(|value| T::read(Some(value))).transpose()

@@ -27,6 +27,7 @@ TJentic still ships a one-time importer for TJ Agents' Agent Store database. Nob
 - Changing how TJentic records sessions or launches today.
 - Removing test inputs that only use old TJ Agents URLs as sample tracker references.
 - Rewriting history in the migration plan's evidence records, which keep the import's evidence as history.
+- Rewriting the text of a migration installed databases already ran. It records the schema as it shipped, `agent-store` value included, and a later step removes what it added.
 
 ## Constraints
 

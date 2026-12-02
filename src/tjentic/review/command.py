@@ -23,8 +23,7 @@ from tjentic.workflows.lanes import Lane, lane_settings
 
 type Verified = Callable[[Host, Path, Mapping[str, str]], Mapping[str, Installation]]
 
-# Each pass's deadline, in seconds.
-DEADLINE = 30 * 60
+DEADLINE_SECONDS = 30 * 60
 # A review is ordinary review, and the reviewed agent never picks its reviewer's model.
 LANE = Lane.L4
 
@@ -113,7 +112,7 @@ def run(
     *,
     lanes: Path,
     cache: Path,
-    timeout: float = DEADLINE,
+    timeout: float = DEADLINE_SECONDS,
     verified: Verified = standards.verified,
 ) -> int:
     """Review, comment and set the status. Returns the exit code of the status set.
@@ -165,8 +164,8 @@ def run(
                 _Pass(folder, settings, child, timeout),
             )
     finally:
-        with suppress(FileNotFoundError):
-            shutil.rmtree(folder)
+        # Best effort, like the checkout's removal: the result is already posted.
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 @dataclass(frozen=True, slots=True)

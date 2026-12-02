@@ -73,7 +73,7 @@ def test_body_keeps_reviewer_text_inside_its_cell_and_the_comment_limit() -> Non
                     **FINDING,
                     "file": "a|b.py",
                     "convention": "p:x|y",
-                    "summary": "@you",
+                    "summary": "@you <img> ![x](y)",
                 }
             ],
             "dismissed": [],
@@ -86,7 +86,10 @@ def test_body_keeps_reviewer_text_inside_its_cell_and_the_comment_limit() -> Non
 
     assert "(lane L4)" in text
 
-    assert "| a\\|b.py | defect | HIGH | p:x\\|y | @\u2060you Breaks. |" in text
+    assert (
+        "| a\\|b.py | defect | HIGH | p:x\\|y | @\u2060you &lt;img> !\\[x](y) Breaks. |"
+        in text
+    )
     assert len(text) < 65_536
     assert "TJ cut the rest" in text
 
@@ -102,3 +105,9 @@ def test_body_stays_under_github_s_limit_with_many_long_findings() -> None:
     assert len(text) < 65_536
     assert "more lines." in text
     assert "<details>" in text
+
+
+def test_failed_description_is_one_line() -> None:
+    assert failed("git fetch failed:\n  fatal: no") == (
+        "Review did not finish: git fetch failed: fatal: no"
+    )

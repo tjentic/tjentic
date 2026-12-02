@@ -47,15 +47,21 @@ def _count(number: int, noun: str) -> str:
 
 
 def _inline(text: str) -> str:
-    """Reviewer text as one line that mentions nobody.
+    """Reviewer text as one inert line: no mention, image, HTML or line break.
 
     The pull request can steer what the reviewer writes, and the comment is posted as
-    you, so every `@` gets a word joiner. GitHub strips unsafe HTML itself.
+    you. An `@` gets a word joiner, and an image or HTML tag is escaped, since a
+    reader's browser would fetch its URL and carry whatever it holds.
     """
     line = " ".join(text.split())
     if len(line) > _ITEM_LIMIT:
         line = f"{line[:_ITEM_LIMIT]} {_CUT}"
-    return line.replace("@", "@\u2060")
+    return (
+        line.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace("![", "!\\[")
+        .replace("@", "@\u2060")
+    )
 
 
 def _cell(text: str) -> str:
@@ -156,6 +162,7 @@ def incomplete(candidate: Candidate, reviewer: Reviewer, reason: str) -> str:
 
 
 def _fit(text: str) -> str:
+    text = " ".join(text.split())
     if len(text) <= _DESCRIPTION_LIMIT:
         return text
     return text[: _DESCRIPTION_LIMIT - 1] + "…"

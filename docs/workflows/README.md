@@ -142,7 +142,7 @@ tj review 190
 tj review tjentic/tjentic#190 --host codex
 ```
 
-TJ fetches the pull request's head and the base branch from the repository's GitHub URL, not from a remote, and checks the head out, detached, in a new worktree under `~/.cache/tjentic/reviews/`, which it removes afterwards. It reviews the whole pull request, from its merge base with the base branch to its head, never only what changed since an earlier review. Your own folder and your other worktrees are never touched.
+TJ fetches the pull request's head and the base branch from the repository's GitHub URL, not from a remote, so for a private repository git needs an HTTPS credential for github.com (`gh auth setup-git` gives it yours), and checks the head out, detached, in a new worktree under `~/.cache/tjentic/reviews/`, which it removes afterwards. It reviews the whole pull request, from its merge base with the base branch to its head, never only what changed since an earlier review. Your own folder and your other worktrees are never touched.
 
 The review runs two headless passes of the client on lane L4: Claude Sonnet at `high`, or Codex's `terra` family at the effort your `lanes.toml` gives L4. The first is the client's built-in reviewer: `/code-review` in Claude Code, `codex exec review` in Codex. The second checks the change against the conventions of the plugins a session at that head loads, each checked against its marketplace pin, and returns the findings in TJ's own JSON shape. A plugin install that is missing or behind its pin stops the review before anything is posted; run `tj plugins update` for that client. Neither pass keeps a transcript, loads your client settings or the pull request's, or can reach your TJ state. Claude can't read files outside the checkout, and runs only `git` commands that read the repository; Codex's read-only sandbox can read any file, so review a stranger's pull request with Claude.
 
@@ -164,6 +164,6 @@ TJ posts one comment naming the head and the range, then sets the head's `review
 | `failure` | At least one is | 1 |
 | `error` | A pass crashed, ran past 30 minutes, returned output TJ can't read, or wrote to the checkout | 2 |
 
-A status belongs to one commit, so a new push needs a new review. Every public tjentic repository's `main` ruleset will require `review` once the rollout in the [review gate design](../../designs/review-gate/design.md#6-running-it) is done; Renovate's pin pull requests bypass it.
+A status belongs to one commit, so a new push needs a new review. A repository's ruleset can require the `review` status; the [review gate design](../../designs/review-gate/design.md#6-running-it) says which tjentic repositories do and how Renovate's pin pull requests bypass it.
 
 The status is set with your own `gh` login. A Claude session that `tj claude` starts refuses `gh api` calls on commit statuses, reads included, so agents read the result with `gh pr checks`. That refusal is a guardrail: until TJ has its own GitHub App, the gate stops mistakes, not an agent that forges the status on purpose.

@@ -21,7 +21,7 @@ def model(settings: ModelSettings, environment: Mapping[str, str]) -> ModelSetti
     try:
         family = Model(settings.model)
     except ValueError:
-        return settings  # A lane that names a model takes it as named.
+        return settings
 
     async def resolve() -> str:
         async with connect(HOST.command(), environment=environment) as app:
@@ -34,7 +34,6 @@ def model(settings: ModelSettings, environment: Mapping[str, str]) -> ModelSetti
     return ModelSettings(resolved, settings.effort)
 
 
-# Read-only and never asking. Your config.toml stays out, and no session is saved.
 _EXEC = ["-s", "read-only", "-a", "never", "exec"]
 
 

@@ -11,7 +11,13 @@ from tjentic.sessions.codex import connect
 from tjentic.workflows.assignment import launch_assignment
 from tjentic.workflows.checks import run_check, verify_tree, worktree
 from tjentic.workflows.delivery import deliver, deliver_to
-from tjentic.workflows.lanes import bind_launch, recorded, select
+from tjentic.workflows.lanes import (
+    MISSING_LANE,
+    LaneChoice,
+    bind_launch,
+    recorded,
+    select,
+)
 from tjentic.workflows.store import claim_item, database, find_item, item, latest_check
 
 
@@ -105,9 +111,10 @@ async def _begin(
     root = tree.root
     if find_item(db, root, name) is not None:
         raise TjenticError(f"Item {name!r} already exists. Use workflow resume.")
-    lane = await select(
-        db, "", command, root, args.task, config, environment=environment
-    )
+    choice = LaneChoice.stated(args.lane, args.reason)
+    if choice is None:
+        raise TjenticError(MISSING_LANE)
+    lane = select(db, "", choice, root, args.task, config)
     delivery = str(uuid4())
     prompt = (
         f"TJ implementation {delivery}\nItem: {name}\nWorktree: {root}\n"

@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed 1 Dec 2026, revised the same day after ten independent review passes. Eight decisions need Tommy's choice: [L2, L4 to L9 and L11](#4-decisions). |
+| Status | Proposed 1 Dec 2026, revised the same day after ten independent review passes. Tommy reviewed it on 2 Dec 2026, accepting seven decisions and reopening L2 and how TJ learns a session is finished: see [his review](#41-tommys-review-2-december-2026). |
 | Item | [#150](https://github.com/tjentic/tjentic/issues/150) |
 | Outcome asked | Tommy, 1 Dec 2026: `tj recover` with no arguments, at a repository's root, reopens every unfinished agent session, each in its recorded worktree, each in a tab of the existing terminal window. When an agent's work is finished, TJ ends that session, removes its worktree and branch, and updates the tracker item's status: nobody by hand, no agent asked. |
 | Scope | Which worktree is a session's own, what "finished" means and how TJ learns it, ending a finished session, removing worktrees and branches, completing tracker items, and `tj recover` |
@@ -277,16 +277,16 @@ Open items whose sessions have all finished
 | # | Decision | Outcome | Status |
 | --- | --- | --- | --- |
 | L1 | What finishes a session, and whose worktree it is | Claims under `.worktrees/` that never move; a pull request opened after the claim or open at it merged, item closed without a worktree, or declared | Decided by this design |
-| L2 | What closing a tab means | **Recommended:** a session with work of its own comes back until finished; one with none comes back only if the machine stopped under it | Needs Tommy |
+| L2 | What closing a tab means | **Recommended:** a session with work of its own comes back until finished; one with none comes back only if the machine stopped under it | Reopened by Tommy, 2 Dec 2026 |
 | L3 | Which worktrees TJ removes, and how | Only under `.worktrees/`, through ten gates, saving history-only commits first, never with `--force` except to finish its own journalled removal | Decided by this design |
-| L4 | A session that never opens a pull request | **Recommended:** TJ's `finish` tool, with checks | Needs Tommy |
-| L5 | How a finished session ends | **Recommended:** between turns, after a minute of quiet, never while its tab is in front, and a turn you type holds it | Needs Tommy |
-| L6 | A missing worktree at `tj recover` | **Recommended:** recreate it and say so | Needs Tommy |
-| L7 | Remote branches | **Recommended:** turn on GitHub's "Automatically delete head branches" on the tjentic repositories; TJ deletes only local branches | Needs Tommy |
-| L8 | Tracker items | **Recommended:** GitHub's own closing; on Azure Boards the app's default rule, with `complete = "allow"` | Needs Tommy |
-| L9 | Where it goes in the build order | **Recommended:** 2i, 2j, 2k and 2l in step 2, and 3b after step 3 | Needs Tommy |
+| L4 | A session that never opens a pull request | **Recommended:** TJ's `finish` tool, with checks | Decided by Tommy, 2 Dec 2026 |
+| L5 | How a finished session ends | **Recommended:** between turns, after a minute of quiet, never while its tab is in front, and a turn you type holds it | Decided by Tommy, 2 Dec 2026 |
+| L6 | A missing worktree at `tj recover` | **Recommended:** recreate it and say so | Decided by Tommy, 2 Dec 2026 |
+| L7 | Remote branches | **Recommended:** turn on GitHub's "Automatically delete head branches" on the tjentic repositories; TJ deletes only local branches | Decided by Tommy, 2 Dec 2026 |
+| L8 | Tracker items | **Recommended:** GitHub's own closing; on Azure Boards the app's default rule, with `complete = "allow"` | Decided by Tommy, 2 Dec 2026 |
+| L9 | Where it goes in the build order | **Recommended:** 2i, 2j, 2k and 2l in step 2, and 3b after step 3 | Decided by Tommy, 2 Dec 2026 |
 | L10 | Sessions recorded before step 2i | Unknown: listed, never reopened by themselves, tracked once resumed | Decided by this design |
-| L11 | Ignored files in a worktree | **Recommended:** caches and the project's `disposable` patterns go; anything else ignored keeps the worktree | Needs Tommy |
+| L11 | Ignored files in a worktree | **Recommended:** caches and the project's `disposable` patterns go; anything else ignored keeps the worktree | Decided by Tommy, 2 Dec 2026 |
 
 <details>
 <summary>L1. What finishes a session, and whose worktree is it?</summary>
@@ -435,6 +435,25 @@ The core design said worktree commands wait for the core. Cleanup and recovery a
 | Move them to a holding folder for a week | Keeps gigabytes of build output, which is half of what removing worktrees is for |
 
 </details>
+
+### 4.1 Tommy's review, 2 December 2026
+
+Tommy read the decisions on 2 Dec 2026.
+
+**Accepted:**
+- L4, L5, L7, L8, L9 and L11, as recommended: "yeah that all seems good".
+- L6, as recommended: "if you can recover then do that". A worktree's commits live on its branch, not in the folder, so recreating the folder from the branch gets them back. Only uncommitted changes go with the folder, and TJ says so.
+- The old sibling folder, as recommended: "were getting rid of the old .worktree". Worktrees always go under `<repository>/.worktrees/`, as `dev:branching` already requires.
+
+**Reopened, for the next revision:**
+- **L2. A tab's state and a session's work are two facts.** Record both: whether the session's tab is open or was closed, and whether its work is finished. Closing a tab by hand is recorded, not guessed: "closed should be another thing to distinguish between active as closed tab and active session as in its not finished". Add `tj recover --open`, which "recovers sessions that were OPEN" when they stopped, such as at a shutdown or a crash. The revision settles what `tj recover` without `--open` reopens. The session store needs a migration for the new states.
+- **How TJ learns a session is finished.** "The only question is HOW it knows the session is done."
+  - Make that determination as deterministic as possible.
+  - Where a fact can't be deterministic, use the best evidence available by looking at several things that happened, not one signal.
+  - TJ Agents' research may give ideas, but don't rely on it.
+  - A session that never opened a pull request but whose agent knows the work is done is covered by L4's `finish` tool.
+
+**Later, outside this design:** a TUI that lists work items, their status, and the agents and sessions on each. Selecting an item lists its agents, and a session can be closed from the TUI or by a command. The [plan](../plans/migration/PLAN.md) records it.
 
 ---
 
@@ -627,7 +646,7 @@ Every failure found in TJ Agents' closeout, cleanup and recovery becomes a case.
 
 ## 8. Open questions
 
-- [ ] **The old sibling folder** (owner: Tommy). 17 worktrees here sit in `tjentic.worktrees/`, beside the clone, where `dev:branching` now forbids them. *Recommendation:* let step 2j treat `<checkout>.worktrees/` as TJ's for merged removal after the quiet hour only, so they go without anyone, and never create one there.
+- [x] **The old sibling folder** (owner: Tommy; accepted as recommended, 2 Dec 2026). 17 worktrees here sit in `tjentic.worktrees/`, beside the clone, where `dev:branching` now forbids them. *Recommendation:* let step 2j treat `<checkout>.worktrees/` as TJ's for merged removal after the quiet hour only, so they go without anyone, and never create one there.
 - [ ] **`watch_pull_request` after step 2i** (owner: Tommy, decided when step 3 rebuilds TJ's tools). Its closeout receipt no longer finishes anything. *Recommendation:* keep the tool for notices only, and retire the receipt.
 - [ ] **tmux and Windows Terminal tabs** (owner: Tommy). *Recommendation:* add them to the `terminal` adapter when you use either; until then `tj recover` refuses outside Kitty and the plan records the gap.
 - [ ] **Telling a shutdown from a closed tab** (owner: step 2k's builder, if L2 is accepted). What logind and `systemctl` report while KDE logs out or shuts down; checked at a real shutdown before 2k merges.
@@ -732,7 +751,7 @@ Python changes in two parts: step 2k (the hand-over, showing a failed start, and
 
 ## 11. Status and change log
 
-**Proposed, 1 Dec 2026.** Not accepted until Tommy sets it.
+**Proposed, 1 Dec 2026; reviewed by Tommy, 2 Dec 2026.** Seven decisions are accepted. L2 and how TJ learns a session is finished are being revised. Not accepted until Tommy sets it.
 
 <details>
 <summary>Change log</summary>
@@ -741,6 +760,7 @@ Python changes in two parts: step 2k (the hand-over, showing a failed start, and
 | --- | --- |
 | 1 Dec 2026 | First proposal, after reading TJ Agents' closeout, cleanup and recovery plans and code, TJentic's session store, waits and recovery, the plan's managed workflow roadmap, the core design's sections 1 and 6, and nine other tools that run agents in worktrees |
 | 1 Dec 2026 | Revised after the first independent review (lane L1), which found 1 critical, 5 high, 10 medium and 11 low findings. All are fixed, as in the first table below. The approach changed: claims decide whose work a branch is; step 2i split into 2i to 2l; L2 now needs Tommy; L11 added. |
+| 2 Dec 2026 | Tommy's review: L4 to L9, L11 and the old sibling folder accepted; L2 and finish detection reopened, with tab state recorded apart from work state and `tj recover --open` ([4.1](#41-tommys-review-2-december-2026)) |
 | 1 Dec 2026 | Revised after the tenth pass, on the ninth fixes only, which found nothing medium or worse and 4 low findings. All are fixed, as in the tenth table. A final check of those fixes found nothing material, and noted that the storage rows didn't yet say a removal keeps its evidence; they now do. |
 | 1 Dec 2026 | Revised after the ninth pass, on the eighth fixes only, which found 1 medium and 3 low findings, none losing data. All are fixed, as in the ninth table: Recreated evidence removes a worktree brought back only to read a finished session; a guest's change doesn't reopen the claimant; launches compare worktree roots; cases for a claim ending. |
 | 1 Dec 2026 | Revised after the eighth pass, on the seventh fixes only, which found 2 medium and 4 low findings, none losing data. All are fixed, as in the eighth table, by simplifying: a session claims only at its first launch at a path, read from the launches the store already records; step 2i's migration gives every worktree with older sessions a settled claim no session owns; ended claims are deleted, not kept or restored. |

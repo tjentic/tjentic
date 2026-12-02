@@ -679,7 +679,10 @@ Then one pull request per publisher that moves its skills into the two folders, 
 | Pick up the conversation | Open the item's **Sessions**, or search Sessions directly when there is no tracker item | Show the provider, native session ID and recorded worktree. Report a missing directory before offering recovery choices. |
 | Finish the work | Resume in the native terminal session, then inspect the completion receipt and item | Record the actual outcome. Preserve a worktree that still has authored changes or an explicit hold. |
 
-Keep these three views in one product repo. Add a board or TUI when the underlying commands can complete the workflow. Inspect the existing Workboard picker before designing a new one. [Workboard picker](https://github.com/tomjseery/agent-workboard/blob/main/crates/cli/src/board.rs)
+Keep these three views in one product repo. Add a board or TUI when the underlying commands can complete the workflow. Tommy asked for that TUI on 2 Dec 2026 as later work, after the [session lifecycle](../../designs/session-lifecycle.md#41-tommys-review-2-december-2026). It will:
+- list work items and their status, and the agents and sessions on each;
+- list an item's agents when you select it;
+- close a session from the TUI, or by a command that does the same. Inspect the existing Workboard picker before designing a new one. [Workboard picker](https://github.com/tomjseery/agent-workboard/blob/main/crates/cli/src/board.rs)
 
 ## Existing code and where it belongs
 

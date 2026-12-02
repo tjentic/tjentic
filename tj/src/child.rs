@@ -150,7 +150,7 @@ mod tests {
         let mut child = shell("sleep 30", "Start-Sleep 30");
         let started = Instant::now();
         let error = child
-            .output_until(Duration::from_secs(60), &AtomicBool::new(true))
+            .output_until(Duration::from_mins(1), &AtomicBool::new(true))
             .expect_err("the wait was stopped");
         assert_eq!(error.kind(), io::ErrorKind::Interrupted);
         assert!(started.elapsed() < Duration::from_secs(10));

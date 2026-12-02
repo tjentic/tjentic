@@ -12,7 +12,7 @@
 
 - The listener's `sessions import` command, the import module and its preview copy are removed. So is the launch `Origin`, which only told imported launches apart.
 - The listener's numbered SQL files become one baseline, `tj/src/sqlite/schema.sql`, with no `origin` column. A database built from it records version 5.
-- On open, version 5 is used as it is. Version 0 holding only Python's tables has the baseline built in place. Any other older database, versioned or not, is copied to `.vN.bak` and replaced. A newer version is refused ([decision D1](#3-decisions)).
+- On open, version 5 is used as it is. Version 0 holding only Python's tables is copied to `.v0.bak` and has the baseline built in place, keeping its records. Any other older database, versioned or not, is copied to `.vN.bak` and replaced. A newer version is refused ([decision D1](#3-decisions)).
 - Real-SQLite tests cover a new database, a replaced one, a failed copy, concurrent openers, Python's first use and a newer schema.
 
 ---

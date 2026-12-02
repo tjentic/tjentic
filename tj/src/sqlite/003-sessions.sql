@@ -1,4 +1,4 @@
--- Native sessions, TJ launches, tracker links and worktree claims.
+-- Native sessions, TJ launches, tracker links and worktree claims (TJ Agents' Agent Store).
 CREATE TABLE tracker_references(
     id INTEGER PRIMARY KEY,
     provider TEXT NOT NULL, scope TEXT NOT NULL, native_id TEXT NOT NULL,

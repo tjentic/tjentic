@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Accepted by Tommy, 2 Dec 2026, with [D4](#4-decisions) decided: refuse while the source can't be reached |
+| Status | Built in [#175](https://github.com/tjentic/tjentic/pull/175), 2 Dec 2026. Accepted by Tommy the same day, with [D4](#4-decisions) decided: refuse while the source can't be reached. |
 | Item | [#61](https://github.com/tjentic/tjentic/issues/61) |
 | Behaviour approved | Tommy, 1 Dec 2026: an installed `tj` that is behind updates itself first, and refuses to start, saying why, when it can't ([plan](../plans/migration/PLAN.md#core-rebuild)) |
 | Scope | The Python launcher in `src/tjentic`, which starts every session until [step 8](core.md#68-step-8-cutover-to-one-tj) of the core, and the PR listener's `serve` loop |
@@ -286,6 +286,8 @@ Who reads a refusal depends on where the command ran, which `Host.current` tells
 | Stopped with Ctrl-C | `tj: the update from f2cfe3e to 8ec272b was stopped. Nothing started; tj claude tries again.` |
 | uv changed nothing | `tj: uv finished, but tj is still at f2cfe3e instead of 8ec272b. Nothing started.` |
 | The copy failed | `tj: can't copy the workflow database before updating: <reason>. Nothing started, and the database is as this build left it.` |
+| The record can't be read | `tj: can't read how tj was installed: <reason>. Nothing started.` |
+| The hand-over request can't be written, after uv installed | A warning that the PR listener keeps the old build until its waits end, with the `pkill` from [rollback](#8-running-it) to restart it. Then the command starts on the new build: refusing would not help, since the next run finds the build current and never asks again. |
 | Not a uv tool | `tj: this build (f2cfe3e) is behind 8ec272b, but uv tool didn't install it, so tj can't update it. Nothing started. Install it with: uv tool install git+https://github.com/tjentic/tjentic.git@main` |
 | Windows | `tj: this build (f2cfe3e) is behind 8ec272b, and Windows can't replace tj while it runs. Nothing started. Close every tj and tj-listener, then run: uv tool upgrade --reinstall-package tjentic tjentic` |
 | Folder, wheel or no record | `tj: this build was installed from <path or URL>, so it isn't kept up to date. Install from https://github.com/tjentic/tjentic.git to keep it current.` Then the command starts. |
@@ -389,9 +391,10 @@ Given up on rollback: anything written to the database after the copy, such as n
 | Step | Pull request | State |
 | --- | --- | --- |
 | This design | [#138](https://github.com/tjentic/tjentic/pull/138), `Refs #61` | Accepted 2 Dec 2026 |
-| The check, the copy, the hand-over, the scripts' refusal, the install guide and the tests in [section 7](#7-the-tests) | One pull request, `Closes #61` | In progress |
-| Narrow step 2h's "Offline start" case in the [core design](core.md#step-2h-http-on-tokio-the-marketplace-at-launch-and-plugin-revisions) | The build's pull request | In progress |
+| The check, the copy, the hand-over, the scripts' refusal, the install guide and the tests in [section 7](#7-the-tests) | [#175](https://github.com/tjentic/tjentic/pull/175), `Closes #61` | Built |
+| Narrow step 2h's "Offline start" case in the [core design](core.md#step-2h-http-on-tokio-the-marketplace-at-launch-and-plugin-revisions) | [#175](https://github.com/tjentic/tjentic/pull/175) | Done |
 | The first install of a build with the check | None: step 2 of [running it](#8-running-it) | Waits for #42 |
+| Retry a failed hand-over, and never poll without the lock | [#178](https://github.com/tjentic/tjentic/issues/178) | Not started |
 
 ---
 
@@ -413,7 +416,7 @@ The answers to the [Python design checklist](https://github.com/tjentic/python-s
 | Open modelling choices | None |
 | Adapters | `git.head(source, environment, cwd) -> str` raises `SourceError`. `uv.upgrade(installation, environment, cwd) -> None` raises `BuildError`. Both take the environment as a mapping. |
 | Protocols | None. Tests use real `git` against a local repository and a fake `uv` on `PATH`. |
-| Exceptions | `SourceError` in `update.git`, `BuildError` in `update.uv` and `UpdateError` in `update.check`, each a `TjenticError`. `OSError`, `subprocess.TimeoutExpired` and `sqlite3.Error` are translated with `raise ... from`. |
+| Exceptions | `InstallationError` in `update.installation`, `SourceError` in `update.git`, `BuildError` in `update.uv` and `UpdateError` in `update.check`, each a `TjenticError`. `OSError`, `subprocess.TimeoutExpired` and `sqlite3.Error` are translated with `raise ... from`. |
 | Absence and failure | `Installation.read` returns an `UNRECORDED` installation when there is no `direct_url.json`, because that is a normal install. Every other failure raises. |
 | Reporting | `cli.main` already catches `TjenticError`, prints `tj: <message>` and returns 1, and catches `KeyboardInterrupt` and returns 130 |
 | Packages compared | **Reading a remote's head:** `dulwich` 1.2.22 (25 Nov 2026), `GitPython` 3.2.1 (14 Oct 2026) and `pygit2` 1.21.0 (4 Nov 2026). None chosen: uv needs the `git` command for a Git install anyway, and GitPython runs that same command. **Reading `direct_url.json`:** `importlib.metadata.Distribution.origin` parses it from Python 3.13, and the `importlib_metadata` 10.2.0 backport (9 Nov 2026) covers 3.12. Not chosen: both return an untyped namespace that still needs a typed reader, and the backport would be the package's first runtime dependency, with two of its own, for one file. The standard library's `json` reads it until the floor reaches 3.13. **The waiting lock:** `filelock` 4.3.2 (27 Nov 2026). Not chosen: it would be a second lock mechanism beside `tjentic.locking`, for one blocking `flock` call that only POSIX needs. **Copying the database:** the standard library's `sqlite3`. |
@@ -439,13 +442,14 @@ The [Rust design checklist](https://github.com/tjentic/rust-standards/blob/263f0
 
 ## 12. Status and change log
 
-Status: accepted by Tommy, 2 Dec 2026.
+Status: built in #175, 2 Dec 2026.
 
 <details>
 <summary>Change log</summary>
 
 | Date | Change |
 | --- | --- |
+| 2 Dec 2026 | Built in #175. Review changed three things: an unreadable install record is a refusal (`InstallationError`); a hand-over request that can't be written after uv installed warns instead of refusing; and `serve` keeps serving, retaking its lock, when the hand-over fails, and waits for deliveries in progress before handing over. The hand-over tests allow 5 seconds and run on Unix only. |
 | 2 Dec 2026 | Accepted by Tommy, with D4 decided: refuse while the source can't be reached |
 | 1 Dec 2026 | Proposed |
 | 1 Dec 2026 | Revised after the review's third pass: the update always writes the hand-over request instead of testing the listener's lock, which could make a starting `serve` exit; rollback patterns can't match their own shell; `take_request` instead of a side-effecting `is_requested`; the scratch-state limit of the hand-over is listed; `GIT_SSH` is respected. |

@@ -546,20 +546,13 @@ async def handoff(
                             "INSERT OR IGNORE INTO offer_items VALUES(?)",
                             (existing["id"],),
                         )
+                        if title is not None:
+                            save_item_title(db, existing["id"], title)
                 elif host != existing["host"]:
                     raise TjenticError("This item belongs to a different provider.")
-                elif (
-                    args.title is not None
-                    and not is_reference(name)
-                    and item_title(db, existing["id"]) is None
-                ):
-                    # An earlier handoff made the item but its offer was refused.
-                    title = Title(args.title)
 
                 def decide(key: str) -> None:
                     record_offer(db, key, choice, root, args.next, config, host=host)
-                    if title is not None:
-                        save_item_title(db, existing["id"], title)
 
                 request = offer(
                     db,

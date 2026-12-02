@@ -7,14 +7,18 @@ import sys
 import threading
 import time
 from collections.abc import Mapping
+from importlib.metadata import distribution
 from pathlib import Path
 
 import pytest
 
+from tjentic.cli import main
 from tjentic.errors import TjenticError
 from tjentic.hosts.host import Host
 from tjentic.plugins.startup import Installation
 from tjentic.review import run
+from tjentic.update.installation import Installation as Build
+from tjentic.update.installation import Origin
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="the fake listener is a script with a shebang"
@@ -177,3 +181,20 @@ def test_a_stop_while_the_listener_starts_still_reaches_it(
 
     assert code == 2
     assert stopped.exists()
+
+
+def test_a_review_that_tj_refuses_before_it_starts_exits_2(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    for variable in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"):
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    build = Build(
+        Origin.EDITABLE, "", None, tmp_path, tmp_path, distribution("tjentic")
+    )
+
+    assert main(["review", "7"], installation=build) == 2
+    assert "pass --host claude" in capsys.readouterr().err

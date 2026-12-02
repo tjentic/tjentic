@@ -15,7 +15,7 @@
 - `tj review <PR>` fetches only the pull request's head and its base branch's head from GitHub into a new, empty repository, and checks the head out there, detached. It removes that repository afterwards. The reviewer never runs in your folder, and nothing of your clone reaches it.
 - A review pass can see the pull request's base and head and nothing else on this machine. Claude reads only that repository and has no shell. Codex can't be confined that way yet, so `tj review` refuses Codex.
 - It runs two headless passes of Claude, on lane L4. The client's built-in reviewer goes first. Then a second pass applies the repository's selected conventions, and any review procedure its `.tjentic/config.toml` names, such as `review = "dev:review"`. It returns the findings as JSON in a fixed schema.
-- TJ sets the `review` commit status on the head, then posts one comment naming the head and the range. The status is `success` only when no finding is rated a defect or a standards violation. A crash, a timeout or unreadable output sets `error`, which blocks the merge just like `failure`.
+- TJ posts one comment naming the head and the range, then sets the `review` commit status on that head. The status is `success` only when no finding is rated a defect or a standards violation. A crash, a timeout or unreadable output sets `error`, which blocks the merge just like `failure`.
 - Every public tjentic repository's `main` ruleset requires `review`. The Renovate app (ID 2740) bypasses it for pull requests, and Renovate then automerges only its pin group. The rulesets change only once `tj review` is released.
 - The limit until TJ has its own GitHub App: the gate stops mistakes, not forgery. TJ sets `review` with your `gh` login, which an agent's shell also holds. The App is the [next step](#7-delivery).
 
@@ -48,8 +48,8 @@ sequenceDiagram
     T->>G: status review = pending on head
     T->>C: pass 1, built-in reviewer on base..head
     T->>C: pass 2, conventions and rating, JSON schema
-    T->>G: status review = success, failure or error on head
     T->>G: one comment: head, range, findings
+    T->>G: status review = success, failure or error on head
     T->>T: remove the repository
 ```
 
@@ -126,7 +126,7 @@ Pass 2 returns this shape. It is TJ's, whatever the client, and every property i
 
 ### 2.5 The comment and the status
 
-- **Status first.** TJ sets the status with `gh api repos/O/R/statuses/<head> -f context=review`, then posts the comment. Its `target_url` is the pull request, where the comment follows. Posting the comment first would leave a comment with no matching status when the status call failed; this way a failed comment sets `error`, so the merge box never shows a verdict whose findings nobody can read. The description stays within GitHub's 140 characters:
+- **Comment, then status.** TJ posts the comment, then sets the status with `gh api repos/O/R/statuses/<head> -f context=review`. Its `target_url` is the comment's `html_url`, so the merge box links to the findings. A verdict is never set without its comment: if either call fails, TJ tries once more to set `error`, and if GitHub refuses that too, `pending` stays, which blocks the merge as well. An earlier build set the status first; when GitHub was down, the comment and the `error` that followed it both failed and left the verdict with no comment (found by the dogfood review of #189). The description stays within GitHub's 140 characters:
 
 | State | When | Description |
 | --- | --- | --- |

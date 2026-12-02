@@ -359,6 +359,14 @@ fn the_review_runs_in_a_new_checkout_of_the_head_from_another_worktree() {
         forge.merge_base(),
         forge.head
     )));
+    for call in &calls {
+        let prompt = call["stdin"].as_str().unwrap_or_default().to_owned()
+            + &strings(call, "args").join(" ");
+        assert!(
+            prompt.contains("read it in parts with offset and limit"),
+            "{prompt}"
+        );
+    }
     let diff = calls[0]["diff"].as_str().unwrap();
     assert!(diff.contains("+++ b/feature.py"), "{diff}");
     assert!(!diff.contains("unrelated.py"), "{diff}");
@@ -392,14 +400,14 @@ fn the_review_sets_pending_then_success_on_the_exact_head() {
         assert_eq!(status["context"], "review");
     }
     assert_eq!(statuses[0]["target_url"], PULL);
-    assert_eq!(statuses[1]["target_url"], PULL);
+    assert_eq!(statuses[1]["target_url"], format!("{PULL}#comment-2"));
     let [comment] = forge.comments().try_into().unwrap();
     assert!(comment.contains(&format!("## TJ review of `{}`", forge.head)));
     assert!(comment.contains(&format!("..{}`", forge.head)));
     assert!(comment.contains("**No blocking findings.**"));
     let printed = String::from_utf8_lossy(&output.stdout);
     assert!(printed.starts_with("No blocking findings in "), "{printed}");
-    assert!(printed.contains(&format!("{PULL}#comment-3")), "{printed}");
+    assert!(printed.contains(&format!("{PULL}#comment-2")), "{printed}");
 }
 
 #[test]
@@ -799,7 +807,7 @@ fn a_branch_whose_name_ends_like_the_pull_request_s_ref_is_not_its_head() {
 }
 
 #[test]
-fn a_review_that_cannot_comment_ends_with_error_not_its_verdict() {
+fn a_review_that_cannot_comment_never_sets_its_verdict() {
     let forge = Forge::new();
     fs::write(forge.path().join("gh/refuse-comments"), "").unwrap();
 
@@ -807,7 +815,7 @@ fn a_review_that_cannot_comment_ends_with_error_not_its_verdict() {
 
     assert_eq!(code(&output), 2);
     assert!(stderr(&output).contains("HTTP 422"), "{}", stderr(&output));
-    assert_eq!(forge.states(), ["pending", "success", "error"]);
+    assert_eq!(forge.states(), ["pending", "error"]);
 }
 
 #[test]

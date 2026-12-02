@@ -489,6 +489,7 @@ def main(
         return recover(args, codex_command, workflow_state, os.environ)
     except (OSError, TjenticError) as error:
         print(f"tj: {_display(str(error))}", file=sys.stderr)
-        return 1
+        # `tj review` keeps 1 for a finding that blocks the merge.
+        return 2 if args.command == "review" else 1
     except KeyboardInterrupt:
-        return 130
+        return 2 if args.command == "review" else 130

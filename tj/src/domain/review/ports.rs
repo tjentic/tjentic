@@ -8,6 +8,10 @@ use super::{Candidate, Findings, Report, Reviewer};
 /// shell. It is inside `.git`, so it is never part of the checkout's status.
 pub const DIFF: &str = ".git/tj-review.diff";
 
+/// How a pass reads [`DIFF`], which can be longer than one read returns.
+pub const WHOLE_DIFF: &str = "Read all of it: when one Read can't return the whole file, read \
+                              it in parts with offset and limit until you reach its end.";
+
 /// What an adapter met, kept as an error's source so its own explanation survives.
 pub type Cause = Box<dyn Error + Send + Sync>;
 
@@ -122,8 +126,9 @@ pub trait Forge {
     /// Set `pending` on the head, saying who is reviewing.
     fn start(&self, candidate: &Candidate, reviewer: &Reviewer) -> Result<(), ForgeError>;
 
-    /// Set the report's status on the head, then post the report as one comment, so a
-    /// comment is never left beside a status it contradicts. Returns the comment's address.
+    /// Post the report as one comment, then set its status on the head, linked to the
+    /// comment, so a verdict is never set without its findings: if either call fails,
+    /// `pending` stays until [`Forge::abandon`] replaces it. Returns the comment's address.
     fn finish(&self, report: &Report<'_>) -> Result<String, ForgeError>;
 
     /// Set `error` on the head without a comment, saying `reason`, after a failure that

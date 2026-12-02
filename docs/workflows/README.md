@@ -155,7 +155,7 @@ review-documents = "documentation:review"
 
 `review-documents` applies when every changed path ends in `.md`, and falls back to `review`. With neither line, the second pass applies the conventions with TJ's own instructions.
 
-TJ sets the head's `review` commit status, then posts one comment naming the head and the range. Reviewer text in the comment is shown as code, so nothing in it can mention anyone, link or embed:
+TJ posts one comment naming the head and the range, then sets the head's `review` commit status, linked to that comment. Reviewer text in the comment is shown as code, so nothing in it can mention anyone, link or embed:
 
 | Status | When | `tj review` exits |
 | --- | --- | --- |

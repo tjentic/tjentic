@@ -228,15 +228,17 @@ impl Forge for Pull {
     }
 
     fn finish(&self, report: &Report<'_>) -> Result<String, ForgeError> {
+        let comment = self
+            .comment(&Comment::new(*report).to_string())
+            .map_err(|source| ForgeError::new("post the review comment", source.into()))?;
         self.set(
             report.candidate().head(),
             &report.status().to_string(),
             &report.to_string(),
-            &self.url,
+            &comment,
         )
         .map_err(|source| ForgeError::new("set the review status", source.into()))?;
-        self.comment(&Comment::new(*report).to_string())
-            .map_err(|source| ForgeError::new("post the review comment", source.into()))
+        Ok(comment)
     }
 
     fn abandon(&self, candidate: &Candidate, reason: &str) -> Result<(), ForgeError> {

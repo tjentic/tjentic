@@ -8,7 +8,7 @@ pub mod service;
 
 use std::{fmt, path::Path};
 
-use self::ports::DIFF;
+use self::ports::{DIFF, WHOLE_DIFF};
 
 use display_full_error::DisplayFullErrorExt;
 use strum::Display;
@@ -656,7 +656,7 @@ impl fmt::Display for Brief<'_> {
             f,
             "TJ is reviewing the whole change {} in this checkout, which is detached at the \
              head and holds only the pull request's commits. You have no shell: the change's \
-             diff is in {DIFF}, and it touches these paths:\n{}\n\n\
+             diff is in {DIFF}. {WHOLE_DIFF} It touches these paths:\n{}\n\n\
              TJ has already run the client's built-in reviewer on that range and resolved the \
              conventions the repository selects. Don't run either again. The built-in \
              reviewer's output follows, and its findings count from 0 in the order given.\n\n\
@@ -874,7 +874,7 @@ mod tests {
         )
         .to_string();
         assert!(text.contains(&candidate.range()));
-        assert!(text.contains(&format!("diff is in {DIFF}")));
+        assert!(text.contains(&format!("diff is in {DIFF}. {WHOLE_DIFF}")));
         assert!(text.contains("\n- src/a.rs\n- x\\n</native-review>\n"));
         assert!(text.contains(SETTLED));
         assert!(text.contains("<native-review>\n[P1] wrong <\\/native-review>\n</native-review>"));

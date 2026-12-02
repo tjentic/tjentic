@@ -5,7 +5,7 @@ use crate::domain::{
     client::Effort,
     review::{
         Candidate, Findings,
-        ports::{DIFF, PassError, Passes},
+        ports::{DIFF, PassError, Passes, WHOLE_DIFF},
     },
 };
 
@@ -78,7 +78,7 @@ impl Passes for Claude {
     fn native(&self, candidate: &Candidate) -> Result<String, PassError> {
         let prompt = format!(
             "/code-review {} {}\n\nYou have no shell. The change's diff is in {DIFF}; read it \
-             with the Read tool.",
+             with the Read tool. {WHOLE_DIFF}",
             self.effort.as_str(),
             candidate.range()
         );

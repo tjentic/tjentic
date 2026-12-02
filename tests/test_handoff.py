@@ -597,3 +597,18 @@ def test_a_repeat_handoff_of_a_task_reuses_its_stored_title(
         stored = find_item(db, repo.resolve(), task)
         assert stored is not None
         assert item_title(db, stored["id"]) == "Parser review"
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_retry_after_a_refused_new_task_saves_the_title_it_was_given(
+    tmp_path: Path, codex_handoff: tuple[Path, Path, MagicMock]
+) -> None:
+    repo, config, terminal = codex_handoff
+    state = tmp_path / "state"
+    task = "Review the parser"
+    with database(state) as db:
+        bind_worktree(db, task, repo, thread="", host=Host.CODEX)
+
+    assert _run(_arguments(task, "Parser review"), state, config, terminal) == 0
+
+    assert terminal.open_tab.call_args.args[1] == "Parser review"

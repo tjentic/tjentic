@@ -161,7 +161,10 @@ def item_title(db: sqlite3.Connection, item_id: str) -> str | None:
 
 
 def save_item_title(db: sqlite3.Connection, item_id: str, title: Title) -> None:
-    db.execute("INSERT INTO item_titles(item,title) VALUES(?,?)", (item_id, title.text))
+    db.execute(
+        "INSERT OR IGNORE INTO item_titles(item,title) VALUES(?,?)",
+        (item_id, title.text),
+    )
 
 
 def latest_check(db: sqlite3.Connection, name: str) -> sqlite3.Row | None:

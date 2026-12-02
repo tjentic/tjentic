@@ -7,7 +7,8 @@ import pytest
 from tjentic.errors import TjenticError
 from tjentic.hosts.host import Host
 from tjentic.listener import listener_path
-from tjentic.tracker import create, create_arguments
+from tjentic.references import Repository
+from tjentic.tracker import create, create_arguments, github_repositories
 from tjentic.watch.native import Watch
 
 
@@ -113,3 +114,27 @@ def test_create_sends_an_azure_credential_only_to_an_approved_server(
     # Approved, it goes on to need a credential.
     with pytest.raises(TjenticError, match="no Azure Boards credential is available"):
         create(watch, project, {"title": "Rotate the key"})
+
+
+def test_the_selected_github_repositories_come_from_the_trackers_file(
+    tmp_path: Path,
+) -> None:
+    assert github_repositories(tmp_path) == ()
+    project = _project(
+        tmp_path / "project",
+        '[trackers.issues]\nprovider = "github"\nrepository = "Paper/Widget"\n'
+        '[trackers.boards]\nprovider = "azure-devops"\norganization = "contoso"\n',
+    )
+    assert github_repositories(project) == (Repository("paper", "widget"),)
+    selection = project / ".tjentic" / "tracker.toml"
+    selection.write_text("[", encoding="utf-8")
+    with pytest.raises(TjenticError, match=r"Cannot read .*tracker\.toml"):
+        github_repositories(project)
+    # A selection of another shape names no GitHub repository.
+    for odd in (
+        "trackers = 5\n",
+        "[trackers]\nissues = 5\n",
+        "[trackers.a]\nprovider = 5\n",
+    ):
+        selection.write_text(odd, encoding="utf-8")
+        assert github_repositories(project) == ()

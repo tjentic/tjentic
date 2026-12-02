@@ -1,10 +1,12 @@
 """Create tracker items once through the installed listener."""
 
 import subprocess
+import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 
 from tjentic.errors import TjenticError
+from tjentic.references import Repository
 from tjentic.watch.native import Watch
 
 _PROPERTIES: dict[str, object] = {
@@ -116,3 +118,22 @@ def create(watch: Watch, directory: Path, request: Mapping[str, object]) -> str:
         message = result.stderr.decode("utf-8", errors="replace").strip()
         raise TjenticError(message or "TJ listener exited.")
     return result.stdout.decode("utf-8").strip()
+
+
+def github_repositories(root: Path) -> tuple[Repository, ...]:
+    """The GitHub repositories a worktree's `.tjentic/tracker.toml` selects."""
+    file = root / ".tjentic" / "tracker.toml"
+    try:
+        document = tomllib.loads(file.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return ()
+    except (OSError, tomllib.TOMLDecodeError) as error:
+        raise TjenticError(f"Cannot read {file}: {error}") from error
+    trackers = document.get("trackers")
+    selected = []
+    for entry in trackers.values() if isinstance(trackers, dict) else ():
+        if isinstance(entry, dict) and entry.get("provider") == "github":
+            owner, _, name = str(entry.get("repository", "")).partition("/")
+            if owner and name:
+                selected.append(Repository(owner.lower(), name.lower()))
+    return tuple(selected)

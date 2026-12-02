@@ -1,12 +1,33 @@
+import argparse
+import asyncio
 import json
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import NamedTuple
+from unittest.mock import AsyncMock, MagicMock
+from uuid import UUID
 
 import pytest
 from fake_install import Rig, build_rig, install_at
 
+from tjentic.errors import TjenticError
+from tjentic.hosts.host import Host
+from tjentic.sessions.codex import (
+    Codex,
+    ModelSettings,
+    OpenedSession,
+    Session,
+    TerminalLaunch,
+)
+from tjentic.terminal import Kitty
 from tjentic.update import Installation
+from tjentic.workflows.handoff import handoff
+from tjentic.workflows.lanes import Lane
+
+SENDER = "019a0000-0000-7000-8000-000000000001"
+RECEIVER = UUID("019a0000-0000-7000-8000-000000000002")
 
 
 @pytest.fixture(autouse=True)
@@ -66,3 +87,86 @@ def make_installation(
 def rig(tmp_path: Path, private_state: Path, monkeypatch: pytest.MonkeyPatch) -> Rig:
     """An install at the first commit of a local repository whose `main` can move on."""
     return build_rig(tmp_path, private_state, monkeypatch)
+
+
+class SessionHandoff(NamedTuple):
+    """A repository and TJ's state, with `tj handoff` as run from session `sender`."""
+
+    repo: Path
+    state: Path
+    sender: str
+    run: Callable[..., int]
+    arguments: Callable[..., argparse.Namespace]
+
+
+@pytest.fixture
+def session_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SessionHandoff:
+    """The handoff of a session whose recipient tab fails to open, so a run ends at
+    that boundary. Only the client connection and Kitty are mocked.
+
+    `run(arguments, caller=sender, environment=None)` runs the handoff, and
+    `arguments(name, successor=False, next_=None)` builds a handoff's arguments,
+    whose next action is the name unless `next_` says otherwise.
+    """
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    monkeypatch.chdir(repo)
+    config = tmp_path / "lanes.toml"
+    config.write_text(
+        "".join(f'[codex.L{i}]\neffort="low"\n' for i in range(1, 7)), encoding="utf-8"
+    )
+    state = tmp_path / "state"
+    host = AsyncMock(spec=Codex)
+    host.find.return_value = Session(
+        UUID(SENDER), repo, "", datetime(2026, 1, 1, tzinfo=UTC)
+    )
+    host.create.return_value = OpenedSession(
+        Session(RECEIVER, repo, "", datetime(2026, 1, 1, tzinfo=UTC)),
+        ModelSettings("gpt-6.2-sol", "low"),
+    )
+    host.transcript.return_value = tmp_path / "codex.jsonl"
+    host.terminal_launch.return_value = TerminalLaunch(
+        ("resume", str(RECEIVER)), ModelSettings("gpt-6.2-sol", "low")
+    )
+    connection = MagicMock()
+    connection.return_value.__aenter__.return_value = host
+    for module in ("workflows.handoff", "workflows.runner", "sessions.codex"):
+        monkeypatch.setattr(f"tjentic.{module}.connect", connection)
+    terminal = MagicMock(spec=Kitty)
+    terminal.open_tab.side_effect = TjenticError("Kitty launch failed.")
+
+    def run(
+        args: argparse.Namespace,
+        caller: str | None = SENDER,
+        environment: Mapping[str, str] | None = None,
+    ) -> int:
+        return asyncio.run(
+            handoff(
+                args,
+                ["codex"],
+                state,
+                caller,
+                config,
+                terminal,
+                None,
+                Host.CODEX,
+                environment=environment or {},
+            )
+        )
+
+    def arguments(
+        name: str, *, successor: bool = False, next_: str | None = None
+    ) -> argparse.Namespace:
+        return argparse.Namespace(
+            item=name,
+            next=next_ or name,
+            accept=None,
+            retry=None,
+            cancel=None,
+            to=None,
+            lane=Lane.L1,
+            reason="Consequential design.",
+            successor=successor,
+        )
+
+    return SessionHandoff(repo, state, SENDER, run, arguments)

@@ -78,7 +78,7 @@
 | `an_older_schema_is_replaced_by_a_new_database_with_a_copy_beside_it`: a version 4 database with a launch marked `agent-store`, a view on it and a delivery becomes an empty version 5 database without `origin`. `.v4.bak` keeps version 4 and every record. | 3 | integration, real SQLite |
 | `a_database_that_cannot_be_copied_is_left_as_it_was`, and it is replaced once the copy can be written | 4 | integration, real SQLite |
 | `concurrent_openers_of_a_large_older_database_keep_one_copy` and `an_empty_copy_left_by_an_interrupted_replacement_is_replaced` | 3, 4 | integration, real SQLite |
-| `an_unversioned_workflow_database_can_be_restored_after_concurrent_first_use` (Python's record stays in the live database and the copy) and `an_outstanding_legacy_writer_must_finish_before_the_upgrade_can_take_its_copy` | 5 | integration, real SQLite |
+| `an_unversioned_workflow_database_can_be_restored_after_concurrent_first_use` (Python's record stays in the live database and the copy) and `an_outstanding_legacy_writer_must_finish_before_the_replacement_can_take_its_copy` | 5 | integration, real SQLite |
 | `an_unversioned_database_in_an_older_layout_is_replaced_with_a_copy`: Python's original `items`, and listener tables left at version 0 | 3 | integration, real SQLite |
 | `a_newer_schema_is_refused_and_left_as_it_was` | 6 | integration, real SQLite |
 | CI regenerates `schema.rs` from a newly built database | 7 | CI |

@@ -130,7 +130,7 @@ fn an_unversioned_workflow_database_can_be_restored_after_concurrent_first_use()
 }
 
 #[test]
-fn an_outstanding_legacy_writer_must_finish_before_the_upgrade_can_take_its_copy() {
+fn an_outstanding_legacy_writer_must_finish_before_the_replacement_can_take_its_copy() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let mut db = sql(root);

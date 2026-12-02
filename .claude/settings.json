@@ -16,6 +16,8 @@
     "dev@tjentic": true,
     "github@tjentic": true,
     "github-actions@tjentic": true,
-    "learning@tjentic": true
+    "learning@tjentic": true,
+    "personal@tjentic": true,
+    "design@tjentic": true
   }
 }

@@ -2,7 +2,51 @@
 
 TJentic opens Claude Code and Codex in your terminal. You can resume a conversation, hand off a task or follow a linked pull request after you close the tab.
 
-Read the [vision](docs/vision/README.md) first: what TJentic is, who it's for and what it never does.
+```mermaid
+---
+config:
+  markdownAutoWrap: false
+  flowchart:
+    wrappingWidth: 400
+---
+flowchart TB
+    You([You]):::outside
+    subgraph TJ[TJentic]
+        Tj[tj command<br>and TJ's tools]:::inside
+        Listener[tj-listener]:::inside
+        Store[(Session and<br>workflow database)]:::inside
+    end
+    Client[Claude Code or Codex,<br>unmodified]:::outside
+    Market[Plugin marketplace]:::outside
+    Forge[GitHub and Azure Boards]:::outside
+
+    You -->|1 tj claude or tj codex| Tj
+    Tj -->|2 launches it with TJ's tools| Client
+    Client -->|3 tool calls| Tj
+    Tj -->|4 sessions, items, waits| Listener
+    Listener -->|5 records them| Store
+    Listener -->|6 creates items, follows<br>linked pull requests| Forge
+    Listener -->|7 notices| Client
+    Client -->|8 installs the repository's<br>plugins at their pins| Market
+
+    classDef inside fill:#1F6FEB,stroke:#0B3D91,color:#FFFFFF
+    classDef outside fill:#F2CC60,stroke:#9A6700,color:#1F2328
+```
+
+| # | What moves |
+| --- | --- |
+| 1 | You start each session from your project's directory |
+| 2 | The client runs unchanged, with TJ's tools and instructions added through its own options |
+| 3 | The agent creates tracker items and waits on pull requests through TJ's tools |
+| 4 | The Python `tj` hands the store, recovery, trackers and waits to the Rust `tj-listener` |
+| 5 | One SQLite database in your state folder |
+| 6 | Through your own `gh` sign-in, and Azure Boards' REST API |
+| 7 | A notice reaches the session when a watched pull request needs attention |
+| 8 | `tj plugins update` installs the plugins the repository selects, at the marketplace's pins |
+
+[How TJentic is built](docs/architecture/README.md) has the detail.
+
+Read the [vision](VISION.md) first: what TJentic is, who it's for and what it never does.
 
 With TJentic and your preferred native CLI installed, run `tj claude` or `tj codex` from your project. The native session opens in that directory with TJentic's workflow tools.
 
@@ -13,4 +57,4 @@ With TJentic and your preferred native CLI installed, run `tj claude` or `tj cod
 - [Wait for a linked pull request](docs/workflows/README.md#wait-for-a-linked-pull-request)
 - [Set up contributor plugins](docs/project-standards/README.md)
 
-[Vision](docs/vision/README.md) · [Migration plan](plans/migration/PLAN.md) · [Contributor instructions](AGENTS.md)
+[Vision](VISION.md) · [Architecture](docs/architecture/README.md) · [Migration plan](plans/migration/PLAN.md) · [Contributor instructions](AGENTS.md)

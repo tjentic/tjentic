@@ -11,7 +11,6 @@ from uuid import UUID
 
 import pytest
 
-from tjentic import standards
 from tjentic.errors import TjenticError
 from tjentic.hosts.codex.plugins import launch_options
 from tjentic.hosts.codex.terminal import recipient
@@ -159,32 +158,6 @@ def test_launch_options_keep_dotted_names_local_sources_and_refs(
 
 def test_launch_options_are_empty_for_a_missing_directory(tmp_path: Path) -> None:
     assert launch_options(tmp_path / "gone", {}) == []
-
-
-@pytest.mark.allow_hosts(["127.0.0.1"])
-def test_lane_assessment_loads_the_current_selection_in_a_stale_branch(
-    stale_branch: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(standards, "verify", MagicMock())
-    scenario = tmp_path / "assess.json"
-    scenario.write_text("{}", encoding="utf-8")
-    fake = Path(__file__).parent / "fixtures/codex.py"
-    environment = profile(stale_branch)
-    client = Codex(MagicMock(), MagicMock(), environment)
-    with pytest.raises(TjenticError, match="lane assessment failed"):
-        asyncio.run(
-            client.assess(
-                [sys.executable, str(fake), str(scenario)],
-                stale_branch,
-                "Assess this.",
-                {},
-                "gpt-6-luna",
-                effort="low",
-            )
-        )
-    argv = json.loads(scenario.with_suffix(".log").read_text("utf-8"))["argv"]
-    assert argv[0] == "exec"
-    assert set(launch_options(stale_branch, environment)) <= set(argv)
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])

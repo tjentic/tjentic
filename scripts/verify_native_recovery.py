@@ -28,6 +28,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pexpect
+from native_hosts.installation import refuse_tracking_tj
 from native_hosts.process import run
 from native_hosts.registry import Client, Fixture
 from native_project_switches import retire_selection
@@ -40,7 +41,7 @@ from verify_native_startup import (
 
 TOOL = "watch_pull_request"
 IDENTITY = {
-    Client.CLAUDE: "When the user asks to hand off a task, run tj handoff",
+    Client.CLAUDE: "A handoff is for separate work: a different item or goal.",
     Client.CODEX: "This TJ-enabled terminal supports task handoff",
 }
 TRUST = re.compile(r"[Dd]o you trust|[Tt]rust (the|this) (files|folder|directory)")
@@ -649,6 +650,7 @@ def verify(
 
 def main() -> None:
     root = Path(__file__).resolve().parents[1]
+    refuse_tracking_tj(os.environ["PATH"])
     with (
         tempfile.TemporaryDirectory(prefix="tj-recovery-") as directory,
         Capture() as server,

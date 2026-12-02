@@ -17,6 +17,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from compression import zstd
+from native_hosts.installation import refuse_tracking_tj
 from native_hosts.process import run
 from native_hosts.registry import Client, Fixture
 from native_project_switches import verify_project_switches
@@ -247,6 +248,7 @@ def verify(root: Path, temp: Path, server: Capture, search_path: str) -> None:
 
 def main() -> None:
     root = Path(__file__).resolve().parents[1]
+    refuse_tracking_tj(os.environ["PATH"])
     with (
         tempfile.TemporaryDirectory(prefix="tj-startup-") as directory,
         Capture() as server,

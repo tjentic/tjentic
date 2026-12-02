@@ -37,6 +37,12 @@ jobs:
           cargo fmt --all --check
           cargo clippy --locked --all-targets --all-features -- -D warnings
           cargo test --locked --all-features
+      # Installed from `tj`, so it builds with the toolchain the crate pins.
+      - name: Check the Rust crate against the Rust standards
+        working-directory: tj
+        run: |
+          cargo install --locked --git https://github.com/tjentic/rust-standards.git --rev 2b8887b1dc029606cd8202e7a38ba68f13ca46e7 check-rust-standards
+          check-rust-standards --root ..
       # `schema.rs` must describe the database the listener's own migrations produce.
       - name: Check the Diesel schema against a database the listener migrated
         if: runner.os == 'Linux'
@@ -59,3 +65,7 @@ jobs:
           manifest=https://raw.githubusercontent.com/tjentic/marketplace/main/.claude-plugin/marketplace.json
           source_spec=$(curl --fail --silent --show-error --location --retry 3 "$manifest" | jq -er '.plugins[] | select(.name == "python") | .source | .url + "@" + .sha')
           uv tool run --isolated --python 3.14 --from "git+${source_spec}" check-python-standards --root .
+      - name: Check the documentation against the documentation standards
+        if: runner.os == 'Linux'
+        run: |
+          uv tool run --from "git+https://github.com/tjentic/documentation-standards.git@9be78011085c20c562461abf14b3c12cd3787a8c#subdirectory=packages/check-docs" check-docs --root .

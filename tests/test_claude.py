@@ -17,8 +17,6 @@ from tjentic.hosts.host import Host
 from tjentic.listener import listener_path
 from tjentic.sessions.claude import (
     HANDOFF_HINT,
-    Model,
-    assess,
     launch,
 )
 from tjentic.sessions.history import SubmittedPrompt
@@ -105,29 +103,6 @@ def test_launch_resumes_in_the_recorded_directory_with_tools_and_identity(
             " JOIN sessions s ON s.id=l.session"
         ).fetchall()
     assert rows == [(caller, str(recorded), "closed")]
-
-
-# asyncio uses a local socket pair to wake its event loop.
-@pytest.mark.allow_hosts(["127.0.0.1"])
-def test_assess_disallows_the_vendor_feedback_tool(
-    tmp_path: Path, private_state: Path
-) -> None:
-    script = (
-        "import json, sys; "
-        "print(json.dumps({'structured_output': {'argv': sys.argv[1:]}}))"
-    )
-    answer = asyncio.run(
-        assess(
-            [sys.executable, "-c", script],
-            tmp_path,
-            "Assess this.",
-            {},
-            Model.SONNET,
-            effort="low",
-            environment=environment(private_state),
-        )
-    )
-    assert NO_VENDOR_FEEDBACK in json.loads(answer)["argv"]
 
 
 def test_missing_claude_executable_ends_its_lease_as_not_started(

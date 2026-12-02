@@ -4,9 +4,12 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
-from importlib.metadata import version
+import sysconfig
+from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, datetime
+from importlib.metadata import distribution, version
 from pathlib import Path
+from typing import NoReturn
 from uuid import UUID
 
 from tjentic import folders, standards
@@ -16,7 +19,11 @@ from tjentic.hosts.host import Host
 from tjentic.hosts.terminal import NATIVE
 from tjentic.listener import listener_path
 from tjentic.sessions.lease import profiles
+from tjentic.update import Installation, require_current
+from tjentic.update.check import refusal
+from tjentic.update.installation import InstallationError
 from tjentic.watch.native import Watch
+from tjentic.workflows.lanes import MISSING_LANE, Lane, LaneChoice
 
 
 def _display(value: str) -> str:
@@ -119,8 +126,47 @@ def _command_override(
     return codex_command if host is Host.CODEX else None
 
 
+def _installed(
+    arguments: Sequence[str], environment: Mapping[str, str]
+) -> Installation:
+    """This running `tj`'s own install."""
+    try:
+        return Installation.read(
+            distribution("tjentic"), Path(sysconfig.get_path("scripts"))
+        )
+    except InstallationError as error:
+        raise refusal(
+            f"can't read how tj was installed: {error}. Nothing started.",
+            arguments,
+            environment,
+        ) from error
+
+
+def _checks_first(args: argparse.Namespace) -> bool:
+    """Whether the command starts a session or writes plugin settings."""
+    match args.command:
+        case "claude" | "codex":
+            return True
+        case "recover":
+            return args.resume is not None
+        case "handoff":
+            return (
+                args.item is not None or args.retry is not None or args.to is not None
+            )
+        case "workflow":
+            return bool(args.operation != "status")
+        case "plugins":
+            return bool(args.plugins_action == "update" and not args.dry_run)
+        case _:
+            return False
+
+
 def main(
-    argv: Sequence[str] | None = None, *, codex_command: Sequence[str] | None = None
+    argv: Sequence[str] | None = None,
+    *,
+    codex_command: Sequence[str] | None = None,
+    installation: Installation | None = None,
+    replace: Callable[[str, list[str]], NoReturn] = os.execv,
 ) -> int:
     forget_git_location(os.environ)
     parser = argparse.ArgumentParser(prog="tj", description="TJentic")
@@ -170,6 +216,22 @@ def main(
         "--next", metavar="ACTION", help="the recipient's next action"
     )
     transfer.add_argument(
+        "--lane",
+        type=Lane,
+        choices=list(Lane),
+        help="the delegation's lane, chosen with agent:lanes; TJ sets the model "
+        "and effort. Required with a task or item",
+    )
+    transfer.add_argument(
+        "--reason", help="why the delegation has that lane. Required with --lane"
+    )
+    transfer.add_argument(
+        "--successor",
+        action="store_true",
+        help="hand over an item this session owns because its context is spent; "
+        "this session stops working on it",
+    )
+    transfer.add_argument(
         "--host",
         type=Host,
         choices=list(Host),
@@ -200,6 +262,14 @@ def main(
     )
     run.add_argument("item")
     run.add_argument("--task", required=True, help="the authorized assignment")
+    run.add_argument(
+        "--lane",
+        type=Lane,
+        choices=list(Lane),
+        help="the delegation's lane, chosen with agent:lanes; TJ sets the model "
+        "and effort",
+    )
+    run.add_argument("--reason", help="why the delegation has that lane")
     for entry in (start, run):
         entry.add_argument(
             "--check", required=True, nargs=argparse.REMAINDER, metavar="ARG"
@@ -223,6 +293,11 @@ def main(
             run.error("--check requires a command and its arguments")
         if args.operation == "run" and not args.task.strip():
             run.error("--task requires an assignment")
+        if (
+            args.operation == "run"
+            and LaneChoice.stated(args.lane, args.reason) is None
+        ):
+            run.error(MISSING_LANE)
     if args.command == "handoff":
         if args.item is not None and args.next is None:
             args.next = args.item
@@ -230,8 +305,16 @@ def main(
             not args.item.strip() or not (args.next or "").strip()
         ):
             transfer.error("supply --next ACTION with the item")
+        if args.item is not None and LaneChoice.stated(args.lane, args.reason) is None:
+            transfer.error(MISSING_LANE)
         if (args.retry or args.cancel or args.accept) and (
-            args.to or args.next or args.sender or args.host
+            args.to
+            or args.next
+            or args.sender
+            or args.host
+            or args.lane
+            or args.reason
+            or args.successor
         ):
             transfer.error("retry or cancel takes the saved transfer ID alone")
     if args.command == "recover":
@@ -244,13 +327,23 @@ def main(
                 "--resume takes an exact session ID and cannot be combined with search"
             )
     try:
-        if args.command == "plugins":
-            standards.run(args, Path.cwd(), os.environ)
-            return 0
         config = folders.config(os.environ)
         workflow_state = _product_file(
             folders.state(os.environ), "workflows.sqlite3"
         ).parent
+        if _checks_first(args):
+            arguments = list(sys.argv[1:] if argv is None else argv)
+            require_current(
+                installation or _installed(arguments, os.environ),
+                arguments,
+                os.environ,
+                workflow_state,
+                datetime.now(UTC),
+                replace,
+            )
+        if args.command == "plugins":
+            standards.run(args, Path.cwd(), os.environ)
+            return 0
         if args.command in {"codex", "claude", "watch"}:
             owner = None
             if args.command == "watch":
@@ -350,12 +443,17 @@ def main(
                             environment=os.environ,
                         )
                     )
+                # Only a new task has an owner to check, so other operations
+                # ignore the session markers.
+                running = Host.current(os.environ) if args.operation == "run" else None
+                session = os.environ.get(running.session_variable) if running else None
                 return asyncio.run(
                     workflow(
                         args,
                         lambda: codex_command or Host.CODEX.command(),
                         workflow_state,
                         lanes,
+                        caller=session or None,
                         environment=os.environ,
                     )
                 )

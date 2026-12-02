@@ -22,6 +22,9 @@ def configure(home: Path, url: str, env: dict[str, str]) -> None:
     env["CODEX_HOME"] = str(home / ".codex")
     write(
         profile_record(env),
+        # A newer Codex release would otherwise open an update prompt that takes the
+        # pinned client's keystrokes.
+        "check_for_update_on_startup = false\n"
         'model = "gpt-5-codex"\nmodel_provider = "fixture"\n'
         '[model_providers.fixture]\nname = "fixture"\nwire_api = "responses"\n'
         f'base_url = "{url}/v1"\n'

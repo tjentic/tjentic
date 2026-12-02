@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
+from fake_install import Rig, posix
 
 from tjentic import standards
 from tjentic.cli import main
@@ -544,8 +545,10 @@ def test_workflow_uses_the_available_lane_configuration(
         state: Path,
         config: Path,
         *,
+        caller: str | None,
         environment: Mapping[str, str],
     ) -> int:
+        assert caller is None
         assert environment["XDG_CONFIG_HOME"] == str(tmp_path)
         seen.append(config)
         return 0
@@ -583,7 +586,10 @@ def test_launcher_finds_its_own_provider(
     ("arguments", "diagnostic"),
     [
         (["watch", "--once"], "inside a managed native session"),
-        (["handoff", "inspect"], "--host"),
+        (
+            ["handoff", "inspect", "--lane", "L4", "--reason", "Specific scope."],
+            "--host",
+        ),
     ],
 )
 def test_session_command_without_a_host_does_not_start_the_listener(
@@ -606,6 +612,60 @@ def test_session_command_without_a_host_does_not_start_the_listener(
     assert main(arguments) == 1
     assert diagnostic in capsys.readouterr().err
     assert not state.exists()
+
+
+REFUSAL = (
+    "A delegation needs --lane L1..L6 and --reason. "
+    "Choose the lane with agent:lanes; TJ sets the model and effort."
+)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["handoff", "inspect"],
+        ["handoff", "inspect", "--lane", "L4"],
+        ["handoff", "inspect", "--reason", "Specific scope."],
+        ["handoff", "inspect", "--lane", "L4", "--reason", "  "],
+        ["handoff", "widget", "--next", "Review", "--to", FIRST],
+        ["workflow", "run", "widget", "--task", "Fix it", "--check", "true"],
+        [
+            "workflow",
+            "run",
+            "widget",
+            "--task",
+            "Fix it",
+            "--lane",
+            "L4",
+            "--check",
+            "true",
+        ],
+    ],
+)
+def test_a_command_that_launches_a_session_refuses_a_delegation_with_no_lane(
+    arguments: list[str],
+    private_state: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit, match="2"):
+        main(arguments)
+    assert REFUSAL in capsys.readouterr().err
+    assert not (private_state / "xdg_state_home").exists()
+
+
+# asyncio uses a local socket pair to wake its event loop.
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.parametrize("flag", ["--retry", "--cancel"])
+def test_a_saved_transfer_command_reuses_the_recorded_lane(
+    flag: str, private_state: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["handoff", flag, FIRST]) == 1
+    error = capsys.readouterr().err
+    assert REFUSAL not in error
+    assert "Unknown transfer" in error
+    with pytest.raises(SystemExit, match="2"):
+        main(["handoff", flag, FIRST, "--lane", "L4", "--reason", "Specific scope."])
+    assert "saved transfer ID alone" in capsys.readouterr().err
 
 
 def test_item_create_reports_a_missing_selection_from_the_current_directory(
@@ -637,3 +697,85 @@ def test_item_allow_approves_a_server_in_the_users_configuration(
     assert '"https://boards.example/tfs/Contoso"' in settings.read_text(
         encoding="utf-8"
     )
+
+
+LANE = ["--lane", "L4", "--reason", "Specific scope."]
+CHECKING = [
+    ["claude"],
+    ["codex"],
+    ["recover", "--resume", FIRST],
+    ["handoff", "inspect", *LANE],
+    ["handoff", "--retry", FIRST],
+    ["handoff", "widget", "--next", "Review", "--to", FIRST, *LANE],
+    ["workflow", "start", "widget", "--thread", FIRST, "--check", "true"],
+    ["workflow", "run", "widget", "--task", "Fix it", *LANE, "--check", "true"],
+    ["workflow", "resume", "widget"],
+    ["workflow", "hold", "widget", "paused"],
+    ["workflow", "release", "widget"],
+    ["workflow", "retry-check", "widget"],
+    ["plugins", "update", "--host", "claude"],
+]
+UNCHECKED = [
+    ["handoff", "--accept", FIRST],
+    ["handoff", "--cancel", FIRST],
+    ["workflow", "status", "widget"],
+    ["recover", "assistant phrase"],
+    ["sessions", "list"],
+    ["item", "allow", "https://boards.example/tfs/Contoso/"],
+    ["watch"],
+    ["plugins", "check", "--host", "claude"],
+    ["plugins", "update", "--dry-run", "--host", "claude"],
+]
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@posix
+@pytest.mark.parametrize("arguments", [*CHECKING, *UNCHECKED], ids=" ".join)
+def test_session_commands_check_for_updates(
+    arguments: list[str], rig: Rig, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rig.advance()
+    rig.set_uv("fail")
+
+    status = rig.run(*arguments)
+
+    errors = capsys.readouterr().err
+    if arguments in CHECKING:
+        assert status == 1
+        assert "uv exited with status 2" in errors
+        assert len(rig.uv_calls()) == 1
+    else:
+        assert "behind" not in errors
+        assert rig.uv_calls() == []
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_workflow_run_passes_the_session_that_runs_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"):
+        monkeypatch.delenv(name, raising=False)
+    callers: list[tuple[str, str | None]] = []
+
+    async def capture_caller(
+        args: argparse.Namespace,
+        codex_command: Callable[[], Sequence[str]],
+        state: Path,
+        config: Path,
+        *,
+        caller: str | None,
+        environment: Mapping[str, str],
+    ) -> int:
+        callers.append((args.operation, caller))
+        return 0
+
+    monkeypatch.setattr(runner, "workflow", capture_caller)
+    run = ["workflow", "run", "item", "--task", "Do it", "--lane", "L1"]
+    run += ["--reason", "Consequential.", "--check", "true"]
+    assert main(run) == 0
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", FIRST)
+    assert main(run) == 0
+    # Other operations read no session markers, even contradictory ones.
+    monkeypatch.setenv("CODEX_THREAD_ID", SECOND)
+    assert main(["workflow", "status", "item"]) == 0
+    assert callers == [("run", None), ("run", FIRST), ("status", None)]

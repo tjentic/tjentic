@@ -1,6 +1,4 @@
-import asyncio
 import json
-import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -15,9 +13,13 @@ from tjentic.sessions.lease import lease
 from tjentic.watch.native import Watch
 
 HANDOFF_HINT = (
-    "When the user asks to hand off a task, run tj handoff 'TASK'. "
-    "For a tracked item run tj handoff ITEM --next ACTION. "
-    "Continue the user's other work here."
+    "A handoff is for separate work: a different item or goal. An item this session "
+    "owns stays here, with subagents; hand it on with --successor only if this "
+    "context is spent. When the user asks to hand off separate work, run "
+    "tj handoff 'TASK' --lane LANE --reason 'WHY', or for a tracked item "
+    "tj handoff ITEM --next ACTION --lane LANE --reason 'WHY'. LANE is the "
+    "agent:lanes skill's choice, L1 to L6: run it first. TJ sets the model and "
+    "effort. Continue the user's other work here."
 )
 
 # The `=` form keeps this variadic flag from swallowing the next argument.
@@ -111,58 +113,3 @@ def saved_session(identity: UUID, environment: Mapping[str, str]) -> SavedSessio
     if session is None:
         raise TjenticError(f"No unique saved Claude session matches {identity}.")
     return session
-
-
-async def assess(
-    command: Sequence[str],
-    directory: Path,
-    prompt: str,
-    schema: object,
-    settings: Model,
-    *,
-    effort: str,
-    environment: Mapping[str, str],
-) -> str:
-    await asyncio.to_thread(standards.verify, Host.CLAUDE, directory, environment)
-    process = await asyncio.create_subprocess_exec(
-        *command,
-        "-p",
-        "--model",
-        settings.value,
-        "--effort",
-        effort,
-        "--output-format",
-        "json",
-        "--json-schema",
-        json.dumps(schema),
-        "--tools",
-        "",
-        DISALLOW_VENDOR_FEEDBACK,
-        "--no-session-persistence",
-        "--max-turns",
-        "1",
-        cwd=directory,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        env={key: value for key, value in environment.items() if key != "CLAUDECODE"},
-    )
-    try:
-        stdout, stderr = await asyncio.wait_for(
-            process.communicate(prompt.encode()), timeout=90
-        )
-    except TimeoutError as error:
-        raise TjenticError("Claude lane assessment timed out.") from error
-    finally:
-        if process.returncode is None:
-            process.kill()
-            await process.wait()
-    if process.returncode:
-        detail = stderr.decode(errors="replace")[-500:].strip()
-        raise TjenticError(f"Claude lane assessment failed. {detail}")
-    result: object = json.loads(stdout)
-    if not isinstance(result, dict) or not isinstance(
-        result.get("structured_output"), dict
-    ):
-        raise TjenticError("Claude returned an invalid lane assessment.")
-    return json.dumps(result["structured_output"])

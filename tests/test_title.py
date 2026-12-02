@@ -12,6 +12,7 @@ from tjentic.title import Title
         "https://github.com/tjentic/tjentic/issues/150",
         "Fix github.com/tjentic/tjentic/issues/150",
         "see www.example.com",
+        "\x1b]0;evil\x07",
     ],
 )
 def test_an_empty_title_or_one_with_a_url_is_refused(title: str) -> None:

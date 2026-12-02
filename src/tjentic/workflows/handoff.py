@@ -45,7 +45,6 @@ from tjentic.workflows.store import (
     item,
     item_title,
     latest_check,
-    save_item_title,
 )
 
 SHELL_MOVE = (
@@ -524,6 +523,7 @@ async def handoff(
                             [],
                             command or host.command(),
                             environment=environment,
+                            title=title,
                         )
                     else:
                         directory = Path.cwd().resolve()
@@ -540,14 +540,13 @@ async def handoff(
                             directory,
                             thread=caller or "",
                             host=host,
+                            title=title,
                         )
                     with db:
                         db.execute(
                             "INSERT OR IGNORE INTO offer_items VALUES(?)",
                             (existing["id"],),
                         )
-                        if title is not None:
-                            save_item_title(db, existing["id"], title)
                 elif host != existing["host"]:
                     raise TjenticError("This item belongs to a different provider.")
 

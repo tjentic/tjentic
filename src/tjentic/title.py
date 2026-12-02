@@ -25,6 +25,8 @@ class Title:
         text = " ".join(self.text.split())
         if not text:
             raise TjenticError(NEEDS_TITLE)
+        if not text.isprintable():
+            raise TjenticError("A tab title holds only printable characters.")
         if contains_url(text):
             raise TjenticError("A tab title is a short name, not a URL.")
         object.__setattr__(self, "text", text)

@@ -15,8 +15,9 @@ from tjentic.errors import TjenticError
 from tjentic.hosts.host import Host
 from tjentic.listener import request_handover
 from tjentic.locking import wait
-from tjentic.update import git, uv
+from tjentic.update.git import SourceError, head
 from tjentic.update.installation import Installation
+from tjentic.update.uv import BuildError, upgrade
 from tjentic.workflows.store import preserve
 
 _LOCK = "tjentic-update.lock"
@@ -76,8 +77,8 @@ def require_current(
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     quiet = _non_interactive(environment, folder)
     try:
-        latest = git.head(source, quiet, folder)
-    except git.SourceError as error:
+        latest = head(source, quiet, folder)
+    except SourceError as error:
         if error.revision_missing:
             raise refusals.error(
                 f"{error}, which this build follows. Nothing started. "
@@ -155,8 +156,8 @@ def _update(
             "started, and the database is as this build left it."
         ) from error
     try:
-        uv.upgrade(installation, environment, folder)
-    except uv.BuildError as error:
+        upgrade(installation, environment, folder)
+    except BuildError as error:
         pin = ""
         if refusals.at_plain_shell and installation.source is not None:
             requirement = installation.source.requirement(installation.commit)

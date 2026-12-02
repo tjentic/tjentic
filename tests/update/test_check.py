@@ -147,8 +147,7 @@ def test_concurrent_launches_build_once(rig: Rig) -> None:
 
 
 def wait_for(path: Path, text: str = "") -> None:
-    deadline = time.monotonic() + 20
-    while time.monotonic() < deadline:
+    for _ in range(1000):
         if path.exists() and text in path.read_text(encoding="utf-8"):
             return
         time.sleep(0.02)

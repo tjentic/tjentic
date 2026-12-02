@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Mapping
 from contextlib import closing
 from pathlib import Path
 
@@ -65,7 +66,7 @@ def git(*arguments: str | Path, cwd: Path) -> str:
     ).stdout.strip()
 
 
-def scratch_environment(root: Path) -> dict[str, str]:
+def scratch_environment(root: Path, inherited: Mapping[str, str]) -> dict[str, str]:
     """An environment whose every user folder is under `root`."""
     folders = {
         "HOME": "home",
@@ -83,10 +84,10 @@ def scratch_environment(root: Path) -> dict[str, str]:
     for folder in environment.values():
         Path(folder).mkdir(parents=True, exist_ok=True)
     for name in PASSED_THROUGH:
-        if name in os.environ:
-            environment[name] = os.environ[name]
+        if name in inherited:
+            environment[name] = inherited[name]
     environment["PATH"] = os.pathsep.join(
-        (str(root / "bin"), str(root / "stand-ins"), os.environ["PATH"])
+        (str(root / "bin"), str(root / "stand-ins"), inherited["PATH"])
     )
     return environment
 
@@ -113,9 +114,9 @@ def require(condition: bool, message: str) -> None:
         raise AssertionError(message)
 
 
-def verify(root: Path) -> None:
+def verify(root: Path, inherited: Mapping[str, str]) -> None:
     checkout = Path(__file__).resolve().parents[1]
-    environment = scratch_environment(root)
+    environment = scratch_environment(root, inherited)
     source = root / "source"
     git("clone", "-q", checkout, source, cwd=root)
     git("checkout", "-q", "-B", "main", cwd=source)
@@ -203,7 +204,7 @@ def verify(root: Path) -> None:
 
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="tj-self-update-") as directory:
-        verify(Path(directory))
+        verify(Path(directory), os.environ)
 
 
 if __name__ == "__main__":

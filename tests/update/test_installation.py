@@ -1,4 +1,3 @@
-import os
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -50,17 +49,15 @@ def test_untracked_installs_start(
     origin: Origin,
     notice: str | None,
     make_installation: Callable[[dict[str, object] | None], Installation],
-    monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     installation = make_installation(record)
-    # Without Git or uv on PATH, a command that reached either would fail.
-    monkeypatch.setenv("PATH", "")
 
     def never(program: str, argv: list[str]) -> NoReturn:
         pytest.fail(f"replaced the process with {program}")
 
-    require_current(installation, ["claude"], os.environ, Path.cwd(), NOW, never)
+    # Without Git or uv on PATH, a command that reached either would fail.
+    require_current(installation, ["claude"], {"PATH": ""}, Path.cwd(), NOW, never)
 
     assert installation.origin is origin
     errors = capsys.readouterr().err

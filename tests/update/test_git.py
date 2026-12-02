@@ -28,9 +28,11 @@ def test_revision_is_matched_exactly(tmp_path: Path) -> None:
     git("push", "-q", "origin", "main", "feature/main", "v1", cwd=work)
     url = source.as_uri()
 
-    assert head(Source(url, "main"), os.environ, tmp_path) == later
-    assert head(Source(url, "feature/main"), os.environ, tmp_path) == feature
-    assert head(Source(url, "v1"), os.environ, tmp_path) == tagged
+    environment = {"PATH": os.pathsep.join(os.get_exec_path())}
+
+    assert head(Source(url, "main"), environment, tmp_path) == later
+    assert head(Source(url, "feature/main"), environment, tmp_path) == feature
+    assert head(Source(url, "v1"), environment, tmp_path) == tagged
     with pytest.raises(SourceError, match="no branch or tag named feature"):
-        head(Source(url, "feature"), os.environ, tmp_path)
+        head(Source(url, "feature"), environment, tmp_path)
     assert main != feature != later

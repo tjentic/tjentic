@@ -129,6 +129,7 @@ class Rig:
     first: str
     private: Path
     base: Installation
+    environment: dict[str, str]
     replacements: list[tuple[str, list[str]]] = field(default_factory=list)
 
     @property
@@ -199,7 +200,7 @@ class Rig:
             require_current(
                 self.installation,
                 ["claude"],
-                os.environ,
+                self.environment,
                 state or self.state,
                 now,
                 self.replace,
@@ -207,7 +208,10 @@ class Rig:
 
     def spawn(self, name: str, *arguments: str) -> subprocess.Popen[bytes]:
         """Run `tj` in another process, with its own state folder."""
-        environment = {**os.environ, "XDG_STATE_HOME": str(self.root / f"state-{name}")}
+        environment = {
+            **self.environment,
+            "XDG_STATE_HOME": str(self.root / f"state-{name}"),
+        }
         installation = self.installation
         with (self.root / f"{name}.err").open("wb") as errors:
             return subprocess.Popen(
@@ -268,7 +272,13 @@ def build_rig(
         script = bin_folder / name
         script.write_text(text, encoding="utf-8")
         script.chmod(0o755)
-    monkeypatch.setenv("PATH", os.pathsep.join((str(bin_folder), os.environ["PATH"])))
+    environment = {
+        "PATH": os.pathsep.join((str(bin_folder), *os.get_exec_path())),
+        "XDG_STATE_HOME": str(private_state / "xdg_state_home"),
+        "XDG_CACHE_HOME": str(private_state / "xdg_cache_home"),
+        "LOCALAPPDATA": str(private_state / "localappdata"),
+    }
+    monkeypatch.setenv("PATH", environment["PATH"])
     for marker in SESSION_MARKERS:
         monkeypatch.delenv(marker, raising=False)
-    return Rig(root, source, work, first, private_state, base)
+    return Rig(root, source, work, first, private_state, base, environment)

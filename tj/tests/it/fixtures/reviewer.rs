@@ -2,7 +2,7 @@
 //!
 //! It records where and how each pass ran, then answers as the folder `FAKE_REVIEWER` names
 //! says: `native` and `judge` hold how that pass behaves (`answer`, `blank`, `crash`, `error`,
-//! `hang`, `silent` or `write`), `native-text` the built-in review's text and `findings.json` the second pass's
+//! `hang`, `refuse`, `silent` or `write`), `native-text` the built-in review's text and `findings.json` the second pass's
 //! findings. Each call is appended to `log` there as one JSON line. As `codex app-server` it
 //! answers `model/list`.
 
@@ -147,6 +147,12 @@ fn main() {
         "hang" => thread::sleep(Duration::from_mins(2)),
         "write" => fs::write("stray.txt", "written by the reviewer\n").unwrap(),
         "silent" => return,
+        "refuse" => {
+            println!(
+                "{{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true,\"result\":\"Credit balance is too low\"}}"
+            );
+            process::exit(1);
+        }
         _ => {}
     }
     let findings = read("findings.json")

@@ -92,6 +92,13 @@ impl Pass {
             "XDG_STATE_HOME"
         };
         command.env(state, self.scratch.join("state"));
+        // Git in the checkout runs neither the pull request's hooks nor a file monitor.
+        command
+            .env("GIT_CONFIG_COUNT", "2")
+            .env("GIT_CONFIG_KEY_0", "core.hooksPath")
+            .env("GIT_CONFIG_VALUE_0", self.scratch.join("no-hooks"))
+            .env("GIT_CONFIG_KEY_1", "core.fsmonitor")
+            .env("GIT_CONFIG_VALUE_1", "false");
         command
     }
 

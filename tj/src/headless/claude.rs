@@ -65,7 +65,7 @@ impl Claude {
             .args(["--model", &self.model, "--effort", self.effort.as_str()])
             .args(["--allowedTools", READ_ONLY, "--disallowedTools", REFUSED])
             .args(ISOLATION);
-        let output = self.pass.run(command, input)?;
+        let output = self.pass.run(command, input).map_err(Outcome::explain)?;
         let result: Outcome = serde_json::from_str(&output).map_err(unreadable("result"))?;
         if result.subtype != "success" || result.is_error {
             return Err(PassError::Failed {
@@ -107,6 +107,32 @@ struct Outcome {
     subtype: String,
     is_error: bool,
     result: Option<String>,
+}
+
+impl Outcome {
+    /// A failure whose last line is Claude's JSON result, saying the result's text instead.
+    fn explain(error: PassError) -> PassError {
+        let PassError::Failed {
+            program,
+            status,
+            said,
+        } = error
+        else {
+            return error;
+        };
+        let said = match serde_json::from_str::<Self>(&said) {
+            Ok(outcome) => outcome
+                .result
+                .filter(|text| !text.trim().is_empty())
+                .unwrap_or(outcome.subtype),
+            Err(_) => said,
+        };
+        PassError::Failed {
+            program,
+            status,
+            said,
+        }
+    }
 }
 
 /// A second pass's findings, as `--json-schema` adds them to the result.

@@ -107,9 +107,9 @@ pub enum TaskError {
     Read {
         /// The revision.
         revision: Revision,
-        /// Why.
+        /// Why, boxed because a Windows path makes it large.
         #[source]
-        source: ReadError,
+        source: Box<ReadError>,
     },
     /// The tree holds no skill of the name, or more than one.
     #[error("{revision} holds {found} skills named {name}, not exactly one")]
@@ -192,7 +192,7 @@ impl Tree {
     pub fn task(&self, name: &str) -> Result<String, TaskError> {
         let unread = |source| TaskError::Read {
             revision: self.revision.clone(),
-            source,
+            source: Box::new(source),
         };
         let skills = self.folder().map_err(unread)?.join("skills");
         let groups = match fs::read_dir(&skills) {

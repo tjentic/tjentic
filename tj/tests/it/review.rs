@@ -556,6 +556,45 @@ fn a_pass_without_a_trustworthy_result_fails_closed_with_an_error_status() {
 }
 
 #[test]
+fn a_failed_claude_pass_says_its_result_not_its_json() {
+    let forge = Forge::new();
+    forge.answer("native", "refuse");
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    let last = forge.statuses().pop().unwrap();
+    let description = last["description"].as_str().unwrap();
+    assert!(
+        description.ends_with("claude failed (exit status: 1): Credit balance is too low"),
+        "{description}"
+    );
+}
+
+/// A hook of the clone, such as one that installs dependencies, would run with the pull
+/// request's files.
+#[cfg(unix)]
+#[test]
+fn the_checkout_runs_no_hook() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let forge = Forge::new();
+    let marker = forge.path().join("hook-ran");
+    // TJ runs in the clone's second worktree, where a relative hooks path is found.
+    let clone = forge.path().join("other");
+    let hook = clone.join(".githooks/post-checkout");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    git(&clone, &["config", "core.hooksPath", ".githooks"]);
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(!marker.exists());
+}
+
+#[test]
 fn a_pass_past_its_deadline_is_stopped_and_an_error() {
     let forge = Forge::new();
     forge.answer("native", "hang");

@@ -637,10 +637,8 @@ impl fmt::Display for Brief<'_> {
              reviewer's output follows, and its findings count from 0 in the order given.\n\n\
              <native-review>\n{}\n</native-review>",
             self.candidate.range(),
-            // The output quotes the pull request, which must not close the block.
-            self.native
-                .trim()
-                .replace("</native-review", "<\\/native-review")
+            // The output quotes the pull request, which must not close the block in any spelling.
+            self.native.trim().replace("</", "<\\/")
         )?;
         let conventions = self.standards.conventions.to_string();
         if !conventions.is_empty() {

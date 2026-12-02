@@ -529,12 +529,15 @@ pub enum DetachError {
     /// Git could not add the worktree.
     #[error("could not check out {head}")]
     Add {
-        /// The commit.
+        /// The commit it was asked for.
         head: String,
         /// Why.
         #[source]
         source: GitError,
     },
+    /// Git could not say what the new checkout holds.
+    #[error("could not read the new checkout's status")]
+    Status(#[source] GitError),
 }
 
 impl Worktree {
@@ -631,7 +634,10 @@ impl Worktree {
             })?;
         }
         let path = folder.to_string_lossy();
+        let hooks = format!("core.hooksPath={}", Detached::hooks(folder).display());
         self.git(&[
+            "-c",
+            &hooks,
             "worktree",
             "add",
             "--quiet",
@@ -644,11 +650,15 @@ impl Worktree {
             head: head.as_str().to_owned(),
             source,
         })?;
-        Ok(Detached {
+        let mut detached = Detached {
             clone: self.root.clone(),
             folder: folder.to_owned(),
             head: head.clone(),
-        })
+            baseline: Vec::new(),
+        };
+        // Line endings or a filter can show files as changed before any pass runs.
+        detached.baseline = detached.status().map_err(DetachError::Status)?;
+        Ok(detached)
     }
 
     /// Run `git` with `arguments` against another repository, under a deadline and without
@@ -695,6 +705,8 @@ pub struct Detached {
     clone: PathBuf,
     folder: PathBuf,
     head: Oid,
+    /// What `git status` printed before any pass ran.
+    baseline: Vec<u8>,
 }
 
 impl Detached {
@@ -705,8 +717,32 @@ impl Detached {
 
     fn git(&self, arguments: &[&str]) -> Result<Answer, GitError> {
         let mut git = Command::new("git");
-        git.arg("-C").arg(&self.folder);
+        git.arg("-C")
+            .arg(&self.folder)
+            .args(["-c", "core.fsmonitor=false", "-c"])
+            .arg(format!(
+                "core.hooksPath={}",
+                Self::hooks(&self.folder).display()
+            ));
         Answer::ask(git, arguments)
+    }
+
+    /// Every changed, added and ignored file.
+    fn status(&self) -> Result<Vec<u8>, GitError> {
+        self.git(&[
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--ignored",
+        ])
+        .and_then(Answer::printed)
+    }
+
+    /// A hooks folder that doesn't exist, beside `folder`. A relative `core.hooksPath` is
+    /// found in the checkout, which holds the pull request's files, so git must never look
+    /// there for a hook to run.
+    fn hooks(folder: &Path) -> PathBuf {
+        folder.with_file_name("no-hooks")
     }
 }
 
@@ -717,16 +753,8 @@ impl Checkout for Detached {
             .git(&["rev-parse", "HEAD"])
             .and_then(Answer::line)
             .map_err(unread)?;
-        let status = self
-            .git(&[
-                "status",
-                "--porcelain",
-                "--untracked-files=all",
-                "--ignored",
-            ])
-            .and_then(Answer::printed)
-            .map_err(unread)?;
-        if !head.eq_ignore_ascii_case(self.head.as_str()) || !status.is_empty() {
+        let status = self.status().map_err(unread)?;
+        if !head.eq_ignore_ascii_case(self.head.as_str()) || status != self.baseline {
             return Err(CheckoutError::Changed);
         }
         Ok(())

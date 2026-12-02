@@ -19,6 +19,8 @@ from tjentic.hosts.terminal import NATIVE
 from tjentic.listener import listener_path
 from tjentic.sessions.lease import profiles
 from tjentic.update import Installation, require_current
+from tjentic.update.check import refusal
+from tjentic.update.installation import InstallationError
 from tjentic.watch.native import Watch
 from tjentic.workflows.lanes import MISSING_LANE, Lane, LaneChoice
 
@@ -123,11 +125,20 @@ def _command_override(
     return codex_command if host is Host.CODEX else None
 
 
-def _installed() -> Installation:
+def _installed(
+    arguments: Sequence[str], environment: Mapping[str, str]
+) -> Installation:
     """This running `tj`'s own install."""
-    return Installation.read(
-        distribution("tjentic"), Path(sysconfig.get_path("scripts"))
-    )
+    try:
+        return Installation.read(
+            distribution("tjentic"), Path(sysconfig.get_path("scripts"))
+        )
+    except InstallationError as error:
+        raise refusal(
+            f"can't read how tj was installed: {error}. Nothing started.",
+            arguments,
+            environment,
+        ) from error
 
 
 def _checks_first(args: argparse.Namespace) -> bool:
@@ -319,9 +330,10 @@ def main(
             folders.state(os.environ), "workflows.sqlite3"
         ).parent
         if _checks_first(args):
+            arguments = list(sys.argv[1:] if argv is None else argv)
             require_current(
-                installation or _installed(),
-                list(sys.argv[1:] if argv is None else argv),
+                installation or _installed(arguments, os.environ),
+                arguments,
                 os.environ,
                 workflow_state,
                 datetime.now(UTC),

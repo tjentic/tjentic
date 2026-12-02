@@ -9,7 +9,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from fake_install import Rig
+from fake_install import Rig, posix
 
 from tjentic.cli import main
 from tjentic.workflows import runner
@@ -663,7 +663,7 @@ UNCHECKED = [
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
-@pytest.mark.skipif(os.name == "nt", reason="the fake uv is a script with a shebang")
+@posix
 @pytest.mark.parametrize("arguments", [*CHECKING, *UNCHECKED], ids=" ".join)
 def test_session_commands_check_for_updates(
     arguments: list[str], rig: Rig, capsys: pytest.CaptureFixture[str]

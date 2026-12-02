@@ -22,12 +22,12 @@ NOW = datetime(2026, 12, 1, 14, 30, 5, tzinfo=UTC)
         (
             {"url": "file:///work/tjentic", "dir_info": {}},
             Origin.FOLDER,
-            "installed from /work/tjentic, so it isn't kept up to date",
+            f"installed from {Path('/work/tjentic')}, so it isn't kept up to date",
         ),
         (
             {"url": "file:///dist/tjentic.whl", "archive_info": {"hash": "sha256=0"}},
             Origin.FOLDER,
-            "installed from /dist/tjentic.whl, so it isn't kept up to date",
+            f"installed from {Path('/dist/tjentic.whl')}, so it isn't kept up to date",
         ),
         (
             {

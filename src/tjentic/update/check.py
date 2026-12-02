@@ -145,10 +145,13 @@ def require_current(
         try:
             request_handover(state)
         except OSError as error:
-            raise refusals.error(
-                f"the update finished, but tj can't ask the PR listener to hand over: "
-                f"{error}. Nothing started. Run {refusals.command} again."
-            ) from error
+            # The new build is installed, so a rerun would not ask again: go on.
+            print(
+                f"tj: warning: can't ask the PR listener to hand over: {error}. It "
+                "keeps the old build until its waits end. To restart it now, stop it "
+                "with pkill -f 'tj-liste[n]er.*serve'; the next tj starts a new one.",
+                file=sys.stderr,
+            )
     launcher = str(installed.launcher)
     sys.stderr.flush()
     try:
@@ -158,6 +161,13 @@ def require_current(
             f"the update finished, but tj can't start {launcher}: {error}. Nothing "
             f"started. Run {refusals.command} again."
         ) from error
+
+
+def refusal(
+    message: str, arguments: Sequence[str], environment: Mapping[str, str]
+) -> UpdateError:
+    """`message` as a refusal of `tj` run with `arguments`, ended for whoever ran it."""
+    return _Refusals(f"tj {arguments[0]}", environment).error(message)
 
 
 def _say_waiting() -> None:

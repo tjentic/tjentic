@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from fake_install import Rig, write_database
+from fake_install import Rig, posix, write_database
 
 from tjentic.errors import TjenticError
 from tjentic.workflows.store import claim, database, find_item
@@ -55,6 +55,7 @@ def copies(state: Path) -> list[str]:
     return sorted(path.name for path in state.glob("workflows.sqlite3.2*.bak"))
 
 
+@posix
 def test_database_is_copied_before_an_update(rig: Rig) -> None:
     write_database(rig.state, rows=4)
     store_copy = rig.state / "workflows.sqlite3.v3.bak"
@@ -81,6 +82,7 @@ def test_database_is_copied_before_an_update(rig: Rig) -> None:
     assert store_copy.read_bytes() == b"the store's own copy"
 
 
+@posix
 def test_copy_finds_the_older_state_folder(rig: Rig) -> None:
     older = rig.state.parent / "tjterm"
     write_database(older, rows=1)

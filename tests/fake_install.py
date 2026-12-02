@@ -21,6 +21,9 @@ import pytest
 from tjentic.cli import main
 from tjentic.update import Installation, require_current
 
+posix = pytest.mark.skipif(
+    sys.platform == "win32", reason="the fake uv is a script with a shebang"
+)
 GIT = ("git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid")
 SESSION_MARKERS = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "TJ_HOST")
 

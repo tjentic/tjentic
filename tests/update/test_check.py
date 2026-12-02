@@ -8,12 +8,11 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from fake_install import Rig, write_database
+from fake_install import Rig, posix, write_database
+
+from tjentic.cli import main
 
 NOW = datetime(2026, 12, 1, 14, 30, 5, tzinfo=UTC)
-posix = pytest.mark.skipif(
-    os.name == "nt", reason="the fake uv is a script with a shebang"
-)
 
 
 @posix
@@ -193,6 +192,47 @@ def test_update_asks_the_listener_to_hand_over(rig: Rig) -> None:
 
     assert (rig.state / "pr-listener.handover").exists()
     assert not (rig.state / "pr-listener.lock").exists()
+
+
+@posix
+def test_update_goes_on_when_the_hand_over_request_fails(
+    rig: Rig, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rig.advance()
+    # A directory where the request file goes makes writing it fail.
+    (rig.state / "pr-listener.handover").mkdir(parents=True)
+
+    assert rig.run("claude") is None
+
+    assert "It keeps the old build until its waits end" in capsys.readouterr().err
+    assert len(rig.replacements) == 1
+
+
+@posix
+@pytest.mark.parametrize(
+    "damage",
+    [
+        b'{"vcs_info": {"vcs": "git"}}',
+        b"{not json",
+        b'{"url": "\xff\xfe"}',
+    ],
+    ids=["missing url", "invalid JSON", "not UTF-8"],
+)
+def test_unreadable_record_refuses_without_starting(
+    damage: bytes, rig: Rig, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rig.advance()
+    # The install was read before its record was damaged, as when another tj wrote it.
+    (rig.dist_info / "direct_url.json").write_bytes(damage)
+
+    assert main(["claude"], installation=rig.base, replace=rig.replace) == 1
+
+    errors = capsys.readouterr().err
+    assert "\ntj: can't read how tj is installed: " in errors
+    assert errors.endswith("claude and codex still run on their own.\n")
+    assert rig.uv_calls() == []
+    assert rig.replacements == []
+    assert rig.client_starts() == []
 
 
 @posix

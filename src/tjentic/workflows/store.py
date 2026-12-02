@@ -15,7 +15,7 @@ from tjentic.locking import exclusive
 _SCHEMA = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
 _UPDATE_COPY = re.compile(r"workflows\.sqlite3\.\d{8}T\d{6}Z\.[0-9a-f]{12}\.bak")
 _UPDATE_COPIES_KEPT = 3
-log = logging.getLogger(__name__)
+_log = logging.getLogger(__name__)
 
 
 @contextmanager
@@ -91,10 +91,16 @@ def _prune_update_copies(state: Path) -> None:
         copies = sorted(
             entry for entry in state.iterdir() if _UPDATE_COPY.fullmatch(entry.name)
         )
-        for old in copies[:-_UPDATE_COPIES_KEPT]:
-            old.unlink()
     except OSError as error:
-        log.warning("Could not remove an old workflow database copy: %s", error)
+        _log.warning("Could not list the workflow database copies: %s", error)
+        return
+    for old in copies[:-_UPDATE_COPIES_KEPT]:
+        try:
+            old.unlink(missing_ok=True)
+        except OSError as error:
+            _log.warning(
+                "Could not remove the workflow database copy %s: %s", old, error
+            )
 
 
 @contextmanager

@@ -310,9 +310,11 @@ impl Service {
     }
 
     fn serve(&self, db: &mut Store) -> Result<()> {
-        let Some(mut lock) = self.take_lock()? else {
+        let Some(held) = self.take_lock()? else {
             return Ok(());
         };
+        // `None` only between a failed hand-over and the next poll that retakes the lock.
+        let mut lock = Some(held);
         let hand_over = HandOver::new(&self.state)?;
         thread::scope(|scope| {
             let mut sending: HashMap<Owner, thread::ScopedJoinHandle<'_, ()>> = HashMap::new();
@@ -342,6 +344,14 @@ impl Service {
                     return Ok(());
                 }
                 for _ in 0..interval.as_secs() {
+                    if lock.is_none() {
+                        match self.take_lock() {
+                            Ok(Some(retaken)) => lock = Some(retaken),
+                            // Another process started a listener meanwhile.
+                            Ok(None) => return Ok(()),
+                            Err(error) => eprintln!("retaking the poller lock: {error:#}"),
+                        }
+                    }
                     if hand_over.take_request() {
                         // The deliveries in progress finish first, while this serve still
                         // holds the lock.
@@ -350,20 +360,14 @@ impl Service {
                                 eprintln!("a delivery to a native session panicked");
                             }
                         }
-                        drop(lock);
+                        drop(lock.take());
                         match self.start_from(&hand_over.program) {
                             Ok(()) => return Ok(()),
+                            // Keep serving rather than leave no listener: the lock is
+                            // retaken on the next poll.
                             Err(error) => {
-                                // Keep serving rather than leave no listener.
-                                eprintln!(
-                                    "hand-over to {}: {error:#}",
-                                    hand_over.program.display()
-                                );
-                                match self.take_lock()? {
-                                    Some(retaken) => lock = retaken,
-                                    // Another process started a listener meanwhile.
-                                    None => return Ok(()),
-                                }
+                                let program = hand_over.program.display();
+                                eprintln!("hand-over to {program}: {error:#}");
                             }
                         }
                     }

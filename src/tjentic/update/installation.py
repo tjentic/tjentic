@@ -94,7 +94,8 @@ class Installation:
         venv = scripts.parent
         try:
             text = distribution.read_text(_RECORD)
-        except OSError as error:
+        except (OSError, ValueError) as error:
+            # A record that isn't valid UTF-8 raises UnicodeDecodeError, a ValueError.
             raise InstallationError(f"can't read {_RECORD}: {error}") from error
         if text is None:
             return cls(Origin.UNRECORDED, "", None, venv, scripts, distribution)

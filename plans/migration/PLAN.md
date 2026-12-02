@@ -175,6 +175,13 @@ PR #143 also shipped code no caller needs, against personal's proportionate-impl
 
 [PR #197](https://github.com/tjentic/tjentic/pull/197), a draft, closes [#47](https://github.com/tjentic/tjentic/issues/47). `domain::report` holds `Failure` and `Report`, `report::ports::Reports` records and lists them, the `reports` table joins the schema baseline at version 6, and `tj-listener report` lists every report by number. The building agent wrote the parts the design left open into its [step 2d answers](../../designs/core.md#26-design-checklist-for-steps-2-and-3) before writing code. The pull request stays a draft until Tommy accepts them.
 
+| Evidence, 2 December 2026 | Result |
+| --- | --- |
+| `cargo fmt --check`, `cargo clippy --all-targets --all-features -D warnings` and `cargo test --all-features`, on this machine | Passed |
+| The acceptance cases: `reports::a_recorded_report_holds_everything_and_is_listed_by_number`, `reports::a_damaged_report_is_an_error_naming_its_column_not_a_panic`, `migrations::a_version_5_database_opened_by_two_processes_at_once_is_copied_and_rebuilt_with_reports`, and the new-database case | Passed, against real SQLite and the built `tj-listener` |
+| `check-rust-standards` at CI's pin, `diesel print-schema` compared with `schema.rs`, and the documentation check | Passed |
+| Three `dev:review` passes of the whole pull request | Fixed: a line break in a command could print a line that reads as another report; recording could report an error after its row was written; report columns weren't read as `Stored`. Left to Tommy: the design's panic on a stored row number below one, which every pass raised. Left as decided: a version-5 database is rebuilt, dropping live waits and sessions into its copy. |
+
 | Gap left by step 2d | Closes in |
 | --- | --- |
 | Nothing records a report outside the tests | Step 3: the Codex driver's failures and the `report` tool |

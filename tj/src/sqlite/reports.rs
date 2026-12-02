@@ -1,11 +1,10 @@
-use chrono::{DateTime, Utc};
 use diesel::{
     Insertable, NullableExpressionMethods, QueryDsl, Queryable, RunQueryDsl, Selectable,
     SelectableHelper, sqlite::Sqlite,
 };
 use uuid::Uuid;
 
-use super::{DateTimeExt, ReadError, Store, schema::reports};
+use super::{DateTimeExt, ReadError, Store, schema::reports, stored::Stored};
 use crate::domain::{
     id::Id,
     owner::Host,
@@ -33,47 +32,45 @@ impl From<NumberRow> for Id<Report> {
     }
 }
 
-/// A row of `reports`. Only `tj` writes the table.
+/// A row of `reports`. Its row number is an integer, since SQLite stores nothing else in a row
+/// number; every other column is read as `Stored`, as the store's other rows are.
 #[derive(Queryable, Selectable)]
 #[diesel(table_name = reports, check_for_backend(Sqlite))]
 struct ReportRow {
     #[diesel(embed)]
     number: NumberRow,
-    recorded_at: String,
-    host: Option<String>,
-    native_id: Option<String>,
-    tj_version: String,
-    client_version: Option<String>,
-    command: String,
-    output: String,
+    recorded_at: Stored<String>,
+    host: Stored<Option<String>>,
+    native_id: Stored<Option<String>>,
+    tj_version: Stored<String>,
+    client_version: Stored<Option<String>>,
+    command: Stored<String>,
+    output: Stored<String>,
 }
 
 impl TryFrom<ReportRow> for Report {
     type Error = ReadError;
 
     fn try_from(row: ReportRow) -> Result<Self, Self::Error> {
-        let id = Id::from(row.number);
-        let at = DateTime::parse_from_rfc3339(&row.recorded_at)
-            .map_err(|e| ReadError::invalid("recorded_at", e))?
-            .with_timezone(&Utc);
-        let session = match (row.host, row.native_id) {
-            (None, None) => None,
-            (host, native_id) => Some(Handle::new(
-                Host::parse(host.as_deref().unwrap_or_default())
+        let session = if row.host.is_null() && row.native_id.is_null() {
+            None
+        } else {
+            Some(Handle::new(
+                Host::parse(&row.host.required("host")?)
                     .map_err(|e| ReadError::invalid("host", e))?,
-                Uuid::parse_str(native_id.as_deref().unwrap_or_default())
+                Uuid::parse_str(&row.native_id.required("native_id")?)
                     .map_err(|e| ReadError::invalid("native_id", e))?,
-            )),
+            ))
         };
         Ok(Report::restore(
-            id,
+            Id::from(row.number),
             Failure {
-                at,
+                at: row.recorded_at.time("recorded_at")?,
                 session,
-                tj_version: row.tj_version,
-                client_version: row.client_version,
-                command: row.command,
-                output: row.output,
+                tj_version: row.tj_version.read("tj_version")?,
+                client_version: row.client_version.read("client_version")?,
+                command: row.command.read("command")?,
+                output: row.output.read("output")?,
             },
         ))
     }

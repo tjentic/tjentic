@@ -5,7 +5,6 @@ use diesel::{
     sql_types::{BigInt, Nullable, Text},
 };
 use std::{path::Path, process::Command, sync::Barrier, thread};
-use tj_listener::Uuid;
 use tj_listener::{
     domain::{
         delivery::Receipt,
@@ -16,6 +15,7 @@ use tj_listener::{
     sqlite::{BindError, Binding, SaveOutcome, Store},
     worktree::Worktree,
 };
+use uuid::Uuid;
 
 use super::{ISSUE, MERGE, NEXT, PR, SHA, THREAD, sql};
 

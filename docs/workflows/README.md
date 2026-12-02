@@ -6,27 +6,30 @@ From the target Git worktree, give TJ a unique item name, the task you authorize
 and the project's check command. Put the command and its arguments last.
 
 ```sh
-tj workflow run widgets --task "Handle an empty widget list" --check python -m pytest
+tj workflow run widgets --task "Handle an empty widget list" \
+  --lane L4 --reason "Implements an agreed design" --check python -m pytest
 tj workflow status widgets
 tj workflow resume widgets
 ```
 
-TJ runs a read-only assessment on the configured L6 model. It chooses L1 for
-critical design, L2 for high-stakes judgment, L3 for investigation, L4 for
-specified implementation, L5 for mechanical work, or L6 for clerical work.
-Implementing an agreed protocol normally uses L4. A change to the structure of
-code the project's instructions name as critical, adding, removing, renaming,
-moving or reshaping a module, type, error or public interface, uses L3 or a more
-capable lane unless the design or task already decides each part of it, its
-shape and where it lives. Independently deciding whether that protocol can
-safely resume another session's work can require L1.
-The assessment saves the selected model, effort and reason before launch.
+Every command that launches a session takes the delegation's lane and the
+reason for it. Run the `agent:lanes` skill to choose the lane, then pass
+`--lane L1` to `--lane L6` and `--reason "WHY"`. TJ refuses the command without
+both, and it makes no model call of its own: TJ turns the lane into a model and
+effort, so you never pick a model. L1 is for critical design, L2 for high-stakes
+judgment, L3 for investigation, L4 for specified implementation, L5 for
+mechanical work and L6 for clerical work. A change to the structure of code the
+project's instructions name as critical, adding, removing, renaming, moving or
+reshaping a module, type, error or public interface, uses L3 or a more capable
+lane unless the design or task already decides each part of it, its shape and
+where it lives.
+TJ saves the lane, model, effort and reason before launch.
 Configure each rung from L1 to L6 under `[codex.L1]` through `[codex.L6]` in
 `~/.config/tjentic/lanes.toml` (or under `$XDG_CONFIG_HOME` or `%APPDATA%`).
 Each section sets `effort` and can set a preferred `tier` (`astra`, `sol`, `terra`
-or `luna`). TJ reads Codex's current model catalog before each new selection.
+or `luna`). TJ reads Codex's current model catalog before each new launch.
 Within the requested family it chooses the newest model. Existing items retry
-with their recorded model and effort.
+with their recorded lane, model and effort.
 
 To start at verification in a saved conversation, bind that conversation from
 its Git worktree.
@@ -57,18 +60,32 @@ after resolving the reason.
 From a managed Claude or Codex session in a Kitty tab in your Git worktree, run the following command.
 
 ```sh
-tj handoff "Review the parser change"
+tj handoff "Review the parser change" --lane L4 --reason "Ordinary review of an agreed change"
 ```
+
+Choose the lane with the `agent:lanes` skill. TJ refuses a handoff without
+`--lane` and `--reason`, and it sets the model and effort from the lane.
+
+A handoff is for separate work: a different item or goal. Each item has one
+owning session, and its work stays in that tab, with subagents for parts that
+need a fresh context. TJ refuses to let a session hand off an item it owns. When
+that session's context is spent, pass `--successor`: TJ tells the sender at once
+that it must stop working on the item when the recipient accepts it.
 
 The receiving Claude Code or Codex conversation opens in another tab in the
 same window, in the item's worktree. TJ sends the assignment as the first prompt
 and transfers ownership when the native session records it.
-You can keep using your original tab while the recipient starts.
+You can keep using your original tab for other work while the recipient starts.
 
-For an existing item, use `tj handoff ITEM --next "Review the parser change"`.
+For an existing item, use
+`tj handoff ITEM --next "Review the parser change" --lane L4 --reason "WHY"`.
+`--to THREAD` resumes an existing recipient in a new tab on the lane's model
+and effort, so it takes a lane too.
 From a plain shell, supply `--host claude` or `--host codex` when starting a handoff. See the recipient and
 lane with `tj workflow status ITEM` in the item's worktree. If the recipient
-closes before receiving the task, use `tj handoff --retry TRANSFER_ID`.
+closes before receiving the task, use `tj handoff --retry TRANSFER_ID`. A retry
+reuses the recorded lane. Repeating the original command with a different lane
+or reason is refused.
 
 ## Wait for a linked pull request
 

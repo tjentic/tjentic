@@ -16,6 +16,7 @@ from tjentic.hosts.terminal import NATIVE
 from tjentic.listener import listener_path
 from tjentic.sessions.lease import profiles
 from tjentic.watch.native import Watch
+from tjentic.workflows.lanes import MISSING_LANE, Lane, LaneChoice
 
 
 def _display(value: str) -> str:
@@ -168,6 +169,22 @@ def main(
         "--next", metavar="ACTION", help="the recipient's next action"
     )
     transfer.add_argument(
+        "--lane",
+        type=Lane,
+        choices=list(Lane),
+        help="the delegation's lane, chosen with agent:lanes; TJ sets the model "
+        "and effort. Required with a task or item",
+    )
+    transfer.add_argument(
+        "--reason", help="why the delegation has that lane. Required with --lane"
+    )
+    transfer.add_argument(
+        "--successor",
+        action="store_true",
+        help="hand over an item this session owns because its context is spent; "
+        "this session stops working on it",
+    )
+    transfer.add_argument(
         "--host",
         type=Host,
         choices=list(Host),
@@ -198,6 +215,14 @@ def main(
     )
     run.add_argument("item")
     run.add_argument("--task", required=True, help="the authorized assignment")
+    run.add_argument(
+        "--lane",
+        type=Lane,
+        choices=list(Lane),
+        help="the delegation's lane, chosen with agent:lanes; TJ sets the model "
+        "and effort",
+    )
+    run.add_argument("--reason", help="why the delegation has that lane")
     for entry in (start, run):
         entry.add_argument(
             "--check", required=True, nargs=argparse.REMAINDER, metavar="ARG"
@@ -221,6 +246,11 @@ def main(
             run.error("--check requires a command and its arguments")
         if args.operation == "run" and not args.task.strip():
             run.error("--task requires an assignment")
+        if (
+            args.operation == "run"
+            and LaneChoice.stated(args.lane, args.reason) is None
+        ):
+            run.error(MISSING_LANE)
     if args.command == "handoff":
         if args.item is not None and args.next is None:
             args.next = args.item
@@ -228,8 +258,16 @@ def main(
             not args.item.strip() or not (args.next or "").strip()
         ):
             transfer.error("supply --next ACTION with the item")
+        if args.item is not None and LaneChoice.stated(args.lane, args.reason) is None:
+            transfer.error(MISSING_LANE)
         if (args.retry or args.cancel or args.accept) and (
-            args.to or args.next or args.sender or args.host
+            args.to
+            or args.next
+            or args.sender
+            or args.host
+            or args.lane
+            or args.reason
+            or args.successor
         ):
             transfer.error("retry or cancel takes the saved transfer ID alone")
     if args.command == "recover":

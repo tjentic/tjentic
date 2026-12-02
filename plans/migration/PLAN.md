@@ -329,16 +329,7 @@ Use two disposable repositories and the same developer profile. Give the team pr
 
 **The gap: nothing enforces it before step 3.** Until then every tjentic repository selects `design` in both clients' settings ([#169](https://github.com/tjentic/tjentic/issues/169), rollout step 5), and the rules are advice that the agent may skip.
 
-Acceptance cases, for #164's design and the steps it names:
-
-- **Stack checklist.** In a disposable Rust repository that selects only `rust`, ask for a substantive feature. The agent proposes a level, and at brief or full writes its pages in `designs/`, answering Rust's checklist, before it writes any code.
-- **Without TJ.** Repeat with plain `claude` and plain `codex` in a repository that selects `design` and `rust`. The agent proposes the level and writes the same pages, but nothing refuses code.
-- **Employer repository.** In a disposable repository with no TJ files committed, the personal layer selects `work@tjentic`, `company@tjentic` and a Confluence space. The agent proposes the design for that space, and `git status` shows no new tracked file.
-- **Designs out of `docs/`.** Designs kept landing in `docs/`, where a proposal reads as fact (1 December 2026). A design written in a TJ session goes where `design:levels` says, never under `docs/`.
-- **No stale rule.** A session loaded an installed copy of `dev:design` from before its fix, which still said `docs/` (2 December 2026). A TJ session loads `design` only at the marketplace's pin, as [step 4a](../../designs/core.md#step-4a-live-updates)'s "One copy of each standard" case requires.
-- **Every repository.** learning-standards wrote and then revised a design in a repository that selected no design rule. A TJ session in a repository that selects nothing still has `design`'s conventions in its first request, and `git status` stays clean.
-- **Every selected convention in the design.** Step 2c was designed and built without personal's proportionate-implementation rule, which TJentic didn't select then ([#145](https://github.com/tjentic/tjentic/issues/145)). A design written in a TJ session answers the checklist of every plugin the repository selects, and its independent review checks it against every selected convention.
-- **Acceptance is Tommy's.** An agent writes "Accepted" into a page's status row itself. TJ ignores the row, keeps the stage, and accepts only through Tommy's prompt.
+Acceptance cases: the eight cases recorded here on 2 December 2026 now live in #164's [requirements](../../designs/stage-gate/requirements.md#4-done-when), marked "Plan", with the checks they added.
 
 ## Setup history
 

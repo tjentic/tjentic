@@ -1,22 +1,12 @@
 //! GitHub Issues as an item tracker, through the authenticated GitHub CLI.
 
-use std::{
-    fmt,
-    io::{self, Write},
-    process::{Command, Stdio},
-    time::Duration,
-};
-
 use chrono::{DateTime, SecondsFormat, Utc};
 use http::StatusCode;
-use serde::{
-    Deserialize, Serialize,
-    de::{DeserializeOwned, IgnoredAny},
-};
+use serde::{Deserialize, Serialize, de::IgnoredAny};
 use thiserror::Error;
 
+use super::api::{Failure, Rejection, RequestError, api, read};
 use crate::{
-    child::ChildExt,
     domain::{
         forge::Repository,
         item::{
@@ -25,13 +15,10 @@ use crate::{
         },
         tracker::{self, Provider, Reference, Selection},
     },
-    excerpt::StrExt,
 };
 
 const TRACKER: &str = "GitHub";
 const TITLE_LIMIT: usize = 256;
-/// Longest a single GitHub request may run before its outcome is treated as unknown.
-const TIMEOUT: Duration = Duration::from_mins(1);
 /// The most entries GitHub returns on one page.
 const PAGE: usize = 100;
 
@@ -285,99 +272,7 @@ impl Issue {
     }
 }
 
-/// Run the GitHub API request `args` and parse its successful reply.
-fn read<T: DeserializeOwned>(args: &[&str]) -> Result<T, RequestError> {
-    let response = api(args, None).map_err(RequestError::Exchange)?;
-    if !response.status.is_success() {
-        return Err(RequestError::Rejected(response.rejection()));
-    }
-    response.json().map_err(RequestError::Malformed)
-}
-
-/// Run `gh api -i` with `args`, writing `input` to its stdin, and read the HTTP status and body
-/// it printed.
-fn api(args: &[&str], input: Option<&str>) -> Result<Response, Failure> {
-    let mut child = Command::new("gh")
-        .args(["api", "-i", "--hostname", "github.com"])
-        .args(args)
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(Failure::Start)?;
-    let mut unwritten = None;
-    if let Some(input) = input {
-        let mut stdin = child.stdin.take().expect("stdin is piped");
-        // A CLI that stops reading early, such as a signed-out one, fails this write. Its exit
-        // status then says whether it could have sent anything; dropping stdin closes it.
-        unwritten = stdin.write_all(input.as_bytes()).err();
-    }
-    let output = child
-        .output_within(TIMEOUT)
-        .map_err(Failure::Wait)?
-        .ok_or(Failure::Timeout)?;
-    // The CLI exits with 4 when authentication is required, before it sends anything.
-    let signed_out = output.status.code() == Some(4);
-    match (
-        unwritten,
-        Response::parse(&String::from_utf8_lossy(&output.stdout)),
-    ) {
-        (None, Some(response)) => Ok(response),
-        (_, None) if signed_out => {
-            let said = String::from_utf8_lossy(&output.stderr).brief();
-            Err(Failure::SignedOut((!said.is_empty()).then_some(said)))
-        }
-        (Some(error), _) => Err(Failure::Write(error)),
-        (None, None) => {
-            let said = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-            Err(if said.is_empty() {
-                Failure::Silent
-            } else {
-                Failure::Failed(said)
-            })
-        }
-    }
-}
-
-/// The GitHub CLI brought back no HTTP response.
-#[derive(Debug, Error)]
-enum Failure {
-    /// The CLI could not start, so nothing was sent.
-    #[error("could not run the GitHub CLI")]
-    Start(#[source] io::Error),
-    /// The CLI's output could not be collected; the request may have been sent.
-    #[error("could not read the GitHub CLI's output")]
-    Wait(#[source] io::Error),
-    /// The request could not be written to the CLI; it may have been sent.
-    #[error("could not send the request to the GitHub CLI")]
-    Write(#[source] io::Error),
-    /// The CLI is not signed in, so it sent nothing; with its explanation, when it gave one.
-    #[error(
-        "the GitHub CLI is not signed in: {}",
-        .0.as_deref().unwrap_or("run `gh auth login`")
-    )]
-    SignedOut(Option<String>),
-    /// The CLI printed nothing; the request may have been sent.
-    #[error("the GitHub CLI printed no response")]
-    Silent,
-    /// The CLI explained why it printed no response; the request may have been sent.
-    #[error("the GitHub CLI failed: {0}")]
-    Failed(String),
-    /// The CLI did not finish in time and was stopped; the request may have been sent.
-    #[error("the GitHub CLI did not reply within {} seconds", TIMEOUT.as_secs())]
-    Timeout,
-}
-
 impl Failure {
-    /// Whether the request may have reached GitHub.
-    fn sent(&self) -> bool {
-        !matches!(self, Self::Start(_) | Self::SignedOut(_))
-    }
-
     fn into_send(self) -> SendError {
         if self.sent() {
             SendError::Unknown {
@@ -393,63 +288,6 @@ impl Failure {
     }
 }
 
-/// What the GitHub CLI printed for one request.
-struct Response {
-    status: StatusCode,
-    body: String,
-}
-
-impl Response {
-    /// Split `HTTP/2.0 201 Created`, headers, a blank line and the body.
-    fn parse(stdout: &str) -> Option<Self> {
-        let (status_line, rest) = stdout.split_once('\n')?;
-        let mut words = status_line.split_whitespace();
-        if !words.next()?.starts_with("HTTP/") {
-            return None;
-        }
-        let status = StatusCode::from_bytes(words.next()?.as_bytes()).ok()?;
-        let body = rest
-            .split_once("\r\n\r\n")
-            .or_else(|| rest.split_once("\n\n"))
-            .map_or("", |(_, body)| body);
-        Some(Self {
-            status,
-            body: body.to_owned(),
-        })
-    }
-
-    fn json<T: DeserializeOwned>(&self) -> Result<T, Malformed> {
-        serde_json::from_str(&self.body).map_err(Malformed)
-    }
-
-    /// What GitHub said went wrong.
-    fn rejection(&self) -> Rejection {
-        let said = serde_json::from_str::<Problem>(&self.body)
-            .map(|problem| problem.to_string())
-            .ok()
-            .filter(|text| !text.is_empty())
-            .unwrap_or_else(|| self.body.brief());
-        Rejection {
-            status: self.status,
-            said: (!said.is_empty()).then_some(said),
-        }
-    }
-}
-
-/// A GitHub API request did not return what was asked.
-#[derive(Debug, Error)]
-enum RequestError {
-    /// No reply came back.
-    #[error(transparent)]
-    Exchange(Failure),
-    /// GitHub refused the request.
-    #[error(transparent)]
-    Rejected(Rejection),
-    /// The reply was not in the documented form.
-    #[error(transparent)]
-    Malformed(Malformed),
-}
-
 /// A sub-issue could not be added.
 #[derive(Debug, Error)]
 enum AddError {
@@ -461,42 +299,7 @@ enum AddError {
     Rejected(Rejection),
 }
 
-/// A reply was not in the documented form.
-#[derive(Debug, Error)]
-#[error("the reply was not in the expected form")]
-struct Malformed(#[source] serde_json::Error);
-
-/// GitHub did not do what was asked.
-#[derive(Debug, Error)]
-struct Rejection {
-    status: StatusCode,
-    /// Its own explanation.
-    said: Option<String>,
-}
-
-impl fmt::Display for Rejection {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "HTTP {} {}",
-            self.status.as_u16(),
-            self.status
-                .canonical_reason()
-                .unwrap_or("unexpected status")
-        )?;
-        match &self.said {
-            Some(text) => write!(f, ": {text}"),
-            None => Ok(()),
-        }
-    }
-}
-
 impl Rejection {
-    /// Whether the issue does not exist, or no longer does.
-    fn gone(&self) -> bool {
-        matches!(self.status, StatusCode::NOT_FOUND | StatusCode::GONE)
-    }
-
     /// Classify a create reply that did not return the created issue.
     fn into_send(self) -> SendError {
         let tracker = TRACKER;
@@ -612,95 +415,6 @@ impl Returned {
     }
 }
 
-/// A GitHub error reply.
-#[derive(Deserialize)]
-struct Problem {
-    message: Option<String>,
-    errors: Option<Vec<Violation>>,
-}
-
-impl fmt::Display for Problem {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let parts: Vec<String> = self
-            .message
-            .iter()
-            .cloned()
-            .chain(self.errors.iter().flatten().map(ToString::to_string))
-            .filter(|part| !part.is_empty())
-            .collect();
-        f.write_str(&parts.join("; "))
-    }
-}
-
-/// One entry of a GitHub error reply's `errors`: text, an object naming what was invalid, or
-/// any other JSON, quoted as it came.
-#[derive(Deserialize)]
-#[serde(from = "serde_json::Value")]
-enum Violation {
-    Text(String),
-    Described {
-        message: Option<String>,
-        resource: Option<String>,
-        field: Option<String>,
-        code: Option<String>,
-    },
-    Other(serde_json::Value),
-}
-
-impl fmt::Display for Violation {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Text(text)
-            | Self::Described {
-                message: Some(text),
-                ..
-            } => f.write_str(text),
-            Self::Described {
-                message: None,
-                resource,
-                field,
-                code,
-            } => {
-                let parts: Vec<&str> = [resource, field, code]
-                    .into_iter()
-                    .filter_map(Option::as_deref)
-                    .collect();
-                f.write_str(&parts.join(" "))
-            }
-            Self::Other(value) => write!(f, "{value}"),
-        }
-    }
-}
-
-impl From<serde_json::Value> for Violation {
-    fn from(value: serde_json::Value) -> Self {
-        if let serde_json::Value::String(text) = value {
-            return Self::Text(text);
-        }
-        let text = |key| {
-            value
-                .get(key)
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned)
-        };
-        let described = Self::Described {
-            message: text("message"),
-            resource: text("resource"),
-            field: text("field"),
-            code: text("code"),
-        };
-        match described {
-            Self::Described {
-                message: None,
-                resource: None,
-                field: None,
-                code: None,
-            } => Self::Other(value),
-            described => described,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -750,67 +464,6 @@ mod tests {
     }
 
     #[test]
-    fn the_cli_response_is_split_into_status_and_body() {
-        let response =
-            Response::parse("HTTP/2.0 201 Created\nContent-Type: json\n\n{\"number\":1}").unwrap();
-        assert_eq!(response.status, StatusCode::CREATED);
-        assert_eq!(response.body, "{\"number\":1}");
-        let response = Response::parse("HTTP/1.1 404 Not Found\r\nA: b\r\n\r\n{}").unwrap();
-        assert_eq!(response.status, StatusCode::NOT_FOUND);
-        assert_eq!(response.body, "{}");
-        assert!(Response::parse("gh: connection reset").is_none());
-        assert!(Response::parse("HTTP/2.0 abc\n\n").is_none());
-        assert!(Response::parse("").is_none());
-    }
-
-    #[test]
-    fn errors_name_the_status_and_github_message() {
-        let said = |status, body: &str| {
-            Response {
-                status,
-                body: body.to_owned(),
-            }
-            .rejection()
-            .to_string()
-        };
-        assert_eq!(
-            said(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                r#"{"message":"Validation Failed","errors":[{"message":"title is too long"},{"resource":"Issue","field":"title","code":"missing_field"},"plain"]}"#
-            ),
-            "HTTP 422 Unprocessable Entity: Validation Failed; title is too long; Issue title missing_field; plain"
-        );
-        // A null or unexpected `errors` keeps the message; an entry of another shape is quoted.
-        assert_eq!(
-            said(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                r#"{"message":"Validation Failed","errors":null}"#
-            ),
-            "HTTP 422 Unprocessable Entity: Validation Failed"
-        );
-        assert_eq!(
-            said(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                r#"{"message":"Validation Failed","errors":[{"code":7}]}"#
-            ),
-            r#"HTTP 422 Unprocessable Entity: Validation Failed; {"code":7}"#
-        );
-        assert_eq!(
-            said(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                r#"{"message":"Validation Failed","errors":[{"value":"x"},["a"]]}"#
-            ),
-            r#"HTTP 422 Unprocessable Entity: Validation Failed; {"value":"x"}; ["a"]"#
-        );
-        // A body that is not an error document is quoted on one line.
-        assert_eq!(
-            said(StatusCode::BAD_GATEWAY, "<html>\n bad gateway\n</html>"),
-            "HTTP 502 Bad Gateway: <html> bad gateway </html>"
-        );
-        assert_eq!(said(StatusCode::BAD_GATEWAY, " "), "HTTP 502 Bad Gateway");
-    }
-
-    #[test]
     fn statuses_classify_by_whether_an_issue_can_exist() {
         let class = |status| match (Rejection {
             status: StatusCode::from_u16(status).unwrap(),
@@ -831,22 +484,6 @@ mod tests {
         }
         for status in [200, 202, 408, 500, 502] {
             assert_eq!(class(status), "unknown", "{status}");
-        }
-    }
-
-    #[test]
-    fn only_a_cli_that_never_ran_or_is_signed_out_sent_nothing() {
-        assert!(!Failure::Start(io::ErrorKind::NotFound.into()).sent());
-        assert!(!Failure::SignedOut(None).sent());
-        assert!(!Failure::SignedOut(Some("gh auth login".to_owned())).sent());
-        for failure in [
-            Failure::Wait(io::ErrorKind::Interrupted.into()),
-            Failure::Write(io::ErrorKind::BrokenPipe.into()),
-            Failure::Silent,
-            Failure::Failed("HTTP 502".to_owned()),
-            Failure::Timeout,
-        ] {
-            assert!(failure.sent(), "{failure}");
         }
     }
 

@@ -1,0 +1,818 @@
+//! A review of a pull request's exact head: the commits it covers, the standards it applies,
+//! what the reviewer found, and the `review` status that follows.
+
+/// What a review needs from GitHub, the reviewing client and the checkout.
+pub mod ports;
+/// The review itself, from `pending` to its result.
+pub mod service;
+
+use std::{fmt, path::Path};
+
+use strum::Display;
+use thiserror::Error;
+
+use super::{
+    client::{Client, Effort},
+    forge::Oid,
+    lane::Lane,
+    plugin::{self, NameError, Revision},
+    standards::Conventions,
+};
+
+/// A pull request's whole change: its merge base with the base branch, and its head.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Candidate {
+    merge_base: Oid,
+    head: Oid,
+}
+
+impl Candidate {
+    /// The change from `merge_base` to `head`.
+    pub fn new(merge_base: Oid, head: Oid) -> Self {
+        Self { merge_base, head }
+    }
+
+    /// The commit the pull request left its base branch at.
+    pub fn merge_base(&self) -> &Oid {
+        &self.merge_base
+    }
+
+    /// The commit reviewed, which the status is set on.
+    pub fn head(&self) -> &Oid {
+        &self.head
+    }
+
+    /// `<merge base>..<head>`, as Git takes a range.
+    pub fn range(&self) -> String {
+        format!("{}..{}", self.merge_base.as_str(), self.head.as_str())
+    }
+
+    /// The range with seven-character IDs, for one-line messages.
+    pub fn short_range(&self) -> String {
+        format!(
+            "{}..{}",
+            &self.merge_base.as_str()[..7],
+            &self.head.as_str()[..7]
+        )
+    }
+}
+
+/// What a finding is, which decides whether it blocks the merge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Display)]
+#[strum(serialize_all = "lowercase")]
+pub enum Kind {
+    /// A correctness, security or data defect.
+    Defect,
+    /// A convention the change breaks.
+    Standards,
+    /// Anything else.
+    Preference,
+}
+
+impl Kind {
+    /// Whether a finding of this kind fails the review.
+    pub fn blocks(self) -> bool {
+        matches!(self, Self::Defect | Self::Standards)
+    }
+}
+
+/// How serious a finding is. It is shown, and never decides the status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Display)]
+#[strum(serialize_all = "UPPERCASE")]
+pub enum Severity {
+    /// Likely to cause loss or a security failure.
+    Critical,
+    /// Likely to cause a correctness or security failure.
+    High,
+    /// A real defect with a limited effect.
+    Medium,
+    /// A small defect or a minor departure.
+    Low,
+}
+
+/// Where a finding is: a file, and a line when the reviewer gave one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Location {
+    file: String,
+    line: Option<u32>,
+}
+
+impl Location {
+    /// `file`, as the reviewer named it, and its `line`.
+    pub fn new(file: String, line: Option<u32>) -> Self {
+        Self { file, line }
+    }
+}
+
+impl fmt::Display for Location {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.line {
+            Some(line) => write!(f, "{}:{line}", self.file),
+            None => f.write_str(&self.file),
+        }
+    }
+}
+
+/// One thing the reviewer found.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Finding {
+    location: Location,
+    kind: Kind,
+    severity: Severity,
+    convention: Option<String>,
+    summary: String,
+    consequence: String,
+    native: Option<u32>,
+}
+
+impl Finding {
+    /// A finding at `location`. `convention` names the rule a standards finding breaks, and
+    /// `native` the built-in reviewer's finding it keeps, counting from 0.
+    pub fn new(
+        location: Location,
+        kind: Kind,
+        severity: Severity,
+        convention: Option<String>,
+        summary: String,
+        consequence: String,
+        native: Option<u32>,
+    ) -> Self {
+        Self {
+            location,
+            kind,
+            severity,
+            convention,
+            summary,
+            consequence,
+            native,
+        }
+    }
+
+    /// Where it is.
+    pub fn location(&self) -> &Location {
+        &self.location
+    }
+
+    /// What it is.
+    pub fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    /// How serious it is.
+    pub fn severity(&self) -> Severity {
+        self.severity
+    }
+
+    /// The convention it breaks, as `<plugin>:<name>`.
+    pub fn convention(&self) -> Option<&str> {
+        self.convention.as_deref()
+    }
+
+    /// What is wrong.
+    pub fn summary(&self) -> &str {
+        &self.summary
+    }
+
+    /// What follows from it.
+    pub fn consequence(&self) -> &str {
+        &self.consequence
+    }
+    /// The built-in reviewer's finding it keeps, counting from 0.
+    pub fn native(&self) -> Option<u32> {
+        self.native
+    }
+}
+
+/// A built-in reviewer's finding the second pass dropped, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Dismissal {
+    native: u32,
+    reason: String,
+}
+
+impl Dismissal {
+    /// The built-in finding `native`, counting from 0, dropped for `reason`.
+    pub fn new(native: u32, reason: String) -> Self {
+        Self { native, reason }
+    }
+
+    /// The built-in finding, counting from 0.
+    pub fn native(&self) -> u32 {
+        self.native
+    }
+
+    /// Why it was dropped.
+    pub fn reason(&self) -> &str {
+        &self.reason
+    }
+}
+
+/// Everything the second pass returned.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Findings {
+    kept: Vec<Finding>,
+    dismissed: Vec<Dismissal>,
+    gaps: Vec<String>,
+}
+
+impl Findings {
+    /// The findings, the dismissed built-in findings, and what the reviewer couldn't check.
+    pub fn new(findings: Vec<Finding>, dismissed: Vec<Dismissal>, gaps: Vec<String>) -> Self {
+        Self {
+            kept: findings,
+            dismissed,
+            gaps,
+        }
+    }
+
+    /// The findings that fail the review.
+    pub fn blocking(&self) -> impl Iterator<Item = &Finding> {
+        self.kept.iter().filter(|finding| finding.kind.blocks())
+    }
+
+    /// The findings that don't.
+    pub fn others(&self) -> impl Iterator<Item = &Finding> {
+        self.kept.iter().filter(|finding| !finding.kind.blocks())
+    }
+
+    /// The built-in findings the second pass dropped.
+    pub fn dismissed(&self) -> &[Dismissal] {
+        &self.dismissed
+    }
+
+    /// What the reviewer couldn't check.
+    pub fn gaps(&self) -> &[String] {
+        &self.gaps
+    }
+
+    /// `failure` when any finding blocks, otherwise `success`.
+    pub fn status(&self) -> Status {
+        if self.blocking().next().is_some() {
+            Status::Failure
+        } else {
+            Status::Success
+        }
+    }
+}
+
+/// A commit status's state, as GitHub names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Display)]
+#[strum(serialize_all = "lowercase")]
+pub enum Status {
+    /// The review is running.
+    Pending,
+    /// Nothing blocks the merge.
+    Success,
+    /// A finding blocks the merge.
+    Failure,
+    /// The review didn't finish, which blocks the merge too.
+    Error,
+}
+
+impl Status {
+    /// The exit code of `tj review` for a review that ended here. A review left `pending`
+    /// didn't finish.
+    pub fn exit_code(self) -> u8 {
+        match self {
+            Self::Success => 0,
+            Self::Failure => 1,
+            Self::Pending | Self::Error => 2,
+        }
+    }
+}
+
+/// A plugin's skill, written `<plugin>:<skill>`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Skill {
+    plugin: plugin::Name,
+    name: String,
+}
+
+/// The text names no plugin's skill.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum SkillError {
+    /// It isn't `<plugin>:<skill>`, with a skill of lowercase letters, digits and `-`.
+    #[error("{text:?} names no skill: write it as <plugin>:<skill>, such as dev:review")]
+    Form {
+        /// The refused text.
+        text: String,
+    },
+    /// The plugin's part names no plugin.
+    #[error("{text:?} names no skill")]
+    Plugin {
+        /// The refused text.
+        text: String,
+        /// Why its plugin's part is refused.
+        #[source]
+        source: NameError,
+    },
+}
+
+impl Skill {
+    /// Accept `<plugin>:<skill>`, such as `dev:review`.
+    pub fn parse(text: &str) -> Result<Self, SkillError> {
+        let form = || SkillError::Form {
+            text: text.to_owned(),
+        };
+        let (plugin, name) = text.split_once(':').ok_or_else(form)?;
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        {
+            return Err(form());
+        }
+        let plugin = plugin::Name::parse(plugin).map_err(|source| SkillError::Plugin {
+            text: text.to_owned(),
+            source,
+        })?;
+        Ok(Self {
+            plugin,
+            name: name.to_owned(),
+        })
+    }
+
+    /// The plugin that holds it.
+    pub fn plugin(&self) -> &plugin::Name {
+        &self.plugin
+    }
+
+    /// Its folder's name in the plugin.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl fmt::Display for Skill {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}", self.plugin, self.name)
+    }
+}
+
+/// The paths a pull request changes.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Change {
+    paths: Vec<String>,
+}
+
+impl Change {
+    /// Every path the change touches, a rename's old path and its new one included.
+    pub fn new(paths: Vec<String>) -> Self {
+        Self { paths }
+    }
+
+    /// Whether every path is a Markdown file.
+    pub fn is_documentation(&self) -> bool {
+        !self.paths.is_empty()
+            && self.paths.iter().all(|path| {
+                Path::new(path)
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+            })
+    }
+}
+
+/// The review procedures a repository names: one for every pull request, and one for a
+/// change of documentation only.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct Procedures {
+    review: Option<Skill>,
+    documents: Option<Skill>,
+}
+
+impl Procedures {
+    /// `review` for every pull request, and `documents` for documentation alone.
+    pub fn new(review: Option<Skill>, documents: Option<Skill>) -> Self {
+        Self { review, documents }
+    }
+
+    /// The procedure `change` gets: `documents` for documentation when it is named, otherwise
+    /// `review`.
+    pub fn for_change(&self, change: &Change) -> Option<&Skill> {
+        if change.is_documentation() {
+            self.documents.as_ref().or(self.review.as_ref())
+        } else {
+            self.review.as_ref()
+        }
+    }
+}
+
+/// A review procedure: a task skill and the text the second pass follows.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Procedure {
+    skill: Skill,
+    text: String,
+}
+
+impl Procedure {
+    /// `skill`'s `text`, without its frontmatter.
+    pub fn new(skill: Skill, text: String) -> Self {
+        Self { skill, text }
+    }
+
+    /// The skill it is.
+    pub fn skill(&self) -> &Skill {
+        &self.skill
+    }
+}
+
+/// What the review applies: the selected plugins at their pins, their conventions and the
+/// procedure.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Standards {
+    revisions: Vec<Revision>,
+    conventions: Conventions,
+    procedure: Option<Procedure>,
+}
+
+impl Standards {
+    /// The `revisions` whose `conventions` apply, and the `procedure` the second pass follows.
+    pub fn new(
+        revisions: Vec<Revision>,
+        conventions: Conventions,
+        procedure: Option<Procedure>,
+    ) -> Self {
+        Self {
+            revisions,
+            conventions,
+            procedure,
+        }
+    }
+
+    /// The plugins applied, each at its pin.
+    pub fn revisions(&self) -> &[Revision] {
+        &self.revisions
+    }
+
+    /// The procedure the second pass follows.
+    pub fn procedure(&self) -> Option<&Procedure> {
+        self.procedure.as_ref()
+    }
+}
+
+/// Who reviews: the client, the lane, and the model and effort the lane gives.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Reviewer {
+    client: Client,
+    lane: Lane,
+    model: String,
+    effort: Effort,
+}
+
+impl Reviewer {
+    /// `client` running `model` at `effort`, which `lane` gives it.
+    pub fn new(client: Client, lane: Lane, model: String, effort: Effort) -> Self {
+        Self {
+            client,
+            lane,
+            model,
+            effort,
+        }
+    }
+
+    /// The client.
+    pub fn client(&self) -> Client {
+        self.client
+    }
+
+    /// The lane.
+    pub fn lane(&self) -> Lane {
+        self.lane
+    }
+
+    /// The model, as the client names it.
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
+    /// The effort.
+    pub fn effort(&self) -> &Effort {
+        &self.effort
+    }
+}
+
+/// How a review ended: what it found, or why it didn't finish.
+#[derive(Debug, Clone, Copy)]
+pub enum Outcome<'a> {
+    /// Both passes ran and returned `findings`; the built-in reviewer said `native`.
+    Reviewed {
+        /// What the second pass returned.
+        findings: &'a Findings,
+        /// The built-in reviewer's output.
+        native: &'a str,
+    },
+    /// A pass gave no usable result.
+    Incomplete(&'a ports::PassError),
+}
+
+/// A finished review, as TJ reports it on the pull request.
+#[derive(Debug, Clone, Copy)]
+pub struct Report<'a> {
+    candidate: &'a Candidate,
+    reviewer: &'a Reviewer,
+    standards: &'a Standards,
+    outcome: Outcome<'a>,
+}
+
+impl<'a> Report<'a> {
+    /// `reviewer`'s review of `candidate` with `standards`, ending in `outcome`.
+    pub fn new(
+        candidate: &'a Candidate,
+        reviewer: &'a Reviewer,
+        standards: &'a Standards,
+        outcome: Outcome<'a>,
+    ) -> Self {
+        Self {
+            candidate,
+            reviewer,
+            standards,
+            outcome,
+        }
+    }
+
+    /// The change reviewed.
+    pub fn candidate(&self) -> &'a Candidate {
+        self.candidate
+    }
+
+    /// Who reviewed.
+    pub fn reviewer(&self) -> &'a Reviewer {
+        self.reviewer
+    }
+
+    /// What was applied.
+    pub fn standards(&self) -> &'a Standards {
+        self.standards
+    }
+
+    /// How it ended.
+    pub fn outcome(&self) -> Outcome<'a> {
+        self.outcome
+    }
+
+    /// The status it sets: the findings' verdict, or `error` when a pass failed.
+    pub fn status(&self) -> Status {
+        match self.outcome {
+            Outcome::Reviewed { findings, .. } => findings.status(),
+            Outcome::Incomplete(_) => Status::Error,
+        }
+    }
+}
+
+/// The verdict on one line, as the status and the command show it.
+impl fmt::Display for Report<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let range = self.candidate.short_range();
+        match self.outcome {
+            Outcome::Incomplete(reason) => write!(f, "Review did not finish: {reason}"),
+            Outcome::Reviewed { findings, .. } => {
+                let blocking = findings.blocking().count();
+                if blocking == 0 {
+                    return write!(f, "No blocking findings in {range}");
+                }
+                let defects = findings
+                    .blocking()
+                    .filter(|finding| finding.kind == Kind::Defect)
+                    .count();
+                write!(
+                    f,
+                    "{} in {range}: {}, {}",
+                    counted(blocking, "blocking finding"),
+                    counted(defects, "defect"),
+                    counted(blocking - defects, "standards finding")
+                )
+            }
+        }
+    }
+}
+
+/// `number` of `noun`, in the plural unless it is one.
+fn counted(number: usize, noun: &str) -> String {
+    if number == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{number} {noun}s")
+    }
+}
+
+/// The second pass's instructions: the range, the built-in reviewer's output, the conventions
+/// and the procedure.
+#[derive(Debug, Clone, Copy)]
+pub struct Brief<'a> {
+    candidate: &'a Candidate,
+    native: &'a str,
+    standards: &'a Standards,
+}
+
+impl<'a> Brief<'a> {
+    /// The instructions to check `candidate` after the built-in reviewer said `native`.
+    pub fn new(candidate: &'a Candidate, native: &'a str, standards: &'a Standards) -> Self {
+        Self {
+            candidate,
+            native,
+            standards,
+        }
+    }
+}
+
+impl fmt::Display for Brief<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "TJ is reviewing the whole change {} in this checkout, which is detached at the \
+             head. Keep the review read-only.\n\n\
+             TJ has already run the client's built-in reviewer on that range and resolved the \
+             conventions the repository selects. Don't run either again. The built-in \
+             reviewer's output follows, and its findings count from 0 in the order given.\n\n\
+             <native-review>\n{}\n</native-review>",
+            self.candidate.range(),
+            self.native.trim()
+        )?;
+        let conventions = self.standards.conventions.to_string();
+        if !conventions.is_empty() {
+            write!(
+                f,
+                "\n\nThe repository selects these conventions.\n\n{}",
+                conventions.trim_end()
+            )?;
+        }
+        if let Some(procedure) = &self.standards.procedure {
+            let name = &procedure.skill;
+            write!(
+                f,
+                "\n\nFollow the repository's review procedure, {name}, for everything except \
+                 running the built-in reviewer and resolving conventions, which TJ did.\n\n\
+                 <procedure name=\"{name}\">\n{}\n</procedure>",
+                procedure.text.trim()
+            )?;
+        }
+        f.write_str(
+            "\n\nVerify each built-in finding against the code, and apply each convention to \
+             the changed behaviour. Return every finding that remains. Give each a kind: \
+             \"defect\" for a correctness, security or data defect, \"standards\" for a \
+             convention the change breaks, naming it, and \"preference\" for anything else. \
+             Rate its severity CRITICAL, HIGH, MEDIUM or LOW. Set \"native\" to the built-in \
+             finding it keeps, or null. List each built-in finding you drop in \"dismissed\", \
+             with the reason, and anything you could not check in \"gaps\".",
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{plugin::Pin, standards::Convention};
+
+    const BASE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    fn candidate() -> Candidate {
+        Candidate::new(Oid::parse(BASE).unwrap(), Oid::parse(HEAD).unwrap())
+    }
+
+    fn finding(kind: Kind) -> Finding {
+        Finding::new(
+            Location::new("app.rs".to_owned(), Some(3)),
+            kind,
+            Severity::Low,
+            None,
+            "x".to_owned(),
+            "y".to_owned(),
+            None,
+        )
+    }
+
+    #[test]
+    fn a_candidate_names_its_whole_range() {
+        assert_eq!(candidate().range(), format!("{BASE}..{HEAD}"));
+        assert_eq!(candidate().short_range(), "aaaaaaa..bbbbbbb");
+    }
+
+    #[test]
+    fn defects_and_standards_findings_block_and_preferences_do_not() {
+        for (kind, status) in [
+            (Kind::Defect, Status::Failure),
+            (Kind::Standards, Status::Failure),
+            (Kind::Preference, Status::Success),
+        ] {
+            let findings = Findings::new(vec![finding(kind)], Vec::new(), Vec::new());
+            assert_eq!(findings.status(), status, "{kind}");
+        }
+        assert_eq!(
+            Findings::new(Vec::new(), Vec::new(), Vec::new()).status(),
+            Status::Success
+        );
+    }
+
+    #[test]
+    fn the_verdict_counts_blocking_findings_by_kind() {
+        let candidate = candidate();
+        let reviewer = Reviewer::new(
+            Client::Claude,
+            Lane::L4,
+            "sonnet".to_owned(),
+            Effort::new("high".to_owned()).unwrap(),
+        );
+        let standards = Standards::new(Vec::new(), Conventions::new([]), None);
+        let line = |findings: &Findings| {
+            Report::new(
+                &candidate,
+                &reviewer,
+                &standards,
+                Outcome::Reviewed {
+                    findings,
+                    native: "",
+                },
+            )
+            .to_string()
+        };
+        let one = Findings::new(vec![finding(Kind::Defect)], Vec::new(), Vec::new());
+        assert_eq!(
+            line(&one),
+            "1 blocking finding in aaaaaaa..bbbbbbb: 1 defect, 0 standards findings"
+        );
+        let none = Findings::new(vec![finding(Kind::Preference)], Vec::new(), Vec::new());
+        assert_eq!(line(&none), "No blocking findings in aaaaaaa..bbbbbbb");
+        let failed = ports::PassError::Interrupted;
+        let report = Report::new(
+            &candidate,
+            &reviewer,
+            &standards,
+            Outcome::Incomplete(&failed),
+        );
+        assert_eq!(report.status(), Status::Error);
+        assert_eq!(
+            report.to_string(),
+            "Review did not finish: the review was interrupted"
+        );
+    }
+
+    #[test]
+    fn each_final_status_has_its_exit_code() {
+        assert_eq!(Status::Success.exit_code(), 0);
+        assert_eq!(Status::Failure.exit_code(), 1);
+        assert_eq!(Status::Error.exit_code(), 2);
+    }
+
+    #[test]
+    fn a_skill_is_a_plugin_and_a_skill_name() {
+        let skill = Skill::parse("dev:review").unwrap();
+        assert_eq!(skill.plugin().as_str(), "dev");
+        assert_eq!(skill.name(), "review");
+        assert_eq!(skill.to_string(), "dev:review");
+        for text in ["review", "dev:", ":review", "dev:Review", "dev:a/b"] {
+            assert!(Skill::parse(text).is_err(), "{text}");
+        }
+        assert!(matches!(
+            Skill::parse("Dev:review"),
+            Err(SkillError::Plugin { .. })
+        ));
+    }
+
+    #[test]
+    fn documentation_gets_its_own_procedure_and_falls_back_to_review() {
+        let review = Skill::parse("dev:review").unwrap();
+        let documents = Skill::parse("documentation:review").unwrap();
+        let docs = Change::new(vec!["a.md".to_owned(), "b/c.md".to_owned()]);
+        let code = Change::new(vec!["a.md".to_owned(), "b.rs".to_owned()]);
+        let both = Procedures::new(Some(review.clone()), Some(documents.clone()));
+        assert_eq!(both.for_change(&docs), Some(&documents));
+        assert_eq!(both.for_change(&code), Some(&review));
+        let only = Procedures::new(Some(review.clone()), None);
+        assert_eq!(only.for_change(&docs), Some(&review));
+        assert_eq!(Procedures::default().for_change(&code), None);
+        assert!(!Change::new(Vec::new()).is_documentation());
+    }
+
+    #[test]
+    fn the_brief_holds_the_range_native_output_conventions_and_procedure() {
+        let dev = plugin::Name::parse("dev").unwrap();
+        let standards = Standards::new(
+            vec![Revision::new(dev.clone(), Pin::parse(HEAD).unwrap())],
+            Conventions::new([Convention::new(
+                dev,
+                "review-findings".to_owned(),
+                "Rate.".to_owned(),
+            )]),
+            Some(Procedure::new(
+                Skill::parse("dev:review").unwrap(),
+                "Steps.\n".to_owned(),
+            )),
+        );
+        let candidate = candidate();
+        let text = Brief::new(&candidate, " [P1] wrong \n", &standards).to_string();
+        assert!(text.contains(&candidate.range()));
+        assert!(text.contains("<native-review>\n[P1] wrong\n</native-review>"));
+        assert!(text.contains("<convention name=\"dev:review-findings\">\nRate.\n</convention>"));
+        assert!(text.contains("<procedure name=\"dev:review\">\nSteps.\n</procedure>"));
+    }
+
+    #[test]
+    fn a_brief_without_standards_has_no_conventions_or_procedure() {
+        let standards = Standards::new(Vec::new(), Conventions::new([]), None);
+        let candidate = candidate();
+        let text = Brief::new(&candidate, "No issues.", &standards).to_string();
+        assert!(!text.contains("<convention"));
+        assert!(!text.contains("<procedure"));
+    }
+}

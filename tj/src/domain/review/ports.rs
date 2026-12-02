@@ -1,0 +1,102 @@
+use std::{error::Error, time::Duration};
+
+use thiserror::Error;
+
+use super::{Candidate, Findings, Report, Reviewer};
+
+/// What an adapter met, kept as an error's source so its own explanation survives.
+pub type Cause = Box<dyn Error + Send + Sync>;
+
+/// Why a pass gave no result TJ can trust. Each one ends the review with `error`.
+#[derive(Debug, Error)]
+pub enum PassError {
+    /// The client could not be started.
+    #[error("could not start {program}")]
+    Start {
+        /// The client's program.
+        program: String,
+        /// Why.
+        #[source]
+        source: Cause,
+    },
+    /// The client failed, saying `said`.
+    #[error("{program} failed ({status}): {said}")]
+    Failed {
+        /// The client's program.
+        program: String,
+        /// How it ended, such as `exit status: 1`.
+        status: String,
+        /// The last line it printed about the failure.
+        said: String,
+    },
+    /// The pass ran past its deadline and was stopped, with everything it started.
+    #[error("{program} did not finish within {} seconds", .limit.as_secs())]
+    Timeout {
+        /// The client's program.
+        program: String,
+        /// The deadline.
+        limit: Duration,
+    },
+    /// The user pressed Ctrl-C, and the pass was stopped.
+    #[error("the review was interrupted")]
+    Interrupted,
+    /// The client's output isn't what the pass asked for.
+    #[error("the reviewer returned unreadable {what}: {detail}")]
+    Unreadable {
+        /// What it returned, such as `findings`.
+        what: &'static str,
+        /// What is wrong with it.
+        detail: String,
+    },
+    /// The checkout moved or has changes after the pass.
+    #[error("the reviewer changed the checkout, so its result can't be trusted")]
+    Changed,
+    /// The checkout could not be checked after the pass.
+    #[error("could not check the checkout")]
+    Checkout(#[source] Cause),
+}
+
+/// The two passes of one client.
+pub trait Passes {
+    /// The client's built-in review of the whole of `candidate`, as the text it ends with.
+    fn native(&self, candidate: &Candidate) -> Result<String, PassError>;
+
+    /// The second pass, following `brief`, as findings in TJ's schema.
+    fn judge(&self, brief: &str) -> Result<Findings, PassError>;
+}
+
+/// The checkout the passes run in.
+pub trait Checkout {
+    /// Fail unless the checkout is still at the head, with nothing changed or added.
+    fn require_unchanged(&self) -> Result<(), PassError>;
+}
+
+/// GitHub could not do what the review asked.
+#[derive(Debug, Error)]
+#[error("GitHub could not {action}")]
+pub struct ForgeError {
+    action: &'static str,
+    #[source]
+    source: Cause,
+}
+
+impl ForgeError {
+    /// GitHub could not do `action`, such as `set the review status`, because of `source`.
+    pub fn new(action: &'static str, source: Cause) -> Self {
+        Self { action, source }
+    }
+}
+
+/// The pull request on GitHub: its `review` status and TJ's comment.
+pub trait Forge {
+    /// Set `pending` on the head, saying who is reviewing.
+    fn start(&self, candidate: &Candidate, reviewer: &Reviewer) -> Result<(), ForgeError>;
+
+    /// Post the report as one comment, then set its status on the head, linked to the
+    /// comment. Returns the comment's address.
+    fn finish(&self, report: &Report<'_>) -> Result<String, ForgeError>;
+
+    /// Set `error` on the head without a comment, saying `reason`, after a failure that
+    /// left the review unreported.
+    fn abandon(&self, candidate: &Candidate, reason: &str) -> Result<(), ForgeError>;
+}

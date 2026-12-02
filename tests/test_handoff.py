@@ -4,6 +4,7 @@ import json
 import sqlite3
 import subprocess
 import sys
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -25,6 +26,7 @@ from tjentic.terminal import Kitty
 from tjentic.workflows.handoff import dispatch, handoff, offer, transfer
 from tjentic.workflows.lanes import Lane, LaneChoice
 from tjentic.workflows.recipient import run as run_recipient
+from tjentic.workflows.runner import bind_worktree
 from tjentic.workflows.store import database, find_item, item
 
 SENDER = "019a0000-0000-7000-8000-000000000001"
@@ -73,6 +75,7 @@ def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
         to=None,
         lane=Lane.L3,
         reason="Inspect parser.",
+        successor=False,
     )
 
     async def run() -> None:
@@ -370,6 +373,7 @@ def test_retry_after_a_failed_first_launch_uses_the_lane_recorded_with_the_offer
         to=None,
         lane=Lane.L4,
         reason="Agreed design.",
+        successor=False,
     )
 
     async def run(args: argparse.Namespace) -> int:
@@ -420,3 +424,130 @@ def test_retry_after_a_failed_first_launch_uses_the_lane_recorded_with_the_offer
     other = argparse.Namespace(**{**vars(new), "lane": Lane.L1})
     with pytest.raises(TjenticError, match="different assignment, lane or reason"):
         asyncio.run(run(other))
+
+
+def _session_handoff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, Path, Callable[[argparse.Namespace], int]]:
+    """A repository, TJ's state and a `tj handoff` run from session SENDER, whose
+    recipient tab fails to open, so a run ends at that boundary."""
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    monkeypatch.chdir(repo)
+    config = tmp_path / "lanes.toml"
+    config.write_text(
+        "".join(f'[codex.L{i}]\neffort="low"\n' for i in range(1, 7)), encoding="utf-8"
+    )
+    state = tmp_path / "state"
+    host = AsyncMock(spec=Codex)
+    host.find.return_value = Session(
+        UUID(SENDER), repo, "", datetime(2026, 1, 1, tzinfo=UTC)
+    )
+    host.create.return_value = OpenedSession(
+        Session(RECEIVER, repo, "", datetime(2026, 1, 1, tzinfo=UTC)),
+        ModelSettings("gpt-6.2-sol", "low"),
+    )
+    host.transcript.return_value = tmp_path / "codex.jsonl"
+    host.terminal_launch.return_value = TerminalLaunch(
+        ("resume", str(RECEIVER)), ModelSettings("gpt-6.2-sol", "low")
+    )
+    connection = MagicMock()
+    connection.return_value.__aenter__.return_value = host
+    for module in ("workflows.handoff", "workflows.runner", "sessions.codex"):
+        monkeypatch.setattr(f"tjentic.{module}.connect", connection)
+    terminal = MagicMock(spec=Kitty)
+    terminal.open_tab.side_effect = TjenticError("Kitty launch failed.")
+
+    def run(args: argparse.Namespace) -> int:
+        return asyncio.run(
+            handoff(
+                args,
+                ["codex"],
+                state,
+                SENDER,
+                config,
+                terminal,
+                None,
+                Host.CODEX,
+                environment={},
+            )
+        )
+
+    return repo, state, run
+
+
+def _handoff_args(name: str, *, successor: bool) -> argparse.Namespace:
+    return argparse.Namespace(
+        item=name,
+        next=name,
+        accept=None,
+        retry=None,
+        cancel=None,
+        to=None,
+        lane=Lane.L1,
+        reason="Consequential design.",
+        successor=successor,
+    )
+
+
+# asyncio uses a local socket pair to wake its event loop.
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_session_may_not_hand_off_an_item_it_owns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 2 December 2026: a session that owned tjentic#150 handed the same design work
+    # to a new tab and carried on with other work, leaving two tabs on one item.
+    repo, state, run = _session_handoff(tmp_path, monkeypatch)
+    name = "https://github.com/tjentic/tjentic/issues/150"
+    with database(state) as db:
+        bind_worktree(db, name, repo, thread=SENDER, host=Host.CODEX)
+
+    with pytest.raises(TjenticError, match=r"already owns .*--successor"):
+        run(_handoff_args(name, successor=False))
+
+    with database(state) as db:
+        owned = find_item(db, repo, name)
+        assert owned is not None
+        assert owned["thread"] == SENDER
+        assert db.execute("SELECT COUNT(*) FROM transfers").fetchone()[0] == 0
+
+
+# asyncio uses a local socket pair to wake its event loop.
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_successor_handoff_tells_the_sender_to_stop(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    repo, state, run = _session_handoff(tmp_path, monkeypatch)
+    name = "https://github.com/tjentic/tjentic/issues/150"
+    with database(state) as db:
+        bind_worktree(db, name, repo, thread=SENDER, host=Host.CODEX)
+
+    with pytest.raises(TjenticError, match="Kitty launch failed"):
+        run(_handoff_args(name, successor=True))
+
+    assert "this session no longer owns it: stop working" in capsys.readouterr().err
+    with database(state) as db:
+        offered = db.execute("SELECT * FROM transfers").fetchone()
+        assert (offered["sender"], offered["state"]) == (SENDER, "offered")
+
+
+# asyncio uses a local socket pair to wake its event loop.
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_session_reruns_its_handoff_of_a_new_task_after_a_failed_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The sender owns a new task until the recipient accepts it.
+    repo, state, run = _session_handoff(tmp_path, monkeypatch)
+    args = _handoff_args("Review the parser change", successor=False)
+
+    for _ in range(2):
+        with pytest.raises(TjenticError, match="Kitty launch failed"):
+            run(args)
+
+    with database(state) as db:
+        assert db.execute("SELECT COUNT(*) FROM transfers").fetchone()[0] == 1
+        task = find_item(db, repo, args.item)
+        assert task is not None
+        assert task["thread"] == SENDER

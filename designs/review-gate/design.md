@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed, 2 Dec 2026 |
+| Status | Accepted by Tommy, 2 Dec 2026, with the four questions in [section 9](#9-decided-by-tommy) decided |
 | Level | Full: it changes what every agent may merge in every tjentic repository (B5) |
 | Requirements | [#187](https://github.com/tjentic/tjentic/issues/187), approved by Tommy on 2 Dec 2026. This page links them and doesn't repeat them. |
 | Item | [#187](https://github.com/tjentic/tjentic/issues/187) |
@@ -13,10 +13,10 @@
 ### In 30 seconds
 
 - `tj review <PR>` fetches the pull request's head and its merge base with the base branch, and checks the head out, detached, in a new linked worktree that it removes afterwards. The reviewer never runs in your folder.
-- It runs two headless passes of the client you work in, on lane L4. The client's built-in reviewer goes first. Then a second pass applies the repository's selected conventions and returns the findings as JSON in a fixed schema.
+- It runs two headless passes of the client you work in, on lane L4. The client's built-in reviewer goes first. Then a second pass applies the repository's selected conventions, and any review procedure its `.tjentic/config.toml` names, such as `review = "dev:review"`. It returns the findings as JSON in a fixed schema.
 - TJ posts one comment naming the head and the range, then sets the `review` commit status on that head. The status is `success` only when no finding is rated a defect or a standards violation. A crash, a timeout or unreadable output sets `error`, which blocks the merge just like `failure`.
 - Every public tjentic repository's `main` ruleset requires `review`. The Renovate app (ID 2740) bypasses it for pull requests, and Renovate then automerges only its pin group. The rulesets change only once `tj review` is released.
-- Two decisions are Tommy's: how a repository chooses its review procedure ([open question 1](#9-open-questions)), and what stops an agent from setting `review` itself, since it uses your `gh` login ([open question 2](#9-open-questions)).
+- The limit until TJ has its own GitHub App: the gate stops mistakes, not forgery. TJ sets `review` with your `gh` login, which an agent's shell also holds. The App is the [next step](#7-delivery).
 
 ---
 
@@ -26,7 +26,7 @@
 | --- | --- | --- |
 | `tj review`: the range, the checkout, the selection and conventions at the head, both reviewer passes, the verdict, the comment and the status | Marking pull requests ready, TJ's merge tool and `tj approve`, which belong to [core step 3](../core.md#63-step-3-codex-driver-and-relay) | `gh` as you: the pull request, its comments and commit statuses |
 | The required `review` status and the Renovate bypass in each public repository's `main` ruleset, and the "Rulesets hold" check that keeps them there | `tjshell` and `voice`, which are private and can't have rulesets on the free plan (403, 2 Dec 2026) | `git`, to fetch from the repository's canonical URL |
-| Renovate automerging only its pin group | Changing what `dev:review` or `dev:review-findings` say; [open question 3](#9-open-questions) lists where they disagree with the requirements | `claude -p` and `codex exec` |
+| Renovate automerging only its pin group | Changing what `dev:review` and `dev:review-findings` say, a dev-standards pull request after this one is built ([decision 3](#9-decided-by-tommy)) | `claude -p` and `codex exec` |
 | | Reviewing again only what changed since the last review: [requirement 1](https://github.com/tjentic/tjentic/issues/187) rules that out | The plugin copies `tj plugins update` installs, checked against the marketplace's pins |
 
 ---
@@ -70,6 +70,7 @@ sequenceDiagram
 - **Model and effort.** A review is ordinary review: lane L4, fixed, with no flag to change it. TJ maps L4 as `tj handoff` does in [`lanes.py`](../../src/tjentic/workflows/lanes.py): Claude Sonnet at `high`, and Codex's `terra` family at your `lanes.toml` effort, resolved to its newest release. The agent never picks a model.
 - **Project instructions, not your profile.** Claude loads only the project's settings and the `CLAUDE.md` files at the head. Without `project`, it dropped the project's `CLAUDE.md`. With it, a `SessionStart` hook in the head's `.claude/settings.json` ran, until `disableAllHooks` stopped it (both tested 2 Dec 2026). Codex ignores your `config.toml` but still reads `AGENTS.md` and your sign-in.
 - **No real TJ state.** TJ starts each pass with the parent session's identity variables removed, as `Host.child_environment` does. `XDG_STATE_HOME` (`LOCALAPPDATA` on Windows) points at the review's own folder, so a `tj` the reviewer runs finds no database. The client keeps no transcript.
+- **The command block.** A Claude session that `tj claude` launches refuses `gh api` calls on commit statuses, through `--disallowedTools 'Bash(gh api *statuses*)'`. In a test on 2 Dec 2026 that rule refused the call and still allowed other `gh api` calls. Codex has no rule that matches a command's arguments, and the [plan](../../plans/migration/PLAN.md) records that gap.
 - **Standard input.** Each pass gets its prompt as an argument or on standard input, which is then closed. A `codex exec` left with an open standard input waited for it and never finished (2 Dec 2026).
 - **Deadline.** Each pass gets 30 minutes. At the deadline TJ kills the pass's process group, and the review is `error`.
 
@@ -85,7 +86,16 @@ TJ resolves the selection with the Python launcher's existing code, not the dev 
 
 From each selected plugin's checked copy, TJ reads every `skills/conventions/*/SKILL.md`, drops the frontmatter by step 2c's line rule, and tags each as `<convention name="<plugin>:<name>">`, as step 2c does. A copy that's missing, behind its pin or unreadable makes TJ refuse before it sets any status, and the message names `tj plugins update --host <client>`.
 
-The procedure is the task skill that pass 2 follows, such as `dev:review`. TJ reads its `SKILL.md` from the same checked copy and puts it in pass 2's prompt. It says that TJ has already run the native reviewer and resolved the conventions, so the reviewer must not run them again. A documentation-only change is one where every changed path ends in `.md`. How a repository chooses its procedure is [open question 1](#9-open-questions). Until Tommy decides, the build follows [requirement 2](https://github.com/tjentic/tjentic/issues/187): `dev:review` where `dev` is selected, and `documentation:review` for a documentation-only change where `documentation` is.
+The procedure is the task skill that pass 2 follows, such as `dev:review`. TJ reads its `SKILL.md` from the same checked copy and puts it in pass 2's prompt. It says that TJ has already run the native reviewer and resolved the conventions, so the reviewer must not run them again. The repository chooses it in `.tjentic/config.toml`, which TJ reads at the base branch's head, so a pull request can't loosen its own review:
+
+```toml
+review = "dev:review"
+review-documents = "documentation:review"
+```
+
+- `review` names the procedure for every pull request. `review-documents` names the one for a documentation-only change, where every changed path ends in `.md`, and falls back to `review`.
+- Each value is `<plugin>:<skill>`. The plugin must be selected, and its copy must hold exactly one `skills/*/<skill>/SKILL.md`. Otherwise TJ refuses before it sets any status.
+- With neither line, pass 2 applies the selected conventions with TJ's own instructions and no procedure.
 
 Pass 2 always runs. In a repository with no selection, it only rates and structures pass 1's findings, so every repository gets the same schema and the same verdict rule.
 
@@ -148,7 +158,7 @@ Pass 2 returns this shape. It is TJ's, and the same for both clients. Codex's `-
 
 | Risk | What is done about it |
 | --- | --- |
-| An agent sets `review` itself with `gh api`, since it acts as you | Open: [open question 2](#9-open-questions). Until then the gate stops an agent that never reviewed, or reviewed the wrong folder, as happened on #184. It doesn't stop one that forges the status on purpose. |
+| An agent sets `review` itself with `gh api`, since it acts as you | Accepted until TJ's GitHub App ([decision 2](#9-decided-by-tommy)). The gate stops an agent that never reviewed, or reviewed the wrong folder, as happened on #184. It doesn't stop one that forges the status on purpose. Claude sessions that TJ launches refuse `gh api` calls on statuses; Codex has no such rule. |
 | The rulesets change before `tj review` is installed, and nothing can merge | [Running it](#6-running-it) changes them last, after the installed `tj review` has passed a pull request with each client |
 | Pin pull requests stop moving | The bypass, the preset change and the "Rulesets hold" check (2.6). The first pin pull request after the change is watched until it merges. |
 | GitHub's auto-merge doesn't honour the bypass | `marketplace` moves to Renovate's API merge first. Rollout step 5 checks that the first pin pull request merges unattended. |
@@ -188,7 +198,7 @@ Fail-closed cases, unit tests on both clients:
 
 1. Build `tj review` (step 1 below) and merge it once `tj review` has passed its own pull request with both clients. On this repository the status isn't required yet.
 2. Release: the merge reaches every installed `tj` through its [self-update](../self-update.md). Run the installed `tj review` on a disposable pull request with each client, and watch both a `success` and a `failure` reach GitHub.
-3. `renovate-config`: automerge only the pin group. `marketplace`: remove `platformAutomerge`. Both are ordinary pull requests.
+3. `renovate-config`: automerge only the pin group. `marketplace`: remove `platformAutomerge`. Each tjentic repository that selects `dev` adds `review = "dev:review"` to its `.tjentic/config.toml`. All are ordinary pull requests.
 4. Change the rulesets. `scripts/require_review.py` writes each repository's current ruleset to `~/.cache/tjentic/rulesets/<repo>.json`, then updates it with `gh api -X PUT` as Tommy, a repository admin.
 5. Merge the `verify_rulesets.py` change. Its check now passes, because step 4 is done.
 6. Check on a disposable pull request in this repository that `gh pr merge` is refused without `review`.
@@ -202,10 +212,12 @@ Rollback: `scripts/require_review.py --restore` writes back the saved rulesets, 
 
 | Step | Pull request | State |
 | --- | --- | --- |
-| This design | Draft, `Refs #187` | Proposed |
-| 1. `tj review`, its tests and `docs/workflows/README.md` | Not opened | Waits for this design |
-| 2. Renovate preset and `marketplace` | Not opened | After step 1 is released |
-| 3. `require_review.py`, `verify_rulesets.py` and the ruleset change | Not opened | After step 2 |
+| This design | [#189](https://github.com/tjentic/tjentic/pull/189), `Refs #187` | Accepted 2 Dec 2026 |
+| 1. `tj review`, the command block on statuses for Claude, the tests and `docs/workflows/README.md` | [#189](https://github.com/tjentic/tjentic/pull/189) | In progress |
+| 2. `dev:review` keeps only judgment, and a re-review covers the whole pull request | dev-standards, not opened | After step 1 is released |
+| 3. Renovate preset and `marketplace` | Not opened | After step 1 is released |
+| 4. `require_review.py`, `verify_rulesets.py` and the ruleset change | Not opened | After step 3 |
+| 5. TJ's own GitHub App sets `review` as a check run, and each ruleset pins it by `integration_id` | Not designed | Next, after step 4 |
 
 ---
 
@@ -216,14 +228,14 @@ The answers to the [Python design checklist](https://github.com/tjentic/python-s
 | Decision | Answer |
 | --- | --- |
 | Distribution | The existing `tjentic` distribution |
-| Modules | A new package, `tjentic.review`. `github` reads the pull request and posts the comment and status through `gh`. `checkout` handles the fetch, the merge base, the detached worktree and its removal. `selection` produces the selected plugins, conventions and procedure at the head. `findings` holds the schema, the parsed findings, the verdict and the comment's text. `command` holds `add_command` and `run`. Each client gets a `review` module, `tjentic.hosts.claude.review` and `tjentic.hosts.codex.review`, with the two passes. No catch-all module. |
-| Public API | `tjentic.review` re-exports `add_command` and `run`. `findings`: `Finding`, `Kind`, `Severity`, `Findings`, `Verdict`, `SCHEMA`. `checkout`: `Candidate`, `checkout`. `github`: `PullRequest`, `read`, `comment`, `set_status`. `selection`: `Standards`, `at_head`. Each client module: `native`, `judge`. Anything else is underscored. `lanes._presets` becomes the public `lane_settings`. The Codex adapter's `_selected_installation` becomes the public `installation`, as Claude's already is. |
+| Modules | A new package, `tjentic.review`. `github` reads the pull request and posts the comment and status through `gh`. `checkout` handles the fetch, the merge base, the detached worktree and its removal. `selection` produces the selected plugins, conventions and procedure at the head, and reads the `review` lines. `findings` holds the schema, the parsed findings, the verdict and pass 2's prompt. `report` writes the comment and the status description. `process` runs one pass under its deadline, in the reviewer's environment. `command` holds `add_command` and `run`. Each client gets a `review` module, `tjentic.hosts.claude.review` and `tjentic.hosts.codex.review`, with the two passes. No catch-all module. |
+| Public API | `tjentic.review` re-exports `add_command` and `run`. `findings`: `Finding`, `Kind`, `Severity`, `Findings`, `State`, `SCHEMA`, `prompt`, `ReviewIncompleteError`. `checkout`: `Candidate`, `fetch`, `checkout`, `changed_paths`, `require_unchanged`. `github`: `PullRequest`, `read`, `repository_of`, `comment`, `set_status`. `selection`: `Standards`, `at_head`. `report`: `body`, `incomplete`, `description`. `process`: `run`, `environment`. Each client module: `native`, `judge`. Anything else is underscored. `lanes._presets` becomes the public `lane_settings`, and `Codex._model` the public `resolve_model`. Each host adapter's `check_startup` returns the verified root of each plugin, and `standards.verified` passes them on. |
 | Entry point and I/O | `tjentic.cli.main` reads the arguments and the environment and passes them to `review.run`. `cli._checks_first` includes `review`, because it starts a client. Only `run` reads the clock, for the deadlines. Importing a module does no I/O. |
 | Dependency direction | `cli` → `review.command` → `review.github`, `review.checkout`, `review.selection`, `review.findings`, `hosts.<client>.review` → `plugins.*`, `workflows.lanes`, `hosts.host` → `errors`. The client modules depend on `review.findings`, never the reverse. |
 | Records and values | Frozen: `PullRequest` (repository, number, base branch, head), `Candidate` (merge base and head, each a 40-character ID, checked when built), `Finding`, `Findings` and `Standards` (plugins with pins, conventions text, procedure). |
-| Closed choices | `Kind` (`DEFECT`, `STANDARDS`, `PREFERENCE`; each member knows whether it blocks). `Severity`. `Verdict` (`SUCCESS`, `FAILURE`, `ERROR`; each member carries its status state). |
+| Closed choices | `Kind` (`DEFECT`, `STANDARDS`, `PREFERENCE`; each member knows whether it blocks). `Severity`. `State` (`PENDING`, `SUCCESS`, `FAILURE`, `ERROR`; the commit status states, each with its exit code). |
 | Dispatch | A `Reviewer` protocol in `review.command`, with `native` and `judge`, and a table from `Host` to the client module, chosen once in `run`, as `standards._ADAPTERS` does |
-| Behaviour owner | `Findings` owns `blocking` and `verdict`. `Candidate` owns `range`. The `gh` and `git` calls are module functions in their adapters. |
+| Behaviour owner | `Findings` owns `blocking` and `state`. `Candidate` owns `range`. The `gh` and `git` calls are module functions in their adapters. |
 | Open modelling choices | None |
 | Adapters | `review.github` (`gh`), `review.checkout` (`git`) and the client modules (`claude`, `codex`). Each takes the environment as a mapping. |
 | Protocols | `Reviewer`. No inheritance. |
@@ -236,31 +248,27 @@ The answers to the [Python design checklist](https://github.com/tjentic/python-s
 
 ---
 
-## 9. Open questions
+## 9. Decided by Tommy
 
-- [ ] **1. How does `tj review` choose its review procedure?** (owner: Tommy) TJ must work with no standards, and the procedure must be swappable, so a team can use its own review skill. With none chosen, TJ falls back to the client's built-in reviewer plus the selected conventions.
-  - (a) An explicit setting in `.tjentic/config.toml`, such as `review = "dev:review"`, and `documents = "documentation:review"` for documentation-only changes. TJ refuses a procedure whose plugin isn't selected. This is deterministic: the procedure changes only when the committed file does, and a reviewer sees that change. TJ reads it from the base branch, so a pull request can't loosen its own review.
-  - (b) Detection: a selected plugin that has a review task becomes the procedure. This can surprise you. Selecting `dev` for its conventions would change how every pull request is reviewed and rated, and a publisher adding a review task to a plugin would change reviews through a pin move, with no change in the repository. Two plugins with review tasks also need a tie-break.
-  - *Recommendation:* (a). Each tjentic repository that selects `dev` adds the one line in the rollout's preset step. Until then, the build follows requirement 2 as written.
-- [ ] **2. What stops an agent from setting `review` itself?** (owner: Tommy) TJ sets the status with your `gh` login, which every agent's shell also holds. An agent can skip `tj review` and call `gh api …/statuses`.
-  - (a) **A GitHub App's check, pinned in the ruleset.** `required_status_checks` takes an `integration_id`, and then only that app's result counts. GitHub's docs require the app to be installed with `statuses:write` and to have "recently submitted a check run", so in practice it is a check run, which only an app can create. It costs nothing. You create the app and install it in the organisation, and TJ keeps its private key. Two limits: it is the bot identity the [vision](../../VISION.md#6-what-tj-never-does) rules out, so it needs your explicit exception; and it holds only while the key is out of reach of the agent's shell. The docs don't say whether the free plan allows pinning a source; that is unverified.
-  - (b) **TJ refuses `gh api …/statuses` in the clients it launches**, as it plans for `gh pr merge`. It's only a guardrail: the shell holds your token, so `gh auth token` with `curl`, a differently spelled call or a script gets past it. Claude's rules match command text, and Codex has no such rule.
-  - (c) **A record that only TJ's runtime writes**, outside the repository, and checked at merge. The #164 session found on 2 Dec 2026 that a sandboxed command in either client can't connect to a socket under `$XDG_RUNTIME_DIR`, so a sandboxed agent can't forge it. This is where [#164](https://github.com/tjentic/tjentic/issues/164)'s gate is heading for step 3. Its limit: GitHub enforces only what the ruleset sees, so a merge made outside TJ is caught only by a check GitHub can see.
-  - *Recommendation:* for now, accept that the gate stops mistakes, not deliberate forgery, and add (b) to the clients TJ launches. Before core step 3, decide between (a), with its exception to the vision, and (c) with merges only through TJ. Only (a) makes GitHub itself refuse a merge "whoever tries it", as requirement 5 asks, and both are only as strong as the sandbox that keeps the key or the socket from the agent's shell.
-- [ ] **3. `dev:review` and `dev:review-findings` against the requirements** (owner: Tommy, for dev-standards). `dev:review` still runs the resolver and the native reviewer itself, which [requirement 7](https://github.com/tjentic/tjentic/issues/187) gives to TJ, and pass 2's prompt overrides that. `dev:review-findings` says to "review again only the delta the fixes added", while requirement 1 says a review can't be incremental. *Recommendation:* a dev-standards change: the deterministic steps say "where TJ runs, TJ does this", and the delta rule doesn't apply to TJ's gate.
-- [ ] **4. Renovate's other updates** (owner: Tommy). Limiting automerge to the pin group means dependency and lock-file updates wait for someone to run `tj review` and merge them. *Recommendation:* accept that, because they change code that runs.
+All four were decided on 2 Dec 2026.
+
+- [x] **1. How `tj review` chooses its procedure.** An explicit line in `.tjentic/config.toml`, such as `review = "dev:review"`. With no line, TJ's default applies: the built-in reviewer plus the selected conventions ([2.3](#23-selection-conventions-and-the-procedure)). Detection from the selected plugins was rejected because it can surprise: selecting `dev` for its conventions would change how every pull request is reviewed, and so would a publisher adding a review task.
+- [x] **2. What stops an agent from setting `review` itself.** The vision's blanket "TJ never uses a bot identity" is lifted, in a separate pull request. TJ may have its own GitHub App, used only by TJ's code, for checks it has verified, such as `review`, and for approvals Tommy gives with `tj approve`. Agents never hold its key. The gate is built now as designed, with the command block for Claude. The App is the next step ([delivery](#7-delivery)): it posts `review` as a check run, which only an app can create, and each ruleset pins it with `integration_id`, so only the App's result counts. Until then the gate stops mistakes, not forgery. A refusal of `gh api …/statuses` is only a guardrail, since the shell holds your token. A record only TJ's runtime writes can't be forged from a sandbox, but GitHub can't see it, so it can't stop a merge made outside TJ.
+- [x] **3. dev-standards.** `dev:review` keeps only judgment, and a re-review always covers the whole pull request. That is a separate dev-standards pull request, after this code is built.
+- [x] **4. Renovate's other updates.** Only pin moves bypass the gate. Dependency and lock-file updates wait for `tj review` like any other pull request.
 
 ---
 
 ## 10. Status and change log
 
-Status: Proposed, 2 Dec 2026.
+Status: Accepted by Tommy, 2 Dec 2026.
 
 <details>
 <summary>Change log</summary>
 
 | Date | Change |
 | --- | --- |
+| 2 Dec 2026 | Accepted by Tommy, with the four open questions decided as [section 9](#9-decided-by-tommy) records: the `review` lines in `.tjentic/config.toml`, the interim limit and TJ's GitHub App as the next step, the dev-standards change, and pin-only bypass |
 | 2 Dec 2026 | Proposed |
 
 </details>

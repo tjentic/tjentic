@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed 2 Dec 2026, for Tommy's acceptance |
+| Status | Accepted by Tommy, 2 Dec 2026 |
 | Level | Full: it changes what every agent may merge in every tjentic repository |
 | Item | [#187](https://github.com/tjentic/tjentic/issues/187), which these mirror |
 | Design | [The review gate design](design.md) |

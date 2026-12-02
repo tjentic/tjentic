@@ -148,8 +148,9 @@ CREATE TABLE item_requests(
 );
 
 -- Errors TJ recorded, numbered by SQLite's row number. Nothing deletes one, so no number is
--- reused. A report can come before its session's row, so it holds the session's handle, not a
--- reference to `sessions`.
+-- reused until a schema change rebuilds the database, which starts again at 1 and keeps the old
+-- reports in its copy. A report can come before its session's row, so it holds the session's
+-- handle, not a reference to `sessions`.
 CREATE TABLE reports(
     id INTEGER PRIMARY KEY,
     recorded_at TEXT NOT NULL,

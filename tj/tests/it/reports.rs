@@ -28,14 +28,15 @@ fn time(text: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(text).unwrap().to_utc()
 }
 
-/// A Codex driver's failure inside a session, with output that tries to clear the screen.
+/// A Codex driver's failure inside a session, with a command that tries to start another report
+/// and output that tries to clear the screen.
 fn in_session() -> Failure {
     Failure {
         at: time("2026-12-02T10:15:30Z"),
         session: Some(Handle::parse(&format!("codex:{THREAD}")).unwrap()),
         tj_version: "0.1.0".to_owned(),
         client_version: Some("codex-cli 0.172.0".to_owned()),
-        command: "thread/start".to_owned(),
+        command: "thread/start\nReport 99".to_owned(),
         output: "refused\n\u{1b}[2Jmodel unavailable".to_owned(),
     }
 }
@@ -87,7 +88,7 @@ recorded  2026-12-02T10:15:30Z
 session   codex:{THREAD}
 tj        0.1.0
 client    codex-cli 0.172.0
-command   thread/start
+command   thread/start\\nReport 99
 output:
   refused
   \\u{{1b}}[2Jmodel unavailable

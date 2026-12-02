@@ -31,14 +31,21 @@ struct ReportRow {
     output: String,
 }
 
+impl ReportRow {
+    /// The report's number.
+    fn number(&self) -> Id<Report> {
+        u64::try_from(self.id)
+            .ok()
+            .and_then(|number| Id::new(number).ok())
+            .expect("SQLite assigns positive row numbers and TJ never sets one")
+    }
+}
+
 impl TryFrom<ReportRow> for Report {
     type Error = ReadError;
 
     fn try_from(row: ReportRow) -> Result<Self, Self::Error> {
-        let id = u64::try_from(row.id)
-            .ok()
-            .and_then(|number| Id::new(number).ok())
-            .expect("SQLite assigns positive row numbers and TJ never sets one");
+        let id = row.number();
         let at = DateTime::parse_from_rfc3339(&row.recorded_at)
             .map_err(|e| ReadError::invalid("recorded_at", e))?
             .with_timezone(&Utc);
@@ -96,13 +103,11 @@ impl<'a> From<&'a Failure> for NewReport<'a> {
 
 impl Reports for Store {
     fn record(&mut self, failure: &Failure) -> Result<Id<Report>, RecordError> {
-        let row: ReportRow = diesel::insert_into(reports::table)
+        diesel::insert_into(reports::table)
             .values(NewReport::from(failure))
             .returning(ReportRow::as_returning())
-            .get_result(&mut self.connection)
-            .map_err(|e| RecordError::Unavailable(Box::new(e)))?;
-        Report::try_from(row)
-            .map(|report| report.id())
+            .get_result::<ReportRow>(&mut self.connection)
+            .map(|row| row.number())
             .map_err(|e| RecordError::Unavailable(Box::new(e)))
     }
 

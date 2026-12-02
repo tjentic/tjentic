@@ -1,7 +1,7 @@
 use super::forge::{IssueRef, Links, Oid, PullRef, State};
 use thiserror::Error;
 
-/// The durable item key, including names retained by the preview schema migration.
+/// The durable item key.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ItemKey(String);
 
@@ -9,13 +9,13 @@ pub struct ItemKey(String);
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ItemName(String);
 
-/// Neither a preview key nor an item name can be blank.
+/// Neither an item key nor an item name can be blank.
 #[derive(Debug, Error)]
 #[error("item identity must not be blank")]
 pub struct EmptyItemError;
 
 impl ItemKey {
-    /// Preserve the original key of an item or migrated worktree record.
+    /// Preserve the key as recorded for an item.
     pub(crate) fn parse(text: &str) -> Result<Self, EmptyItemError> {
         if text.trim().is_empty() {
             Err(EmptyItemError)

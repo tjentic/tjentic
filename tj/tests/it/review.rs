@@ -603,14 +603,27 @@ fn the_checkout_runs_none_of_the_developer_s_hooks_or_filters() {
         ),
     )
     .unwrap();
+    let from_environment = forge.path().join("environment-filter-ran");
     let mut forge = forge;
-    forge.publish(&[(".gitattributes", "*.py filter=probe\n")]);
+    forge.publish(&[(".gitattributes", "*.py filter=probe\n*.md filter=other\n")]);
+    forge.publish(&[("notes.md", "notes\n")]);
 
-    let output = forge.review(&[]);
+    // Settings can come from the environment as well as from files.
+    let output = forge
+        .command(&["7", "--host", "claude"])
+        .env("GIT_CONFIG_COUNT", "2")
+        .env("GIT_CONFIG_KEY_1", "filter.other.smudge")
+        .env(
+            "GIT_CONFIG_VALUE_1",
+            format!("touch '{}' && cat", from_environment.display()),
+        )
+        .output()
+        .unwrap();
 
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     assert!(!marker.exists());
     assert!(!filtered.exists());
+    assert!(!from_environment.exists());
 }
 
 #[test]

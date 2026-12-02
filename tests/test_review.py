@@ -2,6 +2,7 @@ import argparse
 import json
 import os
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -103,9 +104,8 @@ def test_review_takes_the_session_s_client_and_needs_one_outside_a_session(
         run(args, tmp_path, {}, listener=listener, verified=lambda *_: {})
 
 
-def test_review_hands_a_stop_to_the_listener_and_exits_2_when_it_is_killed(
-    tmp_path: Path,
-) -> None:
+def _stoppable(tmp_path: Path) -> tuple[Path, Path, Path]:
+    """A `tj-listener` that says it's ready, then records a SIGTERM and dies of it."""
     script = tmp_path / "tj-listener"
     ready = tmp_path / "ready"
     stopped = tmp_path / "stopped"
@@ -121,10 +121,21 @@ def test_review_hands_a_stop_to_the_listener_and_exits_2_when_it_is_killed(
         encoding="utf-8",
     )
     script.chmod(0o755)
+    return script, ready, stopped
+
+
+def _wait_for(path: Path) -> None:
+    while not path.exists():
+        time.sleep(0.05)
+
+
+def test_review_hands_a_stop_to_the_listener_and_exits_2_when_it_is_killed(
+    tmp_path: Path,
+) -> None:
+    script, ready, stopped = _stoppable(tmp_path)
 
     def terminate() -> None:
-        while not ready.exists():
-            time.sleep(0.05)
+        _wait_for(ready)
         os.kill(os.getpid(), signal.SIGTERM)
 
     threading.Thread(target=terminate, daemon=True).start()
@@ -139,3 +150,30 @@ def test_review_hands_a_stop_to_the_listener_and_exits_2_when_it_is_killed(
     assert code == 2
     assert stopped.exists()
     assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
+
+
+def test_a_stop_while_the_listener_starts_still_reaches_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script, ready, stopped = _stoppable(tmp_path)
+    start = subprocess.Popen
+
+    def stopped_while_starting(
+        command: list[str], cwd: Path, env: Mapping[str, str]
+    ) -> subprocess.Popen[bytes]:
+        child = start(command, cwd=cwd, env=env)
+        _wait_for(ready)
+        os.kill(os.getpid(), signal.SIGTERM)
+        return child
+
+    monkeypatch.setattr(subprocess, "Popen", stopped_while_starting)
+    code = run(
+        argparse.Namespace(pull_request="7", host=Host.CLAUDE),
+        tmp_path,
+        {},
+        listener=script,
+        verified=lambda *_: {},
+    )
+
+    assert code == 2
+    assert stopped.exists()

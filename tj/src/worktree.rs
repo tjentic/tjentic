@@ -722,13 +722,15 @@ impl Detached {
         git
     }
 
-    /// Git in `folder` without the developer's global or system settings, whose filters,
-    /// such as Git LFS's, would run on the pull request's files. Only the fetch, in
-    /// [`Self::network`], uses them, for credentials and address rewrites.
+    /// Git in `folder` without the developer's global, system or environment settings,
+    /// whose filters, such as Git LFS's, would run on the pull request's files. Only the
+    /// fetch, in [`Self::network`], uses them, for credentials and address rewrites.
     fn run(folder: &Path, arguments: &[&str]) -> Result<Answer, GitError> {
         let mut git = Self::command(folder);
         git.env("GIT_CONFIG_GLOBAL", Self::settings(folder))
-            .env("GIT_CONFIG_NOSYSTEM", "1");
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("GIT_CONFIG_COUNT")
+            .env_remove("GIT_CONFIG_PARAMETERS");
         Answer::ask(git, arguments)
     }
 

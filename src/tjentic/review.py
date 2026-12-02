@@ -73,18 +73,22 @@ def run(
     # The listener stops the reviewer on Ctrl-C and sets `error`, so it must outlive
     # it, and it gets a stop this launcher is sent.
     started: list[subprocess.Popen[bytes]] = []
+    # A stop that comes as the listener starts, before it is recorded here.
+    early: list[int] = []
 
     def forward(number: int, _frame: object) -> None:
-        # A stop before the listener starts means there is nothing to review for.
-        if not started:
-            raise SystemExit(2)
-        started[0].send_signal(number)
+        if started:
+            started[0].send_signal(number)
+        else:
+            early.append(number)
 
     previous = {signal.SIGINT: signal.signal(signal.SIGINT, signal.SIG_IGN)}
     try:
         for number in FORWARDED:
             previous[number] = signal.signal(number, forward)
         started.append(subprocess.Popen(command, cwd=directory, env=environment))
+        for number in early:
+            started[0].send_signal(number)
         code = started[0].wait()
     finally:
         for number, handler in previous.items():

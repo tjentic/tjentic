@@ -3,6 +3,7 @@
 use std::{
     fmt,
     io::{self, Write},
+    path::Path,
     process::{Command, Stdio},
     time::Duration,
 };
@@ -18,17 +19,28 @@ const TIMEOUT: Duration = Duration::from_mins(1);
 
 /// Run the GitHub API request `args` and parse its successful reply.
 pub(super) fn read<T: DeserializeOwned>(args: &[&str]) -> Result<T, RequestError> {
-    let response = api(args, None).map_err(RequestError::Exchange)?;
-    if !response.status.is_success() {
-        return Err(RequestError::Rejected(response.rejection()));
-    }
-    response.json().map_err(RequestError::Malformed)
+    api(args, None).map_err(RequestError::Exchange)?.success()
 }
 
 /// Run `gh api -i` with `args`, writing `input` to its stdin, and read the HTTP status and body
 /// it printed.
 pub(super) fn api(args: &[&str], input: Option<&str>) -> Result<Response, Failure> {
-    let mut child = Command::new("gh")
+    exchange(Command::new("gh"), args, input)
+}
+
+/// Run the GitHub API request `args` in `clone`, so `{owner}` and `{repo}` in its path name the
+/// repository the clone's remotes point to, and parse its successful reply. `GH_REPO` is
+/// ignored, since the clone is what the request asks about.
+pub(super) fn read_in<T: DeserializeOwned>(clone: &Path, args: &[&str]) -> Result<T, RequestError> {
+    let mut command = Command::new("gh");
+    command.current_dir(clone).env_remove("GH_REPO");
+    exchange(command, args, None)
+        .map_err(RequestError::Exchange)?
+        .success()
+}
+
+fn exchange(mut command: Command, args: &[&str], input: Option<&str>) -> Result<Response, Failure> {
+    let mut child = command
         .args(["api", "-i", "--hostname", "github.com"])
         .args(args)
         .stdin(if input.is_some() {
@@ -133,6 +145,14 @@ impl Response {
             status,
             body: body.to_owned(),
         })
+    }
+
+    /// The body of a successful reply, or GitHub's refusal.
+    pub(super) fn success<T: DeserializeOwned>(self) -> Result<T, RequestError> {
+        if !self.status.is_success() {
+            return Err(RequestError::Rejected(self.rejection()));
+        }
+        self.json().map_err(RequestError::Malformed)
     }
 
     pub(super) fn json<T: DeserializeOwned>(&self) -> Result<T, Malformed> {

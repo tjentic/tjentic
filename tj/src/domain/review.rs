@@ -8,6 +8,7 @@ pub mod service;
 
 use std::{fmt, path::Path};
 
+use display_full_error::DisplayFullErrorExt;
 use strum::Display;
 use thiserror::Error;
 
@@ -564,7 +565,9 @@ impl fmt::Display for Report<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let range = self.candidate.short_range();
         match self.outcome {
-            Outcome::Incomplete(reason) => write!(f, "Review did not finish: {reason}"),
+            Outcome::Incomplete(reason) => {
+                write!(f, "Review did not finish: {}", reason.to_string_full())
+            }
             Outcome::Reviewed { findings, .. } => {
                 let blocking = findings.blocking().count();
                 if blocking == 0 {

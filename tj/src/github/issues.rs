@@ -6,15 +6,13 @@ use serde::{Deserialize, Serialize, de::IgnoredAny};
 use thiserror::Error;
 
 use super::api::{Failure, Rejection, RequestError, api, read};
-use crate::{
-    domain::{
-        forge::Repository,
-        item::{
-            Created, Destination, Draft,
-            ports::{CheckError, FindError, LinkError, NotCreated, SendError, Tracker},
-        },
-        tracker::{self, Provider, Reference, Selection},
+use crate::domain::{
+    forge::Repository,
+    item::{
+        Created, Destination, Draft,
+        ports::{CheckError, FindError, LinkError, NotCreated, SendError, Tracker},
     },
+    tracker::{self, Provider, Reference, Selection},
 };
 
 const TRACKER: &str = "GitHub";

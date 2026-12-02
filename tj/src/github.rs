@@ -4,6 +4,8 @@
 mod api;
 /// GitHub Issues as an item tracker.
 pub mod issues;
+/// Pull requests, as `tj review` reads them and reports on them.
+pub mod pull;
 
 use std::{io, process::Command};
 

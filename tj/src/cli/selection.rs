@@ -9,7 +9,7 @@ use comfy_table::Table;
 use tj_listener::{marketplace, project::selection::Checkout, worktree::Worktree};
 
 use super::TableExt;
-use crate::StrExt;
+use tj_listener::terminal::StrExt;
 
 #[derive(Args)]
 pub(super) struct Selection {

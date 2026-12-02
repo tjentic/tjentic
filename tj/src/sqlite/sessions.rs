@@ -213,7 +213,7 @@ fn session_row(host: Option<&'static str>, native_id: Option<String>) -> _ {
 #[ext(HandleExt)]
 impl Option<Handle> {
     /// The handle's host and native id as `sessions` stores them.
-    fn columns(self) -> (Option<&'static str>, Option<String>) {
+    fn columns(&self) -> (Option<&'static str>, Option<String>) {
         (
             self.map(|h| h.host().as_str()),
             self.map(|h| h.native_id().to_string()),

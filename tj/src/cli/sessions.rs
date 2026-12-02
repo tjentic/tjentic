@@ -12,7 +12,6 @@ use clap::{Args, Subcommand};
 use newtype_uuid::{GenericUuid, TypedUuid};
 use serde_json::json;
 use tj_listener::{
-    Uuid,
     domain::{
         owner::Host,
         session::{
@@ -26,6 +25,7 @@ use tj_listener::{
     sqlite::Store,
     worktree::Worktree,
 };
+use uuid::Uuid;
 
 /// Where each native host keeps its saved conversations.
 #[derive(Args, Clone)]

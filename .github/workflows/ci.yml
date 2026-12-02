@@ -37,6 +37,12 @@ jobs:
           cargo fmt --all --check
           cargo clippy --locked --all-targets --all-features -- -D warnings
           cargo test --locked --all-features
+      # Installed from `tj`, so it builds with the toolchain the crate pins.
+      - name: Check the Rust crate against the Rust standards
+        working-directory: tj
+        run: |
+          cargo install --locked --git https://github.com/tjentic/rust-standards.git --rev 4162a842b7c3bc24d5ac619d8b6d7f697691066a check-rust-standards
+          check-rust-standards --root ..
       # `schema.rs` must describe the database the listener's own migrations produce.
       - name: Check the Diesel schema against a database the listener migrated
         if: runner.os == 'Linux'

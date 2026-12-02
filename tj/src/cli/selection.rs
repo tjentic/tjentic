@@ -6,10 +6,9 @@ use std::{io::Write, path::PathBuf};
 use anyhow::{Context, Result};
 use clap::Args;
 use comfy_table::Table;
-use tj_listener::{marketplace, project::selection::Checkout, worktree::Worktree};
+use tj_listener::{escape::StrExt, marketplace, project::selection::Checkout, worktree::Worktree};
 
 use super::TableExt;
-use tj_listener::terminal::StrExt;
 
 #[derive(Args)]
 pub(super) struct Selection {

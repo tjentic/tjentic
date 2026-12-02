@@ -4,7 +4,7 @@ mod hosts;
 
 use std::{io::Write, process::ExitCode};
 
-use tj_listener::terminal::StrExt;
+use tj_listener::escape::StrExt;
 
 fn main() -> ExitCode {
     match cli::run() {

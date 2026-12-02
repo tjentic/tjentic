@@ -310,7 +310,7 @@ impl<E> From<DieselError> for Abort<E> {
 
 /// Open the database `uri` names, waiting for other connections' locks and enforcing foreign keys,
 /// which `SQLite` leaves off on each new connection.
-fn establish(uri: &str) -> Result<SqliteConnection, StorageError> {
+fn open_connection(uri: &str) -> Result<SqliteConnection, StorageError> {
     let mut connection = SqliteConnection::establish(uri)?;
     connection.set_busy_timeout(BUSY);
     connection.set_foreign_keys_enabled(true)?;
@@ -332,7 +332,7 @@ impl SqliteConnection {
             "file:/snapshot-{}?vfs=memdb",
             SNAPSHOTS.fetch_add(1, Ordering::Relaxed)
         );
-        let copy = establish(&uri)?;
+        let copy = open_connection(&uri)?;
         self.vacuum_into(None, &uri)?;
         Ok(copy)
     }
@@ -418,12 +418,12 @@ impl Path {
 
     /// Open this database for reading and writing, creating it if it does not exist.
     fn connect(&self) -> Result<SqliteConnection, StorageError> {
-        establish(&self.uri("")?)
+        open_connection(&self.uri("")?)
     }
 
     /// Open this existing database for reading only.
     fn read_only(&self) -> Result<SqliteConnection, StorageError> {
-        establish(&self.uri("?mode=ro")?)
+        open_connection(&self.uri("?mode=ro")?)
     }
 
     /// Flush this file's written data to storage.
@@ -600,7 +600,7 @@ impl Store {
             connection: if file.0.is_file() {
                 file.0.read_only()?.copy()?
             } else {
-                establish(":memory:")?
+                open_connection(":memory:")?
             },
             file: None,
         };

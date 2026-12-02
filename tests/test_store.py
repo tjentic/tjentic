@@ -46,3 +46,17 @@ def test_database_upgrades_existing_items_without_losing_transfer_links(
         assert row["id"] == "task" and row["thread"] == "owner"
         assert current.execute("SELECT item FROM old_link").fetchone()["item"] == "task"
         assert not current.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_the_python_only_offer_table_stays_out_of_the_shared_schema(
+    tmp_path: Path,
+) -> None:
+    # The Rust listener embeds schema.sql as its baseline and checks its own schema.
+    shared = (Path(__file__).parents[1] / "src/tjentic/workflows/schema.sql").read_text(
+        encoding="utf-8"
+    )
+    assert "offer_items" not in shared
+    with database(tmp_path) as db:
+        table = db.execute("SELECT 1 FROM sqlite_master WHERE name='offer_items'")
+        assert table.fetchone() is not None
+        assert db.execute("SELECT COUNT(*) FROM offer_items").fetchone()[0] == 0

@@ -9,6 +9,14 @@ from tjentic.errors import TjenticError
 from tjentic.locking import exclusive
 
 _SCHEMA = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
+# Python-only: the Rust listener embeds schema.sql as its baseline, and its Diesel
+# schema must match what it migrates. Until core step 8 moves handoffs to Rust, this
+# table lives here. It lists the items a handoff created for a new task.
+_PYTHON_SCHEMA = """
+CREATE TABLE IF NOT EXISTS offer_items(
+    item TEXT PRIMARY KEY REFERENCES items(id)
+);
+"""
 
 
 @contextmanager
@@ -41,6 +49,7 @@ def database(path: Path) -> Iterator[sqlite3.Connection]:
             "CREATE UNIQUE INDEX IF NOT EXISTS item_name_in_worktree "
             "ON items(worktree,name)"
         )
+        db.executescript(_PYTHON_SCHEMA)
         yield db
     finally:
         db.close()

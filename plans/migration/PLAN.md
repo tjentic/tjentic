@@ -129,6 +129,7 @@ Tommy hasn't read [PR #39](https://github.com/tjentic/tjentic/pull/39)'s changes
 | --- | --- |
 | TJ keeps no copy of the marketplace, so `selection` needs `--marketplace` | Step 2h |
 | A plugin's source isn't read | Step 2h, with the downloader |
+| `tj review` gets each plugin's checked copy from the Python launcher, which checks your clone, not the pull request's head, so a plugin the pull request adds applies only when you review from its branch ([review gate](../../designs/review-gate/design.md#23-selection-conventions-and-the-procedure)) | Step 2h, when the Rust core reads its own trees and can select at the head |
 | Only the repository root's `.claude/settings.json` and `.codex/config.toml` are read. Codex also reads a `.codex/config.toml` in a subfolder, and the Python `tj` selects from it. | Step 3, which decides what a thread in a subfolder gets |
 | In a shallow clone with no merge base, everything the checkout enables counts as the branch's addition | No step yet: a follow-up |
 | A `.claude` or `.codex` folder that a branch alone makes a submodule is read through in its checkout, and refused once the default branch holds it | No step yet: a follow-up |

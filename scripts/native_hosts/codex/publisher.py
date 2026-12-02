@@ -6,11 +6,11 @@ from native_hosts.registry import Commands
 from tjentic.hosts.codex import plugins
 from tjentic.hosts.codex.server import codex_server
 from tjentic.plugins.startup import as_rows, native_matcher
-from tjentic.plugins.worktree import checked_selection
+from tjentic.plugins.worktree import session_selection
 
 
 def selection(project: Path, env: dict[str, str]) -> list[str]:
-    return checked_selection(project, plugins.HOST, plugins.selected, env)[1]
+    return session_selection(project, plugins.settings, env).plugins
 
 
 MANIFEST_DIRECTORIES = (".codex-plugin", ".claude-plugin", ".cursor-plugin")
@@ -30,7 +30,8 @@ def plugin_root(source: Path) -> Path:
 
 
 def commands(project: Path, enabled: set[str], env: dict[str, str]) -> Commands:
-    with codex_server(project, env) as server:
+    options = plugins.launch_options(project, env)
+    with codex_server(project, env, options) as server:
         groups = as_rows(server.request("hooks/list", {"cwds": [str(project)]})["data"])
     for group in groups:
         for hook in as_rows(group["hooks"]):

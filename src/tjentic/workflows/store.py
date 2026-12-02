@@ -1,14 +1,36 @@
 import hashlib
 import json
+import logging
+import os
+import re
 import sqlite3
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
 from tjentic.errors import TjenticError
 from tjentic.locking import exclusive
 
 _SCHEMA = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
+_UPDATE_COPY = re.compile(r"workflows\.sqlite3\.\d{8}T\d{6}Z\.[0-9a-f]{12}\.bak")
+_UPDATE_COPIES_KEPT = 3
+_log = logging.getLogger(__name__)
+
+
+# Python-only: the Rust listener embeds schema.sql as its baseline, and its Diesel
+# schema must match what it migrates. Until core step 8 moves handoffs to Rust, this
+# table lives here. The first lists the items a handoff created for a new task, and
+# the second holds the tab title the caller gave an untracked task.
+_PYTHON_SCHEMA = """
+CREATE TABLE IF NOT EXISTS offer_items(
+    item TEXT PRIMARY KEY REFERENCES items(id)
+);
+CREATE TABLE IF NOT EXISTS item_titles(
+    item TEXT PRIMARY KEY REFERENCES items(id),
+    title TEXT NOT NULL
+);
+"""
 
 
 @contextmanager
@@ -41,9 +63,60 @@ def database(path: Path) -> Iterator[sqlite3.Connection]:
             "CREATE UNIQUE INDEX IF NOT EXISTS item_name_in_worktree "
             "ON items(worktree,name)"
         )
+        db.executescript(_PYTHON_SCHEMA)
         yield db
     finally:
         db.close()
+
+
+def preserve(state: Path, commit: str, now: datetime) -> None:
+    """Copy the database before an update installs a build that may change its data.
+
+    The copy is named for `now` and the first 12 characters of `commit`, the build that
+    wrote the data, and only the three newest such copies are kept. The store's own
+    `.vN.bak` copies are never touched. With no database yet, there is nothing to copy.
+    """
+    source = state / "workflows.sqlite3"
+    if not source.is_file():
+        return
+    name = f"workflows.sqlite3.{now.astimezone(UTC):%Y%m%dT%H%M%SZ}.{commit[:12]}.bak"
+    partial = state / f"{name}.partial"
+    try:
+        with closing(
+            sqlite3.connect(f"{source.absolute().as_uri()}?mode=ro", uri=True)
+        ) as db:
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            db.execute("VACUUM INTO ?", (str(partial),))
+        with partial.open("rb") as written:
+            os.fsync(written.fileno())
+        with closing(sqlite3.connect(partial)) as copy:
+            copied = copy.execute("PRAGMA user_version").fetchone()[0]
+        if copied != version:
+            raise TjenticError(f"the copy has schema version {copied}, not {version}")
+        partial.replace(state / name)
+    except (OSError, sqlite3.Error) as error:
+        raise TjenticError(str(error)) from error
+    finally:
+        partial.unlink(missing_ok=True)
+    _prune_update_copies(state)
+
+
+def _prune_update_copies(state: Path) -> None:
+    """Delete all but the newest update copies. The new copy stands without this."""
+    try:
+        copies = sorted(
+            entry for entry in state.iterdir() if _UPDATE_COPY.fullmatch(entry.name)
+        )
+    except OSError as error:
+        _log.warning("Could not list the workflow database copies: %s", error)
+        return
+    for old in copies[:-_UPDATE_COPIES_KEPT]:
+        try:
+            old.unlink(missing_ok=True)
+        except OSError as error:
+            _log.warning(
+                "Could not remove the workflow database copy %s: %s", old, error
+            )
 
 
 @contextmanager

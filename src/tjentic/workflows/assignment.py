@@ -9,6 +9,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from tjentic.errors import TjenticError
+from tjentic.git_environment import forget_git_location
 from tjentic.workflows.checks import verify_tree
 from tjentic.workflows.delivery import deliver
 from tjentic.workflows.store import claim, database, item
@@ -82,6 +83,7 @@ async def execute(
 
 
 def main() -> int:
+    forget_git_location(os.environ)
     state, identity, *command = sys.argv[1:]
     try:
         asyncio.run(execute(Path(state), identity, command, environment=os.environ))

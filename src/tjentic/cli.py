@@ -4,17 +4,26 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
-from importlib.metadata import version
+import sysconfig
+from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, datetime
+from importlib.metadata import distribution, version
 from pathlib import Path
+from typing import NoReturn
 from uuid import UUID
 
 from tjentic import folders, standards
 from tjentic.errors import TjenticError
+from tjentic.git_environment import forget_git_location
 from tjentic.hosts.host import Host
 from tjentic.hosts.terminal import NATIVE
 from tjentic.listener import listener_path
+from tjentic.references import is_reference
 from tjentic.sessions.lease import profiles
+from tjentic.tab_title import checked_title
+from tjentic.update import Installation, require_current
+from tjentic.update.check import refusal
+from tjentic.update.installation import InstallationError
 from tjentic.watch.native import Watch
 from tjentic.workflows.lanes import MISSING_LANE, Lane, LaneChoice
 
@@ -119,9 +128,49 @@ def _command_override(
     return codex_command if host is Host.CODEX else None
 
 
+def _installed(
+    arguments: Sequence[str], environment: Mapping[str, str]
+) -> Installation:
+    """This running `tj`'s own install."""
+    try:
+        return Installation.read(
+            distribution("tjentic"), Path(sysconfig.get_path("scripts"))
+        )
+    except InstallationError as error:
+        raise refusal(
+            f"can't read how tj was installed: {error}. Nothing started.",
+            arguments,
+            environment,
+        ) from error
+
+
+def _checks_first(args: argparse.Namespace) -> bool:
+    """Whether the command starts a session or writes plugin settings."""
+    match args.command:
+        case "claude" | "codex":
+            return True
+        case "recover":
+            return args.resume is not None
+        case "handoff":
+            return (
+                args.item is not None or args.retry is not None or args.to is not None
+            )
+        case "workflow":
+            return bool(args.operation != "status")
+        case "plugins":
+            return bool(args.plugins_action == "update" and not args.dry_run)
+        case _:
+            return False
+
+
 def main(
-    argv: Sequence[str] | None = None, *, codex_command: Sequence[str] | None = None
+    argv: Sequence[str] | None = None,
+    *,
+    codex_command: Sequence[str] | None = None,
+    installation: Installation | None = None,
+    replace: Callable[[str, list[str]], NoReturn] = os.execv,
 ) -> int:
+    forget_git_location(os.environ)
     parser = argparse.ArgumentParser(prog="tj", description="TJentic")
     parser.add_argument(
         "--version", action="version", version=f"tj {version('tjentic')}"
@@ -167,6 +216,11 @@ def main(
     )
     transfer.add_argument(
         "--next", metavar="ACTION", help="the recipient's next action"
+    )
+    transfer.add_argument(
+        "--title",
+        help="a short name for the tab of a task without a tracker item. "
+        "A tracked item is named from its tracker",
     )
     transfer.add_argument(
         "--lane",
@@ -260,11 +314,23 @@ def main(
             transfer.error("supply --next ACTION with the item")
         if args.item is not None and LaneChoice.stated(args.lane, args.reason) is None:
             transfer.error(MISSING_LANE)
+        if args.item is not None:
+            if is_reference(args.item):
+                if args.title is not None:
+                    transfer.error("a tracked item's tab is named from its tracker")
+            else:
+                try:
+                    args.title = checked_title(args.title or "")
+                except TjenticError as error:
+                    transfer.error(str(error))
+        elif args.title is not None:
+            transfer.error("--title goes with a task")
         if (args.retry or args.cancel or args.accept) and (
             args.to
             or args.next
             or args.sender
             or args.host
+            or args.title
             or args.lane
             or args.reason
             or args.successor
@@ -280,13 +346,23 @@ def main(
                 "--resume takes an exact session ID and cannot be combined with search"
             )
     try:
-        if args.command == "plugins":
-            standards.run(args, Path.cwd(), os.environ)
-            return 0
         config = folders.config(os.environ)
         workflow_state = _product_file(
             folders.state(os.environ), "workflows.sqlite3"
         ).parent
+        if _checks_first(args):
+            arguments = list(sys.argv[1:] if argv is None else argv)
+            require_current(
+                installation or _installed(arguments, os.environ),
+                arguments,
+                os.environ,
+                workflow_state,
+                datetime.now(UTC),
+                replace,
+            )
+        if args.command == "plugins":
+            standards.run(args, Path.cwd(), os.environ)
+            return 0
         if args.command in {"codex", "claude", "watch"}:
             owner = None
             if args.command == "watch":
@@ -386,12 +462,17 @@ def main(
                             environment=os.environ,
                         )
                     )
+                # Only a new task has an owner to check, so other operations
+                # ignore the session markers.
+                running = Host.current(os.environ) if args.operation == "run" else None
+                session = os.environ.get(running.session_variable) if running else None
                 return asyncio.run(
                     workflow(
                         args,
                         lambda: codex_command or Host.CODEX.command(),
                         workflow_state,
                         lanes,
+                        caller=session or None,
                         environment=os.environ,
                     )
                 )

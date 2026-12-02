@@ -4,10 +4,13 @@ import json
 import re
 import subprocess
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
+from typing import Self
 
 from tjentic.errors import TjenticError
+from tjentic.git_environment import without_git_location
+from tjentic.plugins.replaced import is_replaced
 from tjentic.plugins.tree import PackageTree
 
 type ReadFile = Callable[[Path], bytes | None]
@@ -82,6 +85,18 @@ class Marketplace:
                     "Run tj plugins update here."
                 )
         return head
+
+
+@dataclass(frozen=True, slots=True)
+class Settings:
+    """What a host's settings in one revision of a project enable and declare."""
+
+    plugins: frozenset[str] = frozenset()
+    marketplaces: Mapping[str, Marketplace] = field(default_factory=dict)
+
+    @property
+    def used_marketplaces(self) -> set[str]:
+        return {identity.partition("@")[2] for identity in self.plugins}
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,7 +220,7 @@ class Catalog:
         root: Path,
         enabled: set[str],
         publishers: dict[str, Marketplace],
-    ) -> Catalog | None:
+    ) -> Self | None:
         if not enabled:
             return None
         revisions: dict[str, str | None] = {}
@@ -218,6 +233,49 @@ class Catalog:
             markets[market] = publishers.get(market)
             revisions[identity] = None
         return cls(root, revisions, markets, {}, {}, {})
+
+    @classmethod
+    def for_branch(
+        cls,
+        root: Path,
+        *,
+        default: Settings,
+        base: Settings | None,
+        checkout: Settings,
+        main_worktree: Path,
+    ) -> Self | None:
+        """Select the default branch's plugins and the ones this checkout added.
+
+        `base` is what the checkout selected where the two branches parted, or `None`
+        when that cannot be known. A plugin or marketplace declaration the checkout
+        removed stays until that is merged, and a replaced marketplace is never
+        selected. With no `base`, the checkout's declaration applies only to a
+        marketplace it takes a plugin from that the default branch does not. A
+        relative local marketplace the checkout lacks is read from the main worktree.
+        """
+        added = checkout.plugins - (base.plugins if base else frozenset())
+        enabled = {
+            identity
+            for identity in default.plugins | added
+            if not is_replaced(identity)
+        }
+        own_markets = Settings(added - default.plugins).used_marketplaces
+        publishers = {}
+        for name in {identity.partition("@")[2] for identity in enabled}:
+            mine = checkout.marketplaces.get(name)
+            theirs = default.marketplaces.get(name)
+            changed = (
+                mine != base.marketplaces.get(name) if base else name in own_markets
+            )
+            unknown = theirs is None and name not in default.used_marketplaces
+            if mine and (changed or unknown):
+                publishers[name] = mine
+            elif theirs:
+                if theirs.local and mine != theirs:
+                    location = (main_worktree / theirs.source).resolve()
+                    theirs = replace(theirs, source=str(location))
+                publishers[name] = theirs
+        return cls.project(root, enabled, publishers)
 
     def resolved(
         self, manifests: Mapping[str, Path], environment: Mapping[str, str]
@@ -314,10 +372,15 @@ def _git(directory: Path, environment: Mapping[str, str], *args: str) -> str:
     result = subprocess.run(
         ["git", "--no-replace-objects", *args],
         cwd=directory,
-        env={**environment, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""},
+        env={
+            **without_git_location(environment),
+            "GIT_NO_LAZY_FETCH": "1",
+            "GIT_ALLOW_PROTOCOL": "",
+        },
         capture_output=True,
         text=True,
         encoding="utf-8",
+        errors="replace",
         check=False,
     )
     if result.returncode:

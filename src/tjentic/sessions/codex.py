@@ -17,6 +17,7 @@ from uuid import UUID
 from tjentic import standards
 from tjentic.errors import TjenticError
 from tjentic.hosts.codex.options import interactive_options
+from tjentic.hosts.codex.plugins import launch_options
 from tjentic.hosts.host import Host
 from tjentic.sessions.launch import ModelSettings as ModelSettings
 from tjentic.sessions.lease import Lease, lease
@@ -401,11 +402,22 @@ async def connect(
     directory: Path | None = None,
     environment: Mapping[str, str],
 ) -> AsyncIterator[Codex]:
+    """Start an app server whose threads load the selection for `directory`.
+
+    Omit it only for a server that reads saved threads and starts or resumes none.
+    """
+    selection = (
+        await asyncio.to_thread(launch_options, directory, environment)
+        if directory
+        else []
+    )
     process = await asyncio.create_subprocess_exec(
         *command,
         "app-server",
+        *selection,
         env=environment,
-        cwd=directory,
+        # A caller reports a missing session directory itself.
+        cwd=directory if directory and directory.is_dir() else None,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
@@ -441,8 +453,9 @@ _HANDOFF_HINT = (
     "This TJ-enabled terminal supports task handoff, for separate work: a different "
     "item or goal. An item this session owns stays here, with subagents; hand it on "
     "with --successor only if this context is spent. When the user asks to hand off "
-    "separate work, run tj handoff 'TASK' --lane LANE --reason 'WHY', or for an "
-    "existing tracked item tj handoff ITEM --next 'ACTION' --lane LANE --reason "
+    "separate work, run tj handoff 'TASK' --title 'TAB NAME' --lane LANE "
+    "--reason 'WHY', or for an existing tracked item tj handoff ITEM --next "
+    "'ACTION' --lane LANE --reason "
     "'WHY'. LANE is the agent:lanes skill's choice, L1 to L6: run it first. TJ sets "
     "the model and effort. An accepted receipt transfers only ITEM. Continue the "
     "user's other work here. For an interrupted offer use tj handoff --retry "
@@ -463,7 +476,9 @@ async def terminal(
     with lease(watch, identity, environment, directory=start, codex=command) as held:
         directory = held.directory
 
-        async with connect(command, environment=environment) as codex:
+        async with connect(
+            command, directory=directory.resolve(), environment=environment
+        ) as codex:
             if identity is not None:
                 # Codex can replay the original startup instructions on exact resume.
                 # Place the capability in the resumed context without a model turn.
@@ -511,8 +526,9 @@ async def terminal(
         args.extend(["--cd", str(directory)])
         if identity is not None:
             args.append(str(identity))
+        selection = await asyncio.to_thread(launch_options, directory, environment)
         with held.terminal(
-            [*command, *interactive_options(watch, directory), *args],
+            [*command, *interactive_options(watch, directory), *selection, *args],
             Host.CODEX.child_environment(environment),
         ) as process:
             result = await asyncio.to_thread(process.wait)

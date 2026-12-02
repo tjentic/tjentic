@@ -69,7 +69,7 @@ flowchart TB
 
 | Place | Holds | Read and written by |
 | --- | --- | --- |
-| `workflows.sqlite3` in `$XDG_STATE_HOME/tjentic/`, or `%LOCALAPPDATA%\tjentic\` on Windows | Native sessions, launches, tracker links, worktree claims, item requests, pull-request waits, their decisions and delivery receipts | `tj-listener`, which writes them and upgrades their tables. `tj workflow status` reads the waits. |
+| `workflows.sqlite3` in `$XDG_STATE_HOME/tjentic/`, or `%LOCALAPPDATA%\tjentic\` on Windows | Native sessions, launches, tracker links, worktree claims, item requests, pull-request waits, their decisions and delivery receipts | `tj-listener`, which writes them and builds their tables, replacing an older database after copying it. `tj workflow status` reads the waits. |
 | The same database | Handoffs, workflow items, checks, deliveries and lane decisions | The Python `tj`, from `src/tjentic/workflows/schema.sql` |
 | The same folder | `pr-listener.lock`, the watcher's `pr-listener.log`, and one `watch-*.lock` per subscribed session | `tj-listener` |
 | `~/.config/tjentic/`, or `%APPDATA%\tjentic\` | `lanes.toml`, which the Python `tj` reads for each lane's model and effort, and `config.toml`, whose `[lanes]` table only `tj-listener lanes` reads | `tj`, `tj-listener lanes` |

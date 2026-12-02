@@ -53,7 +53,7 @@ sequenceDiagram
 
 ### 2.1 The range and the checkout
 
-- `tj review` takes a pull request as `#N`, `N`, `owner/repo#N` or a URL, read by [`references.py`](../../src/tjentic/references.py). `gh pr view` returns its repository, base branch and head commit. It runs from any folder of a clone of that repository, because the checkout borrows the clone's objects and plugin installs. In another folder it refuses, naming the repository.
+- `tj review` takes a pull request as `N`, `#N`, `owner/repo#N` or a URL. `N` and `#N` name a pull request of the clone's own repository. [`references.py`](../../src/tjentic/references.py) parses the other two forms. `gh pr view` returns its repository, base branch and head commit. It runs from any folder of a clone of that repository, because the checkout borrows the clone's objects and plugin installs. In another folder it refuses, naming the repository.
 - TJ fetches `refs/pull/N/head` and the base branch from `https://github.com/<owner>/<repo>.git`, never from a remote's name, because a clone's `origin` can be stale, as this one's is. It then works out the merge base with `git merge-base`. The range is `<merge base>..<head>`, as full commit IDs. A head that doesn't match the one GitHub reported refuses the run.
 - The checkout is `git worktree add --detach` at the head, under `~/.cache/tjentic/reviews/<id>/`, removed with `git worktree remove --force` in a `finally`. After each pass TJ checks that the worktree is still at the head and clean. If not, the review is `error`. That catches a reviewer that wrote to the tree, as the dev plugin's `codex_review.py` already checks.
 - TJ checks the range itself, because the reviewers don't. Given a base of forty zeros, Claude's `/code-review` still reported `success` and reviewed something (2 Dec 2026).
@@ -102,7 +102,7 @@ Pass 2 returns this shape. It is TJ's, and the same for both clients. Codex's `-
 | `gaps[]` | What the reviewer couldn't check |
 
 - **Blocking.** A finding with kind `defect` or `standards` blocks. A `preference` doesn't. That is [requirement 4](https://github.com/tjentic/tjentic/issues/187)'s rule. Under `dev:review-findings` every rated finding is actionable, so in a repository that selects `dev`, any finding blocks.
-- **Fail closed.** The review is `error` when either pass exits non-zero or times out, when Claude's result isn't `subtype: success` or has `is_error`, when pass 1 is empty, when pass 2's output doesn't parse into the shape above, or when the checkout moved. TJ parses the shape into frozen dataclasses and refuses any field that is missing, unknown or of the wrong type. Clients have changed their review output before, so TJ never trusts that one did what it was asked.
+- **Fail closed.** The review is `error` when either pass exits non-zero or times out, when Claude's result isn't `subtype: success` or has `is_error`, when pass 1 prints nothing, when pass 2's output doesn't parse into the shape above, or when the checkout moved. TJ parses the shape into frozen dataclasses and refuses any field that is missing, unknown or of the wrong type. Clients have changed their review output before, so TJ never trusts that one did what it was asked.
 - `gaps` and `dismissed` never block on their own, but the comment shows both, with pass 1's raw output in a collapsed block, so a reader can see what pass 2 dropped.
 
 ### 2.5 The comment and the status
@@ -118,11 +118,11 @@ Pass 2 returns this shape. It is TJ's, and the same for both clients. Codex's `-
 | `error` | Section 2.4's fail-closed cases | `Review did not finish: <reason>`, cut to fit |
 
 - A status belongs to one commit, so a new push leaves the new head with no `review` status, and the ruleset blocks the merge ([requirement 4](https://github.com/tjentic/tjentic/issues/187)). A `pending` left by a killed `tj` blocks too.
-- `tj review` exits 0 for `success`, 1 for `failure` and 2 for `error`. It prints the verdict and the comment's URL.
+- `tj review` exits 0 for `success`, 1 for `failure` and 2 for `error`, and prints the verdict and the comment's URL. A refusal before any status exits 1 with `tj: <message>`, as every `tj` command does.
 
 ### 2.6 The rulesets and Renovate
 
-- **Which repositories.** On 2 Dec 2026, `gh repo list tjentic` showed 17 public repositories, each with one active `main` ruleset and no bypass actors. The private `tjshell` and `voice` can't have rulesets on the free plan.
+- **Which repositories.** On 2 Dec 2026, `gh repo list tjentic` showed 17 public repositories, each with one active `main` ruleset and no bypass actors in any of them. The private `tjshell` and `voice` can't have rulesets on the free plan.
 - **The change, per repository.** Add `{"context": "review"}` to `required_status_checks`. Add the bypass actor `{"actor_id": 2740, "actor_type": "Integration", "bypass_mode": "pull_request"}`. `gh api /apps/renovate` gives ID 2740 for Mend's Renovate app, which authors and merges the pin pull requests (`marketplace` #20 and #21). `pull_request` limits the bypass to merging pull requests, so Renovate still can't push to `main`. The [rulesets API](https://docs.github.com/en/rest/repos/rules?apiVersion=2022-11-28) lists `Integration` as a bypass actor type.
 - **Pin-only.** A bypass applies to an actor, not to a pull request's content, and today's preset automerges every Renovate update (`"automerge": true` in `renovate-config/default.json`). So the preset changes first: automerge stays on only for the "tjentic publisher pins" group. Renovate's other pull requests then need `tj review` like any other. `marketplace` sets `"platformAutomerge": true`, so GitHub's own auto-merge would wait for a `review` that never comes. It moves to Renovate's API merge, `false`, like the preset.
 - **The check that keeps it.** `scripts/verify_rulesets.py` ("Rulesets hold") also requires `review` and exactly that bypass in every public repository. It leaves `review` out of its rule that a required check must have run on the latest merged pull request, because a Renovate merge has no `review` status.
@@ -134,7 +134,7 @@ Pass 2 returns this shape. It is TJ's, and the same for both clients. Codex's `-
 | # | Question | Chosen | Rejected because |
 | --- | --- | --- | --- |
 | D1 | Where the reviewer runs | A detached linked worktree of the clone you run `tj review` in, at the head, removed afterwards | A fresh clone each time: slower, and it would miss the clone's plugin installs that the selection check reads. The caller's folder: that is how [#184](https://github.com/tjentic/tjentic/pull/184)'s review went wrong. |
-| D2 | The built-in reviewer | `claude -p '/code-review …'` and `codex exec review`, both headless | Claude's `--safe-mode`: it dropped `--plugin-dir` plugins and the project's instructions. `codex review`: it has no `--ephemeral` and no `--ignore-user-config`. |
+| D2 | The built-in reviewer | `claude -p '/code-review …'` and `codex exec review`, both headless | Claude's `--safe-mode`: its help says it drops `CLAUDE.md`, and it dropped a `--plugin-dir` plugin when tried. `codex review`: it has no `--ephemeral` and no `--ignore-user-config`. |
 | D3 | How findings become structured | A second pass of the same client, with TJ's JSON schema | Parsing Codex's `[P1]` text: undocumented, and it changes with Codex. Using Claude's array alone: it covers one client, has no rating and no conventions. |
 | D4 | Conventions | The launcher's selection and pin checks (2.3) | The Rust 2c reader and `conventions.py`, as 2.3 says |
 | D5 | The client from a shell | `--host` required | A default would review with a client nobody chose |
@@ -153,7 +153,7 @@ Pass 2 returns this shape. It is TJ's, and the same for both clients. Codex's `-
 | Pin pull requests stop moving | The bypass, the preset change and the "Rulesets hold" check (2.6). The first pin pull request after the change is watched until it merges. |
 | GitHub's auto-merge doesn't honour the bypass | `marketplace` moves to Renovate's API merge first. Rollout step 5 checks that the first pin pull request merges unattended. |
 | Codex's `terra` family is hidden from Codex's model list, which the launcher reads without hidden models. On 2 Dec 2026 `gpt-5.6-terra` was hidden here. | `tj review --host codex` refuses before setting any status, naming the lane and the model. The lane mapping is the launcher's, not this change's. |
-| The pull request's own settings run code in the review | Claude's hooks are switched off. Codex reads the head's `.codex/config.toml` only where you trust the folder, and runs a plugin's hooks only once you've approved them. Both passes are read-only. |
+| The pull request's own settings run code in the review | Claude's hooks are switched off. Codex runs a plugin's hooks only once you've approved them. Both passes are read-only. |
 | A head that someone retargets to another base keeps its status | Accepted until core step 3's merge tool. The comment names the range, so a reader can see it. |
 | A large pull request runs past 30 minutes | `error`, saying it timed out. Split the pull request. |
 | Model cost | Each review is two L4 passes. Test runs cost $0.04 to $0.13 for each Claude pass. |
@@ -189,7 +189,7 @@ Fail-closed cases, unit tests on both clients:
 1. Build `tj review` (step 1 below) and merge it once `tj review` has passed its own pull request with both clients. On this repository the status isn't required yet.
 2. Release: the merge reaches every installed `tj` through its [self-update](../self-update.md). Run the installed `tj review` on a disposable pull request with each client, and watch both a `success` and a `failure` reach GitHub.
 3. `renovate-config`: automerge only the pin group. `marketplace`: remove `platformAutomerge`. Both are ordinary pull requests.
-4. Change the rulesets. `scripts/require_review.py` writes each repository's current ruleset to `~/.cache/tjentic/rulesets/<repo>.json`, then updates it with `gh api -X PUT` as Tommy, who is the only admin. Agents don't hold that right.
+4. Change the rulesets. `scripts/require_review.py` writes each repository's current ruleset to `~/.cache/tjentic/rulesets/<repo>.json`, then updates it with `gh api -X PUT` as Tommy, a repository admin.
 5. Merge the `verify_rulesets.py` change. Its check now passes, because step 4 is done.
 6. Check on a disposable pull request in this repository that `gh pr merge` is refused without `review`.
 7. Watch the next Renovate pin pull request merge with no review.
@@ -271,6 +271,7 @@ Not verified:
 - GitHub's auto-merge ignoring a bypass.
 - Whether the free plan allows pinning a check's source.
 - `tj review` on Windows.
+- Whether Codex, with `--ignore-user-config`, still reads the head's `.codex/config.toml`.
 - How either client's built-in reviewer handles a large pull request.
 
 The client commands in [2.2](#22-the-reviewer) were run on 2 Dec 2026 against a two-commit test repository, with Claude Code 2.1.334 and Codex 0.172.0. The rulesets, the repositories and the Renovate app were read with `gh api` the same day.

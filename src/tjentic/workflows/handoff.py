@@ -511,6 +511,7 @@ async def handoff(
                 existing = find_item(db, root, name)
                 refuse_owned_work(db, args, caller, root, existing)
                 title = None
+                is_new = existing is None
                 if existing is None:
                     if not is_reference(name):
                         title = Title(args.title or "")
@@ -549,6 +550,13 @@ async def handoff(
                         )
                 elif host != existing["host"]:
                     raise TjenticError("This item belongs to a different provider.")
+                if not is_new and args.title is not None:
+                    print(
+                        f"{name} already exists, so --title is ignored: its tab keeps "
+                        "its stored name.",
+                        file=sys.stderr,
+                        flush=True,
+                    )
 
                 def decide(key: str) -> None:
                     record_offer(db, key, choice, root, args.next, config, host=host)

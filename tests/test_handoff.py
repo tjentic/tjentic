@@ -582,15 +582,20 @@ def test_a_new_task_without_a_title_is_refused_and_leaves_nothing(
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
 def test_a_repeat_handoff_of_a_task_reuses_its_stored_title(
-    tmp_path: Path, codex_handoff: tuple[Path, Path, MagicMock]
+    tmp_path: Path,
+    codex_handoff: tuple[Path, Path, MagicMock],
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     repo, config, terminal = codex_handoff
     state = tmp_path / "state"
     task = "Review the parser"
 
     assert _run(_arguments(task, "Parser review"), state, config, terminal) == 0
+    assert "--title is ignored" not in capsys.readouterr().err
     assert _run(_arguments(task, None), state, config, terminal) == 0
+    capsys.readouterr()
     assert _run(_arguments(task, "Other"), state, config, terminal) == 0
+    assert "--title is ignored" in capsys.readouterr().err
 
     assert terminal.open_tab.call_args.args[1] == "Parser review"
     with database(state) as db:

@@ -40,7 +40,7 @@ flowchart TB
 | # | What moves |
 | --- | --- |
 | 1 | You start every session with `tj claude` or `tj codex`. `tj handoff`, `tj workflow`, `tj recover`, `tj sessions`, `tj item` and `tj plugins` run from a shell or from the agent's own shell. |
-| 2 | `tj claude` starts Claude Code's own screen with `--mcp-config` for TJ's tool server, `--plugin-dir` for TJ's monitor plugin, `--disallowedTools=SendFeedback` and an appended system prompt. `tj codex` reads Codex's configuration through `codex app-server`, then starts Codex's terminal with TJ's tool server as an MCP server and TJ's text added to its developer instructions. `tj handoff` and `tj workflow` drive `codex app-server` over standard input and output to start and message threads. |
+| 2 | `tj claude` starts Claude Code's own screen with `--mcp-config` for TJ's tool server, `--plugin-dir` for TJ's monitor plugin, `--disallowedTools=SendFeedback` and an appended system prompt. `tj codex` starts Codex's terminal with TJ's tool server as an MCP server. For a new session it first reads Codex's configuration through `codex app-server` and adds TJ's text to the developer instructions; for a resumed one it adds the text to the thread through `codex app-server`. `tj handoff` and `tj workflow` drive `codex app-server` over standard input and output to start and message threads. |
 | 3 | The client calls `create_item` and `watch_pull_request` on the tool server, which runs as `python -m tjentic.watch.tools`. |
 | 4 | The tool server runs `tj-listener items` to create an item and `tj-listener register` to record a wait on a linked pull request. |
 | 5 | `tj` runs `tj-listener` subcommands: `sessions` to record a launch and lease its native session, `recover` to find saved conversations, `worktree` for a worktree's identity, and `ensure`, which starts the background watcher while any wait is outstanding. |
@@ -63,12 +63,13 @@ flowchart TB
 | `tj-listener <command>` | `tj` or the tool server | The command finishes |
 | `tj-listener serve` | `tj-listener ensure` or `register`, detached in its own process group, holding `pr-listener.lock` so only one runs | No wait is left |
 | `tj watch` | Claude's monitor plugin, in a Claude session `tj` launched | The session ends |
+| `codex app-server daemon` | `tj-listener`, before it queues a notice for a Codex thread | Codex stops it |
 
 ## Where state lives
 
 | Place | Holds | Read and written by |
 | --- | --- | --- |
-| `workflows.sqlite3` in `$XDG_STATE_HOME/tjentic/`, or `%LOCALAPPDATA%\tjentic\` on Windows | Native sessions, launches, tracker links, worktree claims, item requests, pull-request waits, their decisions and delivery receipts | `tj-listener`, which upgrades its tables |
+| `workflows.sqlite3` in `$XDG_STATE_HOME/tjentic/`, or `%LOCALAPPDATA%\tjentic\` on Windows | Native sessions, launches, tracker links, worktree claims, item requests, pull-request waits, their decisions and delivery receipts | `tj-listener`, which writes them and upgrades their tables. `tj workflow status` reads the waits. |
 | The same database | Handoffs, workflow items, checks, deliveries and lane decisions | The Python `tj`, from `src/tjentic/workflows/schema.sql` |
 | The same folder | `pr-listener.lock`, the watcher's `pr-listener.log`, and one `watch-*.lock` per subscribed session | `tj-listener` |
 | `~/.config/tjentic/`, or `%APPDATA%\tjentic\` | `lanes.toml`, which the Python `tj` reads for each lane's model and effort, and `config.toml`, whose `[lanes]` table only `tj-listener lanes` reads | `tj`, `tj-listener lanes` |
@@ -76,7 +77,7 @@ flowchart TB
 | The clone's Git folder | `tjentic/config.toml`, the personal layer's extra plugins | `tj-listener selection` |
 | Each client's own profile | The installed plugins, and the saved conversations recovery reads | The client, `tj plugins update`, `tj-listener recover` |
 
-Don't run a development build against this state: a newer `tj-listener` upgrades the database the first time it opens it. The [contributor instructions](../../AGENTS.md#verify-a-contribution) say how to point a manual run at scratch folders.
+A newer `tj-listener` upgrades the database the first time it opens it, so the [contributor instructions](../../AGENTS.md#verify-a-contribution) say how to point a development build at scratch folders.
 
 ---
 
@@ -124,7 +125,7 @@ The domain modules do no I/O. The adapters around them do, and the binary wires 
 
 ## Current limits
 
-- `tj-listener lanes` and `tj-listener selection` work on their own, but `tj` doesn't call them. Launches and handoffs take lanes from the Python `lanes.toml`, and plugin selection from the Python `plugins` module.
+- `tj-listener lanes` and `tj-listener selection` work on their own, but `tj` doesn't call them. `tj handoff` and `tj workflow` take lanes from the Python `lanes.toml`, and plugin selection from the Python `plugins` module.
 - `revisions` and `domain::standards` are called only by tests. A session's conventions reach the model through the plugins each client loads itself.
 - A new `tj handoff` opens its recipient in a Kitty tab, and refuses outside Kitty.
 - Nothing reads `merge` in `.tjentic/config.toml`. Agents merge with their own `gh`, and the repository's ruleset decides what may merge.

@@ -111,3 +111,22 @@ def test_failed_description_is_one_line() -> None:
     assert failed("git fetch failed:\n  fatal: no") == (
         "Review did not finish: git fetch failed: fatal: no"
     )
+
+
+def test_body_fences_the_built_in_output_past_its_longest_backtick_run() -> None:
+    findings = Findings.parse({"findings": [], "dismissed": [], "gaps": []})
+    native = "a" + "`" * 30_000
+
+    text = body(CANDIDATE, REVIEWER, Standards((), "", None), findings, native)
+
+    assert len(text) < 65_536
+    assert "a[30000 backticks]" in text
+    assert "\n```text\n" in text
+
+
+def test_body_fence_outlasts_a_short_backtick_run() -> None:
+    findings = Findings.parse({"findings": [], "dismissed": [], "gaps": []})
+
+    text = body(CANDIDATE, REVIEWER, Standards((), "", None), findings, "x ```` y")
+
+    assert "\n`````text\nx ```` y\n`````\n" in text

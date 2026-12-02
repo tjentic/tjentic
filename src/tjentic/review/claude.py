@@ -30,9 +30,9 @@ _ISOLATION = [
 # These git commands read only the repository, except with the options refused below.
 _GIT = ("diff", "show", "log", "ls-files", "merge-base", "rev-parse")
 _READ_ONLY = " ".join(f"Bash(git {command}:*)" for command in _GIT)
-# Options that read any file, write one, or run a configured program. A refusal
-# matches the option anywhere in the command.
-_OPTIONS = ("--output", "--no-index", "--ext-diff", "--textconv")
+# Options that read any file, write one, or run a configured program, as the shortest
+# prefixes git would accept for them. A refusal matches anywhere in the command.
+_OPTIONS = ("--outp", "--no-i", "--ext", "--text")
 _REFUSED = " ".join(f"Bash(git *{option}*)" for option in _OPTIONS)
 
 

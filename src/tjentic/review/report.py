@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
@@ -85,16 +86,20 @@ def _table(findings: Iterable[Finding]) -> list[str]:
 
 
 def _details(summary: str, text: str, limit: int) -> list[str]:
-    text = text.strip()
+    # A long run of backticks becomes a note, so the fence below stays short.
+    text = re.sub("`{10,}", lambda run: f"[{len(run.group())} backticks]", text.strip())
     if len(text) > limit:
         text = f"{text[: max(limit, 0)]}\n{_CUT}"
+    # A fence longer than any run of backticks in the text, so the text can't close it.
+    longest = max((len(run) for run in re.findall("`+", text)), default=0)
+    fence = "`" * max(3, longest + 1)
     return [
         "",
         f"<details><summary>{summary}</summary>",
         "",
-        "````text",
-        text.replace("````", "` ` ` `"),
-        "````",
+        f"{fence}text",
+        text,
+        fence,
         "",
         "</details>",
     ]

@@ -23,7 +23,7 @@ from tjentic.workflows.lanes import Lane, lane_settings
 
 type Verified = Callable[[Host, Path, Mapping[str, str]], Mapping[str, Installation]]
 
-DEADLINE_SECONDS = 30 * 60
+PASS_DEADLINE_SECONDS = 30 * 60
 # A review is ordinary review, and the reviewed agent never picks its reviewer's model.
 LANE = Lane.L4
 
@@ -112,7 +112,7 @@ def run(
     *,
     lanes: Path,
     cache: Path,
-    timeout: float = DEADLINE_SECONDS,
+    timeout: float = PASS_DEADLINE_SECONDS,
     verified: Verified = standards.verified,
 ) -> int:
     """Review, comment and set the status. Returns the exit code of the status set.

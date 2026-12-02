@@ -162,7 +162,9 @@ TJ posts one comment naming the head and the range, then sets the head's `review
 | `pending` | The passes are running | |
 | `success` | No finding is a defect or a standards violation | 0 |
 | `failure` | At least one is | 1 |
-| `error` | A pass crashed, ran past 30 minutes, returned output TJ can't read, or wrote to the checkout | 2 |
+| `error` | A pass crashed, ran past 30 minutes, was stopped, returned output TJ can't read, or wrote to the checkout | 2 |
+
+`tj review` also exits 2 when it stops before setting a status, for example when `gh` isn't signed in or the head moved, so exit 1 always means a finding blocks the merge. Ctrl-C, closing the terminal or a `SIGTERM` stops the passes and sets `error`.
 
 A status belongs to one commit, so a new push needs a new review. A repository's ruleset can require the `review` status; the [review gate design](../../designs/review-gate/design.md#6-running-it) says which tjentic repositories do and how Renovate's pin pull requests bypass it.
 

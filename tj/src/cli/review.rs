@@ -22,7 +22,7 @@ use tj_listener::{
         client::Client,
         lane::{Lane, Setting},
         plugin::{Name, Pin, Revision},
-        review::{Procedure, Reviewer, Skill, Standards, service},
+        review::{Procedure, Reviewer, Skill, Standards, Status, service},
         standards::Conventions,
     },
     escape::StrExt,
@@ -66,7 +66,21 @@ fn parse_tree(text: &str) -> Result<Tree> {
 }
 
 impl Review {
-    pub(super) fn run(&self) -> Result<ExitCode> {
+    /// Reviews the pull request. Anything that stops the review exits 2, as a review that
+    /// didn't finish does, so 1 always means a finding blocks the merge.
+    pub(super) fn run(&self) -> ExitCode {
+        self.review().unwrap_or_else(|error| {
+            // A failed write is ignored, because nothing is left to report it to.
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "{}",
+                format!("{error:#}").for_terminal()
+            );
+            ExitCode::from(Status::Error.exit_code())
+        })
+    }
+
+    fn review(&self) -> Result<ExitCode> {
         let interrupted = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&interrupted);
         ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))
@@ -95,6 +109,9 @@ impl Review {
         let setting = ladder.setting(LANE, self.host);
         let scratch = scratch()?;
         let checkout = clone.detach(candidate.head(), &scratch.path().join("checkout"))?;
+        if interrupted.load(Ordering::SeqCst) {
+            bail!("the review was interrupted before it started");
+        }
         let pass = Pass::new(
             checkout.root(),
             scratch.path(),

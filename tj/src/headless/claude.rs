@@ -32,8 +32,10 @@ const ISOLATION: [&str; 9] = [
 const READ_ONLY: &str = "Bash(git diff:*) Bash(git show:*) Bash(git log:*) Bash(git ls-files:*) \
                          Bash(git merge-base:*) Bash(git rev-parse:*)";
 /// Options that read any file, write one, or run a configured program, as the shortest
-/// prefixes git accepts for them. A refusal matches anywhere in the command.
-const REFUSED: &str = "Bash(git *--outp*) Bash(git *--no-i*) Bash(git *--ext*) Bash(git *--text*)";
+/// prefixes git accepts for them, and paths outside the checkout, given which `git diff`
+/// compares any two files as `--no-index` would. A refusal matches anywhere in the command.
+const REFUSED: &str = "Bash(git *--outp*) Bash(git *--no-i*) Bash(git *--ext*) Bash(git *--text*) \
+                       Bash(git * /*) Bash(git *../*) Bash(git * ~*)";
 
 /// Claude Code reviewing with one model at one effort.
 #[derive(Debug, Clone)]

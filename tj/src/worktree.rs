@@ -718,7 +718,12 @@ impl Checkout for Detached {
             .and_then(Answer::line)
             .map_err(unread)?;
         let status = self
-            .git(&["status", "--porcelain", "-uall"])
+            .git(&[
+                "status",
+                "--porcelain",
+                "--untracked-files=all",
+                "--ignored",
+            ])
             .and_then(Answer::printed)
             .map_err(unread)?;
         if !head.eq_ignore_ascii_case(self.head.as_str()) || !status.is_empty() {

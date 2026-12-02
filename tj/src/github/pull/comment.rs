@@ -160,8 +160,9 @@ fn counted(number: usize, noun: &str) -> String {
     }
 }
 
-/// Reviewer text as one inert line. An `@` and a link get a word joiner, and an image or HTML
-/// tag is escaped, since a reader's browser would fetch its address.
+/// Reviewer text as one inert line. An `@`, a link, an address and an issue reference get a
+/// word joiner, so nobody is notified and nothing links, and an image or HTML tag is escaped,
+/// since a reader's browser would fetch its address.
 fn inline(text: &str) -> String {
     let mut line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if let Some((end, _)) = line.char_indices().nth(ITEM_LIMIT) {
@@ -174,6 +175,9 @@ fn inline(text: &str) -> String {
         .replace("![", "!\\[")
         .replace("](", "]\u{2060}(")
         .replace('@', "@\u{2060}")
+        .replace("://", ":\u{2060}//")
+        .replace("www.", "www\u{2060}.")
+        .replace('#', "#\u{2060}")
 }
 
 /// Reviewer text in a table cell.
@@ -386,7 +390,12 @@ mod tests {
     fn reviewer_text_cannot_mention_link_or_embed() {
         assert_eq!(
             inline("@team see ![x](https://e/a.png) <img src=x> a\\|b &amp;\nnext"),
-            "@\u{2060}team see !\\[x]\u{2060}(https://e/a.png) &lt;img src=x> a\\\\|b &amp;amp; next"
+            "@\u{2060}team see !\\[x]\u{2060}(https:\u{2060}//e/a.png) &lt;img src=x> a\\\\|b &amp;amp; \
+             next"
+        );
+        assert_eq!(
+            inline("www.e.com fixes other/repo#1 and #2"),
+            "www\u{2060}.e.com fixes other/repo#\u{2060}1 and #\u{2060}2"
         );
         assert_eq!(cell("a|b"), "a\\|b");
         assert_eq!(cell("a\\|b"), "a\\\\\\|b");

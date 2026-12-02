@@ -393,8 +393,11 @@ impl AppServer {
                 Cursor::Next(cursor) if !cursor.is_empty() && cursors.insert(cursor.clone()) => {
                     params["cursor"] = json!(cursor);
                 }
-                Cursor::Next(_) | Cursor::Other(_) => {
+                Cursor::Next(cursor) if !cursor.is_empty() => {
                     return Err(ServerError::Invalid("repeated model catalog cursor"));
+                }
+                Cursor::Next(_) | Cursor::Other(_) => {
+                    return Err(ServerError::Invalid("model catalog cursor"));
                 }
             }
         }

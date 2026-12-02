@@ -171,6 +171,8 @@ impl Pass {
         if self.interrupted.load(Ordering::SeqCst) {
             return Err(PassError::Interrupted);
         }
+        // A process the client left behind could hold its output open.
+        let _ = child.kill();
         let release = Instant::now() + RELEASE;
         let stdout =
             String::from_utf8_lossy(&stdout.finish_by(release).unwrap_or_default()).into_owned();

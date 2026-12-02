@@ -470,7 +470,7 @@ fn a_procedure_the_repository_does_not_select_or_hold_is_refused_before_any_stat
     let mut forge = Forge::new();
     forge.configure("review = \"dev:review\"\n");
     let output = forge.review(&[]);
-    assert_eq!(code(&output), 1);
+    assert_eq!(code(&output), 2);
     assert!(
         stderr(&output).contains("doesn't select the dev plugin"),
         "{}",
@@ -478,7 +478,7 @@ fn a_procedure_the_repository_does_not_select_or_hold_is_refused_before_any_stat
     );
     let dev = forge.plugin("dev", 'a', &[("skills/conventions/x/SKILL.md", "Rule.")]);
     let output = forge.review(&["--plugin", &dev]);
-    assert_eq!(code(&output), 1);
+    assert_eq!(code(&output), 2);
     assert!(
         stderr(&output).contains("holds 0 skills named review"),
         "{}",
@@ -578,7 +578,7 @@ fn ctrl_c_stops_the_pass_and_sets_error() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + Duration::from_mins(1);
     while forge.calls().is_empty() {
         assert!(Instant::now() < deadline, "the pass never started");
         thread::sleep(Duration::from_millis(50));
@@ -667,7 +667,7 @@ fn a_clone_of_another_repository_is_refused_before_any_status() {
 
     let output = forge.review(&[]);
 
-    assert_eq!(code(&output), 1);
+    assert_eq!(code(&output), 2);
     assert!(
         stderr(&output).contains(
             "run tj review from a clone of tjentic/demo; this is a clone of tjentic/other"
@@ -698,7 +698,7 @@ fn a_head_that_moved_is_refused_before_any_status() {
 
     let output = forge.review(&[]);
 
-    assert_eq!(code(&output), 1);
+    assert_eq!(code(&output), 2);
     assert!(
         stderr(&output).contains("moved while TJ fetched it"),
         "{}",
@@ -714,7 +714,7 @@ fn a_review_that_cannot_comment_still_replaces_pending() {
 
     let output = forge.review(&[]);
 
-    assert_eq!(code(&output), 1);
+    assert_eq!(code(&output), 2);
     assert!(stderr(&output).contains("HTTP 422"), "{}", stderr(&output));
     assert_eq!(forge.states(), ["pending", "error"]);
 }

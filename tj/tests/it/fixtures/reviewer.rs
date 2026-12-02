@@ -144,7 +144,7 @@ fn main() {
             eprintln!("the reviewer crashed");
             process::exit(1);
         }
-        "hang" => thread::sleep(Duration::from_secs(120)),
+        "hang" => thread::sleep(Duration::from_mins(2)),
         "write" => fs::write("stray.txt", "written by the reviewer\n").unwrap(),
         _ => {}
     }

@@ -523,7 +523,7 @@ pub(crate) fn run() -> Result<ExitCode> {
     };
     let done = |()| ExitCode::SUCCESS;
     match args.command {
-        Action::Review(review) => review.run(),
+        Action::Review(review) => Ok(review.run()),
         Action::Worktree { directory } => describe(&directory).map(done),
         Action::Lanes => lanes::run().map(done),
         Action::Selection(selection) => selection.run().map(done),

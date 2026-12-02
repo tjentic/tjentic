@@ -750,3 +750,36 @@ fn recovery_lists_claude_when_codex_history_is_unavailable() {
         stderr(&output)
     );
 }
+
+#[test]
+fn a_closing_launch_keeps_its_open_marker_and_an_ended_one_drops_it() {
+    use newtype_uuid::TypedUuid;
+    use tj_listener::{domain::session::LaunchState, sqlite::Store};
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(tmp.path()).unwrap();
+    let mut db = super::sql(tmp.path());
+    sql_query(
+        "INSERT INTO launches(launch_id,host,cwd,wrapper_pid,wrapper_started_at,created_at,
+            closing_requested_at,ended_at,end_reason,open)
+         VALUES(?1,'codex','/w',1,'2026-11-08T10:00:00Z','2026-11-08T10:00:00Z',
+            '2026-11-08T11:00:00Z',NULL,NULL,1),
+               (?2,'codex','/w',2,'2026-11-08T10:00:00Z','2026-11-08T10:00:00Z',
+            NULL,'2026-11-08T12:00:00Z','closed',1)",
+    )
+    .bind::<Text, _>(ONE)
+    .bind::<Text, _>(TWO)
+    .execute(&mut db)
+    .unwrap();
+    let mut state = |id: &str| {
+        let id: TypedUuid<_> = id.parse().unwrap();
+        store.launch(id).unwrap().unwrap().state().clone()
+    };
+    assert!(matches!(
+        state(ONE),
+        LaunchState::Closing { open: true, .. }
+    ));
+    // An ended launch's tab cannot hold its session, whatever its stored marker says.
+    let ended = state(TWO);
+    assert!(matches!(ended, LaunchState::Ended { .. }));
+    assert!(!ended.is_open());
+}

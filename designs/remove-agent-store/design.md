@@ -43,6 +43,7 @@
 | --- | --- | --- |
 | `the_launch_origin_upgrade_keeps_launches_claims_and_resumes_and_a_schema_four_copy`: a schema 4 database with a session, a link, an ended and an open launch, a claim and a takeover receipt upgrades to 5. The records are unchanged, the column is gone, `.v4.bak` keeps schema 4 and the column, and the store reads both launches and the claim back. A new launch row inserts without the column. | 2, 3 | integration, real SQLite |
 | `a_failed_launch_origin_upgrade_leaves_schema_four`: a view that reads the column blocks the drop. The database stays at schema 4 with its records, and the upgrade succeeds once the view is gone. | 4 | integration, real SQLite |
+| `a_closing_launch_keeps_its_open_marker_and_an_ended_one_drops_it`: the store reads a closing launch as open and an ended one with a stale marker as closed. This replaces the import test that was the only check of those reads. | 2 | integration, real SQLite |
 | CI regenerates `schema.rs` from a freshly migrated database, which shows a fresh database ends with the upgraded schema | 5 | CI |
 | No `import` subcommand remains, and the docs no longer offer one | 1 | review and `check-docs` |
 

@@ -20,7 +20,6 @@ use std::{
     time::Duration,
 };
 use tj_listener::{
-    Uuid,
     domain::{
         forge::IssueRef,
         owner::{Host, Owner},
@@ -30,6 +29,7 @@ use tj_listener::{
     sqlite::{Binding, Store},
     worktree::Worktree,
 };
+use uuid::Uuid;
 
 #[derive(Parser)]
 struct Cli {

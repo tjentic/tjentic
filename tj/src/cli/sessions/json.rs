@@ -5,10 +5,10 @@ use std::path::Path;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use tj_listener::{
-    Uuid,
     domain::{session, tracker},
     sqlite::{agent_store::ImportReport, sessions::LinkedItem},
 };
+use uuid::Uuid;
 
 #[derive(Serialize)]
 pub(super) struct Reference {

@@ -308,21 +308,18 @@ impl<E> From<DieselError> for Abort<E> {
     }
 }
 
+/// Open the database `uri` names, waiting for other connections' locks and enforcing foreign keys,
+/// which `SQLite` leaves off on each new connection.
+fn open_connection(uri: &str) -> Result<SqliteConnection, StorageError> {
+    let mut connection = SqliteConnection::establish(uri)?;
+    connection.set_busy_timeout(BUSY);
+    connection.set_foreign_keys_enabled(true)?;
+    Ok(connection)
+}
+
 /// Connections to a workflow database.
 #[ext(SqliteConnectionExt)]
 impl SqliteConnection {
-    /// Open the database `uri` names, waiting for other connections' locks and enforcing foreign
-    /// keys, which `SQLite` leaves off on each new connection.
-    fn configured(uri: &str) -> Result<Self, StorageError>
-    where
-        Self: Sized,
-    {
-        let mut connection = Self::establish(uri)?;
-        connection.set_busy_timeout(BUSY);
-        connection.set_foreign_keys_enabled(true)?;
-        Ok(connection)
-    }
-
     /// A private, writable in-memory database holding one committed snapshot of this one, which
     /// is only read.
     ///
@@ -335,7 +332,7 @@ impl SqliteConnection {
             "file:/snapshot-{}?vfs=memdb",
             SNAPSHOTS.fetch_add(1, Ordering::Relaxed)
         );
-        let copy = SqliteConnection::configured(&uri)?;
+        let copy = open_connection(&uri)?;
         self.vacuum_into(None, &uri)?;
         Ok(copy)
     }
@@ -421,12 +418,12 @@ impl Path {
 
     /// Open this database for reading and writing, creating it if it does not exist.
     fn connect(&self) -> Result<SqliteConnection, StorageError> {
-        SqliteConnection::configured(&self.uri("")?)
+        open_connection(&self.uri("")?)
     }
 
     /// Open this existing database for reading only.
     fn read_only(&self) -> Result<SqliteConnection, StorageError> {
-        SqliteConnection::configured(&self.uri("?mode=ro")?)
+        open_connection(&self.uri("?mode=ro")?)
     }
 
     /// Flush this file's written data to storage.
@@ -603,7 +600,7 @@ impl Store {
             connection: if file.0.is_file() {
                 file.0.read_only()?.copy()?
             } else {
-                SqliteConnection::configured(":memory:")?
+                open_connection(":memory:")?
             },
             file: None,
         };

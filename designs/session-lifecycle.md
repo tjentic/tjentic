@@ -150,7 +150,7 @@ From [step 2i](core.md#step-2i-finished-work). Every outcome comes from a source
 - No pull request of the session's is open.
 - Each of its own and shared commits that a local branch or a worktree's `HEAD` still reaches is merged: it is in the fetched head of a merged pull request of this repository, whoever's it was, an ancestor of one, or the freshly fetched default branch.
 - Each worktree under `.worktrees/` it has been in, while the worktree exists and no other session has been in it since, has no changes, as [gate 7](#35-removing-a-worktree) checks them, and its `HEAD` is merged in the same sense.
-- A checkout outside `.worktrees/` that it is in holds nothing it left there. That means no commit that a local branch or the checkout's `HEAD` still reaches, that is neither merged, as above, nor on a remote, and that the checkout's `HEAD` log moved to, in the same second as its committer time, while a launch of the session ran there and no other session was there. It also means no change that appeared while that held. TJ takes the checkout's changes, by path and the hash of their content, when any launch there binds or ends and at every look, and before the runtime exits. So each change is dated to the time between two of those, when the sessions there didn't change. Commits already on a remote, and changes from any other time, are yours or another session's, and are listed, not counted.
+- A checkout outside `.worktrees/` that it is in holds nothing it left there. Call a time **alone** when a launch of the session was running there and no other session was. Then the checkout has no commit that a local branch or its `HEAD` still reaches, that is neither merged, as above, nor reachable from a remote-tracking ref TJ just fetched, and that its `HEAD` log moved to while alone, in the same second as the commit's committer time. It also has no change that appeared while alone. TJ snapshots the checkout's changes, by path and the hash of their content, when any launch there binds or ends, at every look, and before the runtime exits. Between two consecutive snapshots the same sessions were there throughout, so each change is dated to the pair that first saw it. A change first seen by a snapshot that also finds a launch there gone with no ending, or by the first snapshot after the runtime was down, isn't counted, because TJ can't tell when it appeared. Commits on a remote, and changes not dated to a time alone, are yours or another session's, and are listed, not counted.
 
 | Rule | Why |
 | --- | --- |
@@ -197,7 +197,8 @@ Given up:
 - A session that works in a worktree through absolute paths from another folder isn't in it, so its commits there aren't its own until step 3b's `worktree` tool puts it there.
 - A rebase run with `--committer-date-is-author-date` keeps the old commit times, so the commits it replays aren't counted.
 - A `HEAD` log entry Git expired before TJ read it, after 90 days by default, is gone. TJ reads at every look, so only entries written while no runtime ran for that long are lost.
-- Commits that no branch reaches any more, such as those an amend or a rebase replaced, or those on a branch deleted unmerged, keep nothing unfinished. Removal saves them as refs ([3.5](#35-removing-a-worktree)).
+- Commits that no branch reaches any more, such as those an amend or a rebase replaced, or those on a branch deleted unmerged, keep nothing unfinished. Removal saves them as refs ([3.5](#35-removing-a-worktree)); in your checkout they stay in Git's history until it expires them.
+- In your checkout, a session's edit counts by its path and content, so a later edit to the same file by you replaces it, and a change TJ couldn't date counts for no one. Both are listed.
 
 ### 3.3 Watching for it
 
@@ -924,6 +925,7 @@ Python changes in three parts: step 2i (the launcher records how its launch ende
 | 2 Dec 2026 | Revised after the second pass (lane L2), on those fixes only, which resolved 13 of the 16 findings, part-resolved 3, and found 2 medium and 4 low findings. All are fixed, as in the second-pass table: a commit is merged when any merged pull request carries it; commits and new changes in your checkout are left; unknown work stays unknown; old launches' process identity is filled at the first start. |
 | 2 Dec 2026 | Revised after the third pass (lane L2), on the second fixes only, which resolved all six and found 2 medium and 1 low findings, all in checkouts outside `.worktrees/` or the merged lookup. All are fixed, as in the third-pass table: commits in your checkout are not a session's work; only what it left there alone counts, and its `finish` tool lists that rather than refusing. |
 | 2 Dec 2026 | Revised after the fourth pass (lane L2), on the third fixes only, which resolved all three and found 1 medium and 1 low finding in the rule for your checkout. Both are fixed, as in the fourth-pass table: commits there use the same merged test as in worktrees, and changes are snapshotted when each launch ends too. |
+| 2 Dec 2026 | Checked after the fifth pass (lane L4), on the fourth fixes only, which resolved both and found nothing medium or worse: 4 low edge cases and 4 unclear phrases in the rule for your checkout. The phrases are reworded, changes TJ can't date count for no one, and the remaining edges are recorded as given up. |
 
 | # | Severity | Finding | Disposition |
 | --- | --- | --- | --- |
@@ -1100,6 +1102,15 @@ Fourth pass on the 2 Dec revision (lane L2), on the third fixes only:
 | --- | --- | --- | --- |
 | N10 | Medium | In your checkout, a commit replaced by an amend or a rebase, or squash-merged with its branch pruned, stayed left forever | Only commits a local branch or `HEAD` still reaches, neither merged nor on a remote, count, by the same test as in worktrees |
 | N11 | Low | Changes weren't snapshotted when a launch ended, so an edit in its last two minutes counted as yours | Snapshots also when any launch there binds or ends and before the runtime exits; a change counts for the session only if it was alone there between the two snapshots |
+
+Fifth pass on the 2 Dec revision (lane L4), on the fourth fixes only. Nothing medium or worse:
+
+| # | Severity | Finding | Disposition |
+| --- | --- | --- | --- |
+| N12 | Low | A launch killed outright, or a runtime down across a launch's end, takes no end snapshot, so your edits meanwhile were dated to the session | A change first seen by a snapshot that finds a launch gone with no ending, or by the first after the runtime was down, counts for no one and is listed |
+| N13 | Low | A commit on a detached `HEAD`, or on a branch you later delete, stops counting while unpublished | Given up, as in worktrees; Git's history keeps it until expiry |
+| N14 | Low | A later edit to the same file by you replaces the session's edit by its hash | Given up, and listed |
+| N15 | Low | "When the sessions there didn't change", "while that held", "on a remote" and "two of those" could be read two ways | Reworded: a time "alone" is defined, snapshots are consecutive with the same sessions throughout, and "on a remote" means a remote-tracking ref just fetched |
 
 </details>
 

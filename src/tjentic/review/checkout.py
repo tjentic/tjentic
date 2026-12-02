@@ -76,27 +76,39 @@ def fetch(
 
     `base_head` and `head` are the commits GitHub reported, so the merge base never
     depends on the clone's own branches. A clone's `origin` can be stale, so the
-    repository's own URL is the source. The head fetched must be the one GitHub
-    reported.
+    repository's own URL is the source. The pull request's head must still be the one
+    GitHub reported. Only the two commits are fetched, and the clone's `FETCH_HEAD`
+    is left alone.
     """
+    listed = _git(
+        clone, environment, "ls-remote", "--", url, f"refs/pull/{number}/head"
+    )
+    current = listed.split("\t", 1)[0]
+    if current != head:
+        raise TjenticError(
+            f"Pull request {number} moved while TJ fetched it: GitHub reported "
+            f"{head}, the repository now has {current or 'nothing'}. Run tj review "
+            "again."
+        )
     _git(
         clone,
         environment,
         "fetch",
         "--quiet",
         "--no-tags",
+        "--no-write-fetch-head",
         "--",
         url,
-        f"refs/pull/{number}/head",
+        head,
         base_head,
     )
-    fetched = _git(clone, environment, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
-    if fetched != head:
+    try:
+        merge_base = _git(clone, environment, "merge-base", base_head, head)
+    except TjenticError as error:
         raise TjenticError(
-            f"Pull request {number} moved while TJ fetched it: GitHub reported "
-            f"{head}, the fetch gave {fetched}. Run tj review again."
-        )
-    merge_base = _git(clone, environment, "merge-base", base_head, head)
+            f"The pull request's head {head} and its base {base_head} share no "
+            "history, so there is no range to review."
+        ) from error
     return Candidate(merge_base, head)
 
 

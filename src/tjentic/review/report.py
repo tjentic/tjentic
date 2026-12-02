@@ -47,19 +47,21 @@ def _count(number: int, noun: str) -> str:
 
 
 def _inline(text: str) -> str:
-    """Reviewer text as one inert line: no mention, image, HTML or line break.
+    """Reviewer text as one inert line: no mention, image, link, HTML or line break.
 
     The pull request can steer what the reviewer writes, and the comment is posted as
-    you. An `@` gets a word joiner, and an image or HTML tag is escaped, since a
-    reader's browser would fetch its URL and carry whatever it holds.
+    you. An `@` and a link get a word joiner, and an image or HTML tag is escaped,
+    since a reader's browser would fetch its URL and carry whatever it holds.
     """
     line = " ".join(text.split())
     if len(line) > _ITEM_LIMIT:
         line = f"{line[:_ITEM_LIMIT]} {_CUT}"
     return (
-        line.replace("&", "&amp;")
+        line.replace("\\", "\\\\")
+        .replace("&", "&amp;")
         .replace("<", "&lt;")
         .replace("![", "!\\[")
+        .replace("](", "]\u2060(")
         .replace("@", "@\u2060")
     )
 

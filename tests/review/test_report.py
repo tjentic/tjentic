@@ -73,7 +73,7 @@ def test_body_keeps_reviewer_text_inside_its_cell_and_the_comment_limit() -> Non
                     **FINDING,
                     "file": "a|b.py",
                     "convention": "p:x|y",
-                    "summary": "@you <img> ![x](y)",
+                    "summary": "@you <img> ![x](y) a\\\\|b",
                 }
             ],
             "dismissed": [],
@@ -87,8 +87,8 @@ def test_body_keeps_reviewer_text_inside_its_cell_and_the_comment_limit() -> Non
     assert "(lane L4)" in text
 
     assert (
-        "| a\\|b.py | defect | HIGH | p:x\\|y | @\u2060you &lt;img> !\\[x](y) Breaks. |"
-        in text
+        "| a\\|b.py | defect | HIGH | p:x\\|y | "
+        "@\u2060you &lt;img> !\\[x]\u2060(y) a\\\\\\\\\\|b Breaks. |" in text
     )
     assert len(text) < 65_536
     assert "TJ cut the rest" in text

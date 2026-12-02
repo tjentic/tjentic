@@ -2,10 +2,10 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed |
+| Status | Built in [#193](https://github.com/tjentic/tjentic/pull/193), 2 Dec 2026, documented in [when the session database is replaced](../../docs/sessions/README.md#when-the-session-database-is-replaced). Accepted by Tommy the same day ("yes approve the removal"). |
 | Requirements | [requirements.md](requirements.md) |
 | Item | [#191](https://github.com/tjentic/tjentic/issues/191) |
-| Delivery | One pull request, [#193](https://github.com/tjentic/tjentic/pull/193), in draft until this is accepted |
+| Delivery | One pull request, [#193](https://github.com/tjentic/tjentic/pull/193) |
 | Code read | `main` at `8a191a1`, 2 Dec 2026 |
 
 ### In 30 seconds
@@ -121,6 +121,7 @@ None.
 <summary>Change log</summary>
 
 - 2 Dec 2026: proposed with a schema 5 migration that dropped the column, then changed the same day to a rewritten baseline that replaces older databases, by Tommy's rules on development schemas.
+- 2 Dec 2026: accepted by Tommy and built in #193.
 
 </details>
 

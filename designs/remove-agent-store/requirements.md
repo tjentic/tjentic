@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed |
+| Status | Accepted by Tommy, 2 Dec 2026 ("yes approve the removal"). Built in [#193](https://github.com/tjentic/tjentic/pull/193). |
 | Item | [#191](https://github.com/tjentic/tjentic/issues/191) |
 | Decided | Tommy, 2 Dec 2026: TJentic will never import TJ Agents' data. His rules, as of the same day: no compatibility by default in his own projects, and while a schema is in development, rewrite its baseline and rebuild the database rather than add upgrade migrations. |
 | Design | [design.md](design.md) |

@@ -578,6 +578,11 @@ fn the_launch_origin_upgrade_keeps_launches_claims_and_resumes_and_a_schema_four
     let mut copy = open(&root.join("workflows.sqlite3.v4.bak"));
     assert_eq!(version(&mut copy), 4);
     assert!(has_origin(&mut copy));
+    let origin: String = dsl::sql::<Text>("SELECT origin FROM launches WHERE launch_id=")
+        .bind::<Text, _>(ENDED)
+        .get_result(&mut copy)
+        .unwrap();
+    assert_eq!(origin, "agent-store");
     assert_eq!(
         (sessions_and_links(&mut copy), launch_history(&mut copy)),
         before

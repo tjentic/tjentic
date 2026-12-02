@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID
 
 import pytest
+from fake_forge import Forge, build_forge
 from fake_install import Rig, build_rig, install_at
 
 from tjentic.errors import TjenticError
@@ -222,3 +223,9 @@ def session_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SessionH
         )
 
     return SessionHandoff(repo, state, SENDER, run, arguments)
+
+
+@pytest.fixture
+def forge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Forge:
+    """A local GitHub with one pull request, for `tj review`."""
+    return build_forge(tmp_path, monkeypatch)

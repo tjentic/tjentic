@@ -19,6 +19,7 @@ from tjentic.hosts.host import Host
 from tjentic.hosts.terminal import NATIVE
 from tjentic.listener import listener_path
 from tjentic.references import is_reference
+from tjentic.review import command as review
 from tjentic.sessions.lease import profiles
 from tjentic.tab_title import checked_title
 from tjentic.update import Installation, require_current
@@ -159,6 +160,8 @@ def _checks_first(args: argparse.Namespace) -> bool:
             return bool(args.operation != "status")
         case "plugins":
             return bool(args.plugins_action == "update" and not args.dry_run)
+        case "review":
+            return True
         case _:
             return False
 
@@ -177,6 +180,7 @@ def main(
     )
     commands = parser.add_subparsers(dest="command", required=True)
     standards.add_command(commands)
+    review.add_command(commands)
     recovery = commands.add_parser(
         "recover",
         help="find a saved Claude or Codex conversation or resume its exact session",
@@ -363,6 +367,14 @@ def main(
         if args.command == "plugins":
             standards.run(args, Path.cwd(), os.environ)
             return 0
+        if args.command == "review":
+            return review.run(
+                args,
+                Path.cwd(),
+                os.environ,
+                lanes=_product_file(config.parent, "lanes.toml"),
+                cache=folders.cache(os.environ),
+            )
         if args.command in {"codex", "claude", "watch"}:
             owner = None
             if args.command == "watch":

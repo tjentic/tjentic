@@ -132,3 +132,38 @@ The Rust listener follows the PR after the terminal closes. Starting either mana
 Before sending a review event, the listener rechecks the item’s owner, hold, accepted revision and latest local check. It records the claim and releases SQLite before contacting the host. A hold or handoff can take effect while that send is in flight. In `tj workflow status ITEM`, a `queued` receipt means Codex accepted the message and an `emitted` receipt means TJ flushed the event to Claude’s monitor stream. The background listener keeps polling other waits while Codex acknowledges a send. TJ retries a definite failure to start the send. If the host’s acknowledgement is lost, the receipt is `uncertain`. A listener interrupted during submission can leave a `dispatching` receipt. Inspect the recorded session before resending either one.
 
 Claude’s session plugin runs `tj watch` to receive events. On versions without plugin monitors the tool can arm a native background Bash subscription. Codex uses its native queue addressed to the recorded thread. Routine merges and unchanged CI use zero model requests.
+
+## Review a pull request
+
+Run `tj review` from any folder of a clone of the pull request's repository. Name the pull request as a number, `#N`, `OWNER/REPO#N` or its URL. Inside a session it reviews with that session's client; from a shell, add `--host claude` or `--host codex`.
+
+```sh
+tj review 190
+tj review tjentic/tjentic#190 --host codex
+```
+
+TJ fetches the pull request's head and the base branch from the repository's GitHub URL, not from a remote, and checks the head out, detached, in a new worktree under `~/.cache/tjentic/reviews/`, which it removes afterwards. It reviews the whole pull request, from its merge base with the base branch to its head, never only what changed since an earlier review. Your own folder and your other worktrees are never touched.
+
+The review runs two headless passes of the client on lane L4: Claude Sonnet at `high`, or Codex's `terra` family at the effort your `lanes.toml` gives L4. The first is the client's built-in reviewer: `/code-review` in Claude Code, `codex exec review` in Codex. The second checks the change against the conventions of the plugins a session at that head loads, each checked against its marketplace pin, and returns the findings in TJ's own JSON shape. A plugin install that is missing or behind its pin stops the review before anything is posted; run `tj plugins update` for that client. Neither pass keeps a transcript, reads your client settings, or can reach your TJ state.
+
+A repository names the procedure the second pass follows in its committed `.tjentic/config.toml`, which TJ reads at the base branch, so a pull request can't change its own review:
+
+```toml
+review = "dev:review"
+review-documents = "documentation:review"
+```
+
+`review-documents` applies when every changed path ends in `.md`, and falls back to `review`. With neither line, the second pass applies the conventions with TJ's own instructions.
+
+TJ posts one comment naming the head and the range, then sets the head's `review` commit status, linked to that comment:
+
+| Status | When | `tj review` exits |
+| --- | --- | --- |
+| `pending` | The passes are running | |
+| `success` | No finding is a defect or a standards violation | 0 |
+| `failure` | At least one is | 1 |
+| `error` | A pass crashed, ran past 30 minutes, returned output TJ can't read, or wrote to the checkout | 2 |
+
+A status belongs to one commit, so a new push needs a new review. Every public tjentic repository's `main` ruleset will require `review` once the rollout in the [review gate design](../../designs/review-gate/design.md#6-running-it) is done; Renovate's pin pull requests bypass it.
+
+The status is set with your own `gh` login. A Claude session that `tj claude` starts refuses `gh api` calls on commit statuses, but that is a guardrail: until TJ has its own GitHub App, the gate stops mistakes, not an agent that forges the status on purpose.

@@ -27,6 +27,7 @@ from tjentic.workflows.runner import bind_worktree
 from tjentic.workflows.store import database
 
 NO_VENDOR_FEEDBACK = "--disallowedTools=SendFeedback"
+NO_STATUS = "--disallowedTools=Bash(gh api *statuses*)"
 
 
 def environment(private: Path) -> dict[str, str]:
@@ -93,6 +94,7 @@ def test_launch_resumes_in_the_recorded_directory_with_tools_and_identity(
     assert arguments[arguments.index("--system-prompt-snapshot") + 1] == "off"
     assert arguments[arguments.index("--append-system-prompt") + 1] == HANDOFF_HINT
     assert NO_VENDOR_FEEDBACK in arguments
+    assert NO_STATUS in arguments
     config = json.loads(arguments[arguments.index("--mcp-config") + 1])
     server = config["mcpServers"]["tj_watch"]
     assert server["alwaysLoad"] is True
@@ -184,6 +186,7 @@ def test_handoff_discovers_late_native_history_and_replays_old_launch_rows(
     assert "--session-id" in opened.arguments
     assert "--session-id" in prepare(identity, None).arguments
     assert NO_VENDOR_FEEDBACK in opened.arguments
+    assert NO_STATUS in opened.arguments
     with pytest.raises(TjenticError, match="No unique saved Claude session"):
         prepare(None, identity)
     projects = profile / "projects"

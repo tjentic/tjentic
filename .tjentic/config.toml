@@ -2,3 +2,6 @@
 merge = "agents"
 # Whether every pull request must link an issue: "required", or "optional", the default.
 items = "required"
+# The procedure `tj review` follows: a selected plugin's task skill, read from the base branch.
+review = "dev:review"
+review-documents = "documentation:review"

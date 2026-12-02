@@ -506,7 +506,8 @@ const ENDED: &str = "019a0000-0000-7000-8000-00000000b001";
 const BOUND: &str = "019a0000-0000-7000-8000-00000000b002";
 
 /// A workflow database at schema 4, whose launches still name their launcher in `origin`: an
-/// ended launch, and the open launch it handed its session and worktree claim to.
+/// ended launch the importer recorded, and the open launch it handed its session and worktree
+/// claim to.
 fn version_four(root: &Path) -> SqliteConnection {
     let mut db = version_three(root);
     db.batch_execute(include_str!("../../src/sqlite/004-items.sql"))
@@ -516,7 +517,7 @@ fn version_four(root: &Path) -> SqliteConnection {
         "INSERT INTO launches(launch_id,host,cwd,wrapper_pid,wrapper_started_at,created_at,
             session,ended_at,end_reason,open,origin)
          VALUES(?1,'codex','/w',1,'2026-11-28T12:00:00Z','2026-11-28T12:00:00Z',1,
-            '2026-11-28T13:00:00Z','closed',0,'tjentic'),
+            '2026-11-28T13:00:00Z','closed',0,'agent-store'),
                (?2,'codex','/w',2,'2026-11-28T14:00:00Z','2026-11-28T14:00:00Z',1,
             NULL,NULL,1,'tjentic')",
     )

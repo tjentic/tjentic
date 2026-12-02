@@ -45,6 +45,7 @@ from tjentic.workflows.store import (
     item,
     item_title,
     latest_check,
+    save_item_title,
 )
 
 SHELL_MOVE = (
@@ -551,12 +552,18 @@ async def handoff(
                 elif host != existing["host"]:
                     raise TjenticError("This item belongs to a different provider.")
                 if not is_new and args.title is not None:
-                    print(
-                        f"{name} already exists, so --title is ignored: its tab keeps "
-                        "its stored name.",
-                        file=sys.stderr,
-                        flush=True,
-                    )
+                    given = Title(args.title)
+                    stored_title = item_title(db, existing["id"])
+                    if stored_title is None:
+                        with db:
+                            save_item_title(db, existing["id"], given)
+                    elif stored_title != given.text:
+                        print(
+                            f"{name} already has the tab title {stored_title!r}, so "
+                            "--title is ignored.",
+                            file=sys.stderr,
+                            flush=True,
+                        )
 
                 def decide(key: str) -> None:
                     record_offer(db, key, choice, root, args.next, config, host=host)

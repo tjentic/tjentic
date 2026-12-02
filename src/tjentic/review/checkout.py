@@ -68,14 +68,16 @@ def fetch(
     clone: Path,
     url: str,
     number: int,
-    base: str,
+    base_head: str,
     head: str,
     environment: Mapping[str, str],
 ) -> Candidate:
     """Fetch a pull request's head and its base branch's head from `url`, not a remote.
 
-    A clone's `origin` can be stale, so the repository's own URL is the source. The head
-    fetched must be the one GitHub reported.
+    `base_head` and `head` are the commits GitHub reported, so the merge base never
+    depends on the clone's own branches. A clone's `origin` can be stale, so the
+    repository's own URL is the source. The head fetched must be the one GitHub
+    reported.
     """
     _git(
         clone,
@@ -86,7 +88,7 @@ def fetch(
         "--",
         url,
         f"refs/pull/{number}/head",
-        base,
+        base_head,
     )
     fetched = _git(clone, environment, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
     if fetched != head:
@@ -94,7 +96,7 @@ def fetch(
             f"Pull request {number} moved while TJ fetched it: GitHub reported "
             f"{head}, the fetch gave {fetched}. Run tj review again."
         )
-    merge_base = _git(clone, environment, "merge-base", base, head)
+    merge_base = _git(clone, environment, "merge-base", base_head, head)
     return Candidate(merge_base, head)
 
 

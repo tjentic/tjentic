@@ -73,7 +73,7 @@ def test_body_keeps_reviewer_text_inside_its_cell_and_the_comment_limit() -> Non
                     **FINDING,
                     "file": "a|b.py",
                     "convention": "p:x|y",
-                    "summary": "@you <b>",
+                    "summary": "@you",
                 }
             ],
             "dismissed": [],
@@ -86,6 +86,19 @@ def test_body_keeps_reviewer_text_inside_its_cell_and_the_comment_limit() -> Non
 
     assert "(lane L4)" in text
 
-    assert "| a\\|b.py | defect | HIGH | p:x\\|y | @\u2060you &lt;b> Breaks. |" in text
+    assert "| a\\|b.py | defect | HIGH | p:x\\|y | @\u2060you Breaks. |" in text
     assert len(text) < 65_536
     assert "TJ cut the rest" in text
+
+
+def test_body_stays_under_github_s_limit_with_many_long_findings() -> None:
+    long = {**FINDING, "summary": "x" * 3_000}
+    findings = Findings.parse(
+        {"findings": [long] * 60, "dismissed": [], "gaps": ["g" * 3_000] * 20}
+    )
+
+    text = body(CANDIDATE, REVIEWER, Standards((), "", None), findings, "n" * 9_000)
+
+    assert len(text) < 65_536
+    assert "more lines." in text
+    assert "<details>" in text

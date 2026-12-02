@@ -27,10 +27,13 @@ _ISOLATION = [
     "dontAsk",
 ]
 # Claude reads files inside the checkout without a rule, and is refused outside it.
-_GIT = ("diff", "show", "log", "blame", "grep", "ls-files", "merge-base", "rev-parse")
+# These git commands read only the repository, except with the options refused below.
+_GIT = ("diff", "show", "log", "ls-files", "merge-base", "rev-parse")
 _READ_ONLY = " ".join(f"Bash(git {command}:*)" for command in _GIT)
-# `git diff --no-index` compares any two files on disk.
-_REFUSED = "Bash(git diff --no-index:*)"
+# Options that read any file, write one, or run a configured program. A refusal
+# matches the option anywhere in the command.
+_OPTIONS = ("--output", "--no-index", "--ext-diff", "--textconv")
+_REFUSED = " ".join(f"Bash(git *{option}*)" for option in _OPTIONS)
 
 
 def model(settings: ModelSettings, environment: Mapping[str, str]) -> ModelSettings:

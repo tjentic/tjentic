@@ -17,6 +17,8 @@ _COMMENT_LIMIT = 60_000
 # The most of one finding, reason or gap the comment shows.
 _ITEM_LIMIT = 2_000
 _CUT = "[TJ cut the rest: it is too long for a comment.]"
+# What the built-in output keeps however long the findings are.
+_NATIVE_ROOM = 5_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,15 +47,15 @@ def _count(number: int, noun: str) -> str:
 
 
 def _inline(text: str) -> str:
-    """Reviewer text as one inert line: no mention, no HTML, no line break.
+    """Reviewer text as one line that mentions nobody.
 
     The pull request can steer what the reviewer writes, and the comment is posted as
-    you, so an `@` gets a word joiner and `<` is escaped.
+    you, so every `@` gets a word joiner. GitHub strips unsafe HTML itself.
     """
     line = " ".join(text.split())
     if len(line) > _ITEM_LIMIT:
         line = f"{line[:_ITEM_LIMIT]} {_CUT}"
-    return line.replace("&", "&amp;").replace("<", "&lt;").replace("@", "@\u2060")
+    return line.replace("@", "@\u2060")
 
 
 def _cell(text: str) -> str:
@@ -90,6 +92,18 @@ def _details(summary: str, text: str, limit: int) -> list[str]:
     ]
 
 
+def _within(lines: list[str], limit: int) -> list[str]:
+    """The lines that fit in `limit` characters, and a note of how many didn't."""
+    kept: list[str] = []
+    used = len(_CUT) + 40
+    for index, line in enumerate(lines):
+        used += len(line) + 1
+        if used > limit:
+            return [*kept, "", f"{_CUT} {len(lines) - index} more lines."]
+        kept.append(line)
+    return kept
+
+
 def body(
     candidate: Candidate,
     reviewer: Reviewer,
@@ -123,6 +137,7 @@ def body(
     if findings.gaps:
         lines += ["", "Not checked:", ""]
         lines += [f"- {_inline(gap)}" for gap in findings.gaps]
+    lines = _within(lines, _COMMENT_LIMIT - _NATIVE_ROOM)
     room = _COMMENT_LIMIT - sum(len(line) + 1 for line in lines)
     lines += _details("The built-in reviewer's output", native, room)
     return "\n".join(lines) + "\n"

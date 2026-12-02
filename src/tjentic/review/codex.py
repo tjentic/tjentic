@@ -30,9 +30,7 @@ def model(settings: ModelSettings, environment: Mapping[str, str]) -> ModelSetti
     try:
         resolved = asyncio.run(resolve())
     except (OSError, TjenticError) as error:
-        raise TjenticError(
-            f"Codex can't run lane L4's {family} model: {error}"
-        ) from error
+        raise TjenticError(f"Codex can't run the {family} model: {error}") from error
     return ModelSettings(resolved, settings.effort)
 
 

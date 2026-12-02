@@ -308,6 +308,6 @@ def test_review_keeps_claude_away_from_the_checkout_s_settings(forge: Forge) -> 
         assert args[args.index("--setting-sources") + 1] == ""
         allowed = args[args.index("--allowedTools") + 1]
         assert "Read" not in allowed.split()
-        assert args[args.index("--disallowedTools") + 1].startswith(
-            "Bash(git diff --no-index"
-        )
+        refused = args[args.index("--disallowedTools") + 1]
+        assert "Bash(git *--output*)" in refused
+        assert "Bash(git *--no-index*)" in refused

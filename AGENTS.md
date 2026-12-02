@@ -2,9 +2,9 @@
 
 Keep shared contributor instructions here. The root `CLAUDE.md` imports this file with `@AGENTS.md`.
 
-Read the [vision](designs/vision.md) first. It says what TJentic is, who it's for, who owns what and what TJ never does.
+Read the [vision](VISION.md) first. It says what TJentic is, who it's for, who owns what, what TJ never does and how work happens.
 
-Designs live in `designs/<change>.md` and never under `docs/`, which says how TJ works now (`dev:design`). The docs check enforces this in CI.
+Before the first edit of any change, propose its level and write the requirements and design it needs, as the `design` plugin says (`design:levels`, `design:write`); this repository's floors are in the [vision](VISION.md#5-how-work-happens). Each kind of document has one home, listed by `documentation:document-kinds`: requirements and designs in `designs/`, how TJ works now in `docs/`, and the vision in `VISION.md`. The docs check fails a design under `docs/` in CI.
 
 ## Principles
 
@@ -31,7 +31,7 @@ Having received the standards does not show that code follows them. Before a PR 
 
 Don't carry over TJ Agents' machinery or configuration. There is no bot identity, TJ Agents' `tj approve`, `gh` or `git` wrapper or injected environment: agents use the developer's own `gh` login and never approve a pull request on the developer's behalf. TJentic's project settings, including merge authority, live in the repository's `.tjentic/` folder, so never propose or read TJ Agents' `.agents/repository.json`. If a TJ Agents command, skill or path turns up, flag it for removal. Why: a stale agent note made an agent propose `.agents/repository.json` on 2026-11-29, and a `tj approve` instruction from TJ Agents failed against TJentic's `tj`. Source: Tommy, 2026-11-29.
 
-For migration work, start with the [current checkpoint](plans/migration/PLAN.md#current-checkpoint). Use the capability’s legacy behavior and failures to decide what to keep or redesign. Independent capabilities can proceed in parallel once their shared interfaces are settled. Keep decisions, evidence and the next action in the tracked plan so another contributor can continue from a fresh clone.
+For migration work, start with the [current checkpoint](plans/migration/PLAN.md#current-checkpoint). Use the capability’s legacy behavior and failures to decide what to keep or redesign. Independent capabilities can proceed in parallel once their shared interfaces are settled. Keep the checkpoint, evidence and next action in the tracked plan so another contributor can continue from a fresh clone, and each decision in the document that owns it: the vision, a design or the rule it sets.
 
 ## Verify a contribution
 

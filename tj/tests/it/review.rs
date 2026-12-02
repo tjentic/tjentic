@@ -899,6 +899,32 @@ fn claude_loads_no_settings_and_has_no_shell() {
 }
 
 #[test]
+fn a_hook_s_repository_variables_reach_neither_the_review_nor_the_reviewer() {
+    let forge = Forge::new();
+    let clone = forge.path().join("clone");
+    git(&clone, &["checkout", "--quiet", "-b", "wip"]);
+    let secret = commit(&clone, &[("secret.txt", "a local secret\n")], "Not pushed");
+    let index = forge.path().join("hook-index");
+
+    // As a pre-commit hook or `git rebase --exec` would export them.
+    let output = forge
+        .command(&["7", "--host", "claude"])
+        .env("GIT_INDEX_FILE", &index)
+        .env(
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            clone.join(".git/objects"),
+        )
+        .output()
+        .unwrap();
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(!index.exists(), "the review wrote the hook's index");
+    for call in forge.calls() {
+        assert!(!strings(&call, "objects").contains(&secret));
+    }
+}
+
+#[test]
 fn nothing_of_the_clone_but_the_pull_request_s_commits_reaches_the_reviewer() {
     let forge = Forge::new();
     let clone = forge.path().join("clone");

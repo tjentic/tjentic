@@ -465,6 +465,26 @@ impl Worktree {
 /// How long a fetch, or the question before it, may take.
 const NETWORK_TIMEOUT: Duration = Duration::from_mins(10);
 
+/// The variables that point Git at another repository, index, object store or history, as
+/// `git rev-parse --local-env-vars` lists them (Git 2.56), without its settings variables.
+/// A hook or script can export any of them, and the review's repository must use none: with
+/// `GIT_INDEX_FILE`, its checkout would write the developer's index, and with
+/// `GIT_ALTERNATE_OBJECT_DIRECTORIES` it would hold the developer's objects.
+pub(crate) const REPOSITORY_VARIABLES: [&str; 12] = [
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR",
+];
+
 /// The review's checkout could not be made from the pull request's commits.
 #[derive(Debug, Error)]
 pub enum FetchError {
@@ -711,14 +731,18 @@ impl Detached {
         &self.repository
     }
 
-    /// Git in `folder`, running no hook and no file monitor: the checkout holds the pull
-    /// request's files, and a hook such as one that installs dependencies would run them.
+    /// Git in `folder` and nowhere else, running no hook and no file monitor: the checkout
+    /// holds the pull request's files, and a hook such as one that installs dependencies
+    /// would run them.
     fn command(folder: &Path) -> Command {
         let mut git = Command::new("git");
         git.arg("-C")
             .arg(folder)
             .args(["-c", "core.fsmonitor=false", "-c"])
             .arg(format!("core.hooksPath={}", Self::hooks(folder).display()));
+        for variable in REPOSITORY_VARIABLES {
+            git.env_remove(variable);
+        }
         git
     }
 
@@ -729,6 +753,7 @@ impl Detached {
         let mut git = Self::command(folder);
         git.env("GIT_CONFIG_GLOBAL", Self::settings(folder))
             .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("GIT_CONFIG")
             .env_remove("GIT_CONFIG_COUNT")
             .env_remove("GIT_CONFIG_PARAMETERS");
         Answer::ask(git, arguments)
@@ -746,14 +771,6 @@ impl Detached {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        for variable in [
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_COMMON_DIR",
-            "GIT_OBJECT_DIRECTORY",
-        ] {
-            git.env_remove(variable);
-        }
         let output = git
             .args(arguments)
             .spawn()

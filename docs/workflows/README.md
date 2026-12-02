@@ -135,7 +135,7 @@ Claude’s session plugin runs `tj watch` to receive events. On versions without
 
 ## Review a pull request
 
-Run `tj review` from any folder of a clone of the pull request's repository. Name the pull request as a number, `#N`, `OWNER/REPO#N` or its URL. Inside a session it reviews with that session's client; from a shell, add `--host claude`. TJ refuses to review with Codex for now: its read-only sandbox can read every file your account can, your credentials included.
+Run `tj review` from any folder of a clone of the pull request's repository. Name the pull request as a number, `#N`, `OWNER/REPO#N` or its URL. Inside a session it reviews with that session's client; from a shell, add `--host claude`. TJ refuses to review with Codex: its read-only sandbox can read every file your account can, your credentials included.
 
 ```sh
 tj review 190
@@ -168,4 +168,4 @@ TJ posts one comment naming the head and the range, then sets the head's `review
 
 A status belongs to one commit, so a new push needs a new review. A repository's ruleset can require the `review` status; the [review gate design](../../designs/review-gate/design.md#6-running-it) says which tjentic repositories do and how Renovate's pin pull requests bypass it.
 
-The status is set with your own `gh` login. A Claude session that `tj claude` starts refuses `gh api` calls on commit statuses, reads included, so agents read the result with `gh pr checks`. That refusal is a guardrail: until TJ has its own GitHub App, the gate stops mistakes, not an agent that forges the status on purpose.
+The status is set with your own `gh` login. A Claude session that `tj claude` starts refuses `gh api` calls on commit statuses, reads included, so agents read the result with `gh pr checks`. That refusal is a guardrail, so the gate stops mistakes, not an agent that forges the status on purpose; the [plan](../../plans/migration/PLAN.md) records that gap.

@@ -30,6 +30,7 @@ use crate::{
         Blank, Dismissal, Finding, Findings, Kind, Location, Severity,
         ports::{Cause, PassError},
     },
+    worktree::REPOSITORY_VARIABLES,
 };
 
 /// The variables by which TJ and the clients recognise a session. A reviewer started with
@@ -87,7 +88,11 @@ impl Pass {
     fn command(&self, program: &str) -> Command {
         let mut command = Command::new(program);
         command.current_dir(&self.checkout);
-        for variable in SESSION_VARIABLES.into_iter().chain(TOKEN_VARIABLES) {
+        for variable in SESSION_VARIABLES
+            .into_iter()
+            .chain(TOKEN_VARIABLES)
+            .chain(REPOSITORY_VARIABLES)
+        {
             command.env_remove(variable);
         }
         let state = if cfg!(windows) {

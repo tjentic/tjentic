@@ -25,7 +25,6 @@ const FRESH: &str = "019a0000-0000-7000-8000-00000000a004";
 const OTHER: &str = "019a0000-0000-7000-8000-00000000a005";
 const AGAIN: &str = "019a0000-0000-7000-8000-00000000a006";
 const RESUMED: &str = "019a0000-0000-7000-8000-00000000a007";
-const IMPORTED: &str = "019a0000-0000-7000-8000-00000000a008";
 const OLD_SPELLING: &str = "019a0000-0000-7000-8000-00000000a009";
 
 /// A disposable TJ state directory, native profiles and fixture processes.
@@ -692,7 +691,7 @@ fn a_plain_codex_terminal_resuming_the_session_is_refused() {
 }
 
 #[test]
-fn resuming_preserves_imported_and_previously_refused_launch_history() {
+fn resuming_preserves_previously_refused_launch_history() {
     let mut bench = Bench::new();
     let work = workspace(&bench, "codex-work");
     bench.thread(CODEX, &work, "Native", 1_800_000_000);
@@ -709,15 +708,6 @@ fn resuming_preserves_imported_and_previously_refused_launch_history() {
     let mut db = bench.db();
     sql_query(
         "INSERT INTO launches(launch_id,host,cwd,wrapper_pid,wrapper_started_at,created_at,
-            session,ended_at,end_reason,origin)
-         SELECT ?1,'codex',cwd,1,'2026-11-08T10:00:00Z','2026-11-08T10:00:00Z',id,
-            '2026-11-09T10:00:00Z','closed','agent-store' FROM sessions",
-    )
-    .bind::<Text, _>(IMPORTED)
-    .execute(&mut db)
-    .unwrap();
-    sql_query(
-        "INSERT INTO launches(launch_id,host,cwd,wrapper_pid,wrapper_started_at,created_at,
             session,ended_at,end_reason)
          SELECT ?1,'codex',cwd,1,'2026-11-08T10:00:00Z','2026-11-08T10:00:00Z',id,
             '2026-11-10T10:00:00Z','not_started' FROM sessions",
@@ -727,10 +717,6 @@ fn resuming_preserves_imported_and_previously_refused_launch_history() {
     .unwrap();
     let opened = stdout(&bench.open(RESUMED, "codex", wrapper, CODEX));
     assert_eq!(opened["session"]["launch_id"], RESUMED);
-    assert_eq!(
-        bench.count(&format!("SELECT count(*) FROM launches WHERE launch_id='{IMPORTED}' AND origin='agent-store' AND end_reason='closed'")),
-        1
-    );
     assert_eq!(
         bench.count(&format!("SELECT count(*) FROM launches WHERE launch_id='{OLD_SPELLING}' AND end_reason='not_started'")),
         1
@@ -763,4 +749,37 @@ fn recovery_lists_claude_when_codex_history_is_unavailable() {
         "{}",
         stderr(&output)
     );
+}
+
+#[test]
+fn a_closing_launch_keeps_its_open_marker_and_an_ended_one_drops_it() {
+    use newtype_uuid::TypedUuid;
+    use tj_listener::{domain::session::LaunchState, sqlite::Store};
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(tmp.path()).unwrap();
+    let mut db = super::sql(tmp.path());
+    sql_query(
+        "INSERT INTO launches(launch_id,host,cwd,wrapper_pid,wrapper_started_at,created_at,
+            closing_requested_at,ended_at,end_reason,open)
+         VALUES(?1,'codex','/w',1,'2026-11-08T10:00:00Z','2026-11-08T10:00:00Z',
+            '2026-11-08T11:00:00Z',NULL,NULL,1),
+               (?2,'codex','/w',2,'2026-11-08T10:00:00Z','2026-11-08T10:00:00Z',
+            NULL,'2026-11-08T12:00:00Z','closed',1)",
+    )
+    .bind::<Text, _>(ONE)
+    .bind::<Text, _>(TWO)
+    .execute(&mut db)
+    .unwrap();
+    let mut state = |id: &str| {
+        let id: TypedUuid<_> = id.parse().unwrap();
+        store.launch(id).unwrap().unwrap().state().clone()
+    };
+    assert!(matches!(
+        state(ONE),
+        LaunchState::Closing { open: true, .. }
+    ));
+    // An ended launch's tab cannot hold its session, whatever its stored marker says.
+    let ended = state(TWO);
+    assert!(matches!(ended, LaunchState::Ended { .. }));
+    assert!(!ended.is_open());
 }

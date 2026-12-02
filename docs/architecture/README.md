@@ -69,7 +69,7 @@ flowchart TB
 
 | Place | Holds | Read and written by |
 | --- | --- | --- |
-| `workflows.sqlite3` in `$XDG_STATE_HOME/tjentic/`, or `%LOCALAPPDATA%\tjentic\` on Windows | Native sessions, launches, tracker links, worktree claims, item requests, pull-request waits, their decisions and delivery receipts | `tj-listener`, which writes them and upgrades their tables. `tj workflow status` reads the waits. |
+| `workflows.sqlite3` in `$XDG_STATE_HOME/tjentic/`, or `%LOCALAPPDATA%\tjentic\` on Windows | Native sessions, launches, tracker links, worktree claims, item requests, pull-request waits, their decisions and delivery receipts | `tj-listener`, which writes them and builds their tables. It copies an older database beside it, then replaces it, or builds beside Python's tables when only those exist. `tj workflow status` reads the waits. |
 | The same database | Handoffs, workflow items, checks, deliveries and lane decisions | The Python `tj`, from `src/tjentic/workflows/schema.sql` |
 | The same folder | `pr-listener.lock`, the watcher's `pr-listener.log`, and one `watch-*.lock` per subscribed session | `tj-listener` |
 | `~/.config/tjentic/`, or `%APPDATA%\tjentic\` | `lanes.toml`, which the Python `tj` reads for each lane's model and effort, and `config.toml`, whose `[lanes]` table only `tj-listener lanes` reads | `tj`, `tj-listener lanes` |
@@ -77,7 +77,7 @@ flowchart TB
 | The clone's Git folder | `tjentic/config.toml`, the personal layer's extra plugins | `tj-listener selection` |
 | Each client's own profile | The installed plugins, and the saved conversations recovery reads | The client, `tj plugins update`, `tj-listener recover` |
 
-A newer `tj-listener` upgrades the database the first time it opens it, so the [contributor instructions](../../AGENTS.md#verify-a-contribution) say how to point a development build at scratch folders.
+A `tj-listener` built for another schema replaces the database the first time it opens it, keeping the old one beside it, so the [contributor instructions](../../AGENTS.md#verify-a-contribution) say how to point a development build at scratch folders.
 
 ---
 
@@ -96,7 +96,7 @@ The crate is `tj-listener`, built into the Python wheel by `setuptools-rust` and
 | `domain::item`, `tracker` | Creating a tracker item once across lost replies, restarts and concurrent callers, and provider-scoped item references |
 | `domain::client`, `lane` | The two clients, their model families and efforts, and the lanes that map onto them |
 | `domain::plugin`, `standards` | Plugin names, a project's selection, the marketplace's pins, and the convention text built from a plugin revision |
-| `sqlite` | The database: its migrations, waits, receipts, sessions and item requests, and the one-time import of TJ Agents' Agent Store |
+| `sqlite` | The database: its migrations, waits, receipts, sessions and item requests |
 | `github`, `azure` | GitHub Issues and closing pull requests through `gh`, and Azure Boards through its REST API, with the servers the user approved |
 | `history` | Claude's and Codex's saved conversations |
 | `project`, `project::selection` | `.tjentic/tracker.toml`, and the plugins selected by both clients' settings and the personal layer |

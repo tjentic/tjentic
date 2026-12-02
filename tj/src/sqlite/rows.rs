@@ -2,11 +2,11 @@ use std::path::PathBuf;
 
 use diesel::{
     BoolExpressionMethods, ExpressionMethods, JoinOnDsl, NullableExpressionMethods, QueryDsl,
-    Queryable, QueryableByName, RunQueryDsl, Selectable, SelectableHelper,
+    Queryable, RunQueryDsl, Selectable, SelectableHelper,
     dsl::sql,
     expression::SqlLiteral,
     expression_methods::SqliteExpressionMethods,
-    sql_types::{BigInt, Nullable, Text},
+    sql_types::BigInt,
     sqlite::{Sqlite, SqliteConnection},
 };
 use thiserror::Error;
@@ -32,28 +32,15 @@ use crate::domain::{
 pub(super) struct MissingRow;
 
 /// A tracker reference stored as provider, scope and native id columns, which are NULL together
-/// when an outer join finds no reference. Selected from a joined `tracker_references`, or by the
-/// names `item_provider`, `item_scope` and `item_native_id`.
-#[derive(Queryable, QueryableByName, Selectable)]
+/// when an outer join finds no reference. Selected from a joined `tracker_references`.
+#[derive(Queryable, Selectable)]
 #[diesel(table_name = tracker_references, check_for_backend(Sqlite))]
 pub(super) struct ReferenceColumns {
-    #[diesel(
-        select_expression = tracker_references::provider.nullable(),
-        column_name = item_provider,
-        sql_type = Nullable<Text>
-    )]
+    #[diesel(select_expression = tracker_references::provider.nullable())]
     provider: Stored<Option<String>>,
-    #[diesel(
-        select_expression = tracker_references::scope.nullable(),
-        column_name = item_scope,
-        sql_type = Nullable<Text>
-    )]
+    #[diesel(select_expression = tracker_references::scope.nullable())]
     scope: Stored<Option<String>>,
-    #[diesel(
-        select_expression = tracker_references::native_id.nullable(),
-        column_name = item_native_id,
-        sql_type = Nullable<Text>
-    )]
+    #[diesel(select_expression = tracker_references::native_id.nullable())]
     native_id: Stored<Option<String>>,
 }
 

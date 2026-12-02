@@ -75,15 +75,6 @@ tj sessions items
 
 An item is a GitHub or Azure Boards URL, any other absolute URL, or `provider:scope:id`. A bare `42` is refused because a repository's Git remote does not decide its tracker.
 
-## Move TJ Agents sessions into TJ
+## When the session database is replaced
 
-TJ keeps sessions, tracker links, managed launches and worktree claims in its workflow database. The first run of this version upgrades that database and keeps a copy of the previous one beside it as `workflows.sqlite3.vN.bak`, where N is the previous schema version (including 0 for the original workflow schema). To return to the previous TJ build, install it and restore that copy.
-
-To bring over TJ Agents' Agent Store records, preview the import, then run it once:
-
-```sh
-tj sessions import --from ~/.local/share/agent-store/agent-store.db --dry-run
-tj sessions import --from ~/.local/share/agent-store/agent-store.db
-```
-
-The import reads Agent Store 0.2 and 0.6 databases without changing them. The preview leaves TJ's own database untouched. The import copies the workflow database first and reports where. Records TJ already has are kept. If any record cannot be represented, nothing is imported and the message names the row. Running it again adds nothing.
+TJ keeps sessions, tracker links, managed launches and worktree claims in its workflow database. TJ never upgrades that database. The first run of a build with a new schema copies the old database beside it as `workflows.sqlite3.vN.bak`, where N is the old schema version, and starts a new, empty one. Your conversations stay in Claude's and Codex's own history, so `tj recover` still finds them. Tracker links, worktree claims, pull-request waits, workflow items and handoffs stay only in the copy. The one exception is a database that holds only the tables TJ's Python side creates first: TJ copies it the same way but builds its own tables beside them, so its workflow items and handoffs stay and the rest start empty. To return to the previous TJ build, install it and restore that copy.

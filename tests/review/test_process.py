@@ -1,3 +1,4 @@
+import subprocess
 import sys
 from pathlib import Path
 
@@ -63,3 +64,27 @@ def test_run_reports_standard_output_when_standard_error_is_empty(
 
     with pytest.raises(ReviewIncompleteError, match="Invalid API key"):
         run([sys.executable, "-c", code], tmp_path, {}, 30)
+
+
+def test_run_stops_the_pass_when_interrupted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started: list[subprocess.Popen[str]] = []
+    communicate = subprocess.Popen.communicate
+
+    def interrupted(
+        process: subprocess.Popen[str],
+        stdin: str | None = None,
+        timeout: float | None = None,
+    ) -> tuple[str, str]:
+        if not started:
+            started.append(process)
+            raise KeyboardInterrupt("Ctrl-C")
+        return communicate(process, stdin, timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", interrupted)
+
+    with pytest.raises(KeyboardInterrupt, match="Ctrl-C"):
+        run([sys.executable, "-c", "import time; time.sleep(30)"], tmp_path, {}, 60)
+
+    assert started[0].poll() is not None

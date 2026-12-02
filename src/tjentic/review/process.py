@@ -55,6 +55,10 @@ def run(
         raise ReviewIncompleteError(
             f"{name} did not finish within {timeout:.0f} seconds."
         ) from error
+    except BaseException:
+        # Its own session never sees your Ctrl-C, so it is stopped here.
+        _stop(process)
+        raise
     if process.returncode:
         # Claude prints its JSON error on standard output, leaving standard error empty.
         detail = errors.strip().splitlines()[-1:] or output.strip().splitlines()[-1:]

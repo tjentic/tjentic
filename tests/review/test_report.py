@@ -2,9 +2,10 @@ from tjentic.review.checkout import Candidate
 from tjentic.review.findings import Findings
 from tjentic.review.report import Reviewer, body, failed, reviewing, verdict
 from tjentic.review.selection import Plugin, Procedure, Standards
+from tjentic.workflows.lanes import Lane
 
 CANDIDATE = Candidate("a" * 40, "b" * 40)
-REVIEWER = Reviewer("Claude Code", "sonnet", "high")
+REVIEWER = Reviewer("Claude Code", Lane.L4, "sonnet", "high")
 FINDING = {
     "file": "app.py",
     "line": None,
@@ -67,7 +68,14 @@ def test_body_names_the_head_range_plugins_and_dropped_findings() -> None:
 def test_body_keeps_reviewer_text_inside_its_cell_and_the_comment_limit() -> None:
     findings = Findings.parse(
         {
-            "findings": [{**FINDING, "file": "a|`b`.py", "convention": "p:x|y"}],
+            "findings": [
+                {
+                    **FINDING,
+                    "file": "a|b.py",
+                    "convention": "p:x|y",
+                    "summary": "@you <b>",
+                }
+            ],
             "dismissed": [],
             "gaps": [],
         }
@@ -76,6 +84,8 @@ def test_body_keeps_reviewer_text_inside_its_cell_and_the_comment_limit() -> Non
 
     text = body(CANDIDATE, REVIEWER, standards, findings, "n" * 100_000)
 
-    assert "| a\\|\\`b\\`.py | defect | HIGH | p:x\\|y |" in text
+    assert "(lane L4)" in text
+
+    assert "| a\\|b.py | defect | HIGH | p:x\\|y | @\u2060you &lt;b> Breaks. |" in text
     assert len(text) < 65_536
     assert "TJ cut the rest" in text

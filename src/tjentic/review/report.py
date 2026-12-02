@@ -8,19 +8,23 @@ from dataclasses import dataclass
 from tjentic.review.checkout import Candidate
 from tjentic.review.findings import Finding, Findings, Kind
 from tjentic.review.selection import Standards
+from tjentic.workflows.lanes import Lane
 
 # GitHub's limit for a commit status's description.
 _DESCRIPTION_LIMIT = 140
-# The built-in output the comment keeps, well inside GitHub's 65,536-character limit
-# for a comment.
-_NATIVE_LIMIT = 40_000
+# GitHub refuses a comment over 65,536 characters; the built-in output gets what's left.
+_COMMENT_LIMIT = 60_000
+# The most of one finding, reason or gap the comment shows.
+_ITEM_LIMIT = 2_000
+_CUT = "[TJ cut the rest: it is too long for a comment.]"
 
 
 @dataclass(frozen=True, slots=True)
 class Reviewer:
-    """Who reviewed: the client, and the lane's model and effort."""
+    """Who reviewed: the client, the lane, and its model and effort."""
 
     client: str
+    lane: Lane
     model: str
     effort: str
 
@@ -32,7 +36,7 @@ def _header(candidate: Candidate, reviewer: Reviewer) -> list[str]:
         f"Range `{candidate.range}`: the whole pull request, from its merge base "
         "with the base branch to this head.",
         f"Reviewer: {reviewer.client}, `{reviewer.model}` at `{reviewer.effort}` "
-        "(lane L4).",
+        f"(lane {reviewer.lane}).",
     ]
 
 
@@ -40,9 +44,20 @@ def _count(number: int, noun: str) -> str:
     return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
 
 
+def _inline(text: str) -> str:
+    """Reviewer text as one inert line: no mention, no HTML, no line break.
+
+    The pull request can steer what the reviewer writes, and the comment is posted as
+    you, so an `@` gets a word joiner and `<` is escaped.
+    """
+    line = " ".join(text.split())
+    if len(line) > _ITEM_LIMIT:
+        line = f"{line[:_ITEM_LIMIT]} {_CUT}"
+    return line.replace("&", "&amp;").replace("<", "&lt;").replace("@", "@\u2060")
+
+
 def _cell(text: str) -> str:
-    """Reviewer text as one table cell: one line, its pipes and backticks escaped."""
-    return " ".join(text.split()).replace("|", "\\|").replace("`", "\\`")
+    return _inline(text).replace("|", "\\|")
 
 
 def _table(findings: Iterable[Finding]) -> list[str]:
@@ -59,12 +74,10 @@ def _table(findings: Iterable[Finding]) -> list[str]:
     return rows
 
 
-def _details(summary: str, text: str) -> list[str]:
+def _details(summary: str, text: str, limit: int) -> list[str]:
     text = text.strip()
-    if len(text) > _NATIVE_LIMIT:
-        text = (
-            text[:_NATIVE_LIMIT] + "\n[TJ cut the rest: it is too long for a comment.]"
-        )
+    if len(text) > limit:
+        text = f"{text[: max(limit, 0)]}\n{_CUT}"
     return [
         "",
         f"<details><summary>{summary}</summary>",
@@ -104,11 +117,14 @@ def body(
         lines += ["", f"{len(others)} not blocking:", "", *_table(others)]
     if findings.dismissed:
         lines += ["", "Built-in findings the second pass dropped:", ""]
-        lines += [f"- {item.native}: {item.reason}" for item in findings.dismissed]
+        lines += [
+            f"- {item.native}: {_inline(item.reason)}" for item in findings.dismissed
+        ]
     if findings.gaps:
         lines += ["", "Not checked:", ""]
-        lines += [f"- {gap}" for gap in findings.gaps]
-    lines += _details("The built-in reviewer's output", native)
+        lines += [f"- {_inline(gap)}" for gap in findings.gaps]
+    room = _COMMENT_LIMIT - sum(len(line) + 1 for line in lines)
+    lines += _details("The built-in reviewer's output", native, room)
     return "\n".join(lines) + "\n"
 
 
@@ -116,7 +132,7 @@ def incomplete(candidate: Candidate, reviewer: Reviewer, reason: str) -> str:
     lines = _header(candidate, reviewer)
     lines += [
         "",
-        f"**The review did not finish:** {reason}",
+        f"**The review did not finish:** {_inline(reason)}",
         "",
         "The `review` status is `error`, which blocks the merge. Run `tj review` "
         "again.",

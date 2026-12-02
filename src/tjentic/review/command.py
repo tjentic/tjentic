@@ -160,7 +160,7 @@ def run(
             return _review(
                 target,
                 reviewer,
-                report.Reviewer(host.provider, settings.model, settings.effort),
+                report.Reviewer(host.provider, LANE, settings.model, settings.effort),
                 applied,
                 _Pass(folder, settings, child, timeout),
             )

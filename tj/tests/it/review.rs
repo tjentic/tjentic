@@ -1,0 +1,804 @@
+//! `tj-listener review` against a local GitHub: a bare repository with one pull request, a
+//! clone of it with a second worktree, and `gh`, `claude` and `codex` stand-ins on PATH.
+
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+};
+
+use serde_json::Value;
+use tempfile::TempDir;
+use url::Url;
+
+const REPOSITORY: &str = "tjentic/demo";
+const PULL: &str = "https://github.com/tjentic/demo/pull/7";
+const DEFECT: &str = r#"{"file":"app.py","line":1,"kind":"defect","severity":"HIGH","convention":null,"summary":"x is wrong.","consequence":"Every caller gets 2.","native":0}"#;
+
+fn executable(name: &str) -> String {
+    format!("{name}{}", env::consts::EXE_SUFFIX)
+}
+
+fn findings(rows: &[&str]) -> String {
+    format!(
+        r#"{{"findings":[{}],"dismissed":[],"gaps":[]}}"#,
+        rows.join(",")
+    )
+}
+
+fn git(directory: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+        ])
+        .args(["-c", "init.defaultBranch=main", "-c", "core.autocrlf=false"])
+        .args(args)
+        .current_dir(directory)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+fn commit(directory: &Path, files: &[(&str, &str)], message: &str) -> String {
+    for (name, text) in files {
+        let path = directory.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    git(directory, &["add", "--all"]);
+    git(directory, &["commit", "--quiet", "-m", message]);
+    git(directory, &["rev-parse", "HEAD"])
+}
+
+fn compile(source: &str, output: &Path) {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/it/fixtures")
+        .join(source);
+    assert!(
+        Command::new("rustc")
+            .arg("--edition=2024")
+            .arg(source)
+            .arg("-o")
+            .arg(output)
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+/// A pull request on a local GitHub, and the clone that reviews it.
+struct Forge {
+    root: TempDir,
+    base: String,
+    head: String,
+}
+
+impl Forge {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path();
+        let bare = path.join("github.git");
+        fs::create_dir(&bare).unwrap();
+        git(&bare, &["init", "--quiet", "--bare"]);
+        let author = path.join("author");
+        fs::create_dir(&author).unwrap();
+        git(&author, &["init", "--quiet"]);
+        let bare_path = bare.to_str().unwrap();
+        commit(
+            &author,
+            &[("README.md", "demo\n"), ("app.py", "x = 1\n")],
+            "Base",
+        );
+        git(&author, &["push", "--quiet", bare_path, "main"]);
+        git(&author, &["checkout", "--quiet", "-b", "feature"]);
+        let head = commit(
+            &author,
+            &[("app.py", "x = 2\n"), ("feature.py", "y = 1\n")],
+            "Change",
+        );
+        git(
+            &author,
+            &["push", "--quiet", bare_path, "feature:refs/pull/7/head"],
+        );
+        git(&author, &["checkout", "--quiet", "main"]);
+        let base = commit(&author, &[("later.md", "on main\n")], "Later on main");
+        git(&author, &["push", "--quiet", bare_path, "main"]);
+        git(path, &["clone", "--quiet", bare_path, "clone"]);
+        let other = path.join("other");
+        git(
+            &path.join("clone"),
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                "elsewhere",
+                other.to_str().unwrap(),
+            ],
+        );
+        commit(&other, &[("unrelated.py", "z = 3\n")], "Unrelated work");
+        let bin = path.join("bin");
+        fs::create_dir(&bin).unwrap();
+        compile("review_gh.rs", &bin.join(executable("gh")));
+        compile("reviewer.rs", &bin.join(executable("claude")));
+        fs::copy(
+            bin.join(executable("claude")),
+            bin.join(executable("codex")),
+        )
+        .unwrap();
+        for folder in ["gh", "reviewer", "cache", "config", "plugins"] {
+            fs::create_dir(path.join(folder)).unwrap();
+        }
+        let forge = Self { root, base, head };
+        forge.clone_of(REPOSITORY);
+        forge.write_pull();
+        forge
+    }
+
+    fn path(&self) -> &Path {
+        self.root.path()
+    }
+
+    fn author(&self) -> PathBuf {
+        self.path().join("author")
+    }
+
+    fn bare(&self) -> String {
+        self.path().join("github.git").to_str().unwrap().to_owned()
+    }
+
+    fn write_pull(&self) {
+        fs::write(
+            self.path().join("gh/pull"),
+            format!("{PULL}\n{}\n{}\n", self.base, self.head),
+        )
+        .unwrap();
+    }
+
+    /// Make the clone one of `repository`.
+    fn clone_of(&self, repository: &str) {
+        fs::write(self.path().join("gh/repository"), repository).unwrap();
+    }
+
+    /// Set how the stand-in clients answer: `name` is `native`, `judge`, `native-text` or
+    /// `findings.json`.
+    fn answer(&self, name: &str, text: &str) {
+        fs::write(self.path().join("reviewer").join(name), text).unwrap();
+    }
+
+    /// Push a new head to the pull request, as GitHub then shows it.
+    fn publish(&mut self, files: &[(&str, &str)]) -> String {
+        let author = self.author();
+        git(&author, &["checkout", "--quiet", "feature"]);
+        self.head = commit(&author, files, "Another change");
+        git(
+            &author,
+            &[
+                "push",
+                "--quiet",
+                "--force",
+                &self.bare(),
+                "feature:refs/pull/7/head",
+            ],
+        );
+        self.write_pull();
+        self.head.clone()
+    }
+
+    /// Commit TJ's settings to the base branch.
+    fn configure(&mut self, text: &str) {
+        let author = self.author();
+        git(&author, &["checkout", "--quiet", "main"]);
+        self.base = commit(&author, &[(".tjentic/config.toml", text)], "Settings");
+        git(&author, &["push", "--quiet", &self.bare(), "main"]);
+        self.write_pull();
+    }
+
+    /// A plugin tree with `files`, as `--plugin` passes it.
+    fn plugin(&self, name: &str, commit: char, files: &[(&str, &str)]) -> String {
+        let folder = self.path().join("plugins").join(name);
+        for (file, text) in files {
+            let path = folder.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        format!(
+            "{name}={}={}",
+            commit.to_string().repeat(40),
+            folder.display()
+        )
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut path = vec![self.path().join("bin")];
+        path.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
+        let bare = Url::from_file_path(self.path().join("github.git")).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tj-listener"));
+        command
+            .arg("review")
+            .args(args)
+            .current_dir(self.path().join("other"))
+            .env("PATH", env::join_paths(path).unwrap())
+            .env("FAKE_GH", self.path().join("gh"))
+            .env("FAKE_REVIEWER", self.path().join("reviewer"))
+            .env("XDG_CACHE_HOME", self.path().join("cache"))
+            .env(
+                if cfg!(windows) {
+                    "APPDATA"
+                } else {
+                    "XDG_CONFIG_HOME"
+                },
+                self.path().join("config"),
+            )
+            // The pull request's repository address reads from the local bare repository.
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", format!("url.{bare}.insteadOf"))
+            .env("GIT_CONFIG_VALUE_0", "https://github.com/tjentic/demo.git")
+            .stdin(Stdio::null());
+        for variable in [
+            "CLAUDECODE",
+            "CLAUDE_CODE_SESSION_ID",
+            "CODEX_THREAD_ID",
+            "TJ_HOST",
+        ] {
+            command.env_remove(variable);
+        }
+        command
+    }
+
+    fn review(&self, args: &[&str]) -> Output {
+        let mut all = vec!["7", "--host", "claude"];
+        all.extend(args);
+        self.command(&all).output().unwrap()
+    }
+
+    fn lines(&self, file: &str) -> Vec<Value> {
+        fs::read_to_string(self.path().join(file))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    /// How each pass ran.
+    fn calls(&self) -> Vec<Value> {
+        self.lines("reviewer/log")
+    }
+
+    /// Each status set, in order.
+    fn statuses(&self) -> Vec<Value> {
+        self.lines("gh/log")
+            .into_iter()
+            .filter_map(|post| post.get("status").cloned())
+            .collect()
+    }
+
+    /// Each comment posted.
+    fn comments(&self) -> Vec<String> {
+        self.lines("gh/log")
+            .into_iter()
+            .filter_map(|post| {
+                post.get("comment")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .collect()
+    }
+
+    fn states(&self) -> Vec<String> {
+        self.statuses()
+            .iter()
+            .map(|status| status["state"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    fn merge_base(&self) -> String {
+        git(
+            &self.path().join("clone"),
+            &["merge-base", &self.base, &self.head],
+        )
+    }
+}
+
+fn code(output: &Output) -> i32 {
+    output.status.code().unwrap()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn strings(call: &Value, key: &str) -> Vec<String> {
+    call[key]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn after<'a>(args: &'a [String], option: &str) -> &'a str {
+    let index = args.iter().position(|arg| arg == option).unwrap();
+    &args[index + 1]
+}
+
+#[test]
+fn the_review_runs_in_a_new_checkout_of_the_head_from_another_worktree() {
+    let forge = Forge::new();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let calls = forge.calls();
+    let steps: Vec<&str> = calls
+        .iter()
+        .map(|call| call["step"].as_str().unwrap())
+        .collect();
+    assert_eq!(steps, ["native", "judge"]);
+    for call in &calls {
+        let cwd = PathBuf::from(call["cwd"].as_str().unwrap());
+        assert_ne!(cwd, forge.path().join("other"));
+        assert!(!cwd.exists(), "the checkout is removed");
+        assert_eq!(call["head"], forge.head.as_str());
+        let files = strings(call, "files");
+        assert!(files.contains(&"feature.py".to_owned()));
+        assert!(!files.contains(&"unrelated.py".to_owned()));
+    }
+    let args = strings(&calls[0], "args");
+    assert_eq!(
+        after(&args, "-p"),
+        format!("/code-review high {}..{}", forge.merge_base(), forge.head)
+    );
+    let reviews = forge.path().join("cache/tjentic/reviews");
+    assert_eq!(fs::read_dir(reviews).unwrap().count(), 0);
+    let clone = forge.path().join("clone");
+    assert_eq!(git(&clone, &["worktree", "list"]).lines().count(), 2);
+    assert!(git(&clone, &["branch"]).contains("elsewhere"));
+}
+
+#[test]
+fn the_review_sets_pending_then_success_on_the_exact_head() {
+    let forge = Forge::new();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let statuses = forge.statuses();
+    assert_eq!(forge.states(), ["pending", "success"]);
+    for status in &statuses {
+        assert_eq!(status["commit"], forge.head.as_str());
+        assert_eq!(status["context"], "review");
+    }
+    assert_eq!(statuses[0]["target_url"], PULL);
+    assert_eq!(statuses[1]["target_url"], format!("{PULL}#comment-2"));
+    let [comment] = forge.comments().try_into().unwrap();
+    assert!(comment.contains(&format!("## TJ review of `{}`", forge.head)));
+    assert!(comment.contains(&format!("..{}`", forge.head)));
+    assert!(comment.contains("**No blocking findings.**"));
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(printed.starts_with("No blocking findings in "), "{printed}");
+    assert!(printed.contains(&format!("{PULL}#comment-2")));
+}
+
+#[test]
+fn a_review_after_a_push_sets_the_status_on_the_new_head_only() {
+    let mut forge = Forge::new();
+    let first = forge.head.clone();
+    assert_eq!(code(&forge.review(&[])), 0);
+    let second = forge.publish(&[("app.py", "x = 3\n")]);
+    forge.answer("findings.json", &findings(&[DEFECT]));
+
+    assert_eq!(code(&forge.review(&[])), 1);
+
+    let set: Vec<(String, String)> = forge
+        .statuses()
+        .iter()
+        .map(|status| {
+            (
+                status["commit"].as_str().unwrap().to_owned(),
+                status["state"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert!(set.contains(&(first, "success".to_owned())));
+    assert!(set.contains(&(second.clone(), "failure".to_owned())));
+    assert!(!set.contains(&(second, "success".to_owned())));
+}
+
+#[test]
+fn a_review_without_standards_still_gets_a_native_review_and_a_status() {
+    let forge = Forge::new();
+
+    assert_eq!(code(&forge.review(&[])), 0);
+
+    let judge = &forge.calls()[1];
+    let brief = judge["stdin"].as_str().unwrap();
+    assert!(!brief.contains("<convention"));
+    assert!(!brief.contains("<procedure"));
+    assert!(brief.contains("<native-review>\nNo issues found.\n</native-review>"));
+    assert!(forge.comments()[0].contains("Procedure: TJ's default."));
+    assert!(forge.comments()[0].contains("Conventions: none selected."));
+}
+
+#[test]
+fn the_review_applies_the_selected_conventions_and_the_named_procedure() {
+    let mut forge = Forge::new();
+    forge.configure("review = \"dev:review\"\n");
+    let dev = forge.plugin(
+        "dev",
+        'a',
+        &[
+            (
+                "skills/conventions/review-findings/SKILL.md",
+                "---\nname: x\n---\nRate.",
+            ),
+            (
+                "skills/tasks/review/SKILL.md",
+                "---\nname: review\n---\nReview well.",
+            ),
+        ],
+    );
+    let python = forge.plugin(
+        "python",
+        'b',
+        &[("skills/conventions/testing/SKILL.md", "Use pytest.")],
+    );
+
+    let output = forge.review(&["--plugin", &python, "--plugin", &dev]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let brief = forge.calls()[1]["stdin"].as_str().unwrap().to_owned();
+    let dev_at = brief.find("<convention name=\"dev:review-findings\">\nRate.\n</convention>");
+    let python_at = brief.find("<convention name=\"python:testing\">\nUse pytest.\n</convention>");
+    assert!(dev_at.unwrap() < python_at.unwrap(), "{brief}");
+    assert!(brief.contains("<procedure name=\"dev:review\">\nReview well.\n</procedure>"));
+    let comment = &forge.comments()[0];
+    assert!(comment.contains("Procedure: dev:review."));
+    assert!(comment.contains("Conventions: `dev` at `aaaaaaaaaaaa`, `python` at `bbbbbbbbbbbb`."));
+}
+
+#[test]
+fn a_procedure_the_repository_does_not_select_or_hold_is_refused_before_any_status() {
+    let mut forge = Forge::new();
+    forge.configure("review = \"dev:review\"\n");
+    let output = forge.review(&[]);
+    assert_eq!(code(&output), 1);
+    assert!(
+        stderr(&output).contains("doesn't select the dev plugin"),
+        "{}",
+        stderr(&output)
+    );
+    let dev = forge.plugin("dev", 'a', &[("skills/conventions/x/SKILL.md", "Rule.")]);
+    let output = forge.review(&["--plugin", &dev]);
+    assert_eq!(code(&output), 1);
+    assert!(
+        stderr(&output).contains("holds 0 skills named review"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(forge.statuses(), Vec::<Value>::new());
+    assert_eq!(forge.calls(), Vec::<Value>::new());
+}
+
+#[test]
+fn a_defect_or_standards_finding_fails_and_a_lone_preference_passes() {
+    let forge = Forge::new();
+    forge.answer(
+        "findings.json",
+        &findings(&[&DEFECT.replace("\"defect\"", "\"preference\"")]),
+    );
+    assert_eq!(code(&forge.review(&[])), 0);
+    forge.answer(
+        "findings.json",
+        &findings(&[&DEFECT.replace("\"defect\"", "\"standards\"")]),
+    );
+    assert_eq!(code(&forge.review(&[])), 1);
+
+    assert_eq!(forge.states(), ["pending", "success", "pending", "failure"]);
+    let last = forge.statuses().pop().unwrap();
+    assert!(
+        last["description"]
+            .as_str()
+            .unwrap()
+            .starts_with("1 blocking finding in "),
+        "{last}"
+    );
+}
+
+#[test]
+fn a_pass_without_a_trustworthy_result_fails_closed_with_an_error_status() {
+    for (file, text) in [
+        ("native", "crash"),
+        ("judge", "crash"),
+        ("native", "error"),
+        ("judge", "write"),
+        ("native", "write"),
+        ("findings.json", r#"{"findings":[],"gaps":[]}"#),
+        (
+            "findings.json",
+            &findings(&[&DEFECT.replace("\"native\":0", "\"native\":0,\"extra\":1")]),
+        ),
+    ] {
+        let forge = Forge::new();
+        forge.answer(file, text);
+
+        let output = forge.review(&[]);
+
+        assert_eq!(code(&output), 2, "{file} {text}: {}", stderr(&output));
+        assert_eq!(forge.states(), ["pending", "error"], "{file} {text}");
+        let [comment] = forge.comments().try_into().unwrap();
+        assert!(
+            comment.contains("**The review did not finish:**"),
+            "{comment}"
+        );
+        let printed = String::from_utf8_lossy(&output.stdout);
+        assert!(printed.starts_with("Review did not finish: "), "{printed}");
+    }
+}
+
+#[test]
+fn a_pass_past_its_deadline_is_stopped_and_an_error() {
+    let forge = Forge::new();
+    forge.answer("native", "hang");
+
+    let output = forge.review(&["--pass-seconds", "2"]);
+
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    let last = forge.statuses().pop().unwrap();
+    assert!(
+        last["description"]
+            .as_str()
+            .unwrap()
+            .contains("claude did not finish within 2 seconds"),
+        "{last}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn ctrl_c_stops_the_pass_and_sets_error() {
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
+
+    let forge = Forge::new();
+    forge.answer("native", "hang");
+    let child = forge
+        .command(&["7", "--host", "claude"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while forge.calls().is_empty() {
+        assert!(Instant::now() < deadline, "the pass never started");
+        thread::sleep(Duration::from_millis(50));
+    }
+    let pid = child.id().to_string();
+    assert!(
+        Command::new("kill")
+            .args(["-INT", &pid])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let output = child.wait_with_output().unwrap();
+
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    assert_eq!(forge.states(), ["pending", "error"]);
+    assert!(forge.comments()[0].contains("the review was interrupted"));
+}
+
+#[test]
+fn codex_reviews_with_the_lane_s_newest_release() {
+    let forge = Forge::new();
+
+    let output = forge.command(&["7", "--host", "codex"]).output().unwrap();
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let calls = forge.calls();
+    assert_eq!(calls.len(), 2);
+    for call in &calls {
+        let args = strings(call, "args");
+        assert_eq!(after(&args, "-m"), "gpt-5.10-terra");
+        assert_eq!(after(&args, "-s"), "read-only");
+        assert!(args.contains(&"--ignore-user-config".to_owned()));
+        assert!(args.contains(&"--ephemeral".to_owned()));
+    }
+    assert_eq!(
+        after(&strings(&calls[0], "args"), "--base"),
+        forge.merge_base()
+    );
+    assert!(
+        calls[1]["stdin"]
+            .as_str()
+            .unwrap()
+            .contains("<native-review>")
+    );
+    assert!(forge.comments()[0].contains("Reviewer: codex, `gpt-5.10-terra` at `high` (lane L4)."));
+}
+
+#[test]
+fn the_reviewer_runs_apart_from_tj_state_and_the_session() {
+    let forge = Forge::new();
+
+    let output = forge
+        .command(&["7", "--host", "claude"])
+        .env("CLAUDE_CODE_SESSION_ID", "a-session")
+        .output()
+        .unwrap();
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    for call in forge.calls() {
+        assert!(call["session"].is_null());
+        let state = PathBuf::from(call["state"].as_str().unwrap());
+        assert!(state.ends_with("state"), "{}", state.display());
+        if cfg!(unix) {
+            assert!(state.starts_with(forge.path().join("cache/tjentic/reviews")));
+        }
+    }
+}
+
+#[test]
+fn the_review_needs_a_client() {
+    let forge = Forge::new();
+
+    let output = forge.command(&["7"]).output().unwrap();
+
+    assert_ne!(code(&output), 0);
+    assert!(stderr(&output).contains("--host"), "{}", stderr(&output));
+    assert_eq!(forge.statuses(), Vec::<Value>::new());
+}
+
+#[test]
+fn a_clone_of_another_repository_is_refused_before_any_status() {
+    let forge = Forge::new();
+    forge.clone_of("tjentic/other");
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 1);
+    assert!(
+        stderr(&output).contains(
+            "run tj review from a clone of tjentic/demo; this is a clone of tjentic/other"
+        ),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(forge.statuses(), Vec::<Value>::new());
+    assert_eq!(forge.calls(), Vec::<Value>::new());
+}
+
+#[test]
+fn a_head_that_moved_is_refused_before_any_status() {
+    let forge = Forge::new();
+    let author = forge.author();
+    git(&author, &["checkout", "--quiet", "feature"]);
+    commit(&author, &[("app.py", "x = 9\n")], "Moved");
+    git(
+        &author,
+        &[
+            "push",
+            "--quiet",
+            "--force",
+            &forge.bare(),
+            "feature:refs/pull/7/head",
+        ],
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 1);
+    assert!(
+        stderr(&output).contains("moved while TJ fetched it"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(forge.statuses(), Vec::<Value>::new());
+}
+
+#[test]
+fn a_review_that_cannot_comment_still_replaces_pending() {
+    let forge = Forge::new();
+    fs::write(forge.path().join("gh/refuse-comments"), "").unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 1);
+    assert!(stderr(&output).contains("HTTP 422"), "{}", stderr(&output));
+    assert_eq!(forge.states(), ["pending", "error"]);
+}
+
+#[test]
+fn a_rename_out_of_code_is_not_documentation_only() {
+    let mut forge = Forge::new();
+    forge.configure("review = \"dev:review\"\nreview-documents = \"documentation:review\"\n");
+    let author = forge.author();
+    git(&author, &["checkout", "--quiet", "feature"]);
+    git(&author, &["rm", "--quiet", "app.py", "feature.py"]);
+    commit(&author, &[("app.md", "x = 2\n")], "Rename");
+    forge.publish(&[("notes.md", "notes\n")]);
+    let dev = forge.plugin(
+        "dev",
+        'a',
+        &[("skills/tasks/review/SKILL.md", "Code review.")],
+    );
+    let documentation = forge.plugin(
+        "documentation",
+        'c',
+        &[("skills/tasks/review/SKILL.md", "Documents review.")],
+    );
+
+    let output = forge.review(&["--plugin", &dev, "--plugin", &documentation]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let brief = forge.calls()[1]["stdin"].as_str().unwrap().to_owned();
+    assert!(brief.contains("<procedure name=\"dev:review\">"), "{brief}");
+}
+
+#[test]
+fn documentation_alone_gets_the_documents_procedure() {
+    let mut forge = Forge::new();
+    forge.configure("review = \"dev:review\"\nreview-documents = \"documentation:review\"\n");
+    let author = forge.author();
+    git(&author, &["checkout", "--quiet", "feature"]);
+    git(&author, &["reset", "--quiet", "--hard", "main"]);
+    forge.publish(&[("notes.md", "notes\n")]);
+    let dev = forge.plugin(
+        "dev",
+        'a',
+        &[("skills/tasks/review/SKILL.md", "Code review.")],
+    );
+    let documentation = forge.plugin(
+        "documentation",
+        'c',
+        &[("skills/tasks/review/SKILL.md", "Documents review.")],
+    );
+
+    let output = forge.review(&["--plugin", &dev, "--plugin", &documentation]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let brief = forge.calls()[1]["stdin"].as_str().unwrap().to_owned();
+    assert!(
+        brief
+            .contains("<procedure name=\"documentation:review\">\nDocuments review.\n</procedure>"),
+        "{brief}"
+    );
+}
+
+#[test]
+fn claude_loads_no_settings_and_runs_only_read_only_git() {
+    let forge = Forge::new();
+
+    assert_eq!(code(&forge.review(&[])), 0);
+
+    for call in forge.calls() {
+        let args = strings(&call, "args");
+        assert_eq!(after(&args, "--setting-sources"), "");
+        assert_eq!(after(&args, "--settings"), r#"{"disableAllHooks":true}"#);
+        assert_eq!(after(&args, "--permission-mode"), "dontAsk");
+        assert_eq!(after(&args, "--model"), "sonnet");
+        assert_eq!(
+            after(&args, "--allowedTools"),
+            "Bash(git diff:*) Bash(git show:*) Bash(git log:*) Bash(git ls-files:*) \
+             Bash(git merge-base:*) Bash(git rev-parse:*)"
+        );
+        let refused = after(&args, "--disallowedTools");
+        for option in ["--outp", "--no-i", "--ext", "--text"] {
+            assert!(
+                refused.contains(&format!("Bash(git *{option}*)")),
+                "{refused}"
+            );
+        }
+    }
+}

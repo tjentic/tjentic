@@ -36,8 +36,6 @@ use tj_listener::{
 
 /// A review is ordinary review, and the reviewed agent never picks its reviewer's model.
 const LANE: Lane = Lane::L4;
-/// How long each pass may run.
-const PASS_DEADLINE: Duration = Duration::from_mins(30);
 
 #[derive(Args)]
 pub(super) struct Review {
@@ -51,6 +49,9 @@ pub(super) struct Review {
     /// its own trees (core step 2h), the launcher passes each plugin it checked.
     #[arg(long = "plugin", value_name = "NAME=COMMIT=FOLDER", value_parser = parse_tree)]
     plugins: Vec<Tree>,
+    /// How many seconds each pass may run
+    #[arg(long, hide = true, default_value_t = 30 * 60)]
+    pass_seconds: u64,
 }
 
 /// `name=commit=folder`: a plugin revision and where its tree is.
@@ -94,7 +95,12 @@ impl Review {
         let setting = ladder.setting(LANE, self.host);
         let scratch = scratch()?;
         let checkout = clone.detach(candidate.head(), &scratch.path().join("checkout"))?;
-        let pass = Pass::new(checkout.root(), scratch.path(), PASS_DEADLINE, interrupted);
+        let pass = Pass::new(
+            checkout.root(),
+            scratch.path(),
+            Duration::from_secs(self.pass_seconds),
+            interrupted,
+        );
         let concluded = match self.host {
             Client::Claude => {
                 let model = setting.family().to_string();

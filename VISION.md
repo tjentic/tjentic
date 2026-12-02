@@ -43,7 +43,7 @@ You open a terminal in a repository and run `tj claude` or `tj codex`. That is t
 | Tell an agent to delegate, or which model a subagent uses | Requires the agent's lane and reason, chooses the model and effort, and shows the lane wherever the subagent appears. Deciding when to delegate is a goal, not yet designed. |
 | Remind an agent of a rule | Puts the selected standards in front of the model from the first message |
 | Merge your agents' green pull requests | Merges where the repository grants it, once the required checks pass |
-| Set up a bot account or token for agents | Uses your own `gh` sign-in. Agents never approve a pull request on your behalf. |
+| Set up a bot account or token for agents | Agents use your own `gh` sign-in and never approve a pull request on your behalf. TJ's own GitHub App, which only TJ's code uses, posts the checks TJ has verified and the approvals you give. |
 | Find which folder a conversation was in | Resumes a past conversation in its recorded worktree ([recover a session](docs/sessions/README.md#find-a-past-conversation)) |
 
 You can still look inside. Open any subagent with `tj open`, watch it work and type to it directly, without going through the main conversation. `tj status` shows what is waiting or behind.
@@ -142,7 +142,7 @@ Two rules hold at every stage:
 | Hooks into a client, injects `TJ_*` variables or types into a client's composer | That is how TJ Agents worked, and it broke whenever a client changed |
 | Selects a plugin from a user-level or global setting | A repository chooses its plugins, so a Rust project loads only Rust standards. The one exception is TJ's own `design` plugin, which TJ requires in every session and no setting adds or removes (Tommy, 2 Dec 2026). |
 | Holds a pin in a project, or lets anyone move a pin by hand | One marketplace pins every plugin; a pin moved by hand is a defect |
-| Uses a bot identity, or a `gh` or `git` wrapper | Agents use your own `gh`. Approving stays yours: `tj approve` approves the pull requests you name, and TJ never approves on your behalf |
+| Gives agents a bot identity, or wraps `gh` or `git` | Agents use your own `gh` and never hold the key of TJ's own GitHub App. Only TJ's code uses that App, to post checks TJ has verified, such as a finished review, and the approvals you give with `tj approve`. Approving stays yours: TJ never approves on your behalf (Tommy, 2 Dec 2026) |
 | Reads or proposes TJ Agents' configuration, such as `.agents/repository.json` | TJ's settings live in `.tjentic/`. A stale note made an agent propose the old file on 29 Nov 2026. |
 | Launches a client with its vendor feedback tool, or reports a TJ gap to a vendor | A gap TJ could close is TJ's to fix. TJ's own `report` tool records the error and offers an issue in this repository. |
 | Keeps a lasting rule in agent memory | A rule lives in its one owning document, or in TJ's code when TJ can enforce it |

@@ -28,6 +28,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pexpect
+from native_hosts.installation import refuse_tracking_tj
 from native_hosts.process import run
 from native_hosts.registry import Client, Fixture
 from verify_native_startup import (
@@ -619,6 +620,7 @@ def verify(
 
 def main() -> None:
     root = Path(__file__).resolve().parents[1]
+    refuse_tracking_tj(os.environ["PATH"])
     with (
         tempfile.TemporaryDirectory(prefix="tj-recovery-") as directory,
         Capture() as server,

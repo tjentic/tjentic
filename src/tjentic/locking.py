@@ -1,5 +1,5 @@
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -24,4 +24,24 @@ def exclusive(path: Path, *, busy_message: str | None = None) -> Iterator[None]:
             raise TjenticError(
                 busy_message or f"Another operation holds {path}."
             ) from error
+        yield
+
+
+@contextmanager
+def wait(path: Path, *, on_wait: Callable[[], None]) -> Iterator[None]:
+    """Hold the lock on `path`, blocking until another process releases it.
+
+    `on_wait` runs first if another process holds the lock. POSIX only: the one caller
+    refuses on Windows before it locks.
+    """
+    if sys.platform == "win32":
+        raise NotImplementedError("A waiting lock is not available on Windows.")
+    import fcntl
+
+    with path.open("a+b") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            on_wait()
+            fcntl.flock(lock, fcntl.LOCK_EX)
         yield

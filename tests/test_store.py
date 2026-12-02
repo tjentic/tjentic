@@ -1,7 +1,10 @@
 import sqlite3
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from fake_install import Rig, write_database
 
 from tjentic.errors import TjenticError
 from tjentic.workflows.store import claim, database, find_item
@@ -46,3 +49,44 @@ def test_database_upgrades_existing_items_without_losing_transfer_links(
         assert row["id"] == "task" and row["thread"] == "owner"
         assert current.execute("SELECT item FROM old_link").fetchone()["item"] == "task"
         assert not current.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def copies(state: Path) -> list[str]:
+    return sorted(path.name for path in state.glob("workflows.sqlite3.2*.bak"))
+
+
+def test_database_is_copied_before_an_update(rig: Rig) -> None:
+    write_database(rig.state, rows=4)
+    store_copy = rig.state / "workflows.sqlite3.v3.bak"
+    store_copy.write_bytes(b"the store's own copy")
+    start = datetime(2026, 12, 1, 14, 30, 5, tzinfo=UTC)
+    builds = [rig.first]
+
+    for hour in range(4):
+        builds.append(rig.advance())
+        rig.require(start + timedelta(hours=hour))
+        if hour == 0:
+            (call,) = rig.uv_calls()
+            name = f"workflows.sqlite3.20261201T143005Z.{rig.first[:12]}.bak"
+            assert call["copies"] == [name]
+            with closing(sqlite3.connect(rig.state / name)) as saved:
+                assert saved.execute("SELECT count(*) FROM marks").fetchone() == (4,)
+                assert saved.execute("PRAGMA user_version").fetchone() == (3,)
+
+    assert copies(rig.state) == [
+        f"workflows.sqlite3.{(start + timedelta(hours=hour)):%Y%m%dT%H%M%SZ}"
+        f".{builds[hour][:12]}.bak"
+        for hour in (1, 2, 3)
+    ]
+    assert store_copy.read_bytes() == b"the store's own copy"
+
+
+def test_copy_finds_the_older_state_folder(rig: Rig) -> None:
+    older = rig.state.parent / "tjterm"
+    write_database(older, rows=1)
+    rig.advance()
+
+    assert rig.run("claude") is None
+
+    assert len(copies(older)) == 1
+    assert not rig.state.exists()

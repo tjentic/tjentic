@@ -2,6 +2,8 @@
 
 ## Run a task through a local check with Codex
 
+Every `tj workflow` operation except `status` can start Codex, so each first updates a build that is behind, as [Keep TJentic current](../sessions/README.md#keep-tjentic-current) describes.
+
 From the target Git worktree, give TJ a unique item name, the task you authorize,
 and the project's check command. Put the command and its arguments last.
 
@@ -86,6 +88,8 @@ lane with `tj workflow status ITEM` in the item's worktree. If the recipient
 closes before receiving the task, use `tj handoff --retry TRANSFER_ID`. A retry
 reuses the recorded lane. Repeating the original command with a different lane
 or reason is refused.
+
+A handoff with a task, `--retry` or `--to` first updates a build that is behind. If it can't, it starts nothing and tells the agent to report the refusal to you.
 
 ## Wait for a linked pull request
 

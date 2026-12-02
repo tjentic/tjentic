@@ -4,9 +4,12 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
-from importlib.metadata import version
+import sysconfig
+from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, datetime
+from importlib.metadata import distribution, version
 from pathlib import Path
+from typing import NoReturn
 from uuid import UUID
 
 from tjentic import folders, standards
@@ -15,6 +18,7 @@ from tjentic.hosts.host import Host
 from tjentic.hosts.terminal import NATIVE
 from tjentic.listener import listener_path
 from tjentic.sessions.lease import profiles
+from tjentic.update import Installation, require_current
 from tjentic.watch.native import Watch
 from tjentic.workflows.lanes import MISSING_LANE, Lane, LaneChoice
 
@@ -119,8 +123,41 @@ def _command_override(
     return codex_command if host is Host.CODEX else None
 
 
+def _installed() -> Installation:
+    """This running `tj`'s own install."""
+    try:
+        return Installation.read(
+            distribution("tjentic"), Path(sysconfig.get_path("scripts"))
+        )
+    except ValueError as error:
+        raise TjenticError(f"can't read how tj was installed: {error}") from error
+
+
+def _checks_first(args: argparse.Namespace) -> bool:
+    """Whether the command starts a session or writes plugin settings."""
+    match args.command:
+        case "claude" | "codex":
+            return True
+        case "recover":
+            return args.resume is not None
+        case "handoff":
+            return (
+                args.item is not None or args.retry is not None or args.to is not None
+            )
+        case "workflow":
+            return bool(args.operation != "status")
+        case "plugins":
+            return bool(args.plugins_action == "update" and not args.dry_run)
+        case _:
+            return False
+
+
 def main(
-    argv: Sequence[str] | None = None, *, codex_command: Sequence[str] | None = None
+    argv: Sequence[str] | None = None,
+    *,
+    codex_command: Sequence[str] | None = None,
+    installation: Installation | None = None,
+    replace: Callable[[str, list[str]], NoReturn] = os.execv,
 ) -> int:
     parser = argparse.ArgumentParser(prog="tj", description="TJentic")
     parser.add_argument(
@@ -280,13 +317,22 @@ def main(
                 "--resume takes an exact session ID and cannot be combined with search"
             )
     try:
-        if args.command == "plugins":
-            standards.run(args, Path.cwd(), os.environ)
-            return 0
         config = folders.config(os.environ)
         workflow_state = _product_file(
             folders.state(os.environ), "workflows.sqlite3"
         ).parent
+        if _checks_first(args):
+            require_current(
+                installation or _installed(),
+                list(sys.argv[1:] if argv is None else argv),
+                os.environ,
+                workflow_state,
+                datetime.now(UTC),
+                replace,
+            )
+        if args.command == "plugins":
+            standards.run(args, Path.cwd(), os.environ)
+            return 0
         if args.command in {"codex", "claude", "watch"}:
             owner = None
             if args.command == "watch":

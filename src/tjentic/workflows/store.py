@@ -1,14 +1,19 @@
 import hashlib
 import json
+import os
+import re
 import sqlite3
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
 from tjentic.errors import TjenticError
 from tjentic.locking import exclusive
 
 _SCHEMA = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
+_UPDATE_COPY = re.compile(r"workflows\.sqlite3\.\d{8}T\d{6}Z\.[0-9a-f]{12}\.bak")
+_UPDATE_COPIES_KEPT = 3
 
 
 @contextmanager
@@ -44,6 +49,42 @@ def database(path: Path) -> Iterator[sqlite3.Connection]:
         yield db
     finally:
         db.close()
+
+
+def preserve(state: Path, commit: str, now: datetime) -> None:
+    """Copy the database before an update installs a build that may change its data.
+
+    The copy is named for `now` and the first 12 characters of `commit`, the build that
+    wrote the data, and only the three newest such copies are kept. The store's own
+    `.vN.bak` copies are never touched. With no database yet, there is nothing to copy.
+    """
+    source = state / "workflows.sqlite3"
+    if not source.is_file():
+        return
+    name = f"workflows.sqlite3.{now.astimezone(UTC):%Y%m%dT%H%M%SZ}.{commit[:12]}.bak"
+    partial = state / f"{name}.partial"
+    try:
+        with closing(
+            sqlite3.connect(f"{source.absolute().as_uri()}?mode=ro", uri=True)
+        ) as db:
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            db.execute("VACUUM INTO ?", (str(partial),))
+        with partial.open("rb") as written:
+            os.fsync(written.fileno())
+        with closing(sqlite3.connect(partial)) as copy:
+            copied = copy.execute("PRAGMA user_version").fetchone()[0]
+        if copied != version:
+            raise TjenticError(f"the copy has schema version {copied}, not {version}")
+        partial.replace(state / name)
+        copies = sorted(
+            entry for entry in state.iterdir() if _UPDATE_COPY.fullmatch(entry.name)
+        )
+        for old in copies[:-_UPDATE_COPIES_KEPT]:
+            old.unlink()
+    except (OSError, sqlite3.Error) as error:
+        raise TjenticError(str(error)) from error
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 @contextmanager

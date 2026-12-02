@@ -11,13 +11,13 @@ use comfy_table::{Table, presets};
 use easy_ext::ext;
 use std::{
     collections::{HashMap, hash_map::Entry},
-    fs::{File, OpenOptions, TryLockError},
+    fs::{self, File, OpenOptions, TryLockError},
     hash::{DefaultHasher, Hash, Hasher},
     io,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 use tj_listener::{
     domain::{
@@ -183,6 +183,46 @@ fn deliver<T: Transport>(
     Ok(delivered)
 }
 
+/// What a running `serve` needs to start the build an update installed in its place.
+struct HandOver {
+    request: PathBuf,
+    program: PathBuf,
+    started: SystemTime,
+}
+
+impl HandOver {
+    /// Record the program `serve` was started from, and the time, where the update's request is
+    /// looked for in `state`.
+    ///
+    /// The path is read now because once an update replaces the file, `current_exe` on Linux
+    /// names it with " (deleted)".
+    fn new(state: &Path) -> io::Result<Self> {
+        Ok(Self {
+            request: state.join("pr-listener.handover"),
+            program: std::env::current_exe()?,
+            started: SystemTime::now(),
+        })
+    }
+
+    /// Delete any request, and say whether it was written after `serve` started.
+    ///
+    /// A request that can't be read or deleted is logged, and looked for again on the next call.
+    fn take_request(&self) -> bool {
+        let taken = fs::metadata(&self.request)
+            .and_then(|file| file.modified())
+            .and_then(|written| fs::remove_file(&self.request).map(|()| written));
+        match taken {
+            Ok(written) => written > self.started,
+            Err(error) => {
+                if error.kind() != io::ErrorKind::NotFound {
+                    eprintln!("hand-over request {}: {error}", self.request.display());
+                }
+                false
+            }
+        }
+    }
+}
+
 struct Service {
     state: PathBuf,
     python: PathBuf,
@@ -222,6 +262,10 @@ impl Service {
     }
 
     fn start(&self) -> Result<()> {
+        self.start_from(&std::env::current_exe()?)
+    }
+
+    fn start_from(&self, program: &Path) -> Result<()> {
         let lock = self.lock_file("pr-listener.lock")?;
         match lock.try_lock() {
             Ok(()) => (),
@@ -232,7 +276,7 @@ impl Service {
             .create(true)
             .append(true)
             .open(self.state.join("pr-listener.log"))?;
-        let mut child = Command::new(std::env::current_exe()?);
+        let mut child = Command::new(program);
         child
             .arg("--state")
             .arg(&self.state)
@@ -265,6 +309,7 @@ impl Service {
             Err(TryLockError::WouldBlock) => return Ok(()),
             Err(TryLockError::Error(error)) => return Err(error.into()),
         }
+        let hand_over = HandOver::new(&self.state)?;
         thread::scope(|scope| {
             let mut sending: HashMap<Owner, thread::ScopedJoinHandle<'_, ()>> = HashMap::new();
             let mut interval = Duration::from_secs(15);
@@ -292,7 +337,13 @@ impl Service {
                     }
                     return Ok(());
                 }
-                thread::sleep(interval);
+                for _ in 0..interval.as_secs() {
+                    if hand_over.take_request() {
+                        drop(lock);
+                        return self.start_from(&hand_over.program);
+                    }
+                    thread::sleep(Duration::from_secs(1));
+                }
                 interval = (interval * 2).min(Duration::from_mins(2));
             }
         })

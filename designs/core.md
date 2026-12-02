@@ -1405,7 +1405,7 @@ The switch from `ureq` to `reqwest`, and what a session needs at launch:
 | A killed session's rows | After `kill -9` of a session process, the runtime's reaping deletes that session's `loaded` rows, and then a folder only it used | Integration, real SQLite, files and processes |
 | Staged outside the plugin | A tree is unpacked in `plugins/tj-staging/` and renamed into `plugins/cache/tj/<plugin>/`; a staging folder left by a crash is never under `cache/`, and the next runtime start removes it | Integration, real files |
 | Launch reads the marketplace | A pin moved on the marketplace since the last launch is used by the next launch, with no runtime following it; an unchanged marketplace costs one 304 | Integration, a local HTTP server |
-| Offline start | With GitHub unreachable, a session starts on the marketplace commit TJ last read and the revisions already on disk, and records one `Report` | Integration |
+| Offline start | With the marketplace read failing while `tj`'s own [update check](self-update.md) passed, for example GitHub's API down but Git up, a session starts on the marketplace commit TJ last read and the revisions already on disk, and records one `Report` | Integration |
 
 ### 6.3 Step 3: Codex driver and relay
 

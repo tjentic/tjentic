@@ -103,8 +103,12 @@ impl Trial {
     }
 
     fn command(&self, action: &str, mode: &str) -> Command {
+        self.command_from(Path::new(env!("CARGO_BIN_EXE_tj-listener")), action, mode)
+    }
+
+    fn command_from(&self, program: &Path, action: &str, mode: &str) -> Command {
         let root = self.root.path();
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tj-listener"));
+        let mut cmd = Command::new(program);
         cmd.env("PATH", root)
             .env("TJ_FIXTURE_DIR", root)
             .env("TJ_FIXTURE_MODE", mode)
@@ -391,4 +395,114 @@ fn finishing_a_superseded_claim_cannot_acknowledge_a_different_submission() {
         Err(FinishError::LostClaim)
     ));
     assert_eq!(trial.receipt(), "dispatching");
+}
+
+/// A copy of the listener that a test can replace the way an update replaces the installed one.
+#[cfg(unix)]
+fn installed_copy(trial: &Trial) -> std::path::PathBuf {
+    let folder = trial.root.path().join("installed");
+    fs::create_dir(&folder).unwrap();
+    let program = folder.join("tj-listener");
+    fs::copy(env!("CARGO_BIN_EXE_tj-listener"), &program).unwrap();
+    program
+}
+
+/// Replace `program` with a new file, as uv does, while a process runs from it.
+#[cfg(unix)]
+fn replace(program: &Path) {
+    let next = program.with_extension("next");
+    fs::copy(env!("CARGO_BIN_EXE_tj-listener"), &next).unwrap();
+    fs::rename(next, program).unwrap();
+}
+
+/// Wait until `serve` has delivered the pending notice, so it is asleep between rounds.
+#[cfg(unix)]
+fn wait_until_asleep(trial: &mut Trial) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    // The running `serve` can hold the database's write lock when this reads.
+    while dsl::sql::<Text>("SELECT delivery FROM pr_decisions")
+        .get_result::<String>(&mut trial.db)
+        .ok()
+        .as_deref()
+        != Some("queued")
+    {
+        assert!(Instant::now() < deadline, "serve never finished its round");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(unix)]
+fn exits_within(child: &mut Child, limit: Duration) -> bool {
+    let deadline = Instant::now() + limit;
+    while Instant::now() < deadline {
+        if child.try_wait().unwrap().is_some() {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+#[cfg(unix)]
+#[test]
+fn serve_hands_over_when_asked() {
+    let mut trial = Trial::new("codex");
+    let program = installed_copy(&trial);
+    let state = trial.root.path().join("state");
+    let mut first = trial.command_from(&program, "serve", "ok").spawn().unwrap();
+    wait_until_asleep(&mut trial);
+    let rounds_before = trial
+        .calls()
+        .lines()
+        .filter(|call| call.starts_with("api"))
+        .count();
+
+    replace(&program);
+    fs::write(state.join("pr-listener.handover"), "").unwrap();
+
+    assert!(exits_within(&mut first, Duration::from_secs(5)));
+    assert!(first.wait().unwrap().success());
+    assert!(!state.join("pr-listener.handover").exists());
+    // The new serve reads the forge in its first round, then holds the lock while it sleeps.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while trial
+        .calls()
+        .lines()
+        .filter(|call| call.starts_with("api"))
+        .count()
+        == rounds_before
+    {
+        assert!(Instant::now() < deadline, "no new serve started");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let lock = fs::File::open(state.join("pr-listener.lock")).unwrap();
+    assert!(matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock)));
+    Command::new("pkill")
+        .arg("-f")
+        .arg(state.to_str().unwrap())
+        .status()
+        .unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn serve_stays_without_a_request() {
+    let mut trial = Trial::new("codex");
+    let program = installed_copy(&trial);
+    let request = trial.root.path().join("state/pr-listener.handover");
+    // A request left from before this serve started, such as when no listener ran.
+    fs::write(&request, "").unwrap();
+    thread::sleep(Duration::from_millis(100));
+    let mut serve = trial.command_from(&program, "serve", "ok").spawn().unwrap();
+    wait_until_asleep(&mut trial);
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while request.exists() {
+        assert!(Instant::now() < deadline, "the old request was kept");
+        thread::sleep(Duration::from_millis(20));
+    }
+    replace(&program);
+    assert!(!exits_within(&mut serve, Duration::from_millis(2500)));
+    serve.kill().unwrap();
+    serve.wait().unwrap();
 }

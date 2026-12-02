@@ -159,25 +159,26 @@ impl fmt::Display for Comment<'_> {
 /// Reviewer text as the comment shows it.
 #[ext(StrExt)]
 impl str {
-    /// The text as one inert line. An `@`, a link, a link definition, an address and an issue
-    /// reference get a word joiner, so nobody is notified and nothing links, and an image or
-    /// HTML tag is escaped, since a reader's browser would fetch its address.
+    /// The text as one inert line: a code span, in which nothing links, mentions, embeds or
+    /// renders as HTML, whatever the reviewer wrote.
     fn inline(&self) -> String {
         let mut line = self.one_line();
+        if line.is_empty() {
+            return line;
+        }
         if let Some((end, _)) = line.char_indices().nth(ITEM_LIMIT) {
             line.truncate(end);
             line = format!("{line} {CUT}");
         }
-        line.replace('\\', "\\\\")
-            .replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace("![", "!\\[")
-            .replace("](", "]\u{2060}(")
-            .replace("]:", "]\u{2060}:")
-            .replace('@', "@\u{2060}")
-            .replace("://", ":\u{2060}//")
-            .replace("www.", "www\u{2060}.")
-            .replace('#', "#\u{2060}")
+        let longest = line
+            .backtick_runs()
+            .filter(|(_, is_ticks)| *is_ticks)
+            .map(|(run, _)| run.len())
+            .max()
+            .unwrap_or(0);
+        let fence = "`".repeat(longest + 1);
+        // The spaces let the text start or end with a backtick; Markdown strips one each side.
+        format!("{fence} {line} {fence}")
     }
 
     /// The text in a table cell.
@@ -382,9 +383,9 @@ mod tests {
             "Procedure: dev:review.",
             "Conventions: `dev` at `cccccccccccc`.",
             "**1 blocking finding.**",
-            "| src/a.rs:7 | defect | HIGH |  | Off by one. It breaks. |",
+            "| ` src/a.rs:7 ` | defect | HIGH |  | ` Off by one. It breaks. ` |",
             "1 not blocking:",
-            "- 1: Not reachable.",
+            "- 1: ` Not reachable. `",
             "Not checked:",
             "```text\n[P1] Off by one\n```",
         ] {
@@ -397,26 +398,24 @@ mod tests {
         let fixture = Fixture::new();
         let error = Unfinished::Checkout(CheckoutError::Changed);
         let text = fixture.comment(Outcome::Incomplete(&error));
-        assert!(text.contains("**The review did not finish:** the reviewer changed the checkout"));
+        assert!(
+            text.contains("**The review did not finish:** ` the reviewer changed the checkout")
+        );
         assert!(text.contains("The `review` status is `error`"));
     }
 
     #[test]
     fn reviewer_text_cannot_mention_link_or_embed() {
         assert_eq!(
-            "@team see ![x](https://e/a.png) <img src=x> a\\|b &amp;\nnext".inline(),
-            "@\u{2060}team see !\\[x]\u{2060}(https:\u{2060}//e/a.png) &lt;img src=x> a\\\\|b &amp;amp; \
-             next"
+            "@team see ![x](https://e/a.png) <img src=x> GH-1 #2\nnext".inline(),
+            "` @team see ![x](https://e/a.png) <img src=x> GH-1 #2 next `"
         );
-        assert_eq!(
-            "www.e.com fixes [x]: other/repo#1 and #2".inline(),
-            "www\u{2060}.e.com fixes [x]\u{2060}: other/repo#\u{2060}1 and #\u{2060}2"
-        );
-        assert_eq!("a|b".cell(), "a\\|b");
-        assert_eq!("a\\|b".cell(), "a\\\\\\|b");
+        assert_eq!("a `b` c``".inline(), "``` a `b` c`` ```");
+        assert_eq!("".inline(), "");
+        assert_eq!("a|b".cell(), "` a\\|b `");
         let long = "x".repeat(ITEM_LIMIT + 5).inline();
-        assert!(long.ends_with(CUT));
-        assert!(long.starts_with(&"x".repeat(ITEM_LIMIT)));
+        assert!(long.ends_with(&format!("{CUT} `")));
+        assert!(long.starts_with(&format!("` {}", "x".repeat(ITEM_LIMIT))));
     }
 
     #[test]

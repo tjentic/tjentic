@@ -2,7 +2,6 @@
 //! set the head's `review` status.
 
 use std::{
-    ffi::OsString,
     fs,
     io::Write,
     path::PathBuf,
@@ -20,18 +19,17 @@ use tj_listener::{
     config,
     domain::{
         client::Client,
-        lane::{Lane, Setting},
+        lane::Lane,
         plugin::{Name, Pin, Revision},
         review::{Procedure, Reviewer, Skill, Standards, Status, service},
         standards::Conventions,
     },
     escape::StrExt,
     github::pull::{Named, Pull},
-    headless::{Pass, claude::Claude, codex::Codex},
-    history::codex::AppServer,
+    headless::{Pass, claude::Claude},
     project,
     revisions::Tree,
-    worktree::Worktree,
+    worktree::{Detached, Worktree},
 };
 
 /// A review is ordinary review, and the reviewed agent never picks its reviewer's model.
@@ -81,6 +79,12 @@ impl Review {
     }
 
     fn review(&self) -> Result<ExitCode> {
+        if self.host == Client::Codex {
+            bail!(
+                "tj review can't review with Codex yet: its read-only sandbox can read every file \
+                 on this machine, your credentials included. Pass --host claude."
+            );
+        }
         let interrupted = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&interrupted);
         ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))
@@ -89,17 +93,21 @@ impl Review {
         let clone = Worktree::discover(&directory)
             .with_context(|| format!("{} is not in a Git clone", directory.display()))?;
         let named = Named::parse(&self.pull_request)?;
-        let pull = Pull::read(&named, clone.root())?;
-        let candidate = clone.fetch_pull(
+        let pull = Pull::read(&named, clone.root(), &interrupted)?;
+        let scratch = scratch()?;
+        let (candidate, checkout) = Detached::fetch(
             &pull.clone_url(),
             pull.number(),
             pull.base_head(),
             pull.head(),
+            &scratch.path().join("checkout"),
+            &interrupted,
         )?;
-        let change = clone
+        let change = checkout
+            .repository()
             .change(&candidate)
             .context("cannot list the paths the pull request changes")?;
-        let procedures = project::review::procedures(&clone, pull.base_head())?;
+        let procedures = project::review::procedures(checkout.repository(), pull.base_head())?;
         let standards = self.standards(procedures.for_change(&change))?;
         let ladder = config::File::locate(
             std::env::var_os(config::File::VARIABLE),
@@ -107,8 +115,6 @@ impl Review {
         )?
         .ladder()?;
         let setting = ladder.setting(LANE, self.host);
-        let scratch = scratch()?;
-        let checkout = clone.detach(candidate.head(), &scratch.path().join("checkout"))?;
         if interrupted.load(Ordering::SeqCst) {
             bail!("the review was interrupted before it started");
         }
@@ -118,22 +124,12 @@ impl Review {
             Duration::from_secs(self.pass_seconds),
             interrupted,
         );
-        let concluded = match self.host {
-            Client::Claude => {
-                let model = setting.family().to_string();
-                let reviewer =
-                    Reviewer::new(self.host, LANE, model.clone(), setting.effort().clone());
-                let passes = Claude::new(pass, model, setting.effort().clone());
-                service::review(&pull, &passes, &checkout, &candidate, &reviewer, &standards)?
-            }
-            Client::Codex => {
-                let model = codex_release(setting)?;
-                let reviewer =
-                    Reviewer::new(self.host, LANE, model.clone(), setting.effort().clone());
-                let passes = Codex::new(pass, model, setting.effort().clone());
-                service::review(&pull, &passes, &checkout, &candidate, &reviewer, &standards)?
-            }
-        };
+        let model = setting.family().to_string();
+        let reviewer = Reviewer::new(self.host, LANE, model.clone(), setting.effort().clone());
+        let passes = Claude::new(pass, model, setting.effort().clone());
+        let concluded = service::review(
+            &pull, &passes, &checkout, &candidate, &change, &reviewer, &standards,
+        )?;
         // The checkout goes before its folder.
         drop(checkout);
         drop(scratch);
@@ -187,18 +183,6 @@ impl Review {
             procedure,
         ))
     }
-}
-
-/// The newest release Codex offers of the lane's model family.
-fn codex_release(setting: &Setting) -> Result<String> {
-    let command = [OsString::from("codex")];
-    let models = AppServer::start(&command, env!("CARGO_PKG_VERSION"))
-        .and_then(|mut server| server.models())
-        .context("cannot read Codex's models")?;
-    Ok(setting
-        .family()
-        .newest(models.iter().map(String::as_str))?
-        .to_owned())
 }
 
 /// A new folder for this review's checkout, files and TJ state, removed when dropped. It is in

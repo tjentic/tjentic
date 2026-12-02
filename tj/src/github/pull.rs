@@ -3,14 +3,14 @@
 /// The comment a review posts.
 mod comment;
 
-use std::{error::Error, path::Path};
+use std::{error::Error, path::Path, sync::atomic::AtomicBool};
 
 use easy_ext::ext;
 use serde::Deserialize;
 use thiserror::Error;
 
 use self::comment::Comment;
-use super::api::{RequestError, api, read, read_in};
+use super::api::{RequestError, api, read_in};
 use crate::{
     domain::{
         forge::{Oid, PullRef, Repository},
@@ -123,11 +123,13 @@ pub struct Pull {
 impl Pull {
     /// Read the pull request `named` from GitHub, refusing one of another repository than
     /// the one the clone at `clone` belongs to, after any rename.
-    pub fn read(named: &Named, clone: &Path) -> Result<Self, ReadError> {
+    pub fn read(named: &Named, clone: &Path, interrupted: &AtomicBool) -> Result<Self, ReadError> {
         let own: Hosted =
-            read_in(clone, &["repos/{owner}/{repo}"]).map_err(|source| ReadError::Clone {
-                clone: clone.display().to_string(),
-                source: source.into(),
+            read_in(clone, &["repos/{owner}/{repo}"], interrupted).map_err(|source| {
+                ReadError::Clone {
+                    clone: clone.display().to_string(),
+                    source: source.into(),
+                }
             })?;
         let own = Repository::parse(&own.full_name)
             .map_err(|_| ReadError::Unusable("the clone's repository has no owner/name"))?;
@@ -136,13 +138,15 @@ impl Pull {
             Named::In(repository, number) => (repository.clone(), *number),
             Named::Address(address) => (address.repository().clone(), address.number()),
         };
-        let returned: Returned = read(&[&format!("repos/{repository}/pulls/{number}")]).map_err(
-            |source: RequestError| ReadError::Request {
-                repository: repository.clone(),
-                number,
-                source: source.into(),
-            },
-        )?;
+        let path = format!("repos/{repository}/pulls/{number}");
+        let returned: Returned =
+            read_in(clone, &[&path], interrupted).map_err(|source: RequestError| {
+                ReadError::Request {
+                    repository: repository.clone(),
+                    number,
+                    source: source.into(),
+                }
+            })?;
         let pull = Self::try_from(returned)?;
         if !pull.repository.is(&own) {
             return Err(ReadError::Elsewhere {
@@ -224,17 +228,15 @@ impl Forge for Pull {
     }
 
     fn finish(&self, report: &Report<'_>) -> Result<String, ForgeError> {
-        let comment = self
-            .comment(&Comment::new(*report).to_string())
-            .map_err(|source| ForgeError::new("post the review comment", source.into()))?;
         self.set(
             report.candidate().head(),
             &report.status().to_string(),
             &report.to_string(),
-            &comment,
+            &self.url,
         )
         .map_err(|source| ForgeError::new("set the review status", source.into()))?;
-        Ok(comment)
+        self.comment(&Comment::new(*report).to_string())
+            .map_err(|source| ForgeError::new("post the review comment", source.into()))
     }
 
     fn abandon(&self, candidate: &Candidate, reason: &str) -> Result<(), ForgeError> {

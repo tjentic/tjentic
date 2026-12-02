@@ -353,9 +353,20 @@ fn the_review_runs_in_a_new_checkout_of_the_head_from_another_worktree() {
         assert!(!files.contains(&"unrelated.py".to_owned()));
     }
     let args = strings(&calls[0], "args");
-    assert_eq!(
-        after(&args, "-p"),
-        format!("/code-review high {}..{}", forge.merge_base(), forge.head)
+    assert!(after(&args, "-p").starts_with(&format!(
+        "/code-review high {}..{}\n\nYou have no shell. The change's diff is in \
+         .git/tj-review.diff",
+        forge.merge_base(),
+        forge.head
+    )));
+    let diff = calls[0]["diff"].as_str().unwrap();
+    assert!(diff.contains("+++ b/feature.py"), "{diff}");
+    assert!(!diff.contains("unrelated.py"), "{diff}");
+    assert!(
+        calls[1]["stdin"]
+            .as_str()
+            .unwrap()
+            .contains("\n- feature.py\n")
     );
     // Windows has no variable for the cache folder, so only Unix's is the test's own.
     if cfg!(unix) {
@@ -381,14 +392,14 @@ fn the_review_sets_pending_then_success_on_the_exact_head() {
         assert_eq!(status["context"], "review");
     }
     assert_eq!(statuses[0]["target_url"], PULL);
-    assert_eq!(statuses[1]["target_url"], format!("{PULL}#comment-2"));
+    assert_eq!(statuses[1]["target_url"], PULL);
     let [comment] = forge.comments().try_into().unwrap();
     assert!(comment.contains(&format!("## TJ review of `{}`", forge.head)));
     assert!(comment.contains(&format!("..{}`", forge.head)));
     assert!(comment.contains("**No blocking findings.**"));
     let printed = String::from_utf8_lossy(&output.stdout);
     assert!(printed.starts_with("No blocking findings in "), "{printed}");
-    assert!(printed.contains(&format!("{PULL}#comment-2")));
+    assert!(printed.contains(&format!("{PULL}#comment-3")), "{printed}");
 }
 
 #[test]
@@ -519,35 +530,25 @@ fn a_defect_or_standards_finding_fails_and_a_lone_preference_passes() {
 #[test]
 fn a_pass_without_a_trustworthy_result_fails_closed_with_an_error_status() {
     let extra = findings(&[&DEFECT.replace("\"native\":0", "\"native\":0,\"extra\":1")]);
-    let mut cases = vec![("claude", "native", "error")];
-    for host in ["claude", "codex"] {
-        cases.extend([
-            (host, "native", "crash"),
-            (host, "judge", "crash"),
-            (host, "judge", "write"),
-            (host, "native", "write"),
-            (host, "findings.json", r#"{"findings":[],"gaps":[]}"#),
-            (host, "findings.json", extra.as_str()),
-        ]);
-    }
-    cases.extend([
-        ("codex", "native", "silent"),
-        ("codex", "native", "blank"),
-        ("codex", "judge", "blank"),
-    ]);
-    for (host, file, text) in cases {
+    let cases = [
+        ("native", "error"),
+        ("native", "crash"),
+        ("judge", "crash"),
+        ("judge", "write"),
+        ("native", "write"),
+        ("native", "silent"),
+        ("native", "blank"),
+        ("findings.json", r#"{"findings":[],"gaps":[]}"#),
+        ("findings.json", extra.as_str()),
+    ];
+    for (file, text) in cases {
         let forge = Forge::new();
         forge.answer(file, text);
 
-        let output = forge.command(&["7", "--host", host]).output().unwrap();
+        let output = forge.review(&[]);
 
-        assert_eq!(
-            code(&output),
-            2,
-            "{host} {file} {text}: {}",
-            stderr(&output)
-        );
-        assert_eq!(forge.states(), ["pending", "error"], "{host} {file} {text}");
+        assert_eq!(code(&output), 2, "{file} {text}: {}", stderr(&output));
+        assert_eq!(forge.states(), ["pending", "error"], "{file} {text}");
         let [comment] = forge.comments().try_into().unwrap();
         assert!(
             comment.contains("**The review did not finish:**"),
@@ -575,8 +576,8 @@ fn a_failed_claude_pass_says_its_result_not_its_json() {
     );
 }
 
-/// A hook of the clone, such as one that installs dependencies, would run with the pull
-/// request's files.
+/// A hook the developer set up for every repository, such as one that installs dependencies,
+/// would run with the pull request's files.
 #[cfg(unix)]
 #[test]
 fn the_checkout_runs_no_hook() {
@@ -584,13 +585,18 @@ fn the_checkout_runs_no_hook() {
 
     let forge = Forge::new();
     let marker = forge.path().join("hook-ran");
-    // TJ runs in the clone's second worktree, where a relative hooks path is found.
-    let clone = forge.path().join("other");
-    let hook = clone.join(".githooks/post-checkout");
-    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    let hooks = forge.path().join("hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("post-checkout");
     fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-    git(&clone, &["config", "core.hooksPath", ".githooks"]);
+    let global = forge.path().join("config/git/config");
+    fs::create_dir_all(global.parent().unwrap()).unwrap();
+    fs::write(
+        &global,
+        format!("[core]\n\thooksPath = {}\n", hooks.display()),
+    )
+    .unwrap();
 
     let output = forge.review(&[]);
 
@@ -654,32 +660,19 @@ fn ctrl_c_stops_the_pass_and_sets_error() {
 }
 
 #[test]
-fn codex_reviews_with_the_lane_s_newest_release() {
+fn codex_is_refused_before_anything_is_fetched_or_set() {
     let forge = Forge::new();
 
     let output = forge.command(&["7", "--host", "codex"]).output().unwrap();
 
-    assert_eq!(code(&output), 0, "{}", stderr(&output));
-    let calls = forge.calls();
-    assert_eq!(calls.len(), 2);
-    for call in &calls {
-        let args = strings(call, "args");
-        assert_eq!(after(&args, "-m"), "gpt-5.10-terra");
-        assert_eq!(after(&args, "-s"), "read-only");
-        assert!(args.contains(&"--ignore-user-config".to_owned()));
-        assert!(args.contains(&"--ephemeral".to_owned()));
-    }
-    assert_eq!(
-        after(&strings(&calls[0], "args"), "--base"),
-        forge.merge_base()
-    );
+    assert_eq!(code(&output), 2);
     assert!(
-        calls[1]["stdin"]
-            .as_str()
-            .unwrap()
-            .contains("<native-review>")
+        stderr(&output).contains("can't review with Codex yet"),
+        "{}",
+        stderr(&output)
     );
-    assert!(forge.comments()[0].contains("Reviewer: codex, `gpt-5.10-terra` at `high` (lane L4)."));
+    assert_eq!(forge.statuses(), Vec::<Value>::new());
+    assert_eq!(forge.calls(), Vec::<Value>::new());
 }
 
 #[test]
@@ -784,7 +777,7 @@ fn a_branch_whose_name_ends_like_the_pull_request_s_ref_is_not_its_head() {
 }
 
 #[test]
-fn a_review_that_cannot_comment_still_replaces_pending() {
+fn a_review_that_cannot_comment_ends_with_error_not_its_verdict() {
     let forge = Forge::new();
     fs::write(forge.path().join("gh/refuse-comments"), "").unwrap();
 
@@ -792,7 +785,7 @@ fn a_review_that_cannot_comment_still_replaces_pending() {
 
     assert_eq!(code(&output), 2);
     assert!(stderr(&output).contains("HTTP 422"), "{}", stderr(&output));
-    assert_eq!(forge.states(), ["pending", "error"]);
+    assert_eq!(forge.states(), ["pending", "success", "error"]);
 }
 
 #[test]
@@ -853,7 +846,7 @@ fn documentation_alone_gets_the_documents_procedure() {
 }
 
 #[test]
-fn claude_loads_no_settings_and_runs_only_read_only_git() {
+fn claude_loads_no_settings_and_has_no_shell() {
     let forge = Forge::new();
 
     assert_eq!(code(&forge.review(&[])), 0);
@@ -863,18 +856,35 @@ fn claude_loads_no_settings_and_runs_only_read_only_git() {
         assert_eq!(after(&args, "--setting-sources"), "");
         assert_eq!(after(&args, "--settings"), r#"{"disableAllHooks":true}"#);
         assert_eq!(after(&args, "--permission-mode"), "dontAsk");
+        assert!(args.contains(&"--strict-mcp-config".to_owned()));
         assert_eq!(after(&args, "--model"), "sonnet");
-        assert_eq!(
-            after(&args, "--allowedTools"),
-            "Bash(git diff:*) Bash(git show:*) Bash(git log:*) Bash(git merge-base:*) \
-             Bash(git rev-parse:*)"
+        assert!(!args.contains(&"--allowedTools".to_owned()), "{args:?}");
+        assert_eq!(after(&args, "--disallowedTools"), "Bash WebFetch WebSearch");
+        assert!(
+            args.iter()
+                .all(|arg| !arg.contains("Bash(") && !arg.contains("git ")),
+            "{args:?}"
         );
-        let refused = after(&args, "--disallowedTools");
-        for option in ["--outp", "--no-i", "--ext", "--text", "-O", "--ord", "=/"] {
-            assert!(
-                refused.contains(&format!("Bash(git *{option}*)")),
-                "{refused}"
-            );
-        }
+    }
+}
+
+#[test]
+fn nothing_of_the_clone_but_the_pull_request_s_commits_reaches_the_reviewer() {
+    let forge = Forge::new();
+    let clone = forge.path().join("clone");
+    git(&clone, &["checkout", "--quiet", "-b", "wip"]);
+    let secret = commit(&clone, &[("secret.txt", "a local secret\n")], "Not pushed");
+    fs::write(clone.join("secret.txt"), "stashed\n").unwrap();
+    git(&clone, &["stash", "--quiet"]);
+    let stash = git(&clone, &["rev-parse", "stash@{0}"]);
+
+    assert_eq!(code(&forge.review(&[])), 0);
+
+    for call in forge.calls() {
+        assert_eq!(strings(&call, "refs"), Vec::<String>::new());
+        let objects = strings(&call, "objects");
+        assert!(objects.contains(&forge.head));
+        assert!(!objects.contains(&secret));
+        assert!(!objects.contains(&stash));
     }
 }

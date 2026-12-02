@@ -5,6 +5,7 @@ use std::{
     io::{self, Write},
     path::Path,
     process::{Command, Stdio},
+    sync::atomic::AtomicBool,
     time::Duration,
 };
 
@@ -25,21 +26,31 @@ pub(super) fn read<T: DeserializeOwned>(args: &[&str]) -> Result<T, RequestError
 /// Run `gh api -i` with `args`, writing `input` to its stdin, and read the HTTP status and body
 /// it printed.
 pub(super) fn api(args: &[&str], input: Option<&str>) -> Result<Response, Failure> {
-    exchange(Command::new("gh"), args, input)
+    exchange(Command::new("gh"), args, input, &AtomicBool::new(false))
 }
 
 /// Run the GitHub API request `args` in `clone`, so `{owner}` and `{repo}` in its path name the
 /// repository the clone's remotes point to, and parse its successful reply. `GH_REPO` is
-/// ignored, since the clone is what the request asks about.
-pub(super) fn read_in<T: DeserializeOwned>(clone: &Path, args: &[&str]) -> Result<T, RequestError> {
+/// ignored, since the clone is what the request asks about. The request stops once
+/// `interrupted` is set.
+pub(super) fn read_in<T: DeserializeOwned>(
+    clone: &Path,
+    args: &[&str],
+    interrupted: &AtomicBool,
+) -> Result<T, RequestError> {
     let mut command = Command::new("gh");
     command.current_dir(clone).env_remove("GH_REPO");
-    exchange(command, args, None)
+    exchange(command, args, None, interrupted)
         .map_err(RequestError::Exchange)?
         .success()
 }
 
-fn exchange(mut command: Command, args: &[&str], input: Option<&str>) -> Result<Response, Failure> {
+fn exchange(
+    mut command: Command,
+    args: &[&str],
+    input: Option<&str>,
+    stop: &AtomicBool,
+) -> Result<Response, Failure> {
     let mut child = command
         .args(["api", "-i", "--hostname", "github.com"])
         .args(args)
@@ -60,7 +71,7 @@ fn exchange(mut command: Command, args: &[&str], input: Option<&str>) -> Result<
         unwritten = stdin.write_all(input.as_bytes()).err();
     }
     let output = child
-        .output_within(TIMEOUT)
+        .output_until(TIMEOUT, stop)
         .map_err(Failure::Wait)?
         .ok_or(Failure::Timeout)?;
     // The CLI exits with 4 when authentication is required, before it sends anything.

@@ -4,8 +4,6 @@
 
 /// Claude Code's two passes, with `claude -p`.
 pub mod claude;
-/// Codex's two passes, with `codex exec`.
-pub mod codex;
 
 use std::{
     io::Write,
@@ -25,7 +23,6 @@ use process_wrap::std::JobObject;
 use process_wrap::std::ProcessGroup;
 use process_wrap::std::{CommandWrap, KillOnDrop};
 use serde::{Deserialize, Deserializer};
-use thiserror::Error;
 
 use crate::{
     child::Reading,
@@ -55,8 +52,8 @@ const POLL: Duration = Duration::from_millis(100);
 /// How long a finished or stopped pass gets to release its output.
 const RELEASE: Duration = Duration::from_secs(10);
 
-/// What the second pass must return: TJ's findings, as a JSON schema both clients enforce.
-/// Codex's structured output needs every property listed as required.
+/// What the second pass must return: TJ's findings, as a JSON schema the client enforces.
+/// Every property is required.
 pub(crate) const SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"required":["findings","dismissed","gaps"],"properties":{"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["file","line","kind","severity","convention","summary","consequence","native"],"properties":{"file":{"type":"string"},"line":{"type":["integer","null"]},"kind":{"type":"string","enum":["defect","standards","preference"]},"severity":{"type":"string","enum":["CRITICAL","HIGH","MEDIUM","LOW"]},"convention":{"type":["string","null"]},"summary":{"type":"string"},"consequence":{"type":"string"},"native":{"type":["integer","null"]}}}},"dismissed":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["native","reason"],"properties":{"native":{"type":"integer"},"reason":{"type":"string"}}}},"gaps":{"type":"array","items":{"type":"string"}}}}"#;
 
 /// Where and how each pass of one review runs.
@@ -107,10 +104,6 @@ impl Pass {
             .env("GIT_CONFIG_KEY_1", "core.fsmonitor")
             .env("GIT_CONFIG_VALUE_1", "false");
         command
-    }
-
-    fn file(&self, name: &str) -> PathBuf {
-        self.scratch.join(name)
     }
 
     /// Run `command` to its end, writing `input` to its standard input, and return what it
@@ -209,17 +202,6 @@ impl Pass {
     }
 }
 
-/// The second pass's output isn't findings TJ can report.
-#[derive(Debug, Error)]
-pub(crate) enum FindingsError {
-    /// It isn't JSON in [`SCHEMA`].
-    #[error("the findings are not in TJ's schema")]
-    Schema(#[source] serde_json::Error),
-    /// A finding names no file, or says nothing.
-    #[error("the findings are not complete")]
-    Blank(#[source] Blank),
-}
-
 /// The second pass's findings, as the client returns them in [`SCHEMA`].
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -302,26 +284,12 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     Option::deserialize(deserializer)
 }
 
-impl Returned {
-    /// Read the second pass's JSON.
-    pub(crate) fn parse(json: &str) -> Result<Self, FindingsError> {
-        serde_json::from_str(json).map_err(FindingsError::Schema)
-    }
-
-    /// The findings in the second pass's JSON.
-    fn findings(json: &str) -> Result<Findings, PassError> {
-        Self::parse(json)
-            .and_then(Findings::try_from)
-            .map_err(unreadable("findings"))
-    }
-}
-
 impl TryFrom<Reported> for Finding {
-    type Error = FindingsError;
+    type Error = Blank;
 
-    fn try_from(reported: Reported) -> Result<Self, FindingsError> {
+    fn try_from(reported: Reported) -> Result<Self, Blank> {
         Finding::new(
-            Location::new(reported.file, reported.line).map_err(FindingsError::Blank)?,
+            Location::new(reported.file, reported.line)?,
             reported.kind.into(),
             reported.severity.into(),
             reported.convention,
@@ -329,14 +297,13 @@ impl TryFrom<Reported> for Finding {
             reported.consequence,
             reported.native,
         )
-        .map_err(FindingsError::Blank)
     }
 }
 
 impl TryFrom<Returned> for Findings {
-    type Error = FindingsError;
+    type Error = Blank;
 
-    fn try_from(returned: Returned) -> Result<Self, FindingsError> {
+    fn try_from(returned: Returned) -> Result<Self, Blank> {
         let findings = returned
             .findings
             .into_iter()
@@ -367,6 +334,10 @@ mod tests {
 
     use super::*;
     use crate::domain::review::Status;
+
+    fn parse(json: &str) -> serde_json::Result<Returned> {
+        serde_json::from_str(json)
+    }
 
     /// The parts of [`SCHEMA`] the wire types must agree with.
     #[derive(Deserialize)]
@@ -408,13 +379,13 @@ mod tests {
             set(&["findings", "dismissed", "gaps"].map(str::to_owned))
         );
         let finding = set(&schema.properties.findings.items.required);
-        let returned = Returned::parse(&document("")).unwrap();
+        let returned = parse(&document("")).unwrap();
         let findings = Findings::try_from(returned).unwrap();
         assert_eq!(findings.status(), Status::Failure);
         for field in &finding {
             // Each required field, removed, makes the document unreadable.
             let without = document("").replace(&format!(r#""{field}":"#), r#""removed":"#);
-            assert!(Returned::parse(&without).is_err(), "{field}");
+            assert!(parse(&without).is_err(), "{field}");
         }
         assert_eq!(finding.len(), 8);
         assert_eq!(
@@ -436,13 +407,13 @@ mod tests {
         };
         for kind in rating("kind") {
             let document = document("").replacen(r#""defect""#, &format!("{kind:?}"), 1);
-            let findings = Findings::try_from(Returned::parse(&document).unwrap()).unwrap();
+            let findings = Findings::try_from(parse(&document).unwrap()).unwrap();
             let shown = findings.blocking().chain(findings.others()).next().unwrap();
             assert_eq!(shown.kind().to_string(), kind);
         }
         for severity in rating("severity") {
             let document = document("").replacen(r#""HIGH""#, &format!("{severity:?}"), 1);
-            let findings = Findings::try_from(Returned::parse(&document).unwrap()).unwrap();
+            let findings = Findings::try_from(parse(&document).unwrap()).unwrap();
             let shown = findings.blocking().next().unwrap();
             assert_eq!(shown.severity().to_string(), severity);
         }
@@ -450,30 +421,24 @@ mod tests {
 
     #[test]
     fn unknown_fields_ratings_and_blank_findings_are_refused() {
-        assert!(Returned::parse(&document(r#","extra":1"#)).is_err());
+        assert!(parse(&document(r#","extra":1"#)).is_err());
         for (from, to) in [(r#""defect""#, r#""bug""#), (r#""HIGH""#, r#""high""#)] {
-            assert!(
-                Returned::parse(&document("").replacen(from, to, 1)).is_err(),
-                "{to}"
-            );
+            assert!(parse(&document("").replacen(from, to, 1)).is_err(), "{to}");
         }
         for (from, to) in [
             (r#""file":"a.rs""#, r#""file":" ""#),
             (r#""summary":"s""#, r#""summary":"""#),
         ] {
-            let returned = Returned::parse(&document("").replacen(from, to, 1)).unwrap();
+            let returned = parse(&document("").replacen(from, to, 1)).unwrap();
             assert!(Findings::try_from(returned).is_err(), "{to}");
         }
         for (from, to) in [
             (r#""line":3"#, r#""line":true"#),
             (r#""line":3"#, r#""line":-1"#),
         ] {
-            assert!(
-                Returned::parse(&document("").replacen(from, to, 1)).is_err(),
-                "{to}"
-            );
+            assert!(parse(&document("").replacen(from, to, 1)).is_err(), "{to}");
         }
         let nulls = document("").replacen(r#""line":3"#, r#""line":null"#, 1);
-        assert!(Returned::parse(&nulls).is_ok());
+        assert!(parse(&nulls).is_ok());
     }
 }

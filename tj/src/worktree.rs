@@ -4,7 +4,7 @@ use crate::{
         forge::{Oid, OidError},
         review::{
             Candidate, Change,
-            ports::{Checkout, CheckoutError},
+            ports::{Checkout, CheckoutError, DIFF},
         },
     },
 };
@@ -14,6 +14,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     string::FromUtf8Error,
+    sync::atomic::AtomicBool,
     time::Duration,
 };
 use thiserror::Error;
@@ -464,9 +465,21 @@ impl Worktree {
 /// How long a fetch, or the question before it, may take.
 const NETWORK_TIMEOUT: Duration = Duration::from_mins(10);
 
-/// A pull request's commits could not be fetched, or have no range to review.
+/// The review's checkout could not be made from the pull request's commits.
 #[derive(Debug, Error)]
 pub enum FetchError {
+    /// Its folder, or a file in it, could not be written.
+    #[error("could not write {}", .folder.display())]
+    Folder {
+        /// The folder.
+        folder: PathBuf,
+        /// Why.
+        #[source]
+        source: io::Error,
+    },
+    /// Git could not make an empty repository there.
+    #[error("could not make a repository for the review")]
+    Init(#[source] GitError),
     /// The repository could not be asked where the pull request's head is.
     #[error("could not ask {url} for pull request {number}")]
     List {
@@ -512,51 +525,79 @@ pub enum FetchError {
         /// Its base branch's head.
         base: String,
     },
-}
-
-/// The review's checkout could not be made.
-#[derive(Debug, Error)]
-pub enum DetachError {
-    /// Its folder could not be made.
-    #[error("could not make {}", .folder.display())]
-    Folder {
-        /// The folder.
-        folder: PathBuf,
-        /// Why.
-        #[source]
-        source: io::Error,
-    },
-    /// Git could not add the worktree.
+    /// The head could not be checked out, or its change written down.
     #[error("could not check out {head}")]
-    Add {
+    Checkout {
         /// The commit it was asked for.
         head: String,
         /// Why.
         #[source]
         source: GitError,
     },
-    /// Git could not say what the new checkout holds.
-    #[error("could not read the new checkout's status")]
-    Status(#[source] GitError),
+    /// The new repository could not be opened as a worktree.
+    #[error("could not open the review's repository")]
+    Open(#[source] DiscoverError),
 }
 
 impl Worktree {
-    /// Fetch pull request `number`'s `head` and its base branch's head `base` from `url`, not
-    /// from a remote, and find where the pull request left its base.
+    /// Every path `candidate` touches: a rename counts its old path and its new one.
+    pub fn change(&self, candidate: &Candidate) -> Result<Change, GitError> {
+        let listed = self
+            .git(&[
+                "diff",
+                "--name-only",
+                "--no-renames",
+                "-z",
+                candidate.merge_base().as_str(),
+                candidate.head().as_str(),
+            ])
+            .and_then(Answer::printed)?;
+        Ok(Change::new(
+            listed
+                .split(|&byte| byte == 0)
+                .filter(|path| !path.is_empty())
+                .map(|path| String::from_utf8_lossy(path).into_owned())
+                .collect(),
+        ))
+    }
+}
+
+/// The review's checkout: a new repository holding only a pull request's head and its base
+/// branch's head, fetched from GitHub and checked out at the head. A reviewer that reads it
+/// finds nothing of the developer's clone: no other branch, stash or unpushed commit.
+#[derive(Debug)]
+pub struct Detached {
+    repository: Worktree,
+    head: Oid,
+    /// What `git status` printed before any pass ran.
+    baseline: Vec<u8>,
+}
+
+impl Detached {
+    /// Make the checkout at `folder` from pull request `number` of `url`: its `head` and its
+    /// base branch's head `base`, as GitHub reported them. The head must still be the one
+    /// GitHub reported. The change from the merge base to the head is written to
+    /// [`DIFF`](crate::domain::review::ports::DIFF), for passes that have no shell.
     ///
-    /// The commits are the ones GitHub reported, so the range never depends on the clone's
-    /// own branches, and a stale `origin` doesn't matter. The head must still be the one GitHub
-    /// reported. Only the two commits are fetched, and the clone's `FETCH_HEAD` is left alone.
-    pub fn fetch_pull(
-        &self,
+    /// Network steps stop when `interrupted` is set.
+    pub fn fetch(
         url: &str,
         number: u32,
         base: &Oid,
         head: &Oid,
-    ) -> Result<Candidate, FetchError> {
+        folder: &Path,
+        interrupted: &AtomicBool,
+    ) -> Result<(Candidate, Self), FetchError> {
+        fs::create_dir_all(folder).map_err(|source| FetchError::Folder {
+            folder: folder.to_owned(),
+            source,
+        })?;
+        // No template: one could hold hooks.
+        Self::run(folder, &["init", "--quiet", "--template="])
+            .and_then(Answer::printed)
+            .map_err(FetchError::Init)?;
         let pull_head = format!("refs/pull/{number}/head");
-        let listed = self
-            .network(&["ls-remote", "--", url, &pull_head])
+        let listed = Self::network(folder, &["ls-remote", "--", url, &pull_head], interrupted)
             .and_then(Answer::printed)
             .map_err(|source| FetchError::List {
                 url: url.to_owned(),
@@ -584,23 +625,26 @@ impl Worktree {
                 },
             });
         }
-        self.network(&[
-            "fetch",
-            "--quiet",
-            "--no-tags",
-            "--no-write-fetch-head",
-            "--",
-            url,
-            head.as_str(),
-            base.as_str(),
-        ])
+        Self::network(
+            folder,
+            &[
+                "fetch",
+                "--quiet",
+                "--no-tags",
+                "--no-write-fetch-head",
+                "--",
+                url,
+                head.as_str(),
+                base.as_str(),
+            ],
+            interrupted,
+        )
         .and_then(Answer::printed)
         .map_err(|source| FetchError::Fetch {
             url: url.to_owned(),
             source,
         })?;
-        let found = self
-            .git(&["merge-base", base.as_str(), head.as_str()])
+        let found = Self::run(folder, &["merge-base", base.as_str(), head.as_str()])
             .and_then(Answer::found)
             .map_err(|source| FetchError::MergeBase(QueryError::Git(source)))?
             .ok_or_else(|| FetchError::Unrelated {
@@ -609,73 +653,69 @@ impl Worktree {
             })?;
         let merge_base = Oid::parse(String::from_utf8_lossy(&found).trim_end())
             .map_err(|source| FetchError::MergeBase(QueryError::Oid(source)))?;
-        Ok(Candidate::new(merge_base, head.clone()))
-    }
-
-    /// Every path `candidate` touches: a rename counts its old path and its new one.
-    pub fn change(&self, candidate: &Candidate) -> Result<Change, GitError> {
-        let listed = self
-            .git(&[
-                "diff",
-                "--name-only",
-                "--no-renames",
-                "-z",
-                candidate.merge_base().as_str(),
-                candidate.head().as_str(),
-            ])
-            .and_then(Answer::printed)?;
-        Ok(Change::new(
-            listed
-                .split(|&byte| byte == 0)
-                .filter(|path| !path.is_empty())
-                .map(|path| String::from_utf8_lossy(path).into_owned())
-                .collect(),
-        ))
-    }
-
-    /// A new worktree of this clone at `folder`, detached at `head`, removed when dropped.
-    pub fn detach(&self, head: &Oid, folder: &Path) -> Result<Detached, DetachError> {
-        if let Some(parent) = folder.parent() {
-            fs::create_dir_all(parent).map_err(|source| DetachError::Folder {
-                folder: parent.to_owned(),
-                source,
-            })?;
-        }
-        let path = folder.to_string_lossy();
-        let hooks = format!("core.hooksPath={}", Detached::hooks(folder).display());
-        self.git(&[
-            "-c",
-            &hooks,
-            "worktree",
-            "add",
-            "--quiet",
-            "--detach",
-            &path,
-            head.as_str(),
-        ])
-        .and_then(Answer::printed)
-        .map_err(|source| DetachError::Add {
+        let candidate = Candidate::new(merge_base, head.clone());
+        let checkout = |source| FetchError::Checkout {
             head: head.as_str().to_owned(),
             source,
+        };
+        Self::run(folder, &["checkout", "--quiet", "--detach", head.as_str()])
+            .and_then(Answer::printed)
+            .map_err(checkout)?;
+        let diff = Self::run(
+            folder,
+            &["diff", "--no-ext-diff", "--no-textconv", &candidate.range()],
+        )
+        .and_then(Answer::printed)
+        .map_err(checkout)?;
+        let written = folder.join(DIFF);
+        fs::write(&written, diff).map_err(|source| FetchError::Folder {
+            folder: written,
+            source,
         })?;
-        let mut detached = Detached {
-            clone: self.root.clone(),
-            folder: folder.to_owned(),
+        let mut detached = Self {
+            repository: Worktree::discover(folder).map_err(FetchError::Open)?,
             head: head.clone(),
             baseline: Vec::new(),
         };
         // Line endings or a filter can show files as changed before any pass runs.
-        detached.baseline = detached.status().map_err(DetachError::Status)?;
-        Ok(detached)
+        detached.baseline = detached.status().map_err(checkout)?;
+        Ok((candidate, detached))
     }
 
-    /// Run `git` with `arguments` against another repository, under a deadline and without
-    /// asking for a password.
-    fn network(&self, arguments: &[&str]) -> Result<Answer, GitError> {
+    /// Where it is.
+    pub fn root(&self) -> &Path {
+        &self.repository.root
+    }
+
+    /// The repository, to read the pull request's change and its base's files.
+    pub fn repository(&self) -> &Worktree {
+        &self.repository
+    }
+
+    /// Git in `folder`, running no hook and no file monitor: the checkout holds the pull
+    /// request's files, and a hook such as one that installs dependencies would run them.
+    fn command(folder: &Path) -> Command {
         let mut git = Command::new("git");
         git.arg("-C")
-            .arg(&self.root)
-            .env("GIT_TERMINAL_PROMPT", "0")
+            .arg(folder)
+            .args(["-c", "core.fsmonitor=false", "-c"])
+            .arg(format!("core.hooksPath={}", Self::hooks(folder).display()));
+        git
+    }
+
+    fn run(folder: &Path, arguments: &[&str]) -> Result<Answer, GitError> {
+        Answer::ask(Self::command(folder), arguments)
+    }
+
+    /// Git in `folder` asking another repository, under a deadline, stopped once `interrupted`
+    /// is set, and without asking for a password.
+    fn network(
+        folder: &Path,
+        arguments: &[&str],
+        interrupted: &AtomicBool,
+    ) -> Result<Answer, GitError> {
+        let mut git = Self::command(folder);
+        git.env("GIT_TERMINAL_PROMPT", "0")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -690,7 +730,7 @@ impl Worktree {
         let output = git
             .args(arguments)
             .spawn()
-            .and_then(|mut child| child.output_within(NETWORK_TIMEOUT))
+            .and_then(|mut child| child.output_until(NETWORK_TIMEOUT, interrupted))
             .map_err(GitError::Execute)?
             .ok_or_else(|| GitError::Rejected {
                 command: arguments.join(" "),
@@ -704,51 +744,22 @@ impl Worktree {
             output,
         })
     }
-}
-
-/// The review's checkout: a worktree of the clone, detached at the pull request's head, and
-/// removed when dropped.
-#[derive(Debug)]
-pub struct Detached {
-    clone: PathBuf,
-    folder: PathBuf,
-    head: Oid,
-    /// What `git status` printed before any pass ran.
-    baseline: Vec<u8>,
-}
-
-impl Detached {
-    /// Where it is.
-    pub fn root(&self) -> &Path {
-        &self.folder
-    }
-
-    fn git(&self, arguments: &[&str]) -> Result<Answer, GitError> {
-        let mut git = Command::new("git");
-        git.arg("-C")
-            .arg(&self.folder)
-            .args(["-c", "core.fsmonitor=false", "-c"])
-            .arg(format!(
-                "core.hooksPath={}",
-                Self::hooks(&self.folder).display()
-            ));
-        Answer::ask(git, arguments)
-    }
 
     /// Every changed, added and ignored file.
     fn status(&self) -> Result<Vec<u8>, GitError> {
-        self.git(&[
-            "status",
-            "--porcelain",
-            "--untracked-files=all",
-            "--ignored",
-        ])
+        Self::run(
+            self.root(),
+            &[
+                "status",
+                "--porcelain",
+                "--untracked-files=all",
+                "--ignored",
+            ],
+        )
         .and_then(Answer::printed)
     }
 
-    /// A hooks folder that doesn't exist, beside `folder`. A relative `core.hooksPath` is
-    /// found in the checkout, which holds the pull request's files, so git must never look
-    /// there for a hook to run.
+    /// A hooks folder that doesn't exist, beside `folder`.
     fn hooks(folder: &Path) -> PathBuf {
         folder.with_file_name("no-hooks")
     }
@@ -757,8 +768,7 @@ impl Detached {
 impl Checkout for Detached {
     fn require_unchanged(&self) -> Result<(), CheckoutError> {
         let unread = |source: GitError| CheckoutError::Unreadable(source.into());
-        let head = self
-            .git(&["rev-parse", "HEAD"])
+        let head = Self::run(self.root(), &["rev-parse", "HEAD"])
             .and_then(Answer::line)
             .map_err(unread)?;
         let status = self.status().map_err(unread)?;
@@ -766,23 +776,5 @@ impl Checkout for Detached {
             return Err(CheckoutError::Changed);
         }
         Ok(())
-    }
-}
-
-impl Drop for Detached {
-    /// Best effort, so removing the checkout never hides the review's own result or error.
-    fn drop(&mut self) {
-        let mut git = Command::new("git");
-        git.arg("-C").arg(&self.clone);
-        let path = self.folder.to_string_lossy();
-        let removed = Answer::ask(git, &["worktree", "remove", "--force", &path])
-            .and_then(Answer::printed)
-            .is_ok();
-        if !removed {
-            let _ = fs::remove_dir_all(&self.folder);
-            let mut git = Command::new("git");
-            git.arg("-C").arg(&self.clone);
-            let _ = Answer::ask(git, &["worktree", "prune"]);
-        }
     }
 }

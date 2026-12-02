@@ -59,9 +59,7 @@ def run(
     """
     host = args.host or Host.current(environment)
     if host is None:
-        raise TjenticError(
-            "Outside a host session, pass --host codex or --host claude."
-        )
+        raise TjenticError("Outside a host session, pass --host claude.")
     command = [
         str(listener or listener_path()),
         "review",
@@ -74,16 +72,20 @@ def run(
         command += ["--plugin", f"{name}={install.revision}={install.root}"]
     # The listener stops the reviewer on Ctrl-C and sets `error`, so it must outlive
     # it, and it gets a stop this launcher is sent.
+    started: list[subprocess.Popen[bytes]] = []
+
+    def forward(number: int, _frame: object) -> None:
+        # A stop before the listener starts means there is nothing to review for.
+        if not started:
+            raise SystemExit(2)
+        started[0].send_signal(number)
+
     previous = {signal.SIGINT: signal.signal(signal.SIGINT, signal.SIG_IGN)}
     try:
-        child = subprocess.Popen(command, cwd=directory, env=environment)
-
-        def forward(number: int, _frame: object) -> None:
-            child.send_signal(number)
-
         for number in FORWARDED:
             previous[number] = signal.signal(number, forward)
-        code = child.wait()
+        started.append(subprocess.Popen(command, cwd=directory, env=environment))
+        code = started[0].wait()
     finally:
         for number, handler in previous.items():
             signal.signal(number, handler)

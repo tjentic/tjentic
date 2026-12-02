@@ -1,13 +1,19 @@
 use std::{
     io::{self, Read},
     process::{Child, Output},
-    sync::mpsc::{self, Receiver},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver},
+    },
     thread,
     time::{Duration, Instant},
 };
 
 use easy_ext::ext;
 use wait_timeout::ChildExt as _;
+
+/// How often a wait checks whether it should stop.
+const POLL: Duration = Duration::from_millis(100);
 
 /// Reading a child process's piped output to completion.
 #[ext(ChildExt)]
@@ -19,16 +25,31 @@ pub(crate) impl Child {
     /// deadline. Stderr only explains a failure: if such a process holds it open, it reads as
     /// empty once the deadline passes. A stream that was not piped reads as empty.
     fn output_within(&mut self, timeout: Duration) -> io::Result<Option<Output>> {
+        self.output_until(timeout, &AtomicBool::new(false))
+    }
+
+    /// As [`output_within`](ChildExt::output_within), and also killed and reaped once `stop`
+    /// is set, which fails with [`io::ErrorKind::Interrupted`].
+    fn output_until(&mut self, timeout: Duration, stop: &AtomicBool) -> io::Result<Option<Output>> {
         let deadline = Instant::now() + timeout;
         let stdout = self.stdout.take().map(Reading::start);
         let stderr = self.stderr.take().map(Reading::start);
-        let status = match self.wait_timeout(timeout) {
-            Ok(Some(status)) => status,
-            outcome => {
-                let _ = self.kill();
-                self.wait()?;
-                outcome?;
-                return Ok(None);
+        let status = loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.wait_timeout(left.min(POLL)) {
+                Ok(Some(status)) => break status,
+                Ok(None) if stop.load(Ordering::SeqCst) => {
+                    let _ = self.kill();
+                    self.wait()?;
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                Ok(None) if !left.is_zero() => {}
+                outcome => {
+                    let _ = self.kill();
+                    self.wait()?;
+                    outcome?;
+                    return Ok(None);
+                }
             }
         };
         // std's `wait_with_output` would wait for the pipes without a deadline.
@@ -120,6 +141,18 @@ mod tests {
                 .expect("the child is waited for")
                 .is_none()
         );
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(child.try_wait().expect("the child was reaped").is_some());
+    }
+
+    #[test]
+    fn a_child_is_stopped_and_reaped_once_asked_to_stop() {
+        let mut child = shell("sleep 30", "Start-Sleep 30");
+        let started = Instant::now();
+        let error = child
+            .output_until(Duration::from_secs(60), &AtomicBool::new(true))
+            .expect_err("the wait was stopped");
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
         assert!(started.elapsed() < Duration::from_secs(10));
         assert!(child.try_wait().expect("the child was reaped").is_some());
     }

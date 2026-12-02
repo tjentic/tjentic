@@ -5,7 +5,7 @@ use crate::domain::{
     client::Effort,
     review::{
         Candidate, Findings,
-        ports::{PassError, Passes},
+        ports::{DIFF, PassError, Passes},
     },
 };
 
@@ -13,12 +13,13 @@ const PROGRAM: &str = "claude";
 /// Settings and tools for both passes.
 ///
 /// No settings load: not the developer's, so their plugins stay out, and not the checkout's,
-/// since a pull request controls them and they can allow tools or start MCP servers. Hooks are
-/// off and no transcript is kept.
-const ISOLATION: [&str; 9] = [
+/// since a pull request controls them and they can allow tools or start MCP servers. No MCP
+/// server starts, not even the developer's own. Hooks are off and no transcript is kept.
+const ISOLATION: [&str; 10] = [
     "--output-format",
     "json",
     "--no-session-persistence",
+    "--strict-mcp-config",
     "--setting-sources",
     "",
     "--settings",
@@ -26,18 +27,10 @@ const ISOLATION: [&str; 9] = [
     "--permission-mode",
     "dontAsk",
 ];
-/// Claude reads files inside the checkout without a rule, and is refused outside it. These git
-/// commands read only the repository, except with the options [`REFUSED`] names. `ls-files`
-/// isn't one: its `-X<file>` reads a pattern file anywhere.
-const READ_ONLY: &str = "Bash(git diff:*) Bash(git show:*) Bash(git log:*) \
-                         Bash(git merge-base:*) Bash(git rev-parse:*)";
-/// Options that read any file, write one, or run a configured program, as the shortest
-/// prefixes git accepts for them, and paths outside the checkout, alone or attached to an
-/// option, given which `git diff` compares any two files as `--no-index` would. A refusal
-/// matches anywhere in the command.
-const REFUSED: &str = "Bash(git *--outp*) Bash(git *--no-i*) Bash(git *--ext*) Bash(git *--text*) \
-                       Bash(git *-O*) Bash(git *--ord*) Bash(git * /*) Bash(git *=/*) \
-                       Bash(git *../*) Bash(git * ~*) Bash(git *=~*)";
+/// Claude reads, greps and globs inside the checkout, which holds only the pull request's
+/// commits, and is refused outside it, a symlink's target included (tested 2 Dec 2026). It has
+/// no shell, so no command can reach past the checkout, and no web tool.
+const REFUSED: &str = "Bash WebFetch WebSearch";
 
 /// Claude Code reviewing with one model at one effort.
 #[derive(Debug, Clone)]
@@ -65,7 +58,7 @@ impl Claude {
             .arg("-p")
             .args(prompt)
             .args(["--model", &self.model, "--effort", self.effort.as_str()])
-            .args(["--allowedTools", READ_ONLY, "--disallowedTools", REFUSED])
+            .args(["--disallowedTools", REFUSED])
             .args(ISOLATION);
         let output = self.pass.run(command, input).map_err(Outcome::explain)?;
         let result: Outcome = serde_json::from_str(&output).map_err(unreadable("result"))?;
@@ -83,7 +76,8 @@ impl Claude {
 impl Passes for Claude {
     fn native(&self, candidate: &Candidate) -> Result<String, PassError> {
         let prompt = format!(
-            "/code-review {} {}",
+            "/code-review {} {}\n\nYou have no shell. The change's diff is in {DIFF}; read it \
+             with the Read tool.",
             self.effort.as_str(),
             candidate.range()
         );

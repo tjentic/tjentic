@@ -135,16 +135,16 @@ Claude’s session plugin runs `tj watch` to receive events. On versions without
 
 ## Review a pull request
 
-Run `tj review` from any folder of a clone of the pull request's repository. Name the pull request as a number, `#N`, `OWNER/REPO#N` or its URL. Inside a session it reviews with that session's client; from a shell, add `--host claude` or `--host codex`.
+Run `tj review` from any folder of a clone of the pull request's repository. Name the pull request as a number, `#N`, `OWNER/REPO#N` or its URL. Inside a session it reviews with that session's client; from a shell, add `--host claude`. TJ refuses to review with Codex for now: its read-only sandbox can read every file your account can, your credentials included.
 
 ```sh
 tj review 190
-tj review tjentic/tjentic#190 --host codex
+tj review tjentic/tjentic#190 --host claude
 ```
 
-TJ fetches the pull request's head and the base branch from the repository's GitHub URL, not from a remote, so for a private repository git needs an HTTPS credential for github.com (`gh auth setup-git` gives it yours), and checks the head out, detached, in a new worktree under `tjentic/reviews/` in your cache folder (`~/.cache` on Linux), which it removes afterwards. It reviews the whole pull request, from its merge base with the base branch to its head, never only what changed since an earlier review. Your own folder and your other worktrees are never touched.
+TJ fetches the pull request's head and the base branch from the repository's GitHub URL, not from a remote, so for a private repository git needs an HTTPS credential for github.com (`gh auth setup-git` gives it yours), It fetches only those two commits and their history into a new, empty repository under `tjentic/reviews/` in your cache folder (`~/.cache` on Linux), checks the head out there, detached, and removes it afterwards. None of your branches, stashes or work in progress is in it, and no git hook of yours runs there. It reviews the whole pull request, from its merge base with the base branch to its head, never only what changed since an earlier review. Your own folder and your other worktrees are never touched.
 
-The review runs two headless passes of the client on lane L4, with the model and effort the `[lanes]` table of your `config.toml` gives it: by default Claude Sonnet at `high`, or the newest release of Codex's `terra` family at `high`. The first is the client's built-in reviewer: `/code-review` in Claude Code, `codex exec review` in Codex. The second checks the change against the conventions of the plugins a session in your clone loads, each checked against its marketplace pin, and returns the findings in TJ's own JSON shape. A plugin install that is missing or behind its pin stops the review before anything is posted; run `tj plugins update` for that client. Neither pass keeps a transcript or loads your client settings, and Claude doesn't load the pull request's either. A `tj` the reviewer runs gets an empty state folder, and neither pass gets a GitHub token from your environment (`GH_TOKEN` and the like). Claude can't read files outside the checkout, and runs only `git` commands that read the repository. Codex's read-only sandbox can read any file, your TJ state included, and may read the pull request's `.codex/config.toml`, so review a stranger's pull request with Claude.
+The review runs two headless passes of the client on lane L4, with the model and effort the `[lanes]` table of your `config.toml` gives it: by default Claude Sonnet at `high`. The first is Claude Code's built-in reviewer, `/code-review`. The second checks the change against the conventions of the plugins a session in your clone loads, each checked against its marketplace pin, and returns the findings in TJ's own JSON shape. A plugin install that is missing or behind its pin stops the review before anything is posted; run `tj plugins update` for that client. Neither pass keeps a transcript or loads your client settings or the pull request's, or starts an MCP server. A pass sees the pull request's base and head and nothing else: Claude reads only the review's repository, has no shell and no web tools, and gets the diff from TJ. Neither pass gets a GitHub token from your environment (`GH_TOKEN` and the like).
 
 A repository names the procedure the second pass follows in its committed `.tjentic/config.toml`, which TJ reads at the base branch, so a pull request can't change its own review:
 
@@ -155,14 +155,14 @@ review-documents = "documentation:review"
 
 `review-documents` applies when every changed path ends in `.md`, and falls back to `review`. With neither line, the second pass applies the conventions with TJ's own instructions.
 
-TJ posts one comment naming the head and the range, then sets the head's `review` commit status, linked to that comment:
+TJ sets the head's `review` commit status, then posts one comment naming the head and the range. Reviewer text in the comment is shown as code, so nothing in it can mention anyone, link or embed:
 
 | Status | When | `tj review` exits |
 | --- | --- | --- |
 | `pending` | The passes are running | |
 | `success` | No finding is a defect or a standards violation | 0 |
 | `failure` | At least one is | 1 |
-| `error` | A pass crashed, ran past 30 minutes, was stopped, returned output TJ can't read, or wrote to the checkout | 2 |
+| `error` | A pass crashed, ran past 30 minutes, was stopped, returned output TJ can't read, or wrote to the checkout, or GitHub refused the comment | 2 |
 
 `tj review` also exits 2 when it stops before setting a status, for example when `gh` isn't signed in or the head moved, so exit 1 always means a finding blocks the merge. Ctrl-C, closing the terminal or a `SIGTERM` stops the passes and sets `error`.
 

@@ -2,7 +2,7 @@ use display_full_error::DisplayFullErrorExt;
 use thiserror::Error;
 
 use super::{
-    Brief, Candidate, Outcome, Report, Reviewer, Standards, Status,
+    Brief, Candidate, Change, Outcome, Report, Reviewer, Standards, Status,
     ports::{Checkout, Forge, ForgeError, Passes, Unfinished},
 };
 
@@ -39,6 +39,7 @@ pub fn review(
     passes: &impl Passes,
     checkout: &impl Checkout,
     candidate: &Candidate,
+    change: &Change,
     reviewer: &Reviewer,
     standards: &Standards,
 ) -> Result<Concluded, ReviewError> {
@@ -47,7 +48,7 @@ pub fn review(
         let _ = forge.abandon(candidate, &error.to_string_full());
         return Err(ReviewError::Start(error));
     }
-    let passed = run(passes, checkout, candidate, standards);
+    let passed = run(passes, checkout, candidate, change, standards);
     let outcome = match &passed {
         Ok((native, findings)) => Outcome::Reviewed { findings, native },
         Err(error) => Outcome::Incomplete(error),
@@ -72,11 +73,12 @@ fn run(
     passes: &impl Passes,
     checkout: &impl Checkout,
     candidate: &Candidate,
+    change: &Change,
     standards: &Standards,
 ) -> Result<(String, super::Findings), Unfinished> {
     let native = passes.native(candidate).map_err(Unfinished::Pass)?;
     checkout.require_unchanged().map_err(Unfinished::Checkout)?;
-    let brief = Brief::new(candidate, &native, standards).to_string();
+    let brief = Brief::new(candidate, change, &native, standards).to_string();
     let findings = passes.judge(&brief).map_err(Unfinished::Pass)?;
     checkout.require_unchanged().map_err(Unfinished::Checkout)?;
     Ok((native, findings))
@@ -183,9 +185,9 @@ mod tests {
         let oid = |c: char| Oid::parse(&c.to_string().repeat(40)).unwrap();
         let candidate = Candidate::new(oid('a'), oid('b'));
         let reviewer = Reviewer::new(
-            Client::Codex,
+            Client::Claude,
             Lane::L4,
-            "gpt-5.6-terra".to_owned(),
+            "sonnet".to_owned(),
             Effort::new("high".to_owned()).unwrap(),
         );
         let standards = Standards::new(Vec::new(), Conventions::new([]), None);
@@ -193,7 +195,10 @@ mod tests {
             checks: RefCell::new(0),
             changed_after,
         };
-        review(forge, passes, &tree, &candidate, &reviewer, &standards)
+        let change = Change::new(vec!["a.rs".to_owned()]);
+        review(
+            forge, passes, &tree, &candidate, &change, &reviewer, &standards,
+        )
     }
 
     #[test]

@@ -7,7 +7,7 @@
 | Requirements | [#187](https://github.com/tjentic/tjentic/issues/187), approved by Tommy on 2 Dec 2026. This page links them and doesn't repeat them. |
 | Item | [#187](https://github.com/tjentic/tjentic/issues/187) |
 | Replaced by | Core step 3's [reviewed before ready](../core.md#63-step-3-codex-driver-and-relay) case, whose open points are in [#40](https://github.com/tjentic/tjentic/issues/40) |
-| Scope | The Python launcher in `src/tjentic`, which runs every command until [core step 8](../core.md#68-step-8-cutover-to-one-tj); `scripts/verify_rulesets.py`; each public tjentic repository's `main` ruleset; the Renovate preset |
+| Scope | The Rust core in `tj/`, as `tj-listener review`; a pass-through `tj review` in the Python launcher, which runs every command until [core step 8](../core.md#68-step-8-cutover-to-one-tj); `scripts/verify_rulesets.py`; each public tjentic repository's `main` ruleset; the Renovate preset |
 | Code read | `main` at `8a191a1`, 2 Dec 2026 |
 
 ### In 30 seconds
@@ -67,7 +67,7 @@ sequenceDiagram
 | Pass 2, conventions and rating | `claude -p <prompt> --json-schema <schema> --output-format json`, with the same isolation flags and read-only tools. Its `structured_output` held the findings. It took 19 s. | `codex -s read-only -a never exec --output-schema <file> --ephemeral --ignore-user-config -o <file> -`. Its output matched the schema. It took 68 s. |
 
 - **Which client.** Inside a session, `tj review` uses that session's client, which `Host.current` already identifies. From a shell, it needs `--host claude` or `--host codex`, as `tj plugins` does. Guessing would review with a client you didn't choose.
-- **Model and effort.** A review is ordinary review: lane L4, fixed, with no flag to change it. TJ maps L4 as `tj handoff` does in [`lanes.py`](../../src/tjentic/workflows/lanes.py): Claude Sonnet at `high`, and Codex's `terra` family at your `lanes.toml` effort, resolved to its newest release. The agent never picks a model.
+- **Model and effort.** A review is ordinary review: lane L4, fixed, with no flag to change it. TJ maps L4 with the Rust core's lane ladder, as `tj-listener lanes` prints it: Claude Sonnet at `high` and Codex's `terra` family at `high`, unless the `[lanes]` table of your `tjentic/config.toml` changes them. Codex's family is resolved to its newest release. The agent never picks a model.
 - **Neither your profile nor the pull request's settings.** Claude loads no settings at all (`--setting-sources ''`): the head's `.claude/settings.json` is the pull request's, and it can allow tools or turn on MCP servers. Claude then doesn't load the head's `CLAUDE.md` either; it reads the head's instruction files as part of the change. It reads files inside the checkout without a rule, is refused outside it, and may run only `git diff`, `show`, `log`, `ls-files`, `merge-base` and `rev-parse`, never with `--output`, `--no-index`, `--ext-diff` or `--textconv`, which write or read any file or run a configured program. Each is refused by the shortest prefix git would accept for it, such as `Bash(git *--outp*)`, which matches anywhere in the command (tested 2 Dec 2026). The build first loaded the project's settings, as this section proposed; the review of [#189](https://github.com/tjentic/tjentic/pull/189) found that the pull request controls them. Codex ignores your `config.toml` but still reads `AGENTS.md` and your sign-in.
 - **No real TJ state.** TJ starts each pass with the parent session's identity variables removed, as `Host.child_environment` does. `XDG_STATE_HOME` (`LOCALAPPDATA` on Windows) points at the review's own folder, so a `tj` the reviewer runs finds no database. The client keeps no transcript.
 - **The command block.** A Claude session that `tj claude` launches refuses `gh api` calls on commit statuses, through `--disallowedTools 'Bash(gh api *statuses*)'`. In a test on 2 Dec 2026 that rule refused the call and still allowed other `gh api` calls. Codex has no rule that matches a command's arguments, and the [plan](../../plans/migration/PLAN.md) records that gap.
@@ -76,15 +76,15 @@ sequenceDiagram
 
 ### 2.3 Selection, conventions and the procedure
 
-TJ resolves the selection with the Python launcher's existing code, not the dev plugin's `scripts/conventions.py` and not the Rust core:
+Which plugins apply, and where their files are, comes from the Python launcher until step 2h; the Rust core reads the files:
 
 | Option | Chosen | Why |
 | --- | --- | --- |
-| The launcher's `session_selection`, `Catalog.resolved`, `published_tree` and `PackageTree.verify` | Yes | They are TJ's own rule for what a session loads: the default branch's selection plus what the head adds, so a pull request can't drop a plugin to escape its rules. They also check that each installed copy matches the marketplace's pin, as `tj claude` does at launch. |
-| Rust step 2c, `revisions::Folder::conventions` | No | It reads a tree that is already on disk, and nothing puts one there until [step 2h](../core.md#step-2h-http-on-tokio-the-marketplace-at-launch-and-plugin-revisions). No `tj-listener` command prints it. |
+| The launcher's `session_selection`, `Catalog.resolved`, `published_tree` and `PackageTree.verify`, passed to Rust as each plugin's checked install | Yes, until [step 2h](../core.md#step-2h-http-on-tokio-the-marketplace-at-launch-and-plugin-revisions) | They are TJ's own rule for what a session loads: the default branch's selection plus what the head adds, so a pull request can't drop a plugin to escape its rules. They also check that each installed copy matches the marketplace's pin, as `tj claude` does at launch. The Rust core has no install check, and step 2h replaces installs with the trees it downloads. |
+| Rust step 2c, `revisions::Folder::conventions` | Its reader, on the installed copies | It reads a tree that is already on disk, and nothing puts one at `<plugin>/<commit>/` until step 2h. Reading a copy where the launcher found it uses the same reader and rule. |
 | The dev plugin's `scripts/conventions.py` | No | It is a publisher's script, run from whatever version is installed. It doesn't check pins and reads only the checkout's own settings. [Requirement 7](https://github.com/tjentic/tjentic/issues/187) puts this step in TJ. |
 
-From each selected plugin's checked copy, TJ reads every `skills/conventions/*/SKILL.md`, drops the frontmatter by step 2c's line rule, and tags each as `<convention name="<plugin>:<name>">`, as step 2c does. A copy that's missing, behind its pin or unreadable makes TJ refuse before it sets any status, and the message names `tj plugins update --host <client>`.
+From each selected plugin's checked copy, the Rust core reads every `skills/conventions/*/SKILL.md` with step 2c's reader, which drops the frontmatter and tags each as `<convention name="<plugin>:<name>">`. A copy that's missing, behind its pin or unreadable makes TJ refuse before it sets any status, and the message names `tj plugins update --host <client>`.
 
 The procedure is the task skill that pass 2 follows, such as `dev:review`. TJ reads its `SKILL.md` from the same checked copy and puts it in pass 2's prompt. It says that TJ has already run the native reviewer and resolved the conventions, so the reviewer must not run them again. The repository chooses it in `.tjentic/config.toml`, which TJ reads at the base branch's head, so a pull request can't loosen its own review:
 
@@ -146,7 +146,8 @@ Pass 2 returns this shape. It is TJ's, and the same for both clients. Codex's `-
 | D1 | Where the reviewer runs | A detached linked worktree of the clone you run `tj review` in, at the head, removed afterwards | A fresh clone each time: slower, and it would miss the clone's plugin installs that the selection check reads. The caller's folder: that is how [#184](https://github.com/tjentic/tjentic/pull/184)'s review went wrong. |
 | D2 | The built-in reviewer | `claude -p '/code-review …'` and `codex exec review`, both headless | Claude's `--safe-mode`: its help says it drops `CLAUDE.md`, and it dropped a `--plugin-dir` plugin when tried. `codex review`: it has no `--ephemeral` and no `--ignore-user-config`. |
 | D3 | How findings become structured | A second pass of the same client, with TJ's JSON schema | Parsing Codex's `[P1]` text: undocumented, and it changes with Codex. Using Claude's array alone: it covers one client, has no rating and no conventions. |
-| D4 | Conventions | The launcher's selection and pin checks (2.3) | The Rust 2c reader and `conventions.py`, as 2.3 says |
+| D4 | Conventions | The launcher's selection and pin checks, read by the Rust 2c reader (2.3) | `conventions.py`, as 2.3 says |
+| D9 | Where the code lives | The Rust core, as `tj-listener review`, with `tj review` a pass-through ([section 8](#8-where-the-code-lives)) | The Python launcher, where the first build put it: Tommy's rule puts new code in the Rust core (2 Dec 2026, [#195](https://github.com/tjentic/tjentic/pull/195)) |
 | D5 | The client from a shell | `--host` required | A default would review with a client nobody chose |
 | D6 | Lane | L4, fixed | A flag would let the agent being reviewed pick its reviewer's model |
 | D7 | A crashed or unreadable review | `error` status, which blocks | No status also blocks, but it says nothing in the merge box |
@@ -176,7 +177,7 @@ Pass 2 returns this shape. It is TJ's, and the same for both clients. Codex's `-
 
 ## 5. The tests
 
-Unit tests use a fake `gh`, `claude` and `codex` on `PATH` (Python scripts in `tests/fixtures/`, as the existing client fakes are) and a local bare repository standing in for GitHub. Native tests use the installed `tj` and the real clients on a disposable repository.
+Integration tests in `tj/tests/it/review.rs` use a fake `gh`, `claude` and `codex` on `PATH` (Rust programs in `tj/tests/it/fixtures/`, compiled by the test as the existing `gh` fake is) and a local bare repository standing in for GitHub. Unit tests sit beside the code they test. Native tests use the installed `tj` and the real clients on a disposable repository.
 
 | Acceptance case ([#187](https://github.com/tjentic/tjentic/issues/187)) | Passes when | Tier |
 | --- | --- | --- |
@@ -217,7 +218,7 @@ Rollback: `scripts/require_review.py --restore` writes back the saved rulesets, 
 | Step | Pull request | State |
 | --- | --- | --- |
 | This design | [#189](https://github.com/tjentic/tjentic/pull/189), `Refs #187` | Accepted 2 Dec 2026 |
-| 1. `tj review`, the command block on statuses for Claude, the tests and `docs/workflows/README.md` | [#189](https://github.com/tjentic/tjentic/pull/189) | In progress |
+| 1. `tj-listener review` and its pass-through `tj review`, the command block on statuses for Claude, the tests and `docs/workflows/README.md` | [#189](https://github.com/tjentic/tjentic/pull/189) | In progress, moving to Rust |
 | 2. `dev:review` keeps only judgment, and a re-review covers the whole pull request | dev-standards, not opened | After step 1 is released |
 | 3. Renovate preset and `marketplace` | Not opened | After step 1 is released |
 | 4. `require_review.py`, `verify_rulesets.py` and the ruleset change | Not opened | After step 3 |
@@ -225,30 +226,34 @@ Rollback: `scripts/require_review.py --restore` writes back the saved rulesets, 
 
 ---
 
-## 8. Python checklist
+## 8. Where the code lives
 
-The answers to the [Python design checklist](https://github.com/tjentic/python-standards/blob/583c211b24356017b4750e9fc858f5113a5d4951/plugins/python/skills/conventions/design-checklist/SKILL.md):
+Tommy's rule, 2 Dec 2026 ([#195](https://github.com/tjentic/tjentic/pull/195)): new code goes in the Rust core, and the Python launcher gets only a pass-through that calls it, until core step 8 removes the launcher. The first build of this design was in Python; it moved to Rust in the same pull request.
+
+- **`tj review`, in Python,** parses nothing of its own. It finds the client (`--host` or the session's), runs the launcher's existing plugin check for that client in the clone, and runs `tj-listener review` with the arguments, the client and each checked plugin as `--plugin <name>=<commit>=<folder>`. That last part is marked as replaced by step 2h, when the Rust core reads its own trees. Python ignores Ctrl-C while the listener runs, so the listener can stop the reviewer and set `error`.
+- **The status block** for Claude stays in the launcher's `tj claude` arguments, as a fix to how it starts sessions.
+- **Everything else is `tj-listener review`**, which exits 0, 1 or 2 as [2.5](#25-the-comment-and-the-status) says.
+
+The answers to the [Rust design checklist](https://github.com/tjentic/rust-standards/blob/2b8887b1dc029606cd8202e7a38ba68f13ca46e7/plugins/rust/skills/conventions/design-checklist/SKILL.md):
 
 | Decision | Answer |
 | --- | --- |
-| Distribution | The existing `tjentic` distribution |
-| Modules | A new package, `tjentic.review`. `github` reads the pull request and posts the comment and status through `gh`. `checkout` handles the fetch, the merge base, the detached worktree and its removal. `selection` produces the selected plugins, conventions and procedure at the head, and reads the `review` lines. `findings` holds the schema, the parsed findings, the verdict and pass 2's prompt. `report` writes the comment and the status description. `process` runs one pass under its deadline, in the reviewer's environment. `command` holds `add_command` and `run`. `claude` and `codex` hold each client's two passes, with the `HOST` that `command`'s dispatch table keys on; they live in `tjentic.review` rather than under `tjentic.hosts`, since the passes need `process`, `checkout` and `findings` and an import back into the package would be a cycle. The package's `__init__` imports nothing, and `cli` imports `tjentic.review.command`. No catch-all module. |
-| Public API | `command`: `add_command`, `run`, `Reviewer`. `findings`: `Finding`, `Kind`, `Severity`, `Findings`, `State`, `SCHEMA`, `prompt`, `ReviewIncompleteError`. `checkout`: `Candidate`, `fetch`, `checkout`, `changed_paths`, `require_unchanged`. `github`: `PullRequest`, `read`, `repository_of`, `comment`, `set_status`. `selection`: `Standards`, `at_head`. `report`: `Reviewer`, `body`, `incomplete`, and the status descriptions `reviewing`, `verdict` and `failed`. `selection` also: `Choice`, `Plugin`, `Procedure`, `CONFIG`, `body`. `checkout` also: `clone_root`, `read_at`. Each client module: `HOST`, `model`, `native`, `judge`. `process`: `run`, `environment`. Anything else is underscored. `lanes._presets` becomes the public `lane_settings`, and `Codex._model` the public `resolve_model`. Each host adapter's `check_startup` returns the verified root of each plugin, and `standards.verified` passes them on. |
-| Entry point and I/O | `tjentic.cli.main` reads the arguments and the environment and passes them to `review.run`. `cli._checks_first` includes `review`, because it starts a client. Only `run` reads the clock, for the deadlines. Importing a module does no I/O. |
-| Dependency direction | `cli` → `review.command` → `review.claude`, `review.codex`, `review.github`, `review.checkout`, `review.selection`, `review.report`, `review.process`, `review.findings` → `plugins.*`, `workflows.lanes`, `hosts.host` → `errors`. The client modules depend on `review.findings`, never the reverse. |
-| Records and values | Frozen: `PullRequest` (repository, number, base branch, head), `Candidate` (merge base and head, each a 40-character ID, checked when built), `Finding`, `Findings` and `Standards` (plugins with pins, conventions text, procedure). |
-| Closed choices | `Kind` (`DEFECT`, `STANDARDS`, `PREFERENCE`; each member knows whether it blocks). `Severity`. `State` (`PENDING`, `SUCCESS`, `FAILURE`, `ERROR`; the commit status states, each with its exit code). |
-| Dispatch | A `Reviewer` protocol in `review.command`, with `native` and `judge`, and a table from each client module's `HOST` to the module, chosen once in `run`, as `standards._ADAPTERS` does |
-| Behaviour owner | `Findings` owns `blocking` and `state`. `Candidate` owns `range`. The `gh` and `git` calls are module functions in their adapters. |
-| Open modelling choices | None |
-| Adapters | `review.github` (`gh`), `review.checkout` (`git`) and the client modules (`claude`, `codex`). Each takes the environment as a mapping. |
-| Protocols | `Reviewer`. No inheritance. |
-| Exceptions | `ReviewIncompleteError(TjenticError)`, in `review.findings`, is raised by the client modules and `checkout` for every fail-closed case. `run` catches it, sets `error`, then re-raises. `OSError` and `subprocess.TimeoutExpired` are translated with `raise … from`. A refusal before any status is set is a plain `TjenticError`. |
-| Absence and failure | A finding's `line` and `convention` may be `None`. Every failure raises. |
-| Reporting | `cli.main` already prints `tj: <message>`. `run` returns 0, 1 or 2 as [2.5](#25-the-comment-and-the-status) says. |
-| Packages compared | **Checking the JSON:** `jsonschema` 4.x. Not chosen: the client already enforces the schema, and TJ needs typed values anyway, so a parser into the dataclasses that refuses unknown fields does both. **Calling GitHub:** `gh`, as `tracker.py` does. A client library would need a token of its own, and TJ uses your `gh`. |
-| Tests | [Section 5](#5-the-tests), in `tests/review/`, mirroring the package. The deadline is passed in. No test reaches the network. |
-| Toolchain | No change to the Python version, the dependencies or the gate |
+| Crates | The existing `tj-listener` package |
+| Modules | `domain::review` holds the model: `Candidate`, `Finding`, `Findings`, `Kind`, `Severity`, `Status`, `Skill`, `Procedures`, `Procedure` and `Brief`, pass 2's instructions. `domain::review::ports` holds `Reviewer`, `Forge` and `Checkout`; `domain::review::service` holds `review`, the use case from `pending` to the result. `github::pull` adapts `gh` for one pull request: reading it, commenting and setting the status, with the comment's Markdown in `github::pull::comment`. `headless` adapts the clients' headless modes, one pass under a deadline, with `headless::claude` and `headless::codex`. `worktree` gains the fetch, the merge base and `worktree::Detached`, the review's checkout. `project::review` reads the `review` lines of `.tjentic/config.toml` at a commit. `revisions` gains `Tree`, one revision's files wherever they are, with its conventions and task skills. `cli::review` is the command. No shared bucket. |
+| Visibility | `tj-listener` is a binary with a library, so the library's items the command uses are `pub`, the rest `pub(crate)` or private, as the crate already does |
+| Wiring | `cli::review` reads the arguments, the environment and the user's lane ladder, installs the Ctrl-C handler, builds `github::pull::Pull`, the client's `headless` reviewer and the `Detached` checkout, and passes them to `service::review`. `main` maps its `Status` to the exit code. |
+| Values | `Candidate` (merge base and head, each a `forge::Oid`, so a full ID by construction). `Skill` (`<plugin>:<skill>`, `SkillError`). `Finding` has private fields and is built only by the `headless` wire conversion, which refuses a blank text (`FindingsError`). |
+| Entities, aggregates, events | None: a review stores nothing, and nobody reacts to one except GitHub |
+| State | `Status`: `Pending`, `Success`, `Failure`, `Error`, the commit status states. `service::review` moves `Pending` to one of the other three, and any failure after `Pending` sets `Error`. |
+| Behaviour | `Findings::blocking` and `Findings::status`, `Kind::blocks`, `Status::exit_code`, `Candidate::range`, `Procedures::for_change`, `Family::newest` (the newest release in Codex's catalog) and `Brief`'s `Display`. Free functions: `service::review`, which has no single receiver. |
+| Ports | `Reviewer` (two real implementations, Claude and Codex), `Forge` (GitHub, an external boundary) and `Checkout` (the worktree on disk, checked after each pass). None exists only to be mocked. The deadline and the interrupt flag are passed in. |
+| Wire types | `headless` owns pass 2's JSON (`Wire`, with `deny_unknown_fields`) and Claude's result envelope; `github::pull` owns `gh pr view`'s JSON and the comment reply; `project::review` owns the TOML table. Each converts with `TryFrom` at the edge. No domain type derives serde. The JSON schema handed to the clients is a constant beside the wire type, and a unit test checks that they agree. |
+| Storage | None |
+| Error enums | `SkillError`, `ProceduresError`, `FindingsError` (unreadable output), `PassError` (would not start, failed, timed out, interrupted, wrote to the checkout, unreadable output), `ForgeError` (`gh` failed or replied badly), `FetchError`, `DetachError`, `TreeError` (the 2c `ReadError` plus a procedure that is missing or not unique), `ModelError` (Codex reports no release) and `service::ReviewError` (`Forge` before or after the passes). A pass's error becomes `Error` with a comment; a `Forge` error after `Pending` makes one more attempt at `Error` and is returned. |
+| Panics | None beyond `expect` on states the code makes impossible, each with its reason |
+| Crates compared | **Stopping a pass and everything it started:** `process-wrap` 11.0 (Nov 2026, 149 dependents; process groups on Unix and job objects on Windows), chosen; `command-group` 5.0 (Nov 2023, 86), which its authors replaced with `process-wrap`; std's `process_group` alone, which can't kill a group or a Windows tree. **Ctrl-C:** `ctrlc` 3.5 (Nov 2026, 2,526 dependents, Unix and Windows), chosen; `signal-hook` 0.4 (Oct 2026, 1,492), Unix only. **JSON, TOML, CLI, errors:** the crate's `serde_json`, `toml`, `clap` and `thiserror`. **GitHub:** `gh`, as `github::issues` does. |
+| Tests | [Section 5](#5-the-tests): integration tests in `tj/tests/it/review.rs`; unit tests for `Findings`, `Kind`, `Skill`, `Procedures`, `Brief`, the comment's escaping, the wire conversion and `Family::newest` beside their code. |
+| Toolchain | Two dependencies, `process-wrap` and `ctrlc`. No change to the edition, the pin, the features or the gate. No `unsafe`. |
 
 ---
 
@@ -272,6 +277,7 @@ Status: Accepted by Tommy, 2 Dec 2026.
 
 | Date | Change |
 | --- | --- |
+| 2 Dec 2026 | Moved to the Rust core before merging, by Tommy's rule ([#195](https://github.com/tjentic/tjentic/pull/195)): [section 8](#8-where-the-code-lives) and D9. The behaviour the Python build settled is kept. |
 | 2 Dec 2026 | Built in #189. Claude loads no settings, since the pull request controls the checkout's; any failure after `pending` sets `error`; renames count both paths for the documents-only choice |
 | 2 Dec 2026 | Accepted by Tommy, with the four open questions decided as [section 9](#9-decided-by-tommy) records: the `review` lines in `.tjentic/config.toml`, the interim limit and TJ's GitHub App as the next step, the dev-standards change, and pin-only bypass |
 | 2 Dec 2026 | Proposed |

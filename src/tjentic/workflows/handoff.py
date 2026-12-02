@@ -1,4 +1,5 @@
 import argparse
+import asyncio
 import json
 import sqlite3
 import subprocess
@@ -14,6 +15,7 @@ from tjentic.hosts.terminal import NATIVE
 from tjentic.listener import listener_path
 from tjentic.sessions import claude
 from tjentic.sessions.codex import connect
+from tjentic.tab_title import tab_title
 from tjentic.terminal import Kitty
 from tjentic.watch.native import Watch
 from tjentic.workflows.assignment import launch_assignment
@@ -290,6 +292,12 @@ async def open_recipient(
     root = verify_tree(db, row)
     lane = select(db, identity, choice, root, request["next_action"], config, host=host)
     name = row["name"]
+    stored = db.execute(
+        "SELECT title FROM item_titles WHERE item=?", (row["id"],)
+    ).fetchone()
+    title = await asyncio.to_thread(
+        tab_title, root, name, stored["title"] if stored else None
+    )
     assignment = (
         f"TJ handoff {identity}\nItem: {name}\nWorktree: {root}\n\n"
         f"Assignment:\n{request['next_action']}"
@@ -304,7 +312,7 @@ async def open_recipient(
     launch = await NATIVE[host].recipient(
         command,
         root,
-        name,
+        title,
         lane.settings,
         assignment,
         request["receiver"],
@@ -335,7 +343,7 @@ async def open_recipient(
     try:
         terminal.open_tab(
             launch.directory,
-            name[:64],
+            title,
             [
                 sys.executable,
                 "-m",
@@ -536,6 +544,12 @@ async def handoff(
                         )
                 elif host != existing["host"]:
                     raise TjenticError("This item belongs to a different provider.")
+                if args.title:
+                    with db:
+                        db.execute(
+                            "INSERT OR REPLACE INTO item_titles VALUES(?,?)",
+                            (existing["id"], args.title),
+                        )
                 request = offer(
                     db,
                     existing,

@@ -270,6 +270,7 @@ def test_cancelling_a_new_tasks_offer_leaves_the_task_unowned(
         lane=None,
         reason=None,
         successor=False,
+        title=None,
     )
     assert session_handoff.run(cancel) == 0
 
@@ -298,6 +299,7 @@ def test_cancelling_a_successor_offer_leaves_the_item_owned(
         lane=None,
         reason=None,
         successor=False,
+        title=None,
     )
     assert session_handoff.run(cancel) == 0
 
@@ -336,6 +338,7 @@ def test_a_cancelled_successor_offer_leaves_an_accepted_task_with_its_owner(
         lane=None,
         reason=None,
         successor=False,
+        title=None,
     )
     assert session_handoff.run(cancel, new_owner) == 0
 

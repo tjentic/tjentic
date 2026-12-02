@@ -18,7 +18,9 @@ from tjentic.git_environment import forget_git_location
 from tjentic.hosts.host import Host
 from tjentic.hosts.terminal import NATIVE
 from tjentic.listener import listener_path
+from tjentic.references import is_reference
 from tjentic.sessions.lease import profiles
+from tjentic.tab_title import checked_title
 from tjentic.update import Installation, require_current
 from tjentic.update.check import refusal
 from tjentic.update.installation import InstallationError
@@ -216,6 +218,11 @@ def main(
         "--next", metavar="ACTION", help="the recipient's next action"
     )
     transfer.add_argument(
+        "--title",
+        help="a short name for the tab of a task without a tracker item. "
+        "A tracked item is named from its tracker",
+    )
+    transfer.add_argument(
         "--lane",
         type=Lane,
         choices=list(Lane),
@@ -307,11 +314,23 @@ def main(
             transfer.error("supply --next ACTION with the item")
         if args.item is not None and LaneChoice.stated(args.lane, args.reason) is None:
             transfer.error(MISSING_LANE)
+        if args.item is not None:
+            if is_reference(args.item):
+                if args.title is not None:
+                    transfer.error("a tracked item's tab is named from its tracker")
+            else:
+                try:
+                    args.title = checked_title(args.title or "")
+                except TjenticError as error:
+                    transfer.error(str(error))
+        elif args.title is not None:
+            transfer.error("--title goes with a task")
         if (args.retry or args.cancel or args.accept) and (
             args.to
             or args.next
             or args.sender
             or args.host
+            or args.title
             or args.lane
             or args.reason
             or args.successor

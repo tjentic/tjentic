@@ -75,6 +75,7 @@ def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
         lane=Lane.L3,
         reason="Inspect parser.",
         successor=False,
+        title="Parser review",
     )
 
     async def run() -> None:
@@ -123,7 +124,8 @@ def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
     assert any(arg.startswith("mcp_servers.tj_watch.command=") for arg in command)
     assert command[-2:] == ["resume", str(RECEIVER)]
     host.create.assert_awaited_once()
-    host.name.assert_awaited_once_with(RECEIVER, task)
+    host.name.assert_awaited_once_with(RECEIVER, "Parser review")
+    assert terminal.open_tab.call_args.args[1] == "Parser review"
     prompt = host.terminal_launch.await_args.args[3]
     assert prompt.endswith(f"Assignment:\n{task}")
     assert "--accept" not in prompt
@@ -373,6 +375,7 @@ def test_retry_after_a_failed_first_launch_uses_the_lane_recorded_with_the_offer
         lane=Lane.L4,
         reason="Agreed design.",
         successor=False,
+        title=None,
     )
 
     async def run(args: argparse.Namespace) -> int:

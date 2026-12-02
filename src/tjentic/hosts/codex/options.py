@@ -9,6 +9,9 @@ def interactive_options(watch: Watch, directory: Path) -> list[str]:
     """Keep the native writer with the terminal and inject its TJ tools."""
     return [
         "--no-daemon",
+        # The tab keeps the title TJ gave it, which is also the session's name.
+        "-c",
+        "tui.terminal_title=[]",
         "-c",
         "mcp_servers.tj_watch.command=" + json.dumps(sys.executable),
         "-c",

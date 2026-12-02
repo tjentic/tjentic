@@ -40,13 +40,23 @@ pub enum PassError {
     /// The user pressed Ctrl-C, and the pass was stopped.
     #[error("the review was interrupted")]
     Interrupted,
+    /// The client could not be waited for, so it was stopped.
+    #[error("lost track of {program}")]
+    Lost {
+        /// The client's program.
+        program: String,
+        /// Why.
+        #[source]
+        source: Cause,
+    },
     /// The client's output isn't what the pass asked for.
-    #[error("the reviewer returned unreadable {what}: {detail}")]
+    #[error("the reviewer returned unreadable {what}")]
     Unreadable {
         /// What it returned, such as `findings`.
         what: &'static str,
         /// What is wrong with it.
-        detail: String,
+        #[source]
+        source: Cause,
     },
     /// The checkout moved or has changes after the pass.
     #[error("the reviewer changed the checkout, so its result can't be trusted")]

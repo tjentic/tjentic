@@ -1,10 +1,20 @@
-use crate::domain::forge::{Oid, OidError};
+use crate::{
+    child::ChildExt,
+    domain::{
+        forge::{Oid, OidError},
+        review::{
+            Candidate, Change,
+            ports::{Checkout, PassError},
+        },
+    },
+};
 use file_id::FileId;
 use std::{
-    io,
+    fs, io,
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
     string::FromUtf8Error,
+    time::Duration,
 };
 use thiserror::Error;
 
@@ -448,5 +458,280 @@ impl Worktree {
             ])?
             .found()?;
         Ok(answer.is_some())
+    }
+}
+
+/// How long a fetch, or the question before it, may take.
+const NETWORK_TIMEOUT: Duration = Duration::from_mins(10);
+
+/// A pull request's commits could not be fetched, or have no range to review.
+#[derive(Debug, Error)]
+pub enum FetchError {
+    /// The repository could not be asked where the pull request's head is.
+    #[error("could not ask {url} for pull request {number}")]
+    List {
+        /// The repository's address.
+        url: String,
+        /// The pull request.
+        number: u32,
+        /// Why.
+        #[source]
+        source: GitError,
+    },
+    /// The head moved after GitHub reported it.
+    #[error(
+        "pull request {number} moved while TJ fetched it: GitHub reported {reported}, the repository now has {current}; run tj review again"
+    )]
+    Moved {
+        /// The pull request.
+        number: u32,
+        /// The head GitHub reported.
+        reported: String,
+        /// What the repository has instead.
+        current: String,
+    },
+    /// The commits could not be fetched.
+    #[error("could not fetch the pull request's commits from {url}")]
+    Fetch {
+        /// The repository's address.
+        url: String,
+        /// Why.
+        #[source]
+        source: GitError,
+    },
+    /// The merge base could not be asked for.
+    #[error("could not find where the pull request left its base")]
+    MergeBase(#[source] QueryError),
+    /// The head and the base share no commit.
+    #[error(
+        "the pull request's head {head} and its base {base} share no history, so there is no range to review"
+    )]
+    Unrelated {
+        /// The pull request's head.
+        head: String,
+        /// Its base branch's head.
+        base: String,
+    },
+}
+
+/// The review's checkout could not be made.
+#[derive(Debug, Error)]
+pub enum DetachError {
+    /// Its folder could not be made.
+    #[error("could not make {}", .folder.display())]
+    Folder {
+        /// The folder.
+        folder: PathBuf,
+        /// Why.
+        #[source]
+        source: io::Error,
+    },
+    /// Git could not add the worktree.
+    #[error("could not check out {head}")]
+    Add {
+        /// The commit.
+        head: String,
+        /// Why.
+        #[source]
+        source: GitError,
+    },
+}
+
+impl Worktree {
+    /// Fetch pull request `number`'s `head` and its base branch's head `base` from `url`, not
+    /// from a remote, and find where the pull request left its base.
+    ///
+    /// The commits are the ones GitHub reported, so the range never depends on the clone's
+    /// own branches, and a stale `origin` doesn't matter. The head must still be the one GitHub
+    /// reported. Only the two commits are fetched, and the clone's `FETCH_HEAD` is left alone.
+    pub fn fetch_pull(
+        &self,
+        url: &str,
+        number: u32,
+        base: &Oid,
+        head: &Oid,
+    ) -> Result<Candidate, FetchError> {
+        let pull_head = format!("refs/pull/{number}/head");
+        let listed = self
+            .network(&["ls-remote", "--", url, &pull_head])
+            .and_then(Answer::printed)
+            .map_err(|source| FetchError::List {
+                url: url.to_owned(),
+                number,
+                source,
+            })?;
+        let listed = String::from_utf8_lossy(&listed);
+        let current = listed.split('\t').next().unwrap_or_default().trim();
+        if !current.eq_ignore_ascii_case(head.as_str()) {
+            return Err(FetchError::Moved {
+                number,
+                reported: head.as_str().to_owned(),
+                current: if current.is_empty() {
+                    "nothing".to_owned()
+                } else {
+                    current.to_owned()
+                },
+            });
+        }
+        self.network(&[
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--",
+            url,
+            head.as_str(),
+            base.as_str(),
+        ])
+        .and_then(Answer::printed)
+        .map_err(|source| FetchError::Fetch {
+            url: url.to_owned(),
+            source,
+        })?;
+        let found = self
+            .git(&["merge-base", base.as_str(), head.as_str()])
+            .and_then(Answer::found)
+            .map_err(|source| FetchError::MergeBase(QueryError::Git(source)))?
+            .ok_or_else(|| FetchError::Unrelated {
+                head: head.as_str().to_owned(),
+                base: base.as_str().to_owned(),
+            })?;
+        let merge_base = Oid::parse(String::from_utf8_lossy(&found).trim_end())
+            .map_err(|source| FetchError::MergeBase(QueryError::Oid(source)))?;
+        Ok(Candidate::new(merge_base, head.clone()))
+    }
+
+    /// Every path `candidate` touches: a rename counts its old path and its new one.
+    pub fn change(&self, candidate: &Candidate) -> Result<Change, GitError> {
+        let listed = self
+            .git(&[
+                "diff",
+                "--name-only",
+                "--no-renames",
+                "-z",
+                candidate.merge_base().as_str(),
+                candidate.head().as_str(),
+            ])
+            .and_then(Answer::printed)?;
+        Ok(Change::new(
+            listed
+                .split(|&byte| byte == 0)
+                .filter(|path| !path.is_empty())
+                .map(|path| String::from_utf8_lossy(path).into_owned())
+                .collect(),
+        ))
+    }
+
+    /// A new worktree of this clone at `folder`, detached at `head`, removed when dropped.
+    pub fn detach(&self, head: &Oid, folder: &Path) -> Result<Detached, DetachError> {
+        if let Some(parent) = folder.parent() {
+            fs::create_dir_all(parent).map_err(|source| DetachError::Folder {
+                folder: parent.to_owned(),
+                source,
+            })?;
+        }
+        let path = folder.to_string_lossy();
+        self.git(&["worktree", "add", "--quiet", "--detach", &path, head.as_str()])
+            .and_then(Answer::printed)
+            .map_err(|source| DetachError::Add {
+                head: head.as_str().to_owned(),
+                source,
+            })?;
+        Ok(Detached {
+            clone: self.root.clone(),
+            folder: folder.to_owned(),
+            head: head.clone(),
+        })
+    }
+
+    /// Run `git` with `arguments` against another repository, under a deadline and without
+    /// asking for a password.
+    fn network(&self, arguments: &[&str]) -> Result<Answer, GitError> {
+        let mut git = Command::new("git");
+        git.arg("-C")
+            .arg(&self.root)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for variable in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_COMMON_DIR",
+            "GIT_OBJECT_DIRECTORY",
+        ] {
+            git.env_remove(variable);
+        }
+        let output = git
+            .args(arguments)
+            .spawn()
+            .and_then(|mut child| child.output_within(NETWORK_TIMEOUT))
+            .map_err(GitError::Execute)?
+            .ok_or_else(|| GitError::Rejected {
+                command: arguments.join(" "),
+                message: format!("no answer within {} minutes", NETWORK_TIMEOUT.as_secs() / 60),
+            })?;
+        Ok(Answer {
+            command: arguments.join(" "),
+            output,
+        })
+    }
+}
+
+/// The review's checkout: a worktree of the clone, detached at the pull request's head, and
+/// removed when dropped.
+#[derive(Debug)]
+pub struct Detached {
+    clone: PathBuf,
+    folder: PathBuf,
+    head: Oid,
+}
+
+impl Detached {
+    /// Where it is.
+    pub fn root(&self) -> &Path {
+        &self.folder
+    }
+
+    fn git(&self, arguments: &[&str]) -> Result<Answer, GitError> {
+        let mut git = Command::new("git");
+        git.arg("-C").arg(&self.folder);
+        Answer::ask(git, arguments)
+    }
+}
+
+impl Checkout for Detached {
+    fn require_unchanged(&self) -> Result<(), PassError> {
+        let unread = |source: GitError| PassError::Checkout(source.into());
+        let head = self
+            .git(&["rev-parse", "HEAD"])
+            .and_then(Answer::line)
+            .map_err(unread)?;
+        let status = self
+            .git(&["status", "--porcelain", "-uall"])
+            .and_then(Answer::printed)
+            .map_err(unread)?;
+        if !head.eq_ignore_ascii_case(self.head.as_str()) || !status.is_empty() {
+            return Err(PassError::Changed);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Detached {
+    /// Best effort, so removing the checkout never hides the review's own result or error.
+    fn drop(&mut self) {
+        let mut git = Command::new("git");
+        git.arg("-C").arg(&self.clone);
+        let path = self.folder.to_string_lossy();
+        let removed = Answer::ask(git, &["worktree", "remove", "--force", &path])
+            .and_then(Answer::printed)
+            .is_ok();
+        if !removed {
+            let _ = fs::remove_dir_all(&self.folder);
+            let mut git = Command::new("git");
+            git.arg("-C").arg(&self.clone);
+            let _ = Answer::ask(git, &["worktree", "prune"]);
+        }
     }
 }

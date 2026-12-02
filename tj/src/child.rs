@@ -49,10 +49,10 @@ pub(crate) impl Child {
 }
 
 /// A stream read to its end on its own thread, so a deadline can stop the wait.
-struct Reading(Receiver<Vec<u8>>);
+pub(crate) struct Reading(Receiver<Vec<u8>>);
 
 impl Reading {
-    fn start(mut stream: impl Read + Send + 'static) -> Self {
+    pub(crate) fn start(mut stream: impl Read + Send + 'static) -> Self {
         let (sender, receiver) = mpsc::channel();
         thread::spawn(move || {
             let mut bytes = Vec::new();
@@ -64,7 +64,7 @@ impl Reading {
     }
 
     /// Everything the stream delivered, if it closed by `deadline`.
-    fn finish_by(self, deadline: Instant) -> Option<Vec<u8>> {
+    pub(crate) fn finish_by(self, deadline: Instant) -> Option<Vec<u8>> {
         self.0
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .ok()

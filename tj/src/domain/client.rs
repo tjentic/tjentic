@@ -118,12 +118,45 @@ impl Family {
             })
     }
 
+    /// The newest release of this family among `models`, as Codex names them:
+    /// `gpt-<version>-<family>`, the highest version winning.
+    pub fn newest<'a>(
+        self,
+        models: impl IntoIterator<Item = &'a str>,
+    ) -> Result<&'a str, ReleaseError> {
+        let suffix = format!("-{self}");
+        models
+            .into_iter()
+            .filter_map(|model| {
+                let version = model.strip_prefix("gpt-")?.strip_suffix(suffix.as_str())?;
+                let parts: Option<Vec<u32>> = version
+                    .split('.')
+                    .map(|part| {
+                        (!part.is_empty() && part.bytes().all(|c| c.is_ascii_digit()))
+                            .then(|| part.parse().ok())
+                            .flatten()
+                    })
+                    .collect();
+                Some((parts?, model))
+            })
+            .max_by(|(left, _), (right, _)| left.cmp(right))
+            .map(|(_, model)| model)
+            .ok_or(ReleaseError { family: self })
+    }
+
     fn client(self) -> Client {
         match self {
             Self::Opus | Self::Sonnet | Self::Haiku | Self::Fable => Client::Claude,
             Self::Astra | Self::Sol | Self::Terra | Self::Luna => Client::Codex,
         }
     }
+}
+
+/// The client offers no versioned release of the family.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("Codex did not report a versioned {family} model")]
+pub struct ReleaseError {
+    family: Family,
 }
 
 /// How much reasoning a client asks of a model: a non-empty lowercase word, such as `high`.
@@ -165,6 +198,25 @@ impl Effort {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_newest_release_wins_by_version_not_text() {
+        let models = [
+            "gpt-5.9-terra",
+            "gpt-5.10-terra",
+            "gpt-5.11-sol",
+            "gpt-5-terra",
+            "gpt-5.x-terra",
+            "gpt-.5-terra",
+            "gpt-6-terra-mini",
+            "terra",
+        ];
+        assert_eq!(Family::Terra.newest(models), Ok("gpt-5.10-terra"));
+        assert_eq!(
+            Family::Luna.newest(models).unwrap_err().to_string(),
+            "Codex did not report a versioned luna model"
+        );
+    }
 
     #[test]
     fn every_client_parses_from_its_name() {

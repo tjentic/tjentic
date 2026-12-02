@@ -124,6 +124,12 @@ enum Cursor {
     Other(IgnoredAny),
 }
 
+/// One entry of the model catalog.
+#[derive(Deserialize)]
+struct Model {
+    model: String,
+}
+
 /// A `thread/search` result.
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -366,6 +372,29 @@ impl AppServer {
                 }
                 Cursor::Next(_) | Cursor::Other(_) => {
                     return Err(ServerError::Invalid("repeated history cursor"));
+                }
+            }
+        }
+    }
+
+    /// The models Codex offers the current account, as it names them.
+    pub fn models(&mut self) -> Result<Vec<String>, ServerError> {
+        let mut params = json!({"includeHidden": false});
+        let mut models = Vec::new();
+        let mut cursors = HashSet::new();
+        loop {
+            let page: Page<Model> = self.request("model/list", &params, "model catalog")?;
+            models.extend(page.data.into_iter().filter_map(|entry| match entry {
+                Member::Value(Model { model }) => Some(model),
+                Member::Absent | Member::Other(_) => None,
+            }));
+            match page.next_cursor {
+                Cursor::End => return Ok(models),
+                Cursor::Next(cursor) if !cursor.is_empty() && cursors.insert(cursor.clone()) => {
+                    params["cursor"] = json!(cursor);
+                }
+                Cursor::Next(_) | Cursor::Other(_) => {
+                    return Err(ServerError::Invalid("repeated model catalog cursor"));
                 }
             }
         }

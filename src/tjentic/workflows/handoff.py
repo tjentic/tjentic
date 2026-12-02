@@ -548,7 +548,11 @@ async def handoff(
                         )
                 elif host != existing["host"]:
                     raise TjenticError("This item belongs to a different provider.")
-                elif args.title is not None and item_title(db, existing["id"]) is None:
+                elif (
+                    args.title is not None
+                    and not is_reference(name)
+                    and item_title(db, existing["id"]) is None
+                ):
                     # An earlier handoff made the item but its offer was refused.
                     title = Title(args.title)
 

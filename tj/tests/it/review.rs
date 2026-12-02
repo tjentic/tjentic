@@ -357,8 +357,11 @@ fn the_review_runs_in_a_new_checkout_of_the_head_from_another_worktree() {
         after(&args, "-p"),
         format!("/code-review high {}..{}", forge.merge_base(), forge.head)
     );
-    let reviews = forge.path().join("cache/tjentic/reviews");
-    assert_eq!(fs::read_dir(reviews).unwrap().count(), 0);
+    // Windows has no variable for the cache folder, so only Unix's is the test's own.
+    if cfg!(unix) {
+        let reviews = forge.path().join("cache/tjentic/reviews");
+        assert_eq!(fs::read_dir(reviews).unwrap().count(), 0);
+    }
     let clone = forge.path().join("clone");
     assert_eq!(git(&clone, &["worktree", "list"]).lines().count(), 2);
     assert!(git(&clone, &["branch"]).contains("elsewhere"));
@@ -566,7 +569,8 @@ fn a_failed_claude_pass_says_its_result_not_its_json() {
     let last = forge.statuses().pop().unwrap();
     let description = last["description"].as_str().unwrap();
     assert!(
-        description.ends_with("claude failed (exit status: 1): Credit balance is too low"),
+        description.starts_with("Review did not finish: claude failed (exit ")
+            && description.ends_with(" 1): Credit balance is too low"),
         "{description}"
     );
 }

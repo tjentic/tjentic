@@ -145,8 +145,7 @@ class Codex:
         self.request_id = 0
         self._catalog: list[str] | None = None
 
-    async def resolve_model(self, family: Model | str) -> str:
-        """The newest release Codex offers of a model family, or a model as named."""
+    async def _model(self, family: Model | str) -> str:
         if not isinstance(family, Model):
             return family
         if self._catalog is None:
@@ -241,7 +240,7 @@ class Codex:
         await asyncio.to_thread(
             standards.verify, Host.CODEX, directory, self.environment
         )
-        settings = ModelSettings(await self.resolve_model(model), effort)
+        settings = ModelSettings(await self._model(model), effort)
         result = await self.request(
             "thread/start",
             {
@@ -305,7 +304,7 @@ class Codex:
         prompt: str | None,
         recipient: UUID | None = None,
     ) -> TerminalLaunch:
-        model_id = await self.resolve_model(model)
+        model_id = await self._model(model)
         args: tuple[str, ...] = (
             "--cd",
             str(directory),

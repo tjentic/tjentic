@@ -73,8 +73,7 @@ class LaneDecision:
     input_hash: str
 
 
-def lane_settings(path: Path, provider: Host) -> dict[str, ModelSettings]:
-    """Each lane's model and effort for `provider`, after the lanes file at `path`."""
+def _presets(path: Path, provider: Host) -> dict[str, ModelSettings]:
     try:
         with path.open("rb") as stream:
             doc = tomllib.load(stream)
@@ -191,7 +190,7 @@ def select(
             )
         return recorded(db, key)
     return LaneDecision(
-        choice.lane, lane_settings(config, host)[choice.lane], choice.reason, source
+        choice.lane, _presets(config, host)[choice.lane], choice.reason, source
     )
 
 

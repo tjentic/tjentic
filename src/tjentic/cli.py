@@ -12,14 +12,13 @@ from pathlib import Path
 from typing import NoReturn
 from uuid import UUID
 
-from tjentic import folders, standards
+from tjentic import folders, review, standards
 from tjentic.errors import TjenticError
 from tjentic.git_environment import forget_git_location
 from tjentic.hosts.host import Host
 from tjentic.hosts.terminal import NATIVE
 from tjentic.listener import listener_path
 from tjentic.references import is_reference
-from tjentic.review import command as review
 from tjentic.sessions.lease import profiles
 from tjentic.title import Title
 from tjentic.update import Installation, require_current
@@ -366,13 +365,7 @@ def main(
             standards.run(args, Path.cwd(), os.environ)
             return 0
         if args.command == "review":
-            return review.run(
-                args,
-                Path.cwd(),
-                os.environ,
-                lanes=_product_file(config.parent, "lanes.toml"),
-                cache=folders.cache(os.environ),
-            )
+            return review.run(args, Path.cwd(), os.environ)
         if args.command in {"codex", "claude", "watch"}:
             owner = None
             if args.command == "watch":

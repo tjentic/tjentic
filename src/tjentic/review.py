@@ -1,0 +1,76 @@
+"""`tj review`: a pass-through to `tj-listener review`, which does the review."""
+
+from __future__ import annotations
+
+import argparse
+import signal
+import subprocess
+from collections.abc import Callable, Mapping
+from pathlib import Path
+
+from tjentic import standards
+from tjentic.errors import TjenticError
+from tjentic.hosts.host import Host
+from tjentic.listener import listener_path
+from tjentic.plugins.startup import Installation
+
+type Verified = Callable[[Host, Path, Mapping[str, str]], Mapping[str, Installation]]
+
+
+def add_command(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    review = commands.add_parser(
+        "review",
+        help="review a pull request's head and set its review status",
+        description=(
+            "Review the whole pull request, from its merge base to its head, in a new "
+            "detached checkout, post the findings as a comment and set the head's "
+            "review status. Run it from a clone of the pull request's repository."
+        ),
+    )
+    review.add_argument(
+        "pull_request", metavar="PR", help="a number, #N, OWNER/REPO#N or URL"
+    )
+    review.add_argument(
+        "--host",
+        type=Host,
+        choices=list(Host),
+        help="the client to review with (required outside a session)",
+    )
+
+
+def run(
+    args: argparse.Namespace,
+    directory: Path,
+    environment: Mapping[str, str],
+    *,
+    listener: Path | None = None,
+    verified: Verified = standards.verified,
+) -> int:
+    """Run `tj-listener review` and return its exit code: 0, 1 or 2 by the status set.
+
+    Until core step 2h, when the Rust core reads its own plugin trees, this passes it
+    each plugin the launcher checks for a session in `directory`.
+    """
+    host = args.host or Host.current(environment)
+    if host is None:
+        raise TjenticError(
+            "Outside a host session, pass --host codex or --host claude."
+        )
+    command = [
+        str(listener or listener_path()),
+        "review",
+        args.pull_request,
+        "--host",
+        host.value,
+    ]
+    for identity, install in sorted(verified(host, directory, environment).items()):
+        name = identity.partition("@")[0]
+        command += ["--plugin", f"{name}={install.revision}={install.root}"]
+    # The listener stops the reviewer on Ctrl-C and sets `error`, so it must outlive it.
+    previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        return subprocess.run(
+            command, cwd=directory, env=environment, check=False
+        ).returncode
+    finally:
+        signal.signal(signal.SIGINT, previous)

@@ -1,0 +1,100 @@
+import argparse
+import json
+import signal
+import sys
+from collections.abc import Mapping
+from pathlib import Path
+
+import pytest
+
+from tjentic.errors import TjenticError
+from tjentic.hosts.host import Host
+from tjentic.plugins.startup import Installation
+from tjentic.review import run
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="the fake listener is a script with a shebang"
+)
+
+
+def _listener(tmp_path: Path, code: int) -> Path:
+    """A `tj-listener` that records its arguments and SIGINT's handling, then exits."""
+    script = tmp_path / "tj-listener"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, signal, sys\n"
+        "record = {'args': sys.argv[1:], 'cwd': os.getcwd(),\n"
+        "          'ignored': signal.getsignal(signal.SIGINT) == signal.SIG_IGN}\n"
+        f"open({str(tmp_path / 'call.json')!r}, 'w').write(json.dumps(record))\n"
+        f"sys.exit({code})\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    return script
+
+
+def _installs(tmp_path: Path) -> Mapping[str, Installation]:
+    return {
+        "python@tjentic": Installation(tmp_path / "python", "b" * 40),
+        "dev@tjentic": Installation(tmp_path / "dev", "a" * 40),
+    }
+
+
+def test_review_passes_the_client_and_each_checked_plugin_to_the_listener(
+    tmp_path: Path,
+) -> None:
+    checked = []
+
+    def verified(
+        host: Host, directory: Path, environment: Mapping[str, str]
+    ) -> Mapping[str, Installation]:
+        checked.append((host, directory))
+        return _installs(tmp_path)
+
+    code = run(
+        argparse.Namespace(pull_request="o/r#7", host=Host.CODEX),
+        tmp_path,
+        {},
+        listener=_listener(tmp_path, 1),
+        verified=verified,
+    )
+
+    assert code == 1
+    assert checked == [(Host.CODEX, tmp_path)]
+    call = json.loads((tmp_path / "call.json").read_text(encoding="utf-8"))
+    assert call["args"] == [
+        "review",
+        "o/r#7",
+        "--host",
+        "codex",
+        "--plugin",
+        f"dev={'a' * 40}={tmp_path / 'dev'}",
+        "--plugin",
+        f"python={'b' * 40}={tmp_path / 'python'}",
+    ]
+    assert call["cwd"] == str(tmp_path)
+    assert call["ignored"], "Ctrl-C reaches the listener, not the launcher"
+    assert signal.getsignal(signal.SIGINT) is not signal.SIG_IGN
+
+
+def test_review_takes_the_session_s_client_and_needs_one_outside_a_session(
+    tmp_path: Path,
+) -> None:
+    listener = _listener(tmp_path, 0)
+    args = argparse.Namespace(pull_request="7", host=None)
+
+    assert (
+        run(
+            args,
+            tmp_path,
+            {"CLAUDECODE": "1"},
+            listener=listener,
+            verified=lambda *_: {},
+        )
+        == 0
+    )
+
+    call = json.loads((tmp_path / "call.json").read_text(encoding="utf-8"))
+    assert call["args"] == ["review", "7", "--host", "claude"]
+    with pytest.raises(TjenticError, match="pass --host"):
+        run(args, tmp_path, {}, listener=listener, verified=lambda *_: {})

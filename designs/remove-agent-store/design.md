@@ -35,7 +35,7 @@
 | --- | --- |
 | The drop fails part-way | It runs in the upgrade's transaction: the database stays at schema 4 with its data, and the error stops `tj`. Tested. |
 | An older installed build opens a schema 5 database | It refuses, as for any newer schema. Restoring `.v4.bak` returns it, and self-update moves the installed build forward. |
-| Imported launches lose their origin | No database holds any. The maintainer's has no `agent-store` rows. |
+| A database that ran the import keeps its imported launches | They stay as ordinary launch history. The upgrade drops only the marker, which nothing reads, and `.v4.bak` keeps it. No such database is known: the maintainer's has no `agent-store` rows. |
 
 ## Tests
 

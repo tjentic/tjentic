@@ -314,6 +314,22 @@ fn open_connection(uri: &str) -> Result<SqliteConnection, StorageError> {
 /// Connections to a workflow database.
 #[ext(SqliteConnectionExt)]
 impl SqliteConnection {
+    /// Whether the database holds no schema object at all.
+    fn is_unused(&mut self) -> Result<bool, DieselError> {
+        select(sql::<Bool>("NOT EXISTS(SELECT 1 FROM sqlite_schema)")).get_result(self)
+    }
+
+    /// Whether the database holds only what Python's first use creates: no listener table, and
+    /// `items` keyed by `id` if it exists. Python's original layout keyed items by name.
+    fn is_python_only(&mut self) -> Result<bool, DieselError> {
+        select(sql::<Bool>(
+            "NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='pr_waits')
+             AND (NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='items')
+                  OR EXISTS(SELECT 1 FROM pragma_table_info('items') WHERE name='id'))",
+        ))
+        .get_result(self)
+    }
+
     /// Drop every view and table, inside the caller's transaction, so a schema can be built in
     /// their place. Foreign keys are checked at commit, when no table remains to violate them.
     fn clear(&mut self) -> Result<(), DieselError> {
@@ -491,32 +507,32 @@ impl Store {
     }
 
     /// Build this schema in one write transaction. A database Python created holds only Python's
-    /// tables, which are kept. A database from an older schema is copied beside itself and
-    /// replaced, never upgraded.
+    /// tables, which are kept. A database from an older schema, including an unversioned one, is
+    /// copied beside itself and replaced, never upgraded.
     fn migrate(&mut self) -> Result<(), OpenError> {
         let file = &self.file;
         // Retain Python's rollback journal; do not change journal mode under another client.
         self.connection.write(
             |e| OpenError::Storage(e.into()),
             |tx| {
-                // The write reservation keeps other clients from changing data between copy and build.
+                // The write reservation keeps other clients from writing between copy and build.
                 let version: i64 = UserVersion::get(None, tx).map_err(StorageError::from)?;
-                match version {
+                let replace = match version {
                     // Another opener built it while this one waited for the lock.
                     VERSION => return Ok(()),
+                    0 if tx.is_unused().map_err(StorageError::from)? => false,
                     0 => {
-                        let used: bool = select(sql::<Bool>("EXISTS(SELECT 1 FROM sqlite_schema)"))
-                            .get_result(tx)
-                            .map_err(StorageError::from)?;
-                        if used {
-                            file.preserve(version)?;
-                        }
+                        file.preserve(version)?;
+                        !tx.is_python_only().map_err(StorageError::from)?
                     }
                     1..VERSION => {
                         file.preserve(version)?;
-                        tx.clear().map_err(StorageError::from)?;
+                        true
                     }
                     other => return Err(OpenError::Version(other)),
+                };
+                if replace {
+                    tx.clear().map_err(StorageError::from)?;
                 }
                 tx.batch_execute(BASE).map_err(StorageError::from)?;
                 tx.batch_execute(SCHEMA).map_err(StorageError::from)?;

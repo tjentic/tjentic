@@ -277,6 +277,32 @@ fn an_empty_copy_left_by_an_interrupted_replacement_is_replaced() {
 }
 
 #[test]
+fn an_unversioned_database_in_an_older_layout_is_replaced_with_a_copy() {
+    for older in [
+        // Python's original items, keyed by name.
+        "CREATE TABLE items(name TEXT PRIMARY KEY, thread TEXT NOT NULL);
+         INSERT INTO items VALUES('kept','thread');",
+        // Listener tables left at version 0.
+        "CREATE TABLE items(id TEXT PRIMARY KEY, name TEXT);
+         CREATE TABLE pr_waits(item TEXT PRIMARY KEY);
+         INSERT INTO items VALUES('kept','kept');",
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        sql(root).batch_execute(older).unwrap();
+        assert!(init(root).status.success());
+        let mut db = sql(root);
+        assert_eq!(version(&mut db), CURRENT);
+        assert_eq!(count(&mut db, "SELECT count(*) FROM items"), 0);
+        let mut copy = read_only(&root.join("workflows.sqlite3.v0.bak"));
+        assert_eq!(
+            count(&mut copy, "SELECT count(*) FROM items WHERE name='kept'"),
+            1
+        );
+    }
+}
+
+#[test]
 fn a_newer_schema_is_refused_and_left_as_it_was() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

@@ -59,7 +59,7 @@ TJentic still ships a one-time importer for TJ Agents' Agent Store database. Nob
 
 1. The importer command no longer exists, and nothing in TJ or its docs mentions it as available.
 2. A new database is built at the current schema, with no copy, and opening it again changes nothing.
-3. A database from an older schema is replaced by an empty one at the current schema. The copy beside it keeps the old schema and every record.
+3. A database from an older schema, versioned or not, is replaced by an empty one at the current schema, workflow items and handoffs included. The copy beside it keeps the old schema and every record.
 4. If the copy can't be written, the old database is left exactly as it was.
 5. A database that Python started keeps Python's records when the listener first builds the schema.
 6. A database from a newer schema is refused and left as it was.

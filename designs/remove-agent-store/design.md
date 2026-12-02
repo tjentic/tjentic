@@ -12,7 +12,7 @@
 
 - The listener's `sessions import` command, the import module and its preview copy are removed. So is the launch `Origin`, which only told imported launches apart.
 - The listener's numbered SQL files become one baseline, `tj/src/sqlite/schema.sql`, with no `origin` column. A database built from it records version 5.
-- On open, version 5 is used as it is. Version 0, which Python alone created, has the baseline built in place. Versions 1 to 4 are copied to `.vN.bak` and replaced. A newer version is refused ([decision D1](#3-decisions)).
+- On open, version 5 is used as it is. Version 0 holding only Python's tables has the baseline built in place. Any other older database, versioned or not, is copied to `.vN.bak` and replaced. A newer version is refused ([decision D1](#3-decisions)).
 - Real-SQLite tests cover a new database, a replaced one, a failed copy, concurrent openers, Python's first use and a newer schema.
 
 ---
@@ -36,8 +36,9 @@
 | --- | --- | --- |
 | 5 | Nothing | Already built, including by another opener that held the lock first |
 | 0, empty | Build Python's tables and the baseline | A new database |
-| 0, with tables | Copy to `.v0.bak`, then build the baseline beside Python's tables | Python created them first. They are this schema's own, so their records stay. |
-| 1 to 4 | Copy to `.vN.bak`, drop every view and table, then build both | An older schema is replaced, never upgraded |
+| 0, with only Python's tables, `items` keyed by `id` | Copy to `.v0.bak`, then build the baseline beside Python's tables | Python created them first. They are this schema's own, so their records stay. |
+| 0, with anything else | Copy to `.v0.bak`, drop every view and table, then build both | An unversioned older layout, such as Python's original `items` keyed by name, or listener tables left at 0 |
+| 1 to 4 | Copy to `.vN.bak`, drop every view and table, then build both | An older schema is replaced, never upgraded. That includes Python's workflow items and handoffs, which share the file. |
 | Above 5 | Refuse, changing nothing | A newer build's data |
 
 - The copy uses the existing verified `VACUUM INTO` copy, which is staged, synced, checked and renamed into place before anything changes. If it fails, the transaction never changes the database.
@@ -78,6 +79,7 @@
 | `a_database_that_cannot_be_copied_is_left_as_it_was`, and it is replaced once the copy can be written | 4 | integration, real SQLite |
 | `concurrent_openers_of_a_large_older_database_keep_one_copy` and `an_empty_copy_left_by_an_interrupted_replacement_is_replaced` | 3, 4 | integration, real SQLite |
 | `an_unversioned_workflow_database_can_be_restored_after_concurrent_first_use` (Python's record stays in the live database and the copy) and `an_outstanding_legacy_writer_must_finish_before_the_upgrade_can_take_its_copy` | 5 | integration, real SQLite |
+| `an_unversioned_database_in_an_older_layout_is_replaced_with_a_copy`: Python's original `items`, and listener tables left at version 0 | 3 | integration, real SQLite |
 | `a_newer_schema_is_refused_and_left_as_it_was` | 6 | integration, real SQLite |
 | CI regenerates `schema.rs` from a newly built database | 7 | CI |
 | No `import` subcommand remains, and the docs no longer offer one | 1 | review and `check-docs` |

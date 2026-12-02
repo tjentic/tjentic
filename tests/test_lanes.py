@@ -13,6 +13,7 @@ from tjentic.workflows.lanes import (
     Lane,
     LaneChoice,
     record_launch,
+    record_offer,
     recorded,
     select,
 )
@@ -165,3 +166,34 @@ def test_stated_refuses_a_missing_lane_or_blank_reason(
 
 def test_stated_trims_the_reason() -> None:
     assert LaneChoice.stated(Lane.L2, "  Why.  ") == LaneChoice(Lane.L2, "Why.")
+
+
+def test_record_offer_records_once_and_keeps_the_launched_thread(
+    db: sqlite3.Connection, config: Path, tmp_path: Path
+) -> None:
+    record_offer(db, "key", CHOICE, tmp_path, "Task", config, host=Host.CODEX)
+    pending = db.execute("SELECT * FROM lane_decisions WHERE id='key'").fetchone()
+    assert (pending["lane"], pending["thread"]) == ("L4", None)
+    assert recorded(db, "key").settings == ModelSettings(codex.Model.TERRA, "low")
+    launched = ModelSettings("gpt-6.1-terra", "low")
+    record_launch(db, "key", recorded(db, "key"), launched, "thread")
+    record_offer(db, "key", CHOICE, tmp_path, "Task", config, host=Host.CODEX)
+    saved = db.execute("SELECT * FROM lane_decisions WHERE id='key'").fetchone()
+    assert (saved["model"], saved["thread"]) == ("gpt-6.1-terra", "thread")
+
+
+def test_record_offer_refuses_a_different_lane_and_changes_nothing(
+    db: sqlite3.Connection, config: Path, tmp_path: Path
+) -> None:
+    record_offer(db, "key", CHOICE, tmp_path, "Task", config, host=Host.CODEX)
+    with pytest.raises(TjenticError, match="different assignment"):
+        record_offer(
+            db,
+            "key",
+            LaneChoice(Lane.L1, "Specific scope."),
+            tmp_path,
+            "Task",
+            config,
+            host=Host.CODEX,
+        )
+    assert recorded(db, "key").lane == "L4"

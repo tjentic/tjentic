@@ -116,9 +116,13 @@ def recorded(db: sqlite3.Connection, key: str) -> LaneDecision:
     row = db.execute("SELECT * FROM lane_decisions WHERE id=?", (key,)).fetchone()
     if row is None:
         raise TjenticError(f"Lane decision missing for {key}.")
+    # An offer records its model family, which the launch resolves to a release.
+    model = row["model"]
+    if model in codex.Model:
+        model = codex.Model(model)
     return LaneDecision(
         row["lane"],
-        ModelSettings(row["model"], row["effort"]),
+        ModelSettings(model, row["effort"]),
         row["reason"],
         row["input_hash"],
     )
@@ -133,7 +137,8 @@ def record_launch(
 ) -> None:
     db.execute(
         "INSERT INTO lane_decisions(id,lane,model,effort,reason,input_hash,thread) "
-        "VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET thread=excluded.thread",
+        "VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET model=excluded.model, "
+        "effort=excluded.effort, thread=excluded.thread",
         (
             key,
             lane.lane,
@@ -187,3 +192,23 @@ def select(
     return LaneDecision(
         choice.lane, _presets(config, host)[choice.lane], choice.reason, source
     )
+
+
+def record_offer(
+    db: sqlite3.Connection,
+    key: str,
+    choice: LaneChoice | None,
+    directory: Path,
+    task: str,
+    config: Path,
+    *,
+    host: Host,
+) -> None:
+    """Record the stated lane with the offer, so a retry never needs it again.
+
+    An offer that already has a decision keeps it, with its thread.
+    """
+    decided = db.execute("SELECT 1 FROM lane_decisions WHERE id=?", (key,)).fetchone()
+    lane = select(db, key, choice, directory, task, config, host=host)
+    if decided is None:
+        record_launch(db, key, lane, lane.settings, None)

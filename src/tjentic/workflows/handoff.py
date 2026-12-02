@@ -3,7 +3,7 @@ import json
 import sqlite3
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -24,6 +24,7 @@ from tjentic.workflows.lanes import (
     LaneChoice,
     bind_launch,
     record_launch,
+    record_offer,
     select,
 )
 from tjentic.workflows.runner import bind, bind_worktree
@@ -51,7 +52,10 @@ def offer(
     row: sqlite3.Row,
     args: argparse.Namespace,
     caller: str | None,
+    *,
+    decide: Callable[[str], None] | None = None,
 ) -> sqlite3.Row:
+    """Offer the item, and run `decide` with the transfer's ID in the same commit."""
     target = str(args.to) if args.to else None
     last: sqlite3.Row | None = db.execute(
         "SELECT * FROM transfers WHERE item=? ORDER BY rowid DESC LIMIT 1",
@@ -63,6 +67,9 @@ def offer(
         and last["next_action"] == args.next
         and last["requested_thread"] == target
     ) and (caller is None or caller == last["sender"]):
+        if decide is not None:
+            with db:
+                decide(last["id"])
         return last
     if caller is not None and caller != row["thread"]:
         raise TjenticError("This conversation does not own the named item.")
@@ -87,6 +94,8 @@ def offer(
             "VALUES(?,?,?,?,?)",
             (identity, row["id"], row["thread"], target, args.next),
         )
+        if decide is not None:
+            decide(identity)
     return transfer(db, identity)
 
 
@@ -184,9 +193,9 @@ def record_decision(
                 f"You own only item {owner['name']} in {owner['worktree']}.\n"
                 f"Carry out this next action: {request['next_action']}\n"
                 "Report the result here. This TJ session can hand off an item with "
-                "tj handoff ITEM --next ACTION --lane L1 --reason 'WHY' when "
-                "requested. Choose the lane with the agent:lanes skill; "
-                "TJ sets the model and effort."
+                "tj handoff ITEM --next ACTION --lane LANE --reason 'WHY' when "
+                "requested, where LANE is the lane the agent:lanes skill chose, "
+                "L1 to L6. TJ sets the model and effort."
             )
             db.execute(
                 "INSERT INTO deliveries(id,thread,directory,prompt) VALUES(?,?,?,?)",
@@ -459,7 +468,15 @@ async def handoff(
                         )
                 elif host != existing["host"]:
                     raise TjenticError("This item belongs to a different provider.")
-                request = offer(db, existing, args, caller)
+                request = offer(
+                    db,
+                    existing,
+                    args,
+                    caller,
+                    decide=lambda key: record_offer(
+                        db, key, choice, root, args.next, config, host=host
+                    ),
+                )
             identity = request["id"]
             if args.cancel:
                 sent = db.execute(

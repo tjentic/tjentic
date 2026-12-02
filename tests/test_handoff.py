@@ -329,3 +329,94 @@ def test_retry_reconciles_the_receiver_reply_and_only_moves_one_item(
                     argparse.Namespace(to=None, next="Different"),
                     SENDER,
                 )
+
+
+# asyncio uses a local socket pair to wake its event loop.
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_retry_after_a_failed_first_launch_uses_the_lane_recorded_with_the_offer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    monkeypatch.chdir(repo)
+    config = tmp_path / "lanes.toml"
+    config.write_text(
+        "".join(f'[codex.L{i}]\neffort="low"\n' for i in range(1, 7)), encoding="utf-8"
+    )
+    state = tmp_path / "state"
+    host = AsyncMock(spec=Codex)
+    session = Session(RECEIVER, repo, "", datetime(2026, 1, 1, tzinfo=UTC))
+    selected = ModelSettings("gpt-6.1-terra", "low")
+    host.create.side_effect = [
+        TjenticError("Codex could not start."),
+        OpenedSession(session, selected),
+    ]
+    host.transcript.return_value = tmp_path / "codex.jsonl"
+    host.terminal_launch.return_value = TerminalLaunch(
+        ("resume", str(RECEIVER)), selected
+    )
+    connection = MagicMock()
+    connection.return_value.__aenter__.return_value = host
+    monkeypatch.setattr("tjentic.workflows.handoff.connect", connection)
+    monkeypatch.setattr("tjentic.sessions.codex.connect", connection)
+    terminal = MagicMock(spec=Kitty)
+    task = "Implement the agreed parser change"
+    new = argparse.Namespace(
+        item=task,
+        next=task,
+        accept=None,
+        retry=None,
+        cancel=None,
+        to=None,
+        lane=Lane.L4,
+        reason="Agreed design.",
+    )
+
+    async def run(args: argparse.Namespace) -> int:
+        return await handoff(
+            args,
+            ["codex"],
+            state,
+            None,
+            config,
+            terminal,
+            None,
+            Host.CODEX,
+            environment={},
+        )
+
+    with pytest.raises(TjenticError, match="could not start"):
+        asyncio.run(run(new))
+    with database(state) as db:
+        pending = db.execute("SELECT * FROM transfers").fetchone()
+        identity = pending["id"]
+        recorded_lane = db.execute("SELECT * FROM lane_decisions").fetchone()
+        assert recorded_lane["id"] == identity
+        assert (recorded_lane["lane"], recorded_lane["reason"]) == (
+            "L4",
+            "Agreed design.",
+        )
+        assert recorded_lane["thread"] is None
+
+    retry = argparse.Namespace(
+        item=None,
+        next=None,
+        accept=None,
+        retry=UUID(identity),
+        cancel=None,
+        to=None,
+        lane=None,
+        reason=None,
+    )
+    assert asyncio.run(run(retry)) == 0
+    assert host.create.await_args_list[-1].args == (repo, Model.TERRA)
+    assert host.create.await_args_list[-1].kwargs == {"effort": "low"}
+    with database(state) as db:
+        launched = db.execute("SELECT * FROM lane_decisions").fetchone()
+        assert launched["lane"] == "L4"
+        assert launched["thread"] == str(RECEIVER)
+        assert launched["model"] == "gpt-6.1-terra"
+    # Repeating the original command with another lane stays refused.
+    other = argparse.Namespace(**{**vars(new), "lane": Lane.L1})
+    with pytest.raises(TjenticError, match="different assignment, lane or reason"):
+        asyncio.run(run(other))

@@ -13,10 +13,12 @@ from tjentic.errors import TjenticError
 from tjentic.hosts.host import Host
 from tjentic.hosts.terminal import NATIVE
 from tjentic.listener import listener_path
+from tjentic.references import is_reference
 from tjentic.sessions import claude
 from tjentic.sessions.codex import connect
-from tjentic.tab_title import tab_title
+from tjentic.tabs import title_for_item
 from tjentic.terminal import Kitty
+from tjentic.title import Title
 from tjentic.watch.native import Watch
 from tjentic.workflows.assignment import launch_assignment
 from tjentic.workflows.checks import verify_tree, worktree
@@ -41,7 +43,9 @@ from tjentic.workflows.store import (
     database,
     find_item,
     item,
+    item_title,
     latest_check,
+    save_item_title,
 )
 
 SHELL_MOVE = (
@@ -292,11 +296,8 @@ async def open_recipient(
     root = verify_tree(db, row)
     lane = select(db, identity, choice, root, request["next_action"], config, host=host)
     name = row["name"]
-    stored = db.execute(
-        "SELECT title FROM item_titles WHERE item=?", (row["id"],)
-    ).fetchone()
     title = await asyncio.to_thread(
-        tab_title, root, name, stored["title"] if stored else None
+        title_for_item, root, name, item_title(db, row["id"])
     )
     assignment = (
         f"TJ handoff {identity}\nItem: {name}\nWorktree: {root}\n\n"
@@ -510,7 +511,11 @@ async def handoff(
             else:
                 existing = find_item(db, root, name)
                 refuse_owned_work(db, args, caller, root, existing)
+                title = None
+                is_new = existing is None
                 if existing is None:
+                    if not is_reference(name):
+                        title = Title(args.title or "")
                     # Cancelling this offer leaves the item nobody's work.
                     if caller and host is Host.CODEX:
                         existing = await bind(
@@ -520,6 +525,7 @@ async def handoff(
                             [],
                             command or host.command(),
                             environment=environment,
+                            title=title,
                         )
                     else:
                         directory = Path.cwd().resolve()
@@ -536,6 +542,7 @@ async def handoff(
                             directory,
                             thread=caller or "",
                             host=host,
+                            title=title,
                         )
                     with db:
                         db.execute(
@@ -544,20 +551,29 @@ async def handoff(
                         )
                 elif host != existing["host"]:
                     raise TjenticError("This item belongs to a different provider.")
-                if args.title:
-                    with db:
-                        db.execute(
-                            "INSERT OR REPLACE INTO item_titles VALUES(?,?)",
-                            (existing["id"], args.title),
+                if not is_new and args.title is not None:
+                    given = Title(args.title)
+                    stored_title = item_title(db, existing["id"])
+                    if stored_title is None:
+                        with db:
+                            save_item_title(db, existing["id"], given)
+                    elif stored_title != given.text:
+                        print(
+                            f"{name} already has the tab title {stored_title!r}, so "
+                            "--title is ignored.",
+                            file=sys.stderr,
+                            flush=True,
                         )
+
+                def decide(key: str) -> None:
+                    record_offer(db, key, choice, root, args.next, config, host=host)
+
                 request = offer(
                     db,
                     existing,
                     args,
                     caller,
-                    decide=lambda key: record_offer(
-                        db, key, choice, root, args.next, config, host=host
-                    ),
+                    decide=decide,
                 )
                 if args.successor and caller:
                     print(SUCCESSOR.format(name=name), file=sys.stderr, flush=True)

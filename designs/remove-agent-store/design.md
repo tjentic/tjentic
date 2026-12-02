@@ -8,13 +8,23 @@
 | Delivery | One pull request, [#193](https://github.com/tjentic/tjentic/pull/193), in draft until this is accepted |
 | Code read | `main` at `8a191a1`, 2 Dec 2026 |
 
-## The boundary
+### In 30 seconds
+
+- The listener's `sessions import` command, the import module and its preview copy are removed. So is the launch `Origin`, which only told imported launches apart.
+- Schema 5 runs `ALTER TABLE launches DROP COLUMN origin` in the usual upgrade transaction, after the verified `.v4.bak` copy. The shipped 003 migration stays unchanged ([decision D1](#3-decisions)).
+- Real-SQLite tests upgrade a schema 4 database with launches, claims and receipts, and check that a failed upgrade leaves schema 4.
+
+---
+
+## 1. The boundary
 
 | Inside | Outside | Talks to |
 | --- | --- | --- |
 | The listener's `sessions import` command, the store's import module and its in-memory preview copy, the launch's record of which launcher created it, and the schema upgrade that removes the column | How TJentic records, binds and takes over launches; the Python launcher, which never called the import | The workflow database's `user_version` chain, which Python and the listener share |
 
-## The plan
+---
+
+## 2. The plan
 
 - `tj-listener sessions` has no `import` subcommand. The store has no import module, no `Store::snapshot` (only the import's dry run used it), and no helpers for reading another program's file.
 - A launch no longer records an origin. `Origin` existed only to tell imported launches from TJentic's, and with one value left it records nothing, so the domain type, its field and its row column go.
@@ -22,14 +32,18 @@
 - `003-sessions.sql` stays byte-identical. A fresh database runs 003 and then 005, so it ends with the same table text as an upgraded one. SQLite drops the column definition and its comment.
 - `schema.rs` is regenerated from a migrated database, as the Diesel migration rule requires.
 
-## Decisions
+---
+
+## 3. Decisions
 
 | Decision | Options | Chosen and why | Given up |
 | --- | --- | --- | --- |
 | D1: how the `agent-store` value leaves the schema | (a) Edit 003 in place. (b) Add a migration that rebuilds `launches` with a CHECK allowing only `tjentic`. (c) Add a migration that drops the column. | **(c)**. Rewriting a migration that deployed data depends on is ruled out by `rust:persistence`, and `personal:migration-baselines` allows it only when no live installation needs the history, so (a) is out. (b) keeps a one-value column. Rebuilding the table also needs foreign keys off, because `worktree_claims` and `session_resumes` reference `launches`. | (c) can't be undone in place. Returning to the earlier build means restoring `.v4.bak`, as for every earlier upgrade. |
 | D2: keep `Origin` with one value | Keep it for a future second launcher, or remove it | **Remove.** No second launcher is planned, and one with a real need can add a column then. | None |
 
-## What could go wrong
+---
+
+## 4. What could go wrong
 
 | Risk | What is done |
 | --- | --- |
@@ -37,7 +51,9 @@
 | An older installed build opens a schema 5 database | It refuses, as for any newer schema. Restoring `.v4.bak` returns it, and self-update moves the installed build forward. |
 | A database that ran the import keeps its imported launches | They stay as ordinary launch history. The upgrade drops only the marker, which nothing reads, and `.v4.bak` keeps it. No such database is known: the maintainer's has no `agent-store` rows. |
 
-## Tests
+---
+
+## 5. Tests
 
 | Case | Done-when | Tier |
 | --- | --- | --- |
@@ -49,11 +65,15 @@
 
 The three schema upgrade tests that lived beside the import move to `migrations.rs` unchanged.
 
-## Running it
+---
+
+## 6. Running it
 
 Nothing to run by hand: the first `tj` of the new build upgrades the database and keeps `workflows.sqlite3.v4.bak`. To roll back, reinstall the earlier build and restore that copy.
 
-## Rust checklist
+---
+
+## 7. Rust checklist
 
 - Crates, wiring, dependencies, toolchain: unchanged. No `unsafe`.
 - Modules: `sqlite::agent_store` removed. No module added.
@@ -66,12 +86,21 @@ Nothing to run by hand: the first `tj` of the new build upgrades the database an
 - Panics: none added.
 - Tests: as above.
 
-## Open questions
+---
+
+## 8. Open questions
 
 None.
 
-## Status and change log
+---
+
+## 9. Status and change log
+
+<details>
+<summary>Change log</summary>
 
 - 2 Dec 2026: proposed, with the code in [#193](https://github.com/tjentic/tjentic/pull/193).
+
+</details>
 
 Not verified: an upgrade of the maintainer's live database, which was deliberately left untouched. Code read at `8a191a1`.

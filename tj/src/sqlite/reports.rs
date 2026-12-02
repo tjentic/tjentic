@@ -32,7 +32,7 @@ impl From<NumberRow> for Id<Report> {
     }
 }
 
-/// A row of `reports`. Its row number is an integer, since SQLite stores nothing else in a row
+/// A row of `reports`. Its row number is an integer, since `SQLite` stores nothing else in a row
 /// number; every other column is read as `Stored`, as the store's other rows are.
 #[derive(Queryable, Selectable)]
 #[diesel(table_name = reports, check_for_backend(Sqlite))]

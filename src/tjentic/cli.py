@@ -20,7 +20,7 @@ from tjentic.hosts.terminal import NATIVE
 from tjentic.listener import listener_path
 from tjentic.references import is_reference
 from tjentic.sessions.lease import profiles
-from tjentic.tab_title import checked_title
+from tjentic.title import Title
 from tjentic.update import Installation, require_current
 from tjentic.update.check import refusal
 from tjentic.update.installation import InstallationError
@@ -314,17 +314,15 @@ def main(
             transfer.error("supply --next ACTION with the item")
         if args.item is not None and LaneChoice.stated(args.lane, args.reason) is None:
             transfer.error(MISSING_LANE)
-        if args.item is not None:
+        if args.title is not None:
+            if args.item is None:
+                transfer.error("--title goes with a task")
             if is_reference(args.item):
-                if args.title is not None:
-                    transfer.error("a tracked item's tab is named from its tracker")
-            else:
-                try:
-                    args.title = checked_title(args.title or "")
-                except TjenticError as error:
-                    transfer.error(str(error))
-        elif args.title is not None:
-            transfer.error("--title goes with a task")
+                transfer.error("a tracked item's tab is named from its tracker")
+            try:
+                Title(args.title)
+            except TjenticError as error:
+                transfer.error(str(error))
         if (args.retry or args.cancel or args.accept) and (
             args.to
             or args.next

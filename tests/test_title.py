@@ -1,0 +1,23 @@
+import pytest
+
+from tjentic.errors import TjenticError
+from tjentic.title import Title
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "",
+        "   ",
+        "https://github.com/tjentic/tjentic/issues/150",
+        "Fix github.com/tjentic/tjentic/issues/150",
+        "see www.example.com",
+    ],
+)
+def test_an_empty_title_or_one_with_a_url_is_refused(title: str) -> None:
+    with pytest.raises(TjenticError, match=r"--title|tab title"):
+        Title(title)
+
+
+def test_a_short_title_is_kept_with_single_spaces() -> None:
+    assert Title("  Parser   review ").text == "Parser review"

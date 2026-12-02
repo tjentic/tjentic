@@ -142,18 +142,23 @@ def github_repositories(root: Path) -> tuple[Repository, ...]:
 def issue_title(reference: Reference) -> str | None:
     """The title of a GitHub issue or pull request, or None if `gh` can't read it."""
     repository = reference.repository
-    result = subprocess.run(
-        [
-            "gh",
-            "api",
-            f"repos/{repository.owner}/{repository.name}/issues/{reference.number}",
-            "--jq",
-            ".title",
-        ],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=False,
-        timeout=10,
-    )
-    return result.stdout.strip() or None if result.returncode == 0 else None
+    try:
+        result = subprocess.run(
+            [
+                "gh",
+                "api",
+                f"repos/{repository.owner}/{repository.name}/issues/{reference.number}",
+                "--jq",
+                ".title",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip() or None

@@ -4,11 +4,10 @@ from pathlib import Path
 import pytest
 
 from tjentic.cli import main
-from tjentic.errors import TjenticError
 from tjentic.hosts.codex.options import interactive_options
 from tjentic.hosts.host import Host
 from tjentic.references import Reference, Repository
-from tjentic.tab_title import checked_title, tab_title, truncate
+from tjentic.tabs import title_for_item, truncate
 from tjentic.watch.native import Watch
 
 ISSUE = Reference(Repository("tjentic", "tjentic"), 150)
@@ -44,9 +43,9 @@ def test_every_spelling_of_an_item_gets_the_same_tab_title(
         asked.append(reference)
         return TITLE
 
-    monkeypatch.setattr("tjentic.tab_title.issue_title", read)
+    monkeypatch.setattr("tjentic.tabs.issue_title", read)
 
-    assert tab_title(root, name, None) == f"tjentic#150 {TITLE}"
+    assert title_for_item(root, name, None) == f"tjentic#150 {TITLE}"
     assert asked == [ISSUE]
 
 
@@ -56,15 +55,15 @@ def test_every_spelling_of_an_item_gets_the_same_tab_title(
 def test_an_unreadable_title_leaves_the_short_reference_alone(
     root: Path, monkeypatch: pytest.MonkeyPatch, failure: Exception | None
 ) -> None:
-    def read(reference: Reference) -> str | None:
+    def run(*_: object, **__: object) -> subprocess.CompletedProcess[str]:
         if failure is not None:
             raise failure
-        return None
+        return subprocess.CompletedProcess([], 1, "", "")
 
-    monkeypatch.setattr("tjentic.tab_title.issue_title", read)
+    monkeypatch.setattr("tjentic.tracker.subprocess.run", run)
 
     assert (
-        tab_title(root, "https://github.com/tjentic/tjentic/issues/150", None)
+        title_for_item(root, "https://github.com/tjentic/tjentic/issues/150", None)
         == "tjentic#150"
     )
 
@@ -73,9 +72,9 @@ def test_a_long_item_title_is_cut_at_a_word_boundary(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     long = "Finished agents close themselves and tj recover reopens the tab " * 3
-    monkeypatch.setattr("tjentic.tab_title.issue_title", lambda _: long)
+    monkeypatch.setattr("tjentic.tabs.issue_title", lambda _: long)
 
-    title = tab_title(root, "#150", None)
+    title = title_for_item(root, "#150", None)
 
     assert len(title) <= 70
     assert title.endswith("…")
@@ -91,43 +90,23 @@ def test_truncation_keeps_short_text_and_a_single_long_word() -> None:
 
 
 def test_a_task_uses_the_title_stored_with_it(root: Path) -> None:
-    assert tab_title(root, "Review the parser change", "Parser review") == (
+    assert title_for_item(root, "Review the parser change", "Parser review") == (
         "Parser review"
     )
 
 
 def test_a_task_stored_without_a_title_never_shows_a_url(root: Path) -> None:
-    assert tab_title(root, "See https://example.com/x", None) == "Handoff"
-
-
-@pytest.mark.parametrize(
-    "title",
-    [
-        "",
-        "   ",
-        "https://github.com/tjentic/tjentic/issues/150",
-        "Fix github.com/tjentic/tjentic/issues/150",
-        "see www.example.com",
-    ],
-)
-def test_an_empty_title_or_one_with_a_url_is_refused(title: str) -> None:
-    with pytest.raises(TjenticError, match=r"--title|tab title"):
-        checked_title(title)
-
-
-def test_a_short_title_is_kept_with_single_spaces() -> None:
-    assert checked_title("  Parser   review ") == "Parser review"
+    assert title_for_item(root, "See https://example.com/x", None) == "Handoff"
 
 
 @pytest.mark.parametrize(
     "arguments",
     [
-        ["handoff", "Review the parser"],
         ["handoff", "Review the parser", "--title", " "],
         ["handoff", "Review the parser", "--title", "https://example.com/a"],
     ],
 )
-def test_a_task_handoff_without_a_usable_title_is_refused(
+def test_a_task_handoff_with_an_unusable_title_is_refused(
     arguments: list[str], capsys: pytest.CaptureFixture[str]
 ) -> None:
     with pytest.raises(SystemExit, match="2"):

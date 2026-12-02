@@ -564,7 +564,15 @@ impl Worktree {
                 source,
             })?;
         let listed = String::from_utf8_lossy(&listed);
-        let current = listed.split('\t').next().unwrap_or_default().trim();
+        // A pattern matches any ref ending in it, such as a branch `x/refs/pull/7/head`.
+        let current = listed
+            .lines()
+            .find_map(|line| {
+                line.split_once('\t')
+                    .filter(|(_, name)| *name == pull_head)
+                    .map(|(id, _)| id.trim())
+            })
+            .unwrap_or_default();
         if !current.eq_ignore_ascii_case(head.as_str()) {
             return Err(FetchError::Moved {
                 number,

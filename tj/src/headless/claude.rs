@@ -9,7 +9,6 @@ use crate::domain::{
     },
 };
 
-/// The program a pass runs.
 const PROGRAM: &str = "claude";
 /// Settings and tools for both passes.
 ///
@@ -28,14 +27,17 @@ const ISOLATION: [&str; 9] = [
     "dontAsk",
 ];
 /// Claude reads files inside the checkout without a rule, and is refused outside it. These git
-/// commands read only the repository, except with the options [`REFUSED`] names.
-const READ_ONLY: &str = "Bash(git diff:*) Bash(git show:*) Bash(git log:*) Bash(git ls-files:*) \
+/// commands read only the repository, except with the options [`REFUSED`] names. `ls-files`
+/// isn't one: its `-X<file>` reads a pattern file anywhere.
+const READ_ONLY: &str = "Bash(git diff:*) Bash(git show:*) Bash(git log:*) \
                          Bash(git merge-base:*) Bash(git rev-parse:*)";
 /// Options that read any file, write one, or run a configured program, as the shortest
-/// prefixes git accepts for them, and paths outside the checkout, given which `git diff`
-/// compares any two files as `--no-index` would. A refusal matches anywhere in the command.
+/// prefixes git accepts for them, and paths outside the checkout, alone or attached to an
+/// option, given which `git diff` compares any two files as `--no-index` would. A refusal
+/// matches anywhere in the command.
 const REFUSED: &str = "Bash(git *--outp*) Bash(git *--no-i*) Bash(git *--ext*) Bash(git *--text*) \
-                       Bash(git * /*) Bash(git *../*) Bash(git * ~*)";
+                       Bash(git *-O*) Bash(git *--ord*) Bash(git * /*) Bash(git *=/*) \
+                       Bash(git *../*) Bash(git * ~*) Bash(git *=~*)";
 
 /// Claude Code reviewing with one model at one effort.
 #[derive(Debug, Clone)]

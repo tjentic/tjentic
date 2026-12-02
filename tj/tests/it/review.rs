@@ -679,18 +679,20 @@ fn codex_reviews_with_the_lane_s_newest_release() {
 }
 
 #[test]
-fn the_reviewer_runs_apart_from_tj_state_and_the_session() {
+fn the_reviewer_runs_apart_from_tj_state_the_session_and_github_tokens() {
     let forge = Forge::new();
 
     let output = forge
         .command(&["7", "--host", "claude"])
         .env("CLAUDE_CODE_SESSION_ID", "a-session")
+        .env("GH_TOKEN", "a-token")
         .output()
         .unwrap();
 
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     for call in forge.calls() {
         assert!(call["session"].is_null());
+        assert!(call["token"].is_null());
         let state = PathBuf::from(call["state"].as_str().unwrap());
         assert!(state.ends_with("state"), "{}", state.display());
         if cfg!(unix) {
@@ -755,6 +757,26 @@ fn a_head_that_moved_is_refused_before_any_status() {
         stderr(&output)
     );
     assert_eq!(forge.statuses(), Vec::<Value>::new());
+}
+
+#[test]
+fn a_branch_whose_name_ends_like_the_pull_request_s_ref_is_not_its_head() {
+    let forge = Forge::new();
+    let author = forge.author();
+    git(&author, &["checkout", "--quiet", "main"]);
+    git(
+        &author,
+        &[
+            "push",
+            "--quiet",
+            &forge.bare(),
+            "main:refs/heads/x/refs/pull/7/head",
+        ],
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
 }
 
 #[test]
@@ -840,11 +862,11 @@ fn claude_loads_no_settings_and_runs_only_read_only_git() {
         assert_eq!(after(&args, "--model"), "sonnet");
         assert_eq!(
             after(&args, "--allowedTools"),
-            "Bash(git diff:*) Bash(git show:*) Bash(git log:*) Bash(git ls-files:*) \
-             Bash(git merge-base:*) Bash(git rev-parse:*)"
+            "Bash(git diff:*) Bash(git show:*) Bash(git log:*) Bash(git merge-base:*) \
+             Bash(git rev-parse:*)"
         );
         let refused = after(&args, "--disallowedTools");
-        for option in ["--outp", "--no-i", "--ext", "--text"] {
+        for option in ["--outp", "--no-i", "--ext", "--text", "-O", "--ord", "=/"] {
             assert!(
                 refused.contains(&format!("Bash(git *{option}*)")),
                 "{refused}"

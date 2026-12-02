@@ -119,7 +119,7 @@ fn main() {
     found.sort();
     let variable = |name: &str| env::var(name).map_or("null".to_owned(), |value| quote(&value));
     let entry = format!(
-        "{{\"client\":{},\"step\":{},\"args\":{},\"stdin\":{},\"cwd\":{},\"head\":{},\"files\":{},\"state\":{},\"session\":{}}}",
+        "{{\"client\":{},\"step\":{},\"args\":{},\"stdin\":{},\"cwd\":{},\"head\":{},\"files\":{},\"state\":{},\"session\":{},\"token\":{}}}",
         quote(&client),
         quote(step),
         list(args.iter().cloned()),
@@ -129,6 +129,7 @@ fn main() {
         list(found),
         variable(if cfg!(windows) { "LOCALAPPDATA" } else { "XDG_STATE_HOME" }),
         variable("CLAUDE_CODE_SESSION_ID"),
+        variable("GH_TOKEN"),
     );
     let mut log = fs::OpenOptions::new()
         .create(true)

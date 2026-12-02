@@ -9,7 +9,6 @@ use crate::domain::{
     },
 };
 
-/// The program a pass runs.
 const PROGRAM: &str = "codex";
 /// Read-only, and never asking: there is nobody to answer.
 const SANDBOX: [&str; 5] = ["-s", "read-only", "-a", "never", "exec"];

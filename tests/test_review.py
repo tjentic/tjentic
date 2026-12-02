@@ -1,7 +1,10 @@
 import argparse
 import json
+import os
 import signal
 import sys
+import threading
+import time
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -98,3 +101,41 @@ def test_review_takes_the_session_s_client_and_needs_one_outside_a_session(
     assert call["args"] == ["review", "7", "--host", "claude"]
     with pytest.raises(TjenticError, match="pass --host"):
         run(args, tmp_path, {}, listener=listener, verified=lambda *_: {})
+
+
+def test_review_hands_a_stop_to_the_listener_and_exits_2_when_it_is_killed(
+    tmp_path: Path,
+) -> None:
+    script = tmp_path / "tj-listener"
+    ready = tmp_path / "ready"
+    stopped = tmp_path / "stopped"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import os, signal, sys, time\n"
+        "def stop(number, frame):\n"
+        f"    open({str(stopped)!r}, 'w').close()\n"
+        "    os.kill(os.getpid(), signal.SIGKILL)\n"
+        "signal.signal(signal.SIGTERM, stop)\n"
+        f"open({str(ready)!r}, 'w').close()\n"
+        "time.sleep(60)\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+
+    def terminate() -> None:
+        while not ready.exists():
+            time.sleep(0.05)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    threading.Thread(target=terminate, daemon=True).start()
+    code = run(
+        argparse.Namespace(pull_request="7", host=Host.CLAUDE),
+        tmp_path,
+        {},
+        listener=script,
+        verified=lambda *_: {},
+    )
+
+    assert code == 2
+    assert stopped.exists()
+    assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL

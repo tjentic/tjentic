@@ -14,6 +14,11 @@ from tjentic.hosts.host import Host
 from tjentic.listener import listener_path
 from tjentic.plugins.startup import Installation
 
+# Signals that stop the launcher, which the listener gets instead.
+FORWARDED = [
+    getattr(signal, name) for name in ("SIGTERM", "SIGHUP") if hasattr(signal, name)
+]
+
 type Verified = Callable[[Host, Path, Mapping[str, str]], Mapping[str, Installation]]
 
 
@@ -46,7 +51,8 @@ def run(
     listener: Path | None = None,
     verified: Verified = standards.verified,
 ) -> int:
-    """Run `tj-listener review` and return its exit code: 0, 1 or 2 by the status set.
+    """Run `tj-listener review` and return its exit code: 0, 1 or 2 by the status
+    set, and 2 when it was killed.
 
     Until core step 2h, when the Rust core reads its own plugin trees, this passes it
     each plugin the launcher checks for a session in `directory`.
@@ -66,11 +72,20 @@ def run(
     for identity, install in sorted(verified(host, directory, environment).items()):
         name = identity.partition("@")[0]
         command += ["--plugin", f"{name}={install.revision}={install.root}"]
-    # The listener stops the reviewer on Ctrl-C and sets `error`, so it must outlive it.
-    previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    # The listener stops the reviewer on Ctrl-C and sets `error`, so it must outlive
+    # it, and it gets a stop this launcher is sent.
+    previous = {signal.SIGINT: signal.signal(signal.SIGINT, signal.SIG_IGN)}
     try:
-        return subprocess.run(
-            command, cwd=directory, env=environment, check=False
-        ).returncode
+        child = subprocess.Popen(command, cwd=directory, env=environment)
+
+        def forward(number: int, _frame: object) -> None:
+            child.send_signal(number)
+
+        for number in FORWARDED:
+            previous[number] = signal.signal(number, forward)
+        code = child.wait()
     finally:
-        signal.signal(signal.SIGINT, previous)
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+    # A listener killed by a signal didn't finish the review.
+    return code if code in (0, 1) else 2

@@ -43,6 +43,13 @@ const SESSION_VARIABLES: [&str; 4] = [
     "CLAUDECODE",
     "TJ_HOST",
 ];
+/// GitHub tokens, which a reviewer the pull request steers could print into a finding.
+const TOKEN_VARIABLES: [&str; 4] = [
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+];
 /// How often a running pass is checked for its deadline and for Ctrl-C.
 const POLL: Duration = Duration::from_millis(100);
 /// How long a finished or stopped pass gets to release its output.
@@ -83,7 +90,7 @@ impl Pass {
     fn command(&self, program: &str) -> Command {
         let mut command = Command::new(program);
         command.current_dir(&self.checkout);
-        for variable in SESSION_VARIABLES {
+        for variable in SESSION_VARIABLES.into_iter().chain(TOKEN_VARIABLES) {
             command.env_remove(variable);
         }
         let state = if cfg!(windows) {
@@ -102,7 +109,6 @@ impl Pass {
         command
     }
 
-    /// A file of this review's scratch folder.
     fn file(&self, name: &str) -> PathBuf {
         self.scratch.join(name)
     }

@@ -21,11 +21,11 @@ pub enum ReviewError {
 /// How a reported review ended.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Concluded {
-    /// The status set on the head.
+    /// Its exit code is the command's.
     pub status: Status,
-    /// The verdict on one line.
+    /// As the status's description says it, before GitHub's length limit cuts it.
     pub verdict: String,
-    /// The comment's address.
+    /// Where the comment is on GitHub.
     pub comment: String,
 }
 

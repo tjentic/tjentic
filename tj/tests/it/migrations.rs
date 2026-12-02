@@ -56,24 +56,26 @@ fn with_wait(root: &Path) -> SqliteConnection {
     db
 }
 
-/// A database an earlier build made at schema `found`: Python's tables with a delivery, and a
-/// launch that still names its launcher.
+/// A database an earlier build made at schema `found`, built from that build's real schema and
+/// holding a delivery, a workflow item with its merge wait and an imported launch.
 fn older(root: &Path, found: i64) -> SqliteConnection {
     fs::create_dir_all(root).unwrap();
     let mut db = sql(root);
-    db.batch_execute(include_str!("../../../src/tjentic/workflows/schema.sql"))
+    db.batch_execute(include_str!("fixtures/schema-v4.sql"))
         .unwrap();
-    db.batch_execute(
-        "CREATE TABLE launches(launch_id TEXT PRIMARY KEY,
-             origin TEXT NOT NULL DEFAULT 'tjentic' CHECK(origin IN ('tjentic','agent-store')));
-         CREATE VIEW imported AS SELECT launch_id FROM launches WHERE origin='agent-store';
-         INSERT INTO launches VALUES('old','agent-store');",
-    )
-    .unwrap();
     sql_query("INSERT INTO deliveries(id,thread,directory,prompt,state) VALUES('kept',?1,'/w','review','done')")
         .bind::<Text, _>(THREAD)
         .execute(&mut db)
         .unwrap();
+    db.batch_execute(
+        "INSERT INTO items(id,name,thread,directory,worktree,git_dir,command,phase,host)
+             VALUES('one','existing','t','/w','/w','/w/.git','[]','assigned','codex');
+         INSERT INTO pr_waits(item,issue,pr,revision,host,profile,thread)
+             VALUES('one','i','p','r','codex','/w','t');
+         INSERT INTO launches(launch_id,host,cwd,wrapper_pid,wrapper_started_at,created_at,origin)
+             VALUES('old','codex','/w',1,'then','then','agent-store');",
+    )
+    .unwrap();
     db.batch_execute(&format!("PRAGMA user_version={found}"))
         .unwrap();
     db
@@ -142,7 +144,7 @@ fn an_outstanding_legacy_writer_must_finish_before_the_replacement_can_take_its_
         )
         .bind::<Text, _>(THREAD)
         .execute(pending)?;
-        // The old Python writer only holds SQLite's lock. Let the upgrader time out on it.
+        // The old Python writer only holds SQLite's lock. Let the replacement time out on it.
         assert!(!init(root).status.success());
         assert!(!root.join("workflows.sqlite3.v0.bak").exists());
         diesel::QueryResult::Ok(())
@@ -180,13 +182,19 @@ fn an_older_schema_is_replaced_by_a_new_database_with_a_copy_beside_it() {
     let mut db = sql(root);
     assert_eq!(version(&mut db), CURRENT);
     assert!(!has_origin(&mut db));
-    assert_eq!(count(&mut db, "SELECT count(*) FROM launches"), 0);
-    assert_eq!(count(&mut db, "SELECT count(*) FROM deliveries"), 0);
+    for table in ["launches", "deliveries", "items", "pr_waits"] {
+        assert_eq!(count(&mut db, &format!("SELECT count(*) FROM {table}")), 0);
+    }
+    // The old schema's objects are gone, and the new baseline's own trigger and indexes exist.
     assert_eq!(
         count(
             &mut db,
-            "SELECT count(*) FROM sqlite_schema WHERE name='imported'"
+            "SELECT count(*) FROM sqlite_schema WHERE name IN ('pr_owner_changed','pr_closeout_once','launches_reference')"
         ),
+        3
+    );
+    assert_eq!(
+        count(&mut db, "SELECT count(*) FROM pragma_foreign_key_check"),
         0
     );
     assert!(Store::open(root).unwrap().sessions().unwrap().is_empty());
@@ -202,6 +210,14 @@ fn an_older_schema_is_replaced_by_a_new_database_with_a_copy_beside_it() {
     );
     assert_eq!(
         count(&mut copy, "SELECT count(*) FROM deliveries WHERE id='kept'"),
+        1
+    );
+    assert_eq!(count(&mut copy, "SELECT count(*) FROM pr_waits"), 1);
+    assert_eq!(
+        count(
+            &mut copy,
+            "SELECT count(*) FROM items WHERE name='existing'"
+        ),
         1
     );
 }

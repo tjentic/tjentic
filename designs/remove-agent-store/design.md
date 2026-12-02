@@ -30,7 +30,7 @@
 - `tj-listener sessions` has no `import` subcommand. The store has no import module, no `Store::snapshot` (only the import's dry run used it), and no helpers for reading another program's file.
 - A launch no longer records an origin. `Origin` existed only to tell imported launches from TJentic's. With one value left it records nothing, so the domain type, its field and its row column go.
 - The listener's tables are one baseline, `tj/src/sqlite/schema.sql`, written as the end state of the earlier files: pull-request waits and decisions with their views and trigger, sessions, launches without `origin`, claims, receipts and item requests. It builds on Python's `schema.sql`, whose `CREATE TABLE IF NOT EXISTS` keeps any tables Python already made. A comparison of tables, columns, indexes, triggers and views against the old chain's end state found no difference.
-- `Store::open` reads `user_version` and, under the existing upgrade lock and in one write transaction:
+- `Store::open` reads `user_version` and, under the existing replace lock and in one write transaction:
 
 | Found | What happens | Why |
 | --- | --- | --- |
@@ -64,7 +64,7 @@
 | Records in the installed database disappear from TJ | They move to `.vN.bak`, which the docs name. Conversations stay findable through each client's own history. |
 | The copy fails | Nothing is dropped, and `tj` stops with the error. Tested. |
 | Replacement fails after the copy | It runs in one transaction, so the old schema and its records stay. |
-| Several processes open an older database at once | The upgrade lock serialises them, and the second finds version 5 and does nothing. Tested with eight openers. |
+| Several processes open an older database at once | The replace lock serialises them, and the second finds version 5 and does nothing. Tested with eight openers. |
 | An older installed build opens a version 5 database | It refuses, as for any newer schema. Restoring the copy returns it. |
 | Dropping by name | Names come from `sqlite_schema` and can't be bound, so each is quoted as an identifier. |
 

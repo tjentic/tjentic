@@ -32,7 +32,7 @@ async def verify(
     with closing(sqlite3.connect(database, uri=True)) as db:
         db.row_factory = sqlite3.Row
         root = verify_tree(db, store.item(db, item_key))
-    async with connect(command, directory=root, environment=environment) as server:
+    async with connect(command, environment=environment) as server:
         session = Session.from_thread(await server.read(owner))
     directory = session.directory.resolve(strict=True)
     if not directory.is_dir() or worktree(directory) != root:

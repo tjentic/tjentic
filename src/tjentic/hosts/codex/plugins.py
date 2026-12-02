@@ -90,9 +90,9 @@ def launch_options(directory: Path, environment: Mapping[str, str]) -> list[str]
     """
     if not directory.is_dir():
         return []
-    selection = session_selection(directory, settings, environment)
     if not _trusts(directory, environment):
         return []
+    selection = session_selection(directory, settings, environment)
     enabled = dict.fromkeys(selection.plugins, True)
     plugins = {
         identity: {"enabled": on}

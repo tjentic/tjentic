@@ -263,3 +263,15 @@ def test_missing_codex_terminal_after_successful_preflight_ends_as_not_started(
         assert db.execute("SELECT end_reason FROM launches").fetchall() == [
             ("not-started",)
         ]
+
+
+def test_launch_options_read_no_selection_in_an_untrusted_folder(
+    stale_branch: Path,
+) -> None:
+    environment = profile(stale_branch)
+    (Path(environment["CODEX_HOME"]) / "config.toml").write_text(
+        f'[projects.{json.dumps(str(stale_branch))}]\ntrust_level = "untrusted"\n',
+        encoding="utf-8",
+    )
+    (stale_branch / ".codex/config.toml").write_text("not [valid", encoding="utf-8")
+    assert launch_options(stale_branch, environment) == []

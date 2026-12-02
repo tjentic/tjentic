@@ -17,7 +17,8 @@ async def deliver(
     row = db.execute(
         "SELECT directory FROM deliveries WHERE id=?", (delivery,)
     ).fetchone()
-    assert row is not None
+    if row is None:
+        raise TjenticError(f"No delivery {delivery}.")
     async with connect(
         command, directory=Path(row["directory"]), environment=environment
     ) as codex:

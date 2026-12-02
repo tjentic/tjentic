@@ -332,9 +332,10 @@ def _settings_root(directory: Path, environment: Mapping[str, str]) -> Path | No
         return None  # The directory is gone or unreadable.
     if result.returncode:
         return None
-    top, own, common = (
-        Path(os.fsdecode(line)).resolve() for line in result.stdout.splitlines()
-    )
+    lines = result.stdout.splitlines()
+    if len(lines) != 3:
+        return None  # A path with a line break in it can't be told apart.
+    top, own, common = (Path(os.fsdecode(line)).resolve() for line in lines)
     if common.name == ".git":
         return common.parent
     return top if own == common else common

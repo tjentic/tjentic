@@ -22,6 +22,7 @@ from tjentic.sessions.codex import (
     TerminalLaunch,
 )
 from tjentic.terminal import Kitty
+from tjentic.workflows.delivery import deliver
 from tjentic.workflows.handoff import dispatch, handoff, offer, transfer
 from tjentic.workflows.lanes import Lane, LaneChoice
 from tjentic.workflows.recipient import run as run_recipient
@@ -422,3 +423,46 @@ def test_retry_after_a_failed_first_launch_uses_the_lane_recorded_with_the_offer
     other = argparse.Namespace(**{**vars(new), "lane": Lane.L1})
     with pytest.raises(TjenticError, match="different assignment, lane or reason"):
         asyncio.run(run(other))
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_handoff_to_a_thread_in_a_subfolder_starts_the_server_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    captions = repo / "captions"
+    captions.mkdir()
+    host = AsyncMock(spec=Codex)
+    host.find.return_value = Session(
+        RECEIVER, captions, "", datetime(2026, 1, 1, tzinfo=UTC)
+    )
+    host.received.return_value = "Need the review criteria first."
+    connection = MagicMock()
+    connection.return_value.__aenter__.return_value = host
+    monkeypatch.setattr("tjentic.workflows.handoff.connect", connection)
+    monkeypatch.setattr("tjentic.sessions.codex.connect", connection)
+    args = argparse.Namespace(to=str(RECEIVER), next="Review the captions.")
+    with database(tmp_path / "state") as db:
+        with db:
+            db.execute(
+                "INSERT INTO items(id,name,thread,directory,worktree,git_dir,"
+                "command,phase) VALUES('X','X',?,?,?,?,'[]','assigned')",
+                (SENDER, str(repo), str(repo), str(repo / ".git")),
+            )
+        request = offer(db, item(db, "X"), args, SENDER)
+        asyncio.run(
+            dispatch(db, ["codex"], request, tmp_path / "lanes.toml", environment={})
+        )
+    served = [call.kwargs.get("directory") for call in connection.call_args_list]
+    assert served[-1] == captions.resolve()
+    host.acquire.assert_awaited_once_with(RECEIVER, captions.resolve())
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_delivery_that_is_gone_is_a_tj_error(tmp_path: Path) -> None:
+    with (
+        database(tmp_path / "state") as db,
+        pytest.raises(TjenticError, match="No delivery"),
+    ):
+        asyncio.run(deliver(db, ["codex"], "gone", environment={}))

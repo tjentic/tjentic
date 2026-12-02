@@ -1,5 +1,15 @@
 # TJentic core architecture
 
+| Fact | Value |
+| --- | --- |
+| Status | Proposed 29 Nov 2026, revised 30 Nov 2026 and approved by Tommy that day in [PR #30](https://github.com/tjentic/tjentic/pull/30). He settled the seven [decisions before building](#decisions-before-building) on 30 Nov 2026. Step 1 merged in [PR #37](https://github.com/tjentic/tjentic/pull/37). Step 2a merged in [PR #38](https://github.com/tjentic/tjentic/pull/38), and its standards fixes in [PR #39](https://github.com/tjentic/tjentic/pull/39). Step 2b is delivered by [PR #136](https://github.com/tjentic/tjentic/pull/136), and step 2c by [PR #143](https://github.com/tjentic/tjentic/pull/143). |
+| Owner | Tommy (maintainer) |
+| Scope | The core: the `tj` program, the Codex and Claude drivers, and the harness behind them |
+| Decided before this page | [Full control of Claude and Codex](../plans/migration/PLAN.md#full-control-of-claude-and-codex) and [Core rebuild](../plans/migration/PLAN.md#core-rebuild) |
+| Clients checked | Claude Code 2.1.332 and Codex 0.172.0, with throwaway profiles and a loopback model, 29 and 30 Nov 2026 (marked ✔; [how](#37-tjs-tools-and-errors)) |
+| Standards followed | `rust-standards@263f041`, including its `design-checklist` and `naming` conventions, `agent-standards@71f9b6e` and `documentation-standards@9574265`: the marketplace's pins on 30 Nov 2026 |
+| What is built | [How TJentic is built](../docs/architecture/README.md), which each step's pull request updates for what it shipped |
+
 TJentic's core is one Rust program, `tj`. You start a session with `tj codex` or `tj claude`, and that session runs one client, unmodified, inside TJentic. TJ controls the client through the client's own interface and runs the harness behind it.
 
 Each diagram shows one session. A Codex session and a Claude session can still run at the same time, each in its own tab, sharing one background runtime ([how TJ runs](#1-how-tj-runs)).
@@ -101,15 +111,6 @@ flowchart TB
 | 6 | The background runtime asks GitHub, every few seconds, whether the pins in `tjentic/marketplace` moved ([live updates](#34-live-updates-and-pins)). TJ will open one pin update there for each publisher merge, and it merges there. Today nothing opens it: a pin moves only when someone regenerates the manifests by hand ([the pin gap](#34-live-updates-and-pins)). No project holds a pin. |
 | 7 | TJ waits on pull requests and creates tracker items with your own `gh`. Later it also opens and merges the marketplace's pin update. |
 | 8 | Headless Claude Code works in your repository's worktrees, as it does without TJ. |
-
-| Fact | Value |
-| --- | --- |
-| Status | Proposed 29 Nov 2026, revised 30 Nov 2026 and approved by Tommy that day in [PR #30](https://github.com/tjentic/tjentic/pull/30). He settled the seven [decisions before building](#decisions-before-building) on 30 Nov 2026. Step 1 merged in [PR #37](https://github.com/tjentic/tjentic/pull/37). Step 2a merged in [PR #38](https://github.com/tjentic/tjentic/pull/38), and its standards fixes in [PR #39](https://github.com/tjentic/tjentic/pull/39). Step 2b is delivered by [PR #136](https://github.com/tjentic/tjentic/pull/136), and step 2c by [PR #143](https://github.com/tjentic/tjentic/pull/143). |
-| Owner | Tommy (maintainer) |
-| Scope | The core: the `tj` program, the Codex and Claude drivers, and the harness behind them |
-| Decided before this page | [Full control of Claude and Codex](../plans/migration/PLAN.md#full-control-of-claude-and-codex) and [Core rebuild](../plans/migration/PLAN.md#core-rebuild) |
-| Clients checked | Claude Code 2.1.332 and Codex 0.172.0, with throwaway profiles and a loopback model, 29 and 30 Nov 2026 (marked ✔; [how](#37-tjs-tools-and-errors)) |
-| Standards followed | `rust-standards@263f041`, including its `design-checklist` and `naming` conventions, `agent-standards@71f9b6e` and `documentation-standards@9574265`: the marketplace's pins on 30 Nov 2026 |
 
 ### In 30 seconds
 
@@ -690,7 +691,7 @@ Decided on 1 Dec 2026 while building [#46](https://github.com/tjentic/tjentic/is
 | Modules | `domain::standards` holds `Convention` and `Conventions`. The `revisions` adapter starts here, not in 2h, because reading a tree is I/O and `domain` does none; 2h adds downloading, Codex's copies and the sweep to it. `plugin::Revision` comes forward from 2h, because a tree on disk is one revision's. |
 | Values | In the values table. `Plugin` stays the marketplace's entry, with its dependencies; step 3 builds a `Revision` from each plugin `marketplace.resolve` gives. |
 | Reading | `folder.conventions(&revision)` gives one `Convention` for each `skills/conventions/<name>/SKILL.md` in `<plugin>/<commit>/`, in no order. It reads nothing else: no task, nothing outside `skills/`, and nothing deeper, where Claude finds nothing. An entry without a `SKILL.md`, such as a stray file, isn't a convention, because neither client loads it as a skill. A tree without `skills/conventions/` has none. TJ writes every tree itself in step 2h, from the pinned commit's tarball, so reading checks nothing more. |
-| The text | `Conventions`' `Display` is the text put in front of the model. Each convention is its `SKILL.md` after the frontmatter, without the blank lines and spaces around it, between `<convention name="<plugin>:<name>">` and `</convention>`, with a blank line between conventions and none before the first. The tag names the convention as both clients name the skill. The frontmatter goes, because neither client shows it to the model ([tested](../plans/migration/PLAN.md#what-the-clients-do-tested)) and the review resolver drops it too. No conventions give no text. |
+| The text | `Conventions`' `Display` is the text put in front of the model. Each convention is its `SKILL.md` after the frontmatter, without the blank lines and spaces around it, between `<convention name="<plugin>:<name>">` and `</convention>`, with a blank line between conventions and none before the first. The tag names the convention as both clients name the skill. The frontmatter goes, because neither client shows it to the model ([tested](https://github.com/tjentic/tjentic/blob/941fbbe17fef67536c28514938815e9cb4c8db79/plans/migration/PLAN.md#what-the-clients-do-tested)) and the review resolver drops it too. No conventions give no text. |
 | Ports | None. A caller reads each revision and passes `Conventions` on as data. 2h's `Revisions` port decides whether reading joins fetching behind it. |
 | Wiring | No command: nothing puts a tree on disk before 2h, so the cases call the library. `Revision::new`, `Name::parse`, `Pin::parse`, `revisions::Folder` and `Conventions::new` are public because `tests/it` uses them. |
 | Errors and panics | `revisions::ReadError`, in the errors table. No panics. |
@@ -1409,7 +1410,7 @@ The switch from `ureq` to `reqwest`, and what a session needs at launch:
 
 ### 6.3 Step 3: Codex driver and relay
 
-**Gate: design first** ([open question](#7-open-questions)). Step 3 doesn't start until a design for when TJ marks a pull request ready for a person's review, or merges it, is written and Tommy has approved it.
+**Gate: design first** ([open question](#7-open-questions), [#164](https://github.com/tjentic/tjentic/issues/164)). Step 3 doesn't start until two designs are written and Tommy has accepted them: when TJ marks a pull request ready for a person's review, or merges it; and how TJ guarantees requirements and design before code ([#164](https://github.com/tjentic/tjentic/issues/164)), so that it requires the `design` plugin in every session, records each item's level and stage, and refuses code, build delegations and merges before the stage is accepted. Design the two together: both gate marking ready and merging, and both need an acceptance only Tommy can give.
 
 `tj codex` in Rust, run as `tj-listener codex`: app-server, relay, standards, TJ's tools, the process tool and the existing recovery rules. It uses the marketplace commit and revisions step 2h reads and writes; following the marketplace while a session runs comes in step 4a.
 

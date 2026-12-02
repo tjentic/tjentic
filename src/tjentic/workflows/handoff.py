@@ -62,10 +62,17 @@ def refuse_owned_work(
     """Refuse a handoff of work its session still owns, or a shell's move of it.
 
     A session may hand off only the exact item it owns, as a successor, or rerun its
-    own unanswered offer. A shell may move an item a session owns only as a successor.
+    own unanswered offer. A shell may move an item a session owns only as a successor,
+    and only its item argument counts, so it may mention an owned item in a task's text.
     """
-    texts = [text for text in (args.item, args.next) if text]
-    for owned in owned_items_named(db, caller, root, texts):
+    texts = [args.item] if caller is None else [args.item, args.next]
+    for owned in owned_items_named(
+        db,
+        caller,
+        root,
+        [text for text in texts if text],
+        within_text=caller is not None,
+    ):
         exact = existing is not None and existing["id"] == owned["id"]
         if caller is None:
             if not (exact and args.successor):

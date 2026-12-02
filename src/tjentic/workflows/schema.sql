@@ -43,6 +43,3 @@ CREATE TABLE IF NOT EXISTS intakes(
     name TEXT PRIMARY KEY REFERENCES items(id),
     task TEXT NOT NULL, delivery TEXT NOT NULL REFERENCES deliveries(id)
 );
-CREATE TABLE IF NOT EXISTS offer_items(
-    item TEXT PRIMARY KEY REFERENCES items(id)
-);

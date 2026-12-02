@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
 ISSUE_150 = "https://github.com/tjentic/tjentic/issues/150"
 KITTY = "Kitty launch failed"
+RECEIVER = UUID("019a0000-0000-7000-8000-000000000002")
 
 
 def _select_github(repo: Path, repository: str = "tjentic/tjentic") -> None:
@@ -306,6 +307,44 @@ def test_cancelling_a_successor_offer_leaves_the_item_owned(
 
 # asyncio uses a local socket pair to wake its event loop.
 @pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_cancelled_successor_offer_leaves_an_accepted_task_with_its_owner(
+    session_handoff: SessionHandoff,
+) -> None:
+    _select_github(session_handoff.repo)
+    with pytest.raises(TjenticError, match=KITTY):
+        session_handoff.run(session_handoff.arguments("#151"))
+    # The recipient accepts the task, which moves it to them.
+    new_owner = str(RECEIVER)
+    with database(session_handoff.state) as db, db:
+        db.execute("UPDATE transfers SET state='accepted'")
+        db.execute("UPDATE items SET thread=?", (new_owner,))
+    with pytest.raises(TjenticError, match=KITTY):
+        session_handoff.run(
+            session_handoff.arguments("#151", successor=True), new_owner
+        )
+    with database(session_handoff.state) as db:
+        identity = db.execute(
+            "SELECT id FROM transfers WHERE state='offered'"
+        ).fetchone()["id"]
+    cancel = argparse.Namespace(
+        item=None,
+        next=None,
+        accept=None,
+        retry=None,
+        cancel=UUID(identity),
+        to=None,
+        lane=None,
+        reason=None,
+        successor=False,
+    )
+    assert session_handoff.run(cancel, new_owner) == 0
+
+    with pytest.raises(TjenticError, match=r"already owns #151"):
+        session_handoff.run(session_handoff.arguments("#151"), new_owner)
+
+
+# asyncio uses a local socket pair to wake its event loop.
+@pytest.mark.allow_hosts(["127.0.0.1"])
 def test_a_session_may_not_send_a_task_to_the_thread_that_owns_its_item(
     session_handoff: SessionHandoff,
 ) -> None:
@@ -338,7 +377,7 @@ def test_a_handoff_inside_a_client_session_needs_the_session_id(
 
 # asyncio uses a local socket pair to wake its event loop.
 @pytest.mark.allow_hosts(["127.0.0.1"])
-@pytest.mark.parametrize("spelling", [ISSUE_150, "#150", "Review #150"])
+@pytest.mark.parametrize("spelling", [ISSUE_150, "#150"])
 def test_a_shell_moves_an_item_a_session_owns_only_as_a_successor(
     session_handoff: SessionHandoff, spelling: str
 ) -> None:
@@ -361,6 +400,27 @@ def test_a_shell_moves_an_item_a_session_owns_only_as_a_successor(
     with pytest.raises(TjenticError, match=KITTY):
         session_handoff.run(session_handoff.arguments(spelling, successor=True), None)
     assert _transfers(session_handoff.state) == 1
+
+
+# asyncio uses a local socket pair to wake its event loop.
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_shell_may_mention_an_owned_item_in_a_task(
+    session_handoff: SessionHandoff,
+) -> None:
+    _select_github(session_handoff.repo)
+    _own(session_handoff, ISSUE_150)
+
+    with pytest.raises(TjenticError, match=KITTY):
+        session_handoff.run(session_handoff.arguments("Review the PR for #150"), None)
+    with pytest.raises(TjenticError, match=KITTY):
+        session_handoff.run(
+            session_handoff.arguments(
+                "Review the parser change", next_="Review the PR for #150"
+            ),
+            None,
+        )
+
+    assert _transfers(session_handoff.state) == 2
 
 
 # asyncio uses a local socket pair to wake its event loop.

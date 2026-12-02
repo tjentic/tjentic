@@ -83,8 +83,10 @@ need a fresh context. TJ refuses a session's handoff in these cases:
   - `#N`, for each GitHub repository in that file.
 
   Prose such as "issue 150" isn't matched. A merged pull request's closeout
-  closes its item, which is then no longer owned. A new task whose offer you
-  cancel with `--cancel` isn't owned either.
+  closes its item, which is then no longer owned. A new task whose offers were
+  all cancelled or declined, with none accepted, isn't owned either: it never
+  became anyone's work. Once a recipient has accepted it, cancelling a later
+  offer leaves it owned.
 - The command runs inside a Claude session but its session ID is missing, as
   with `env -u CLAUDE_CODE_SESSION_ID tj handoff`.
 
@@ -109,8 +111,9 @@ and effort, so it takes a lane too. TJ refuses `--to` the thread that already
 owns the item.
 From a plain shell, supply `--host claude` or `--host codex` when starting a handoff.
 A shell can't move an item that a session owns unless it passes `--successor`
-with the item's exact name, and the same spellings count; TJ's refusal names the
-owning session. See the recipient and
+with the item's exact name; TJ's refusal names the owning session. For a shell
+only the ITEM argument counts, in the same spellings. A task's text may mention
+an owned item, so `tj handoff "Review the PR for #150"` runs from a shell. See the recipient and
 lane with `tj workflow status ITEM` in the item's worktree. If the recipient
 closes before receiving the task, use `tj handoff --retry TRANSFER_ID`. A retry
 reuses the recorded lane. Repeating the original command with a different lane

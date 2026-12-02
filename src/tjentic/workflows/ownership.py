@@ -26,8 +26,9 @@ OWN_ITEM_SUCCESSOR = (
 MISSING_SESSION = "Run {command} from the session itself; its session ID is missing."
 
 # A live item with a thread. A closed item, whose pull request merged, is finished.
-# An item that a handoff created for a task and whose offer was cancelled never became
-# anyone's work.
+# An item that a handoff created for a task, whose offers were all cancelled or
+# declined without one accepted, never became anyone's work. Once any offer of it was
+# accepted, a later cancelled offer leaves it with its owner.
 _OWNED = """
 SELECT * FROM items WHERE (thread=?1 OR (?1 IS NULL AND thread!=''))
 AND phase!='closed'
@@ -35,6 +36,9 @@ AND NOT (
     id IN (SELECT item FROM offer_items)
     AND (SELECT state FROM transfers WHERE item=items.id ORDER BY rowid DESC LIMIT 1)
         = 'cancelled'
+    AND NOT EXISTS (
+        SELECT 1 FROM transfers WHERE item=items.id AND state='accepted'
+    )
 )
 """
 
@@ -52,19 +56,30 @@ def require_session_id(
 
 
 def owned_items_named(
-    db: sqlite3.Connection, thread: str | None, root: Path, texts: Sequence[str]
+    db: sqlite3.Connection,
+    thread: str | None,
+    root: Path,
+    texts: Sequence[str],
+    *,
+    within_text: bool = True,
 ) -> list[sqlite3.Row]:
     """The live items that `thread` owns, in any worktree, that `texts` refer to.
 
     With no `thread`, any session's items. A text refers to an item by its exact name
     in this worktree, or by any spelling `tjentic.references` matches of the
     reference that is the item's name, resolving `#N` against the repositories each
-    worktree's own tracker selects. A text may name a reference among other words.
+    worktree's own tracker selects. A text may name a reference among other words,
+    unless `within_text` is false, when only a text that is a reference counts.
     """
+    named = [
+        text
+        for text in texts
+        if (mentions_reference(text) if within_text else is_reference(text))
+    ]
     mentioned: set[Reference] = set()
-    if any(mentions_reference(text) for text in texts):
+    if named:
         repositories = github_repositories(root)
-        for text in texts:
+        for text in named:
             mentioned |= find_references(text, repositories)
     owned = []
     rows: list[sqlite3.Row] = db.execute(_OWNED, (thread,)).fetchall()

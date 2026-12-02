@@ -125,12 +125,9 @@ def _command_override(
 
 def _installed() -> Installation:
     """This running `tj`'s own install."""
-    try:
-        return Installation.read(
-            distribution("tjentic"), Path(sysconfig.get_path("scripts"))
-        )
-    except ValueError as error:
-        raise TjenticError(f"can't read how tj was installed: {error}") from error
+    return Installation.read(
+        distribution("tjentic"), Path(sysconfig.get_path("scripts"))
+    )
 
 
 def _checks_first(args: argparse.Namespace) -> bool:

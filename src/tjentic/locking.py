@@ -36,12 +36,13 @@ def wait(path: Path, *, on_wait: Callable[[], None]) -> Iterator[None]:
     """
     if sys.platform == "win32":
         raise NotImplementedError("A waiting lock is not available on Windows.")
-    import fcntl
+    else:
+        import fcntl
 
-    with path.open("a+b") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            on_wait()
-            fcntl.flock(lock, fcntl.LOCK_EX)
-        yield
+        with path.open("a+b") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                on_wait()
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            yield

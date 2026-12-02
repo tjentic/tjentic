@@ -265,13 +265,20 @@ impl Service {
         self.start_from(&std::env::current_exe()?)
     }
 
-    fn start_from(&self, program: &Path) -> Result<()> {
+    /// Take the lock that makes one process the poller, or `None` if another holds it.
+    fn take_lock(&self) -> Result<Option<File>> {
         let lock = self.lock_file("pr-listener.lock")?;
         match lock.try_lock() {
-            Ok(()) => (),
-            Err(TryLockError::WouldBlock) => return Ok(()),
-            Err(TryLockError::Error(error)) => return Err(error.into()),
+            Ok(()) => Ok(Some(lock)),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => Err(error.into()),
         }
+    }
+
+    fn start_from(&self, program: &Path) -> Result<()> {
+        let Some(lock) = self.take_lock()? else {
+            return Ok(());
+        };
         let log = OpenOptions::new()
             .create(true)
             .append(true)
@@ -303,12 +310,9 @@ impl Service {
     }
 
     fn serve(&self, db: &mut Store) -> Result<()> {
-        let lock = self.lock_file("pr-listener.lock")?;
-        match lock.try_lock() {
-            Ok(()) => (),
-            Err(TryLockError::WouldBlock) => return Ok(()),
-            Err(TryLockError::Error(error)) => return Err(error.into()),
-        }
+        let Some(mut lock) = self.take_lock()? else {
+            return Ok(());
+        };
         let hand_over = HandOver::new(&self.state)?;
         thread::scope(|scope| {
             let mut sending: HashMap<Owner, thread::ScopedJoinHandle<'_, ()>> = HashMap::new();
@@ -339,8 +343,29 @@ impl Service {
                 }
                 for _ in 0..interval.as_secs() {
                     if hand_over.take_request() {
+                        // The deliveries in progress finish first, while this serve still
+                        // holds the lock.
+                        for (_, worker) in sending.drain() {
+                            if worker.join().is_err() {
+                                eprintln!("a delivery to a native session panicked");
+                            }
+                        }
                         drop(lock);
-                        return self.start_from(&hand_over.program);
+                        match self.start_from(&hand_over.program) {
+                            Ok(()) => return Ok(()),
+                            Err(error) => {
+                                // Keep serving rather than leave no listener.
+                                eprintln!(
+                                    "hand-over to {}: {error:#}",
+                                    hand_over.program.display()
+                                );
+                                match self.take_lock()? {
+                                    Some(retaken) => lock = retaken,
+                                    // Another process started a listener meanwhile.
+                                    None => return Ok(()),
+                                }
+                            }
+                        }
                     }
                     thread::sleep(Duration::from_secs(1));
                 }

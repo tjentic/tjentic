@@ -1,10 +1,12 @@
 """Refuse a `tj` that updates itself, which a scratch run must not touch."""
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
 
+PIN = re.compile(r"[0-9a-f]{7,40}")
 RECORD = (
     "import importlib.metadata as metadata; "
     "print(metadata.distribution('tjentic').read_text('direct_url.json') or '')"
@@ -33,7 +35,8 @@ def refuse_tracking_tj(search_path: str) -> None:
     if vcs is None or vcs.get("vcs") != "git":
         return
     revision = vcs.get("requested_revision") or ""
-    if revision and vcs.get("commit_id", "").startswith(revision):
+    # A hex name could also be a branch, so only a commit's own prefix is a pin.
+    if PIN.fullmatch(revision) and vcs.get("commit_id", "").startswith(revision):
         return
     raise RuntimeError(
         f"{launcher} follows {record['url']} and updates itself before it starts a "

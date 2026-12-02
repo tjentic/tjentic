@@ -22,10 +22,13 @@ def upgrade(
     """
     build = cwd / "build"
     scratch = build / "tmp"
-    scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
+    except OSError as error:
+        raise BuildError(f"can't create {scratch}: {error}") from error
     child = {
         **environment,
-        "UV_TOOL_DIR": str(installation.environment.parent),
+        "UV_TOOL_DIR": str(installation.venv.parent),
         "TMPDIR": str(scratch),
         "CARGO_TARGET_DIR": str(build / "target"),
     }
@@ -39,4 +42,4 @@ def upgrade(
     except OSError as error:
         raise BuildError(f"uv can't run: {error}") from error
     if status:
-        raise BuildError(f"uv exited with status {status}")
+        raise BuildError(f"uv exited with status {status}; its output is above")

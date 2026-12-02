@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -16,13 +17,16 @@ from tjentic.hosts.host import Host
 from tjentic.listener import request_handover
 from tjentic.locking import wait
 from tjentic.update.git import SourceError, head
-from tjentic.update.installation import Installation
+from tjentic.update.installation import (
+    Installation,
+    InstallationError,
+    short_commit,
+)
 from tjentic.update.uv import BuildError, upgrade
 from tjentic.workflows.store import preserve
 
 _LOCK = "tjentic-update.lock"
 _UPGRADE = "uv tool upgrade --reinstall-package tjentic tjentic"
-_SHORT = 7
 
 
 class UpdateError(TjenticError):
@@ -74,7 +78,12 @@ def require_current(
         return
     refusals = _Refusals(f"tj {arguments[0]}", environment)
     folder = folders.cache(environment) / "tjentic"
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    except OSError as error:
+        raise refusals.error(
+            f"can't create {folder}: {error}. Nothing started."
+        ) from error
     quiet = _non_interactive(environment, folder)
     try:
         latest = head(source, quiet, folder)
@@ -92,7 +101,7 @@ def require_current(
         ) from error
     if installation.is_current(latest):
         return
-    old, new = installation.short, latest[:_SHORT]
+    old, new = installation.short, short_commit(latest)
     if os.name == "nt":
         raise refusals.error(
             f"this build ({old}) is behind {new}, and Windows can't replace tj while "
@@ -116,15 +125,16 @@ def require_current(
         "seconds, up to 3 minutes for a first build.",
         file=sys.stderr,
     )
-    with wait(
-        installation.environment / _LOCK,
-        on_wait=lambda: print(
-            "tj: another tj is updating this install. Waiting for it to finish.",
-            file=sys.stderr,
-        ),
-    ):
-        installed = installation.reread()
-        if installed.is_current(installation.commit):
+    lock = installation.venv / _LOCK
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(wait(lock, on_wait=_say_waiting))
+        except OSError as error:
+            raise refusals.error(
+                f"can't take the update lock {lock}: {error}. Nothing started."
+            ) from error
+        installed = _reread(installation, refusals, "Nothing started.")
+        if installed.commit == installation.commit:
             installed = _update(
                 installation, latest, quiet, folder, state, now, refusals
             )
@@ -132,9 +142,40 @@ def require_current(
             f"tj: updated to {installed.short}. Starting {refusals.command}.",
             file=sys.stderr,
         )
-        request_handover(state)
+        try:
+            request_handover(state)
+        except OSError as error:
+            raise refusals.error(
+                f"the update finished, but tj can't ask the PR listener to hand over: "
+                f"{error}. Nothing started. Run {refusals.command} again."
+            ) from error
+    launcher = str(installed.launcher)
     sys.stderr.flush()
-    replace(str(installed.launcher), [str(installed.launcher), *arguments])
+    try:
+        replace(launcher, [launcher, *arguments])
+    except OSError as error:
+        raise refusals.error(
+            f"the update finished, but tj can't start {launcher}: {error}. Nothing "
+            f"started. Run {refusals.command} again."
+        ) from error
+
+
+def _say_waiting() -> None:
+    print(
+        "tj: another tj is updating this install. Waiting for it to finish.",
+        file=sys.stderr,
+    )
+
+
+def _reread(
+    installation: Installation, refusals: _Refusals, consequence: str
+) -> Installation:
+    try:
+        return installation.reread()
+    except InstallationError as error:
+        raise refusals.error(
+            f"can't read how tj is installed: {error}. {consequence}"
+        ) from error
 
 
 def _update(
@@ -147,7 +188,7 @@ def _update(
     refusals: _Refusals,
 ) -> Installation:
     """Copy the database, run uv and return the install it produced."""
-    old, new = installation.short, latest[:_SHORT]
+    old, new = installation.short, short_commit(latest)
     try:
         preserve(state, installation.commit, now)
     except TjenticError as error:
@@ -163,9 +204,9 @@ def _update(
             requirement = installation.source.requirement(installation.commit)
             pin = f", or keep this build with: uv tool install --force '{requirement}'"
         raise refusals.error(
-            f"the update from {old} to {new} failed: {error}; its output is above. "
-            f"{old} is still installed, and nothing started. Run {refusals.command} "
-            f"again once the cause is fixed{pin}."
+            f"the update from {old} to {new} failed: {error}. {old} is still "
+            f"installed, and nothing started. Run {refusals.command} again once the "
+            f"cause is fixed{pin}."
         ) from error
     except KeyboardInterrupt:
         print(
@@ -174,8 +215,12 @@ def _update(
             file=sys.stderr,
         )
         raise
-    updated = installation.reread()
-    if updated.is_current(installation.commit):
+    updated = _reread(
+        installation,
+        refusals,
+        "The update ran, but its result can't be checked. Nothing started.",
+    )
+    if updated.commit == installation.commit:
         raise refusals.error(
             f"uv finished, but tj is still at {old} instead of {new}. Nothing started."
         )

@@ -253,7 +253,7 @@ def build_rig(
             },
         },
     )
-    (base.environment / "uv-receipt.toml").write_text("[tool]\n", encoding="utf-8")
+    (base.venv / "uv-receipt.toml").write_text("[tool]\n", encoding="utf-8")
     bin_folder = root / "bin"
     bin_folder.mkdir()
     record = dist_info(root / "install") / "direct_url.json"

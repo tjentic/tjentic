@@ -65,3 +65,30 @@ def test_untracked_installs_start(
         assert errors == ""
     else:
         assert notice in errors
+
+
+@pytest.mark.parametrize(
+    ("revision", "origin"),
+    [
+        ("main", Origin.TRACKING),
+        ("aaaa", Origin.TRACKING),
+        ("aaaaaaa", Origin.PINNED),
+        (COMMIT, Origin.PINNED),
+    ],
+)
+def test_only_a_commit_prefix_of_seven_or_more_is_a_pin(
+    revision: str,
+    origin: Origin,
+    make_installation: Callable[[dict[str, object] | None], Installation],
+) -> None:
+    vcs: dict[str, object] = {
+        "vcs": "git",
+        "requested_revision": revision,
+        "commit_id": COMMIT,
+    }
+    record: dict[str, object] = {
+        "url": "https://github.com/tjentic/tjentic.git",
+        "vcs_info": vcs,
+    }
+
+    assert make_installation(record).origin is origin

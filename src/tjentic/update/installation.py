@@ -11,11 +11,23 @@ from typing import Self
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
+from tjentic.errors import TjenticError
+
 HEAD = "HEAD"
 _RECORD = "direct_url.json"
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 _SHORT = 7
+_PIN = re.compile(r"[0-9a-f]{7,40}")
 _HOME = "https://github.com/tjentic/tjentic.git"
+
+
+class InstallationError(TjenticError):
+    """The install record can't be read."""
+
+
+def short_commit(commit: str) -> str:
+    """The first characters of `commit` that `tj` shows."""
+    return commit[:_SHORT]
 
 
 class Origin(Enum):
@@ -68,7 +80,7 @@ class Installation:
     origin: Origin
     commit: str
     source: Source | None
-    environment: Path
+    venv: Path
     scripts: Path
     distribution: Distribution = field(compare=False, repr=False)
 
@@ -77,43 +89,17 @@ class Installation:
         """Read `direct_url.json` from the distribution's metadata.
 
         A missing record is an `UNRECORDED` install, as from a package index. A record
-        that can't be read raises `ValueError`.
+        that can't be read raises `InstallationError`.
         """
-        environment = scripts.parent
-        text = distribution.read_text(_RECORD)
+        venv = scripts.parent
+        try:
+            text = distribution.read_text(_RECORD)
+        except OSError as error:
+            raise InstallationError(f"can't read {_RECORD}: {error}") from error
         if text is None:
-            return cls(Origin.UNRECORDED, "", None, environment, scripts, distribution)
-        record = _mapping(json.loads(text), _RECORD)
-        url = _text(record, "url", _RECORD)
-        vcs = record.get("vcs_info")
-        if vcs is None:
-            editable = _mapping(record.get("dir_info") or {}, "dir_info").get(
-                "editable"
-            )
-            origin = Origin.EDITABLE if editable is True else Origin.FOLDER
-            return cls(
-                origin, "", Source(url, HEAD), environment, scripts, distribution
-            )
-        info = _mapping(vcs, "vcs_info")
-        if info.get("vcs") != "git":
-            return cls(
-                Origin.FOLDER, "", Source(url, HEAD), environment, scripts, distribution
-            )
-        commit = _text(info, "commit_id", "vcs_info")
-        if not _COMMIT.fullmatch(commit):
-            raise ValueError(f"{_RECORD} holds commit {commit!r}, not a Git commit")
-        revision = info.get("requested_revision")
-        if revision is not None and not isinstance(revision, str):
-            raise ValueError(f"{_RECORD} holds a requested revision that is not text")
-        pinned = bool(revision) and commit.startswith(revision or "")
-        return cls(
-            Origin.PINNED if pinned else Origin.TRACKING,
-            commit,
-            Source(url, revision or HEAD),
-            environment,
-            scripts,
-            distribution,
-        )
+            return cls(Origin.UNRECORDED, "", None, venv, scripts, distribution)
+        origin, commit, source = _parse(text)
+        return cls(origin, commit, source, venv, scripts, distribution)
 
     def reread(self) -> Self:
         """This install as its record reads now, after any other `tj` changed it."""
@@ -121,12 +107,12 @@ class Installation:
 
     @property
     def short(self) -> str:
-        return self.commit[:_SHORT]
+        return short_commit(self.commit)
 
     @property
     def has_receipt(self) -> bool:
         """Whether uv's tool record is here, so `uv tool upgrade` can update this."""
-        return (self.environment / "uv-receipt.toml").is_file()
+        return (self.venv / "uv-receipt.toml").is_file()
 
     @property
     def launcher(self) -> Path:
@@ -149,14 +135,50 @@ def _location(url: str) -> str:
     return url2pathname(parts.path) if parts.scheme == "file" else url
 
 
+def _parse(text: str) -> tuple[Origin, str, Source]:
+    try:
+        value = json.loads(text)
+    except ValueError as error:
+        raise InstallationError(f"{_RECORD} is not JSON: {error}") from error
+    record = _mapping(value, _RECORD)
+    url = _text(record, "url", _RECORD)
+    vcs = record.get("vcs_info")
+    if vcs is None:
+        folder = _mapping(record.get("dir_info") or {}, "dir_info")
+        origin = Origin.EDITABLE if folder.get("editable") is True else Origin.FOLDER
+        return origin, "", Source(url, HEAD)
+    info = _mapping(vcs, "vcs_info")
+    if info.get("vcs") != "git":
+        return Origin.FOLDER, "", Source(url, HEAD)
+    commit = _text(info, "commit_id", "vcs_info")
+    if not _COMMIT.fullmatch(commit):
+        raise InstallationError(f"{_RECORD} holds commit {commit!r}, not a Git commit")
+    revision = info.get("requested_revision")
+    if revision is not None and not isinstance(revision, str):
+        raise InstallationError(
+            f"{_RECORD} holds a requested revision that is not text"
+        )
+    # A hex name could also be a branch, so only a commit's own prefix is a pin.
+    pinned = (
+        revision is not None
+        and _PIN.fullmatch(revision) is not None
+        and commit.startswith(revision)
+    )
+    return (
+        Origin.PINNED if pinned else Origin.TRACKING,
+        commit,
+        Source(url, revision or HEAD),
+    )
+
+
 def _mapping(value: object, name: str) -> dict[str, object]:
     if not isinstance(value, dict):
-        raise ValueError(f"{name} is not an object")
+        raise InstallationError(f"{name} is not an object")
     return {str(key): item for key, item in value.items()}
 
 
 def _text(record: dict[str, object], key: str, name: str) -> str:
     value = record.get(key)
     if not isinstance(value, str) or not value:
-        raise ValueError(f"{name} has no {key}")
+        raise InstallationError(f"{name} has no {key}")
     return value

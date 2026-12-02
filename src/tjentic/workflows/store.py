@@ -1,5 +1,6 @@
 import hashlib
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -14,6 +15,7 @@ from tjentic.locking import exclusive
 _SCHEMA = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
 _UPDATE_COPY = re.compile(r"workflows\.sqlite3\.\d{8}T\d{6}Z\.[0-9a-f]{12}\.bak")
 _UPDATE_COPIES_KEPT = 3
+log = logging.getLogger(__name__)
 
 
 @contextmanager
@@ -76,15 +78,23 @@ def preserve(state: Path, commit: str, now: datetime) -> None:
         if copied != version:
             raise TjenticError(f"the copy has schema version {copied}, not {version}")
         partial.replace(state / name)
+    except (OSError, sqlite3.Error) as error:
+        raise TjenticError(str(error)) from error
+    finally:
+        partial.unlink(missing_ok=True)
+    _prune_update_copies(state)
+
+
+def _prune_update_copies(state: Path) -> None:
+    """Delete all but the newest update copies. The new copy stands without this."""
+    try:
         copies = sorted(
             entry for entry in state.iterdir() if _UPDATE_COPY.fullmatch(entry.name)
         )
         for old in copies[:-_UPDATE_COPIES_KEPT]:
             old.unlink()
-    except (OSError, sqlite3.Error) as error:
-        raise TjenticError(str(error)) from error
-    finally:
-        partial.unlink(missing_ok=True)
+    except OSError as error:
+        log.warning("Could not remove an old workflow database copy: %s", error)
 
 
 @contextmanager

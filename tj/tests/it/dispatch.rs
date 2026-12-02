@@ -431,16 +431,48 @@ fn wait_until_asleep(trial: &mut Trial) {
     }
 }
 
+/// A `serve` that dies with the test, whether or not an assertion fails, together with any
+/// successor it started: those run detached, in a process group of their own.
 #[cfg(unix)]
-fn exits_within(child: &mut Child, limit: Duration) -> bool {
-    let deadline = Instant::now() + limit;
-    while Instant::now() < deadline {
-        if child.try_wait().unwrap().is_some() {
-            return true;
+struct Serving {
+    child: Child,
+    state: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+impl Serving {
+    fn start(trial: &Trial, program: &Path) -> Self {
+        Self {
+            child: trial.command_from(program, "serve", "ok").spawn().unwrap(),
+            state: trial.root.path().join("state"),
         }
-        thread::sleep(Duration::from_millis(20));
     }
-    false
+
+    fn exits_within(&mut self, limit: Duration) -> bool {
+        let deadline = Instant::now() + limit;
+        while Instant::now() < deadline {
+            if self.child.try_wait().unwrap().is_some() {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
+    fn holds_the_lock(&self) -> bool {
+        let lock = fs::File::open(self.state.join("pr-listener.lock")).unwrap();
+        matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock))
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Serving {
+    fn drop(&mut self) {
+        // Neither can fail in a way that matters: the process may already be gone.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = Command::new("pkill").arg("-f").arg(&self.state).status();
+    }
 }
 
 #[cfg(unix)]
@@ -449,7 +481,7 @@ fn serve_hands_over_when_asked() {
     let mut trial = Trial::new("codex");
     let program = installed_copy(&trial);
     let state = trial.root.path().join("state");
-    let mut first = trial.command_from(&program, "serve", "ok").spawn().unwrap();
+    let mut first = Serving::start(&trial, &program);
     wait_until_asleep(&mut trial);
     let rounds_before = trial
         .calls()
@@ -460,8 +492,8 @@ fn serve_hands_over_when_asked() {
     replace(&program);
     fs::write(state.join("pr-listener.handover"), "").unwrap();
 
-    assert!(exits_within(&mut first, Duration::from_secs(5)));
-    assert!(first.wait().unwrap().success());
+    assert!(first.exits_within(Duration::from_secs(5)));
+    assert!(first.child.wait().unwrap().success());
     assert!(!state.join("pr-listener.handover").exists());
     // The new serve reads the forge in its first round, then holds the lock while it sleeps.
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -475,13 +507,23 @@ fn serve_hands_over_when_asked() {
         assert!(Instant::now() < deadline, "no new serve started");
         thread::sleep(Duration::from_millis(20));
     }
-    let lock = fs::File::open(state.join("pr-listener.lock")).unwrap();
-    assert!(matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock)));
-    Command::new("pkill")
-        .arg("-f")
-        .arg(state.to_str().unwrap())
-        .status()
-        .unwrap();
+    assert!(first.holds_the_lock());
+}
+
+#[cfg(unix)]
+#[test]
+fn serve_keeps_serving_when_the_hand_over_fails() {
+    let mut trial = Trial::new("codex");
+    let program = installed_copy(&trial);
+    let mut serve = Serving::start(&trial, &program);
+    wait_until_asleep(&mut trial);
+
+    // No program is left to start, so the successor can't spawn.
+    fs::remove_file(&program).unwrap();
+    fs::write(trial.root.path().join("state/pr-listener.handover"), "").unwrap();
+
+    assert!(!serve.exits_within(Duration::from_millis(3500)));
+    assert!(serve.holds_the_lock());
 }
 
 #[cfg(unix)]
@@ -493,7 +535,7 @@ fn serve_stays_without_a_request() {
     // A request left from before this serve started, such as when no listener ran.
     fs::write(&request, "").unwrap();
     thread::sleep(Duration::from_millis(100));
-    let mut serve = trial.command_from(&program, "serve", "ok").spawn().unwrap();
+    let mut serve = Serving::start(&trial, &program);
     wait_until_asleep(&mut trial);
 
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -502,7 +544,5 @@ fn serve_stays_without_a_request() {
         thread::sleep(Duration::from_millis(20));
     }
     replace(&program);
-    assert!(!exits_within(&mut serve, Duration::from_millis(2500)));
-    serve.kill().unwrap();
-    serve.wait().unwrap();
+    assert!(!serve.exits_within(Duration::from_millis(2500)));
 }

@@ -40,6 +40,7 @@ def head(source: Source, environment: Mapping[str, str], cwd: Path) -> str:
             capture_output=True,
             text=True,
             encoding="utf-8",
+            errors="replace",
             timeout=_TIMEOUT_SECONDS,
             check=False,
         )

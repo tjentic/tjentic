@@ -1,6 +1,7 @@
 import os
 import shutil
 import subprocess
+import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -34,9 +35,7 @@ def test_behind_install_updates_before_the_session(
     assert call["cwd"] == str(rig.cache / "tjentic")
     assert call["environment"]["TMPDIR"].startswith(str(rig.cache))
     assert call["environment"]["CARGO_TARGET_DIR"].startswith(str(rig.cache))
-    assert call["environment"]["UV_TOOL_DIR"] == str(
-        rig.installation.environment.parent
-    )
+    assert call["environment"]["UV_TOOL_DIR"] == str(rig.installation.venv.parent)
     launcher = str(rig.installation.launcher)
     assert rig.replacements == [(launcher, [launcher, "claude"])]
     assert rig.client_starts() == []
@@ -113,7 +112,8 @@ def test_unchanged_install_refuses(
 
 @posix
 @pytest.mark.skipif(
-    os.name == "nt" or os.geteuid() == 0, reason="root can write to a read-only folder"
+    sys.platform == "win32" or os.geteuid() == 0,
+    reason="root can write to a read-only folder",
 )
 def test_failed_copy_refuses(rig: Rig, capsys: pytest.CaptureFixture[str]) -> None:
     rig.advance()
@@ -159,7 +159,7 @@ def test_install_without_receipt_refuses(
     rig: Rig, capsys: pytest.CaptureFixture[str]
 ) -> None:
     rig.advance()
-    (rig.installation.environment / "uv-receipt.toml").unlink()
+    (rig.installation.venv / "uv-receipt.toml").unlink()
 
     assert rig.run("claude") == 1
 

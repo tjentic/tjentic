@@ -7,15 +7,8 @@ import pytest
 from tjentic.errors import TjenticError
 from tjentic.hosts.host import Host
 from tjentic.listener import listener_path
-from tjentic.tracker import (
-    Reference,
-    Repository,
-    create,
-    create_arguments,
-    github_repositories,
-    named_references,
-    references,
-)
+from tjentic.references import Repository
+from tjentic.tracker import create, create_arguments, github_repositories
 from tjentic.watch.native import Watch
 
 
@@ -123,56 +116,6 @@ def test_create_sends_an_azure_credential_only_to_an_approved_server(
         create(watch, project, {"title": "Rotate the key"})
 
 
-PAPER = Repository("paper", "widget")
-ISSUE = Reference(PAPER, 150)
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "https://github.com/paper/widget/issues/150",
-        "https://github.com/Paper/Widget/pull/150",
-        "paper/widget#150",
-        "Paper/Widget#150",
-        "widget#150",
-        "#150",
-        "Review (#150).",
-        "See https://github.com/paper/widget/issues/150#issuecomment-9 for why",
-    ],
-)
-def test_every_spelling_of_an_issue_is_the_same_reference(text: str) -> None:
-    assert references(text, [PAPER]) == {ISSUE}
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "Review the parser change",
-        "#",
-        "C#",
-        "version 1.5#beta",
-        "https://github.com/paper/widget/issues",
-        "https://example.com/paper/widget/issues/150",
-    ],
-)
-def test_text_without_a_github_reference_names_none(text: str) -> None:
-    assert references(text, [PAPER]) == set()
-
-
-def test_a_reference_in_another_repository_keeps_its_repository() -> None:
-    other = Reference(Repository("paper", "gadget"), 150)
-    assert references("paper/gadget#150 and #7", [PAPER]) == {
-        other,
-        Reference(PAPER, 7),
-    }
-    assert references("#150", []) == set()
-
-
-def test_a_name_is_a_reference_only_when_it_is_nothing_else() -> None:
-    assert named_references(" #150 ", [PAPER]) == {ISSUE}
-    assert named_references("Fix #150", [PAPER]) == set()
-
-
 def test_the_selected_github_repositories_come_from_the_trackers_file(
     tmp_path: Path,
 ) -> None:
@@ -182,7 +125,16 @@ def test_the_selected_github_repositories_come_from_the_trackers_file(
         '[trackers.issues]\nprovider = "github"\nrepository = "Paper/Widget"\n'
         '[trackers.boards]\nprovider = "azure-devops"\norganization = "contoso"\n',
     )
-    assert github_repositories(project) == (PAPER,)
-    (project / ".tjentic" / "tracker.toml").write_text("[", encoding="utf-8")
+    assert github_repositories(project) == (Repository("paper", "widget"),)
+    selection = project / ".tjentic" / "tracker.toml"
+    selection.write_text("[", encoding="utf-8")
     with pytest.raises(TjenticError, match=r"Cannot read .*tracker\.toml"):
         github_repositories(project)
+    # A selection of another shape names no GitHub repository.
+    for odd in (
+        "trackers = 5\n",
+        "[trackers]\nissues = 5\n",
+        "[trackers.a]\nprovider = 5\n",
+    ):
+        selection.write_text(odd, encoding="utf-8")
+        assert github_repositories(project) == ()

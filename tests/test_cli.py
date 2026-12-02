@@ -632,3 +632,35 @@ def test_item_allow_approves_a_server_in_the_users_configuration(
     assert '"https://boards.example/tfs/Contoso"' in settings.read_text(
         encoding="utf-8"
     )
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_workflow_run_passes_the_session_that_runs_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"):
+        monkeypatch.delenv(name, raising=False)
+    callers: list[tuple[str, str | None]] = []
+
+    async def capture_caller(
+        args: argparse.Namespace,
+        codex_command: Callable[[], Sequence[str]],
+        state: Path,
+        config: Path,
+        *,
+        caller: str | None,
+        environment: Mapping[str, str],
+    ) -> int:
+        callers.append((args.operation, caller))
+        return 0
+
+    monkeypatch.setattr(runner, "workflow", capture_caller)
+    run = ["workflow", "run", "item", "--task", "Do it", "--lane", "L1"]
+    run += ["--reason", "Consequential.", "--check", "true"]
+    assert main(run) == 0
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", FIRST)
+    assert main(run) == 0
+    # Other operations read no session markers, even contradictory ones.
+    monkeypatch.setenv("CODEX_THREAD_ID", SECOND)
+    assert main(["workflow", "status", "item"]) == 0
+    assert callers == [("run", None), ("run", FIRST), ("status", None)]

@@ -27,7 +27,11 @@ from tjentic.workflows.lanes import (
     record_offer,
     select,
 )
-from tjentic.workflows.ownership import owned_items_named, require_session_id
+from tjentic.workflows.ownership import (
+    OWN_ITEM_SUCCESSOR,
+    owned_items_named,
+    require_session_id,
+)
 from tjentic.workflows.runner import bind, bind_worktree
 from tjentic.workflows.store import (
     claim,
@@ -38,12 +42,6 @@ from tjentic.workflows.store import (
     latest_check,
 )
 
-OWN_ITEM = (
-    "This session already owns {name}, so its work stays here: use a subagent for "
-    "a part that needs a fresh context. Hand it to another session only when this "
-    "session's context is spent, with --successor; this session then stops working "
-    "on it."
-)
 SHELL_MOVE = (
     "Session {thread} owns {name}. Run this handoff from that session, or pass "
     "--successor to take {name} from it."
@@ -66,18 +64,16 @@ def refuse_owned_work(
     A session may hand off only the exact item it owns, as a successor, or rerun its
     own unanswered offer. A shell may move an item a session owns only as a successor.
     """
-    if caller is None:
-        if existing is not None and existing["thread"] and not args.successor:
-            raise TjenticError(
-                SHELL_MOVE.format(thread=existing["thread"], name=existing["name"])
-            )
-        return
-    for owned in owned_items_named(
-        db, caller, root, [text for text in (args.item, args.next) if text]
-    ):
+    texts = [text for text in (args.item, args.next) if text]
+    for owned in owned_items_named(db, caller, root, texts):
         exact = existing is not None and existing["id"] == owned["id"]
-        if not (exact and (args.successor or offered_by(db, owned, caller))):
-            raise TjenticError(OWN_ITEM.format(name=owned["name"]))
+        if caller is None:
+            if not (exact and args.successor):
+                raise TjenticError(
+                    SHELL_MOVE.format(thread=owned["thread"], name=owned["name"])
+                )
+        elif not (exact and (args.successor or offered_by(db, owned, caller))):
+            raise TjenticError(OWN_ITEM_SUCCESSOR.format(name=owned["name"]))
 
 
 def transfer(db: sqlite3.Connection, identity: str) -> sqlite3.Row:
@@ -495,6 +491,7 @@ async def handoff(
                 existing = find_item(db, root, name)
                 refuse_owned_work(db, args, caller, root, existing)
                 if existing is None:
+                    # Cancelling this offer leaves the item nobody's work.
                     if caller and host is Host.CODEX:
                         existing = await bind(
                             db,
@@ -519,6 +516,11 @@ async def handoff(
                             directory,
                             thread=caller or "",
                             host=host,
+                        )
+                    with db:
+                        db.execute(
+                            "INSERT OR IGNORE INTO offer_items VALUES(?)",
+                            (existing["id"],),
                         )
                 elif host != existing["host"]:
                     raise TjenticError("This item belongs to a different provider.")

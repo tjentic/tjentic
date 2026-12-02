@@ -6,9 +6,37 @@ from pathlib import Path
 
 from tjentic.errors import TjenticError
 from tjentic.hosts.host import Host
-from tjentic.tracker import Reference, github_repositories, named_references, references
+from tjentic.references import (
+    Reference,
+    find_references,
+    is_reference,
+    mentions_reference,
+)
+from tjentic.tracker import github_repositories
 
+OWN_ITEM = (
+    "This session already owns {name}, so its work stays here: use a subagent for "
+    "a part that needs a fresh context."
+)
+OWN_ITEM_SUCCESSOR = (
+    OWN_ITEM
+    + " Hand it to another session only when this session's context is spent, with "
+    "--successor; this session then stops working on it."
+)
 MISSING_SESSION = "Run {command} from the session itself; its session ID is missing."
+
+# A live item with a thread. A closed item, whose pull request merged, is finished.
+# An item that a handoff created for a task and whose offer was cancelled never became
+# anyone's work.
+_OWNED = """
+SELECT * FROM items WHERE (thread=?1 OR (?1 IS NULL AND thread!=''))
+AND phase!='closed'
+AND NOT (
+    id IN (SELECT item FROM offer_items)
+    AND (SELECT state FROM transfers WHERE item=items.id ORDER BY rowid DESC LIMIT 1)
+        = 'cancelled'
+)
+"""
 
 
 def require_session_id(
@@ -24,29 +52,29 @@ def require_session_id(
 
 
 def owned_items_named(
-    db: sqlite3.Connection, caller: str, root: Path, texts: Sequence[str]
+    db: sqlite3.Connection, thread: str | None, root: Path, texts: Sequence[str]
 ) -> list[sqlite3.Row]:
-    """The items `caller` owns, in any worktree, that `texts` refer to.
+    """The live items that `thread` owns, in any worktree, that `texts` refer to.
 
-    A text refers to an item by its exact name in this worktree, or by any spelling of
-    the tracker reference that is the item's name: the full URL, `OWNER/REPO#N`, or
-    `#N` for the repository the item's own worktree selects. A text may name a
-    reference among other words.
+    With no `thread`, any session's items. A text refers to an item by its exact name
+    in this worktree, or by any spelling `tjentic.references` matches of the
+    reference that is the item's name, resolving `#N` against the repositories each
+    worktree's own tracker selects. A text may name a reference among other words.
     """
-    repositories = github_repositories(root)
     mentioned: set[Reference] = set()
-    for text in texts:
-        mentioned |= references(text, repositories)
+    if any(mentions_reference(text) for text in texts):
+        repositories = github_repositories(root)
+        for text in texts:
+            mentioned |= find_references(text, repositories)
     owned = []
-    rows: list[sqlite3.Row] = db.execute(
-        "SELECT * FROM items WHERE thread=?", (caller,)
-    ).fetchall()
+    rows: list[sqlite3.Row] = db.execute(_OWNED, (thread,)).fetchall()
     for row in rows:
-        spellings = named_references(
-            row["name"], github_repositories(Path(row["worktree"]))
+        name: str = row["name"]
+        spellings = (
+            find_references(name, github_repositories(Path(row["worktree"])))
+            if is_reference(name)
+            else set()
         )
-        if (row["worktree"] == str(root) and row["name"] in texts) or (
-            mentioned & spellings
-        ):
+        if (row["worktree"] == str(root) and name in texts) or mentioned & spellings:
             owned.append(row)
     return owned

@@ -1,13 +1,12 @@
 """Create tracker items once through the installed listener."""
 
-import re
 import subprocess
 import tomllib
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from pathlib import Path
-from typing import NamedTuple
 
 from tjentic.errors import TjenticError
+from tjentic.references import Repository
 from tjentic.watch.native import Watch
 
 _PROPERTIES: dict[str, object] = {
@@ -121,31 +120,6 @@ def create(watch: Watch, directory: Path, request: Mapping[str, object]) -> str:
     return result.stdout.decode("utf-8").strip()
 
 
-class Repository(NamedTuple):
-    """A GitHub repository, in lower case because GitHub ignores case in names."""
-
-    owner: str
-    name: str
-
-
-class Reference(NamedTuple):
-    """One GitHub issue or pull request, which share a number sequence."""
-
-    repository: Repository
-    number: int
-
-
-_REFERENCE = re.compile(
-    r"""
-    https?://github\.com/(?P<url_owner>[\w.-]+)/(?P<url_name>[\w.-]+)
-        /(?:issues|pull)/(?P<url_number>\d+)\b
-    |
-    (?<![\w/.-])(?:(?P<owner>[\w.-]+)/)?(?P<name>[\w.-]+)?\#(?P<number>\d+)\b
-    """,
-    re.VERBOSE,
-)
-
-
 def github_repositories(root: Path) -> tuple[Repository, ...]:
     """The GitHub repositories a worktree's `.tjentic/tracker.toml` selects."""
     file = root / ".tjentic" / "tracker.toml"
@@ -155,45 +129,11 @@ def github_repositories(root: Path) -> tuple[Repository, ...]:
         return ()
     except (OSError, tomllib.TOMLDecodeError) as error:
         raise TjenticError(f"Cannot read {file}: {error}") from error
+    trackers = document.get("trackers")
     selected = []
-    for entry in document.get("trackers", {}).values():
-        if entry.get("provider") == "github":
+    for entry in trackers.values() if isinstance(trackers, dict) else ():
+        if isinstance(entry, dict) and entry.get("provider") == "github":
             owner, _, name = str(entry.get("repository", "")).partition("/")
             if owner and name:
                 selected.append(Repository(owner.lower(), name.lower()))
     return tuple(selected)
-
-
-def references(text: str, repositories: Sequence[Repository]) -> set[Reference]:
-    """Every GitHub issue or pull request that `text` names, in any spelling.
-
-    A full URL and `OWNER/REPO#N` name their repository. `#N` and `REPO#N` name
-    each of `repositories` that fits, so they refer to the project's own tracker.
-    """
-    found: set[Reference] = set()
-    for match in _REFERENCE.finditer(text):
-        if match["url_number"]:
-            number = int(match["url_number"])
-            named = [Repository(match["url_owner"].lower(), match["url_name"].lower())]
-        else:
-            number = int(match["number"])
-            if match["owner"] and match["name"]:
-                named = [Repository(match["owner"].lower(), match["name"].lower())]
-            else:
-                # A bare `#N`, or a `REPO#N` that no selected repository fits, may
-                # still be a spelling of the project's own issue, so it is not skipped.
-                short = (match["name"] or "").lower()
-                named = [
-                    repository
-                    for repository in repositories
-                    if repository.name == short
-                ] or list(repositories)
-        found.update(Reference(repository, number) for repository in named)
-    return found
-
-
-def named_references(name: str, repositories: Sequence[Repository]) -> set[Reference]:
-    """The references that `name` is, empty when it is any other text."""
-    if _REFERENCE.fullmatch(name.strip()) is None:
-        return set()
-    return references(name, repositories)

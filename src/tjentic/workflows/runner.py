@@ -18,13 +18,12 @@ from tjentic.workflows.lanes import (
     recorded,
     select,
 )
-from tjentic.workflows.ownership import owned_items_named, require_session_id
-from tjentic.workflows.store import claim_item, database, find_item, item, latest_check
-
-OWN_ITEM = (
-    "This session already owns {name}, so its work stays here: use a subagent for "
-    "a part that needs a fresh context."
+from tjentic.workflows.ownership import (
+    OWN_ITEM,
+    owned_items_named,
+    require_session_id,
 )
+from tjentic.workflows.store import claim_item, database, find_item, item, latest_check
 
 
 async def bind(

@@ -9,7 +9,7 @@ use crate::domain::id::Id;
 #[derive(Debug, Error)]
 pub enum RecordError {
     /// The store could not write it.
-    #[error("the report store is unavailable")]
+    #[error("cannot record the report")]
     Unavailable(#[source] Box<dyn Error + Send + Sync>),
 }
 
@@ -17,7 +17,7 @@ pub enum RecordError {
 #[derive(Debug, Error)]
 pub enum ListError {
     /// The store could not read them back, or holds one it cannot read.
-    #[error("the report store is unavailable")]
+    #[error("cannot read the reports")]
     Unavailable(#[source] Box<dyn Error + Send + Sync>),
 }
 

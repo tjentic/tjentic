@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed 1 Dec 2026, for Tommy's approval. One decision needs his choice: [D4](#4-decisions), going offline. |
+| Status | Accepted by Tommy, 2 Dec 2026, with [D4](#4-decisions) decided: refuse while the source can't be reached |
 | Item | [#61](https://github.com/tjentic/tjentic/issues/61) |
 | Behaviour approved | Tommy, 1 Dec 2026: an installed `tj` that is behind updates itself first, and refuses to start, saying why, when it can't ([plan](../plans/migration/PLAN.md#core-rebuild)) |
 | Scope | The Python launcher in `src/tjentic`, which starts every session until [step 8](core.md#68-step-8-cutover-to-one-tj) of the core, and the PR listener's `serve` loop |
@@ -89,7 +89,7 @@ Only the update writes the request. A program file replaced any other way, such 
 | D1. What "behind" means | Decided | The commit in the install's record differs from the commit its recorded branch or tag names now |
 | D2. Where the latest commit is read | Decided | `git ls-remote` at the recorded URL |
 | D3. Installs that don't follow a branch | Decided | A checkout run in place starts silently. A folder, wheel or pinned install starts with a notice. |
-| D4. When the source can't be reached | **Undecided: Tommy chooses.** Your approved behaviour conflicts with the core design's "Offline start" case. | Recommended: refuse, as approved, and narrow step 2h's case |
+| D4. When the source can't be reached | Decided (Tommy, 2 Dec 2026) | Refuse, as approved, and narrow step 2h's "Offline start" case |
 | D5. How the update runs | Decided | `uv tool upgrade --reinstall-package tjentic tjentic`, with `TMPDIR` and `CARGO_TARGET_DIR` under the cache folder |
 | D6. How long a build may take | Decided | No cut-off. `tj` says how long it usually takes, and Ctrl-C stops it. |
 | D7. The database copy | Decided | A checked copy before uv runs, named for its time and the build that wrote the data. Three are kept. |
@@ -146,13 +146,13 @@ Refusing a folder install was rejected: [contributors test an installed build](.
 </details>
 
 <details>
-<summary>D4. When the source can't be reached: your choice</summary>
+<summary>D4. When the source can't be reached</summary>
 
-The conflict: #61's acceptance, which you approved, says `tj` refuses when it is offline. The [core design](core.md#step-2h-http-on-tokio-the-marketplace-at-launch-and-plugin-revisions)'s step 2h, also approved, has an "Offline start" case: with GitHub unreachable, a session starts on the marketplace commit TJ last read. With this check in front, that case can't pass.
+Tommy chose to refuse on 2 Dec 2026. The conflict it settles: #61's acceptance, which he approved, says `tj` refuses when it is offline. The [core design](core.md#step-2h-http-on-tokio-the-marketplace-at-launch-and-plugin-revisions)'s step 2h, also approved, has an "Offline start" case: with GitHub unreachable, a session starts on the marketplace commit TJ last read. With this check in front, that case can't pass.
 
 | Option | What happens offline | Trade-off |
 | --- | --- | --- |
-| **Refuse, and narrow step 2h's case (recommended)** | Nothing starts until GitHub answers. Step 2h's case becomes: the marketplace read fails while `tj`'s own check passed, for example when GitHub's API is down but Git isn't. | Simple, and no stale build ever starts. Work here runs through pull requests, which need GitHub anyway. You lose sessions during a GitHub outage. |
+| **Refuse, and narrow step 2h's case (chosen)** | Nothing starts until GitHub answers. Step 2h's case becomes: the marketplace read fails while `tj`'s own check passed, for example when GitHub's API is down but Git isn't. | Simple, and no stale build ever starts. Work here runs through pull requests, which need GitHub anyway. You lose sessions during a GitHub outage. |
 | Start a build a check found current recently | `tj` records each check that found its build current. Offline, it starts that build, with a notice, if the record is under 12 hours old. Step 2h's case stays as written. | Sessions keep working through a short outage. A build up to 12 hours stale can start, and there's one more state file. |
 | Start with a warning | Any build starts offline | A stale build starts, which is the failure this change exists to stop. Not offered. |
 
@@ -279,7 +279,7 @@ Who reads a refusal depends on where the command ran, which `Host.current` tells
 | Behind, updating | `tj: this build (f2cfe3e) is behind main at https://github.com/tjentic/tjentic.git (8ec272b). Updating before tj claude starts; this usually takes about 30 seconds, up to 3 minutes for a first build.` |
 | Updated | `tj: updated to 8ec272b. Starting tj claude.` |
 | Waiting for another `tj` | `tj: another tj is updating this install. Waiting for it to finish.` |
-| The source can't be reached (if D4 stays "refuse") | `tj: can't tell whether this build (f2cfe3e) is current: git ls-remote https://github.com/tjentic/tjentic.git failed: <git's message>. Nothing started, because an old build must not run. Check the network, then run tj claude again.` |
+| The source can't be reached | `tj: can't tell whether this build (f2cfe3e) is current: git ls-remote https://github.com/tjentic/tjentic.git failed: <git's message>. Nothing started, because an old build must not run. Check the network, then run tj claude again.` |
 | The branch is gone | `tj: https://github.com/tjentic/tjentic.git has no branch or tag named main, which this build follows. Nothing started. Install tj again from a branch that exists.` |
 | `git` or `uv` missing | `tj: can't update this build (f2cfe3e) to 8ec272b: uv isn't on PATH. Nothing started.` |
 | The build failed | `tj: the update from f2cfe3e to 8ec272b failed: uv exited with status 2; its output is above. f2cfe3e is still installed, and nothing started. Run tj claude again once the cause is fixed, or keep this build with: uv tool install --force 'git+https://github.com/tjentic/tjentic.git@f2cfe3e…'` (the full commit; at a plain shell only) |
@@ -332,7 +332,7 @@ The tests mirror the modules: `tests/update/test_installation.py`, `test_git.py`
 | --- | --- | --- |
 | Behind, updates, then starts | With the install at A and the source's `main` at B, `tj claude` runs `uv tool upgrade --reinstall-package tjentic tjentic` once, from the scratch cache. `TMPDIR` and `CARGO_TARGET_DIR` are under the scratch cache, and `UV_TOOL_DIR` names the install. The process is replaced by the install's `tj claude` with the same arguments, and the stand-in client never ran. | `test_check.py::test_behind_install_updates_before_the_session` |
 | Current, starts at once | With the install at B, uv never runs and the command goes on | `test_check.py::test_current_install_starts_without_updating` |
-| Offline | With the source missing, the command refuses with the "can't tell" message and status 1, and neither uv nor the client runs (as D4 is decided) | `test_check.py::test_unreachable_source_refuses` |
+| Offline | With the source missing, the command refuses with the "can't tell" message and status 1, and neither uv nor the client runs | `test_check.py::test_unreachable_source_refuses` |
 | Build fails | With uv failing, the command refuses naming both commits, uv's status and the pinned install. Nothing starts, and the install is still at A. | `test_check.py::test_failed_build_refuses` |
 | uv changed nothing | With uv exiting 0 and leaving A, the command refuses | `test_check.py::test_unchanged_install_refuses` |
 | Copy before the update | When uv runs, a `.bak` named for the passed-in time and A already exists with the database's rows and `user_version`. After a fourth update, only the three newest remain, and a `.v3.bak` is untouched. | `test_store.py::test_database_is_copied_before_an_update` |
@@ -378,7 +378,6 @@ Given up on rollback: anything written to the database after the copy, such as n
 
 ## 9. Open questions
 
-- [ ] [D4](#4-decisions): refuse while GitHub is unreachable and narrow step 2h's "Offline start" case, or start a build checked within the last 12 hours? Recommendation: refuse. (owner: Tommy)
 - [ ] Can uv replace a running `tj` on Windows, for example by renaming the running files? If a native Windows check shows it can, Windows updates itself too. (owner: whoever builds the Windows native rig for [step 8](core.md#68-step-8-cutover-to-one-tj))
 - [ ] Should the end-to-end case run as a native CI job? It costs two builds per run, about 4 minutes. (owner: Tommy)
 - [ ] Should CI publish a wheel for each commit on `main`, so an update takes seconds instead of a build? (owner: Tommy, after step 8)
@@ -389,9 +388,9 @@ Given up on rollback: anything written to the database after the copy, such as n
 
 | Step | Pull request | State |
 | --- | --- | --- |
-| This design | This page's pull request, `Refs #61` | Proposed; waits for Tommy, including D4 |
-| The check, the copy, the hand-over, the scripts' refusal, the install guide and the tests in [section 7](#7-the-tests) | One pull request, `Closes #61` | Not started; waits for this design to be accepted |
-| If D4 stays "refuse": narrow step 2h's "Offline start" case in the [core design](core.md#step-2h-http-on-tokio-the-marketplace-at-launch-and-plugin-revisions) | The build's pull request | Waits for Tommy's choice |
+| This design | [#138](https://github.com/tjentic/tjentic/pull/138), `Refs #61` | Accepted 2 Dec 2026 |
+| The check, the copy, the hand-over, the scripts' refusal, the install guide and the tests in [section 7](#7-the-tests) | One pull request, `Closes #61` | In progress |
+| Narrow step 2h's "Offline start" case in the [core design](core.md#step-2h-http-on-tokio-the-marketplace-at-launch-and-plugin-revisions) | The build's pull request | In progress |
 | The first install of a build with the check | None: step 2 of [running it](#8-running-it) | Waits for #42 |
 
 ---
@@ -440,13 +439,14 @@ The [Rust design checklist](https://github.com/tjentic/rust-standards/blob/263f0
 
 ## 12. Status and change log
 
-Status: proposed, 1 Dec 2026. D4 waits for Tommy's choice.
+Status: accepted by Tommy, 2 Dec 2026.
 
 <details>
 <summary>Change log</summary>
 
 | Date | Change |
 | --- | --- |
+| 2 Dec 2026 | Accepted by Tommy, with D4 decided: refuse while the source can't be reached |
 | 1 Dec 2026 | Proposed |
 | 1 Dec 2026 | Revised after the review's third pass: the update always writes the hand-over request instead of testing the listener's lock, which could make a starting `serve` exit; rollback patterns can't match their own shell; `take_request` instead of a side-effecting `is_requested`; the scratch-state limit of the hand-over is listed; `GIT_SSH` is respected. |
 | 1 Dec 2026 | Revised after the review's second pass: the PR listener hands over only when the update asks, so a development build installed by hand can't restart it against real data; inside a session, a refusal tells the agent to report it instead of naming workarounds; D5 states the remaining PyPI exposure accurately and why build constraints don't fit; SSH batch mode only when no SSH command is set, and the same for uv; rollback says how to stop the listener; a delivery row for narrowing step 2h. |

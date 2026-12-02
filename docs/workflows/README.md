@@ -84,7 +84,7 @@ need a fresh context. TJ refuses a session's handoff in these cases:
 
   Prose such as "issue 150" isn't matched. A merged pull request's closeout
   closes its item, which is then no longer owned. A new task whose offers were
-  all cancelled or declined, with none accepted, isn't owned either: it never
+  all cancelled, with none accepted, isn't owned either: it never
   became anyone's work. Once a recipient has accepted it, cancelling a later
   offer leaves it owned.
 - The command runs inside a Claude session but its session ID is missing, as

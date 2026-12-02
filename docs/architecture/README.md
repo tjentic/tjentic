@@ -96,7 +96,7 @@ The crate is `tj-listener`, built into the Python wheel by `setuptools-rust` and
 | `domain::item`, `tracker` | Creating a tracker item once across lost replies, restarts and concurrent callers, and provider-scoped item references |
 | `domain::client`, `lane` | The two clients, their model families and efforts, and the lanes that map onto them |
 | `domain::plugin`, `standards` | Plugin names, a project's selection, the marketplace's pins, and the convention text built from a plugin revision |
-| `sqlite` | The database: its migrations, waits, receipts, sessions and item requests, and the one-time import of TJ Agents' Agent Store |
+| `sqlite` | The database: its migrations, waits, receipts, sessions and item requests |
 | `github`, `azure` | GitHub Issues and closing pull requests through `gh`, and Azure Boards through its REST API, with the servers the user approved |
 | `history` | Claude's and Codex's saved conversations |
 | `project`, `project::selection` | `.tjentic/tracker.toml`, and the plugins selected by both clients' settings and the personal layer |

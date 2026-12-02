@@ -1,7 +1,5 @@
 //! `SQLite` persistence for linked PR waits and their delivery receipts.
 
-/// One-time import of TJ Agents' Agent Store database.
-pub mod agent_store;
 /// Requests to create tracker items.
 pub mod items;
 mod rows;
@@ -16,7 +14,6 @@ use std::{
     error::Error,
     fs,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
 
@@ -59,7 +56,8 @@ const FIRST: &str = include_str!("schema.sql");
 const DELIVERY: &str = include_str!("sqlite/002-delivery.sql");
 const SESSIONS: &str = include_str!("sqlite/003-sessions.sql");
 const ITEMS: &str = include_str!("sqlite/004-items.sql");
-const VERSION: i64 = 4;
+const LAUNCH_ORIGIN: &str = include_str!("sqlite/005-launch-origin.sql");
+const VERSION: i64 = 5;
 
 /// How long a connection waits for another connection's lock before failing.
 const BUSY: Duration = Duration::from_secs(10);
@@ -67,9 +65,6 @@ const BUSY: Duration = Duration::from_secs(10);
 /// Characters a path keeps percent-encoded in an `SQLite` URI: those that end its path or start
 /// an escape, and controls.
 const URI_PATH: &AsciiSet = &CONTROLS.add(b'%').add(b'?').add(b'#');
-
-/// Numbers in-memory snapshots, whose database names are shared across the process.
-static SNAPSHOTS: AtomicU64 = AtomicU64::new(0);
 
 #[declare_sql_function]
 extern "SQL" {
@@ -320,31 +315,6 @@ fn open_connection(uri: &str) -> Result<SqliteConnection, StorageError> {
 /// Connections to a workflow database.
 #[ext(SqliteConnectionExt)]
 impl SqliteConnection {
-    /// A private, writable in-memory database holding one committed snapshot of this one, which
-    /// is only read.
-    ///
-    /// `SQLite`'s `memdb` file system shares a database named with a leading slash between the
-    /// process's connections and frees it with the last one, so the copy's connection opens
-    /// before `VACUUM INTO` fills it. Unlike deserialising a serialised copy, this also copies a
-    /// database in WAL mode, and leaves the copy writable.
-    fn copy(&mut self) -> Result<SqliteConnection, StorageError> {
-        let uri = format!(
-            "file:/snapshot-{}?vfs=memdb",
-            SNAPSHOTS.fetch_add(1, Ordering::Relaxed)
-        );
-        let copy = open_connection(&uri)?;
-        self.vacuum_into(None, &uri)?;
-        Ok(copy)
-    }
-
-    /// Treat the database as another program's file: refuse writes that could corrupt it, and let
-    /// its views and triggers call only functions that are harmless whatever their arguments.
-    fn distrust(&mut self) -> Result<(), StorageError> {
-        self.set_defensive(true)?;
-        self.set_trusted_schema(false)?;
-        Ok(())
-    }
-
     /// Run `operation` in a write transaction, reserved before it reads so that nothing it reads
     /// can change before it commits. The transaction commits only when `operation` succeeds;
     /// `failed` reports the database's own failure to begin, commit or roll it back.
@@ -495,8 +465,7 @@ impl DatabaseFile {
 /// Owns the connection and its short workflow and outbox transactions.
 pub struct Store {
     connection: SqliteConnection,
-    /// The database file, or `None` for an in-memory snapshot.
-    file: Option<DatabaseFile>,
+    file: DatabaseFile,
 }
 
 impl Store {
@@ -506,27 +475,25 @@ impl Store {
     }
 
     /// Upgrade the schema to this build's version in one write transaction, first copying the
-    /// database file, if any, when it holds an older schema.
+    /// database file when it holds an older schema.
     fn migrate(&mut self) -> Result<(), OpenError> {
-        let file = self.file.as_ref();
+        let file = &self.file;
         // Retain the preview's rollback journal; do not change journal mode under another client.
         self.connection.write(|e| OpenError::Storage(e.into()), |tx| {
             let version: i64 = UserVersion::get(None, tx).map_err(StorageError::from)?;
-            if let Some(file) = file {
-                // The write reservation keeps older clients from changing data between copy and
-                // upgrade.
-                let needs_backup = match version {
-                    // Both fresh databases and the original Python workflow schema report version
-                    // zero.
-                    0 => select(sql::<Bool>("EXISTS(SELECT 1 FROM sqlite_schema)"))
-                        .get_result(tx)
-                        .map_err(StorageError::from)?,
-                    1..VERSION => true,
-                    _ => false,
-                };
-                if needs_backup {
-                    file.preserve(version)?;
-                }
+            // The write reservation keeps older clients from changing data between copy and
+            // upgrade.
+            let needs_backup = match version {
+                // Both fresh databases and the original Python workflow schema report version
+                // zero.
+                0 => select(sql::<Bool>("EXISTS(SELECT 1 FROM sqlite_schema)"))
+                    .get_result(tx)
+                    .map_err(StorageError::from)?,
+                1..VERSION => true,
+                _ => false,
+            };
+            if needs_backup {
+                file.preserve(version)?;
             }
             match version {
                 0 => {
@@ -557,6 +524,9 @@ impl Store {
             if version < 4 {
                 tx.batch_execute(ITEMS).map_err(StorageError::from)?;
             }
+            if version < 5 {
+                tx.batch_execute(LAUNCH_ORIGIN).map_err(StorageError::from)?;
+            }
             if version < VERSION {
                 UserVersion::set(VERSION, None, tx).map_err(StorageError::from)?;
             }
@@ -573,7 +543,7 @@ impl Store {
         let file = DatabaseFile::new(state);
         let mut store = Self {
             connection: file.0.connect()?,
-            file: Some(file),
+            file,
         };
         let found = store.version()?;
         if found > VERSION {
@@ -590,25 +560,6 @@ impl Store {
             lock.lock().map_err(OpenError::Lock)?;
             store.migrate()?;
         }
-        Ok(store)
-    }
-
-    /// A migrated in-memory copy of the workflow database, leaving the file untouched.
-    pub fn snapshot(state: &Path) -> Result<Self, OpenError> {
-        let file = DatabaseFile::new(state);
-        let mut store = Self {
-            connection: if file.0.is_file() {
-                file.0.read_only()?.copy()?
-            } else {
-                open_connection(":memory:")?
-            },
-            file: None,
-        };
-        let found = store.version()?;
-        if found > VERSION {
-            return Err(OpenError::Version(found));
-        }
-        store.migrate()?;
         Ok(store)
     }
 

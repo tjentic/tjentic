@@ -207,20 +207,17 @@ impl Store {
 }
 
 impl Requests for Store {
-    type Guard = Option<File>;
+    type Guard = File;
 
     fn exclusive(&self) -> Result<Self::Guard, StoreError> {
-        let Some(file) = &self.file else {
-            return Ok(None);
-        };
         let lock = OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
-            .open(file.beside(".items.lock"))
+            .open(self.file.beside(".items.lock"))
             .map_err(StoreError::new)?;
         lock.lock().map_err(StoreError::new)?;
-        Ok(Some(lock))
+        Ok(lock)
     }
 
     fn request(&mut self, id: TypedUuid<Request>) -> Result<Option<Request>, StoreError> {

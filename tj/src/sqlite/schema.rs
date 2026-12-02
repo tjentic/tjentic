@@ -98,7 +98,6 @@ diesel::table! {
         ended_at -> Nullable<Text>,
         end_reason -> Nullable<Text>,
         open -> Bool,
-        origin -> Text,
     }
 }
 

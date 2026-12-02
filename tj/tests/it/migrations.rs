@@ -1,12 +1,15 @@
-use super::{ISSUE, MERGE, PR, SHA, THREAD, open, read_only, sql};
+use super::{ISSUE, MERGE, NEXT, PR, SHA, THREAD, open, read_only, sql};
 use diesel::{
-    RunQueryDsl,
+    Connection, RunQueryDsl,
     connection::SimpleConnection,
     dsl, sql_query,
     sql_types::{BigInt, Bool, Text},
     sqlite::SqliteConnection,
 };
-use std::{path::Path, process::Command, thread};
+use std::{fs, path::Path, process::Command, thread};
+
+/// The schema version this build migrates to.
+const CURRENT: i64 = 5;
 
 // Existing previews used the original migration; the upgrade must preserve those rows.
 fn version_one(root: &Path) -> SqliteConnection {
@@ -76,7 +79,7 @@ fn an_unversioned_workflow_database_can_be_restored_after_concurrent_first_use()
         assert!(a.join().unwrap().status.success());
         assert!(b.join().unwrap().status.success());
     });
-    assert_eq!(version(&mut db), 4);
+    assert_eq!(version(&mut db), CURRENT);
     let mut saved = read_only(&root.join("workflows.sqlite3.v0.bak"));
     assert_eq!(version(&mut saved), 0);
     assert_eq!(
@@ -135,7 +138,7 @@ fn simultaneous_upgrade_preserves_v1_bindings_and_quarantines_an_unknown_deliver
         assert!(a.join().unwrap().status.success());
         assert!(b.join().unwrap().status.success());
     });
-    assert_eq!(version(&mut db), 4);
+    assert_eq!(version(&mut db), CURRENT);
     let saved: (String, String, String, String) = dsl::sql::<(Text, Text, Text, Text)>("SELECT i.name,w.thread,d.delivery,d.reason FROM items i JOIN pr_waits w ON w.item=i.id JOIN pr_decisions d ON d.item=w.item")
         .get_result(&mut db)
         .unwrap();
@@ -182,7 +185,7 @@ fn failed_upgrade_does_not_modify_v1_data_or_advance_its_version() {
     db.batch_execute("DROP TRIGGER simulate_disk_failure;")
         .unwrap();
     assert!(init(root).status.success());
-    assert_eq!(version(&mut db), 4);
+    assert_eq!(version(&mut db), CURRENT);
 }
 
 #[test]
@@ -357,7 +360,7 @@ fn the_item_request_upgrade_keeps_sessions_links_and_a_schema_three_copy() {
     let mut db = version_three(root);
     let before = sessions_and_links(&mut db);
     assert!(init(root).status.success());
-    assert_eq!(version(&mut db), 4);
+    assert_eq!(version(&mut db), CURRENT);
     assert!(has_item_requests(&mut db));
     assert_eq!(sessions_and_links(&mut db), before);
     let mut copy = open(&root.join("workflows.sqlite3.v3.bak"));
@@ -380,6 +383,248 @@ fn a_failed_item_request_upgrade_leaves_schema_three() {
     assert_eq!(sessions_and_links(&mut db), before);
     db.batch_execute("DROP TABLE item_requests;").unwrap();
     assert!(init(root).status.success());
-    assert_eq!(version(&mut db), 4);
+    assert_eq!(version(&mut db), CURRENT);
     assert!(has_item_requests(&mut db));
+}
+
+/// A workflow database at schema 2 holding a workflow item and its listener receipts.
+fn version_two(root: &Path) -> SqliteConnection {
+    fs::create_dir_all(root).unwrap();
+    let mut db = sql(root);
+    db.batch_execute(include_str!("../../../src/tjentic/workflows/schema.sql"))
+        .unwrap();
+    db.batch_execute(include_str!("../../src/schema.sql"))
+        .unwrap();
+    db.batch_execute(include_str!("../../src/sqlite/002-delivery.sql"))
+        .unwrap();
+    db.batch_execute("PRAGMA user_version=2").unwrap();
+    sql_query("INSERT INTO items(id,name,thread,directory,worktree,git_dir,command,phase,host) VALUES('one','existing',?1,'/w','/w','/w/.git','[]','assigned','codex')")
+        .bind::<Text, _>(THREAD)
+        .execute(&mut db)
+        .unwrap();
+    sql_query("INSERT INTO pr_waits(item,issue,pr,revision,host,profile,thread) VALUES('one',?,?,?,'codex','/p',?)")
+        .bind::<Text, _>(ISSUE)
+        .bind::<Text, _>(PR)
+        .bind::<Text, _>(SHA)
+        .bind::<Text, _>(THREAD)
+        .execute(&mut db)
+        .unwrap();
+    sql_query("INSERT INTO pr_decisions(item,pr,revision,host,profile,thread,generation,kind,reason,delivery) VALUES('one',?,?,'codex','/p',?,1,'review','checks failed','delivered')")
+        .bind::<Text, _>(PR)
+        .bind::<Text, _>(SHA)
+        .bind::<Text, _>(THREAD)
+        .execute(&mut db)
+        .unwrap();
+    db
+}
+
+fn receipts(db: &mut SqliteConnection) -> Vec<String> {
+    dsl::sql::<Text>("SELECT item||':'||kind||':'||delivery||':'||reason FROM pr_decisions UNION ALL SELECT name||':'||phase FROM items")
+        .load(db)
+        .unwrap()
+}
+
+#[test]
+fn a_failed_session_schema_upgrade_leaves_version_two_and_its_receipts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut db = version_two(root);
+    let before = receipts(&mut db);
+    // A table in the way makes the version 3 migration fail part-way.
+    db.batch_execute("CREATE TABLE worktree_claims(path TEXT);")
+        .unwrap();
+    assert!(!init(root).status.success());
+    assert_eq!(version(&mut db), 2);
+    let added: i64 = dsl::sql::<BigInt>("SELECT count(*) FROM sqlite_master WHERE name IN ('sessions','launches','tracker_references')")
+        .get_result(&mut db)
+        .unwrap();
+    assert_eq!(added, 0);
+    assert_eq!(receipts(&mut db), before);
+    db.batch_execute("DROP TABLE worktree_claims;").unwrap();
+    assert!(init(root).status.success());
+    assert_eq!(receipts(&mut db), before);
+    let mut saved = open(&root.join("workflows.sqlite3.v2.bak"));
+    assert_eq!(version(&mut saved), 2);
+    assert_eq!(receipts(&mut saved), before);
+    assert_eq!(version(&mut db), CURRENT);
+}
+
+#[test]
+fn concurrent_upgrades_of_a_large_database_keep_a_schema_two_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut db = version_two(root);
+    // Several megabytes make a copy slow enough for another opener to overtake it.
+    let filler = "x".repeat(4096);
+    db.transaction(|tx| {
+        for n in 0..2000 {
+            sql_query(
+                "INSERT INTO deliveries(id,thread,directory,prompt,state) VALUES(?,?,'/w',?,'done')",
+            )
+            .bind::<Text, _>(format!("filler-{n}"))
+            .bind::<Text, _>(THREAD)
+            .bind::<Text, _>(&filler)
+            .execute(tx)?;
+        }
+        diesel::QueryResult::Ok(())
+    })
+    .unwrap();
+    let before = receipts(&mut db);
+    drop(db);
+    thread::scope(|scope| {
+        let runs: Vec<_> = (0..8).map(|_| scope.spawn(|| init(root))).collect();
+        for run in runs {
+            let output = run.join().unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    });
+    let mut copy = open(&root.join("workflows.sqlite3.v2.bak"));
+    assert_eq!(version(&mut copy), 2);
+    assert_eq!(receipts(&mut copy), before);
+    assert_eq!(version(&mut sql(root)), CURRENT);
+}
+
+#[test]
+fn an_empty_copy_left_by_an_interrupted_upgrade_is_replaced() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let before = receipts(&mut version_two(root));
+    fs::write(root.join("workflows.sqlite3.v2.bak"), "").unwrap();
+    fs::write(root.join("workflows.sqlite3.v2.bak.partial"), "torn").unwrap();
+    assert!(init(root).status.success());
+    let mut copy = open(&root.join("workflows.sqlite3.v2.bak"));
+    assert_eq!(version(&mut copy), 2);
+    assert_eq!(receipts(&mut copy), before);
+    assert!(!root.join("workflows.sqlite3.v2.bak.partial").exists());
+}
+
+const ENDED: &str = "019a0000-0000-7000-8000-00000000b001";
+const BOUND: &str = "019a0000-0000-7000-8000-00000000b002";
+
+/// A workflow database at schema 4, whose launches still name their launcher in `origin`: an
+/// ended launch, and the open launch it handed its session and worktree claim to.
+fn version_four(root: &Path) -> SqliteConnection {
+    let mut db = version_three(root);
+    db.batch_execute(include_str!("../../src/sqlite/004-items.sql"))
+        .unwrap();
+    db.batch_execute("PRAGMA user_version=4").unwrap();
+    sql_query(
+        "INSERT INTO launches(launch_id,host,cwd,wrapper_pid,wrapper_started_at,created_at,
+            session,ended_at,end_reason,open,origin)
+         VALUES(?1,'codex','/w',1,'2026-11-28T12:00:00Z','2026-11-28T12:00:00Z',1,
+            '2026-11-28T13:00:00Z','closed',0,'tjentic'),
+               (?2,'codex','/w',2,'2026-11-28T14:00:00Z','2026-11-28T14:00:00Z',1,
+            NULL,NULL,1,'tjentic')",
+    )
+    .bind::<Text, _>(ENDED)
+    .bind::<Text, _>(BOUND)
+    .execute(&mut db)
+    .unwrap();
+    sql_query(
+        "INSERT INTO worktree_claims(path,session,launch_id,claimed_at) VALUES('/w',1,?1,'2026-11-28T14:00:00Z')",
+    )
+    .bind::<Text, _>(BOUND)
+    .execute(&mut db)
+    .unwrap();
+    sql_query("INSERT INTO session_resumes(session,source,destination) VALUES(1,?1,?2)")
+        .bind::<Text, _>(ENDED)
+        .bind::<Text, _>(BOUND)
+        .execute(&mut db)
+        .unwrap();
+    db
+}
+
+fn has_origin(db: &mut SqliteConnection) -> bool {
+    dsl::sql::<Bool>(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('launches') WHERE name='origin')",
+    )
+    .get_result(db)
+    .unwrap()
+}
+
+fn launch_history(db: &mut SqliteConnection) -> Vec<String> {
+    dsl::sql::<Text>(
+        "SELECT launch_id||':'||session||':'||open||':'||coalesce(end_reason,'running') FROM launches
+         UNION ALL SELECT path||':'||session||':'||launch_id FROM worktree_claims
+         UNION ALL SELECT source||'>'||destination FROM session_resumes",
+    )
+    .load(db)
+    .unwrap()
+}
+
+#[test]
+fn the_launch_origin_upgrade_keeps_launches_claims_and_resumes_and_a_schema_four_copy() {
+    use newtype_uuid::TypedUuid;
+    use tj_listener::{
+        domain::session::{ClaimOwner, Handle, LaunchState},
+        sqlite::Store,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut db = version_four(root);
+    let before = (sessions_and_links(&mut db), launch_history(&mut db));
+    assert!(init(root).status.success());
+    assert_eq!(version(&mut db), CURRENT);
+    assert!(!has_origin(&mut db));
+    assert_eq!(
+        (sessions_and_links(&mut db), launch_history(&mut db)),
+        before
+    );
+    let mut copy = open(&root.join("workflows.sqlite3.v4.bak"));
+    assert_eq!(version(&mut copy), 4);
+    assert!(has_origin(&mut copy));
+    assert_eq!(
+        (sessions_and_links(&mut copy), launch_history(&mut copy)),
+        before
+    );
+
+    // The listener reads the upgraded launches and claims as it wrote them.
+    let mut store = Store::open(root).unwrap();
+    let session = Handle::parse(&format!("codex:{THREAD}")).unwrap();
+    let bound: TypedUuid<_> = BOUND.parse().unwrap();
+    let launch = store.launch(bound).unwrap().unwrap();
+    assert_eq!(launch.session(), Some(session));
+    assert_eq!(launch.state(), &LaunchState::Open);
+    let ended = store.launch(ENDED.parse().unwrap()).unwrap().unwrap();
+    assert!(matches!(ended.state(), LaunchState::Ended { .. }));
+    let claims = store
+        .claims(&ClaimOwner {
+            session,
+            launch: Some(bound),
+        })
+        .unwrap();
+    assert_eq!(claims.len(), 1);
+    // A new launch records without the dropped column.
+    sql_query(
+        "INSERT INTO launches(launch_id,host,cwd,wrapper_pid,wrapper_started_at,created_at)
+         VALUES(?1,'claude','/w',3,'2026-11-29T12:00:00Z','2026-11-29T12:00:00Z')",
+    )
+    .bind::<Text, _>(NEXT)
+    .execute(&mut db)
+    .unwrap();
+    assert!(store.launch(NEXT.parse().unwrap()).unwrap().is_some());
+}
+
+#[test]
+fn a_failed_launch_origin_upgrade_leaves_schema_four() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut db = version_four(root);
+    let before = launch_history(&mut db);
+    // A view that reads the column keeps the version 5 migration from dropping it.
+    db.batch_execute("CREATE VIEW launch_origins AS SELECT origin FROM launches;")
+        .unwrap();
+    assert!(!init(root).status.success());
+    assert_eq!(version(&mut db), 4);
+    assert!(has_origin(&mut db));
+    assert_eq!(launch_history(&mut db), before);
+    db.batch_execute("DROP VIEW launch_origins;").unwrap();
+    assert!(init(root).status.success());
+    assert_eq!(version(&mut db), CURRENT);
+    assert!(!has_origin(&mut db));
+    assert_eq!(launch_history(&mut db), before);
 }

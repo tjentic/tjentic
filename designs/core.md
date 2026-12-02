@@ -1168,7 +1168,8 @@ Tommy's choices in the [TJ Agents move-over list](https://claude.ai/artifact/QPx
 
 | Code | Path at [`5f2ee7d`](https://github.com/tjentic/tjentic/tree/5f2ee7d6416e285e7f5cf670cd116e08dd7d2b1f) | Decision |
 | --- | --- | --- |
-| Session store, launches, claims, Agent Store import | `listener/src/sqlite*`, `listener/src/domain/session.rs` | **Kept**, moved to `tj/`; already reviewed against the standards ([store record](../plans/migration/STORE.md#standards-evidence)) |
+| Session store, launches, claims | `listener/src/sqlite*`, `listener/src/domain/session.rs` | **Kept**, moved to `tj/`; already reviewed against the standards ([store record](../plans/migration/STORE.md#standards-evidence)) |
+| Agent Store import | `listener/src/sqlite/agent_store.rs`, `tj-listener sessions import` | **Retired**: TJentic never imports TJ Agents' data ([#191](https://github.com/tjentic/tjentic/issues/191)) |
 | Recovery: transcripts, process table, worktrees | `listener/src/history/`, `processes.rs`, `workspace.rs`, `worktree.rs`, `cli/recover.rs` | **Kept** |
 | Tracker items and adapters | `listener/src/domain/item*`, `domain/tracker.rs`, `github/issues.rs`, `azure*`, `project.rs`, `cli/items.rs` | **Kept**, and reviewed against the standards when moved, which the store record says has not happened yet |
 | Pull-request waits | `listener/src/domain/wait.rs`, `forge.rs`, `owner.rs`, `github.rs`, `cli.rs` (`workflow serve`) | **Kept**; `serve` becomes `tj runtime` |

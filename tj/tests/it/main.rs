@@ -9,8 +9,6 @@ mod dispatch;
 #[cfg(test)]
 mod github;
 #[cfg(test)]
-mod import;
-#[cfg(test)]
 mod items;
 #[cfg(test)]
 mod lanes;

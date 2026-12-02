@@ -14,10 +14,10 @@ use super::ReadError;
 /// needs only when a conversion reads it.
 ///
 /// Diesel reads a value of any storage class the way `SQLite`'s `sqlite3_value_*` functions convert
-/// it: an integer reads as its decimal text and text as a number, or zero. Python, older listener
-/// builds and TJ Agents also wrote these rows, so a value of another class is invalid stored data,
-/// as the listener read it before it moved to Diesel. Holding the mismatch here lets the rest of the
-/// row be read: a scan quarantines only the record that holds it, and an import names its row.
+/// it: an integer reads as its decimal text and text as a number, or zero. Python and older
+/// listener builds also wrote these rows, so a value of another class is invalid stored data, as
+/// the listener read it before it moved to Diesel. Holding the mismatch here lets the rest of the
+/// row be read, so a scan quarantines only the record that holds it.
 pub(super) struct Stored<T>(Result<T, Mismatch>);
 
 impl<T> Stored<T> {
@@ -172,8 +172,7 @@ impl<ST, T: Class<ST>> Class<Nullable<ST>> for Option<T> {
     }
 }
 
-/// A column declared `NOT NULL` that holds NULL anyway, which a foreign database such as the
-/// Agent Store's can, reads as `None` where the row allows it.
+/// A `NOT NULL` text column read where NULL is allowed.
 impl<T: Class<Text>> Class<Text> for Option<T> {
     fn read(value: Option<SqliteValue<'_, '_, '_>>) -> Result<Self, Mismatch> {
         value.map(|value| T::read(Some(value))).transpose()

@@ -13,7 +13,7 @@
 | Session recovery | Superseded by the session store row above: `tj recover` searches Claude and Codex, and every resume runs through the managed launcher in the recorded directory. | Continue from the session store row. |
 | Contributor plugin selection across repositories | New-repo setup and the project generators use a replaceable catalog that maps project inputs to publishers. An unrelated file type and publisher can be selected without changing the engine. [Template](https://github.com/tjentic/plugin-template/pull/4) · [Python](https://github.com/tjentic/python-standards/pull/6) · [Rust](https://github.com/tjentic/rust-standards/pull/8) | Keep each consumer’s selection explicit. Exercise both a selected checkout and an unrelated control when changing a generator or publisher. The catalog moves into `tjentic/marketplace`, which pins every plugin once; see the [core rebuild](#core-rebuild). |
 
-The [handoff assessment](https://github.com/tjentic/tjentic/pull/8) and [terminal guides](https://github.com/tjentic/tjentic/pull/9) document how the managed preview assesses routine implementation and consequential design review, and how to use the installed session, handoff and recovery commands.
+The [handoff assessment](https://github.com/tjentic/tjentic/pull/8) and [terminal guides](https://github.com/tjentic/tjentic/pull/9) document how the managed preview chose a lane by assessment, which the stated lane has since replaced, and how to use the installed session, handoff and recovery commands.
 
 ### Step 2a: lanes and clients
 

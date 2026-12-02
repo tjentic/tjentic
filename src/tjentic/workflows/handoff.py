@@ -19,7 +19,13 @@ from tjentic.watch.native import Watch
 from tjentic.workflows.assignment import launch_assignment
 from tjentic.workflows.checks import verify_tree, worktree
 from tjentic.workflows.delivery import deliver_to
-from tjentic.workflows.lanes import bind_launch, record_launch, select
+from tjentic.workflows.lanes import (
+    MISSING_LANE,
+    LaneChoice,
+    bind_launch,
+    record_launch,
+    select,
+)
 from tjentic.workflows.runner import bind, bind_worktree
 from tjentic.workflows.store import (
     claim,
@@ -91,6 +97,7 @@ async def dispatch(
     config: Path,
     profile: Path | None = None,
     *,
+    choice: LaneChoice | None = None,
     environment: Mapping[str, str],
 ) -> None:
     if request["state"] != "offered":
@@ -112,14 +119,8 @@ async def dispatch(
                     UUID(request["requested_thread"]), workflow=True
                 )
             else:
-                lane = await select(
-                    db,
-                    identity,
-                    command,
-                    root,
-                    request["next_action"],
-                    config,
-                    environment=environment,
+                lane = select(
+                    db, identity, choice, root, request["next_action"], config
                 )
                 opened = await codex.create(
                     root, lane.settings.model, effort=lane.settings.effort
@@ -183,7 +184,9 @@ def record_decision(
                 f"You own only item {owner['name']} in {owner['worktree']}.\n"
                 f"Carry out this next action: {request['next_action']}\n"
                 "Report the result here. This TJ session can hand off an item with "
-                "tj handoff ITEM --next ACTION when requested."
+                "tj handoff ITEM --next ACTION --lane L1 --reason 'WHY' when "
+                "requested. Choose the lane with the agent:lanes skill; "
+                "TJ sets the model and effort."
             )
             db.execute(
                 "INSERT INTO deliveries(id,thread,directory,prompt) VALUES(?,?,?,?)",
@@ -210,20 +213,13 @@ async def open_recipient(
     terminal: Kitty,
     host: Host,
     environment: Mapping[str, str],
+    *,
+    choice: LaneChoice | None = None,
 ) -> None:
     identity = request["id"]
     row = item(db, request["item"])
     root = verify_tree(db, row)
-    lane = await select(
-        db,
-        identity,
-        command,
-        root,
-        request["next_action"],
-        config,
-        host=host,
-        environment=environment,
-    )
+    lane = select(db, identity, choice, root, request["next_action"], config, host=host)
     name = row["name"]
     assignment = (
         f"TJ handoff {identity}\nItem: {name}\nWorktree: {root}\n\n"
@@ -392,7 +388,10 @@ async def handoff(
     environment: Mapping[str, str],
 ) -> int:
     saved = args.retry or args.cancel or args.accept
+    choice = LaneChoice.stated(args.lane, args.reason)
     if not saved:
+        if choice is None:
+            raise TjenticError(MISSING_LANE)
         if host is None:
             raise TjenticError(
                 "Outside a host session, pass --host codex or --host claude."
@@ -492,6 +491,7 @@ async def handoff(
                             request,
                             config,
                             host.profile(environment),
+                            choice=choice,
                             environment=environment,
                         )
                     elif legacy_tab:
@@ -521,6 +521,7 @@ async def handoff(
                             terminal,
                             host,
                             environment,
+                            choice=choice,
                         )
                         print(
                             f"Opened the recipient tab for {name}. "

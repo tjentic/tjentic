@@ -519,7 +519,10 @@ def test_launcher_finds_its_own_provider(
     ("arguments", "diagnostic"),
     [
         (["watch", "--once"], "inside a managed native session"),
-        (["handoff", "inspect"], "--host"),
+        (
+            ["handoff", "inspect", "--lane", "L4", "--reason", "Specific scope."],
+            "--host",
+        ),
     ],
 )
 def test_session_command_without_a_host_does_not_start_the_listener(
@@ -542,6 +545,60 @@ def test_session_command_without_a_host_does_not_start_the_listener(
     assert main(arguments) == 1
     assert diagnostic in capsys.readouterr().err
     assert not state.exists()
+
+
+REFUSAL = (
+    "A delegation needs --lane L1..L6 and --reason. "
+    "Choose the lane with agent:lanes; TJ sets the model and effort."
+)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["handoff", "inspect"],
+        ["handoff", "inspect", "--lane", "L4"],
+        ["handoff", "inspect", "--reason", "Specific scope."],
+        ["handoff", "inspect", "--lane", "L4", "--reason", "  "],
+        ["handoff", "widget", "--next", "Review", "--to", FIRST],
+        ["workflow", "run", "widget", "--task", "Fix it", "--check", "true"],
+        [
+            "workflow",
+            "run",
+            "widget",
+            "--task",
+            "Fix it",
+            "--lane",
+            "L4",
+            "--check",
+            "true",
+        ],
+    ],
+)
+def test_a_command_that_launches_a_session_refuses_a_delegation_with_no_lane(
+    arguments: list[str],
+    private_state: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit, match="2"):
+        main(arguments)
+    assert REFUSAL in capsys.readouterr().err
+    assert not (private_state / "xdg_state_home").exists()
+
+
+# asyncio uses a local socket pair to wake its event loop.
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.parametrize("flag", ["--retry", "--cancel"])
+def test_a_saved_transfer_command_reuses_the_recorded_lane(
+    flag: str, private_state: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["handoff", flag, FIRST]) == 1
+    error = capsys.readouterr().err
+    assert REFUSAL not in error
+    assert "Unknown transfer" in error
+    with pytest.raises(SystemExit, match="2"):
+        main(["handoff", flag, FIRST, "--lane", "L4", "--reason", "Specific scope."])
+    assert "saved transfer ID alone" in capsys.readouterr().err
 
 
 def test_item_create_reports_a_missing_selection_from_the_current_directory(

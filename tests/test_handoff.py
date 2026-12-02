@@ -23,6 +23,7 @@ from tjentic.sessions.codex import (
 )
 from tjentic.terminal import Kitty
 from tjentic.workflows.handoff import dispatch, handoff, offer, transfer
+from tjentic.workflows.lanes import Lane, LaneChoice
 from tjentic.workflows.recipient import run as run_recipient
 from tjentic.workflows.store import database, find_item, item
 
@@ -47,7 +48,6 @@ def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
     )
     state = tmp_path / "state"
     host = AsyncMock(spec=Codex)
-    host.assess.return_value = '{"kind":"investigation","reason":"Inspect parser."}'
     session = Session(RECEIVER, repo, "", datetime(2026, 1, 1, tzinfo=UTC))
     host.create.return_value = OpenedSession(
         session, ModelSettings("gpt-6.2-sol", "low")
@@ -61,11 +61,18 @@ def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
     connection = MagicMock()
     connection.return_value.__aenter__.return_value = host
     monkeypatch.setattr("tjentic.workflows.handoff.connect", connection)
-    monkeypatch.setattr("tjentic.workflows.lanes.codex.connect", connection)
+    monkeypatch.setattr("tjentic.sessions.codex.connect", connection)
     terminal = MagicMock(spec=Kitty)
     task = "Review the parser change"
     args = argparse.Namespace(
-        item=task, next=task, accept=None, retry=None, cancel=None, to=None
+        item=task,
+        next=task,
+        accept=None,
+        retry=None,
+        cancel=None,
+        to=None,
+        lane=Lane.L3,
+        reason="Inspect parser.",
     )
 
     async def run() -> None:
@@ -230,20 +237,19 @@ def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
 # asyncio uses a local socket pair to wake its event loop.
 @pytest.mark.allow_hosts(["127.0.0.1"])
 @pytest.mark.parametrize(
-    ("accept", "kind", "family", "model", "rung"),
+    ("accept", "family", "model", "rung"),
     [
-        (True, "critical-design", Model.ASTRA, "gpt-6.2-astra", "L1"),
-        (False, "implementation", Model.TERRA, "gpt-6.1-terra", "L4"),
+        (True, Model.ASTRA, "gpt-6.2-astra", Lane.L1),
+        (False, Model.TERRA, "gpt-6.1-terra", Lane.L4),
     ],
 )
 def test_retry_reconciles_the_receiver_reply_and_only_moves_one_item(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     accept: bool,
-    kind: str,
     family: Model,
     model: str,
-    rung: str,
+    rung: Lane,
 ) -> None:
     repo = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
@@ -255,7 +261,7 @@ def test_retry_reconciles_the_receiver_reply_and_only_moves_one_item(
     connection = MagicMock()
     connection.return_value.__aenter__.return_value = host
     monkeypatch.setattr("tjentic.workflows.handoff.connect", connection)
-    monkeypatch.setattr("tjentic.workflows.lanes.codex.connect", connection)
+    monkeypatch.setattr("tjentic.sessions.codex.connect", connection)
     config = tmp_path / "tjentic"
     config.mkdir()
     presets = config / "lanes.toml"
@@ -263,8 +269,8 @@ def test_retry_reconciles_the_receiver_reply_and_only_moves_one_item(
         "".join(f'[codex.L{lane}]\neffort="low"\n' for lane in range(1, 7)),
         encoding="utf-8",
     )
-    host.assess.return_value = f'{{"kind":"{kind}","reason":"Specific scope."}}'
     args = argparse.Namespace(to=None, next="Review the repaired file.")
+    choice = LaneChoice(rung, "Specific scope.")
     with database(tmp_path / "state") as db:
         with db:
             for name in ("X", "Y"):
@@ -283,7 +289,9 @@ def test_retry_reconciles_the_receiver_reply_and_only_moves_one_item(
             WHEN NEW.state='done' BEGIN SELECT RAISE(ABORT,'interrupt receipt'); END
         """)
         with pytest.raises(sqlite3.IntegrityError, match="interrupt receipt"):
-            asyncio.run(dispatch(db, ["codex"], request, presets, environment={}))
+            asyncio.run(
+                dispatch(db, ["codex"], request, presets, choice=choice, environment={})
+            )
         assert item(db, "X")["thread"] == SENDER
         assert transfer(db, identity)["state"] == "offered"
         assert transfer(db, identity)["receiver"] == str(RECEIVER)
@@ -294,14 +302,12 @@ def test_retry_reconciles_the_receiver_reply_and_only_moves_one_item(
             asyncio.run(
                 dispatch(db, ["codex"], transfer(db, identity), presets, environment={})
             )
-        host.assess.assert_awaited_once()
-        assert host.assess.await_args.args[-1] is Model.LUNA
-        assert host.assess.await_args.kwargs["effort"] == "low"
         host.create.assert_awaited_once_with(repo, family, effort="low")
         route = db.execute(
-            "SELECT lane,model FROM lane_decisions WHERE id=?", (identity,)
+            "SELECT lane,model,reason FROM lane_decisions WHERE id=?", (identity,)
         ).fetchone()
         assert route["lane"] == rung and route["model"] == model
+        assert route["reason"] == "Specific scope."
         offer_delivery = db.execute(
             "SELECT prompt FROM deliveries WHERE id=?", (identity,)
         ).fetchone()

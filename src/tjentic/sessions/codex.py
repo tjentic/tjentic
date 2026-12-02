@@ -3,7 +3,6 @@ import json
 import logging
 import re
 import subprocess
-import tempfile
 import time
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -319,66 +318,6 @@ class Codex:
             args = (*args, "--", prompt)
         return TerminalLaunch(args, ModelSettings(model_id, effort))
 
-    async def assess(
-        self,
-        command: Sequence[str],
-        directory: Path,
-        prompt: str,
-        schema: object,
-        model: Model | str,
-        *,
-        effort: str,
-    ) -> str:
-        await asyncio.to_thread(
-            standards.verify, Host.CODEX, directory, self.environment
-        )
-        model = await self._model(model)
-        with tempfile.TemporaryDirectory(prefix="tj-assessment-") as temp:
-            path = Path(temp)
-            schema_file = path / "schema.json"
-            result = path / "result.json"
-            errors = path / "stderr"
-            schema_file.write_text(json.dumps(schema), encoding="utf-8")
-            with errors.open("wb") as stderr:
-                proc = await asyncio.create_subprocess_exec(
-                    *command,
-                    "exec",
-                    "--ephemeral",
-                    "--sandbox",
-                    "read-only",
-                    "--model",
-                    model,
-                    "-c",
-                    'approval_policy="never"',
-                    "-c",
-                    f"model_reasoning_effort={json.dumps(effort)}",
-                    "--output-schema",
-                    str(schema_file),
-                    "--output-last-message",
-                    str(result),
-                    "-",
-                    cwd=directory,
-                    env=self.environment,
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.DEVNULL,
-                    stderr=stderr,
-                )
-                try:
-                    async with asyncio.timeout(180):
-                        await proc.communicate(prompt.encode())
-                except TimeoutError as error:
-                    raise TjenticError("Codex lane assessment timed out.") from error
-                finally:
-                    if proc.returncode is None:
-                        proc.kill()
-                        await proc.wait()
-            if proc.returncode or not result.is_file():
-                with errors.open("rb") as stderr:
-                    stderr.seek(max(0, errors.stat().st_size - 1000))
-                    detail = stderr.read().decode(errors="replace").strip()
-                raise TjenticError(f"Codex lane assessment failed. {detail}")
-            return result.read_text(encoding="utf-8")
-
     async def acquire(self, identity: UUID, directory: Path) -> None:
         """Acquire the native writer before inspecting history or submitting a turn."""
         session = await self.find(identity, workflow=True)
@@ -500,8 +439,10 @@ async def connect(
 
 _HANDOFF_HINT = (
     "This TJ-enabled terminal supports task handoff. When the user asks to hand off "
-    "a new task, run tj handoff 'TASK'. For an existing tracked item run "
-    "tj handoff ITEM --next 'ACTION'. An accepted "
+    "a new task, run tj handoff 'TASK' --lane L1 --reason 'WHY'. For an existing "
+    "tracked item run tj handoff ITEM --next 'ACTION' --lane L1 --reason 'WHY'. "
+    "Run the agent:lanes skill first and pass the lane it chose, from L1 to L6, "
+    "with its reason. TJ sets the model and effort. An accepted "
     "receipt transfers only ITEM. Continue the user's other work here. For an "
     "interrupted offer use tj handoff --retry TRANSFER_ID."
 )

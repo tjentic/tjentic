@@ -24,3 +24,10 @@ def config(environment: Mapping[str, str]) -> Path:
     else:
         base = environment.get("XDG_CONFIG_HOME") or Path.home() / ".config"
     return Path(base) / "tjentic"
+
+
+def cache(environment: Mapping[str, str]) -> Path:
+    """`~/.cache`, or `%LOCALAPPDATA%` on Windows."""
+    if os.name == "nt":
+        return Path(environment.get("LOCALAPPDATA") or Path.home() / "AppData/Local")
+    return Path(environment.get("XDG_CACHE_HOME") or Path.home() / ".cache")

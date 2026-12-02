@@ -9,6 +9,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from fake_install import Rig, posix
 
 from tjentic.cli import main
 from tjentic.workflows import runner
@@ -632,6 +633,56 @@ def test_item_allow_approves_a_server_in_the_users_configuration(
     assert '"https://boards.example/tfs/Contoso"' in settings.read_text(
         encoding="utf-8"
     )
+
+
+LANE = ["--lane", "L4", "--reason", "Specific scope."]
+CHECKING = [
+    ["claude"],
+    ["codex"],
+    ["recover", "--resume", FIRST],
+    ["handoff", "inspect", *LANE],
+    ["handoff", "--retry", FIRST],
+    ["handoff", "widget", "--next", "Review", "--to", FIRST, *LANE],
+    ["workflow", "start", "widget", "--thread", FIRST, "--check", "true"],
+    ["workflow", "run", "widget", "--task", "Fix it", *LANE, "--check", "true"],
+    ["workflow", "resume", "widget"],
+    ["workflow", "hold", "widget", "paused"],
+    ["workflow", "release", "widget"],
+    ["workflow", "retry-check", "widget"],
+    ["plugins", "update", "--host", "claude"],
+]
+UNCHECKED = [
+    ["handoff", "--accept", FIRST],
+    ["handoff", "--cancel", FIRST],
+    ["workflow", "status", "widget"],
+    ["recover", "assistant phrase"],
+    ["sessions", "list"],
+    ["item", "allow", "https://boards.example/tfs/Contoso/"],
+    ["watch"],
+    ["plugins", "check", "--host", "claude"],
+    ["plugins", "update", "--dry-run", "--host", "claude"],
+]
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@posix
+@pytest.mark.parametrize("arguments", [*CHECKING, *UNCHECKED], ids=" ".join)
+def test_session_commands_check_for_updates(
+    arguments: list[str], rig: Rig, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rig.advance()
+    rig.set_uv("fail")
+
+    status = rig.run(*arguments)
+
+    errors = capsys.readouterr().err
+    if arguments in CHECKING:
+        assert status == 1
+        assert "uv exited with status 2" in errors
+        assert len(rig.uv_calls()) == 1
+    else:
+        assert "behind" not in errors
+        assert rig.uv_calls() == []
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])

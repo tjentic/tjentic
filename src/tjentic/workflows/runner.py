@@ -18,7 +18,13 @@ from tjentic.workflows.lanes import (
     recorded,
     select,
 )
+from tjentic.workflows.ownership import owned_items_named, require_session_id
 from tjentic.workflows.store import claim_item, database, find_item, item, latest_check
+
+OWN_ITEM = (
+    "This session already owns {name}, so its work stays here: use a subagent for "
+    "a part that needs a fresh context."
+)
 
 
 async def bind(
@@ -292,16 +298,38 @@ def status(db: sqlite3.Connection, name: str) -> dict[str, object]:
     return result
 
 
+def refuse_owned_run(
+    db: sqlite3.Connection,
+    args: argparse.Namespace,
+    caller: str | None,
+    root: Path,
+    environment: Mapping[str, str],
+) -> None:
+    """Refuse a session's `workflow run` of work it already owns.
+
+    The run opens a new session for the task, so it is a handoff with no successor.
+    """
+    require_session_id(caller, environment, "tj workflow run")
+    if caller is None:
+        return
+    owned = owned_items_named(db, caller, root, [args.item, args.task])
+    if owned:
+        raise TjenticError(OWN_ITEM.format(name=owned[0]["name"]))
+
+
 async def workflow(
     args: argparse.Namespace,
     codex_command: Callable[[], Sequence[str]],
     state: Path,
     config: Path,
     *,
+    caller: str | None,
     environment: Mapping[str, str],
 ) -> int:
     root = worktree(Path.cwd())
     with database(state) as db:
+        if args.operation == "run":
+            refuse_owned_run(db, args, caller, root, environment)
         if args.operation == "status":
             existing = find_item(db, root, args.item)
             if existing is None:

@@ -68,9 +68,22 @@ Choose the lane with the `agent:lanes` skill. TJ refuses a handoff without
 
 A handoff is for separate work: a different item or goal. Each item has one
 owning session, and its work stays in that tab, with subagents for parts that
-need a fresh context. TJ refuses to let a session hand off an item it owns. When
-that session's context is spent, pass `--successor`: TJ tells the sender at once
-that it must stop working on the item when the recipient accepts it.
+need a fresh context. TJ refuses a session's handoff in these cases:
+
+- The item or task names an item the session owns, in any worktree. It matches
+  the item's name and every spelling of its GitHub issue or pull request: the
+  full URL, `owner/repo#N`, and `#N` for the GitHub repository in the
+  worktree's `.tjentic/tracker.toml`. It also matches a task whose text
+  contains such a reference.
+- The command runs inside a Claude session but its session ID is missing, as
+  with `env -u CLAUDE_CODE_SESSION_ID tj handoff`.
+
+When that session's context is spent, pass `--successor` with the item's exact
+name: TJ tells the sender at once that it must stop working on the item when
+the recipient accepts it. `--successor` does not allow a task that only
+mentions the item, or another spelling of it. TJ does not check that the
+sender's context is spent, or that a new task is genuinely separate work. The
+same refusals apply to `tj workflow run`, which has no `--successor`.
 
 The receiving Claude Code or Codex conversation opens in another tab in the
 same window, in the item's worktree. TJ sends the assignment as the first prompt
@@ -80,8 +93,11 @@ You can keep using your original tab for other work while the recipient starts.
 For an existing item, use
 `tj handoff ITEM --next "Review the parser change" --lane L4 --reason "WHY"`.
 `--to THREAD` resumes an existing recipient in a new tab on the lane's model
-and effort, so it takes a lane too.
-From a plain shell, supply `--host claude` or `--host codex` when starting a handoff. See the recipient and
+and effort, so it takes a lane too. TJ refuses `--to` the thread that already
+owns the item.
+From a plain shell, supply `--host claude` or `--host codex` when starting a handoff.
+A shell can't move an item that a session owns unless it passes `--successor`;
+TJ's refusal names the owning session. See the recipient and
 lane with `tj workflow status ITEM` in the item's worktree. If the recipient
 closes before receiving the task, use `tj handoff --retry TRANSFER_ID`. A retry
 reuses the recorded lane. Repeating the original command with a different lane

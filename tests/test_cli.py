@@ -480,8 +480,10 @@ def test_workflow_uses_the_available_lane_configuration(
         state: Path,
         config: Path,
         *,
+        caller: str | None,
         environment: Mapping[str, str],
     ) -> int:
+        assert caller is None
         assert environment["XDG_CONFIG_HOME"] == str(tmp_path)
         seen.append(config)
         return 0

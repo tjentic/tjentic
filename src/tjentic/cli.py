@@ -386,12 +386,17 @@ def main(
                             environment=os.environ,
                         )
                     )
+                # Only a new task has an owner to check, so other operations
+                # ignore the session markers.
+                running = Host.current(os.environ) if args.operation == "run" else None
+                session = os.environ.get(running.session_variable) if running else None
                 return asyncio.run(
                     workflow(
                         args,
                         lambda: codex_command or Host.CODEX.command(),
                         workflow_state,
                         lanes,
+                        caller=session or None,
                         environment=os.environ,
                     )
                 )

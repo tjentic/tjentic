@@ -4,7 +4,7 @@ import json
 import sqlite3
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -26,7 +26,7 @@ from tjentic.terminal import Kitty
 from tjentic.workflows.handoff import dispatch, handoff, offer, transfer
 from tjentic.workflows.lanes import Lane, LaneChoice
 from tjentic.workflows.recipient import run as run_recipient
-from tjentic.workflows.runner import bind_worktree
+from tjentic.workflows.runner import bind_worktree, workflow
 from tjentic.workflows.store import database, find_item, item
 
 SENDER = "019a0000-0000-7000-8000-000000000001"
@@ -428,7 +428,7 @@ def test_retry_after_a_failed_first_launch_uses_the_lane_recorded_with_the_offer
 
 def _session_handoff(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> tuple[Path, Path, Callable[[argparse.Namespace], int]]:
+) -> tuple[Path, Path, Callable[..., int]]:
     """A repository, TJ's state and a `tj handoff` run from session SENDER, whose
     recipient tab fails to open, so a run ends at that boundary."""
     repo = tmp_path / "repo"
@@ -458,18 +458,22 @@ def _session_handoff(
     terminal = MagicMock(spec=Kitty)
     terminal.open_tab.side_effect = TjenticError("Kitty launch failed.")
 
-    def run(args: argparse.Namespace) -> int:
+    def run(
+        args: argparse.Namespace,
+        caller: str | None = SENDER,
+        environment: Mapping[str, str] | None = None,
+    ) -> int:
         return asyncio.run(
             handoff(
                 args,
                 ["codex"],
                 state,
-                SENDER,
+                caller,
                 config,
                 terminal,
                 None,
                 Host.CODEX,
-                environment={},
+                environment=environment or {},
             )
         )
 
@@ -551,3 +555,272 @@ def test_a_session_reruns_its_handoff_of_a_new_task_after_a_failed_launch(
         task = find_item(db, repo, args.item)
         assert task is not None
         assert task["thread"] == SENDER
+
+
+ISSUE_150 = "https://github.com/tjentic/tjentic/issues/150"
+
+
+def _select_github(repo: Path, repository: str = "tjentic/tjentic") -> None:
+    (repo / ".tjentic").mkdir(exist_ok=True)
+    (repo / ".tjentic" / "tracker.toml").write_text(
+        f'[trackers.issues]\nprovider = "github"\nrepository = "{repository}"\n',
+        encoding="utf-8",
+    )
+
+
+def _other_worktree(tmp_path: Path) -> Path:
+    other = tmp_path / "other"
+    subprocess.run(["git", "init", "-q", str(other)], check=True)
+    return other
+
+
+def _transfers(state: Path) -> int:
+    with database(state) as db:
+        count: int = db.execute("SELECT COUNT(*) FROM transfers").fetchone()[0]
+        return count
+
+
+# asyncio uses a local socket pair to wake its event loop.
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        "https://github.com/tjentic/tjentic/pull/150",
+        "tjentic/tjentic#150",
+        "TJentic/TJentic#150",
+        "#150",
+    ],
+)
+def test_a_session_may_not_hand_off_an_owned_item_under_another_spelling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spelling: str
+) -> None:
+    repo, state, run = _session_handoff(tmp_path, monkeypatch)
+    _select_github(repo)
+    with database(state) as db:
+        bind_worktree(db, ISSUE_150, repo, thread=SENDER, host=Host.CODEX)
+
+    with pytest.raises(TjenticError, match=rf"already owns {ISSUE_150}.*--successor"):
+        run(_handoff_args(spelling, successor=False))
+    # A successor must name the item exactly: another spelling would be a new item.
+    with pytest.raises(TjenticError, match="already owns"):
+        run(_handoff_args(spelling, successor=True))
+
+    assert _transfers(state) == 0
+    with database(state) as db:
+        assert find_item(db, repo, spelling) is None
+
+
+# asyncio uses a local socket pair to wake its event loop.
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.parametrize("spelling", ["#150", "tjentic/tjentic#150", ISSUE_150])
+def test_a_session_may_not_hand_off_an_item_it_owns_in_another_worktree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spelling: str
+) -> None:
+    repo, state, run = _session_handoff(tmp_path, monkeypatch)
+    _select_github(repo)
+    other = _other_worktree(tmp_path)
+    with database(state) as db:
+        bind_worktree(db, ISSUE_150, other, thread=SENDER, host=Host.CODEX)
+
+    with pytest.raises(TjenticError, match=rf"already owns {ISSUE_150}"):
+        run(_handoff_args(spelling, successor=True))
+
+    assert _transfers(state) == 0
+
+
+# asyncio uses a local socket pair to wake its event loop.
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.parametrize("successor", [False, True])
+def test_a_new_task_that_mentions_an_owned_item_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, successor: bool
+) -> None:
+    repo, state, run = _session_handoff(tmp_path, monkeypatch)
+    _select_github(repo)
+    with database(state) as db:
+        bind_worktree(db, ISSUE_150, repo, thread=SENDER, host=Host.CODEX)
+    task = "Carry on with the design revision from #150, and address its review"
+
+    with pytest.raises(TjenticError, match=rf"already owns {ISSUE_150}"):
+        run(_handoff_args(task, successor=successor))
+
+    assert _transfers(state) == 0
+    with database(state) as db:
+        assert find_item(db, repo, task) is None
+
+
+# asyncio uses a local socket pair to wake its event loop.
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.parametrize(
+    "task",
+    [
+        "#151",
+        "tjentic/other#150",
+        "Review the parser change",
+        "Review the parser change after tjentic/tjentic#151",
+    ],
+)
+def test_a_session_hands_off_separate_work_while_it_owns_another_item(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, task: str
+) -> None:
+    repo, state, run = _session_handoff(tmp_path, monkeypatch)
+    _select_github(repo)
+    with database(state) as db:
+        bind_worktree(db, ISSUE_150, repo, thread=SENDER, host=Host.CODEX)
+
+    with pytest.raises(TjenticError, match="Kitty launch failed"):
+        run(_handoff_args(task, successor=False))
+
+    assert _transfers(state) == 1
+
+
+# asyncio uses a local socket pair to wake its event loop.
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_bare_number_names_the_issue_of_each_worktrees_own_repository(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, state, run = _session_handoff(tmp_path, monkeypatch)
+    _select_github(repo)
+    other = _other_worktree(tmp_path)
+    _select_github(other, "tjentic/other")
+    with database(state) as db:
+        # #150 here is tjentic/other#150, a different issue from this worktree's.
+        bind_worktree(db, "#150", other, thread=SENDER, host=Host.CODEX)
+
+    with pytest.raises(TjenticError, match="Kitty launch failed"):
+        run(_handoff_args("#150", successor=False))
+    with pytest.raises(TjenticError, match=r"already owns #150"):
+        run(_handoff_args("tjentic/other#150", successor=False))
+
+
+# asyncio uses a local socket pair to wake its event loop.
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_session_reruns_its_handoff_of_a_task_that_names_an_issue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, state, run = _session_handoff(tmp_path, monkeypatch)
+    _select_github(repo)
+    args = _handoff_args("Fix the failing check in #151", successor=False)
+
+    for _ in range(2):
+        with pytest.raises(TjenticError, match="Kitty launch failed"):
+            run(args)
+
+    assert _transfers(state) == 1
+
+
+# asyncio uses a local socket pair to wake its event loop.
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_handoff_inside_a_client_session_needs_the_session_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # `env -u CLAUDE_CODE_SESSION_ID tj handoff` leaves CLAUDECODE set.
+    repo, state, run = _session_handoff(tmp_path, monkeypatch)
+    with database(state) as db:
+        bind_worktree(db, ISSUE_150, repo, thread=SENDER, host=Host.CODEX)
+
+    with pytest.raises(TjenticError, match="Run tj handoff from the session itself"):
+        run(_handoff_args(ISSUE_150, successor=True), None, {"CLAUDECODE": "1"})
+
+    assert _transfers(state) == 0
+
+
+def _run_args(item: str, task: str) -> argparse.Namespace:
+    return argparse.Namespace(
+        operation="run",
+        item=item,
+        task=task,
+        check=["true"],
+        lane=Lane.L1,
+        reason="Consequential design.",
+    )
+
+
+# asyncio uses a local socket pair to wake its event loop.
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.parametrize(
+    ("item", "task"),
+    [
+        ("#150", "Revise the design"),
+        ("design-revision", "Carry on with the design revision from #150"),
+        (ISSUE_150, "Revise the design"),
+    ],
+)
+def test_a_session_may_not_run_a_workflow_on_work_it_owns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, item: str, task: str
+) -> None:
+    repo, state, _ = _session_handoff(tmp_path, monkeypatch)
+    _select_github(repo)
+    other = _other_worktree(tmp_path)
+    with database(state) as db:
+        bind_worktree(db, ISSUE_150, other, thread=SENDER, host=Host.CODEX)
+
+    with pytest.raises(TjenticError, match=rf"already owns {ISSUE_150}"):
+        asyncio.run(
+            workflow(
+                _run_args(item, task),
+                lambda: ["codex"],
+                state,
+                tmp_path / "lanes.toml",
+                caller=SENDER,
+                environment={},
+            )
+        )
+
+    with database(state) as db:
+        assert find_item(db, repo, item) is None
+
+
+# asyncio uses a local socket pair to wake its event loop.
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_workflow_run_inside_a_client_session_needs_the_session_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, state, _ = _session_handoff(tmp_path, monkeypatch)
+
+    with pytest.raises(TjenticError, match="Run tj workflow run from the session"):
+        asyncio.run(
+            workflow(
+                _run_args("#151", "Revise the design"),
+                lambda: ["codex"],
+                state,
+                tmp_path / "lanes.toml",
+                caller=None,
+                environment={"CLAUDECODE": "1"},
+            )
+        )
+
+    with database(state) as db:
+        assert find_item(db, repo, "#151") is None
+
+
+# asyncio uses a local socket pair to wake its event loop.
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.parametrize("successor", [False, True])
+def test_a_shell_moves_an_item_a_session_owns_only_as_a_successor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, successor: bool
+) -> None:
+    repo, state, run = _session_handoff(tmp_path, monkeypatch)
+    with database(state) as db:
+        bind_worktree(db, ISSUE_150, repo, thread=SENDER, host=Host.CODEX)
+
+    if successor:
+        with pytest.raises(TjenticError, match="Kitty launch failed"):
+            run(_handoff_args(ISSUE_150, successor=True), None)
+        assert _transfers(state) == 1
+    else:
+        with pytest.raises(TjenticError, match=rf"Session {SENDER} owns {ISSUE_150}"):
+            run(_handoff_args(ISSUE_150, successor=False), None)
+        assert _transfers(state) == 0
+
+
+# asyncio uses a local socket pair to wake its event loop.
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_shell_hands_off_an_item_no_session_owns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, state, run = _session_handoff(tmp_path, monkeypatch)
+    with database(state) as db:
+        bind_worktree(db, ISSUE_150, repo, thread="", host=Host.CODEX)
+
+    with pytest.raises(TjenticError, match="Kitty launch failed"):
+        run(_handoff_args(ISSUE_150, successor=False), None)

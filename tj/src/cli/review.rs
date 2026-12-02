@@ -133,13 +133,13 @@ impl Review {
         // The checkout goes before its folder.
         drop(checkout);
         drop(scratch);
-        writeln!(
+        // The status is set, so the exit code is its; a closed output can't change that.
+        let _ = writeln!(
             std::io::stdout().lock(),
             "{}\n{}",
             concluded.verdict.for_terminal(),
             concluded.comment.for_terminal()
-        )
-        .context("cannot print the result")?;
+        );
         Ok(ExitCode::from(concluded.status.exit_code()))
     }
 

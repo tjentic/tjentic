@@ -576,11 +576,11 @@ fn a_failed_claude_pass_says_its_result_not_its_json() {
     );
 }
 
-/// A hook the developer set up for every repository, such as one that installs dependencies,
-/// would run with the pull request's files.
+/// A hook or filter the developer set up for every repository, such as one that installs
+/// dependencies or Git LFS's, would run with the pull request's files.
 #[cfg(unix)]
 #[test]
-fn the_checkout_runs_no_hook() {
+fn the_checkout_runs_none_of_the_developer_s_hooks_or_filters() {
     use std::os::unix::fs::PermissionsExt;
 
     let forge = Forge::new();
@@ -592,16 +592,25 @@ fn the_checkout_runs_no_hook() {
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
     let global = forge.path().join("config/git/config");
     fs::create_dir_all(global.parent().unwrap()).unwrap();
+    let filtered = forge.path().join("filter-ran");
     fs::write(
         &global,
-        format!("[core]\n\thooksPath = {}\n", hooks.display()),
+        format!(
+            "[core]\n\thooksPath = {}\n[filter \"probe\"]\n\tsmudge = touch '{}' && cat\n\
+             \trequired = true\n",
+            hooks.display(),
+            filtered.display()
+        ),
     )
     .unwrap();
+    let mut forge = forge;
+    forge.publish(&[(".gitattributes", "*.py filter=probe\n")]);
 
     let output = forge.review(&[]);
 
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     assert!(!marker.exists());
+    assert!(!filtered.exists());
 }
 
 #[test]
@@ -859,7 +868,7 @@ fn claude_loads_no_settings_and_has_no_shell() {
         assert!(args.contains(&"--strict-mcp-config".to_owned()));
         assert_eq!(after(&args, "--model"), "sonnet");
         assert!(!args.contains(&"--allowedTools".to_owned()), "{args:?}");
-        assert_eq!(after(&args, "--disallowedTools"), "Bash WebFetch WebSearch");
+        assert_eq!(after(&args, "--tools"), "Read,Grep,Glob");
         assert!(
             args.iter()
                 .all(|arg| !arg.contains("Bash(") && !arg.contains("git ")),

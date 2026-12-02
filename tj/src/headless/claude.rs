@@ -27,10 +27,11 @@ const ISOLATION: [&str; 10] = [
     "--permission-mode",
     "dontAsk",
 ];
-/// Claude reads, greps and globs inside the checkout, which holds only the pull request's
-/// commits, and is refused outside it, a symlink's target included (tested 2 Dec 2026). It has
-/// no shell, so no command can reach past the checkout, and no web tool.
-const REFUSED: &str = "Bash WebFetch WebSearch";
+/// The only tools Claude has: it reads, greps and globs inside the checkout, which holds only
+/// the pull request's commits, and is refused outside it, a symlink's target included (tested
+/// 2 Dec 2026). A list of what it may use, not of what it may not, so no shell, web tool or
+/// tool a later Claude adds can reach past the checkout.
+const TOOLS: &str = "Read,Grep,Glob";
 
 /// Claude Code reviewing with one model at one effort.
 #[derive(Debug, Clone)]
@@ -58,7 +59,7 @@ impl Claude {
             .arg("-p")
             .args(prompt)
             .args(["--model", &self.model, "--effort", self.effort.as_str()])
-            .args(["--disallowedTools", REFUSED])
+            .args(["--tools", TOOLS])
             .args(ISOLATION);
         let output = self.pass.run(command, input).map_err(Outcome::explain)?;
         let result: Outcome = serde_json::from_str(&output).map_err(unreadable("result"))?;

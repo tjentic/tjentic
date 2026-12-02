@@ -72,7 +72,13 @@ fn exchange(
     }
     let output = child
         .output_until(TIMEOUT, stop)
-        .map_err(Failure::Wait)?
+        .map_err(|error| {
+            if error.kind() == io::ErrorKind::Interrupted {
+                Failure::Interrupted
+            } else {
+                Failure::Wait(error)
+            }
+        })?
         .ok_or(Failure::Timeout)?;
     // The CLI exits with 4 when authentication is required, before it sends anything.
     let signed_out = output.status.code() == Some(4);
@@ -124,6 +130,9 @@ pub(super) enum Failure {
     /// The CLI did not finish in time and was stopped; the request may have been sent.
     #[error("the GitHub CLI did not reply within {} seconds", TIMEOUT.as_secs())]
     Timeout,
+    /// Ctrl-C, `SIGTERM` or `SIGHUP` stopped the CLI; the request may have been sent.
+    #[error("the request to GitHub was stopped")]
+    Interrupted,
 }
 
 impl Failure {
@@ -400,6 +409,7 @@ mod tests {
             Failure::Silent,
             Failure::Failed("HTTP 502".to_owned()),
             Failure::Timeout,
+            Failure::Interrupted,
         ] {
             assert!(failure.sent(), "{failure}");
         }

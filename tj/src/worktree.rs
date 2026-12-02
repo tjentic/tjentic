@@ -14,7 +14,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     string::FromUtf8Error,
-    sync::atomic::AtomicBool,
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 use thiserror::Error;
@@ -503,6 +503,9 @@ pub enum FetchError {
         /// What the repository has instead.
         current: String,
     },
+    /// Ctrl-C, `SIGTERM` or `SIGHUP` stopped the fetch.
+    #[error("the review was stopped while fetching the pull request")]
+    Interrupted,
     /// The commits could not be fetched.
     #[error("could not fetch the pull request's commits from {url}")]
     Fetch {
@@ -592,17 +595,31 @@ impl Detached {
             folder: folder.to_owned(),
             source,
         })?;
+        let settings = Self::settings(folder);
+        fs::write(&settings, "").map_err(|source| FetchError::Folder {
+            folder: settings,
+            source,
+        })?;
         // No template: one could hold hooks.
         Self::run(folder, &["init", "--quiet", "--template="])
             .and_then(Answer::printed)
             .map_err(FetchError::Init)?;
+        let stopped = |error| {
+            if interrupted.load(Ordering::SeqCst) {
+                FetchError::Interrupted
+            } else {
+                error
+            }
+        };
         let pull_head = format!("refs/pull/{number}/head");
         let listed = Self::network(folder, &["ls-remote", "--", url, &pull_head], interrupted)
             .and_then(Answer::printed)
-            .map_err(|source| FetchError::List {
-                url: url.to_owned(),
-                number,
-                source,
+            .map_err(|source| {
+                stopped(FetchError::List {
+                    url: url.to_owned(),
+                    number,
+                    source,
+                })
             })?;
         let listed = String::from_utf8_lossy(&listed);
         // A pattern matches any ref ending in it, such as a branch `x/refs/pull/7/head`.
@@ -640,9 +657,11 @@ impl Detached {
             interrupted,
         )
         .and_then(Answer::printed)
-        .map_err(|source| FetchError::Fetch {
-            url: url.to_owned(),
-            source,
+        .map_err(|source| {
+            stopped(FetchError::Fetch {
+                url: url.to_owned(),
+                source,
+            })
         })?;
         let found = Self::run(folder, &["merge-base", base.as_str(), head.as_str()])
             .and_then(Answer::found)
@@ -703,8 +722,14 @@ impl Detached {
         git
     }
 
+    /// Git in `folder` without the developer's global or system settings, whose filters,
+    /// such as Git LFS's, would run on the pull request's files. Only the fetch, in
+    /// [`Self::network`], uses them, for credentials and address rewrites.
     fn run(folder: &Path, arguments: &[&str]) -> Result<Answer, GitError> {
-        Answer::ask(Self::command(folder), arguments)
+        let mut git = Self::command(folder);
+        git.env("GIT_CONFIG_GLOBAL", Self::settings(folder))
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+        Answer::ask(git, arguments)
     }
 
     /// Git in `folder` asking another repository, under a deadline, stopped once `interrupted`
@@ -762,6 +787,11 @@ impl Detached {
     /// A hooks folder that doesn't exist, beside `folder`.
     fn hooks(folder: &Path) -> PathBuf {
         folder.with_file_name("no-hooks")
+    }
+
+    /// An empty settings file, beside `folder`.
+    fn settings(folder: &Path) -> PathBuf {
+        folder.with_file_name("no-settings")
     }
 }
 

@@ -168,10 +168,15 @@ async def dispatch(
     identity = request["id"]
     row = item(db, request["item"])
     root = verify_tree(db, row)
-    async with connect(command, environment=environment) as codex:
-        delivery = db.execute(
-            "SELECT * FROM deliveries WHERE id=?", (identity,)
-        ).fetchone()
+    delivery = db.execute("SELECT * FROM deliveries WHERE id=?", (identity,)).fetchone()
+    # The server loads the selection of the directory its thread runs in.
+    selected = Path(delivery["directory"]) if delivery else root
+    if delivery is None and request["requested_thread"]:
+        async with connect(command, environment=environment) as reader:
+            found = await reader.find(UUID(request["requested_thread"]), workflow=True)
+        if worktree(found.directory.resolve()) == root:
+            selected = found.directory.resolve()
+    async with connect(command, directory=selected, environment=environment) as codex:
         opened = None
         lane = None
         if delivery is None or (
@@ -422,7 +427,7 @@ async def accept_recipient(
     row = item(db, request["item"])
     root = verify_tree(db, row)
     async with connect(
-        codex_command or Host.CODEX.command(), directory=root, environment=environment
+        codex_command or Host.CODEX.command(), environment=environment
     ) as codex:
         receiver = await codex.find(UUID(caller), workflow=True)
     directory = receiver.directory.resolve()

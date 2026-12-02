@@ -129,7 +129,7 @@ async def _begin(
         f"reply exactly TJ IMPLEMENTED {delivery}. "
         "If blocked, explain what needs input."
     )
-    async with connect(command, environment=environment) as codex:
+    async with connect(command, directory=root, environment=environment) as codex:
         opened = await codex.create(
             root, lane.settings.model, effort=lane.settings.effort
         )
@@ -170,7 +170,7 @@ async def _implemented(
         # No turn was submitted and Codex may never have persisted that empty thread.
         key = "item:" + name
         lane = recorded(db, key)
-        async with connect(command, environment=environment) as codex:
+        async with connect(command, directory=root, environment=environment) as codex:
             opened = await codex.create(
                 root, lane.settings.model, effort=lane.settings.effort
             )

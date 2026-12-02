@@ -1,14 +1,25 @@
 import json
+import os
 import stat
 import subprocess
+import sys
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Self
 
 from tjentic.errors import TjenticError
+from tjentic.git_environment import without_git_location
 from tjentic.hosts.host import Host
-from tjentic.plugins.catalog import Catalog, Marketplace, ReadFile, read_file
-from tjentic.plugins.publisher import published_tree
+from tjentic.plugins.catalog import (
+    Catalog,
+    Marketplace,
+    ReadFile,
+    Settings,
+    read_file,
+)
+from tjentic.plugins.publisher import published_head, published_tree
 from tjentic.plugins.replaced import REPLACED_MARKETPLACES, is_replaced
 from tjentic.plugins.startup import (
     Installation,
@@ -26,36 +37,41 @@ HOST = Host.CLAUDE
 _REMOVABLE_SCOPES = ("user", "project", "local")
 
 
-def selected(root: Path, directory: Path, read: ReadFile = read_file) -> Catalog | None:
-    settings = root / ".claude" / "settings.json"
-    contents = read(settings)
+def settings(root: Path, directory: Path, read: ReadFile = read_file) -> Settings:
+    path = root / ".claude" / "settings.json"
+    contents = read(path)
     try:
         data = json.loads(contents.decode("utf-8-sig")) if contents else {}
         plugins = data.get("enabledPlugins", {})
         if not isinstance(plugins, dict):
             raise ValueError("expected an enabledPlugins table")
-        active = {key for key, enabled in plugins.items() if enabled is True}
-        declarations = data.get("extraKnownMarketplaces", {})
+        active = frozenset(key for key, enabled in plugins.items() if enabled is True)
+        used = {key.partition("@")[2] for key in active}
         markets = {}
-        for name in {key.partition("@")[2] for key in active}.intersection(
-            declarations
-        ):
-            source = declarations[name]["source"]
-            kind = source["source"]
-            if kind == "github":
-                url = f"https://github.com/{source['repo']}.git"
-            elif kind == "git":
-                url = source["url"]
-            elif kind == "directory":
-                url = source["path"]
-            else:
-                raise ValueError(f"unsupported marketplace source {kind} for {name}")
-            markets[name] = Marketplace(
-                url, source.get("ref"), local=kind == "directory"
-            )
+        for name, declaration in data.get("extraKnownMarketplaces", {}).items():
+            try:
+                markets[name] = _marketplace(name, declaration)
+            except (AttributeError, KeyError, TypeError, ValueError):
+                # Only a declaration this file selects from has to be usable.
+                if name in used:
+                    raise
     except (AttributeError, KeyError, TypeError, ValueError) as error:
-        raise TjenticError(f"Invalid {settings}: {error}") from error
-    return Catalog.project(root, active, markets)
+        raise TjenticError(f"Invalid {path}: {error}") from error
+    return Settings(active, markets)
+
+
+def _marketplace(name: str, declaration: dict[str, dict[str, str]]) -> Marketplace:
+    source = declaration["source"]
+    kind = source["source"]
+    if kind == "github":
+        url = f"https://github.com/{source['repo']}.git"
+    elif kind == "git":
+        url = source["url"]
+    elif kind == "directory":
+        url = source["path"]
+    else:
+        raise ValueError(f"unsupported marketplace source {kind} for {name}")
+    return Marketplace(url, source.get("ref"), local=kind == "directory")
 
 
 def _plugin_command(
@@ -68,6 +84,7 @@ def _plugin_command(
         capture_output=True,
         text=True,
         encoding="utf-8",
+        errors="replace",
         check=False,
     )
     if result.returncode:
@@ -164,10 +181,32 @@ def update(
     plugins: list[str],
     environment: Mapping[str, str],
 ) -> None:
+    repository = _Repository.of(directory, environment)
+
+    def records(identity: str) -> list[dict[str, object]]:
+        return _repository_records(
+            _claude_rows(directory, environment), identity, repository
+        )
+
+    def enabled(identity: str) -> bool:
+        found = records(identity)
+        return bool(found) and found[0].get("enabled") is True
+
     def ready(identity: str) -> bool:
-        pin = catalog.revisions[identity]
-        installed = installation(directory, identity, environment)
-        if installed is None or (pin and installed.revision != pin):
+        if not enabled(identity):
+            return False
+        try:
+            installed = installation(directory, identity, environment)
+        except ReceiptError:
+            return False  # A reinstall or update records it.
+        if installed is None:
+            return False
+        commit = catalog.revisions[identity]
+        source = catalog.package_source(identity)
+        if commit is None and source and isinstance(source.location, str):
+            # Read each time: the publisher can move while Claude installs.
+            commit = published_head(identity, source, environment)
+        if commit and installed.revision != commit:
             return False
         tree = published_tree(
             HOST, catalog, identity, installed.revision, environment, acquire=True
@@ -178,46 +217,141 @@ def update(
             return False
         return True
 
-    stale = [
-        identity
-        for identity in plugins
-        if not catalog.revisions[identity] or not ready(identity)
-    ]
-    if not stale:
-        return
+    def invoke(where: Path, *args: str) -> None:
+        _plugin_command(where, environment, *args)
 
-    def invoke(*args: str) -> None:
-        _plugin_command(catalog.root, environment, *args)
-
-    for identity in stale:
-        pin = catalog.revisions[identity]
-        invoke("install", identity, "--scope", "local")
-        if pin is None or not ready(identity):
-            # A native registration can retain a correct SHA for a damaged cache.
-            # Reinstall for this checkout, retaining the plugin's user data.
-            invoke("uninstall", identity, "--scope", "local", "--keep-data")
-            invoke("install", identity, "--scope", "local")
-        if not ready(identity):
-            raise TjenticError(
-                f"Claude did not install the selected revision of {identity}."
-            )
-
-
-def _primary_worktree(directory: Path) -> Path:
-    result = subprocess.run(
-        ["git", "worktree", "list", "--porcelain", "-z"],
-        cwd=directory,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=False,
-    )
-    record = result.stdout.partition("\0")[0]
-    if result.returncode or not record.startswith("worktree "):
-        raise StartupError(
-            f"Git could not identify the primary worktree for {directory}."
+    def reinstall(identity: str, places: list[Path]) -> None:
+        restore = f"`claude plugin install {identity} --scope local`"
+        # Said first, so a run that stops partway has already told how to recover.
+        print(
+            f"Reinstalling {identity}. If this stops, run {restore} in each of: "
+            f"{', '.join(map(str, places))}",
+            file=sys.stderr,
+            flush=True,
         )
-    return Path(record.removeprefix("worktree ")).resolve()
+        problems: list[str] = []
+
+        def report(problem: str) -> None:
+            problems.append(problem)
+            # At once too, so an interrupt can't drop it. A closed terminal must
+            # not stop the copies being restored.
+            with suppress(OSError, ValueError):
+                print(problem, file=sys.stderr, flush=True)
+
+        try:
+            for place in places:
+                invoke(place, "uninstall", identity, "--scope", "local", "--keep-data")
+        except (OSError, TjenticError) as error:
+            report(f"{str(error).rstrip('.')}.")
+        finally:
+            # In the order Claude listed them. Installing a copy that is still there
+            # changes nothing, so this also covers a removal that stopped midway.
+            for place in places:
+                try:
+                    invoke(place, "install", identity, "--scope", "local")
+                except (OSError, TjenticError) as error:
+                    report(
+                        f"If {place} lacks the plugin, run {restore} there ({error})."
+                    )
+        if problems:
+            raise TjenticError(" ".join(problems))
+
+    def bring_current(identity: str) -> None:
+        if ready(identity):
+            return
+        if not enabled(identity):
+            invoke(catalog.root, "install", identity, "--scope", "local")
+        if not ready(identity) and (found := records(identity)):
+            # Claude updates the copy it loads, whichever worktree installed it.
+            loaded = found[0]
+            where = Path(str(loaded.get("projectPath") or catalog.root))
+            invoke(where, "update", identity, "--scope", str(loaded["scope"]))
+        if not ready(identity):
+            found = records(identity)
+            local = [record for record in found if record["scope"] == "local"]
+            # A reinstalled copy is listed last, behind any shared install.
+            if local and len(local) == len(found):
+                # A registration keeps its commit through a damaged cache or an
+                # unchanged version. Replace every local copy where it was,
+                # retaining the plugin's user data.
+                places = [Path(str(record["projectPath"])) for record in local]
+                reinstall(identity, places)
+        if not ready(identity):
+            raise TjenticError(_unrepaired(identity, records(identity)))
+
+    failures = []
+    for identity in plugins:
+        try:
+            bring_current(identity)
+        except (OSError, TjenticError) as error:
+            failures.append(f"{identity}: {str(error).rstrip('.')}.")
+    if failures:
+        raise TjenticError(" ".join(failures))
+
+
+def _unrepaired(identity: str, records: list[dict[str, object]]) -> str:
+    message = f"Claude did not install the selected revision of {identity}."
+    shared = next(
+        (record for record in records if record["scope"] in ("user", "project")), None
+    )
+    if shared is None:
+        return message
+    # Removing it changes the user's settings or a worktree's tracked ones.
+    scope = shared["scope"]
+    where = f"In {shared['projectPath']}, run" if scope == "project" else "Run"
+    return (
+        f"{message} Its {scope} install is in the way, and TJ leaves that to you. "
+        f"{where} `claude plugin uninstall {identity} --scope {scope} --keep-data`, "
+        "then run "
+        "`tj plugins update --host claude` in this checkout."
+    )
+
+
+def _settings_root(directory: Path, environment: Mapping[str, str]) -> Path | None:
+    """The directory Claude files a checkout's repository-wide installs under.
+
+    Linked worktrees share their main worktree, or a bare repository itself. A checkout
+    whose Git directory is kept elsewhere, as a submodule's is, stands alone.
+    """
+    found: list[Path] = []
+    for flag in ("--show-toplevel", "--git-dir", "--git-common-dir"):
+        # One value per call: a path may hold a line break.
+        try:
+            result = subprocess.run(
+                ["git", "rev-parse", "--path-format=absolute", flag],
+                cwd=directory,
+                env=without_git_location(environment),
+                capture_output=True,
+                check=False,
+            )
+        except OSError:
+            return None  # The directory is gone or unreadable.
+        if result.returncode:
+            return None
+        found.append(Path(os.fsdecode(result.stdout.removesuffix(b"\n"))).resolve())
+    top, own, common = found
+    if common.name == ".git":
+        return common.parent
+    return top if own == common else common
+
+
+@dataclass(frozen=True, slots=True)
+class _Repository:
+    """The install directories Claude counts as one checkout's repository."""
+
+    root: Path | None
+    environment: Mapping[str, str]
+    _held: dict[str, bool] = field(default_factory=dict)
+
+    @classmethod
+    def of(cls, directory: Path, environment: Mapping[str, str]) -> Self:
+        return cls(_settings_root(directory, environment), environment)
+
+    def holds(self, project: str) -> bool:
+        if project not in self._held:
+            root = _settings_root(Path(project), self.environment)
+            self._held[project] = root is not None and root == self.root
+        return self._held[project]
 
 
 def _claude_rows(
@@ -230,6 +364,7 @@ def _claude_rows(
             capture_output=True,
             text=True,
             encoding="utf-8",
+            errors="replace",
             check=False,
             timeout=30,
             env=environment,
@@ -250,45 +385,49 @@ def _claude_rows(
         ) from error
 
 
-def _claude_installation(
-    rows: list[dict[str, object]],
-    directory: Path,
-    identity: str,
-    main_project: Path,
-    profile: Path,
-    *,
-    selected: bool = True,
-) -> Installation | None:
-    applicable: list[tuple[tuple[int, int], dict[str, object]]] = []
+def _repository_records(
+    rows: list[dict[str, object]], identity: str, repository: _Repository
+) -> list[dict[str, object]]:
+    """The installs Claude considers in this repository, the one it loads first.
+
+    A local or project install applies throughout the repository where it was made.
+    Claude loads the first one it lists, even over a later install made in the current
+    directory, and ignores one whose directory is gone.
+    """
+    records = []
     for row in rows:
         if row.get("id") != identity:
             continue
         scope = row.get("scope")
-        rank = {"managed": 4, "local": 3, "project": 2, "user": 1}.get(str(scope))
-        if rank is None:
+        if scope not in ("managed", "local", "project", "user"):
             raise StartupError(
                 f"Unknown Claude installation scope {scope} for {identity}."
             )
-        depth = 0
         if scope in ("project", "local"):
-            scoped = row.get("projectPath")
-            if not isinstance(scoped, str):
+            project = row.get("projectPath")
+            if not isinstance(project, str) or not repository.holds(project):
                 continue
-            project = Path(scoped).resolve()
-            if directory.is_relative_to(project):
-                depth = len(project.parts)
-            elif project != main_project:
-                continue
-        applicable.append(((rank, depth), row))
-    if not applicable:
+        records.append(row)
+    return sorted(records, key=lambda record: record["scope"] != "managed")
+
+
+class ReceiptError(StartupError):
+    """Claude lists an install whose Git commit it did not record."""
+
+
+def _claude_installation(
+    rows: list[dict[str, object]],
+    directory: Path,
+    identity: str,
+    repository: _Repository,
+    profile: Path,
+    *,
+    selected: bool = True,
+) -> Installation | None:
+    records = _repository_records(rows, identity, repository)
+    if not records:
         return None
-    best = max(rank for rank, row in applicable)
-    matches = [row for rank, row in applicable if rank == best]
-    if len(matches) != 1:
-        raise StartupError(
-            f"Ambiguous Claude installation of {identity} in {directory}."
-        )
-    row = matches[0]
+    row = records[0]
     if row.get("enabled") is not True:
         if not selected:
             return None
@@ -296,7 +435,7 @@ def _claude_installation(
     registry = as_object(
         read_object(profile / "plugins" / "installed_plugins.json").get("plugins")
     )
-    for entry in as_rows(registry.get(identity)):
+    for entry in as_rows(registry.get(identity, [])):
         if all(
             entry.get(key) == row.get(key)
             for key in ("scope", "installPath", "projectPath")
@@ -306,7 +445,7 @@ def _claude_installation(
                 return Installation(Path(path), revision)
     if not selected:
         return None
-    raise StartupError(f"Claude has no matching Git install receipt for {identity}.")
+    raise ReceiptError(f"Claude has no matching Git install receipt for {identity}.")
 
 
 def _control(
@@ -337,6 +476,7 @@ def _control(
             capture_output=True,
             text=True,
             encoding="utf-8",
+            errors="replace",
             check=False,
             timeout=20,
         )
@@ -425,7 +565,7 @@ def installation(
         _claude_rows(directory, environment),
         directory,
         identity,
-        _primary_worktree(directory),
+        _Repository.of(directory, environment),
         HOST.profile(environment),
     )
 
@@ -460,11 +600,11 @@ def check_startup(
     environment: Mapping[str, str],
 ) -> None:
     rows = _claude_rows(directory, environment)
-    main_project = _primary_worktree(directory)
+    repository = _Repository.of(directory, environment)
     profile = HOST.profile(environment)
     installations = {}
     for identity in plugins:
-        install = _claude_installation(rows, directory, identity, main_project, profile)
+        install = _claude_installation(rows, directory, identity, repository, profile)
         selected_install = require_revision(
             identity, install, catalog.revisions[identity]
         )
@@ -506,7 +646,7 @@ def check_startup(
         }
         for other in aliases:
             alias = _claude_installation(
-                rows, directory, other, main_project, profile, selected=False
+                rows, directory, other, repository, profile, selected=False
             )
             selected_install.check_alias(
                 identity,

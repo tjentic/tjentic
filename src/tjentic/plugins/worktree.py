@@ -1,7 +1,8 @@
-"""Check this checkout against its repository's locally recorded contributor policy."""
+"""Decide which plugins a session in this checkout loads."""
 
 from __future__ import annotations
 
+import logging
 import os
 import subprocess
 from collections.abc import Callable, Mapping
@@ -10,10 +11,12 @@ from pathlib import Path
 from typing import Self
 
 from tjentic.errors import TjenticError
-from tjentic.hosts.host import Host
-from tjentic.plugins.catalog import Catalog, ReadFile, read_file
+from tjentic.git_environment import without_git_location
+from tjentic.plugins.catalog import Catalog, ReadFile, Settings, read_file
 
-type Select = Callable[[Path, Path, ReadFile], Catalog | None]
+type ReadSettings = Callable[[Path, Path, ReadFile], Settings]
+
+_log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,6 +26,7 @@ class _Repository:
 
     @classmethod
     def discover(cls, directory: Path, environment: Mapping[str, str]) -> Self | None:
+        environment = without_git_location(environment)
         result = subprocess.run(
             ["git", "rev-parse", "--show-toplevel"],
             cwd=directory,
@@ -63,25 +67,59 @@ class _Repository:
             )
         return result.stdout
 
+    def merge_base(self, other: _Snapshot) -> _Snapshot | None:
+        """Read the commit where this checkout and `other` parted, if they share one."""
+        head = self.git(
+            "rev-parse", "--verify", "--quiet", "HEAD^{commit}", missing=True
+        ).strip()
+        if not head:
+            return None
+        commit = self.git(
+            "merge-base", head.decode("ascii"), other.commit, missing=True
+        ).strip()
+        return _Snapshot(self, "merge base", commit.decode("ascii")) if commit else None
+
+    def names_a_ref(self, name: str) -> bool:
+        result = subprocess.run(
+            ["git", "check-ref-format", name],
+            cwd=self.root,
+            env=self.environment,
+            capture_output=True,
+            check=False,
+        )
+        return not result.returncode
+
+    def main_worktree(self) -> Path:
+        """The repository's main checkout, or this one when it has none."""
+        record = self.git("worktree", "list", "--porcelain", "-z").partition(b"\0")[0]
+        main = Path(os.fsdecode(record.removeprefix(b"worktree "))).resolve()
+        return main if (main / ".git").exists() else self.root
+
     def default(self) -> _Snapshot | None:
-        output = self.git(
-            "for-each-ref",
-            "--format=%(symref) %(objectname)",
-            "refs/remotes/*/HEAD",
-        )
-        refs = dict(
-            line.split()
-            for line in os.fsdecode(output).splitlines()
-            if line.startswith("refs/remotes/")
-        )
-        ref = next(
-            (name for name in refs if name.startswith("refs/remotes/origin/")), None
-        )
-        if ref is None and len(refs) == 1:
-            ref = next(iter(refs))
-        if ref:
+        """Read the branch a remote's `HEAD` names, `origin`'s where several do."""
+        heads = {}
+        for remote in ("origin", *os.fsdecode(self.git("remote")).splitlines()):
+            head = f"refs/remotes/{remote}/HEAD"
+            # A partial fetch records a remote named by its URL or path: not a ref.
+            if self.names_a_ref(head) and (
+                target := self.git(
+                    "symbolic-ref", "--quiet", head, missing=True
+                ).strip()
+            ):
+                heads[remote] = os.fsdecode(target)
+        if "origin" in heads or len(heads) == 1:
+            remote = "origin" if "origin" in heads else next(iter(heads))
+            ref = heads[remote]
+            published = self.git(
+                "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", missing=True
+            ).strip()
+            if not published:
+                raise TjenticError(
+                    f"{remote}/HEAD in {self.root} names a branch that is gone. Run "
+                    f"git fetch {remote}, then git remote set-head {remote} --auto."
+                )
             # The local default branch may contain an adoption commit not pushed yet.
-            local = "refs/heads/" + ref.split("/", 3)[3]
+            local = "refs/heads/" + ref.removeprefix(f"refs/remotes/{remote}/")
             commit = self.git(
                 "rev-parse",
                 "--verify",
@@ -92,12 +130,12 @@ class _Repository:
             if commit and not self.git(
                 "rev-list",
                 "--max-count=1",
-                refs[ref],
+                published.decode("ascii"),
                 "--not",
                 commit.decode("ascii"),
             ):
                 return _Snapshot(self, local, commit.decode("ascii"))
-            return _Snapshot(self, ref, refs[ref])
+            return _Snapshot(self, ref, published.decode("ascii"))
 
         # This ref always denotes the primary worktree, even from a detached sibling.
         commit = self.git(
@@ -131,27 +169,104 @@ class _Snapshot:
         return self.repo.git("cat-file", "blob", oid.decode("ascii"))
 
 
-def checked_selection(
-    directory: Path, host: Host, select: Select, environment: Mapping[str, str]
-) -> tuple[Catalog | None, list[str]]:
-    """Require this checkout to declare the plugins selected on its default branch."""
+@dataclass(frozen=True, slots=True)
+class Selection:
+    """What a session in one checkout loads.
+
+    `root` is the checkout, when there is one. `dropped` names the plugins the
+    checkout's own settings enable that the session must not load, and `added` the
+    ones it loads that those settings lack. `redeclared` names the marketplaces it
+    loads from that are declared differently there, and `undeclared` those it takes
+    from the host though the checkout declares them.
+    """
+
+    root: Path | None = None
+    catalog: Catalog | None = None
+    dropped: tuple[str, ...] = ()
+    added: tuple[str, ...] = ()
+    redeclared: tuple[str, ...] = ()
+    undeclared: tuple[str, ...] = ()
+
+    @property
+    def plugins(self) -> list[str]:
+        return sorted(self.catalog.revisions) if self.catalog else []
+
+    @property
+    def checkout_edits(self) -> list[str]:
+        """What to change so the checkout's own settings load exactly this."""
+        edits = []
+        if self.added:
+            edits.append(f"enable {', '.join(self.added)}")
+        if self.dropped:
+            edits.append(f"disable {', '.join(self.dropped)}")
+        if self.redeclared:
+            markets = ", ".join(self.redeclared)
+            edits.append(f"declare {markets} as the default branch does")
+        if self.undeclared:
+            markets = ", ".join(self.undeclared)
+            edits.append(f"remove the declaration of {markets}")
+        return edits
+
+    def require_native(self) -> None:
+        """Refuse a checkout that still selects its standards as Markdown files."""
+        if (
+            self.catalog is None
+            and self.root
+            and (self.root / ".tjentic" / "standards.toml").is_file()
+        ):
+            raise TjenticError(
+                "This checkout selects Markdown files in .tjentic/standards.toml. "
+                "Migrate to native SessionStart plugins before continuing."
+            )
+
+
+def session_selection(
+    directory: Path, read_settings: ReadSettings, environment: Mapping[str, str]
+) -> Selection:
+    """Combine the default branch's selection with what this checkout added to it.
+
+    The checkout's files are only read, so a branch cut before the selection changed
+    still starts with the current plugins.
+    """
     repo = _Repository.discover(directory, environment)
     if repo is None:
-        return None, []
-    catalog = select(repo.root, directory, read_file)
-    active = sorted(catalog.revisions) if catalog else []
-    default = repo.default()
-    if default and (policy := select(repo.root, directory, default.read)):
-        missing = sorted(set(policy.revisions).difference(active))
-        if missing:
-            raise TjenticError(
-                f"This checkout is missing {host} contributor plugins selected on "
-                f"{default.branch}: {', '.join(missing)}. Update this branch or "
-                "restore its tracked host settings before continuing."
-            )
-    if catalog is None and (repo.root / ".tjentic" / "standards.toml").is_file():
-        raise TjenticError(
-            "This checkout selects Markdown files in .tjentic/standards.toml. "
-            "Migrate to native SessionStart plugins before continuing."
-        )
-    return catalog, active
+        return Selection()
+    checkout = read_settings(repo.root, directory, read_file)
+    default = checkout
+    base: Settings | None = checkout
+    if branch := repo.default():
+        default = read_settings(repo.root, directory, branch.read)
+        base = None
+        try:
+            if parted := repo.merge_base(branch):
+                base = read_settings(repo.root, directory, parted.read)
+        except TjenticError as error:
+            _log.warning("keeping every plugin this checkout names: %s", error)
+    catalog = Catalog.for_branch(
+        repo.root,
+        default=default,
+        base=base,
+        checkout=checkout,
+        main_worktree=repo.main_worktree(),
+    )
+    loaded = frozenset(catalog.revisions if catalog else ())
+    publishers = catalog.marketplaces if catalog else {}
+    differing = {
+        name: publisher
+        for name, publisher in sorted(publishers.items())
+        if checkout.marketplaces.get(name) != publisher
+    }
+    return Selection(
+        repo.root,
+        catalog,
+        tuple(sorted(checkout.plugins - loaded)),
+        tuple(sorted(loaded - checkout.plugins)),
+        tuple(name for name, publisher in differing.items() if publisher),
+        tuple(name for name, publisher in differing.items() if not publisher),
+    )
+
+
+def checkout_roots(directory: Path, environment: Mapping[str, str]) -> tuple[Path, ...]:
+    """The root of this checkout, then of its repository's main worktree."""
+    repo = _Repository.discover(directory, environment)
+    return (repo.root, repo.main_worktree()) if repo else ()

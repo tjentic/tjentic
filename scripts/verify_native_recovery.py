@@ -31,6 +31,7 @@ import pexpect
 from native_hosts.installation import refuse_tracking_tj
 from native_hosts.process import run
 from native_hosts.registry import Client, Fixture
+from native_project_switches import retire_selection
 from verify_native_startup import (
     Capture,
     is_user_request,
@@ -314,6 +315,10 @@ def verify(
         str(billing),
         revision,
     )
+    # A third whose own settings name only retired plugins, as old folders do.
+    old = temp / "old"
+    run(source, env, "git", "worktree", "add", "-q", "--detach", str(old), revision)
+    retire_selection(old, env)
     inventory, elsewhere, scratch = (
         temp / "inventory",
         temp / "elsewhere",
@@ -323,13 +328,19 @@ def verify(
         run(temp, env, "git", "init", "--quiet", str(directory))
     elsewhere.mkdir()
     rules: dict[str, dict[str, str]] = {}
+    plugins: dict[str, list[str]] = {}
     for host in (codex, claude):
         host.trust_projects(env, source, project, billing, inventory, scratch)
+        if host is claude:
+            host.trust_projects(env, old)
         for checkout in (project, billing):
             run(checkout, env, "tj", "plugins", "update", "--host", host.name)
             host.authorize(checkout, env)
             run(checkout, env, "tj", "plugins", "check", "--host", host.name)
         rules[host.name] = json.loads(publisher_reference(project, env, host.name))
+        plugins[host.name] = json.loads(
+            publisher_reference(project, env, host.name, "--selected")
+        )
     known = {str(row["id"]) for row in listing(elsewhere, env, "--all")}
 
     # Before shutdown: TJ-managed Codex, then native Codex and Claude sessions.
@@ -348,6 +359,10 @@ def verify(
         server,
         "Billing ledger: the invoice totals are off by one.",
     )
+    for host in (codex, claude):
+        stale = open_terminal(host.name, [], old, env)
+        started.append(stale)
+        ask(stale, host, server, f"Release notes: the {host.name} summary is late.")
     doomed = open_terminal("claude", [], scratch, env)
     started.append(doomed)
     ask(doomed, claude, server, "Scratch: a throwaway experiment.")
@@ -379,6 +394,11 @@ def verify(
             True,
         ),
     }
+    for host in (codex, claude):
+        recorded = [row for row in everything if row["cwd"] == str(old)]
+        sessions[f"old {host.name}"] = Session(
+            host, new_id(recorded, known, host.name), old, True
+        )
     gone = Session(
         claude,
         new_id([r for r in everything if r["cwd"] == str(scratch)], known, "claude"),
@@ -428,6 +448,16 @@ def verify(
         )
         packet = ask(terminal, session.host, server, f"Resumed {name}.")
         check_resumed(session, packet, rules[session.host.name], env, elsewhere, logs)
+        if session.directory == old:
+            # A publisher needs no startup hook; its skills carry the plugin's name.
+            absent = [
+                identity
+                for identity in plugins[session.host.name]
+                if not occurrences(packet, identity.partition("@")[0] + ":")
+            ]
+            if absent or not plugins[session.host.name]:
+                raise AssertionError(f"{name} resumed without {absent or 'plugins'}")
+            print(f"{name}: all {len(plugins[session.host.name])} plugins' skills sent")
         duplicate = tj(elsewhere, env, "recover", "--resume", session.id)
         if not duplicate.returncode or "already open" not in duplicate.stderr:
             raise AssertionError(f"duplicate resume of {name}: {duplicate.stderr}")

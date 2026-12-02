@@ -147,7 +147,7 @@ The merge tool and `tj approve` had no build step. Yet step 1 replaces the merge
 | Build the merge tool first, as a command | `tj-listener merge` in a step 1b, before any driver. It closes the merge mistakes sooner, but nothing stops an agent using `gh pr merge` instead until a driver disallows it, so it is a rule to remember. |
 | Remove the grant in step 1, as written | A person merges every pull request until step 3. That breaks the principle that agents merge their own pull requests, for months. |
 
-**`tj approve`.** You can't approve your own pull request on GitHub, and agents open pull requests with your login. So `tj approve <pull requests>` records your go-ahead in TJ, not a GitHub review, and TJ then merges each at its exact head once its checks pass. `AGENTS.md` says "TJ Agents' `tj approve`" where it rules out the old command, so the two pages agree.
+**`tj approve`.** You can't approve your own pull request on GitHub, and agents open pull requests with your login. So `tj approve <pull requests>` has TJ's own GitHub App post your approval at each pull request's exact head, and TJ then merges each once its checks pass. Only TJ's code holds the App's key, and it approves only the pull requests you name ([vision](../VISION.md), Tommy, 2 Dec 2026). How the App is set up is designed with step 3 ([#192](https://github.com/tjentic/tjentic/issues/192)). `AGENTS.md` rules out TJ Agents' own `tj approve` and bot identity, not this one.
 
 </details>
 

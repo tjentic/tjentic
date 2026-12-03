@@ -6,7 +6,7 @@ use tj_listener::{
     domain::{
         message::{
             Body, Message,
-            ports::{Messages, PendingError, ReceiptError, SendError},
+            ports::{Messages, PendingError, RecordReceiptError, SendError},
         },
         session::Handle,
     },
@@ -119,7 +119,7 @@ fn a_receipt_names_a_message_sent_to_that_session() {
     for unknown in [id(1), id(2), id(9)] {
         let error = store.record_receipt(session(), unknown).unwrap_err();
         assert!(
-            matches!(error, ReceiptError::UnknownMessage { id } if id == unknown),
+            matches!(error, RecordReceiptError::UnknownMessage { id } if id == unknown),
             "{error:?}"
         );
     }
@@ -164,28 +164,50 @@ fn a_message_sent_twice_is_stored_once_and_other_content_under_its_id_is_a_confl
 }
 
 #[test]
-fn a_damaged_message_is_an_error_naming_its_column_not_a_panic() {
+fn the_store_holds_message_and_session_ids_only_as_tj_spells_them() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let mut store = Store::open(root).unwrap();
     store.send(&message(0xbad, session(), "first")).unwrap();
     let canonical = id(0xbad).to_string();
-    let damaged_ids = ["not-a-uuid".to_owned(), canonical.to_uppercase()];
-    for damaged in &damaged_ids {
-        sql_query("UPDATE messages SET id=?")
-            .bind::<Text, _>(damaged)
-            .execute(&mut sql(root))
-            .unwrap();
-        let PendingError::Unavailable(source) = store.pending(session()).unwrap_err();
-        assert!(
-            source.to_string().starts_with("invalid stored id:"),
-            "{source}"
-        );
-        assert!(source.source().is_some());
+    for spelling in [
+        canonical.to_uppercase(),
+        canonical.replace('-', ""),
+        format!("{{{canonical}}}"),
+    ] {
+        for statement in [
+            "UPDATE messages SET id=?",
+            "UPDATE messages SET native_id=?",
+        ] {
+            let refused = sql_query(statement)
+                .bind::<Text, _>(&spelling)
+                .execute(&mut sql(root));
+            assert!(refused.is_err(), "{statement} with {spelling}");
+        }
     }
+    // Sending again finds the one row, rather than storing a second spelling beside it.
+    store.send(&message(0xbad, session(), "first")).unwrap();
+    assert_eq!(messages(root), 1);
+}
+
+#[test]
+fn a_damaged_message_is_an_error_naming_its_column_not_a_panic() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut store = Store::open(root).unwrap();
+    store.send(&message(0xbad, session(), "first")).unwrap();
+    sql_query("UPDATE messages SET id='zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz'")
+        .execute(&mut sql(root))
+        .unwrap();
+    let PendingError::Unavailable(source) = store.pending(session()).unwrap_err();
+    assert!(
+        source.to_string().starts_with("invalid stored id:"),
+        "{source}"
+    );
+    assert!(source.source().is_some());
 
     sql_query("UPDATE messages SET id=?, body=' '")
-        .bind::<Text, _>(&canonical)
+        .bind::<Text, _>(id(0xbad).to_string())
         .execute(&mut sql(root))
         .unwrap();
     let PendingError::Unavailable(source) = store.pending(session()).unwrap_err();

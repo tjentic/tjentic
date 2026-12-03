@@ -30,7 +30,7 @@ pub enum PendingError {
 
 /// A message's delivery could not be recorded.
 #[derive(Debug, Error)]
-pub enum ReceiptError {
+pub enum RecordReceiptError {
     /// The store holds no message under this ID for the session.
     #[error("no message {id} was sent to this session")]
     UnknownMessage {
@@ -56,5 +56,5 @@ pub trait Messages {
         &mut self,
         session: Handle,
         id: TypedUuid<Message>,
-    ) -> Result<(), ReceiptError>;
+    ) -> Result<(), RecordReceiptError>;
 }

@@ -7,7 +7,6 @@ use diesel::{
     sqlite::Sqlite,
 };
 use newtype_uuid::TypedUuid;
-use thiserror::Error;
 use uuid::Uuid;
 
 use super::{
@@ -18,18 +17,12 @@ use super::{
 use crate::domain::{
     message::{
         Message,
-        ports::{Messages, PendingError, ReceiptError, SendError},
+        ports::{Messages, PendingError, RecordReceiptError, SendError},
     },
     owner::Host,
     session::Handle,
 };
 
-/// A stored message ID that isn't the hyphenated lowercase spelling `tj` writes.
-#[derive(Debug, Error)]
-#[error("`{0}` is not spelled as tj writes a message ID")]
-struct NotCanonical(String);
-
-/// A row of `messages`.
 #[derive(Queryable, Selectable)]
 #[diesel(table_name = messages, check_for_backend(Sqlite))]
 struct MessageRow {
@@ -48,15 +41,12 @@ impl TryFrom<MessageRow> for Message {
             Uuid::parse_str(&row.native_id.read("native_id")?)
                 .map_err(|e| ReadError::invalid("native_id", e))?,
         );
-        let text = row.id.read("id")?;
-        let id = TypedUuid::from_str(&text).map_err(|e| ReadError::invalid("id", e))?;
-        // Sending and receipts find a row by the ID's hyphenated lowercase text, so a row
-        // spelled otherwise could be read but never found again.
-        if id.to_string() != text {
-            return Err(ReadError::invalid("id", NotCanonical(text)));
-        }
-        Message::restore(id, recipient, row.body.read("body")?)
-            .map_err(|e| ReadError::invalid("body", e))
+        Message::restore(
+            TypedUuid::from_str(&row.id.read("id")?).map_err(|e| ReadError::invalid("id", e))?,
+            recipient,
+            row.body.read("body")?,
+        )
+        .map_err(|e| ReadError::invalid("body", e))
     }
 }
 
@@ -129,10 +119,10 @@ impl Messages for Store {
         &mut self,
         session: Handle,
         id: TypedUuid<Message>,
-    ) -> Result<(), ReceiptError> {
+    ) -> Result<(), RecordReceiptError> {
         let key = id.to_string();
         self.connection.write(
-            |e| ReceiptError::Unavailable(Box::new(e)),
+            |e| RecordReceiptError::Unavailable(Box::new(e)),
             |tx| {
                 let addressed = select(exists(
                     messages::table
@@ -141,15 +131,15 @@ impl Messages for Store {
                         .filter(messages::native_id.eq(session.native_id().to_string())),
                 ))
                 .get_result::<bool>(tx)
-                .map_err(|e| ReceiptError::Unavailable(Box::new(e)))?;
+                .map_err(|e| RecordReceiptError::Unavailable(Box::new(e)))?;
                 if !addressed {
-                    return Err(ReceiptError::UnknownMessage { id });
+                    return Err(RecordReceiptError::UnknownMessage { id });
                 }
                 insert_into(receipts::table)
                     .values(receipts::message.eq(&key))
                     .on_conflict_do_nothing()
                     .execute(tx)
-                    .map_err(|e| ReceiptError::Unavailable(Box::new(e)))?;
+                    .map_err(|e| RecordReceiptError::Unavailable(Box::new(e)))?;
                 Ok(())
             },
         )

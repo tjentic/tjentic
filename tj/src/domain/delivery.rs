@@ -71,7 +71,7 @@ impl Notice {
     }
 }
 
-/// The text a session is given, naming the pull request by its full URL.
+/// The text the Codex adapter queues for the session, naming the pull request by its full URL.
 impl fmt::Display for Notice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(

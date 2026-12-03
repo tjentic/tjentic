@@ -13,6 +13,8 @@ use crate::domain::{
 };
 
 const PROGRAM: &str = "claude";
+/// What Claude's result names as its command when `/code-review` ran (Claude Code 2.1.335).
+const CODE_REVIEW: &str = "code_review";
 /// Settings and tools for both passes.
 ///
 /// No settings load: not the developer's, so their plugins stay out, and not the checkout's,
@@ -40,11 +42,14 @@ const TOOLS: &str = "Read,Grep,Glob";
 /// in the cloud, which a pass confined to the checkout can't run.
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 /// The variables by which a developer or a parent session can change the model, its effort or
-/// its thinking under `--model` and `--effort`. A pass runs without them, so it runs at the
-/// lane's setting and the comment names what ran.
-const OVERRIDES: [&str; 8] = [
+/// its thinking under `--model` and `--effort`, each model family's default among them, as
+/// Claude Code 2.1.335 reads them. A pass runs without them, so it runs at the lane's setting
+/// and the comment names what ran.
+const OVERRIDES: [&str; 10] = [
     "ANTHROPIC_MODEL",
+    "ANTHROPIC_DEFAULT_MODEL",
     "ANTHROPIC_SMALL_FAST_MODEL",
+    "ANTHROPIC_DEFAULT_FABLE_MODEL",
     "ANTHROPIC_DEFAULT_OPUS_MODEL",
     "ANTHROPIC_DEFAULT_SONNET_MODEL",
     "ANTHROPIC_DEFAULT_HAIKU_MODEL",
@@ -110,9 +115,15 @@ impl Claude {
         let output = self.pass.run(command, input).map_err(Outcome::explain)?;
         let result: Outcome = serde_json::from_str(&output).map_err(unreadable("result"))?;
         if result.subtype != "success" || result.is_error {
+            // A result can report an error under the subtype `success`.
+            let status = if result.subtype == "success" {
+                "is_error".to_owned()
+            } else {
+                result.subtype
+            };
             return Err(PassError::Failed {
                 program: PROGRAM.to_owned(),
-                status: result.subtype,
+                status,
                 said: result.result.unwrap_or_default(),
             });
         }
@@ -134,6 +145,13 @@ impl Passes for Claude {
         );
         let output = self.ask(&[&prompt], None)?;
         let result: Outcome = serde_json::from_str(&output).map_err(unreadable("review"))?;
+        // A Claude that stopped running `/code-review` as its command would answer as an
+        // ordinary prompt, which is no built-in review.
+        if result.local_command.as_deref() != Some(CODE_REVIEW) {
+            return Err(unreadable("review")(
+                "Claude didn't run its built-in /code-review",
+            ));
+        }
         result
             .result
             .filter(|text| !text.trim().is_empty())
@@ -155,6 +173,8 @@ struct Outcome {
     subtype: String,
     is_error: bool,
     result: Option<String>,
+    /// The built-in command the prompt ran, such as [`CODE_REVIEW`].
+    local_command: Option<String>,
 }
 
 impl Outcome {

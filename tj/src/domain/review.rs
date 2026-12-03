@@ -671,13 +671,15 @@ impl Change {
         self.paths.is_empty()
     }
 
-    /// Whether every path is a Markdown file.
+    /// Whether every path is a Markdown file: its name ends in `.md`, in any case, as a file
+    /// named only `.md` does too.
     pub(crate) fn is_documentation(&self) -> bool {
         !self.paths.is_empty()
             && self.paths.iter().all(|path| {
                 Path::new(path)
-                    .extension()
-                    .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.to_ascii_lowercase().ends_with(".md"))
             })
     }
 }
@@ -1397,6 +1399,8 @@ mod tests {
         assert_eq!(only.for_change(&docs), Some(&review));
         assert_eq!(Procedures::default().for_change(&code), None);
         assert!(!Change::new(Vec::new()).is_documentation());
+        assert!(Change::new(vec!["docs/.md".to_owned(), "A.MD".to_owned()]).is_documentation());
+        assert!(!Change::new(vec!["md".to_owned()]).is_documentation());
     }
 
     #[test]

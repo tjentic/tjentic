@@ -2,7 +2,7 @@
 //!
 //! It records where and how each pass ran, then answers as the folder `FAKE_REVIEWER` names
 //! says: `native` and `judge` hold how that pass behaves (`answer`, `blank`, `crash`, `error`,
-//! `hang`, `refuse`, `silent` or `write`), `native-text` the built-in review's text and
+//! `hang`, `plain`, `refuse`, `silent` or `write`), `native-text` the built-in review's text and
 //! `findings.json` the second pass's findings. Each call is appended to `log` there as one JSON
 //! line. Named `codex`, it only records that it ran.
 
@@ -174,8 +174,11 @@ fn main() {
     };
     let structured = if step == "judge" {
         format!(",\"structured_output\":{findings}")
-    } else {
+    } else if behaviour.trim() == "plain" {
+        // An answer to an ordinary prompt, not the built-in command's.
         String::new()
+    } else {
+        ",\"local_command\":\"code_review\"".to_owned()
     };
     println!(
         "{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":{},\"result\":{}{structured}}}",

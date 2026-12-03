@@ -1482,6 +1482,7 @@ fn a_pass_without_a_trustworthy_result_fails_closed_with_an_error_status() {
         ("native", "write"),
         ("native", "silent"),
         ("native", "blank"),
+        ("native", "plain"),
         ("findings.json", r#"{"findings":[],"gaps":[]}"#),
         (
             "findings.json",
@@ -1520,6 +1521,22 @@ fn a_failed_claude_pass_says_its_result_not_its_json() {
     assert!(
         description.starts_with("Review did not finish: claude failed (exit ")
             && description.ends_with(" 1): Credit balance is too low"),
+        "{description}"
+    );
+}
+
+#[test]
+fn a_failed_result_under_the_subtype_success_says_it_is_an_error() {
+    let forge = Forge::new();
+    forge.answer("native", "error");
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    let last = forge.statuses().pop().unwrap();
+    let description = last["description"].as_str().unwrap();
+    assert!(
+        description.starts_with("Review did not finish: claude failed (is_error)"),
         "{description}"
     );
 }

@@ -802,8 +802,8 @@ impl fmt::Display for Brief<'_> {
         if !self.change.unrendered.is_empty() {
             write!(
                 f,
-                "\n\nTJ couldn't write these changed binary files out, because each is over its \
-                 {} KiB limit or has a name that isn't UTF-8, so it counts them as unread:\n{}",
+                "\n\nTJ didn't write these changed binary files out, because each is over its {} \
+                 KiB limit, so it counts them as unread:\n{}",
                 ports::RENDERING_LIMIT / 1024,
                 self.change.unrendered.listed()
             )?;

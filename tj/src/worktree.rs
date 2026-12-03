@@ -763,7 +763,6 @@ impl Detached {
         .and_then(Answer::printed)?;
         let mut paths = Vec::new();
         let mut binary = Vec::new();
-        let mut unnamed = Vec::new();
         // Each record is `<added>\t<deleted>\t<path>`, with `-` counts for a binary file.
         for record in listed
             .split(|&byte| byte == 0)
@@ -776,19 +775,11 @@ impl Detached {
             };
             let shown = String::from_utf8_lossy(path).into_owned();
             if added == b"-" {
-                // Git can't be asked for a file by a name TJ holds altered, so one that isn't
-                // UTF-8 goes unrendered.
-                if str::from_utf8(path).is_ok() {
-                    binary.push(shown.clone());
-                } else {
-                    unnamed.push(shown.clone());
-                }
+                binary.push(shown.clone());
             }
             paths.push(shown);
         }
-        Ok(Change::new(paths)
-            .with_binary(binary)
-            .with_renderings(Vec::new(), unnamed))
+        Ok(Change::new(paths).with_binary(binary))
     }
 
     /// `change`, with each of its binary files the head holds written out as escaped text
@@ -829,51 +820,60 @@ impl Detached {
             .split(|&byte| byte == 0)
             .filter(|object| !object.is_empty())
             .collect();
-        for (index, path) in change.binary().iter().enumerate() {
-            let listed = Self::run(
-                root,
-                &[
-                    "--literal-pathspecs",
-                    "ls-tree",
-                    "-l",
-                    "-z",
-                    self.head.as_str(),
-                    "--",
-                    path,
-                ],
-            )
-            .and_then(Answer::printed)
-            .map_err(failed)?;
-            // `<mode> <type> <object> <size>\t<path>`, or nothing for a file the change deletes.
-            let entry = String::from_utf8_lossy(&listed);
-            let Some((fields, _)) = entry.split_once('\t') else {
+        // Files are read by object, since a name that isn't UTF-8 reaches TJ altered.
+        let raw = Self::run(
+            root,
+            &[
+                "diff",
+                "--raw",
+                "--no-abbrev",
+                "--no-renames",
+                "--ignore-submodules=none",
+                "-z",
+                candidate.merge_base().as_str(),
+                candidate.head().as_str(),
+            ],
+        )
+        .and_then(Answer::printed)
+        .map_err(failed)?;
+        let binary: HashSet<&str> = change.binary().iter().map(String::as_str).collect();
+        // Each record is `:<old mode> <new mode> <old object> <new object> <status>` and its
+        // path, as two NUL-ended fields.
+        let mut fields = raw.split(|&byte| byte == 0);
+        while let (Some(record), Some(path)) = (fields.next(), fields.next()) {
+            let path = String::from_utf8_lossy(path).into_owned();
+            let record = String::from_utf8_lossy(record);
+            let [_, mode, _, object, status] = record.split(' ').collect::<Vec<_>>()[..] else {
                 continue;
             };
-            let fields: Vec<&str> = fields.split_whitespace().collect();
-            let [_, "blob", object, size] = fields[..] else {
+            // A deleted file shows as it goes, and a submodule is no file.
+            if !binary.contains(path.as_str()) || status == "D" || mode == "160000" {
                 continue;
-            };
+            }
             if held.contains(object.as_bytes()) {
                 continue;
             }
+            let size = Self::run(root, &["cat-file", "-s", object])
+                .and_then(Answer::line)
+                .map_err(failed)?;
             if size
                 .parse::<u64>()
                 .map_or(true, |size| size > RENDERING_LIMIT)
             {
-                oversized.push(path.clone());
+                oversized.push(path);
                 continue;
             }
             let bytes = Self::run(root, &["cat-file", "blob", object])
                 .and_then(Answer::printed)
                 .map_err(failed)?;
-            let file = format!("{RENDERINGS}/{index}.txt");
+            let file = format!("{RENDERINGS}/{}.txt", renderings.len());
             fs::create_dir_all(&folder)
                 .and_then(|()| fs::write(root.join(&file), bytes.escaped()))
                 .map_err(|source| FetchError::Folder {
                     folder: folder.clone(),
                     source,
                 })?;
-            renderings.push(Rendering::new(path.clone(), file));
+            renderings.push(Rendering::new(path, file));
         }
         Ok(change.with_renderings(renderings, oversized))
     }

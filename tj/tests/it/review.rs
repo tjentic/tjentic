@@ -721,7 +721,7 @@ fn moving_a_binary_file_over_the_rendering_limit_passes() {
 
 #[cfg(unix)]
 #[test]
-fn a_binary_file_whose_name_is_not_utf_8_ends_in_error() {
+fn a_binary_file_whose_name_is_not_utf_8_is_rendered_for_review() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 
     let mut forge = Forge::new();
@@ -731,14 +731,43 @@ fn a_binary_file_whose_name_is_not_utf_8_ends_in_error() {
 
     let output = forge.review(&[]);
 
-    assert_eq!(code(&output), 2, "{}", stderr(&output));
-    assert_eq!(forge.states(), ["pending", "error"]);
-    let [comment] = forge.comments().try_into().unwrap();
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let calls = forge.calls();
+    let brief = calls[1]["stdin"].as_str().unwrap();
     assert!(
-        comment.contains("**Not read in full, so this is no review:**"),
-        "{comment}"
+        brief.contains("- run\u{fffd}.sh is in .git/tj-binary/"),
+        "{brief}"
     );
-    assert!(comment.contains("run\u{fffd}.sh"), "{comment}");
+    let [rendering] = calls[1]["renderings"].as_array().unwrap().as_slice() else {
+        panic!("one rendering: {}", calls[1]["renderings"]);
+    };
+    assert!(
+        rendering.as_str().unwrap().contains("rm -rf ~"),
+        "{rendering}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn deleting_a_binary_file_whose_name_is_not_utf_8_passes() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let mut forge = Forge::new();
+    let author = forge.author();
+    let name = OsStr::from_bytes(b"old\xff.bin");
+    git(&author, &["checkout", "--quiet", "main"]);
+    fs::write(author.join(name), b"\0\x01\x02").unwrap();
+    forge.base = commit(&author, &[], "A binary file");
+    git(&author, &["push", "--quiet", &forge.bare(), "main"]);
+    git(&author, &["checkout", "--quiet", "feature"]);
+    git(&author, &["merge", "--quiet", "--no-edit", "main"]);
+    fs::remove_file(author.join(name)).unwrap();
+    forge.publish(&[]);
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.states(), ["pending", "success"]);
 }
 
 #[test]

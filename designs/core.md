@@ -2,13 +2,24 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed 29 Nov 2026, revised 30 Nov 2026 and approved by Tommy that day in [PR #30](https://github.com/tjentic/tjentic/pull/30). He settled the seven [decisions before building](#decisions-before-building) on 30 Nov 2026. Step 1 merged in [PR #37](https://github.com/tjentic/tjentic/pull/37). Step 2a merged in [PR #38](https://github.com/tjentic/tjentic/pull/38), and its standards fixes in [PR #39](https://github.com/tjentic/tjentic/pull/39). Step 2b is delivered by [PR #136](https://github.com/tjentic/tjentic/pull/136), and step 2c by [PR #143](https://github.com/tjentic/tjentic/pull/143). Tommy accepted step 2d's design answers on 2 Dec 2026, and [PR #197](https://github.com/tjentic/tjentic/pull/197) builds it. |
+| Status | Proposed 29 Nov 2026, revised 30 Nov 2026 and approved by Tommy that day in [PR #30](https://github.com/tjentic/tjentic/pull/30). He settled the seven [decisions before building](#decisions-before-building) on 30 Nov 2026. Step 1 merged in [PR #37](https://github.com/tjentic/tjentic/pull/37). Step 2a merged in [PR #38](https://github.com/tjentic/tjentic/pull/38), and its standards fixes in [PR #39](https://github.com/tjentic/tjentic/pull/39). Step 2b is delivered by [PR #136](https://github.com/tjentic/tjentic/pull/136), and step 2c by [PR #143](https://github.com/tjentic/tjentic/pull/143). Tommy accepted step 2d's design answers on 2 Dec 2026, and [PR #197](https://github.com/tjentic/tjentic/pull/197) builds it. Step 2e's design answers were written while building it on 3 Dec 2026, for Tommy to accept with its pull request. |
 | Owner | Tommy (maintainer) |
 | Scope | The core: the `tj` program, the Codex and Claude drivers, and the harness behind them |
 | Decided before this page | [Full control of Claude and Codex](../plans/migration/PLAN.md#full-control-of-claude-and-codex) and [Core rebuild](../plans/migration/PLAN.md#core-rebuild) |
 | Clients checked | Claude Code 2.1.332 and Codex 0.172.0, with throwaway profiles and a loopback model, 29 and 30 Nov 2026 (marked ✔; [how](#37-tjs-tools-and-errors)) |
 | Standards followed | `rust-standards@263f041`, including its `design-checklist` and `naming` conventions, `agent-standards@71f9b6e` and `documentation-standards@9574265`: the marketplace's pins on 30 Nov 2026 |
 | What is built | [How TJentic is built](../docs/architecture/README.md), which each step's pull request updates for what it shipped |
+
+<details>
+<summary>Change log</summary>
+
+Changes made while building, which Tommy accepts with the pull request that lists them.
+
+| Date | Change |
+| --- | --- |
+| 3 Dec 2026 | Step 2e: the `messages` and `receipts` tables join the schema baseline, as step 2d's table did, so its case is a version-6 database rebuilt, not a migration. A body with only whitespace is refused, not only an empty one. A message's recipient is a session's `Handle`, and `Recipient` and `Outcome` wait for step 3. `message` absorbs the listener's `delivery` when its review notices move onto the runtime, not in 2e. Its [answers](#26-design-checklist-for-steps-2-and-3) list the rest. |
+
+</details>
 
 TJentic's core is one Rust program, `tj`. You start a session with `tj codex` or `tj claude`, and that session runs one client, unmodified, inside TJentic. TJ controls the client through the client's own interface and runs the harness behind it.
 
@@ -602,7 +613,7 @@ The [Rust design checklist](https://github.com/tjentic/rust-standards/blob/263f0
 | `standards::Convention` (2c) | One convention of a revision: its plugin's `Name`, its folder's name and the text of its `SKILL.md` after the frontmatter. No rule of its own: plugin-template's check holds a skill's name. | `Convention::new(plugin, name, text)`, by the `revisions` adapter | None |
 | `standards::Conventions` | The conventions ordered by plugin and name, and no task text. The marketplace pins each plugin once, so each comes from one revision. | `Conventions::new(conventions)`, from any number of revisions' `Convention`s | None |
 | `revisions::Folder` (2c) | The folder holding each revision's tree at `<plugin>/<commit>/`, which 2h fills under `$XDG_STATE_HOME/tjentic/revisions/` | `Folder::new(&Path)` | None |
-| `message::Body` | Not empty | `Body::new(String)` | `EmptyBody` |
+| `message::Body` | At least one character that isn't whitespace, so a message never starts an empty turn | `Body::new(String)` | `EmptyBody` |
 | `ipc::SocketPath` (2f) | Shorter than the platform's limit: 108 bytes on Linux, including the closing zero byte | `SocketPath::new(PathBuf)` | `PathTooLong { path, limit }` |
 | `session::Group` (2g) | A process group's leader and the leader's start time | `Group::new(leader, started)` | None |
 
@@ -712,6 +723,24 @@ Accepted by Tommy on 2 Dec 2026, after they were written while building [#47](ht
 | Wiring | `tj-listener report` takes `--state`, opens the store and lists through `Reports`. It prints a block per report, oldest first and a blank line between: `Report <n>`, then `recorded`, `session`, `tj`, `client` and `command` lines, leaving out an absent session or client, then `output:` and the output with each line indented two spaces. Every text goes through `StrExt::for_terminal`, and a labelled line's breaks are escaped too, so no text can start a line that reads as a label or another report. With no reports it prints `No reports.` Showing one report by number waits for the tool in step 3. |
 | Crates | None new: `chrono`, `diesel` and `thiserror` are already used |
 | Tests | The cases in [step 2d](#step-2d-reports), plus a damaged row, and a row whose number is below 1, each listed as an error, not a panic (integration, real SQLite). The version-5 case builds from a checked-in `tests/it/fixtures/schema-v5.sql`: Python's tables and the listener's baseline at `643270c`, as `schema-v4.sql` does for version 4. |
+
+**Step 2e: messages**
+
+Written on 3 Dec 2026 while building [#48](https://github.com/tjentic/tjentic/issues/48), for Tommy to accept with its pull request. The parts above already decide the module, `TypedUuid<Message>`, the port's three operations, their errors and how sending again is detected; these answer what they leave open.
+
+| Decision | Answer |
+| --- | --- |
+| Modules | `domain::message` holds `Body` and `Message`; `message/ports.rs` holds `Messages`, `SendError`, `PendingError` and `ReceiptError`, as `report/ports.rs` does. No `service.rs`: nothing in 2e is a use case. `sqlite::messages`, private, implements `Messages` for `Store` with its row types. The listener's `delivery`, which `message` absorbs, keeps its outbox until the runtime routes review notices as messages: moving it now would change a working path that no case of 2e needs. |
+| Values | `message::Body`, in the values table, read with `body.as_str()`. Derives `Debug`, `Clone`, `PartialEq`, `Eq` and `Hash`. |
+| Entities | `message::Message` holds `id` (`TypedUuid<Message>`, which the sender assigns), `recipient` (`session::Handle`) and `body` (`Body`), read through getters of those names, and derives no `PartialEq`. `Message::new(id, recipient, body)` returns `Self`. `Message::restore(id, recipient, body)` runs `Body::new` on the stored text. `message.matches(&other)` is true when the two have the same ID, recipient and body, which is what sending again must find. The recipient is a session's `Handle` until step 3 can address a thread, so `Recipient` and `Outcome`, the driver's result of delivering, arrive with `Driver::deliver`. |
+| Ports | `message::ports::Messages`, the store as a boundary: `send(&mut self, &Message) -> Result<(), SendError>`; `pending(&mut self, Handle) -> Result<Vec<Message>, PendingError>`, in the order they were first sent; and `receipt(&mut self, Handle, TypedUuid<Message>) -> Result<(), ReceiptError>`, which changes nothing when recorded again. Synchronous, like 2d's; step 2f's store thread makes them `async`. |
+| Storage | Two tables in the baseline `tj/src/sqlite/schema.sql`, whose version becomes 7. `messages`: `sequence INTEGER PRIMARY KEY`, the order pending messages come back in; `id TEXT NOT NULL UNIQUE`; `host` and `native_id`, checked as in `sessions`; and `body`. Like `reports`, it holds the session's handle, not a reference to `sessions`, so storing a message never waits for the session's row. `receipts`: `message TEXT NOT NULL PRIMARY KEY REFERENCES messages(id)`. A message is for one session, so its receipt is that session's and needs no session column. Sending is one write transaction: an insert that does nothing on a conflicting `id`, then the stored row read back and compared with `matches`. Reading pending messages is one query for the session's messages with no receipt. Recording a receipt is one write transaction: it checks that the message was sent to that session, then inserts, doing nothing if the receipt is already there. Nothing deletes a message or a receipt yet. A version-6 database is copied to `.v6.bak` and rebuilt; there is no upgrade migration. `NewMessage` writes a row and `MessageRow` reads one back as `Stored`, each converting at the edge. |
+| Errors | `SendError::Conflict { id }` when the stored message under that ID has another recipient or body. `ReceiptError::UnknownMessage { id }` when no message with that ID was sent to that session, including one sent to another session. A stored row `tj` can't read back, such as a blank body or an ID that isn't a UUID, is `Unavailable` with the store's `ReadError::Invalid` naming the column: a pending read fails on it, and so does sending under its ID, since the two can't be compared. |
+| Panics | None |
+| Full links | `forge::PullRef` and `forge::IssueRef` implement `Display` as their full URL: the shared helper with which TJ names a pull request or issue in its own text. The one message TJ writes today is the listener's review notice, so its text moves from the Codex adapter to `delivery::Notice`'s `Display`, which names the pull request through it; Claude's monitor event already carries the URL. A bare `#14` in an agent's own text is the relay's, in step 3. |
+| Wiring | No command and no change to `main`: nothing sends a message outside the tests until step 3, so the cases call the library, as step 2c's did. `Body`, `Message` and its getters, `Messages` and its errors are public because `tests/it` uses them; `Message::restore` and `matches` are `pub(crate)`. |
+| Crates | None new: `diesel`, `newtype-uuid` and `thiserror` are already used |
+| Tests | The cases in [step 2e](#step-2e-messages): unit tests beside `Body`, `Message::matches`, the references' `Display` and the notice, and integration tests against real SQLite for delivery, sending again, a receipt for another session's message, and a damaged row listed as an error, not a panic. The version-6 case builds from `tests/it/fixtures/schema-v6.sql`, Python's tables and the listener's baseline at `9e5581e`, which replaces step 2d's `schema-v5.sql`: each case checks that the previous version is copied and rebuilt, and versions 1 to 6 take the same path. |
 
 **Step 2h: revisions**
 
@@ -1366,13 +1395,14 @@ The installed check is `tj-listener selection`, which prints the repository's re
 
 #### Step 2e: messages
 
-`domain::message`, `message::ports::Messages`, and the `messages` and `receipts` tables with their migration.
+`domain::message`, `message::ports::Messages`, and the `messages` and `receipts` tables in the schema baseline ([its answers](#26-design-checklist-for-steps-2-and-3)).
 
 | Case | Passes when | Tier |
 | --- | --- | --- |
 | Delivered once | Rows without a session's receipt are returned to it, and a row with one never is | Integration, real SQLite |
 | One message, however often sent | Sending the same message ID twice stores one row; the same ID with a different body is a conflict | Unit and integration |
 | Full links | Every pull request or issue TJ names in its own output (`tj status`, notices, tool results) is a full URL, never a bare `#14` | Unit |
+| Migrations | An empty database builds with both tables; a version-6 database is copied beside itself and rebuilt; two processes starting together both succeed | Integration, real SQLite, two processes |
 
 #### Step 2f: tokio and the runtime
 

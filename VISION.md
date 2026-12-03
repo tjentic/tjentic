@@ -126,7 +126,7 @@ The work then goes through its stages:
 | 4. Build | One step at a time, each with acceptance cases, each pull request updating `docs/` for what it shipped, ending in an installed build that passes them. The last step marks the design Built. | Agents |
 | 5. Merge | An agent merges its own green pull request where the repository grants it; otherwise a person does | The agent, through TJ |
 
-Only Tommy accepts. When review or building changes an accepted design, the agent changes the design first, records the change in its change log and keeps going. The pull request lists those changes, and Tommy accepts them with the pull request instead of mid-build. A change to the requirements, meaning what the change does for Tommy or why, still waits for his acceptance before the build goes on. Source: Tommy, 3 Dec 2026. TJ guarantees this order rather than leaving it to agents to remember: it records each item's level, stage and acceptances, and refuses code, build delegations and merges before the stage is accepted. [#164](https://github.com/tjentic/tjentic/issues/164) designs how.
+Only Tommy accepts. When review or building changes an accepted design, the agent changes the design first, records the change in its change log and keeps going. The pull request lists those changes. Tommy accepts at the end, with the pull request, and agents don't stop work to ask him decision questions mid-build. Source: Tommy, 3 Dec 2026. TJ guarantees this order rather than leaving it to agents to remember: it records each item's level, stage and acceptances, and refuses code, build delegations and merges before the stage is accepted. [#164](https://github.com/tjentic/tjentic/issues/164) designs how.
 
 Two rules hold at every stage:
 

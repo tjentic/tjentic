@@ -2,8 +2,12 @@
 //! new items in `.tjentic/tracker.toml`.
 //!
 //! A project names each tracker destination and whether TJ may create items there. The tracker
-//! selection is explicit: neither the code host nor a Git remote chooses a tracker.
+//! selection is explicit: neither the code host nor a Git remote chooses a tracker for
+//! `tj item create`. `tj review` alone, when a project selects none, files the findings outside
+//! a pull request's change in the pull request's own repository.
 
+/// The review procedures in `.tjentic/config.toml`.
+pub mod review;
 pub mod selection;
 
 use std::{
@@ -18,10 +22,10 @@ use thiserror::Error;
 use crate::{
     azure,
     domain::{
-        forge::{Repository, RepositoryError},
+        forge::{Oid, Repository, RepositoryError},
         item::{FieldError, FieldName},
     },
-    worktree::{DiscoverError, Worktree},
+    worktree::{self, DiscoverError, Worktree},
 };
 
 /// Where the selection lives, relative to the worktree root.
@@ -121,6 +125,15 @@ pub enum SelectError {
         /// Why.
         #[source]
         source: io::Error,
+    },
+    /// The selection could not be read at a commit.
+    #[error("cannot read {FILE} at {commit}")]
+    ReadAt {
+        /// The commit, such as a base branch's head.
+        commit: String,
+        /// Why.
+        #[source]
+        source: ReadAtError,
     },
     /// The selection is not a TOML table of trackers.
     #[error("{} is not a valid tracker selection", .file.display())]
@@ -252,6 +265,17 @@ impl TryFrom<Entry> for Tracker {
     }
 }
 
+/// Why a commit's selection could not be read.
+#[derive(Debug, Error)]
+pub enum ReadAtError {
+    /// Git could not give the file.
+    #[error(transparent)]
+    Git(worktree::FileError),
+    /// The file isn't text.
+    #[error("it is not UTF-8 text")]
+    Encoding(#[source] std::string::FromUtf8Error),
+}
+
 /// A `[trackers.NAME.fields.FIELD]` table and its key.
 impl TryFrom<(String, FieldEntry)> for azure::Field {
     type Error = FieldEntryError;
@@ -282,7 +306,36 @@ impl Destination {
             }
             Err(source) => return Err(SelectError::Read { file, source }),
         };
-        let document: Document = match toml::from_str(&text) {
+        Self::parse(&text, file, name)
+    }
+
+    /// Select the destination as [`Destination::select`] does, from the selection `worktree`'s
+    /// repository holds at `commit`, such as a base branch's head, so a pull request under
+    /// review can't choose its own.
+    pub fn select_at(
+        worktree: &Worktree,
+        commit: &Oid,
+        name: Option<&str>,
+    ) -> Result<Self, SelectError> {
+        let failed = |source| SelectError::ReadAt {
+            commit: commit.as_str().to_owned(),
+            source,
+        };
+        let file = PathBuf::from(format!("{FILE} at {}", commit.as_str()));
+        let Some(bytes) = worktree
+            .file_at(commit, FILE)
+            .map_err(|source| failed(ReadAtError::Git(source)))?
+        else {
+            return Err(SelectError::Missing { file });
+        };
+        let text =
+            String::from_utf8(bytes).map_err(|source| failed(ReadAtError::Encoding(source)))?;
+        Self::parse(&text, file, name)
+    }
+
+    /// The destination `text`, the selection read from `file`, gives for `name`.
+    fn parse(text: &str, file: PathBuf, name: Option<&str>) -> Result<Self, SelectError> {
+        let document: Document = match toml::from_str(text) {
             Ok(document) => document,
             Err(source) => return Err(SelectError::Syntax { file, source }),
         };
@@ -374,6 +427,43 @@ mod tests {
         assert!(
             matches!(selected.tracker, Tracker::GitHub { repository } if repository.to_string() == "paper/widget")
         );
+    }
+
+    #[test]
+    fn a_selection_at_a_commit_ignores_the_working_tree() {
+        let selection = |repository: &str| {
+            format!(
+                "[trackers.issues]\nprovider = \"github\"\nrepository = \"{repository}\"\ncreate = \"allow\"\n"
+            )
+        };
+        let root = project(Some(&selection("paper/widget")));
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .arg("-C")
+                .arg(root.path())
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "selection"]);
+        let commit = Oid::parse(git(&["rev-parse", "HEAD"]).trim()).unwrap();
+        fs::write(root.path().join(FILE), selection("paper/other")).unwrap();
+        let tree = Worktree::discover(root.path()).unwrap();
+
+        let selected = Destination::select_at(&tree, &commit, None).unwrap();
+
+        assert!(
+            matches!(selected.tracker, Tracker::GitHub { repository } if repository.to_string() == "paper/widget")
+        );
+        git(&["rm", "-q", "-f", FILE]);
+        git(&["commit", "-q", "-m", "none"]);
+        let commit = Oid::parse(git(&["rev-parse", "HEAD"]).trim()).unwrap();
+        let error = Destination::select_at(&tree, &commit, None).unwrap_err();
+        assert!(matches!(error, SelectError::Missing { .. }), "{error}");
     }
 
     #[test]

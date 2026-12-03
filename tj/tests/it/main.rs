@@ -9,13 +9,17 @@ mod dispatch;
 #[cfg(test)]
 mod github;
 #[cfg(test)]
-mod import;
-#[cfg(test)]
 mod items;
 #[cfg(test)]
 mod lanes;
 #[cfg(test)]
+mod messages;
+#[cfg(test)]
 mod migrations;
+#[cfg(test)]
+mod reports;
+#[cfg(test)]
+mod review;
 #[cfg(test)]
 mod selection;
 #[cfg(test)]

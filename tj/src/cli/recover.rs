@@ -10,13 +10,13 @@ use easy_ext::ext;
 use serde::Serialize;
 use serde_json::json;
 use tj_listener::{
-    Uuid,
     domain::session::{Handle, Session},
     history::{Conversation, Query},
     processes::Table,
     sqlite::Store,
     workspace::Workspace,
 };
+use uuid::Uuid;
 
 use super::sessions::Profiles;
 

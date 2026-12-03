@@ -1,6 +1,8 @@
 mod items;
 mod lanes;
 mod recover;
+mod report;
+mod review;
 mod selection;
 mod sessions;
 
@@ -11,16 +13,15 @@ use comfy_table::{Table, presets};
 use easy_ext::ext;
 use std::{
     collections::{HashMap, hash_map::Entry},
-    fs::{File, OpenOptions, TryLockError},
+    fs::{self, File, OpenOptions, TryLockError},
     hash::{DefaultHasher, Hash, Hasher},
     io,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Command, ExitCode, Stdio},
     thread,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 use tj_listener::{
-    Uuid,
     domain::{
         forge::IssueRef,
         owner::{Host, Owner},
@@ -30,6 +31,7 @@ use tj_listener::{
     sqlite::{Binding, Store},
     worktree::Worktree,
 };
+use uuid::Uuid;
 
 #[derive(Parser)]
 struct Cli {
@@ -102,6 +104,16 @@ enum Action {
     /// tjentic/config.toml in the repository's Git folder are added. Until the Rust tj keeps its
     /// own copy of the marketplace, --marketplace names one.
     Selection(selection::Selection),
+    /// Print every error TJ recorded, by number, with its session, the tj and client versions,
+    /// the command and its output.
+    Report,
+    /// Review a pull request's head and set its review status.
+    ///
+    /// Review the whole pull request, from its merge base to its head, in a new detached
+    /// checkout, post the findings as a comment and set the head's `review` status. Run it from
+    /// a clone of the pull request's repository. Exits 0 when nothing blocks, 1 when a finding
+    /// does, and 2 when the review didn't finish.
+    Review(review::Review),
     #[command(flatten)]
     Workflow(Workflow),
 }
@@ -183,6 +195,46 @@ fn deliver<T: Transport>(
     Ok(delivered)
 }
 
+/// What a running `serve` needs to start the build an update installed in its place.
+struct HandOver {
+    request: PathBuf,
+    program: PathBuf,
+    started: SystemTime,
+}
+
+impl HandOver {
+    /// Record the program `serve` was started from, and the time, where the update's request is
+    /// looked for in `state`.
+    ///
+    /// The path is read now because once an update replaces the file, `current_exe` on Linux
+    /// names it with " (deleted)".
+    fn new(state: &Path) -> io::Result<Self> {
+        Ok(Self {
+            request: state.join("pr-listener.handover"),
+            program: std::env::current_exe()?,
+            started: SystemTime::now(),
+        })
+    }
+
+    /// Delete any request, and say whether it was written after `serve` started.
+    ///
+    /// A request that can't be read or deleted is logged, and looked for again on the next call.
+    fn take_request(&self) -> bool {
+        let taken = fs::metadata(&self.request)
+            .and_then(|file| file.modified())
+            .and_then(|written| fs::remove_file(&self.request).map(|()| written));
+        match taken {
+            Ok(written) => written > self.started,
+            Err(error) => {
+                if error.kind() != io::ErrorKind::NotFound {
+                    eprintln!("hand-over request {}: {error}", self.request.display());
+                }
+                false
+            }
+        }
+    }
+}
+
 struct Service {
     state: PathBuf,
     python: PathBuf,
@@ -222,17 +274,28 @@ impl Service {
     }
 
     fn start(&self) -> Result<()> {
+        self.start_from(&std::env::current_exe()?)
+    }
+
+    /// Take the lock that makes one process the poller, or `None` if another holds it.
+    fn take_lock(&self) -> Result<Option<File>> {
         let lock = self.lock_file("pr-listener.lock")?;
         match lock.try_lock() {
-            Ok(()) => (),
-            Err(TryLockError::WouldBlock) => return Ok(()),
-            Err(TryLockError::Error(error)) => return Err(error.into()),
+            Ok(()) => Ok(Some(lock)),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => Err(error.into()),
         }
+    }
+
+    fn start_from(&self, program: &Path) -> Result<()> {
+        let Some(lock) = self.take_lock()? else {
+            return Ok(());
+        };
         let log = OpenOptions::new()
             .create(true)
             .append(true)
             .open(self.state.join("pr-listener.log"))?;
-        let mut child = Command::new(std::env::current_exe()?);
+        let mut child = Command::new(program);
         child
             .arg("--state")
             .arg(&self.state)
@@ -259,12 +322,12 @@ impl Service {
     }
 
     fn serve(&self, db: &mut Store) -> Result<()> {
-        let lock = self.lock_file("pr-listener.lock")?;
-        match lock.try_lock() {
-            Ok(()) => (),
-            Err(TryLockError::WouldBlock) => return Ok(()),
-            Err(TryLockError::Error(error)) => return Err(error.into()),
-        }
+        let Some(held) = self.take_lock()? else {
+            return Ok(());
+        };
+        // `None` only between a failed hand-over and the next poll that retakes the lock.
+        let mut lock = Some(held);
+        let hand_over = HandOver::new(&self.state)?;
         thread::scope(|scope| {
             let mut sending: HashMap<Owner, thread::ScopedJoinHandle<'_, ()>> = HashMap::new();
             let mut interval = Duration::from_secs(15);
@@ -292,7 +355,36 @@ impl Service {
                     }
                     return Ok(());
                 }
-                thread::sleep(interval);
+                for _ in 0..interval.as_secs() {
+                    if lock.is_none() {
+                        match self.take_lock() {
+                            Ok(Some(retaken)) => lock = Some(retaken),
+                            // Another process started a listener meanwhile.
+                            Ok(None) => return Ok(()),
+                            Err(error) => eprintln!("retaking the poller lock: {error:#}"),
+                        }
+                    }
+                    if hand_over.take_request() {
+                        // The deliveries in progress finish first, while this serve still
+                        // holds the lock.
+                        for (_, worker) in sending.drain() {
+                            if worker.join().is_err() {
+                                eprintln!("a delivery to a native session panicked");
+                            }
+                        }
+                        drop(lock.take());
+                        match self.start_from(&hand_over.program) {
+                            Ok(()) => return Ok(()),
+                            // Keep serving rather than leave no listener: the lock is
+                            // retaken on the next poll.
+                            Err(error) => {
+                                let program = hand_over.program.display();
+                                eprintln!("hand-over to {program}: {error:#}");
+                            }
+                        }
+                    }
+                    thread::sleep(Duration::from_secs(1));
+                }
                 interval = (interval * 2).min(Duration::from_mins(2));
             }
         })
@@ -401,7 +493,7 @@ impl Service {
                 println!(
                     "Registered {item} at {} for {}.",
                     candidate.revision().as_str(),
-                    candidate.pr().as_str()
+                    candidate.pr()
                 );
                 Ok(())
             }
@@ -426,27 +518,38 @@ fn describe(directory: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn run() -> Result<()> {
+/// The Azure DevOps credential: a personal access token from the environment, or the Azure
+/// CLI's sign-in.
+fn credential() -> tj_listener::azure::Credential {
+    match std::env::var("AZURE_DEVOPS_EXT_PAT") {
+        Ok(pat) if !pat.is_empty() => tj_listener::azure::Credential::Pat(pat),
+        _ => tj_listener::azure::Credential::AzureCli,
+    }
+}
+
+pub(crate) fn run() -> Result<ExitCode> {
     let args = Cli::parse();
     let state = || {
         args.state
             .clone()
             .context("--state is required for workflow commands")
     };
+    let done = |()| ExitCode::SUCCESS;
     match args.command {
-        Action::Worktree { directory } => describe(&directory),
-        Action::Lanes => lanes::run(),
-        Action::Selection(selection) => selection.run(),
-        Action::Recover(recover) => recover::run(&state()?, &recover, &std::env::current_dir()?),
-        Action::Sessions(command) => sessions::run(&state()?, command, chrono::Utc::now()),
-        Action::Items(command) => command.run(
-            &state()?,
-            match std::env::var("AZURE_DEVOPS_EXT_PAT") {
-                Ok(pat) if !pat.is_empty() => tj_listener::azure::Credential::Pat(pat),
-                _ => tj_listener::azure::Credential::AzureCli,
-            },
-            chrono::Utc::now,
-        ),
+        Action::Review(review) => Ok(review.run(args.state.as_deref(), credential())),
+        Action::Worktree { directory } => describe(&directory).map(done),
+        Action::Lanes => lanes::run().map(done),
+        Action::Selection(selection) => selection.run().map(done),
+        Action::Report => report::run(&state()?).map(done),
+        Action::Recover(recover) => {
+            recover::run(&state()?, &recover, &std::env::current_dir()?).map(done)
+        }
+        Action::Sessions(command) => {
+            sessions::run(&state()?, command, chrono::Utc::now()).map(done)
+        }
+        Action::Items(command) => command
+            .run(&state()?, credential(), chrono::Utc::now)
+            .map(done),
         Action::Workflow(command) => {
             let state = state()?;
             let python = match args.python {
@@ -464,6 +567,7 @@ pub(crate) fn run() -> Result<()> {
                 github: Client,
             }
             .run(command)
+            .map(done)
         }
     }
 }

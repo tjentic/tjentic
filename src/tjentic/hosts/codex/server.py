@@ -2,7 +2,7 @@
 
 import json
 import subprocess
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from threading import Timer
@@ -36,12 +36,12 @@ class CodexServer:
 
 @contextmanager
 def codex_server(
-    directory: Path, environment: Mapping[str, str]
+    directory: Path, environment: Mapping[str, str], options: Sequence[str] = ()
 ) -> Iterator[CodexServer]:
     """Connect to the app-server in this checkout, without starting a model session."""
     try:
         with subprocess.Popen(
-            [*Host.CODEX.command(), "app-server"],
+            [*Host.CODEX.command(), "app-server", *options],
             cwd=directory,
             env=environment,
             stdin=subprocess.PIPE,

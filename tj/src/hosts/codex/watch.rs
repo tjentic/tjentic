@@ -71,14 +71,7 @@ impl Transport for Queue<'_> {
 
     fn send(&self, notice: &Notice) -> Submission<SendError> {
         let owner = notice.owner();
-        let text = format!(
-            "TJ workflow observation {} for item {:?}. {} PR {} at {}. Review this under the item's existing authorization.",
-            notice.id().get(),
-            notice.item().as_str(),
-            notice.reason(),
-            notice.pr().as_str(),
-            notice.revision().as_str()
-        );
+        let text = notice.to_string();
         let child = Command::new("codex")
             .args([
                 "queue",

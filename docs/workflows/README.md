@@ -2,6 +2,8 @@
 
 ## Run a task through a local check with Codex
 
+Every `tj workflow` operation except `status` can start Codex, so each first updates a build that is behind, as [Keep TJentic current](../sessions/README.md#keep-tjentic-current) describes.
+
 From the target Git worktree, give TJ a unique item name, the task you authorize,
 and the project's check command. Put the command and its arguments last.
 
@@ -66,20 +68,60 @@ tj handoff "Review the parser change" --lane L4 --reason "Ordinary review of an 
 Choose the lane with the `agent:lanes` skill. TJ refuses a handoff without
 `--lane` and `--reason`, and it sets the model and effort from the lane.
 
+A handoff is for separate work: a different item or goal. Each item has one
+owning session, and its work stays in that tab, with subagents for parts that
+need a fresh context. TJ refuses a session's handoff in these cases:
+
+- The item, or the task's text, names an item the session owns that is still
+  live, in any worktree. It matches the item's exact name in this worktree. It
+  also matches an item whose name is a GitHub issue or pull request reference,
+  when the text has that reference in one of these forms, in any letter case:
+  - a URL: `https://github.com/owner/repo/issues/N` or `.../pull/N`, with or
+    without `https://` or `www.`, or
+    `https://api.github.com/repos/owner/repo/issues/N` or `.../pulls/N`;
+  - `owner/repo#N`;
+  - `repo#N`, for a repository with that name in the worktree's
+    `.tjentic/tracker.toml`;
+  - `#N`, for each GitHub repository in that file.
+
+  Prose such as "issue 150" isn't matched. A merged pull request's closeout
+  closes its item, which is then no longer owned. A new task whose offers were
+  all cancelled, with none accepted, isn't owned either: it never
+  became anyone's work. Once a recipient has accepted it, cancelling a later
+  offer leaves it owned.
+- The command runs inside a Claude session but its session ID is missing, as
+  with `env -u CLAUDE_CODE_SESSION_ID tj handoff`.
+
+When that session's context is spent, pass `--successor` with the item's exact
+name: TJ tells the sender at once that it must stop working on the item when
+the recipient accepts it. `--successor` does not allow a task that only
+mentions the item, or another spelling of it. An item stays owned until its
+merged pull request's closeout, so one finished without a watched pull request is
+still owned. TJ does not check that the
+sender's context is spent, or that a new task is genuinely separate work. The
+same refusals apply to `tj workflow run`, which has no `--successor`.
+
 The receiving Claude Code or Codex conversation opens in another tab in the
 same window, in the item's worktree. TJ sends the assignment as the first prompt
 and transfers ownership when the native session records it.
-You can keep using your original tab while the recipient starts.
+You can keep using your original tab for other work while the recipient starts.
 
 For an existing item, use
 `tj handoff ITEM --next "Review the parser change" --lane L4 --reason "WHY"`.
 `--to THREAD` resumes an existing recipient in a new tab on the lane's model
-and effort, so it takes a lane too.
-From a plain shell, supply `--host claude` or `--host codex` when starting a handoff. See the recipient and
+and effort, so it takes a lane too. TJ refuses `--to` the thread that already
+owns the item.
+From a plain shell, supply `--host claude` or `--host codex` when starting a handoff.
+A shell can't move an item that a session owns unless it passes `--successor`
+with the item's exact name; TJ's refusal names the owning session. For a shell
+only the ITEM argument counts, in the same spellings. A task's text may mention
+an owned item, so `tj handoff "Review the PR for #150"` runs from a shell. See the recipient and
 lane with `tj workflow status ITEM` in the item's worktree. If the recipient
 closes before receiving the task, use `tj handoff --retry TRANSFER_ID`. A retry
 reuses the recorded lane. Repeating the original command with a different lane
 or reason is refused.
+
+A handoff with a task, `--retry` or `--to` first updates a build that is behind. If it can't, it starts nothing and tells the agent to report the refusal to you.
 
 ## Wait for a linked pull request
 
@@ -90,3 +132,46 @@ The Rust listener follows the PR after the terminal closes. Starting either mana
 Before sending a review event, the listener rechecks the item’s owner, hold, accepted revision and latest local check. It records the claim and releases SQLite before contacting the host. A hold or handoff can take effect while that send is in flight. In `tj workflow status ITEM`, a `queued` receipt means Codex accepted the message and an `emitted` receipt means TJ flushed the event to Claude’s monitor stream. The background listener keeps polling other waits while Codex acknowledges a send. TJ retries a definite failure to start the send. If the host’s acknowledgement is lost, the receipt is `uncertain`. A listener interrupted during submission can leave a `dispatching` receipt. Inspect the recorded session before resending either one.
 
 Claude’s session plugin runs `tj watch` to receive events. On versions without plugin monitors the tool can arm a native background Bash subscription. Codex uses its native queue addressed to the recorded thread. Routine merges and unchanged CI use zero model requests.
+
+## Review a pull request
+
+Run `tj review` from any folder of a clone of the pull request's repository. Name the pull request as a number, `#N`, `OWNER/REPO#N` or its URL. Inside a session it reviews with that session's client; from a shell, add `--host claude`. TJ refuses to review with Codex: its read-only sandbox can read every file your account can, your credentials included.
+
+```sh
+tj review 190
+tj review tjentic/tjentic#190 --host claude
+```
+
+`tj review` needs Git 2.41 or newer. TJ fetches the pull request's head and the base branch from the repository's GitHub URL, not from a remote, so for a private repository git needs an HTTPS credential for github.com (`gh auth setup-git` gives it yours). It fetches only those two commits and their history into a new, empty repository under `tjentic/reviews/` in your cache folder (`~/.cache` on Linux), checks the head out there, detached, and removes it afterwards. None of your branches, stashes or work in progress is in it, and no git hook or filter of yours runs there. It reviews the whole pull request, from its merge base with the base branch to its head, never only what changed since an earlier review. Your own folder and your other worktrees are never touched.
+
+The review runs two headless passes of the client on lane L4, with the model and effort the `[lanes]` table of your `config.toml` gives it: by default Claude Sonnet at `high`. The first is Claude Code's built-in reviewer, `/code-review`. The second checks the change against the conventions of the plugins a session in your clone loads, each checked against its marketplace pin, and returns the findings in TJ's own JSON shape. A plugin install that is missing or behind its pin stops the review before anything is posted; run `tj plugins update` for that client. Neither pass keeps a transcript or loads your client settings or the pull request's, or starts an MCP server. A pass sees the pull request's base and head and nothing else: Claude has only its Read, Grep and Glob tools, reads only the review's repository, and gets the diff from TJ. Neither pass gets a GitHub or Azure DevOps token from your environment (`GH_TOKEN`, `AZURE_DEVOPS_EXT_PAT` and the like).
+
+A repository names the procedure the second pass follows in its committed `.tjentic/config.toml`, which TJ reads at the base branch, so a pull request can't change its own review:
+
+```toml
+review = "dev:review"
+review-documents = "documentation:review"
+```
+
+`review-documents` applies when every changed path ends in `.md`, and falls back to `review`. With neither line, the second pass applies the conventions with TJ's own instructions.
+
+TJ posts one comment naming the head and the range, then sets the head's `review` commit status, linked to that comment. Reviewer text in the comment is shown as code, so nothing in it can mention anyone, link or embed:
+
+| Status | When | `tj review` exits |
+| --- | --- | --- |
+| `pending` | The passes are running | |
+| `success` | No finding is serious | 0 |
+| `failure` | At least one is: a finding rated `CRITICAL` or `HIGH`, or any finding that could expose a secret, credential or private file. A `CRITICAL` or `HIGH` finding names its material impact (lost or corrupted data, a security or credential exposure, a wrong merge decision or a broken command for real users), which the comment shows; the reviewer rates one with none `MEDIUM`, and so does TJ | 1 |
+| `error` | A pass crashed, ran past 30 minutes, was stopped, returned output TJ can't read, couldn't read all of the change (a binary file over 256 KiB counts as unread), or wrote to the checkout, or GitHub refused the comment | 2 |
+
+A `MEDIUM` or `LOW` finding doesn't fail the review unless it could expose a secret, credential or private file. The comment marks each one that doesn't:
+
+- **Fix in this PR**: the pull request's own change brings it or makes it worse. Fix it before merging; the next `tj review` at the new head confirms the fix.
+- **Filed as** an issue: it was there before and the change doesn't worsen it. TJ files it before posting the comment, in the tracker `.tjentic/tracker.toml` selects on the base branch, as `tj item create` would, or in the pull request's own repository when the base selects none. Findings on one file and rule share one issue, which describes each. A later review of the same pull request by you links the open issue you filed for the same file and rule instead of filing another; someone else's review files its own.
+- **Not filed**: it is outside the change, but TJ couldn't file it, and the comment says why. The base branch's `.tjentic/tracker.toml` may list several trackers and no default, not allow creation or not be valid. The tracker may require fields TJ's issues don't carry, or need a credential or a `tj item allow` approval you haven't given, or the repository may have Issues turned off. A request may also have failed. You may also have stopped the review while it filed. Filing never changes the status; once the cause is fixed, the next review files it. A review that didn't read all of the change files nothing, and its status is `error` for that reason.
+
+`tj review` also exits 2 when it stops before setting a status, for example when `gh` isn't signed in or the head moved, so exit 1 always means a finding blocks the merge. Ctrl-C, closing the terminal or a `SIGTERM` stops the passes and sets `error`.
+
+A status belongs to one commit, so a new push needs a new review. A repository's ruleset can require the `review` status.
+
+The status is set with your own `gh` login. A Claude session that `tj claude` starts refuses `gh api` calls on commit statuses, reads included, so agents read the result with `gh pr checks`. That refusal is a guardrail, so the gate stops mistakes, not an agent that forges the status on purpose; the [plan](../../plans/migration/PLAN.md) records that gap.

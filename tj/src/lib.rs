@@ -8,10 +8,14 @@ mod child;
 pub mod config;
 /// Values and transitions shared by the native adapters.
 pub mod domain;
+/// Text from files and other programs, made safe to show on the developer's terminal.
+pub mod escape;
 /// One-line excerpts of text another program wrote, for error messages.
 mod excerpt;
 /// GitHub's closing pull-request links.
 pub mod github;
+/// The clients' headless modes, as a review runs them.
+pub mod headless;
 /// Saved native conversations.
 pub mod history;
 /// The plugin marketplace's manifest.
@@ -28,6 +32,3 @@ pub mod sqlite;
 pub mod workspace;
 /// Registered Git worktrees, their filesystem identities and their default branch's files.
 pub mod worktree;
-
-/// The native session identifier used by both supported hosts.
-pub use uuid::Uuid;

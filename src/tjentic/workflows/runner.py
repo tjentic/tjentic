@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 from tjentic.errors import TjenticError
 from tjentic.listener import Worktree
 from tjentic.sessions.codex import connect
+from tjentic.title import Title
 from tjentic.workflows.assignment import launch_assignment
 from tjentic.workflows.checks import run_check, verify_tree, worktree
 from tjentic.workflows.delivery import deliver, deliver_to
@@ -18,7 +19,19 @@ from tjentic.workflows.lanes import (
     recorded,
     select,
 )
-from tjentic.workflows.store import claim_item, database, find_item, item, latest_check
+from tjentic.workflows.ownership import (
+    OWN_ITEM,
+    owned_items_named,
+    require_session_id,
+)
+from tjentic.workflows.store import (
+    claim_item,
+    database,
+    find_item,
+    item,
+    latest_check,
+    save_item_title,
+)
 
 
 async def bind(
@@ -29,6 +42,7 @@ async def bind(
     command: Sequence[str],
     *,
     environment: Mapping[str, str],
+    title: Title | None = None,
 ) -> sqlite3.Row:
     async with connect(command, environment=environment) as codex:
         session = await codex.find(thread, workflow=True)
@@ -45,6 +59,7 @@ async def bind(
             tree,
             check,
             "check" if check else "assigned",
+            title=title,
         )
 
 
@@ -55,10 +70,13 @@ def bind_worktree(
     *,
     thread: str = "",
     host: str = "codex",
+    title: Title | None = None,
 ) -> sqlite3.Row:
     tree = Worktree.discover(directory)
     with db:
-        return _bind(db, name, thread, directory, tree, [], "assigned", host=host)
+        return _bind(
+            db, name, thread, directory, tree, [], "assigned", host=host, title=title
+        )
 
 
 def _bind(
@@ -71,6 +89,7 @@ def _bind(
     phase: str,
     *,
     host: str = "codex",
+    title: Title | None = None,
 ) -> sqlite3.Row:
     identity = str(uuid4())
     cursor = db.execute(
@@ -95,6 +114,8 @@ def _bind(
         "INSERT INTO worktree_ids VALUES(?,?,?)",
         (identity, tree.device, tree.inode),
     )
+    if title is not None:
+        save_item_title(db, identity, title)
     return item(db, identity)
 
 
@@ -124,7 +145,7 @@ async def _begin(
         f"reply exactly TJ IMPLEMENTED {delivery}. "
         "If blocked, explain what needs input."
     )
-    async with connect(command, environment=environment) as codex:
+    async with connect(command, directory=root, environment=environment) as codex:
         opened = await codex.create(
             root, lane.settings.model, effort=lane.settings.effort
         )
@@ -165,7 +186,7 @@ async def _implemented(
         # No turn was submitted and Codex may never have persisted that empty thread.
         key = "item:" + name
         lane = recorded(db, key)
-        async with connect(command, environment=environment) as codex:
+        async with connect(command, directory=root, environment=environment) as codex:
             opened = await codex.create(
                 root, lane.settings.model, effort=lane.settings.effort
             )
@@ -292,16 +313,38 @@ def status(db: sqlite3.Connection, name: str) -> dict[str, object]:
     return result
 
 
+def refuse_owned_run(
+    db: sqlite3.Connection,
+    args: argparse.Namespace,
+    caller: str | None,
+    root: Path,
+    environment: Mapping[str, str],
+) -> None:
+    """Refuse a session's `workflow run` of work it already owns.
+
+    The run opens a new session for the task, so it is a handoff with no successor.
+    """
+    require_session_id(caller, environment, "tj workflow run")
+    if caller is None:
+        return
+    owned = owned_items_named(db, caller, root, [args.item, args.task])
+    if owned:
+        raise TjenticError(OWN_ITEM.format(name=owned[0]["name"]))
+
+
 async def workflow(
     args: argparse.Namespace,
     codex_command: Callable[[], Sequence[str]],
     state: Path,
     config: Path,
     *,
+    caller: str | None,
     environment: Mapping[str, str],
 ) -> int:
     root = worktree(Path.cwd())
     with database(state) as db:
+        if args.operation == "run":
+            refuse_owned_run(db, args, caller, root, environment)
         if args.operation == "status":
             existing = find_item(db, root, args.item)
             if existing is None:

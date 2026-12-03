@@ -232,8 +232,7 @@ pub enum State {
 pub enum LaunchState {
     /// Its terminal tab held the session when the wrapper last reported.
     Open,
-    /// Running, but its tab no longer holds the session: a later launch took the session over,
-    /// or Agent Store 0.2, which did not track open tabs, recorded it.
+    /// Running, but its tab no longer holds the session: a later launch took the session over.
     Detached,
     /// Asked to close.
     Closing {
@@ -255,39 +254,6 @@ impl LaunchState {
     /// Whether the launch's tab holds its session.
     pub fn is_open(&self) -> bool {
         matches!(self, Self::Open | Self::Closing { open: true, .. })
-    }
-}
-
-/// Which launcher recorded a launch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Origin {
-    /// `TJentic`, which runs the host with its own options.
-    Tjentic,
-    /// TJ Agents' Agent Store, imported once; its host ran with TJ Agents' options.
-    AgentStore,
-}
-
-/// The text names no known launcher.
-#[derive(Debug, Error, PartialEq, Eq)]
-#[error("`{0}` is not a launch origin")]
-pub struct OriginError(pub String);
-
-impl Origin {
-    /// Parse a stored origin name.
-    pub fn parse(text: &str) -> Result<Self, OriginError> {
-        match text {
-            "tjentic" => Ok(Self::Tjentic),
-            "agent-store" => Ok(Self::AgentStore),
-            other => Err(OriginError(other.to_owned())),
-        }
-    }
-
-    /// The stored name.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Tjentic => "tjentic",
-            Self::AgentStore => "agent-store",
-        }
     }
 }
 
@@ -351,7 +317,6 @@ pub struct Launch {
     placement: Placement,
     wrapper: Wrapper,
     created_at: DateTime<Utc>,
-    origin: Origin,
     session: Option<Handle>,
     state: LaunchState,
 }
@@ -405,7 +370,6 @@ impl Launch {
             placement,
             wrapper,
             created_at: now,
-            origin: Origin::Tjentic,
             session: None,
             state: LaunchState::Open,
         }
@@ -417,7 +381,6 @@ impl Launch {
         placement: Placement,
         wrapper: Wrapper,
         created_at: DateTime<Utc>,
-        origin: Origin,
         session: Option<Handle>,
         state: LaunchState,
     ) -> Result<Self, BindError> {
@@ -426,7 +389,6 @@ impl Launch {
             placement,
             wrapper,
             created_at,
-            origin,
             session: None,
             state,
         };
@@ -501,11 +463,6 @@ impl Launch {
     /// When the launcher recorded the launch.
     pub fn created_at(&self) -> DateTime<Utc> {
         self.created_at
-    }
-
-    /// Which launcher recorded it.
-    pub fn origin(&self) -> Origin {
-        self.origin
     }
 
     /// The native session bound to the launch, once known.
@@ -1168,7 +1125,6 @@ mod tests {
             base.placement().clone(),
             base.wrapper(),
             base.created_at(),
-            Origin::AgentStore,
             None,
             LaunchState::Closing {
                 requested_at: at(1),
@@ -1277,24 +1233,11 @@ mod tests {
         assert!(Title::parse("  ").is_err());
         assert!("one".parse::<TypedUuid<Launch>>().is_err());
         assert!("".parse::<TypedUuid<Launch>>().is_err());
-        // TJ Agents wrote launch ids as 32 hex digits; they read as the same UUID.
-        let hex = "019a00000000700080000000000000a1"
-            .parse::<TypedUuid<Launch>>()
-            .unwrap();
-        assert_eq!(hex.to_string(), "019a0000-0000-7000-8000-0000000000a1");
     }
 
     #[test]
     fn claim_paths_are_absolute_without_parent_components() {
         assert!(ClaimPath::new(Path::new("relative")).is_err());
         assert!(ClaimPath::new(Path::new("/a/../b")).is_err());
-    }
-
-    #[test]
-    fn origins_round_trip_their_stored_names() {
-        for origin in [Origin::Tjentic, Origin::AgentStore] {
-            assert_eq!(Origin::parse(origin.as_str()), Ok(origin));
-        }
-        assert!(Origin::parse("other").is_err());
     }
 }

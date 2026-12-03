@@ -13,6 +13,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from uuid import uuid4
 
+from native_hosts.installation import refuse_tracking_tj
 from native_hosts.item_trackers import PAT, Boards
 from native_hosts.process import run, write
 from native_hosts.registry import Client, Fixture
@@ -233,6 +234,7 @@ def verify(temp: Path, search_path: str, model: Model, boards: Boards) -> None:
 
 def main() -> None:
     model, boards = Model(), Boards()
+    refuse_tracking_tj(os.environ["PATH"])
     with (
         tempfile.TemporaryDirectory(prefix="tj-items-") as temp,
         serving(model),

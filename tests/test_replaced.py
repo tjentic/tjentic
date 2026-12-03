@@ -185,7 +185,7 @@ def test_update_retires_replaced_plugins_before_it_installs(
 
     adapter = SimpleNamespace(
         HOST=Host.CLAUDE,
-        selected=lambda root, directory, read: claude.selected(root, directory),
+        settings=claude.settings,
         retire_replaced=lambda root, environment: order.append("retire"),
         resolve=resolve,
         update=lambda *_: order.append("update"),

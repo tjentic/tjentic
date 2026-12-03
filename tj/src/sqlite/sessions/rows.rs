@@ -4,11 +4,7 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
-use diesel::{
-    Insertable, NullableExpressionMethods, Queryable, QueryableByName, Selectable,
-    sql_types::{Nullable, Text},
-    sqlite::Sqlite,
-};
+use diesel::{Insertable, NullableExpressionMethods, Queryable, Selectable, sqlite::Sqlite};
 use newtype_uuid::TypedUuid;
 use thiserror::Error;
 use uuid::Uuid;
@@ -18,8 +14,8 @@ use crate::{
     domain::{
         owner::Host,
         session::{
-            self, ClaimOwner, ClaimPath, EndReason, Handle, LaunchState, Origin, Placement, Role,
-            Saved, State, Terminal, Title, Wrapper,
+            self, ClaimOwner, ClaimPath, EndReason, Handle, LaunchState, Placement, Role, Saved,
+            State, Terminal, Title, Wrapper,
         },
         tracker::Reference,
     },
@@ -42,22 +38,13 @@ struct LifecycleError;
 struct WrapperError;
 
 /// A native session handle stored as host and UUID columns, which are NULL together when an
-/// outer join finds no session. Selected from a joined `sessions`, or by the names
-/// `session_host` and `session_native_id`.
-#[derive(Queryable, QueryableByName, Selectable)]
+/// outer join finds no session. Selected from a joined `sessions`.
+#[derive(Queryable, Selectable)]
 #[diesel(table_name = sessions, check_for_backend(Sqlite))]
 pub(in crate::sqlite) struct HandleColumns {
-    #[diesel(
-        select_expression = sessions::host.nullable(),
-        column_name = session_host,
-        sql_type = Nullable<Text>
-    )]
+    #[diesel(select_expression = sessions::host.nullable())]
     host: Stored<Option<String>>,
-    #[diesel(
-        select_expression = sessions::native_id.nullable(),
-        column_name = session_native_id,
-        sql_type = Nullable<Text>
-    )]
+    #[diesel(select_expression = sessions::native_id.nullable())]
     native_id: Stored<Option<String>>,
 }
 
@@ -196,7 +183,7 @@ impl TryFrom<LaunchStateColumns> for LaunchState {
                 requested_at,
                 open: columns.open,
             },
-            // An ended launch's tab cannot hold its session; Agent Store could leave the marker set.
+            // An ended launch's tab cannot hold its session.
             State::Ended { at, reason } => LaunchState::Ended { at, reason },
         })
     }
@@ -314,8 +301,8 @@ impl TryFrom<WrapperColumns> for Option<Wrapper> {
     }
 }
 
-/// A row of `sessions`. Selected by column names, it also reads Agent Store sessions.
-#[derive(Queryable, QueryableByName, Selectable)]
+/// A row of `sessions`.
+#[derive(Queryable, Selectable)]
 #[diesel(table_name = sessions, check_for_backend(Sqlite))]
 pub(in crate::sqlite) struct Session {
     id: Stored<i64>,
@@ -414,9 +401,8 @@ impl TryFrom<(Session, Vec<Link>)> for session::Session {
     }
 }
 
-/// A row of `session_links` with its tracker reference. Selected by column names, it also reads
-/// Agent Store links, with the reference as `item_*` columns.
-#[derive(Queryable, QueryableByName, Selectable)]
+/// A row of `session_links` with its tracker reference.
+#[derive(Queryable, Selectable)]
 #[diesel(table_name = session_links, check_for_backend(Sqlite))]
 pub(in crate::sqlite) struct Link {
     #[diesel(embed)]
@@ -432,11 +418,6 @@ impl Link {
         self.role.checked("role")?;
         self.linked_at.time("linked_at")?;
         Ok(())
-    }
-
-    /// Whether the link names a tracker reference that has no row.
-    pub(in crate::sqlite) fn misses_item(&self) -> bool {
-        self.item.is_absent()
     }
 }
 
@@ -456,10 +437,8 @@ impl TryFrom<Link> for session::Link {
     }
 }
 
-/// A row of `launches` with its tracker reference and session. Selected by column names, it also
-/// reads Agent Store launches, with the reference as `item_*` and the session as `session_*`
-/// columns.
-#[derive(Queryable, QueryableByName, Selectable)]
+/// A row of `launches` with its tracker reference and session.
+#[derive(Queryable, Selectable)]
 #[diesel(table_name = launches, check_for_backend(Sqlite))]
 pub(in crate::sqlite) struct Launch {
     /// The `launch_id` column, which identifies the launch.
@@ -478,7 +457,6 @@ pub(in crate::sqlite) struct Launch {
     #[diesel(embed)]
     item: ReferenceColumns,
     created_at: Stored<String>,
-    origin: Stored<String>,
     session: Stored<Option<i64>>,
     #[diesel(embed)]
     handle: HandleColumns,
@@ -524,21 +502,10 @@ impl Launch {
         self.reference.checked("reference")?;
         self.item.check()?;
         self.created_at.time("created_at")?;
-        self.origin.checked("origin")?;
         self.session.checked("session")?;
         self.handle.check()?;
         self.state()?;
         Ok(())
-    }
-
-    /// Whether the launch names a tracker reference that has no row.
-    pub(in crate::sqlite) fn misses_item(&self) -> bool {
-        !self.reference.is_null() && self.item.is_absent()
-    }
-
-    /// Whether the launch names a session that has no row.
-    pub(in crate::sqlite) fn misses_session(&self) -> bool {
-        !self.session.is_null() && self.handle.is_absent()
     }
 }
 
@@ -579,8 +546,6 @@ impl TryFrom<Launch> for session::Launch {
             placement,
             wrapper,
             created_at,
-            Origin::parse(&row.origin.read("origin")?)
-                .map_err(|e| ReadError::invalid("origin", e))?,
             session,
             LaunchState::try_from(state)?,
         )
@@ -588,9 +553,8 @@ impl TryFrom<Launch> for session::Launch {
     }
 }
 
-/// A row of `worktree_claims` with its owning session. Selected by column names, it also reads
-/// Agent Store claims, with the session as `session_*` columns.
-#[derive(Queryable, QueryableByName, Selectable)]
+/// A row of `worktree_claims` with its owning session.
+#[derive(Queryable, Selectable)]
 #[diesel(table_name = worktree_claims, check_for_backend(Sqlite))]
 pub(in crate::sqlite) struct Claim {
     path: Stored<String>,
@@ -608,11 +572,6 @@ impl Claim {
         self.launch_id.checked("launch_id")?;
         self.claimed_at.time("claimed_at")?;
         Ok(())
-    }
-
-    /// Whether the claim names a session that has no row.
-    pub(in crate::sqlite) fn misses_session(&self) -> bool {
-        self.session.is_absent()
     }
 }
 
@@ -708,7 +667,6 @@ pub(in crate::sqlite) struct NewLaunch<'a> {
     ended_at: Option<String>,
     end_reason: Option<String>,
     open: bool,
-    origin: &'static str,
 }
 
 impl<'a> NewLaunch<'a> {
@@ -736,7 +694,6 @@ impl<'a> NewLaunch<'a> {
             ended_at: state.lifecycle.ended_at.map(|t| t.stamp()),
             end_reason: state.lifecycle.end_reason,
             open: state.open,
-            origin: launch.origin().as_str(),
         })
     }
 }

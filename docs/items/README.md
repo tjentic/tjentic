@@ -4,7 +4,7 @@ TJ creates an issue or work item in the tracker your project selects, from a ter
 
 ## Select the project's tracker
 
-Add `.tjentic/tracker.toml` at the root of the project's Git worktree and commit it. TJ never picks a tracker from your Git remote, so a repository hosted on GitHub can use Azure Boards.
+Add `.tjentic/tracker.toml` at the root of the project's Git worktree and commit it. `tj item create` never picks a tracker from your Git remote, so a repository hosted on GitHub can use Azure Boards. Only `tj review`, when the base branch selects no tracker, files the findings outside a pull request's change in the pull request's own repository. [Review a pull request](../workflows/README.md#review-a-pull-request)
 
 ```toml
 [trackers.issues]
@@ -62,4 +62,4 @@ tj item resolve REQUEST_ID --created 42
 
 Only after confirming the tracker created nothing, run `tj item resolve REQUEST_ID --absent`. Repeat the original create command to send it again. After `--created`, a repeat returns the recorded item and finishes any outstanding parent link.
 
-The first run of this version upgrades TJ's workflow database. It keeps a copy of the previous one beside it, for example `workflows.sqlite3.v3.bak`. To return to an earlier TJ build, restore that copy.
+A TJ build with a new database schema replaces TJ's workflow database the first time it runs. The old database stays beside it as a copy, for example `workflows.sqlite3.v4.bak`, and the new one starts empty, item requests included. To return to an earlier TJ build, restore that copy.

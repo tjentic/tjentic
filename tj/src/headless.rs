@@ -6,6 +6,7 @@
 pub mod claude;
 
 use std::{
+    env,
     io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -88,6 +89,15 @@ impl Pass {
     fn command(&self, program: &str) -> Command {
         let mut command = Command::new(program);
         command.current_dir(&self.checkout);
+        // A relative entry would find the program, and anything it starts, among the pull
+        // request's files, since the pass runs in its checkout.
+        let path = env::var_os("PATH").unwrap_or_default();
+        let absolute: Vec<PathBuf> = env::split_paths(&path)
+            .filter(|entry| entry.is_absolute())
+            .collect();
+        if let Ok(path) = env::join_paths(absolute) {
+            command.env("PATH", path);
+        }
         for variable in SESSION_VARIABLES
             .into_iter()
             .chain(TOKEN_VARIABLES)

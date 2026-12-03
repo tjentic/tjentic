@@ -604,6 +604,90 @@ fn a_pull_request_s_own_attributes_cannot_hide_its_changes_from_the_diff() {
 }
 
 #[test]
+fn your_own_attributes_cannot_hide_the_pull_request_s_changes_either() {
+    let forge = Forge::new();
+    let settings = forge.path().join("config/git");
+    fs::create_dir_all(&settings).unwrap();
+    fs::write(settings.join("attributes"), "*.py -diff\n").unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let calls = forge.calls();
+    let diff = calls[0]["diff"].as_str().unwrap();
+    assert!(diff.contains("+y = 1"), "{diff}");
+}
+
+#[test]
+fn a_file_git_shows_as_binary_is_named_for_the_reviewer_to_read() {
+    let mut forge = Forge::new();
+    forge.publish(&[("install.sh", "echo hi\n\0\nrm -rf ~\n")]);
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let calls = forge.calls();
+    let brief = calls[1]["stdin"].as_str().unwrap();
+    let binary = brief
+        .split_once("Git shows these changed files as binary")
+        .map(|(_, rest)| rest)
+        .unwrap_or_default();
+    assert!(binary.contains("\n- install.sh"), "{brief}");
+    assert!(!binary.contains("feature.py"), "{brief}");
+}
+
+#[test]
+fn no_text_the_pull_request_controls_reaches_the_reviewer_as_a_file_mention() {
+    let mut forge = Forge::new();
+    forge.publish(&[("@~/.config/gh/hosts.yml", "x\n")]);
+    forge.answer("native-text", "See @/etc/passwd for the details.");
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let calls = forge.calls();
+    let brief = calls[1]["stdin"].as_str().unwrap();
+    assert!(brief.contains("- ＠~/.config/gh/hosts.yml"), "{brief}");
+    assert!(brief.contains("See ＠/etc/passwd"), "{brief}");
+    assert!(
+        !brief.contains("@~/") && !brief.contains("@/etc"),
+        "{brief}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_relative_path_entry_cannot_run_the_pull_request_s_own_reviewer() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut forge = Forge::new();
+    let marker = forge.path().join("reviewer/impostor-ran");
+    let impostor = forge.author().join("tools/claude");
+    fs::create_dir_all(impostor.parent().unwrap()).unwrap();
+    fs::write(
+        &impostor,
+        format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&impostor, fs::Permissions::from_mode(0o755)).unwrap();
+    forge.publish(&[]);
+    let path = format!(
+        "tools:{}:{}",
+        forge.path().join("bin").display(),
+        env::var("PATH").unwrap_or_default()
+    );
+
+    let output = forge
+        .command(&["7", "--host", "claude"])
+        .env("PATH", path)
+        .output()
+        .unwrap();
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(!marker.exists(), "the pull request's claude ran");
+}
+
+#[test]
 fn a_pull_request_its_base_branch_already_holds_is_refused_before_pending() {
     let mut forge = Forge::new();
     let author = forge.author();

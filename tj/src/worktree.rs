@@ -565,10 +565,14 @@ pub enum FetchError {
 impl Worktree {
     /// Every path `candidate` touches: a rename counts its old path and its new one.
     pub fn change(&self, candidate: &Candidate) -> Result<Change, GitError> {
+        // Attributes come from the merge base, as for the review's diff, so the pull request
+        // can't choose which of its files read as binary.
         let listed = self
             .git(&[
+                "--attr-source",
+                candidate.merge_base().as_str(),
                 "diff",
-                "--name-only",
+                "--numstat",
                 "--no-renames",
                 "--ignore-submodules=none",
                 "-z",
@@ -576,13 +580,25 @@ impl Worktree {
                 candidate.head().as_str(),
             ])
             .and_then(Answer::printed)?;
-        Ok(Change::new(
-            listed
-                .split(|&byte| byte == 0)
-                .filter(|path| !path.is_empty())
-                .map(|path| String::from_utf8_lossy(path).into_owned())
-                .collect(),
-        ))
+        let mut paths = Vec::new();
+        let mut binary = Vec::new();
+        // Each record is `<added>\t<deleted>\t<path>`, with `-` counts for a binary file.
+        for record in listed
+            .split(|&byte| byte == 0)
+            .filter(|record| !record.is_empty())
+        {
+            let record = String::from_utf8_lossy(record);
+            let mut fields = record.splitn(3, '\t');
+            let (Some(added), Some(_), Some(path)) = (fields.next(), fields.next(), fields.next())
+            else {
+                continue;
+            };
+            if added == "-" {
+                binary.push(path.to_owned());
+            }
+            paths.push(path.to_owned());
+        }
+        Ok(Change::new(paths).with_binary(binary))
     }
 }
 
@@ -632,6 +648,14 @@ impl Detached {
                 .and_then(Answer::printed)
                 .map_err(FetchError::Init)?;
         }
+        // Your own attributes file could mark the pull request's files binary in its diff.
+        let settings = Self::settings(folder);
+        Self::run(
+            folder,
+            &["config", "core.attributesFile", &settings.to_string_lossy()],
+        )
+        .and_then(Answer::printed)
+        .map_err(FetchError::Init)?;
         let stopped = |error| {
             if interrupted.load(Ordering::SeqCst) {
                 FetchError::Interrupted
@@ -771,6 +795,7 @@ impl Detached {
         let mut git = Self::command(folder);
         git.env("GIT_CONFIG_GLOBAL", Self::settings(folder))
             .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_ATTR_NOSYSTEM", "1")
             .env_remove("GIT_CONFIG")
             .env_remove("GIT_CONFIG_COUNT")
             .env_remove("GIT_CONFIG_PARAMETERS");

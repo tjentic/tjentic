@@ -895,7 +895,10 @@ fn a_finding_whose_recorded_item_was_closed_is_filed_again() {
     let issues = forge.issues();
     assert_eq!(issues.len(), 2, "{issues:?}");
     assert!(
-        issues[1]["body"].as_str().unwrap().contains("It is closed"),
+        issues[1]["body"]
+            .as_str()
+            .unwrap()
+            .contains("no longer finds open"),
         "{issues:?}"
     );
 }
@@ -1621,13 +1624,14 @@ fn an_effort_claude_s_review_does_not_take_is_refused_before_pending() {
 }
 
 #[test]
-fn the_reviewer_runs_apart_from_tj_state_the_session_and_github_tokens() {
+fn the_reviewer_runs_apart_from_tj_state_the_session_and_tokens() {
     let forge = Forge::new();
 
     let output = forge
         .command(&["7", "--host", "claude"])
         .env("CLAUDE_CODE_SESSION_ID", "a-session")
         .env("GH_TOKEN", "a-token")
+        .env("AZURE_DEVOPS_EXT_PAT", "a-pat")
         .output()
         .unwrap();
 
@@ -1635,6 +1639,7 @@ fn the_reviewer_runs_apart_from_tj_state_the_session_and_github_tokens() {
     for call in forge.calls() {
         assert!(call["session"].is_null());
         assert!(call["token"].is_null());
+        assert!(call["pat"].is_null());
         let state = PathBuf::from(call["state"].as_str().unwrap());
         assert!(state.ends_with("state"), "{}", state.display());
         if cfg!(unix) {

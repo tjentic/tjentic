@@ -24,7 +24,6 @@ use crate::domain::{
         Candidate, Filed, Finding,
         ports::{Backlog, FileError},
     },
-    tracker::Reference,
 };
 use crate::excerpt::StrExt as _;
 use crate::github::issues::Issues;
@@ -209,14 +208,14 @@ impl<'a, R: Requests> Filing<'a, R> {
     }
 
     /// The item for `findings`, which share a file and rule, naming the `earlier` item TJ filed
-    /// for them, now closed. Reviewer text is shown as code, as in the comment, since the pull
+    /// for them, which its search no longer finds open. Reviewer text is shown as code, as in the comment, since the pull
     /// request can steer it and the item is filed as you.
     fn draft(
         &self,
         candidate: &Candidate,
         findings: &[&Finding],
         marker: &str,
-        earlier: Option<&Reference>,
+        earlier: Option<&str>,
     ) -> Result<Draft, FileError> {
         let first = findings
             .first()
@@ -245,7 +244,7 @@ impl<'a, R: Requests> Filing<'a, R> {
             })
             .collect();
         let earlier = earlier
-            .map(|earlier| format!("TJ filed {earlier} for this before. It is closed, so this item tracks it now.\n\n"))
+            .map(|earlier| format!("TJ filed {earlier} for this before, which its search no longer finds open, so this item tracks it now.\n\n"))
             .unwrap_or_default();
         let description = format!(
             "TJ's review of {} at {} found what follows outside the pull request's change: \
@@ -288,7 +287,7 @@ impl<'a, R: Requests> Filing<'a, R> {
             if self.interrupted.load(Ordering::SeqCst) {
                 return Err(FileError::Interrupted(None));
             }
-            let draft = self.draft(candidate, findings, marker, earlier.as_ref())?;
+            let draft = self.draft(candidate, findings, marker, earlier.as_deref())?;
             let Outcome { request, source } =
                 service::create(&mut *requests.borrow_mut(), tracker, draft, None, Utc::now)
                     .map_err(|error| FileError::Refused(error.into()))?;
@@ -299,7 +298,10 @@ impl<'a, R: Requests> Filing<'a, R> {
             // An item TJ recorded for this same draft that the search didn't find open is
             // closed, so TJ files another, naming it.
             if source == Source::Recorded {
-                earlier = Some(item.reference().clone());
+                earlier = Some(
+                    item.url()
+                        .map_or_else(|| item.reference().to_string(), str::to_owned),
+                );
                 continue;
             }
             return Ok(Filed::new(
@@ -316,6 +318,11 @@ impl<R: Requests> Backlog for Filing<'_, R> {
     }
 
     fn file(&self, candidate: &Candidate, findings: &[&Finding]) -> Result<Filed, FileError> {
+        // Before and after the check, which can take a while, so a stop asks the tracker
+        // nothing more.
+        if self.interrupted.load(Ordering::SeqCst) {
+            return Err(FileError::Interrupted(None));
+        }
         self.check();
         if self.interrupted.load(Ordering::SeqCst) {
             return Err(FileError::Interrupted(None));
@@ -337,14 +344,16 @@ impl<R: Requests> Backlog for Filing<'_, R> {
             .first()
             .ok_or_else(|| FileError::Refused("a review asked to file no finding".into()))?;
         let marker = self.marker(first);
-        let filed = self.item(tracker, candidate, findings, &marker);
+        let filed = self
+            .item(tracker, candidate, findings, &marker)
+            .inspect_err(|error| {
+                *self.detail.borrow_mut() = Some(error.to_string_full());
+            });
         // A stop during the request stops the filing, keeping what the request filed.
         if self.interrupted.load(Ordering::SeqCst) {
             return Err(FileError::Interrupted(filed.ok()));
         }
-        filed.inspect_err(|error| {
-            *self.detail.borrow_mut() = Some(error.to_string_full());
-        })
+        filed
     }
 }
 

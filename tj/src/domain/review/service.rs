@@ -398,30 +398,6 @@ mod tests {
     }
 
     #[test]
-    fn an_item_filed_as_a_stop_came_stays_named() {
-        let mut findings = Findings::new(
-            vec![
-                finding(Severity::Low, Scope::Outside, false),
-                finding(Severity::Medium, Scope::Outside, false),
-            ],
-            Vec::new(),
-            Vec::new(),
-        );
-        findings.file(
-            |finding| finding.location().to_string(),
-            |_| {
-                Err(FileError::Interrupted(Some(Filed::new(
-                    "#4".to_owned(),
-                    None,
-                ))))
-            },
-        );
-        assert_eq!(findings.status(), Status::Success);
-        let filed: Vec<Option<&Filed>> = findings.others().map(Finding::filed).collect();
-        assert_eq!(filed, [Some(&Filed::new("#4".to_owned(), None)), None]);
-    }
-
-    #[test]
     fn nowhere_to_file_files_nothing_and_does_not_block() {
         let backlog = Numbered {
             refuse_after: Some(0),

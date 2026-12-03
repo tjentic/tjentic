@@ -42,12 +42,14 @@ const SESSION_VARIABLES: [&str; 4] = [
     "CLAUDECODE",
     "TJ_HOST",
 ];
-/// GitHub tokens, which a reviewer the pull request steers could print into a finding.
-const TOKEN_VARIABLES: [&str; 4] = [
+/// GitHub tokens and the Azure DevOps token TJ files with, which a reviewer the pull request
+/// steers could print into a finding.
+const TOKEN_VARIABLES: [&str; 5] = [
     "GH_TOKEN",
     "GITHUB_TOKEN",
     "GH_ENTERPRISE_TOKEN",
     "GITHUB_ENTERPRISE_TOKEN",
+    "AZURE_DEVOPS_EXT_PAT",
 ];
 /// How often a running pass is checked for its deadline and for Ctrl-C.
 const POLL: Duration = Duration::from_millis(100);

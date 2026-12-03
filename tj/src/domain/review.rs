@@ -1237,6 +1237,27 @@ mod tests {
     }
 
     #[test]
+    fn an_item_filed_as_a_stop_came_stays_named() {
+        let mut findings = Findings::new(
+            vec![outside("a.rs", "one"), outside("b.rs", "two")],
+            Vec::new(),
+            Vec::new(),
+        );
+        findings.file(
+            |finding| finding.location().to_string(),
+            |_| {
+                Err(FileError::Interrupted(Some(Filed::new(
+                    "#4".to_owned(),
+                    None,
+                ))))
+            },
+        );
+        assert_eq!(findings.status(), Status::Success);
+        let filed: Vec<Option<&Filed>> = findings.kept.iter().map(Finding::filed).collect();
+        assert_eq!(filed, [Some(&Filed::new("#4".to_owned(), None)), None]);
+    }
+
+    #[test]
     fn a_stop_once_everything_is_filed_leaves_nothing_unfiled() {
         let mut findings = Findings::new(vec![outside("a.rs", "one")], Vec::new(), Vec::new());
         findings.file(

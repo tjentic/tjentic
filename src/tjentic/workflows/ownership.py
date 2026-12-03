@@ -22,8 +22,9 @@ OWN_ITEM = (
 MISSING_SESSION = "Run {command} from the session itself; its session ID is missing."
 
 # A live item with a thread. A closed item, whose pull request merged, is finished.
-# An item that a handoff created for a task, whose last offer was cancelled, never
-# became anyone's work: once a recipient accepts it, no one can offer it again.
+# An item that a handoff created for a task, whose offers were all cancelled with none
+# accepted, never became anyone's work. An accepted task stays owned even when an
+# older build's later offer of it was cancelled.
 _OWNED = """
 SELECT * FROM items WHERE (thread=?1 OR (?1 IS NULL AND thread!=''))
 AND phase!='closed'
@@ -31,6 +32,9 @@ AND NOT (
     id IN (SELECT item FROM offer_items)
     AND (SELECT state FROM transfers WHERE item=items.id ORDER BY rowid DESC LIMIT 1)
         = 'cancelled'
+    AND NOT EXISTS (
+        SELECT 1 FROM transfers WHERE item=items.id AND state='accepted'
+    )
 )
 """
 

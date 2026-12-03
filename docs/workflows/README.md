@@ -86,9 +86,9 @@ refuses a session's handoff in these cases:
   - `#N`, for each GitHub repository in that file.
 
   Prose such as "issue 150" isn't matched. A merged pull request's closeout
-  closes its item, which is then no longer owned. A new task whose last offer
-  was cancelled isn't owned either: it never became anyone's work. Once a
-  recipient has accepted it, no one can offer it again.
+  closes its item, which is then no longer owned. A new task whose offers were
+  all cancelled, with none accepted, isn't owned either: it never became
+  anyone's work. Once a recipient has accepted it, it stays owned.
 - The command runs inside a Claude session but its session ID is missing, as
   with `env -u CLAUDE_CODE_SESSION_ID tj handoff`.
 

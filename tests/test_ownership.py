@@ -113,6 +113,33 @@ def test_a_session_may_not_rerun_an_older_offer_of_an_item_it_owns(
 
 # asyncio uses a local socket pair to wake its event loop.
 @pytest.mark.allow_hosts(["127.0.0.1"])
+def test_an_accepted_task_stays_owned_after_a_later_offer_is_cancelled(
+    session_handoff: SessionHandoff,
+) -> None:
+    # An older build could offer an accepted task to a successor tab. Cancelling that
+    # offer leaves the task with the session that accepted it.
+    task = "Review the parser change"
+    _own(session_handoff, task)
+    with database(session_handoff.state) as db, db:
+        owned = find_item(db, session_handoff.repo, task)
+        assert owned is not None
+        db.execute("INSERT INTO offer_items VALUES(?)", (owned["id"],))
+        db.executemany(
+            "INSERT INTO transfers(id,item,sender,next_action,state) VALUES(?,?,?,?,?)",
+            [
+                ("accepted", owned["id"], "the original sender", "Start.", "accepted"),
+                ("later", owned["id"], str(session_handoff.sender), "Go.", "cancelled"),
+            ],
+        )
+
+    with pytest.raises(TjenticError, match=r"already owns "):
+        session_handoff.run(session_handoff.arguments(task))
+
+    assert _transfers(session_handoff.state) == 2
+
+
+# asyncio uses a local socket pair to wake its event loop.
+@pytest.mark.allow_hosts(["127.0.0.1"])
 def test_a_session_reruns_its_handoff_of_a_task_that_names_an_issue(
     session_handoff: SessionHandoff,
 ) -> None:

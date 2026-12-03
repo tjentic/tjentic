@@ -347,9 +347,9 @@ impl SqliteConnection {
     }
 
     /// Drop every view and table, inside the caller's transaction, so a schema can be built in
-    /// their place. Newest first, which usually drops a table before the tables it references, so its
-    /// implicit row deletion finds them. Deferred foreign keys cover any other order: they are
-    /// checked at commit, when no table remains to violate them.
+    /// their place. Newest first, so a child table goes before the table it references: dropping a
+    /// parent first makes the child's implicit row deletion fail with `no such table` when it looks
+    /// the parent up, even with foreign keys deferred. Only this order protects the drop.
     fn clear(&mut self) -> Result<(), DieselError> {
         self.batch_execute("PRAGMA defer_foreign_keys=ON")?;
         for kind in ["view", "table"] {

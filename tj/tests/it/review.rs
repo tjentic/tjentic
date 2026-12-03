@@ -411,6 +411,45 @@ fn the_review_sets_pending_then_success_on_the_exact_head() {
 }
 
 #[test]
+fn the_range_starts_at_the_base_branch_s_tip_not_the_pull_request_s_stale_base() {
+    let mut forge = Forge::new();
+    let stale = forge.base.clone();
+    let author = forge.author();
+    git(&author, &["checkout", "--quiet", "main"]);
+    forge.base = commit(&author, &[("later.py", "y = 1\n")], "Later on main");
+    git(&author, &["push", "--quiet", &forge.bare(), "main"]);
+    git(&author, &["checkout", "--quiet", "feature"]);
+    git(&author, &["merge", "--quiet", "--no-edit", "main"]);
+    forge.head = git(&author, &["rev-parse", "HEAD"]);
+    git(
+        &author,
+        &[
+            "push",
+            "--quiet",
+            "--force",
+            &forge.bare(),
+            "feature:refs/pull/7/head",
+        ],
+    );
+    fs::write(
+        forge.path().join("gh/pull"),
+        format!("{PULL}\n{}\n{}\n{stale}\n", forge.base, forge.head),
+    )
+    .unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let calls = forge.calls();
+    let args = strings(&calls[0], "args");
+    assert!(
+        after(&args, "-p").starts_with(&format!("/code-review high {}..", forge.base)),
+        "{args:?}"
+    );
+    assert!(!calls[0]["diff"].as_str().unwrap().contains("later.py"));
+}
+
+#[test]
 fn a_review_after_a_push_sets_the_status_on_the_new_head_only() {
     let mut forge = Forge::new();
     let first = forge.head.clone();

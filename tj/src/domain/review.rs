@@ -643,8 +643,8 @@ const SETTLED: &str = "These are settled decisions of TJ's review, not findings:
     output is free text, you are the reviewer, and the comment shows that output in full.\n\
     - A change of Markdown files only gets the repository's `review-documents` procedure: \
     the repository chooses that in its committed settings.\n\
-    - The base is the commit GitHub reports for the pull request's base branch, and the \
-    procedure is read there, so a pull request can't choose its own review.\n\
+    - The base is the base branch's tip when the review starts, and the procedure is read \
+    there, so a pull request can't choose its own review.\n\
     - TJ fetches from github.com over HTTPS, not from the clone's remotes, so a private \
     repository needs an HTTPS credential; the documentation says so.\n\
     - The conventions are those a session in the developer's clone loads, until TJ reads \
@@ -695,7 +695,9 @@ impl fmt::Display for Brief<'_> {
              the changed behaviour. Return every finding that remains. Give each a kind: \
              \"defect\" for a correctness, security or data defect, \"standards\" for a \
              convention the change breaks, naming it, and \"preference\" for anything else. \
-             Rate its severity CRITICAL, HIGH, MEDIUM or LOW. Set \"native\" to the built-in \
+             Rate its severity CRITICAL, HIGH, MEDIUM or LOW. Every finding names a file: for \
+             one about the whole change, such as missing tests, name the changed path it most \
+             concerns, with a null line. Set \"native\" to the built-in \
              finding it keeps, or null. List each built-in finding you drop in \"dismissed\", \
              with the reason, and anything you could not check in \"gaps\".",
         )?;

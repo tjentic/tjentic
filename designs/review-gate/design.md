@@ -55,7 +55,7 @@ sequenceDiagram
 
 ### 2.1 The range and the checkout
 
-- `tj review` takes a pull request as `N`, `#N`, `owner/repo#N` or a URL. `N` and `#N` name a pull request of the clone's own repository. Through your own `gh`, GitHub's REST API returns the pull request's repository and the commits its base branch and head are at, and the clone's own repository, after any rename. It runs from any folder of a clone of that repository, because the launcher checks the plugin installs there. In another folder it refuses, naming the repository.
+- `tj review` takes a pull request as `N`, `#N`, `owner/repo#N` or a URL. `N` and `#N` name a pull request of the clone's own repository. Through your own `gh`, GitHub's REST API returns the pull request's repository, its head and its base branch, whose tip TJ then reads from the branch itself ([D12](#3-decisions)), and the clone's own repository, after any rename. It runs from any folder of a clone of that repository, because the launcher checks the plugin installs there. In another folder it refuses, naming the repository.
 - TJ makes a new, empty repository under `tjentic/reviews/<id>/` in your cache folder, with no template. It reads `refs/pull/N/head` with `git ls-remote` and refuses the run when it isn't the head GitHub reported. It then fetches exactly that head and the base branch's head by commit ID from `https://github.com/<owner>/<repo>.git`, never from a remote's name, because a clone's `origin` can be stale, as this one's is. The fetch writes no tags and no `FETCH_HEAD`, so the repository has no refs at all. It works out the merge base with `git merge-base`. The range is `<merge base>..<head>`, as full commit IDs.
 - TJ checks the head out, detached, and writes the range's diff to `.git/tj-review.diff`, where the reviewer reads it. The whole folder is removed when the review ends, whatever its result. After each pass TJ checks that the checkout is still at the head and that its `git status`, ignored files included, is what it was straight after checkout. If not, the review is `error`. That catches a reviewer that wrote to the tree, as the dev plugin's `codex_review.py` already checks.
 - Every git command that touches the checkout (the checkout, the diff and the status) sets `core.hooksPath` to an empty folder and `core.fsmonitor` off, and skips your global, system and environment git settings, so no hook, file monitor or filter of yours, such as Git LFS's, runs with the pull request's files. Every git command there, and each pass, also drops the variables that point git at another repository, index, object store or history (`GIT_INDEX_FILE`, `GIT_ALTERNATE_OBJECT_DIRECTORIES` and the rest of `git rev-parse --local-env-vars`), which a hook can export: with them, the checkout would write your index or see your objects (found by the final `dev:review` of #189). The fetch keeps your settings for your credentials and address rewrites. Listing the changed paths and reading the base's `.tjentic/config.toml` read objects only (`diff --name-only`, `ls-tree`, `cat-file`), which run no hook or filter.
@@ -116,7 +116,7 @@ Pass 2 returns this shape. It is TJ's, whatever the client, and every property i
 
 | Field | Values |
 | --- | --- |
-| `findings[]` | `file`, `line` (or null), `kind`, `severity`, `convention` (or null), `summary`, `consequence`, `native` (the pass 1 finding it keeps, or null) |
+| `findings[]` | `file`, never blank (a finding about the whole change names the changed path it most concerns), `line` (or null), `kind`, `severity`, `convention` (or null), `summary`, never blank, `consequence`, `native` (the pass 1 finding it keeps, or null). Numbers are at least 0 and fit TJ's `u32`, so the client refuses what TJ couldn't read; Claude kept to that when asked for a blank file and line -1 (3 Dec 2026). |
 | `kind` | `defect`, `standards` or `preference` |
 | `severity` | `CRITICAL`, `HIGH`, `MEDIUM` or `LOW`, as `dev:review-findings` defines them |
 | `dismissed[]` | A pass 1 finding pass 2 dropped, with the reason |
@@ -167,7 +167,7 @@ Pass 2 returns this shape. It is TJ's, whatever the client, and every property i
 | D8 | Renovate's exemption | A `pull_request` bypass for app 2740, with automerge limited to the pin group | An exemption by branch name: a ruleset matches only the base branch, never the head |
 | D10 | Whether TJ checks pass 2 against pass 1's findings | No: pass 2 is the reviewer, and the comment shows pass 1's output in full beside its result | Counting pass 1's findings against those pass 2 keeps or dismisses: pass 1's output is free text in no fixed shape, so TJ can't count it |
 | D11 | The procedure for a Markdown-only change | `review-documents`, as the repository's committed `.tjentic/config.toml` at the base chooses | A rule in TJ about which changes need a full review: the repository decides, and a pull request can't change the base's choice |
-| D12 | Which base | The commit GitHub reports for the base branch when the review starts | Rereading it after the passes: a base that moves during a review changes the merge base, not the head, and the status names the head |
+| D12 | Which base | The base branch's tip, read from the branch through GitHub's API when the review starts | The pull request's own `base.sha`: on #189 it stayed on an old commit of `main` after later pushes to the head, so a head that merged `main` since would be reviewed with `main`'s commits. Rereading the tip after the passes: a base that moves during a review changes the merge base, not the head, and the status names the head. |
 | D13 | Where the commits come from | `https://github.com/<owner>/<repo>.git`, with your git credential for HTTPS | The clone's remotes, which can be stale or point elsewhere. A clone that only has SSH access needs an HTTPS credential; [the workflow guide](../../docs/workflows/README.md) says so. |
 | D14 | Which plugins apply | Those a session in your clone loads, checked by the launcher, until [step 2h](../core.md#step-2h-http-on-tokio-the-marketplace-at-launch-and-plugin-revisions) reads the selection in the Rust core | Reading the selection at the head now: it needs step 2h's trees (2.3) |
 | D15 | Whether a gap blocks | No: `gaps` show in the comment and never block, as 2.4 says | Blocking on a gap: every review lists one, such as tests it couldn't run without a shell, so every pull request would block |
@@ -275,6 +275,17 @@ The answers to the [Rust design checklist](https://github.com/tjentic/rust-stand
 | Tests | [Section 5](#5-the-tests): integration tests in `tj/tests/it/review.rs`; unit tests for `Findings`, `Kind`, `Skill`, `Procedures`, `Brief`, the comment's escaping, the wire conversion and the stoppable wait beside their code. |
 | Toolchain | Three new dependencies, `process-wrap`, `ctrlc` and `dirs`, and `tempfile` moves from the test dependencies. No change to the edition, the pin, the features or the gate. No `unsafe`. |
 
+The Python part is a pass-through, so most of the [Python design checklist](https://github.com/tjentic/python-standards/blob/583c211b24356017b4750e9fc858f5113a5d4951/plugins/python/skills/conventions/design-checklist/SKILL.md) doesn't apply:
+
+| Decision | Answer |
+| --- | --- |
+| Distribution and entry point | Unchanged: the `tjentic` distribution and its `tj` script. `tj review` is one more subcommand. |
+| Modules and public API | `tjentic.review` holds `add_command` and `run`, which `tjentic.cli` calls. `standards.verified` now returns each checked plugin's install, so `run` can pass it on. |
+| Types, protocols and dependencies | No new type, protocol or dependency. `run` takes the plugin check as a callable, so tests pass a stand-in. |
+| Exceptions | `TjenticError` for a missing client; `cli.main` turns it, an `OSError` or Ctrl-C into exit 2 for `review`, keeping 1 for a blocking finding |
+| I/O | It starts `tj-listener review`, hands it a `SIGTERM` or `SIGHUP`, including one that comes as it starts, and maps any exit other than 0 or 1 to 2 |
+| Tests | `tests/test_review.py`: the arguments passed on, the session's client, the stop forwarding with its start window, and exit 2 for a refusal |
+
 ---
 
 ## 9. Decided by Tommy
@@ -297,6 +308,7 @@ Status: Accepted by Tommy, 2 Dec 2026.
 
 | Date | Change |
 | --- | --- |
+| 3 Dec 2026 | The base is the base branch's tip, not the pull request's lagging `base.sha` (D12), found by the final `dev:review` of #189 |
 | 2 Dec 2026 | From the final reviews of #189: the comment is posted before the status, reversing an interim order that could leave a verdict with no comment (2.5); both passes read the whole diff in parts; every review git command and pass drops git's repository variables (2.1); Claude gets only Read, Grep and Glob as an allow-list (2.2); a gap never blocks (D15). |
 | 2 Dec 2026 | The boundary: a pass sees the pull request's base and head and nothing else. The review runs in a new repository with only those commits, Claude has no shell and gets the diff, Codex is refused until it can be confined, reviewer text is shown as code, and D10 to D14 record the choices the reviews of #189 kept raising. |
 | 2 Dec 2026 | Moved to the Rust core before merging, by Tommy's rule ([#195](https://github.com/tjentic/tjentic/pull/195)): [section 8](#8-where-the-code-lives) and D9. The behaviour the Python build settled is kept. |

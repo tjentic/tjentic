@@ -55,7 +55,7 @@ const RELEASE: Duration = Duration::from_secs(10);
 
 /// What the second pass must return: TJ's findings, as a JSON schema the client enforces.
 /// Every property is required.
-pub(crate) const SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"required":["findings","dismissed","gaps"],"properties":{"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["file","line","kind","severity","convention","summary","consequence","native"],"properties":{"file":{"type":"string"},"line":{"type":["integer","null"]},"kind":{"type":"string","enum":["defect","standards","preference"]},"severity":{"type":"string","enum":["CRITICAL","HIGH","MEDIUM","LOW"]},"convention":{"type":["string","null"]},"summary":{"type":"string"},"consequence":{"type":"string"},"native":{"type":["integer","null"]}}}},"dismissed":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["native","reason"],"properties":{"native":{"type":"integer"},"reason":{"type":"string"}}}},"gaps":{"type":"array","items":{"type":"string"}}}}"#;
+pub(crate) const SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"required":["findings","dismissed","gaps"],"properties":{"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["file","line","kind","severity","convention","summary","consequence","native"],"properties":{"file":{"type":"string","minLength":1},"line":{"type":["integer","null"],"minimum":0,"maximum":4294967295},"kind":{"type":"string","enum":["defect","standards","preference"]},"severity":{"type":"string","enum":["CRITICAL","HIGH","MEDIUM","LOW"]},"convention":{"type":["string","null"]},"summary":{"type":"string","minLength":1},"consequence":{"type":"string"},"native":{"type":["integer","null"],"minimum":0,"maximum":4294967295}}}},"dismissed":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["native","reason"],"properties":{"native":{"type":"integer","minimum":0,"maximum":4294967295},"reason":{"type":"string"}}}},"gaps":{"type":"array","items":{"type":"string"}}}}"#;
 
 /// Where and how each pass of one review runs.
 #[derive(Debug, Clone)]
@@ -397,6 +397,20 @@ mod tests {
             set(&schema.properties.dismissed.items.required),
             set(&["native", "reason"].map(str::to_owned))
         );
+    }
+
+    #[test]
+    fn the_schema_refuses_what_tj_cannot_read() {
+        let schema: serde_json::Value = serde_json::from_str(SCHEMA).unwrap();
+        let finding = &schema["properties"]["findings"]["items"]["properties"];
+        let dropped = &schema["properties"]["dismissed"]["items"]["properties"];
+        for text in [&finding["file"], &finding["summary"]] {
+            assert_eq!(text["minLength"], 1);
+        }
+        for number in [&finding["line"], &finding["native"], &dropped["native"]] {
+            assert_eq!(number["minimum"], 0);
+            assert_eq!(number["maximum"], u64::from(u32::MAX));
+        }
     }
 
     #[test]

@@ -1,7 +1,8 @@
 //! A GitHub CLI stand-in for `tj-listener review`: one repository with one pull request, its
 //! comments and its statuses. The folder `FAKE_GH` names holds the scenario: `repository`,
-//! the clone's `owner/name`; `pull`, the pull request's address, base head and head on three
-//! lines; and `refuse-comments`, which makes GitHub refuse each comment. Each comment and
+//! the clone's `owner/name`; `pull`, the pull request's address, its base branch's tip and its
+//! head on three lines, and optionally a fourth, the stale `base.sha` the pull request reports;
+//! and `refuse-comments`, which makes GitHub refuse each comment. Each comment and
 //! status is appended to `log` there as one JSON line.
 
 use std::{
@@ -58,9 +59,17 @@ fn main() {
     );
     let repository = fs::read_to_string(folder.join("repository")).unwrap();
     let pull = fs::read_to_string(folder.join("pull")).unwrap();
-    let [url, base, head] = pull.lines().collect::<Vec<_>>()[..] else {
+    let lines: Vec<&str> = pull.lines().collect();
+    let [url, base, head, ..] = lines[..] else {
         panic!("the pull file holds an address, a base head and a head");
     };
+    let reported = lines.get(3).copied().unwrap_or(base);
+    if path.ends_with("/git/ref/heads/main") {
+        reply(
+            "200 OK",
+            &format!("{{\"ref\":\"refs/heads/main\",\"object\":{{\"sha\":\"{base}\"}}}}"),
+        );
+    }
     if path == "repos/{owner}/{repo}" {
         reply(
             "200 OK",
@@ -71,7 +80,7 @@ fn main() {
         reply(
             "200 OK",
             &format!(
-                "{{\"html_url\":{},\"base\":{{\"ref\":\"main\",\"sha\":\"{base}\"}},\"head\":{{\"ref\":\"feature\",\"sha\":\"{head}\"}}}}",
+                "{{\"html_url\":{},\"base\":{{\"ref\":\"main\",\"sha\":\"{reported}\"}},\"head\":{{\"ref\":\"feature\",\"sha\":\"{head}\"}}}}",
                 quote(url)
             ),
         );

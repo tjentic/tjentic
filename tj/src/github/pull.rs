@@ -138,15 +138,19 @@ impl Pull {
             Named::In(repository, number) => (repository.clone(), *number),
             Named::Address(address) => (address.repository().clone(), address.number()),
         };
+        let request = |source: RequestError| ReadError::Request {
+            repository: repository.clone(),
+            number,
+            source: source.into(),
+        };
         let path = format!("repos/{repository}/pulls/{number}");
-        let returned: Returned =
-            read_in(clone, &[&path], interrupted).map_err(|source: RequestError| {
-                ReadError::Request {
-                    repository: repository.clone(),
-                    number,
-                    source: source.into(),
-                }
-            })?;
+        let mut returned: Returned = read_in(clone, &[&path], interrupted).map_err(request)?;
+        // A pull request's own `base.sha` can stay where its base branch was long after the
+        // branch moves, even across pushes to the head (seen on #189). The review would then
+        // cover base commits the head has merged since, so it takes the branch's tip.
+        let path = format!("repos/{repository}/git/ref/heads/{}", returned.base.branch);
+        let branch: Branch = read_in(clone, &[&path], interrupted).map_err(request)?;
+        returned.base.sha = branch.object.sha;
         let pull = Self::try_from(returned)?;
         if !pull.repository.is(&own) {
             return Err(ReadError::Elsewhere {
@@ -280,6 +284,20 @@ struct Returned {
 /// One side of a pull request.
 #[derive(Deserialize)]
 struct Side {
+    #[serde(rename = "ref")]
+    branch: String,
+    sha: String,
+}
+
+/// A branch's reference as GitHub returns it.
+#[derive(Deserialize)]
+struct Branch {
+    object: Target,
+}
+
+/// The commit a reference points to.
+#[derive(Deserialize)]
+struct Target {
     sha: String,
 }
 
@@ -344,9 +362,11 @@ mod tests {
         let returned = |url: &str, sha: &str| Returned {
             html_url: url.to_owned(),
             base: Side {
+                branch: "main".to_owned(),
                 sha: "a".repeat(40),
             },
             head: Side {
+                branch: "feature".to_owned(),
                 sha: sha.to_owned(),
             },
         };

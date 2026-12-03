@@ -1,7 +1,7 @@
 use crate::{
     child::ChildExt,
     domain::{
-        forge::{Oid, OidError},
+        forge::{Oid, OidError, PullRef},
         review::{
             Candidate, Change, Held, Rendering,
             ports::{Checkout, CheckoutError, DIFF, RENDERING_LIMIT, RENDERINGS},
@@ -503,23 +503,23 @@ pub enum FetchError {
     #[error("could not make a repository for the review")]
     Init(#[source] GitError),
     /// The repository could not be asked where the pull request's head is.
-    #[error("could not ask {url} for pull request {number}")]
+    #[error("could not ask {url} for pull request {pull}")]
     List {
         /// The repository's address.
         url: String,
-        /// The pull request.
-        number: u32,
+        /// The pull request, boxed to keep the error small.
+        pull: Box<PullRef>,
         /// Why.
         #[source]
         source: GitError,
     },
     /// The head moved after GitHub reported it.
     #[error(
-        "pull request {number} moved while TJ fetched it: GitHub reported {reported}, the repository now has {current}; run tj review again"
+        "pull request {pull} moved while TJ fetched it: GitHub reported {reported}, the repository now has {current}; run tj review again"
     )]
     Moved {
-        /// The pull request.
-        number: u32,
+        /// The pull request, boxed to keep the error small.
+        pull: Box<PullRef>,
         /// The head GitHub reported.
         reported: String,
         /// What the repository has instead.
@@ -576,7 +576,7 @@ pub struct Detached {
 }
 
 impl Detached {
-    /// Make the checkout at `folder` from pull request `number` of `url`: its `head` and its
+    /// Make the checkout at `folder` from pull request `pull`, fetched from `url`: its `head` and its
     /// base branch's head `base`, as GitHub reported them. The head must still be the one
     /// GitHub reported. The change from the merge base to the head is written to
     /// [`DIFF`](crate::domain::review::ports::DIFF), for passes that have no shell.
@@ -584,7 +584,7 @@ impl Detached {
     /// Network steps stop when `interrupted` is set.
     pub fn fetch(
         url: &str,
-        number: u32,
+        pull: &PullRef,
         base: &Oid,
         head: &Oid,
         folder: &Path,
@@ -630,13 +630,13 @@ impl Detached {
                 error
             }
         };
-        let pull_head = format!("refs/pull/{number}/head");
+        let pull_head = format!("refs/pull/{}/head", pull.number());
         let listed = Self::network(folder, &["ls-remote", "--", url, &pull_head], interrupted)
             .and_then(Answer::printed)
             .map_err(|source| {
                 stopped(FetchError::List {
                     url: url.to_owned(),
-                    number,
+                    pull: Box::new(pull.clone()),
                     source,
                 })
             })?;
@@ -652,7 +652,7 @@ impl Detached {
             .unwrap_or_default();
         if !current.eq_ignore_ascii_case(head.as_str()) {
             return Err(FetchError::Moved {
-                number,
+                pull: Box::new(pull.clone()),
                 reported: head.as_str().to_owned(),
                 current: if current.is_empty() {
                     "nothing".to_owned()

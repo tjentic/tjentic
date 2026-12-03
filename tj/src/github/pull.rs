@@ -7,6 +7,7 @@ pub mod filing;
 use std::{
     error::Error,
     fs,
+    num::NonZeroU32,
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
 };
@@ -46,9 +47,9 @@ const DESCRIPTION_LIMIT: usize = 140;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Named {
     /// A number or `#N`: a pull request of the clone's repository.
-    Number(u32),
+    Number(NonZeroU32),
     /// `owner/repo#N`.
-    In(Repository, u32),
+    In(Repository, NonZeroU32),
     /// Its address on GitHub.
     Address(PullRef),
 }
@@ -69,8 +70,7 @@ impl Named {
         let number = |digits: &str| {
             Some(digits)
                 .filter(|digits| !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit()))
-                .and_then(|digits| digits.parse().ok())
-                .filter(|&number: &u32| number > 0)
+                .and_then(|digits| digits.parse::<NonZeroU32>().ok())
         };
         if text.starts_with("https://") {
             return PullRef::parse(text)
@@ -102,12 +102,10 @@ pub enum ReadError {
         source: Box<dyn Error + Send + Sync>,
     },
     /// GitHub could not return the pull request.
-    #[error("could not read pull request {repository}#{number}")]
+    #[error("could not read pull request {pull}")]
     Request {
-        /// The repository asked.
-        repository: Repository,
-        /// The number asked.
-        number: u32,
+        /// The pull request asked.
+        pull: PullRef,
         /// Why.
         #[source]
         source: Box<dyn Error + Send + Sync>,
@@ -128,9 +126,7 @@ pub enum ReadError {
 /// A pull request: where it is, and the commits its base branch and head are at.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Pull {
-    repository: Repository,
-    number: u32,
-    url: String,
+    reference: PullRef,
     base_head: Oid,
     head: Oid,
     hidden: Hidden,
@@ -201,17 +197,17 @@ impl Pull {
             })?;
         let own = Repository::parse(&own.full_name)
             .map_err(|_| ReadError::Unusable("the clone's repository has no owner/name"))?;
-        let (repository, number) = match named {
-            Named::Number(number) => (own.clone(), *number),
-            Named::In(repository, number) => (repository.clone(), *number),
-            Named::Address(address) => (address.repository().clone(), address.number()),
+        let asked = match named {
+            Named::Number(number) => PullRef::new(own.clone(), *number),
+            Named::In(repository, number) => PullRef::new(repository.clone(), *number),
+            Named::Address(address) => address.clone(),
         };
+        let repository = asked.repository();
         let request = |source: RequestError| ReadError::Request {
-            repository: repository.clone(),
-            number,
+            pull: asked.clone(),
             source: source.into(),
         };
-        let path = format!("repos/{repository}/pulls/{number}");
+        let path = format!("repos/{repository}/pulls/{}", asked.number());
         let mut returned: Returned = read_in(clone, &[&path], interrupted).map_err(request)?;
         // A pull request's own `base.sha` can stay where its base branch was long after the
         // branch moves, even across pushes to the head (seen on #189). The review would then
@@ -223,9 +219,9 @@ impl Pull {
         let branch: Branch = read_in(clone, &[&path], interrupted).map_err(request)?;
         returned.base.sha = branch.object.sha;
         let pull = Self::try_from(returned)?;
-        if !pull.repository.is(&own) {
+        if !pull.repository().is(&own) {
             return Err(ReadError::Elsewhere {
-                pull: pull.repository,
+                pull: pull.repository().clone(),
                 clone: own,
             });
         }
@@ -234,7 +230,7 @@ impl Pull {
 
     /// The repository it belongs to.
     pub fn repository(&self) -> &Repository {
-        &self.repository
+        self.reference.repository()
     }
 
     /// The commit its base branch is at.
@@ -247,14 +243,14 @@ impl Pull {
         &self.head
     }
 
-    /// Its number in its repository, as `#N` shows it.
-    pub fn number(&self) -> u32 {
-        self.number
+    /// Where it is on GitHub, which names it in TJ's text as its full URL.
+    pub fn reference(&self) -> &PullRef {
+        &self.reference
     }
 
     /// The address to fetch its commits from.
     pub fn clone_url(&self) -> String {
-        format!("https://github.com/{}.git", self.repository)
+        format!("https://github.com/{}.git", self.repository())
     }
 
     /// Set the head's `review` status.
@@ -273,7 +269,7 @@ impl Pull {
         ];
         let mut args = vec![format!(
             "repos/{}/statuses/{}",
-            self.repository,
+            self.repository(),
             head.as_str()
         )];
         for field in fields {
@@ -289,7 +285,11 @@ impl Pull {
 
     /// Post `body` as a new comment, and return its address.
     fn comment(&self, body: &str) -> Result<String, RequestError> {
-        let path = format!("repos/{}/issues/{}/comments", self.repository, self.number);
+        let path = format!(
+            "repos/{}/issues/{}/comments",
+            self.repository(),
+            self.reference.number()
+        );
         let posted: Posted = api(
             &[&path, "-F", "body=@-"],
             Some(body),
@@ -308,8 +308,13 @@ impl Forge for Pull {
             candidate.short_range(),
             reviewer.client()
         );
-        self.set(candidate.head(), "pending", &description, &self.url)
-            .map_err(|source| ForgeError::new("set the review status", source.into()))
+        self.set(
+            candidate.head(),
+            "pending",
+            &description,
+            &self.reference.to_string(),
+        )
+        .map_err(|source| ForgeError::new("set the review status", source.into()))
     }
 
     fn finish(&self, report: &Report<'_>) -> Result<String, ForgeError> {
@@ -328,8 +333,13 @@ impl Forge for Pull {
 
     fn abandon(&self, candidate: &Candidate, reason: &str) -> Result<(), ForgeError> {
         let description = format!("Review did not finish: {reason}");
-        self.set(candidate.head(), "error", &description, &self.url)
-            .map_err(|source| ForgeError::new("set the review status", source.into()))
+        self.set(
+            candidate.head(),
+            "error",
+            &description,
+            &self.reference.to_string(),
+        )
+        .map_err(|source| ForgeError::new("set the review status", source.into()))
     }
 }
 
@@ -450,12 +460,10 @@ impl TryFrom<Returned> for Pull {
             Oid::parse(sha).map_err(|_| ReadError::Unusable("a commit isn't a full object ID"))
         };
         Ok(Self {
-            repository: address.repository().clone(),
-            number: address.number(),
+            reference: address,
             base_head: commit(&returned.base.sha)?,
             head: commit(&returned.head.sha)?,
             hidden: Hidden::default(),
-            url: returned.html_url,
         })
     }
 }
@@ -480,11 +488,12 @@ mod tests {
 
     #[test]
     fn a_pull_request_is_named_by_number_reference_or_address() {
-        assert_eq!(Named::parse("12").unwrap(), Named::Number(12));
-        assert_eq!(Named::parse("#12").unwrap(), Named::Number(12));
+        let twelve = NonZeroU32::new(12).unwrap();
+        assert_eq!(Named::parse("12").unwrap(), Named::Number(twelve));
+        assert_eq!(Named::parse("#12").unwrap(), Named::Number(twelve));
         assert_eq!(
             Named::parse("o/r#12").unwrap(),
-            Named::In(Repository::parse("o/r").unwrap(), 12)
+            Named::In(Repository::parse("o/r").unwrap(), twelve)
         );
         assert!(matches!(
             Named::parse("https://github.com/o/r/pull/12").unwrap(),
@@ -545,7 +554,10 @@ mod tests {
         };
         let pull =
             Pull::try_from(returned("https://github.com/O/R/pull/3", &"B".repeat(40))).unwrap();
-        assert_eq!(pull.number(), 3);
+        assert_eq!(
+            pull.reference().to_string(),
+            "https://github.com/O/R/pull/3"
+        );
         assert_eq!(pull.head().as_str(), "b".repeat(40));
         assert_eq!(pull.clone_url(), "https://github.com/O/R.git");
         assert!(Pull::try_from(returned("https://github.com/O/R/pull/3", "abc")).is_err());

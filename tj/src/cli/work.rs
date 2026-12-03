@@ -15,10 +15,10 @@ use tj_listener::{
             service::{Look, Report, declare},
         },
     },
-    github::Forge,
+    github::pulls::Forge,
     processes::Table,
     sqlite::Store,
-    worktree::Git,
+    worktree::git::Git,
 };
 
 /// Record a session's work finished, declared by you.

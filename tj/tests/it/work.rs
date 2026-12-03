@@ -219,7 +219,7 @@ impl World {
                 let base = git(&merger, &["merge-base", "HEAD", head]);
                 git(&merger, &["cherry-pick", &format!("{base}..{head}")]);
             }
-            _ => unreachable!(),
+            _ => unreachable!("the tests merge only by squash, merge commit or rebase"),
         }
         git(&merger, &["push", "--quiet", "origin", "HEAD:main"]);
         git(&merger, &["rev-parse", "HEAD"])

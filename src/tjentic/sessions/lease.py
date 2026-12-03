@@ -229,9 +229,11 @@ class Lease:
     ) -> Ending:
         """Decide how this launch ended, from what this process saw itself.
 
-        Only a quit with the terminal still up, or a hangup that the terminal process
-        outlived while nothing was stopping, is a close. After a hangup this waits up to
-        `settle` seconds for the terminal process, writing nothing to the terminal.
+        Only a quit with the terminal still up, or a hangup of this launch's own
+        terminal that the terminal process outlived while nothing was stopping, is a
+        close. A hangup signal alone isn't: a crashed shell or `kill -HUP` sends one
+        while the tab stays open. After a hangup this waits up to `settle` seconds for
+        the terminal process, writing nothing to the terminal.
         """
         if not self.started:
             return Ending.NOT_STARTED
@@ -240,6 +242,7 @@ class Lease:
         if signals.hung_up or (terminal is not None and terminal.hung_up()):
             closed = (
                 terminal is not None
+                and terminal.hung_up()
                 and terminal.outlives(settle)
                 and not signals.terminated
                 and not _stopping()

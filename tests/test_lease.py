@@ -191,6 +191,14 @@ def test_client_exiting_zero_on_hangup_ends_tab_closed(launch: Start) -> None:
     assert running.recorded() == "tab-closed"
 
 
+def test_a_hangup_signal_with_the_tab_still_open_ends_hangup(launch: Start) -> None:
+    # As when the shell leading the tab crashes, or someone runs `kill -HUP`.
+    running = launch(RUNS)
+    if sys.platform == "linux":  # Always, as the module skips others; mypy needs it.
+        os.kill(running.launcher, signal.SIGHUP)
+    assert running.recorded() == "hangup"
+
+
 def test_hangup_when_the_terminal_exits_ends_hangup(launch: Start) -> None:
     running = launch(RUNS, mode="quit")
     running.hang_up()

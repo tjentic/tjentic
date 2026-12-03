@@ -51,7 +51,7 @@ uv run --locked tj plugins update --help
 
 Verify the installed entry point when a change affects a provider or a user’s terminal.
 
-Don't test a development build of TJentic against your real data. A build with a new schema replaces TJ's database the first time it runs, after copying the old one to a `.vN.bak` file beside it, and the installed `tj` may then refuse to open it. Before a manual run, point `XDG_STATE_HOME`, `LOCALAPPDATA`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME` at empty scratch folders. Back up the live database before switching to a new build. The tests already isolate themselves; manual runs don't.
+Don't test a development build of TJentic against your real data. A build with a new schema changes TJ's database the first time it runs, after copying the old one to a `.vN.bak` file beside it: it upgrades version 7 and later in place and replaces anything older. The installed `tj` may then refuse to open it. Before a manual run, point `XDG_STATE_HOME`, `LOCALAPPDATA`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME` at empty scratch folders. Back up the live database before switching to a new build. The tests already isolate themselves; manual runs don't.
 
 When implementing a generic requirement, treat named examples as test cases. During review, trace each restriction to the requirement or an upstream contract and exercise a valid case the request never named.
 

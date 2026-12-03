@@ -13,8 +13,8 @@ use uuid::Uuid;
 use super::{
     DateTimeExt, ReadError, SqliteConnectionExt, StorageError, Store,
     schema::{
-        checkout_changes, pr_waits, session_branches, session_commits, session_pulls, sessions,
-        tracker_references, work_events, worktrees,
+        checkout_changes, pr_waits, session_branches, session_commits, session_links,
+        session_pulls, sessions, tracker_references, work_events, worktrees,
     },
     sessions::{PathExt, Tables},
 };
@@ -427,6 +427,20 @@ impl Tables<'_> {
             ))
             .execute(self.0)
             .map_err(write_failed)?;
+        for link in session.links() {
+            let Some(open) = link.was_open() else {
+                continue;
+            };
+            let reference = self.0.reference_id(link.item()).map_err(write_failed)?;
+            diesel::update(
+                session_links::table
+                    .filter(session_links::session.eq(row))
+                    .filter(session_links::reference.eq(reference)),
+            )
+            .set(session_links::item_was_open.eq(open))
+            .execute(self.0)
+            .map_err(write_failed)?;
+        }
         for pull in session.pulls() {
             let (link, commit) = match pull.link() {
                 Link::Recorded(Tool::PullRequest) => ("pull-request", None),

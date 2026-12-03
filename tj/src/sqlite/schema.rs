@@ -112,6 +112,7 @@ diesel::table! {
         wrapper_start_ticks -> Nullable<BigInt>,
         cutover -> Bool,
         branch -> Nullable<Text>,
+        client_started_at -> Nullable<Text>,
     }
 }
 
@@ -214,6 +215,7 @@ diesel::table! {
         reference -> BigInt,
         role -> Text,
         linked_at -> Text,
+        item_was_open -> Nullable<Bool>,
     }
 }
 
@@ -263,7 +265,6 @@ diesel::table! {
         declarer -> Nullable<Text>,
         summary -> Nullable<Text>,
         finished_at -> Nullable<Text>,
-        item_was_open -> Nullable<Bool>,
     }
 }
 

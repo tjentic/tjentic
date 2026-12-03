@@ -14,8 +14,8 @@ use crate::{
     domain::{
         owner::Host,
         session::{
-            self, Boot, Ending, Handle, LaunchState, Placement, Role, Saved, State, Terminal,
-            Title, Wrapper, work,
+            self, Boot, Handle, LaunchState, Placement, Role, Saved, State, Terminal, Title,
+            Wrapper, ending::Ending, work,
         },
         tracker::Reference,
     },
@@ -445,6 +445,7 @@ pub(in crate::sqlite) struct Link {
     item: ReferenceColumns,
     role: Stored<String>,
     linked_at: Stored<String>,
+    item_was_open: Stored<Option<bool>>,
 }
 
 impl Link {
@@ -469,7 +470,7 @@ impl TryFrom<Link> for session::Link {
             item,
             Role::parse(&row.role.read("role")?).map_err(|e| ReadError::invalid("role", e))?,
             linked_at,
-            None,
+            row.item_was_open.read("item_was_open")?,
         ))
     }
 }

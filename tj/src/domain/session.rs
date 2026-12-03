@@ -1,5 +1,5 @@
 /// How a launch ended, and what that makes its tab.
-mod ending;
+pub mod ending;
 /// The operating-system boundary the session area needs.
 pub mod ports;
 /// A session's work: whether it is finished and how, and what is its own.
@@ -20,7 +20,7 @@ use super::{
     slug::{self, Slug},
     tracker::Reference,
 };
-pub use ending::{Closer, Ending, EndingError, Stop, Tab};
+use ending::{Ending, Stop, Tab};
 use ports::{ProcessTableError, Processes};
 
 /// A native conversation: `host:uuid`, where the host assigned the UUID.
@@ -473,7 +473,7 @@ impl Launch {
     }
 
     /// Record the native session this launch started, and `branch`, the branch its folder holds
-    /// now, which `tj recover` compares with the folder's branch later. Recording the same
+    /// now, for step 2k's `tj recover` to compare with the folder's branch. Recording the same
     /// session again is a retry and succeeds, keeping the branch recorded first.
     pub fn bind(&mut self, session: Handle, branch: Option<String>) -> Result<(), BindError> {
         if session.host() != self.placement.host {
@@ -1010,10 +1010,15 @@ impl Session {
         true
     }
 
-    /// Record `item`'s state at TJ's first look after its link. Later looks change nothing.
+    /// Record `item`'s state as a look saw it. The first look's state is kept, except that an
+    /// item seen open later, reopened for a follow-up, can finish it by closing again.
     pub fn observe_item(&mut self, item: &Reference, open: bool) {
         if let Some(link) = self.links.iter_mut().find(|link| link.item == *item) {
-            link.was_open.get_or_insert(open);
+            if open {
+                link.was_open = Some(true);
+            } else {
+                link.was_open.get_or_insert(false);
+            }
         }
     }
 
@@ -1059,6 +1064,7 @@ impl Session {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+    use ending::Closer;
     use newtype_uuid::GenericUuid;
     use std::collections::HashMap;
 

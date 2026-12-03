@@ -590,7 +590,7 @@ fn recorded_link() {
         .bind::<Text, _>(ONE)
         .execute(&mut db)
         .unwrap();
-    let base = world.main();
+    let base = World::publish(&world.checkout(), "main", 3);
     world.world(&[pull(3, "MERGED", "other", &base, &base, &base, &[])]);
     let status = world.status();
     assert_eq!(world.work(ONE), "finished", "{status}");
@@ -608,22 +608,23 @@ fn outside_worktrees() {
     let commit = World::commit(&checkout, "a.txt");
     git(&checkout, &["checkout", "--quiet", "-b", "feature/z"]);
     world.end(&launch);
+    git(&checkout, &["push", "--quiet", "origin", &format!("{commit}:refs/pull/5/head")]);
     let base = world.main();
     world.world(&[
-        pull(5, "MERGED", "feature/z", &commit, &base, &base, &[&commit]),
+        pull(5, "OPEN", "feature/z", &commit, &base, "-", &[&commit]),
         "issue 7 OPEN".to_owned(),
     ]);
     let status = world.status();
     assert!(
         !status.contains("pull/5"),
-        "a merge links nothing outside .worktrees/: {status}"
+        "a commit links nothing outside .worktrees/: {status}"
     );
     assert_eq!(world.work(ONE), "unfinished", "its item is work");
     // Left in your checkout, tab closed: the item closes while the commit is on no remote.
     world.world(&["issue 7 CLOSED".to_owned()]);
     let status = world.status();
     assert_eq!(world.work(ONE), "unfinished", "{status}");
-    assert!(status.contains("commits on no remote"), "{status}");
+    assert!(status.contains("1 commit on no remote"), "{status}");
     git(&checkout, &["push", "--quiet", "origin", "feature/z"]);
     let status = world.status();
     assert_eq!(world.work(ONE), "finished", "{status}");
@@ -699,6 +700,12 @@ fn item_closed() {
     world.status();
     world.status();
     assert_eq!(world.work(TWO), "unfinished");
+    // Reopened for a follow-up and closed again, it finishes.
+    world.world(&["issue 8 OPEN".to_owned()]);
+    world.status();
+    world.world(&["issue 8 CLOSED".to_owned()]);
+    world.status();
+    assert_eq!(world.work(TWO), "finished");
 }
 
 #[test]

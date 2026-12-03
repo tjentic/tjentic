@@ -21,11 +21,16 @@ import signal
 import subprocess
 import sys
 import termios
+from collections.abc import Mapping
 from pathlib import Path
 
 from tjentic.hosts.host import Host
 from tjentic.sessions.lease import lease
 from tjentic.watch.native import Watch
+
+# A pseudo-terminal, a controlling terminal and a hangup are POSIX only. The tests that
+# run this skip Windows, and there mypy checks nothing below this line.
+assert sys.platform != "win32", "the stand-in terminal needs POSIX"
 
 
 def terminal(mode: str, command: list[str]) -> int:
@@ -46,12 +51,13 @@ def take_terminal() -> None:
     fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
 
-def launch(listener: str, settle: str, client: str) -> int:
-    here = Path.cwd()
+def launch(
+    here: Path, environment: Mapping[str, str], listener: str, settle: str, client: str
+) -> int:
     watch = Watch(Host.CLAUDE, here, here, Path(listener), here)
     with (
-        lease(watch, None, os.environ, directory=here, settle=float(settle)) as held,
-        held.terminal([sys.executable, "-c", client], os.environ) as process,
+        lease(watch, None, environment, directory=here, settle=float(settle)) as held,
+        held.terminal([sys.executable, "-c", client], environment) as process,
     ):
         return process.wait()
 
@@ -61,7 +67,8 @@ def main() -> int:
     if role == "terminal":
         return terminal(arguments[0], arguments[1:])
     if role == "launch":
-        return launch(*arguments)
+        listener, settle, client = arguments
+        return launch(Path.cwd(), os.environ, listener, settle, client)
     take_terminal()
     if role == "leader":
         os.execv(arguments[0], arguments)

@@ -443,7 +443,7 @@ fn ending_names_are_checked_and_the_old_closed_still_ends_a_launch() {
 #[test]
 fn a_launch_records_its_wrappers_boot_and_is_lost_once_the_wrapper_is_killed() {
     use tj_listener::{
-        domain::session::{Stop, Tab},
+        domain::session::ending::{Stop, Tab},
         sqlite::Store,
     };
     let mut bench = Bench::new();
@@ -834,6 +834,8 @@ fn a_launch_records_the_branch_its_folder_held_when_it_bound_and_keeps_it() {
     assert_eq!(branch(FRESH).as_deref(), Some("feature/widgets"));
     // A retried bind keeps the branch recorded first.
     git(&work, &["switch", "--quiet", "-c", "later"]);
+    // A tag of the same name makes `--short` answer `heads/later`.
+    git(&work, &["tag", "later"]);
     bench.ok(&["sessions", "bind", "--launch-id", FRESH, "--session", CODEX]);
     assert_eq!(branch(FRESH).as_deref(), Some("feature/widgets"));
     // A resume binds as it opens, and a detached `HEAD` holds no branch.

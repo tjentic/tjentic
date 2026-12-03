@@ -81,7 +81,7 @@ flowchart TB
 | `tjentic/reviews/` in the user's cache folder | One folder per running review: the new repository and the passes' state, removed when the review ends | `tj-listener review` |
 | Each client's own profile | The installed plugins, and the saved conversations recovery reads | The client, `tj plugins update`, `tj-listener recover` |
 
-A `tj-listener` built for another schema replaces the database the first time it opens it, keeping the old one beside it, so the [contributor instructions](../../AGENTS.md#verify-a-contribution) say how to point a development build at scratch folders.
+A `tj-listener` built for a newer schema copies the database beside itself the first time it opens it, then upgrades it in place from version 7 on or replaces an older one. The installed `tj` may then refuse the upgraded database, so the [contributor instructions](../../AGENTS.md#verify-a-contribution) say how to point a development build at scratch folders.
 
 ---
 

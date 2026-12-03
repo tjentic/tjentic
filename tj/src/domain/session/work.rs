@@ -699,6 +699,9 @@ impl fmt::Display for Leftover {
             Self::Changes(1) => write!(f, "1 change not committed"),
             Self::Changes(count) => write!(f, "{count} changes not committed"),
             Self::Head(head) => write!(f, "HEAD {} is not merged", head.short()),
+            Self::Commits(commits) if commits.len() == 1 => {
+                write!(f, "1 commit on no remote and not merged")
+            }
             Self::Commits(commits) => {
                 write!(f, "{} commits on no remote and not merged", commits.len())
             }

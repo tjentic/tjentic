@@ -14,7 +14,7 @@ use serde_json::json;
 use tj_listener::{
     domain::{
         owner::Host,
-        session::{Ending, Handle, Launch, Placement, Role, Terminal, Title, Wrapper},
+        session::{Handle, Launch, Placement, Role, Terminal, Title, Wrapper, ending::Ending},
         tracker::Reference,
     },
     history::{Conversation, claude, codex::AppServer},

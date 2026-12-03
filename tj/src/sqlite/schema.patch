@@ -34,9 +34,9 @@
 +        wrapper_start_ticks -> Nullable<BigInt>,
 +        cutover -> Bool,
          branch -> Nullable<Text>,
+         client_started_at -> Nullable<Text>,
      }
- }
-@@ -135,7 +135,7 @@
+@@ -136,7 +136,7 @@
          host -> Text,
          profile -> Text,
          thread -> Text,
@@ -45,7 +45,7 @@
          kind -> Text,
          reason -> Text,
          delivery -> Text,
-@@ -152,7 +152,7 @@
+@@ -153,7 +153,7 @@
          host -> Text,
          profile -> Text,
          thread -> Text,
@@ -54,7 +54,7 @@
          condition -> Text,
          state -> Text,
          last_error -> Nullable<Text>,
-@@ -204,7 +204,7 @@
+@@ -205,7 +205,7 @@
          oid -> Text,
          branch -> Nullable<Text>,
          committed_at -> Text,
@@ -63,7 +63,16 @@
      }
  }
  
-@@ -221,7 +221,7 @@
+@@ -215,7 +215,7 @@
+         reference -> BigInt,
+         role -> Text,
+         linked_at -> Text,
+-        item_was_open -> Nullable<Integer>,
++        item_was_open -> Nullable<Bool>,
+     }
+ }
+ 
+@@ -223,7 +223,7 @@
      session_pulls (session, repository, number) {
          session -> BigInt,
          repository -> Text,
@@ -72,7 +81,7 @@
          link -> Text,
          oid -> Nullable<Text>,
          linked_at -> Text,
-@@ -245,7 +245,7 @@
+@@ -247,7 +247,7 @@
          worktree -> Nullable<Text>,
          terminal_kind -> Nullable<Text>,
          terminal_id -> Nullable<Text>,
@@ -81,7 +90,7 @@
          wrapper_started_at -> Nullable<Text>,
          title -> Nullable<Text>,
          parent -> Nullable<Text>,
-@@ -255,7 +255,7 @@
+@@ -257,7 +257,7 @@
          ended_at -> Nullable<Text>,
          end_reason -> Nullable<Text>,
          wrapper_boot_id -> Nullable<Text>,
@@ -90,16 +99,7 @@
          work -> Text,
          outcome -> Nullable<Text>,
          outcome_item -> Nullable<BigInt>,
-@@ -263,7 +263,7 @@
-         declarer -> Nullable<Text>,
-         summary -> Nullable<Text>,
-         finished_at -> Nullable<Text>,
--        item_was_open -> Nullable<Integer>,
-+        item_was_open -> Nullable<Bool>,
-     }
- }
- 
-@@ -334,7 +334,7 @@
+@@ -335,7 +335,7 @@
  
  diesel::view! {
      pr_deliverable {
@@ -108,7 +108,7 @@
          item_key -> Nullable<Text>,
          item -> Nullable<Text>,
          pr -> Nullable<Text>,
-@@ -354,7 +354,7 @@
+@@ -355,7 +355,7 @@
          issue -> Nullable<Text>,
          pr -> Nullable<Text>,
          revision -> Nullable<Text>,
@@ -117,7 +117,7 @@
          host -> Nullable<Text>,
          profile -> Nullable<Text>,
          thread -> Nullable<Text>,
-@@ -367,10 +367,10 @@
+@@ -368,10 +368,10 @@
          issue -> Nullable<Text>,
          pr -> Nullable<Text>,
          revision -> Nullable<Text>,

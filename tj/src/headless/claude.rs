@@ -141,11 +141,14 @@ impl Passes for Claude {
     }
 
     fn judge(&self, brief: &str, conventions: &Conventions) -> Result<Findings, PassError> {
-        let schema = Schema::new(conventions).to_string();
-        let output = self.ask(&["--json-schema", &schema], Some(brief))?;
+        let schema = Schema::new(conventions);
+        let output = self.ask(&["--json-schema", &schema.to_string()], Some(brief))?;
         let structured: Structured =
             serde_json::from_str(&output).map_err(unreadable("findings"))?;
-        Findings::try_from(structured.structured_output).map_err(unreadable("findings"))
+        let findings =
+            Findings::try_from(structured.structured_output).map_err(unreadable("findings"))?;
+        schema.check(&findings).map_err(unreadable("findings"))?;
+        Ok(findings)
     }
 }
 

@@ -217,18 +217,13 @@ impl Finding {
     }
 
     /// What makes a later review's finding the same item: its file as the reviewer named it,
-    /// and the convention it breaks, without its plugin and in lower case, or none. A reviewer
-    /// words a finding afresh each run, and may rate its kind afresh, so neither can.
-    pub(crate) fn subject(&self) -> (&str, String) {
-        let rule = self
-            .convention
-            .as_deref()
-            .map(|convention| {
-                let name = convention.rsplit(':').next().unwrap_or(convention);
-                name.trim().to_lowercase()
-            })
-            .unwrap_or_default();
-        (&self.location.file, rule)
+    /// and the convention it breaks, `<plugin>:<name>`, or none. A reviewer words a finding
+    /// afresh each run, and may rate its kind afresh, so neither can.
+    pub(crate) fn subject(&self) -> (&str, &str) {
+        (
+            &self.location.file,
+            self.convention.as_deref().unwrap_or_default(),
+        )
     }
 
     /// Whether TJ files it: it doesn't block, and the change didn't bring it.
@@ -1144,7 +1139,7 @@ mod tests {
     }
 
     #[test]
-    fn a_finding_s_subject_names_its_convention_without_the_plugin() {
+    fn a_finding_s_subject_names_its_whole_convention_or_none() {
         let finding = |convention: Option<&str>| {
             Finding::new(
                 Location::new("app.py".to_owned(), Some(3)).unwrap(),
@@ -1157,10 +1152,12 @@ mod tests {
             )
             .unwrap()
         };
-        let spelled = finding(Some("python:Errors")).subject().1;
-        assert_eq!(spelled, "errors");
-        assert_eq!(finding(Some("errors")).subject().1, spelled);
-        assert_eq!(finding(None).subject(), ("app.py", String::new()));
+        assert_eq!(finding(Some("python:errors")).subject().1, "python:errors");
+        assert_ne!(
+            finding(Some("rust:errors")).subject(),
+            finding(Some("python:errors")).subject()
+        );
+        assert_eq!(finding(None).subject(), ("app.py", ""));
     }
 
     #[test]

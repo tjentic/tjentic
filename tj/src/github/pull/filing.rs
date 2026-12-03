@@ -47,8 +47,8 @@ const DESCRIPTION_LIMIT: usize = 65_536;
 const LOCK_POLL: Duration = Duration::from_millis(100);
 /// How each marker starts.
 const MARK: &str = "tjreview";
-/// The room a description keeps to say how many findings it left out.
-const LEFT_OUT_ROOM: usize = 200;
+/// The room a description keeps to say that it cut its findings short.
+const CUT_ROOM: usize = 100;
 
 /// Where a review files its findings outside the change.
 pub enum Target {
@@ -240,26 +240,31 @@ impl<'a, R: Requests> Filing<'a, R> {
         let title = Title::parse(&title(self.pull, first.summary()))
             .map_err(|error| FileError::Refused(error.into()))?;
         let shown = |text: &str| self.pull.hidden.apply(text).unmarked().inline();
-        let described: Vec<String> = findings
-            .iter()
-            .map(|finding| {
-                let convention = finding
-                    .convention()
-                    .map(|convention| format!(", convention {}", shown(convention)))
-                    .unwrap_or_default();
-                format!(
-                    "- Where: {}\n\
-                     - Rated: {}, {}{convention}\n\
-                     - Finding: {}\n\
-                     - Consequence: {}\n",
-                    shown(&finding.location().to_string()),
-                    finding.kind(),
-                    finding.severity(),
-                    shown(finding.summary()),
-                    shown(finding.consequence()),
-                )
-            })
-            .collect();
+        // A finding with its summary and consequence each cut to `room` characters.
+        let describe = |finding: &Finding, room: usize| {
+            let cut = |text: &str| {
+                let mut kept: String = text.chars().take(room).collect();
+                if kept.len() < text.len() {
+                    kept.push('…');
+                }
+                kept
+            };
+            let convention = finding
+                .convention()
+                .map(|convention| format!(", convention {}", shown(convention)))
+                .unwrap_or_default();
+            format!(
+                "- Where: {}\n\
+                 - Rated: {}, {}{convention}\n\
+                 - Finding: {}\n\
+                 - Consequence: {}\n",
+                shown(&finding.location().to_string()),
+                finding.kind(),
+                finding.severity(),
+                shown(&cut(finding.summary())),
+                shown(&cut(finding.consequence())),
+            )
+        };
         let earlier = earlier
             .map(|earlier| format!("TJ filed {earlier} for this before, which its search no longer finds open, so this item tracks it now.\n\n"))
             .unwrap_or_default();
@@ -275,26 +280,35 @@ impl<'a, R: Requests> Filing<'a, R> {
              TJ links a later review's finding of this pull request on the same file and rule \
              here instead of filing another: {marker}\n"
         );
-        // The findings that fit the tracker's limit, keeping room to say how many didn't.
-        let mut room = DESCRIPTION_LIMIT
-            .saturating_sub(lead.chars().count() + close.chars().count() + LEFT_OUT_ROOM);
-        let mut shown = Vec::new();
-        for text in &described {
-            let size = text.chars().count() + 1;
-            if size > room {
-                break;
-            }
-            room -= size;
-            shown.push(text.as_str());
-        }
-        let left_out = match described.len() - shown.len() {
-            0 => String::new(),
-            more => format!(
-                "TJ left out {more} more of these findings, which the review's comment \
-                 lists, to keep within the tracker's limit.\n\n"
-            ),
+        // Every finding is described, each cut short as far as the tracker's limit needs.
+        let room = DESCRIPTION_LIMIT.saturating_sub(lead.chars().count() + close.chars().count());
+        let size = |described: &[String]| -> usize {
+            described.iter().map(|text| text.chars().count() + 1).sum()
         };
-        let description = format!("{lead}{}\n{left_out}{close}", shown.join("\n"));
+        let mut described: Vec<String> = findings
+            .iter()
+            .map(|finding| describe(finding, usize::MAX))
+            .collect();
+        if size(&described) > room {
+            let share = room / findings.len();
+            described = findings
+                .iter()
+                .map(|finding| {
+                    let fixed = describe(finding, 0).chars().count() + 1;
+                    describe(finding, share.saturating_sub(fixed) / 2)
+                })
+                .collect();
+        }
+        let mut body = described.join("\n");
+        // Only so many findings that even their places don't fit.
+        if body.chars().count() + 1 > room {
+            body = body
+                .chars()
+                .take(room.saturating_sub(CUT_ROOM))
+                .collect::<String>();
+            body.push_str("\n[TJ cut the rest to keep within the tracker's limit.]\n");
+        }
+        let description = format!("{lead}{body}\n{close}");
         Draft::new(title, &description, [], None).map_err(|error| FileError::Refused(error.into()))
     }
 
@@ -601,35 +615,41 @@ mod tests {
             Oid::parse(&"a".repeat(40)).unwrap(),
             Oid::parse(&"b".repeat(40)).unwrap(),
         );
-        let findings: Vec<Finding> = (0..40)
-            .map(|index| {
-                Finding::new(
-                    Location::new("app.rs".to_owned(), Some(index)).unwrap(),
-                    Kind::Defect,
-                    Severity::Low,
-                    None,
-                    "é".repeat(3_000),
-                    "c".repeat(3_000),
-                    None,
-                )
-                .unwrap()
-                .reaching(Scope::Outside, false)
-            })
-            .collect();
-        let findings: Vec<&Finding> = findings.iter().collect();
+        let findings = |count: u32| -> Vec<Finding> {
+            (0..count)
+                .map(|index| {
+                    Finding::new(
+                        Location::new("app.rs".to_owned(), Some(index)).unwrap(),
+                        Kind::Defect,
+                        Severity::Low,
+                        None,
+                        "é".repeat(3_000),
+                        "c".repeat(3_000),
+                        None,
+                    )
+                    .unwrap()
+                    .reaching(Scope::Outside, false)
+                })
+                .collect()
+        };
 
-        let draft = filing
-            .draft(&candidate, &findings, "tjreview0a", None)
-            .unwrap();
+        for count in [40, 2_000] {
+            let group = findings(count);
+            let group: Vec<&Finding> = group.iter().collect();
+            let draft = filing
+                .draft(&candidate, &group, "tjreview0a", None)
+                .unwrap();
 
-        let description = draft.description();
-        assert!(description.chars().count() <= DESCRIPTION_LIMIT);
-        assert!(description.contains("app.rs:0"));
-        assert!(
-            description.contains("more of these findings"),
-            "{description}"
-        );
-        assert!(description.trim_end().ends_with("tjreview0a"));
+            let description = draft.description();
+            assert!(description.chars().count() <= DESCRIPTION_LIMIT, "{count}");
+            assert!(description.trim_end().ends_with("tjreview0a"), "{count}");
+            if count == 40 {
+                assert!(description.contains("app.rs:39"), "{description}");
+                assert!(description.contains('…'));
+            } else {
+                assert!(description.contains("TJ cut the rest"));
+            }
+        }
     }
 
     #[test]
@@ -639,16 +659,25 @@ mod tests {
         let interrupted = AtomicBool::new(false);
         let held = store.exclusive().unwrap();
         assert!(store.try_exclusive().unwrap().is_none());
-        interrupted.store(true, Ordering::SeqCst);
 
-        let waiting = Stoppable {
-            requests: &mut store,
-            interrupted: &interrupted,
-        }
-        .exclusive();
+        let flag = &interrupted;
+        let waited = thread::scope(|scope| {
+            scope.spawn(move || {
+                // The stop comes while the review waits; the other caller lets go only much
+                // later, so a wait that ignored the stop would end holding the lock.
+                thread::sleep(Duration::from_millis(300));
+                flag.store(true, Ordering::SeqCst);
+                thread::sleep(Duration::from_secs(5));
+                drop(held);
+            });
+            Stoppable {
+                requests: &mut store,
+                interrupted: &interrupted,
+            }
+            .exclusive()
+        });
 
-        assert!(waiting.is_err());
-        drop(held);
+        assert!(waited.is_err());
         interrupted.store(false, Ordering::SeqCst);
         let free = Stoppable {
             requests: &mut store,

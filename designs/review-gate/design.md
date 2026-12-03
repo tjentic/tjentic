@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Accepted by Tommy, 2 Dec 2026, with the four questions in [section 9](#9-decided-by-tommy) decided |
+| Status | Accepted by Tommy, 2 Dec 2026, with the four questions in [section 9](#9-decided-by-tommy) decided; amendments accepted 3 Dec 2026 |
 | Level | Full: it changes what every agent may merge in every tjentic repository (B5) |
 | Requirements | [The requirements](requirements.md), which mirror [#187](https://github.com/tjentic/tjentic/issues/187), accepted by Tommy on 2 Dec 2026. This page links them and doesn't repeat them. |
 | Item | [#187](https://github.com/tjentic/tjentic/issues/187) |
@@ -301,13 +301,14 @@ All four were decided on 2 Dec 2026.
 
 ## 10. Status and change log
 
-Status: Accepted by Tommy, 2 Dec 2026.
+Status: Accepted by Tommy, 2 Dec 2026; amendments accepted 3 Dec 2026.
 
 <details>
 <summary>Change log</summary>
 
 | Date | Change |
 | --- | --- |
+| 3 Dec 2026 | Amendments accepted by Tommy: the comment before the status (2.5), the base from the base branch's current tip (D12), a gap never blocking (D15) and Codex refused until it can be confined |
 | 3 Dec 2026 | The base is the base branch's tip, not the pull request's lagging `base.sha` (D12), found by the final `dev:review` of #189 |
 | 2 Dec 2026 | From the final reviews of #189: the comment is posted before the status, reversing an interim order that could leave a verdict with no comment (2.5); both passes read the whole diff in parts; every review git command and pass drops git's repository variables (2.1); Claude gets only Read, Grep and Glob as an allow-list (2.2); a gap never blocks (D15). |
 | 2 Dec 2026 | The boundary: a pass sees the pull request's base and head and nothing else. The review runs in a new repository with only those commits, Claude has no shell and gets the diff, Codex is refused until it can be confined, reviewer text is shown as code, and D10 to D14 record the choices the reviews of #189 kept raising. |

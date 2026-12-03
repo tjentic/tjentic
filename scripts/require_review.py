@@ -27,12 +27,6 @@ from verify_rulesets import (
 WRITABLE = ("name", "target", "enforcement", "conditions", "rules", "bypass_actors")
 
 
-def saved_in() -> Path:
-    """The saved rulesets folder, the one place the environment is read."""
-    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-    return cache / "tjentic" / "rulesets"
-
-
 def writable(ruleset: dict[str, Any]) -> dict[str, Any]:
     """The fields of a ruleset that the update call accepts."""
     return {key: ruleset[key] for key in WRITABLE if key in ruleset}
@@ -82,11 +76,15 @@ def put(repository: str, ruleset_id: int, body: dict[str, Any]) -> None:
         )
 
 
+def requires_checks(ruleset: dict[str, Any]) -> bool:
+    return "required_status_checks" in {rule["type"] for rule in ruleset["rules"]}
+
+
 def governing(repository: str, branch: str) -> dict[str, Any]:
     rulesets = [
         ruleset
         for ruleset in active_rulesets(repository, branch)
-        if any(rule["type"] == "required_status_checks" for rule in ruleset["rules"])
+        if requires_checks(ruleset)
     ]
     if len(rulesets) != 1:
         raise SystemExit(
@@ -142,7 +140,8 @@ def main() -> int:
     )
     parser.add_argument("--dry-run", action="store_true", help="write nothing")
     arguments = parser.parse_args()
-    folder = saved_in()
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    folder = cache / "tjentic" / "rulesets"
     if arguments.restore:
         # Every save, whatever became of its repository, so none is skipped unseen.
         for saved in sorted(folder.glob("*.json")):

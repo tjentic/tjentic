@@ -87,7 +87,7 @@ def bypass_problems(
             "which this token cannot read"
         )
         return []
-    actors = [actor for ruleset in rulesets for actor in ruleset["bypass_actors"]]
+    actors = list(chain.from_iterable(ruleset["bypass_actors"] for ruleset in rulesets))
     if actors == [RENOVATE_BYPASS]:
         return []
     return [

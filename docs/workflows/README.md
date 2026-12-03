@@ -166,6 +166,6 @@ TJ posts one comment naming the head and the range, then sets the head's `review
 
 `tj review` also exits 2 when it stops before setting a status, for example when `gh` isn't signed in or the head moved, so exit 1 always means a finding blocks the merge. Ctrl-C, closing the terminal or a `SIGTERM` stops the passes and sets `error`.
 
-A status belongs to one commit, so a new push needs a new review. A repository's ruleset can require the `review` status. No tjentic repository requires it yet.
+A status belongs to one commit, so a new push needs a new review. A repository's ruleset can require the `review` status.
 
 The status is set with your own `gh` login. A Claude session that `tj claude` starts refuses `gh api` calls on commit statuses, reads included, so agents read the result with `gh pr checks`. That refusal is a guardrail, so the gate stops mistakes, not an agent that forges the status on purpose; the [plan](../../plans/migration/PLAN.md) records that gap.

@@ -134,8 +134,9 @@ impl Pull {
         let canonical = fs::canonicalize(folder).ok();
         for folder in [Some(folder), canonical.as_deref()].into_iter().flatten() {
             let text = folder.display().to_string();
-            // Windows paths can reach the text with either separator.
-            for text in [text.replace('\\', "/"), text] {
+            // Windows paths can reach the text with either separator, and with each backslash
+            // doubled inside JSON, as the built-in reviewer's output is.
+            for text in [text.replace('\\', "\\\\"), text.replace('\\', "/"), text] {
                 if !text.is_empty() && !self.hidden.iter().any(|(hidden, _)| *hidden == text) {
                     self.hidden.push((text, shown));
                 }
@@ -400,6 +401,31 @@ mod tests {
         ] {
             assert!(Named::parse(text).is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn a_windows_folder_is_hidden_in_each_spelling_it_reaches_text_in() {
+        let returned = Returned {
+            html_url: "https://github.com/O/R/pull/3".to_owned(),
+            base: Side {
+                branch: "main".to_owned(),
+                sha: "a".repeat(40),
+            },
+            head: Side {
+                branch: "feature".to_owned(),
+                sha: "b".repeat(40),
+            },
+        };
+        let pull = Pull::try_from(returned)
+            .unwrap()
+            .hiding(Path::new(r"C:\Users\alice\checkout"), "<checkout>");
+
+        let text = pull.public(
+            r#"C:\Users\alice\checkout\a.rs, C:/Users/alice/checkout/b.rs and {"file":"C:\\Users\\alice\\checkout\\c.rs"}"#,
+        );
+
+        assert!(!text.contains("alice"), "{text}");
+        assert_eq!(text.matches("<checkout>").count(), 3, "{text}");
     }
 
     #[test]

@@ -9,7 +9,7 @@ use diesel::{
 use std::{fs, path::Path, process::Command, thread};
 
 /// The schema version this build records.
-const CURRENT: i64 = 6;
+const CURRENT: i64 = 7;
 
 fn init(root: &Path) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_tj-listener"))
@@ -166,10 +166,15 @@ fn a_new_database_is_built_at_this_schema_without_a_backup() {
     let tmp = tempfile::tempdir().unwrap();
     assert!(init(tmp.path()).status.success());
     assert_eq!(version(&mut sql(tmp.path())), CURRENT);
-    assert_eq!(
-        count(&mut sql(tmp.path()), "SELECT count(*) FROM reports"),
-        0
-    );
+    for table in ["reports", "messages", "receipts"] {
+        assert_eq!(
+            count(
+                &mut sql(tmp.path()),
+                &format!("SELECT count(*) FROM {table}")
+            ),
+            0
+        );
+    }
     assert!(!tmp.path().join("workflows.sqlite3.v0.bak").exists());
     // Opening it again changes nothing.
     assert!(init(tmp.path()).status.success());
@@ -227,15 +232,16 @@ fn an_older_schema_is_replaced_by_a_new_database_with_a_copy_beside_it() {
 }
 
 #[test]
-fn a_version_5_database_opened_by_two_processes_at_once_is_copied_and_rebuilt_with_reports() {
+fn a_version_6_database_opened_by_two_processes_at_once_is_copied_and_rebuilt_with_messages() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let mut db = sql(root);
-    db.batch_execute(include_str!("fixtures/schema-v5.sql"))
+    db.batch_execute(include_str!("fixtures/schema-v6.sql"))
         .unwrap();
     db.batch_execute(
         "INSERT INTO sessions(host,native_id,cwd,started_at) VALUES('codex','kept','/w','then');
-         PRAGMA user_version=5;",
+         INSERT INTO reports(recorded_at,tj_version,command,output) VALUES('then','0.1.0','c','o');
+         PRAGMA user_version=6;",
     )
     .unwrap();
     drop(db);
@@ -253,10 +259,12 @@ fn a_version_5_database_opened_by_two_processes_at_once_is_copied_and_rebuilt_wi
     });
     let mut db = sql(root);
     assert_eq!(version(&mut db), CURRENT);
-    assert_eq!(count(&mut db, "SELECT count(*) FROM sessions"), 0);
-    assert_eq!(count(&mut db, "SELECT count(*) FROM reports"), 0);
-    let mut copy = read_only(&root.join("workflows.sqlite3.v5.bak"));
-    assert_eq!(version(&mut copy), 5);
+    for table in ["sessions", "reports", "messages", "receipts"] {
+        assert_eq!(count(&mut db, &format!("SELECT count(*) FROM {table}")), 0);
+    }
+    let mut copy = read_only(&root.join("workflows.sqlite3.v6.bak"));
+    assert_eq!(version(&mut copy), 6);
+    assert_eq!(count(&mut copy, "SELECT count(*) FROM reports"), 1);
     assert_eq!(
         count(
             &mut copy,
@@ -267,7 +275,7 @@ fn a_version_5_database_opened_by_two_processes_at_once_is_copied_and_rebuilt_wi
     assert_eq!(
         count(
             &mut copy,
-            "SELECT count(*) FROM sqlite_schema WHERE name='reports'"
+            "SELECT count(*) FROM sqlite_schema WHERE name IN ('messages','receipts')"
         ),
         0
     );

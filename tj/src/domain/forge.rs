@@ -133,6 +133,13 @@ impl IssueRef {
     }
 }
 
+/// Its full URL, the one way TJ names an issue in text, never a bare `#14`.
+impl fmt::Display for IssueRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// A link to one specific GitHub pull request.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PullRef(Reference);
@@ -145,6 +152,13 @@ impl PullRef {
     /// Borrow the original URL used to persist this link.
     pub fn as_str(&self) -> &str {
         &self.0.url
+    }
+}
+
+/// Its full URL, the one way TJ names a pull request in text, never a bare `#14`.
+impl fmt::Display for PullRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 
@@ -251,6 +265,18 @@ mod tests {
         ] {
             assert!(PullRef::parse(url).is_err());
         }
+    }
+
+    #[test]
+    fn pull_requests_and_issues_are_named_by_their_full_url_never_a_bare_number() {
+        let pull = PullRef::parse("https://github.com/tools/engine/pull/14").unwrap();
+        let issue = IssueRef::parse("https://github.com/tools/engine/issues/14").unwrap();
+        let text = format!("{pull} closes {issue}");
+        assert_eq!(
+            text,
+            "https://github.com/tools/engine/pull/14 closes https://github.com/tools/engine/issues/14"
+        );
+        assert!(!text.contains('#'), "{text}");
     }
 
     #[test]

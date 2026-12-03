@@ -159,3 +159,19 @@ CREATE TABLE reports(
     command TEXT NOT NULL, output TEXT NOT NULL,
     CHECK((host IS NULL) = (native_id IS NULL))
 );
+
+-- Messages to a session, in the order they were first sent. The sender names each one before
+-- sending, so sending it again stores nothing new. Like a report, a message holds its session's
+-- handle, not a reference to `sessions`, so storing one never waits for the session's row.
+CREATE TABLE messages(
+    sequence INTEGER PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
+    host TEXT NOT NULL CHECK(host IN ('claude','codex')), native_id TEXT NOT NULL,
+    body TEXT NOT NULL
+);
+CREATE INDEX messages_recipient ON messages(host, native_id);
+-- The messages a session's driver has delivered. A message is for one session, so its receipt is
+-- that session's.
+CREATE TABLE receipts(
+    message TEXT NOT NULL PRIMARY KEY REFERENCES messages(id)
+);

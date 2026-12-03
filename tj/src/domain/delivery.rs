@@ -1,3 +1,5 @@
+use std::fmt;
+
 use super::{
     forge::{Oid, PullRef},
     id::Id,
@@ -69,6 +71,21 @@ impl Notice {
     }
 }
 
+/// The text a session is given, naming the pull request by its full URL.
+impl fmt::Display for Notice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "TJ workflow observation {} for item {:?}. {} PR {} at {}. Review this under the item's existing authorization.",
+            self.id.get(),
+            self.item.as_str(),
+            self.reason,
+            self.pr,
+            self.revision.as_str()
+        )
+    }
+}
+
 /// Evidence supplied by a native adapter after a successful submission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Receipt {
@@ -101,3 +118,42 @@ pub enum Failure<E> {
 
 /// The evidence available from one attempt to wake the addressed session.
 pub type Submission<E> = Result<Receipt, Failure<E>>;
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::domain::owner::Host;
+
+    #[test]
+    fn a_notice_names_its_pull_request_by_full_url_never_a_bare_number() {
+        let profile = if cfg!(windows) {
+            PathBuf::from(r"C:\codex")
+        } else {
+            PathBuf::from("/codex")
+        };
+        let notice = Notice::new(
+            Id::new(3).unwrap(),
+            ItemKey::parse("key").unwrap(),
+            ItemName::parse("widget").unwrap(),
+            PullRef::parse("https://github.com/paper/widget/pull/14").unwrap(),
+            Oid::parse(&"a".repeat(40)).unwrap(),
+            "Checks failed on".to_owned(),
+            Owner::new(Host::Codex, profile, Uuid::nil()).unwrap(),
+        );
+        let text = notice.to_string();
+        assert_eq!(
+            text,
+            format!(
+                "TJ workflow observation 3 for item \"widget\". Checks failed on PR \
+                 https://github.com/paper/widget/pull/14 at {}. Review this under the item's \
+                 existing authorization.",
+                "a".repeat(40)
+            )
+        );
+        assert!(!text.contains('#'), "{text}");
+    }
+}

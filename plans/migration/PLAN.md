@@ -189,6 +189,26 @@ PR #143 also shipped code no caller needs, against personal's proportionate-impl
 | How a report from another project reaches TJentic's tracker is still open | Answered before step 3 builds the tool |
 | `tj-listener report` lists every report and can't show one by number | Step 3, with the tool |
 
+### Step 2e: messages
+
+[Design, decisions and acceptance cases](../../designs/core.md#step-2e-messages).
+
+The step 2e pull request closes [#48](https://github.com/tjentic/tjentic/issues/48). `domain::message` holds `Body` and `Message`, `message::ports::Messages` sends them, reads a session's pending ones and records their receipts, and the `messages` and `receipts` tables join the schema baseline at version 7. `forge::PullRef` and `forge::IssueRef` write themselves as their full URL, and the listener's review notice text is built from them. The building agent wrote the parts the design left open into its [step 2e answers](../../designs/core.md#26-design-checklist-for-steps-2-and-3) before writing code, and the design's change log lists what changed, for Tommy to accept with the pull request.
+
+| Evidence, 3 December 2026 | Result |
+| --- | --- |
+| `cargo fmt --check`, `cargo clippy --all-targets --all-features -D warnings` and `cargo test --all-features`, on this machine | Passed. Under a load average of 26 from other sessions, three `dispatch` tests that wait 10 seconds for a `serve` round timed out; they passed run on their own. |
+| The acceptance cases: `messages::a_session_is_given_each_message_until_its_receipt_and_never_after`, `messages::a_receipt_names_a_message_sent_to_that_session`, `messages::a_message_sent_twice_is_stored_once_and_other_content_under_its_id_is_a_conflict`, `messages::a_damaged_message_is_an_error_naming_its_column_not_a_panic`, `migrations::a_version_6_database_opened_by_two_processes_at_once_is_copied_and_rebuilt_with_messages`, the new-database case, and the unit tests beside `Body`, `Message::matches`, the references' `Display` and the notice | Passed, against real SQLite and the built `tj-listener` |
+| `check-rust-standards` at CI's pin, `diesel print-schema` compared with `schema.rs`, and the documentation check | Passed |
+| The installed entry point: `uv build`, the wheel installed in a scratch environment, and its `tj-listener init` run with scratch `XDG_STATE_HOME`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME` | Built a fresh version-7 database holding `messages` and `receipts` |
+
+| Gap left by step 2e | Closes in |
+| --- | --- |
+| Nothing sends a message or records a receipt outside the tests | Step 2f's runtime and step 3's driver |
+| Review notices still use the listener's own outbox, `pr_decisions`, not `messages` | When the runtime routes them as messages |
+| Nothing deletes a message or a receipt | When the runtime forgets an ended session's rows |
+| `tj status` and TJ's tool results name pull requests only once they are built in Rust, so the full-link case covers them there | Steps 3 and 8 |
+
 ### Full control of Claude and Codex
 
 **Decided 29 November 2026.** TJentic replaces its launcher-only session layer with a driver it owns for each client. A ✔ marks a control point checked that day on Claude Code 2.1.332 and Codex 0.172.0, with throwaway profiles and a loopback model.
@@ -289,7 +309,7 @@ Keep the store, recovery and tracker adapters, which are already Rust, and the n
 | `tj` updates itself before it starts a session | An installed `tj` that is behind updates itself first, and refuses to start, saying why, when it can't. Closes the stale-copy gap of [step 2a](#step-2a-lanes-and-clients) sooner than step 4a. Tommy approved the behaviour on 1 December 2026 ([#61](https://github.com/tjentic/tjentic/issues/61)); he accepted its [design](../../designs/self-update.md) on 2 December 2026, choosing to refuse while the source can't be reached, and it was built in [PR #175](https://github.com/tjentic/tjentic/pull/175) with the gate, the native checks and an end-to-end update in scratch folders passing. The first install of a build with the check waits for #42 and Tommy; [#178](https://github.com/tjentic/tjentic/issues/178) makes a failed listener hand-over retry. The Python launcher does the check until step 8, so steps 3 and 6 add the same check to the Rust session commands (`tj-listener codex`, `tj-listener claude`), and step 8 moves it into Rust with the rest of the launcher. |
 | Audit the Python Codex launcher as step 3's first task | Each behaviour of `src/tjentic/sessions/codex.py` and the Codex plugin adapter, `src/tjentic/hosts/codex/plugins.py`, is either kept as a Rust acceptance case or dropped with a reason |
 
-**Next action:** build [step 2e](../../designs/core.md#step-2e-messages), messages, in the design's [order](../../designs/core.md#6-build-order). Before step 3 starts, the review-before-ready requirement above is designed and Tommy approves it. The agent writes each part, and Tommy reads its pull request once it is built; a lesson on it is offered then and runs in a new session ([learning-standards PR #6](https://github.com/tjentic/learning-standards/pull/6)). The private `voice` and `tjshell` can't have a ruleset on the organisation's free plan, so TJ's merge check, built in step 3, must refuse them; step 1's "Rulesets hold" check covers the public repositories only, because CI's token can't see private ones. The "Rulesets hold" check is not yet a required check on `main`. Step 5 waits for the design of when TJ delegates, and step 9, TJ's own view for the main Claude conversation, ends the core.
+**Next action:** Tommy accepts step 2e's design changes with its pull request; then build [step 2f](../../designs/core.md#step-2f-tokio-and-the-runtime), tokio and the runtime ([#49](https://github.com/tjentic/tjentic/issues/49)), in the design's [order](../../designs/core.md#6-build-order). Before step 3 starts, the review-before-ready requirement above is designed and Tommy approves it. The agent writes each part, and Tommy reads its pull request once it is built; a lesson on it is offered then and runs in a new session ([learning-standards PR #6](https://github.com/tjentic/learning-standards/pull/6)). The private `voice` and `tjshell` can't have a ruleset on the organisation's free plan, so TJ's merge check, built in step 3, must refuse them; step 1's "Rulesets hold" check covers the public repositories only, because CI's token can't see private ones. The "Rulesets hold" check is not yet a required check on `main`. Step 5 waits for the design of when TJ delegates, and step 9, TJ's own view for the main Claude conversation, ends the core.
 
 ### Learning and tutoring
 

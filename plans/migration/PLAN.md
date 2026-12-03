@@ -406,7 +406,7 @@ Use two disposable repositories and the same developer profile. Give the team pr
 - The Python handoff, `tj workflow run`, `tj workflow start --thread` and `tj handoff --to` can give a session a second item. Step 8.
 - Claude's own screen: its writes are unconfined, `/clear` starts a session TJ doesn't see, and whether its compaction summary keeps the tab's item is unverified. Step 9.
 - An item whose session can't be resumed can't be released, since step 1 removed the shell's `--successor`. It waits for the answer to how `tj approve` knows its caller is a person.
-- Two items can share a worktree, because a handoff opens the recipient in the sender's worktree ([#179](https://github.com/tjentic/tjentic/issues/179)). Until then a branch in a shared worktree is no evidence of its item, so an untracked tab there can take the issue of another untracked tab's unlinked work, which `tj status` shows.
+- Two items can share a worktree, because a handoff opens the recipient in the sender's worktree ([#179](https://github.com/tjentic/tjentic/issues/179)). Until then a branch in a shared worktree is no evidence of its item, so an untracked tab there can take the issue of another untracked tab's unlinked work, which `tj status` shows. Once each item has its own worktree, the next step is to require the branch for a reference.
 - A pull request that closes nothing, from a branch no single item's worktree has checked out, can be merged by any tab, since TJ has no evidence whose it is. #179 narrows it.
 - An agent's shell that removes its session variable passes as a shell: its new task's text isn't checked for the session's item, and its `--from` can name another session. Step 8.
 

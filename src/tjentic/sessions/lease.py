@@ -16,6 +16,8 @@ from pathlib import Path
 from types import FrameType
 from uuid import UUID, uuid4
 
+import psutil
+
 from tjentic.hosts.host import Host
 from tjentic.watch.native import Watch
 
@@ -41,52 +43,32 @@ class Ending(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
-class _Process:
-    """One process as `/proc/PID/stat` reports it."""
-
-    state: str
-    parent: int
-    # Clock ticks after boot, which a change to the system clock doesn't move.
-    start: int
-
-    @classmethod
-    def read(cls, pid: int) -> "_Process":
-        """Raise `OSError` or `ValueError` when the process can't be read."""
-        text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
-        # The command name, in parentheses, may itself hold spaces and parentheses.
-        fields = text[text.rindex(")") + 1 :].split()
-        if len(fields) < 20:
-            raise ValueError(f"short process status for {pid}")
-        return cls(fields[0], int(fields[1]), int(fields[19]))
-
-    @property
-    def exited(self) -> bool:
-        return self.state in {"Z", "X"}
-
-
-@dataclass(frozen=True, slots=True)
 class _Terminal:
     """The terminal a launch runs in: its device, and the process that owns it."""
 
     device: int
-    pid: int
-    start: int
+    owner: psutil.Process
 
     def hung_up(self) -> bool:
         """Whether the terminal has hung up, which polling it reports at once."""
-        if sys.platform != "linux":
-            return False
-        poller = select.poll()
-        poller.register(self.device, 0)
-        return any(event & select.POLLHUP for _, event in poller.poll(0))
+        hung_up = False
+        if sys.platform == "linux":
+            poller = select.poll()
+            poller.register(self.device, 0)
+            hung_up = any(event & select.POLLHUP for _, event in poller.poll(0))
+        return hung_up
 
     def running(self) -> bool:
-        """Whether the same terminal process still runs. Unreadable counts as gone."""
+        """Whether the same terminal process still runs, rather than another that took
+        its PID or one that has exited and waits only for its parent. Unreadable counts
+        as gone.
+        """
         try:
-            seen = _Process.read(self.pid)
-        except (OSError, ValueError):
+            return (
+                self.owner.is_running() and self.owner.status() != psutil.STATUS_ZOMBIE
+            )
+        except psutil.Error:
             return False
-        return seen.start == self.start and not seen.exited
 
     def outlives(self, seconds: float) -> bool:
         """Whether the terminal process still runs `seconds` from now."""
@@ -106,23 +88,22 @@ def _terminal() -> Iterator[_Terminal | None]:
     """
     if sys.platform != "linux":
         yield None
-        return
-    try:
-        device = os.open("/dev/tty", os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK)
-    except OSError:
-        yield None
-        return
-    try:
-        leader = _Process.read(os.getsid(0))
-        owner = _Process.read(leader.parent)
-    except (OSError, ValueError):
-        found = None
     else:
-        found = _Terminal(device, leader.parent, owner.start)
-    try:
-        yield found
-    finally:
-        os.close(device)
+        try:
+            device = os.open("/dev/tty", os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK)
+        except OSError:
+            yield None
+            return
+        try:
+            owner = psutil.Process(psutil.Process(os.getsid(0)).ppid())
+        except (OSError, psutil.Error):
+            found = None
+        else:
+            found = _Terminal(device, owner)
+        try:
+            yield found
+        finally:
+            os.close(device)
 
 
 # Each question to logind or systemd, and the answers that say nothing is stopping.

@@ -530,17 +530,21 @@ fn signed_issue_numbers_reconcile_and_invalid_records_only_block_their_own_items
 const ENDED: &str = "019a0000-0000-7000-8000-00000000e001";
 const RUNNING: &str = "019a0000-0000-7000-8000-00000000e002";
 const KILLED: &str = "019a0000-0000-7000-8000-00000000e003";
+const TAKEN: &str = "019a0000-0000-7000-8000-00000000e004";
 const ENDED_LAUNCH: &str = "019a0000-0000-7000-8000-00000000f001";
 const RUNNING_LAUNCH: &str = "019a0000-0000-7000-8000-00000000f002";
 const KILLED_LAUNCH: &str = "019a0000-0000-7000-8000-00000000f003";
+const DETACHED_LAUNCH: &str = "019a0000-0000-7000-8000-00000000f004";
+const TAKING_LAUNCH: &str = "019a0000-0000-7000-8000-00000000f005";
 
 /// Python's tables, as its own first use creates them.
 const PYTHON: &str = include_str!("../../../src/tjentic/workflows/schema.sql");
 
 /// A version 7 database built from that build's real schema. It holds Python's records, a session
-/// whose launch ended `closed`, one whose launch runs in this test's process, and one whose
-/// launcher was killed before the upgrade, with a tracker link, a worktree claim, a takeover, a
-/// report and a message.
+/// whose launch ended `closed`, one whose launch runs in this test's process, one whose
+/// launcher was killed before the upgrade, and one that ended `closed` after taking over from a
+/// launch whose launcher was killed, which a takeover leaves detached and unended. It also holds
+/// a tracker link, a worktree claim, takeovers, a report and a message.
 fn version_7(root: &Path) -> SqliteConnection {
     use tj_listener::domain::session::Wrapper;
     fs::create_dir_all(root).unwrap();
@@ -573,7 +577,9 @@ fn version_7(root: &Path) -> SqliteConnection {
              (2,'claude','{RUNNING}','/w',{pid},'{started}','{RUNNING_LAUNCH}',
               '2026-11-01T00:00:00Z',NULL,NULL),
              (3,'codex','{KILLED}','/w',{killed},'2026-11-01T00:00:00Z','{KILLED_LAUNCH}',
-              '2026-11-01T00:00:00Z',NULL,NULL);
+              '2026-11-01T00:00:00Z',NULL,NULL),
+             (4,'claude','{TAKEN}','/w',1,'2026-11-01T00:00:00Z','{TAKING_LAUNCH}',
+              '2026-11-01T00:00:00Z','2026-11-01T02:00:00Z','closed');
          INSERT INTO launches(launch_id,host,cwd,wrapper_pid,wrapper_started_at,created_at,
                               session,ended_at,end_reason,open) VALUES
              ('{ENDED_LAUNCH}','claude','/w',1,'2026-11-01T00:00:00Z','2026-11-01T00:00:00Z',
@@ -581,9 +587,14 @@ fn version_7(root: &Path) -> SqliteConnection {
              ('{RUNNING_LAUNCH}','claude','/w',{pid},'{started}','2026-11-01T00:00:00Z',
               2,NULL,NULL,1),
              ('{KILLED_LAUNCH}','codex','/w',{killed},'2026-11-01T00:00:00Z',
-              '2026-11-01T00:00:00Z',3,NULL,NULL,1);
+              '2026-11-01T00:00:00Z',3,NULL,NULL,1),
+             ('{DETACHED_LAUNCH}','claude','/w',1,'2026-11-01T00:00:00Z','2026-11-01T00:00:00Z',
+              4,NULL,NULL,0),
+             ('{TAKING_LAUNCH}','claude','/w',1,'2026-11-01T00:00:00Z','2026-11-01T01:00:00Z',
+              4,'2026-11-01T02:00:00Z','closed',0);
          INSERT INTO session_links VALUES(2,1,'owner','2026-11-01T00:00:00Z');
-         INSERT INTO session_resumes VALUES(2,'{ENDED_LAUNCH}','{RUNNING_LAUNCH}');
+         INSERT INTO session_resumes VALUES(2,'{ENDED_LAUNCH}','{RUNNING_LAUNCH}'),
+             (4,'{DETACHED_LAUNCH}','{TAKING_LAUNCH}');
          INSERT INTO worktree_claims VALUES('/w',2,'{RUNNING_LAUNCH}','2026-11-01T00:00:00Z');
          INSERT INTO reports(recorded_at,tj_version,command,output)
              VALUES('2026-11-01T00:00:00Z','0.1.0','c','o');
@@ -647,7 +658,7 @@ fn end(root: &Path, launch: &str, ending: &str) -> std::process::Output {
 #[test]
 fn a_version_7_database_is_upgraded_in_place_keeping_its_sessions_and_launches() {
     use tj_listener::{
-        domain::session::{Stop, Tab},
+        domain::session::ending::{Stop, Tab},
         sqlite::Store,
     };
     let tmp = tempfile::tempdir().unwrap();
@@ -668,7 +679,7 @@ fn a_version_7_database_is_upgraded_in_place_keeping_its_sessions_and_launches()
             "SELECT (SELECT count(*) FROM sessions) * 1000 + (SELECT count(*) FROM launches) * 100
                     + (SELECT count(*) FROM session_links) * 10 + (SELECT count(*) FROM session_resumes)"
         ),
-        3311
+        4512
     );
     for kept in [
         "SELECT count(*) FROM deliveries WHERE id='kept'",
@@ -686,17 +697,18 @@ fn a_version_7_database_is_upgraded_in_place_keeping_its_sessions_and_launches()
         ),
         0
     );
-    // An ended session's work is unknown; one still running belongs to the cutover.
+    // An ended session's work is unknown, even with a detached launch left unended by a
+    // takeover; one still running belongs to the cutover.
     let work: Vec<String> = dsl::sql::<Text>("SELECT work FROM sessions ORDER BY id")
         .load(&mut db)
         .unwrap();
-    assert_eq!(work, ["unknown", "untracked", "untracked"]);
+    assert_eq!(work, ["unknown", "untracked", "untracked", "unknown"]);
     assert_eq!(
         count(
             &mut db,
             "SELECT count(*) FROM launches WHERE cutover = (ended_at IS NULL)"
         ),
-        3
+        5
     );
     #[cfg(target_os = "linux")]
     {
@@ -746,7 +758,7 @@ fn a_version_7_database_is_upgraded_in_place_keeping_its_sessions_and_launches()
     );
     assert_eq!(tab(RUNNING_LAUNCH), Some(Tab::Stopped(Stop::Cutover)));
     let sessions = Store::open(root, &Table).unwrap().sessions().unwrap();
-    assert_eq!(sessions.len(), 3);
+    assert_eq!(sessions.len(), 4);
 }
 
 #[test]
@@ -773,11 +785,11 @@ fn a_failed_upgrade_leaves_version_7_as_it_was() {
     assert_eq!(version(&mut db), 7);
     assert_eq!(shape(&mut db), before);
     assert_eq!(count(&mut db, "SELECT count(*) FROM worktree_claims"), 1);
-    assert_eq!(count(&mut db, "SELECT count(*) FROM sessions"), 3);
+    assert_eq!(count(&mut db, "SELECT count(*) FROM sessions"), 4);
     db.batch_execute("DROP TABLE session_pulls").unwrap();
     assert!(init(root).status.success());
     assert_eq!(version(&mut db), CURRENT);
-    assert_eq!(count(&mut db, "SELECT count(*) FROM sessions"), 3);
+    assert_eq!(count(&mut db, "SELECT count(*) FROM sessions"), 4);
 }
 
 #[test]
@@ -798,10 +810,10 @@ fn concurrent_openers_upgrade_a_version_7_database_once() {
     });
     let mut db = sql(root);
     assert_eq!(version(&mut db), CURRENT);
-    assert_eq!(count(&mut db, "SELECT count(*) FROM sessions"), 3);
+    assert_eq!(count(&mut db, "SELECT count(*) FROM sessions"), 4);
     assert_eq!(
         count(&mut db, "SELECT count(*) FROM launches WHERE cutover"),
-        2
+        3
     );
     assert_eq!(
         version(&mut read_only(&root.join("workflows.sqlite3.v7.bak"))),

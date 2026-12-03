@@ -44,22 +44,6 @@ def database(path: Path) -> Iterator[sqlite3.Connection]:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
         db.executescript(_SCHEMA)
-        if not any(
-            column["name"] == "id" for column in db.execute("PRAGMA table_info(items)")
-        ):
-            with db:
-                db.execute("BEGIN IMMEDIATE")
-                columns = {
-                    column["name"] for column in db.execute("PRAGMA table_info(items)")
-                }
-                if "id" not in columns:
-                    upgrade = (
-                        Path(__file__)
-                        .with_name("item_ids.sql")
-                        .read_text(encoding="utf-8")
-                    )
-                    for statement in upgrade.splitlines():
-                        db.execute(statement)
         db.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS item_name_in_worktree "
             "ON items(worktree,name)"

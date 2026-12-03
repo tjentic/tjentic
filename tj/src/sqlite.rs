@@ -63,7 +63,7 @@ const SCHEMA: &str = include_str!("sqlite/schema.sql");
 /// and any other version is an older or newer schema.
 const VERSION: i64 = 8;
 /// The oldest version upgraded in place rather than replaced: from it on, sessions and launches
-/// are what `tj recover --open` reopens after an upgrade, so they must survive one.
+/// survive an upgrade, so that what was open before it can be reopened after it.
 const OLDEST_UPGRADED: i64 = 7;
 /// Each in-place upgrade, in order: the first changes a database at [`OLDEST_UPGRADED`] into the
 /// next version, and each one after it the version after that, ending at [`VERSION`]. A schema
@@ -347,9 +347,9 @@ impl SqliteConnection {
     }
 
     /// Drop every view and table, inside the caller's transaction, so a schema can be built in
-    /// their place. Newest first, which usually drops a table before the tables it references, so its
-    /// implicit row deletion finds them. Deferred foreign keys cover any other order: they are
-    /// checked at commit, when no table remains to violate them.
+    /// their place. Newest first, so a child table goes before the table it references: dropping a
+    /// parent first makes the child's implicit row deletion fail with `no such table` when it looks
+    /// the parent up, even with foreign keys deferred. Only this order protects the drop.
     fn clear(&mut self) -> Result<(), DieselError> {
         self.batch_execute("PRAGMA defer_foreign_keys=ON")?;
         for kind in ["view", "table"] {

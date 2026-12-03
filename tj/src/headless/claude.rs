@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use thiserror::Error;
 
-use super::{Pass, Returned, SCHEMA, unreadable};
+use super::{Pass, Returned, Schema, unreadable};
 use crate::domain::{
     client::{Client, Effort},
     lane::Lane,
@@ -9,6 +9,7 @@ use crate::domain::{
         Candidate, Findings, Reviewer,
         ports::{DIFF, PassError, Passes, WHOLE_DIFF},
     },
+    standards::Conventions,
 };
 
 const PROGRAM: &str = "claude";
@@ -139,11 +140,15 @@ impl Passes for Claude {
             .ok_or_else(|| unreadable("review")("the built-in review returned nothing"))
     }
 
-    fn judge(&self, brief: &str) -> Result<Findings, PassError> {
-        let output = self.ask(&["--json-schema", SCHEMA], Some(brief))?;
+    fn judge(&self, brief: &str, conventions: &Conventions) -> Result<Findings, PassError> {
+        let schema = Schema::new(conventions);
+        let output = self.ask(&["--json-schema", &schema.to_string()], Some(brief))?;
         let structured: Structured =
             serde_json::from_str(&output).map_err(unreadable("findings"))?;
-        Findings::try_from(structured.structured_output).map_err(unreadable("findings"))
+        let findings =
+            Findings::try_from(structured.structured_output).map_err(unreadable("findings"))?;
+        schema.check(&findings).map_err(unreadable("findings"))?;
+        Ok(findings)
     }
 }
 

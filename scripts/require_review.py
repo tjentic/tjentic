@@ -152,7 +152,7 @@ def main() -> int:
         nargs="+",
         default=[],
         metavar="REPOSITORY",
-        help="restore these repositories' rulesets although they changed since the rollout",
+        help="restore these rulesets although they changed since the rollout",
     )
     arguments = parser.parse_args()
     cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")

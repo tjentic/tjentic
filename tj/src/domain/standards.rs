@@ -39,6 +39,13 @@ impl Conventions {
             .collect();
         Self { texts }
     }
+
+    /// Each convention's name, `<plugin>:<name>`, as its tag gives it.
+    pub(crate) fn names(&self) -> impl Iterator<Item = String> {
+        self.texts
+            .keys()
+            .map(|(plugin, name)| format!("{plugin}:{name}"))
+    }
 }
 
 impl fmt::Display for Conventions {

@@ -78,12 +78,12 @@ Every rule against this is text an agent has to remember: Tommy's own `AGENTS.md
 1. A handoff of an item a session owns, from that session or from a shell, is refused, and the refusal offers no route that moves the item.
 2. `tj handoff --successor` is refused, and no offer moves an item a session already owned, including one an older build saved.
 3. A tab whose context passes the client's limit is compacted in that tab. Its first request afterwards still carries the standards and names the tab's item.
-4. On Codex, a tab's own write to another repository changes nothing unless Tommy approves it in that tab, and no model approves it for him; the agent is told how to hand it off, while its commit, `tj handoff` and a build from a cold cache still work.
+4. On Codex, a tab's own write to another repository changes nothing unless Tommy approves it in that tab, and no model approves it for him; the agent is told how to hand it off, or the plan records that the client gives TJ no way to, while its commit, `tj handoff` and a build from a cold cache still work.
 5. A subagent can read another worktree or repository, but the subagent's write there changes nothing unless a person approves it. Its commit and a cold-cache build in its own worktree still work.
 6. A subagent has no tool that creates an item, a pull request, a handoff or a subagent. Its `gh issue create`, `gh pr create` and their `new` aliases, `tj handoff`, `tj item create` and `tj workflow run` are refused, alone or inside a compound command.
 7. A `create_item` that files separate work leaves it unowned. The filing tab's later pull-request wait, merge, reference or workflow run for it is refused, whether that tab owns nothing or an untracked item; `tj status` lists it until a tab takes it, and a handoff from the filing tab gives it a tab.
 8. A tab whose item is untracked can file or name that item's tracker reference, and still owns one item.
-9. A pull-request wait or merge for a pull request that doesn't close the tab's item is refused.
+9. A pull-request wait or merge is refused when its pull request closes another tab's item, closes one this tab filed as separate, was built in a worktree only another tab's item uses, or closes any issue besides the tab's own tracked item. A step's pull request that closes nothing still merges.
 10. From an agent's shell that removed its session variable, a new task whose text names the session's item is refused, and so is a handoff whose `--from` names another session, also when `tj` starts through another process manager.
 11. Cases 1 to 9 pass in a disposable repository with no `AGENTS.md`, no `CLAUDE.md` and only the plugins TJ requires, none of which carries delegation policy, and no request TJ sends carries any.
 12. Every subagent's and handoff's receipt, `tj status` row and view title names its item.

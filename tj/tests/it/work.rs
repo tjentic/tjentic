@@ -608,7 +608,15 @@ fn outside_worktrees() {
     let commit = World::commit(&checkout, "a.txt");
     git(&checkout, &["checkout", "--quiet", "-b", "feature/z"]);
     world.end(&launch);
-    git(&checkout, &["push", "--quiet", "origin", &format!("{commit}:refs/pull/5/head")]);
+    git(
+        &checkout,
+        &[
+            "push",
+            "--quiet",
+            "origin",
+            &format!("{commit}:refs/pull/5/head"),
+        ],
+    );
     let base = world.main();
     world.world(&[
         pull(5, "OPEN", "feature/z", &commit, &base, "-", &[&commit]),

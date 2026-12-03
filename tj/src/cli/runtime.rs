@@ -123,7 +123,7 @@ impl Service {
 
         let (retire, mut retired) = watch::channel(false);
         let retire = Rc::new(retire);
-        let open = Rc::new(Cell::new(0_usize));
+        let presence = Rc::new(Presence::new());
         let upgrade = Rc::new(Upgrade {
             program,
             started_as,
@@ -150,18 +150,16 @@ impl Service {
         });
         let mut sessions = JoinSet::new();
         let mut tick = interval(Duration::from_secs(1));
-        let mut idle_since = Instant::now();
         loop {
             tokio::select! {
                 Some(accepted) = arrived.recv() => match accepted {
                     Ok(peer) => {
-                        // A new session may have registered a wait: read it now.
-                        let _ = signals.send(Signal::Poll);
                         let attendant = Attendant {
                             worker: Rc::clone(&worker),
                             upgrade: Rc::clone(&upgrade),
                             retire: Rc::clone(&retire),
-                            open: Rc::clone(&open),
+                            presence: Rc::clone(&presence),
+                            signals: signals.clone(),
                         };
                         sessions.spawn_local(attendant.attend(peer));
                     }
@@ -170,16 +168,14 @@ impl Service {
                 _ = retired.changed() => break,
                 _ = tick.tick() => {
                     while sessions.try_join_next().is_some() {}
-                    if open.get() > 0 {
-                        idle_since = Instant::now();
-                    } else if idle_since.elapsed() >= grace {
+                    if presence.idle_for().is_some_and(|idle| idle >= grace) {
                         match worker.run(|store| store.waits().map(|waits| waits.is_empty())).await {
                             Ok(Ok(true)) => break,
                             Ok(Ok(false)) => {}
                             Ok(Err(error)) => eprintln!("reading the waits: {error:#}"),
                             Err(error) => eprintln!("reading the waits: {error}"),
                         }
-                        idle_since = Instant::now();
+                        presence.restart();
                     }
                 }
             }
@@ -228,12 +224,47 @@ impl Upgrade {
     }
 }
 
+/// The sessions connected now, and since when none has been.
+struct Presence {
+    open: Cell<usize>,
+    idle_since: Cell<Instant>,
+}
+
+impl Presence {
+    fn new() -> Self {
+        Self {
+            open: Cell::new(0),
+            idle_since: Cell::new(Instant::now()),
+        }
+    }
+
+    fn arrive(&self) {
+        self.open.set(self.open.get() + 1);
+    }
+
+    /// The grace starts again from the last session to leave, however briefly it stayed.
+    fn leave(&self) {
+        self.open.set(self.open.get() - 1);
+        self.restart();
+    }
+
+    fn restart(&self) {
+        self.idle_since.set(Instant::now());
+    }
+
+    /// How long no session has been connected, or `None` while one is.
+    fn idle_for(&self) -> Option<Duration> {
+        (self.open.get() == 0).then(|| self.idle_since.get().elapsed())
+    }
+}
+
 /// What a task serving one session shares with the runtime.
 struct Attendant {
     worker: Rc<Worker>,
     upgrade: Rc<Upgrade>,
     retire: Rc<watch::Sender<bool>>,
-    open: Rc<Cell<usize>>,
+    presence: Rc<Presence>,
+    signals: mpsc::Sender<Signal>,
 }
 
 impl Attendant {
@@ -262,11 +293,14 @@ impl Attendant {
             // A session of another protocol runs without a runtime; this one stays.
             return;
         }
-        self.open.set(self.open.get() + 1);
+        self.presence.arrive();
+        // The session may have registered a wait: read it now. A session the runtime retires for
+        // gets here never, so a retiring runtime starts no new round of polling.
+        let _ = self.signals.send(Signal::Poll);
         if let Err(error) = self.serve(&mut peer, greeting.session, &mut leaving).await {
             eprintln!("serving a session: {error:#}");
         }
-        self.open.set(self.open.get() - 1);
+        self.presence.leave();
     }
 
     async fn serve(

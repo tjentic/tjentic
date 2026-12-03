@@ -70,7 +70,7 @@ flowchart TB
 
 ### The runtime
 
-`tj-listener runtime` is one process per state folder that every session reaches over a local socket. A session connects and says first which protocol it speaks; when nothing answers, it starts the runtime and tries again for up to 5 seconds. Two sessions starting at once both start one, one wins the lock and the other exits. Only the lock holder removes a socket file a killed runtime left. When a session connects after an update replaced the runtime's program, the runtime tells every open session it is leaving and exits, and that session starts the new build's runtime, so an update needs no other step. A session of another protocol is refused with "restart for updates".
+`tj-listener runtime` is one process per state folder that every session reaches over a local socket. A session connects and says first which protocol it speaks; when nothing answers, it starts the runtime and tries again for up to 5 seconds. Two sessions starting at once both start one, one wins the lock and the other exits. Only the lock holder removes a socket file a killed runtime left. When a session connects after an update replaced the runtime's program, the runtime tells every open session it is leaving and exits, and that session starts the new build's runtime, so an update needs no other step. A session of another protocol is refused with "restart for updates". The runtime exits 30 seconds after the last session leaves when no wait remains. Its poller holds `pr-listener.lock`, and while a `serve` from a build before the runtime holds it, waits for that `serve` to end rather than poll beside it.
 
 ## Where state lives
 
@@ -78,7 +78,7 @@ flowchart TB
 | --- | --- | --- |
 | `workflows.sqlite3` in `$XDG_STATE_HOME/tjentic/`, or `%LOCALAPPDATA%\tjentic\` on Windows | Native sessions, launches, tracker links, worktree claims, item requests, pull-request waits, their decisions and delivery receipts, reports, and messages with their receipts | `tj-listener`, which writes them and builds their tables. It copies an older database beside it, then replaces it, or builds beside Python's tables when only those exist. `tj workflow status` reads the waits. |
 | The same database | Handoffs, workflow items, checks, deliveries and lane decisions | The Python `tj`, from `src/tjentic/workflows/schema.sql` |
-| The same folder | The runtime's `runtime.log`, the database's `workflows.sqlite3.replace.lock`, and one `watch-*.lock` per subscribed session; on Windows also `runtime.lock` | `tj-listener` |
+| The same folder | The runtime's `runtime.log`, the poller's `pr-listener.lock`, the database's `workflows.sqlite3.replace.lock`, and one `watch-*.lock` per subscribed session; on Windows also `runtime.lock` | `tj-listener` |
 | `$XDG_RUNTIME_DIR/tjentic/`, or `tjentic-<user number>/` in the temporary folder when that is unset, mode 0700 | `runtime-<key>.sock`, the runtime's socket, and `runtime-<key>.lock`, its lock, where `<key>` comes from the state folder's path, so each state folder has its own runtime. On Windows the socket is the named pipe `\\.\pipe\tjentic-<user SID>-runtime-<key>`. | `tj-listener runtime` and `ensure` |
 | `~/.config/tjentic/`, or `%APPDATA%\tjentic\` | `lanes.toml`, which the Python `tj` reads for each lane's model and effort, and `config.toml`, whose `[lanes]` table `tj-listener lanes` and `tj-listener review` read | `tj`, `tj-listener lanes`, `tj-listener review` |
 | The repository | `.claude/settings.json` and `.codex/config.toml`, which select its plugins; `.tjentic/tracker.toml`, which selects its trackers; `.tjentic/config.toml`, whose `items` setting the `require-item` workflow reads in CI and whose `review` and `review-documents` settings `tj-listener review` reads at the base branch | `tj`, `tj-listener` |
@@ -143,8 +143,8 @@ The domain modules do no I/O. The adapters around them do, and the binary wires 
 - `tj-listener lanes` and `tj-listener selection` work on their own, but `tj` doesn't call them. `tj handoff` and `tj workflow` take lanes from the Python `lanes.toml`, and plugin selection from the Python `plugins` module.
 - Only `tj-listener review` calls `revisions` and `domain::standards`, to brief the reviewer. A session's conventions reach the model through the plugins each client loads itself.
 - Nothing records a report outside the tests: step 3's driver and `report` tool will. `tj-listener report` lists what is recorded.
-- Nothing sends a message outside the tests. The runtime delivers a session's pending messages when the session connects naming its conversation, and records each receipt, but the Python launcher's `ensure` names none and disconnects at once: step 3's session process stays connected. Review notices still go through the listener's own outbox, not `messages`.
-- The runtime's poll of pull-request waits and its Codex notices still block, on a thread of their own, until step 2h moves them onto tokio.
+- Nothing sends a message outside the tests. The runtime delivers a session's pending messages when the session connects naming its conversation, and records each receipt, but the Python launcher's `ensure` names none and disconnects at once. Review notices go through the listener's own outbox, not `messages`.
+- The runtime's poll of pull-request waits and its Codex notices block, on a thread of their own.
 - A new `tj handoff` opens its recipient in a Kitty tab, and refuses outside Kitty.
 - Nothing reads `merge` in `.tjentic/config.toml`. Agents merge with their own `gh`, and the repository's ruleset decides what may merge.
 

@@ -130,7 +130,8 @@ enum Workflow {
     /// Connect to the runtime for the state folder, starting it when none answers.
     Ensure,
     /// Run as the background runtime: the one process every session connects to.
-    #[command(hide = true)]
+    // `serve` is what a build before the runtime starts when an update asks it to hand over.
+    #[command(hide = true, alias = "serve")]
     Runtime {
         /// Seconds to stay with no session and no wait before exiting.
         #[arg(long, default_value_t = 30)]
@@ -216,6 +217,23 @@ enum Signal {
     Stop,
 }
 
+impl Signal {
+    /// The signal to act on, given the ones queued behind this one: a `Stop` behind a `Poll`
+    /// wins, so a runtime that is leaving starts no new round.
+    fn settle(self, queued: &mpsc::Receiver<Self>) -> Self {
+        if matches!(self, Self::Stop) {
+            return Self::Stop;
+        }
+        loop {
+            match queued.try_recv() {
+                Ok(Self::Poll) => {}
+                Ok(Self::Stop) | Err(mpsc::TryRecvError::Disconnected) => return Self::Stop,
+                Err(mpsc::TryRecvError::Empty) => return Self::Poll,
+            }
+        }
+    }
+}
+
 struct Service {
     state: PathBuf,
     python: PathBuf,
@@ -257,6 +275,24 @@ impl Service {
     /// Poll the waits and deliver review notices to Codex sessions, every 15 seconds while
     /// waits remain and doubling to two minutes, until told to stop.
     fn poll(&self, signals: &mpsc::Receiver<Signal>) -> Result<()> {
+        // A `serve` of a build before the runtime polls under this lock and never hands over to
+        // the runtime, so the poller waits for it to end rather than poll beside it, and holds
+        // the lock so that build's `ensure` starts no `serve` of its own.
+        let _legacy = loop {
+            let lock = self.lock_file("pr-listener.lock")?;
+            match lock.try_lock() {
+                Ok(()) => break lock,
+                Err(TryLockError::WouldBlock) => {
+                    match signals.recv_timeout(Duration::from_secs(1)) {
+                        Ok(Signal::Poll) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        Ok(Signal::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            return Ok(());
+                        }
+                    }
+                }
+                Err(TryLockError::Error(error)) => return Err(error.into()),
+            }
+        };
         let mut db = Store::open(&self.state)?;
         thread::scope(|scope| {
             let mut sending: HashMap<Owner, thread::ScopedJoinHandle<'_, ()>> = HashMap::new();
@@ -285,7 +321,10 @@ impl Service {
                 }
                 // A store that can't be read counts as waiting, so the interval still grows.
                 let waiting = !db.waits().is_ok_and(|waits| waits.is_empty());
-                match signals.recv_timeout(interval) {
+                match signals
+                    .recv_timeout(interval)
+                    .map(|signal| signal.settle(signals))
+                {
                     Ok(Signal::Poll) => interval = FIRST_INTERVAL,
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         if waiting {
@@ -492,5 +531,30 @@ pub(crate) fn run() -> Result<ExitCode> {
             .run(command)
             .map(done)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stop_queued_behind_a_poll_wins() {
+        let (signals, queued) = mpsc::channel();
+        signals.send(Signal::Poll).unwrap();
+        signals.send(Signal::Stop).unwrap();
+        signals.send(Signal::Poll).unwrap();
+
+        assert!(matches!(Signal::Poll.settle(&queued), Signal::Stop));
+    }
+
+    #[test]
+    fn polls_queued_behind_a_poll_are_one_poll() {
+        let (signals, queued) = mpsc::channel();
+        signals.send(Signal::Poll).unwrap();
+        signals.send(Signal::Poll).unwrap();
+
+        assert!(matches!(Signal::Poll.settle(&queued), Signal::Poll));
+        assert!(queued.try_recv().is_err());
     }
 }

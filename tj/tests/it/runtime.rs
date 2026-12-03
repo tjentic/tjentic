@@ -109,11 +109,16 @@ mod unix {
 
         /// Starts runtimes from `program` that exit after `grace` seconds without a session.
         fn connector_from(&self, program: &Path, grace: u64) -> Connector {
+            self.connector_as(program, "runtime", grace)
+        }
+
+        /// A connector that starts the runtime by `command`, as a given build names it.
+        fn connector_as(&self, program: &Path, command: &str, grace: u64) -> Connector {
             let state = self.state();
             let arguments: Vec<OsString> = vec![
                 "--state".into(),
                 state.clone().into(),
-                "runtime".into(),
+                command.into(),
                 "--grace".into(),
                 grace.to_string().into(),
             ];
@@ -366,6 +371,46 @@ mod unix {
         assert!(!rig.endpoint.socket().as_path().exists());
         let lock = fs::File::open(rig.endpoint.lock()).unwrap();
         assert!(lock.try_lock().is_ok());
+    }
+
+    #[test]
+    fn a_session_that_leaves_at_once_restarts_the_grace() {
+        let rig = Rig::new();
+        let tokio = tokio();
+        let connector = rig.connector_from(Path::new(env!("CARGO_BIN_EXE_tj-listener")), 4);
+        let process = tokio.block_on(connector.connect(None)).unwrap().process();
+
+        thread::sleep(Duration::from_secs(2));
+        drop(tokio.block_on(connector.connect(None)).unwrap());
+        thread::sleep(Duration::from_secs(3));
+
+        assert!(
+            alive(process),
+            "it left less than its grace after a session"
+        );
+        assert!(gone_within(process, Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn an_earlier_builds_hand_over_to_serve_starts_the_runtime_which_holds_that_builds_lock() {
+        let rig = Rig::new();
+        let tokio = tokio();
+        let connector = rig.connector_as(Path::new(env!("CARGO_BIN_EXE_tj-listener")), "serve", 30);
+
+        let link = tokio.block_on(connector.connect(None)).unwrap();
+
+        // That build's `ensure` takes this lock to start a `serve`, and its `serve` to poll.
+        let earlier = fs::File::create(rig.state().join("pr-listener.lock")).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while earlier.try_lock().is_ok() {
+            earlier.unlock().unwrap();
+            assert!(
+                Instant::now() < deadline,
+                "the runtime never took the earlier lock"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+        kill(link.process());
     }
 
     #[test]

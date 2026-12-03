@@ -35,8 +35,11 @@ use crate::domain::{
 /// How long a session keeps trying to reach a runtime it started.
 const PATIENCE: Duration = Duration::from_secs(5);
 
-/// The first wait between tries, doubled after each.
+/// The first wait between tries, doubled after each up to `LAST_WAIT`.
 const FIRST_WAIT: Duration = Duration::from_millis(50);
+
+/// The longest wait between tries, so a runtime ready late in the five seconds is still found.
+const LAST_WAIT: Duration = Duration::from_millis(400);
 
 /// Connects a session to the runtime for its state folder, starting one when none answers.
 #[derive(Debug, Clone)]
@@ -98,7 +101,7 @@ impl Connector {
     }
 
     /// Connect as `session`, or as no conversation yet. When nothing answers, start a runtime and
-    /// try again, waiting 50 ms and doubling, for up to five seconds. Two sessions starting at
+    /// try again, waiting 50 ms and doubling up to 400 ms, for up to five seconds. Two sessions starting at
     /// once both start one; one wins the lock, the other exits, and both connect to the winner.
     /// A runtime that is retiring for a newer build is waited out the same way.
     pub async fn connect(&self, session: Option<Handle>) -> Result<Link, ConnectError> {
@@ -133,7 +136,7 @@ impl Connector {
                 })?);
             }
             sleep(wait.min(deadline.saturating_duration_since(Instant::now()))).await;
-            wait *= 2;
+            wait = (wait * 2).min(LAST_WAIT);
         }
     }
 
@@ -161,16 +164,13 @@ impl Connector {
         }
         match frames.next::<Down>().await {
             Some(Ok(Down::Hello {
-                protocol,
-                build,
-                process,
+                protocol, process, ..
             })) => {
                 if protocol == PROTOCOL {
                     Answer::Connected(Link {
                         frames,
                         writer,
                         session,
-                        build,
                         process,
                     })
                 } else {
@@ -234,7 +234,6 @@ pub struct Link {
     frames: Frames<ReadHalf<Stream>>,
     writer: WriteHalf<Stream>,
     session: Option<Handle>,
-    build: String,
     process: u32,
 }
 
@@ -263,11 +262,6 @@ impl Link {
     /// The runtime's process ID.
     pub fn process(&self) -> u32 {
         self.process
-    }
-
-    /// The runtime's build.
-    pub fn build(&self) -> &str {
-        &self.build
     }
 
     /// The next message the runtime delivers, or `None` once it has closed the connection or is

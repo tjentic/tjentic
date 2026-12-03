@@ -28,7 +28,7 @@ The copy is `workflows.sqlite3.<time>.<commit>.bak` beside the database, named f
 
 Some builds start with a one-line notice, because none follows a branch: an install from a folder or wheel, one with no install record, and one pinned to a commit. A checkout run in place, such as `uv run tj`, starts as it is.
 
-To roll back, close every `tj` tab, stop the background runtime with `pkill -f 'tj-liste[n]er.*runtime'`, and install the earlier build pinned to its commit:
+To roll back, close every `tj` tab, stop the background runtime with `pkill -f 'tj-liste[n]er.*(runtime|serve)'`, and install the earlier build pinned to its commit:
 
 ```sh
 uv tool install --force 'git+https://github.com/tjentic/tjentic.git@COMMIT'

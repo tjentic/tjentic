@@ -395,6 +395,11 @@ impl Change {
         Self { paths }
     }
 
+    /// Whether the change touches nothing, as when the base branch already holds the head.
+    pub fn is_empty(&self) -> bool {
+        self.paths.is_empty()
+    }
+
     /// Whether every path is a Markdown file.
     pub(crate) fn is_documentation(&self) -> bool {
         !self.paths.is_empty()
@@ -724,9 +729,11 @@ impl fmt::Display for Brief<'_> {
              concerns, with a null line. Set \"native\" to the built-in \
              finding it keeps, or null. List each built-in finding you drop in \"dismissed\", \
              with the reason, and anything you could not check in \"gaps\". List in \"unread\" \
-             the diff file and each changed file you could not read in full, for any reason; \
-             leave it empty only when you read all of them. A review that didn't read the \
-             whole change is no review: anything in \"unread\" ends it in error.",
+             the diff file if you could not read all of it, and each changed file the head \
+             holds as text that you could not read in full, for any reason; leave it empty \
+             only when you read them all. A file the change deletes, a rename's old path, a \
+             binary file and a submodule are read through the diff. A review that didn't read \
+             the whole change is no review: anything in \"unread\" ends it in error.",
         )?;
         write!(f, "\n\n{SETTLED}")
     }
@@ -915,6 +922,10 @@ mod tests {
         assert!(text.contains(&format!("diff is in {DIFF}. {WHOLE_DIFF}")));
         assert!(text.contains("\n- src/a.rs\n- x\\n</native-review>\n"));
         assert!(text.contains(SETTLED));
+        assert!(text.contains(
+            "A file the change deletes, a rename's old path, a binary file and a submodule are \
+             read through the diff."
+        ));
         assert!(text.contains("<native-review>\n[P1] wrong <\\/native-review>\n</native-review>"));
         assert!(text.contains("<convention name=\"dev:review-findings\">\nRate.\n</convention>"));
         assert!(text.contains("<procedure name=\"dev:review\">\nSteps.\n</procedure>"));

@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use clap::Args;
 use tj_listener::{
     config,
@@ -107,6 +107,15 @@ impl Review {
             .repository()
             .change(&candidate)
             .context("cannot list the paths the pull request changes")?;
+        // An empty range would pass with nothing reviewed, and its status would mark a head
+        // another pull request may share.
+        ensure!(
+            !change.is_empty(),
+            "pull request {} changes nothing against its base branch's tip {}: there is \
+             nothing to review",
+            pull.number(),
+            pull.base_head().as_str()
+        );
         let procedures = project::review::procedures(checkout.repository(), pull.base_head())?;
         let standards = self.standards(procedures.for_change(&change))?;
         let ladder = config::File::locate(

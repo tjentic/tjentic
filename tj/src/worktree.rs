@@ -570,6 +570,7 @@ impl Worktree {
                 "diff",
                 "--name-only",
                 "--no-renames",
+                "--ignore-submodules=none",
                 "-z",
                 candidate.merge_base().as_str(),
                 candidate.head().as_str(),
@@ -624,6 +625,13 @@ impl Detached {
         Self::run(folder, &["init", "--quiet", "--template="])
             .and_then(Answer::printed)
             .map_err(FetchError::Init)?;
+        // The reviewer's client reads the checkout's Git identity into its context; an empty
+        // one here hides the developer's.
+        for key in ["user.name", "user.email"] {
+            Self::run(folder, &["config", key, ""])
+                .and_then(Answer::printed)
+                .map_err(FetchError::Init)?;
+        }
         let stopped = |error| {
             if interrupted.load(Ordering::SeqCst) {
                 FetchError::Interrupted
@@ -700,9 +708,19 @@ impl Detached {
         Self::run(folder, &["checkout", "--quiet", "--detach", head.as_str()])
             .and_then(Answer::printed)
             .map_err(checkout)?;
+        // Attributes come from the merge base, so a `.gitattributes` the pull request adds
+        // can't mark its own changes binary and hide them from the diff.
         let diff = Self::run(
             folder,
-            &["diff", "--no-ext-diff", "--no-textconv", &candidate.range()],
+            &[
+                "--attr-source",
+                candidate.merge_base().as_str(),
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--ignore-submodules=none",
+                &candidate.range(),
+            ],
         )
         .and_then(Answer::printed)
         .map_err(checkout)?;

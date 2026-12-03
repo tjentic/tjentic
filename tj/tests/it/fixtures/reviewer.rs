@@ -85,13 +85,14 @@ fn main() {
         "--batch-all-objects",
         "--batch-check=%(objectname)",
     ]);
+    let identity = git(&["config", "user.name"]) + &git(&["config", "user.email"]);
     let diff = fs::read_to_string(".git/tj-review.diff").unwrap_or_default();
     let mut found = Vec::new();
     files(&cwd, "", &mut found);
     found.sort();
     let variable = |name: &str| env::var(name).map_or("null".to_owned(), |value| quote(&value));
     let entry = format!(
-        "{{\"client\":{},\"step\":{},\"args\":{},\"stdin\":{},\"cwd\":{},\"head\":{},\"files\":{},\"state\":{},\"session\":{},\"token\":{},\"refs\":{},\"objects\":{},\"diff\":{}}}",
+        "{{\"client\":{},\"step\":{},\"args\":{},\"stdin\":{},\"cwd\":{},\"head\":{},\"files\":{},\"state\":{},\"session\":{},\"token\":{},\"refs\":{},\"objects\":{},\"diff\":{},\"identity\":{}}}",
         quote(&client),
         quote(step),
         list(args.iter().cloned()),
@@ -105,6 +106,7 @@ fn main() {
         list(refs.lines().map(str::to_owned)),
         list(objects.lines().map(str::to_owned)),
         quote(&diff),
+        quote(&identity),
     );
     let mut log = fs::OpenOptions::new()
         .create(true)

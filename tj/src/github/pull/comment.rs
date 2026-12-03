@@ -77,8 +77,34 @@ impl<'a> Comment<'a> {
         });
         lines.push(String::new());
         let blocking: Vec<&Finding> = findings.blocking().collect();
+        if !findings.unread().is_empty() {
+            lines.push(
+                "**The review did not finish: the reviewer could not read all of the change.**"
+                    .to_owned(),
+            );
+            lines.extend([
+                String::new(),
+                "**Not read in full, so this is no review:**".to_owned(),
+                String::new(),
+            ]);
+            lines.extend(
+                findings
+                    .unread()
+                    .iter()
+                    .map(|path| format!("- {}", path.inline())),
+            );
+            lines.extend([
+                String::new(),
+                "What it found in the rest:".to_owned(),
+                String::new(),
+            ]);
+        }
         if blocking.is_empty() {
-            lines.push("**No blocking findings.**".to_owned());
+            lines.push(if findings.unread().is_empty() {
+                "**No blocking findings.**".to_owned()
+            } else {
+                "No blocking findings.".to_owned()
+            });
         } else {
             lines.push(format!(
                 "**{}.**",
@@ -107,19 +133,6 @@ impl<'a> Comment<'a> {
                     .dismissed()
                     .iter()
                     .map(|item| format!("- {}: {}", item.native(), item.reason().inline())),
-            );
-        }
-        if !findings.unread().is_empty() {
-            lines.extend([
-                String::new(),
-                "**Not read in full, so this is no review:**".to_owned(),
-                String::new(),
-            ]);
-            lines.extend(
-                findings
-                    .unread()
-                    .iter()
-                    .map(|path| format!("- {}", path.inline())),
             );
         }
         if !findings.gaps().is_empty() {

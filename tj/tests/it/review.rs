@@ -587,6 +587,45 @@ fn a_defect_or_standards_finding_fails_and_a_lone_preference_passes() {
 }
 
 #[test]
+fn a_pull_request_s_own_attributes_cannot_hide_its_changes_from_the_diff() {
+    let mut forge = Forge::new();
+    forge.publish(&[
+        (".gitattributes", "*.py -diff\n"),
+        ("feature.py", "hidden = True\n"),
+    ]);
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let calls = forge.calls();
+    let diff = calls[0]["diff"].as_str().unwrap();
+    assert!(diff.contains("+hidden = True"), "{diff}");
+    assert!(!diff.contains("Binary files"), "{diff}");
+}
+
+#[test]
+fn a_pull_request_its_base_branch_already_holds_is_refused_before_pending() {
+    let mut forge = Forge::new();
+    let author = forge.author();
+    git(&author, &["checkout", "--quiet", "main"]);
+    git(&author, &["merge", "--quiet", "--no-edit", "feature"]);
+    git(&author, &["push", "--quiet", &forge.bare(), "main"]);
+    forge.base = git(&author, &["rev-parse", "main"]).trim().to_owned();
+    forge.write_pull();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("there is nothing to review"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(forge.statuses(), Vec::<Value>::new());
+    assert_eq!(forge.calls(), Vec::<Value>::new());
+}
+
+#[test]
 fn a_review_that_did_not_read_the_whole_change_ends_in_error() {
     for unread in [".git/tj-review.diff", "src/app.rs"] {
         let forge = Forge::new();
@@ -606,6 +645,13 @@ fn a_review_that_did_not_read_the_whole_change_ends_in_error() {
             "{description}"
         );
         let [comment] = forge.comments().try_into().unwrap();
+        assert!(
+            comment.contains(
+                "**The review did not finish: the reviewer could not read all of the change.**"
+            ),
+            "{comment}"
+        );
+        assert!(!comment.contains("**No blocking findings.**"), "{comment}");
         assert!(
             comment.contains("**Not read in full, so this is no review:**"),
             "{comment}"
@@ -837,6 +883,47 @@ fn the_reviewer_runs_apart_from_tj_state_the_session_and_github_tokens() {
 }
 
 #[test]
+fn the_reviewer_sees_no_git_identity_of_the_developer_s() {
+    let forge = Forge::new();
+    let settings = forge.path().join("config/git");
+    fs::create_dir_all(&settings).unwrap();
+    fs::write(
+        settings.join("config"),
+        "[user]\n\tname = A Developer\n\temail = developer@example.com\n",
+    )
+    .unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    for call in forge.calls() {
+        assert_eq!(call["identity"], "", "{call}");
+    }
+}
+
+#[test]
+fn a_submodule_the_pull_request_hides_with_ignore_all_is_still_in_the_change() {
+    let mut forge = Forge::new();
+    let vendor = forge.author().join("vendor");
+    fs::create_dir_all(&vendor).unwrap();
+    git(&vendor, &["init", "--quiet"]);
+    commit(&vendor, &[("lib.rs", "pub fn f() {}\n")], "Vendor");
+    forge.publish(&[(
+        ".gitmodules",
+        "[submodule \"vendor\"]\n\tpath = vendor\n\turl = https://example.com/v.git\n\tignore = all\n",
+    )]);
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let calls = forge.calls();
+    let diff = calls[0]["diff"].as_str().unwrap();
+    assert!(diff.contains("+Subproject commit"), "{diff}");
+    let brief = calls[1]["stdin"].as_str().unwrap();
+    assert!(brief.contains("\n- vendor\n"), "{brief}");
+}
+
+#[test]
 fn the_review_needs_a_client() {
     let forge = Forge::new();
 
@@ -992,7 +1079,10 @@ fn claude_loads_no_settings_and_has_no_shell() {
     for call in forge.calls() {
         let args = strings(&call, "args");
         assert_eq!(after(&args, "--setting-sources"), "");
-        assert_eq!(after(&args, "--settings"), r#"{"disableAllHooks":true}"#);
+        assert_eq!(
+            after(&args, "--settings"),
+            r#"{"disableAllHooks":true,"autoMemoryEnabled":false}"#
+        );
         assert_eq!(after(&args, "--permission-mode"), "dontAsk");
         assert!(args.contains(&"--strict-mcp-config".to_owned()));
         assert_eq!(after(&args, "--model"), "sonnet");

@@ -16,7 +16,8 @@ const PROGRAM: &str = "claude";
 ///
 /// No settings load: not the developer's, so their plugins stay out, and not the checkout's,
 /// since a pull request controls them and they can allow tools or start MCP servers. No MCP
-/// server starts, not even the developer's own. Hooks are off and no transcript is kept.
+/// server starts, not even the developer's own. Hooks and auto-memory are off, so no memory
+/// folder under the developer's profile is named, and no transcript is kept.
 const ISOLATION: [&str; 10] = [
     "--output-format",
     "json",
@@ -25,7 +26,7 @@ const ISOLATION: [&str; 10] = [
     "--setting-sources",
     "",
     "--settings",
-    r#"{"disableAllHooks":true}"#,
+    r#"{"disableAllHooks":true,"autoMemoryEnabled":false}"#,
     "--permission-mode",
     "dontAsk",
 ];

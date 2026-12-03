@@ -145,7 +145,7 @@ def _installed(
 
 
 def _checks_first(args: argparse.Namespace) -> bool:
-    """Whether the command starts a session or writes plugin settings."""
+    """Whether the command starts a session, writes plugin settings or runs a review."""
     match args.command:
         case "claude" | "codex":
             return True

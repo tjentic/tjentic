@@ -882,6 +882,24 @@ fn a_file_named_two_ways_in_one_review_is_one_item_describing_both() {
 }
 
 #[test]
+fn a_refused_comment_leaves_the_filed_items_named_on_the_terminal() {
+    let forge = Forge::new();
+    forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
+    fs::write(forge.path().join("gh/refuse-comments"), "").unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    let [issue] = forge.issues().try_into().unwrap();
+    assert!(issue["title"].is_string(), "{issue}");
+    assert!(
+        stderr(&output).contains("filed or linked, for findings outside the change"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
 fn a_finding_whose_recorded_item_was_closed_is_filed_again() {
     let forge = Forge::new();
     forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));

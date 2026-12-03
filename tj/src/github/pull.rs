@@ -7,7 +7,7 @@ pub mod filing;
 use std::{
     error::Error,
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
 };
 
@@ -175,14 +175,15 @@ impl Pull {
 
     /// Where the review files its findings outside the change: `target`, recording each
     /// request in `requests`, without which it files nothing, so a retry never files it twice,
-    /// until `interrupted` is set.
+    /// and holding the file `lock` while it searches and files, until `interrupted` is set.
     pub fn filing<R: Requests>(
         &self,
         target: filing::Target,
         requests: Option<R>,
+        lock: PathBuf,
         interrupted: Arc<AtomicBool>,
     ) -> filing::Filing<'_, R> {
-        filing::Filing::new(self, target, requests, interrupted)
+        filing::Filing::new(self, target, requests, lock, interrupted)
     }
 
     /// Read the pull request `named` from GitHub, refusing one of another repository than

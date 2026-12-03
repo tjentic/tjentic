@@ -158,7 +158,12 @@ impl Review {
         if interrupted.load(Ordering::SeqCst) {
             bail!("the review was interrupted before it started");
         }
-        let backlog = pull.filing(target, requests, Arc::clone(&interrupted));
+        let backlog = pull.filing(
+            target,
+            requests,
+            state.join("review-filing.lock"),
+            Arc::clone(&interrupted),
+        );
         let pass = Pass::new(
             checkout.root(),
             scratch.path(),
@@ -180,6 +185,14 @@ impl Review {
                 std::io::stderr().lock(),
                 "tj review filed no more findings outside the change: {}",
                 detail.for_terminal()
+            );
+        }
+        let places = backlog.places();
+        if concluded.is_err() && !places.is_empty() {
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "tj review filed or linked, for findings outside the change: {}",
+                places.join(", ").for_terminal()
             );
         }
         let concluded = concluded?;

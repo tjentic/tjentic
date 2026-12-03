@@ -2,6 +2,8 @@
 
 use std::{
     cell::{Cell, RefCell},
+    fs::File,
+    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -77,9 +79,14 @@ pub struct Filing<'a, R> {
     checked: Cell<bool>,
     /// TJ's record of each item request, without which it files nothing.
     requests: Option<RefCell<R>>,
+    /// The file each review on this machine locks while it searches for an item and files it,
+    /// so two reviews of one pull request don't both file one.
+    lock: PathBuf,
     interrupted: Arc<AtomicBool>,
     /// The error that stopped the filing, in full, for you alone.
     detail: RefCell<Option<String>>,
+    /// Where each item this review filed or linked is.
+    places: RefCell<Vec<String>>,
 }
 
 impl<'a, R: Requests> Filing<'a, R> {
@@ -87,6 +94,7 @@ impl<'a, R: Requests> Filing<'a, R> {
         pull: &'a Pull,
         target: Target,
         requests: Option<R>,
+        lock: PathBuf,
         interrupted: Arc<AtomicBool>,
     ) -> Self {
         Self {
@@ -94,9 +102,17 @@ impl<'a, R: Requests> Filing<'a, R> {
             target: RefCell::new(target),
             checked: Cell::new(false),
             requests: requests.map(RefCell::new),
+            lock,
             interrupted,
             detail: RefCell::new(None),
+            places: RefCell::new(Vec::new()),
         }
+    }
+
+    /// Where each item this review filed or linked is, for your terminal when the comment that
+    /// names them can't be posted.
+    pub fn places(&self) -> Vec<String> {
+        self.places.borrow().clone()
     }
 
     /// The error that stopped the filing, in full, when the review filed anything. It may name
@@ -269,6 +285,28 @@ impl<'a, R: Requests> Filing<'a, R> {
         findings: &[&Finding],
         marker: &str,
     ) -> Result<Filed, FileError> {
+        // Held until the item is filed; closing the file releases it.
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&self.lock)
+            .and_then(|lock| lock.lock().map(|()| lock))
+            .map_err(|error| FileError::Refused(error.into()))?;
+        let filed = self.search_or_file(tracker, candidate, findings, marker);
+        drop(lock);
+        filed
+    }
+
+    /// The open item marked `marker`, or a new one for `findings`, while this review holds the
+    /// lock.
+    fn search_or_file(
+        &self,
+        tracker: &dyn Tracker,
+        candidate: &Candidate,
+        findings: &[&Finding],
+        marker: &str,
+    ) -> Result<Filed, FileError> {
         let found = tracker
             .open_marked(marker)
             .map_err(|error| FileError::Refused(error.into()))?;
@@ -349,6 +387,9 @@ impl<R: Requests> Backlog for Filing<'_, R> {
             .inspect_err(|error| {
                 *self.detail.borrow_mut() = Some(error.to_string_full());
             });
+        if let Ok(filed) = &filed {
+            self.places.borrow_mut().push(filed.place().to_owned());
+        }
         // A stop during the request stops the filing, keeping what the request filed.
         if self.interrupted.load(Ordering::SeqCst) {
             return Err(FileError::Interrupted(filed.ok()));

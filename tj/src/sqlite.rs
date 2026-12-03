@@ -336,8 +336,8 @@ impl SqliteConnection {
 
     /// Drop every view and table, inside the caller's transaction, so a schema can be built in
     /// their place. Newest first, so a child table goes before the table it references: dropping a
-    /// parent first fails with `no such table` when its implicit row deletion looks for the child,
-    /// even with foreign keys deferred. Only this order protects the drop.
+    /// parent first makes the child's implicit row deletion fail with `no such table` when it looks
+    /// the parent up, even with foreign keys deferred. Only this order protects the drop.
     fn clear(&mut self) -> Result<(), DieselError> {
         self.batch_execute("PRAGMA defer_foreign_keys=ON")?;
         for kind in ["view", "table"] {

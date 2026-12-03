@@ -459,8 +459,9 @@ impl Launch {
     }
 
     /// Record the native session this launch started, and `branch`, the branch its folder holds
-    /// now, for step 2k's `tj recover` to compare with the folder's branch. Recording the same
-    /// session again is a retry and succeeds, keeping the branch recorded first.
+    /// now. Nothing reads it yet; `tj recover` will compare it with the folder's branch (#150).
+    /// Recording the same session again is a retry and succeeds, keeping the branch recorded
+    /// first.
     pub fn bind(&mut self, session: Handle, branch: Option<String>) -> Result<(), BindError> {
         if session.host() != self.placement.host {
             return Err(BindError::Host {

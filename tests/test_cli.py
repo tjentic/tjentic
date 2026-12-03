@@ -322,6 +322,19 @@ def project_folder(tmp_path: Path) -> Path:
     return project
 
 
+def wait_until_bound(private: Path, session_id: str) -> None:
+    """Wait up to about 20 seconds for the one launch to hold its session, running."""
+    for _ in range(400):
+        try:
+            if launches(private) == [(session_id, None)]:
+                return
+        except sqlite3.OperationalError:
+            # The launcher hasn't created the database yet.
+            pass
+        time.sleep(0.05)
+    raise AssertionError("the thread was never bound")
+
+
 @pytest.mark.allow_hosts(["127.0.0.1"])
 @pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM is POSIX's")
 def test_new_codex_thread_is_bound_while_codex_runs(
@@ -340,16 +353,7 @@ def test_new_codex_thread_is_bound_while_codex_runs(
         [sys.executable, "-c", launcher, str(FAKE), str(scenario)], cwd=project
     ) as process:
         try:
-            deadline = time.monotonic() + 20
-            while True:
-                try:
-                    if launches(private_state) == [(session_id, None)]:
-                        break
-                except sqlite3.OperationalError:
-                    # The launcher hasn't created the database yet.
-                    pass
-                assert time.monotonic() < deadline, "the thread was never bound"
-                time.sleep(0.05)
+            wait_until_bound(private_state, session_id)
             process.send_signal(signal.SIGTERM)
             process.wait(timeout=20)
         finally:

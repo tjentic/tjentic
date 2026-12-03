@@ -98,7 +98,16 @@ diesel::table! {
         ended_at -> Nullable<Text>,
         end_reason -> Nullable<Text>,
         open -> Bool,
-        origin -> Text,
+    }
+}
+
+diesel::table! {
+    messages (sequence) {
+        sequence -> Nullable<BigInt>,
+        id -> Text,
+        host -> Text,
+        native_id -> Text,
+        body -> Text,
     }
 }
 
@@ -137,12 +146,31 @@ diesel::table! {
 }
 
 diesel::table! {
+    receipts (message) {
+        message -> Text,
+    }
+}
+
+diesel::table! {
     recipient_launches (transfer) {
         transfer -> Nullable<Text>,
         host -> Text,
         prompt -> Text,
         directory -> Text,
         history -> Text,
+    }
+}
+
+diesel::table! {
+    reports (id) {
+        id -> Nullable<BigInt>,
+        recorded_at -> Text,
+        host -> Nullable<Text>,
+        native_id -> Nullable<Text>,
+        tj_version -> Text,
+        client_version -> Nullable<Text>,
+        command -> Text,
+        output -> Text,
     }
 }
 
@@ -300,9 +328,12 @@ diesel::allow_tables_to_appear_in_same_query!(
     items,
     lane_decisions,
     launches,
+    messages,
     pr_decisions,
     pr_waits,
+    receipts,
     recipient_launches,
+    reports,
     session_links,
     session_resumes,
     sessions,

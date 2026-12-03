@@ -14,7 +14,14 @@ async def deliver(
     *,
     environment: Mapping[str, str],
 ) -> str:
-    async with connect(command, environment=environment) as codex:
+    row = db.execute(
+        "SELECT directory FROM deliveries WHERE id=?", (delivery,)
+    ).fetchone()
+    if row is None:
+        raise TjenticError(f"No delivery {delivery}.")
+    async with connect(
+        command, directory=Path(row["directory"]), environment=environment
+    ) as codex:
         return await deliver_to(db, codex, delivery)
 
 
@@ -22,7 +29,8 @@ async def deliver_to(
     db: sqlite3.Connection, codex: Codex, delivery: str, *, new_thread: bool = False
 ) -> str:
     row = db.execute("SELECT * FROM deliveries WHERE id=?", (delivery,)).fetchone()
-    assert row is not None
+    if row is None:
+        raise TjenticError(f"No delivery {delivery}.")
     if row["state"] == "done":
         return str(row["reply"])
     identity = UUID(row["thread"])

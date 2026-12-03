@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed 1 Dec 2026, revised the same day after ten independent review passes. Tommy reviewed it on 2 Dec 2026, accepting seven decisions and reopening L2 and how TJ learns a session is finished ([his review](#41-tommys-review-2-december-2026)). Revised for both on 2 Dec 2026, reviewed independently, and proposed again. |
+| Status | Proposed 1 Dec 2026, revised the same day after ten independent review passes. Tommy reviewed it on 2 Dec 2026, accepting seven decisions and reopening L2 and how TJ learns a session is finished ([his review](#41-tommys-review-2-december-2026)). Revised for both on 2 Dec 2026, reviewed independently, and proposed again. Accepted by Tommy on 3 Dec 2026, with L1, L2, L4's revised checks and L12 as recommended ([PR #151](https://github.com/tjentic/tjentic/pull/151)). |
 | Item | [#150](https://github.com/tjentic/tjentic/issues/150) |
 | Outcome asked | Tommy, 1 Dec 2026: `tj recover` with no arguments, at a repository's root, reopens every unfinished agent session, each in its recorded worktree, each in a tab of the existing terminal window. When an agent's work is finished, TJ ends that session, removes its worktree and branch, and updates the tracker item's status: nobody by hand, no agent asked. Tommy, 2 Dec 2026: a tab's state and a session's work are two recorded facts, and `tj recover --open` reopens the sessions that were open when they stopped. |
 | Scope | What TJ records about a session's tab and its work, how TJ learns the work is finished, ending a finished session, removing worktrees and branches, completing tracker items, and `tj recover` |
@@ -379,10 +379,10 @@ Open items whose sessions have all finished
 
 | # | Decision | Outcome | Status |
 | --- | --- | --- | --- |
-| L1 | How TJ learns a session's work is finished | **Recommended:** outcomes from TJ's commands, GitHub and the tracker. A pull request is the session's when TJ's tools recorded it, or when four independent sources agree. Nothing may be left, in every case. | Reopened by Tommy, 2 Dec 2026; revised, for Tommy |
-| L2 | What a tab records, and what `tj recover` reopens | **Recommended:** the tab recorded apart from the work, closed only on positive evidence; `tj recover` reopens unfinished work, and `tj recover --open` tabs that stopped while open | Reopened by Tommy, 2 Dec 2026; revised, for Tommy |
+| L1 | How TJ learns a session's work is finished | **Recommended:** outcomes from TJ's commands, GitHub and the tracker. A pull request is the session's when TJ's tools recorded it, or when four independent sources agree. Nothing may be left, in every case. | Reopened by Tommy, 2 Dec 2026; revised, and decided by Tommy as recommended, 3 Dec 2026 |
+| L2 | What a tab records, and what `tj recover` reopens | **Recommended:** the tab recorded apart from the work, closed only on positive evidence; `tj recover` reopens unfinished work, and `tj recover --open` tabs that stopped while open | Reopened by Tommy, 2 Dec 2026; revised, and decided by Tommy as recommended, 3 Dec 2026 |
 | L3 | Which worktrees TJ removes, and how | Only under `.worktrees/`, through ten gates, saving history-only commits first, never with `--force` except to finish its own journalled removal | Decided by this design |
-| L4 | A session that never opens a pull request | **Recommended:** TJ's `finish` tool, with checks | Decided by Tommy, 2 Dec 2026; its checks changed since, for Tommy |
+| L4 | A session that never opens a pull request | **Recommended:** TJ's `finish` tool, with checks | Decided by Tommy, 2 Dec 2026; its changed checks decided by Tommy, 3 Dec 2026 |
 | L5 | How a finished session ends | **Recommended:** between turns, after a minute of quiet, never while its tab is in front, and a turn you type holds it | Decided by Tommy, 2 Dec 2026 |
 | L6 | A missing worktree at `tj recover` | **Recommended:** recreate it and say so | Decided by Tommy, 2 Dec 2026 |
 | L7 | Remote branches | **Recommended:** turn on GitHub's "Automatically delete head branches" on the tjentic repositories; TJ deletes only local branches | Decided by Tommy, 2 Dec 2026 |
@@ -390,7 +390,7 @@ Open items whose sessions have all finished
 | L9 | Where it goes in the build order | **Recommended:** 2i, 2j, 2k and 2l in step 2, and 3b after step 3 | Decided by Tommy, 2 Dec 2026; the order is unchanged, and what 2i and 3b build follows L2 and L12 |
 | L10 | Sessions recorded before step 2i | Unknown: listed, never reopened by themselves, tracked once resumed; those running at the upgrade are untracked | Decided by this design |
 | L11 | Ignored files in a worktree | **Recommended:** caches and the project's `disposable` patterns go; anything else ignored keeps the worktree | Decided by Tommy, 2 Dec 2026 |
-| L12 | Recording a session's pull requests | **Recommended:** TJ's `pull_request` tool, from step 3b for Codex and step 7 for Claude, records each pull request for its session, and `gh pr create` is disallowed once it exists | For Tommy |
+| L12 | Recording a session's pull requests | **Recommended:** TJ's `pull_request` tool, from step 3b for Codex and step 7 for Claude, records each pull request for its session, and `gh pr create` is disallowed once it exists | Decided by Tommy, 3 Dec 2026 |
 
 <details>
 <summary>L1. How does TJ learn a session's work is finished?</summary>
@@ -808,7 +808,7 @@ Every failure found in TJ Agents' closeout, cleanup and recovery becomes a case.
 
 | Step | What it builds | State |
 | --- | --- | --- |
-| This design | This page, the [core design](core.md#6-build-order)'s parts 2i to 2l and step 3b, and the [plan](../plans/migration/PLAN.md) | Draft pull request, for Tommy's approval |
+| This design | This page, the [core design](core.md#6-build-order)'s parts 2i to 2l and step 3b, and the [plan](../plans/migration/PLAN.md) | Accepted by Tommy, 3 Dec 2026, in [PR #151](https://github.com/tjentic/tjentic/pull/151) |
 | [2i](core.md#step-2i-finished-work) | Each launch's ending and each session's tab, work and outcomes, starters and own commits, linked pull requests, watching GitHub, `tj finish`, `tj status`, and the store migration | Not started; after 2f |
 | [2j](core.md#step-2j-worktree-removal) | Removal, saved refs, TJentic's `disposable` list | Not started; after 2i and 2g |
 | [2k](core.md#step-2k-tj-recover-reopens-unfinished-sessions) | Both forms of `tj recover`, recreating worktrees, the Kitty adapter and the Python hand-over; [`docs/sessions`](../docs/sessions/README.md) describes tabs, work, finishing, removal and recovery as they then work | Not started; after 2j |
@@ -901,7 +901,7 @@ Python changes in three parts: step 2i (the launcher records how its launch ende
 
 ## 11. Status and change log
 
-**Proposed again, 2 Dec 2026.** Tommy accepted L4 to L9, L11 and removing the old sibling folders on 2 Dec 2026; L4's checks have changed since. L1, L2 and L12 await him. Not accepted until Tommy sets it.
+**Accepted, 3 Dec 2026.** Tommy accepted L4 to L9, L11 and removing the old sibling folders on 2 Dec 2026, and L1, L2, L4's changed checks and L12 as recommended on 3 Dec 2026 ([PR #151](https://github.com/tjentic/tjentic/pull/151)). Built from step 2i on.
 
 <details>
 <summary>Change log</summary>
@@ -926,6 +926,7 @@ Python changes in three parts: step 2i (the launcher records how its launch ende
 | 2 Dec 2026 | Revised after the third pass (lane L2), on the second fixes only, which resolved all six and found 2 medium and 1 low findings, all in checkouts outside `.worktrees/` or the merged lookup. All are fixed, as in the third-pass table: commits in your checkout are not a session's work; only what it left there alone counts, and its `finish` tool lists that rather than refusing. |
 | 2 Dec 2026 | Revised after the fourth pass (lane L2), on the third fixes only, which resolved all three and found 1 medium and 1 low finding in the rule for your checkout. Both are fixed, as in the fourth-pass table: commits there use the same merged test as in worktrees, and changes are snapshotted when each launch ends too. |
 | 2 Dec 2026 | Checked after the fifth pass (lane L4), on the fourth fixes only, which resolved both and found nothing medium or worse: 4 low edge cases and 4 unclear phrases in the rule for your checkout. The phrases are reworded, changes TJ can't date count for no one, and the remaining edges are recorded as given up. |
+| 3 Dec 2026 | Accepted by Tommy: L1, L2, L4's changed checks and L12 as recommended ([PR #151](https://github.com/tjentic/tjentic/pull/151)) |
 
 | # | Severity | Finding | Disposition |
 | --- | --- | --- | --- |

@@ -12,7 +12,6 @@ use clap::{Args, Subcommand};
 use newtype_uuid::{GenericUuid, TypedUuid};
 use serde_json::json;
 use tj_listener::{
-    Uuid,
     domain::{
         owner::Host,
         session::{
@@ -26,6 +25,7 @@ use tj_listener::{
     sqlite::Store,
     worktree::Worktree,
 };
+use uuid::Uuid;
 
 /// Where each native host keeps its saved conversations.
 #[derive(Args, Clone)]
@@ -230,13 +230,6 @@ pub(crate) enum Command {
         #[command(flatten)]
         owner: Owner,
     },
-    /// Import TJ Agents' Agent Store database once, after backing up the workflow database.
-    Import {
-        #[arg(long)]
-        from: PathBuf,
-        #[arg(long)]
-        dry_run: bool,
-    },
 }
 
 #[derive(Args)]
@@ -257,17 +250,6 @@ impl Owner {
 }
 
 pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<()> {
-    if let Command::Import {
-        from,
-        dry_run: true,
-    } = &command
-    {
-        // A preview must leave the workflow database exactly as the installed build left it.
-        let mut copy = Store::snapshot(state)?;
-        let report = copy.import_agent_store(from, Path::new(""), true)?;
-        println!("{}", json!(json::Import::from(&report)));
-        return Ok(());
-    }
     let mut store = Store::open(state)?;
     let output = match command {
         Command::Open(open) => {
@@ -382,25 +364,6 @@ pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<
         Command::Claims { owner } => {
             let claims = store.claims(&owner.parse()?)?;
             json!({"worktrees": claims.iter().map(json::Claim::from).collect::<Vec<_>>()})
-        }
-        Command::Import { from, dry_run } => {
-            // Never replace an earlier import's copy of the workflow database.
-            let stamp = now.format("%Y%m%dT%H%M%SZ");
-            let backup = (0..100)
-                .map(|n| {
-                    let suffix = if n == 0 {
-                        String::new()
-                    } else {
-                        format!("-{n}")
-                    };
-                    state.join(format!(
-                        "workflows.sqlite3.before-agent-store-{stamp}{suffix}"
-                    ))
-                })
-                .find(|path| !path.exists())
-                .context("too many imports in one second; retry")?;
-            let report = store.import_agent_store(&from, &backup, dry_run)?;
-            json!(json::Import::from(&report))
         }
     };
     println!("{output}");

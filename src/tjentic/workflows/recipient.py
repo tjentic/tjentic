@@ -11,6 +11,7 @@ from uuid import UUID
 
 from tjentic import folders, standards
 from tjentic.errors import TjenticError
+from tjentic.git_environment import forget_git_location
 from tjentic.hosts.host import Host
 from tjentic.hosts.terminal import NATIVE
 from tjentic.listener import listener_path
@@ -108,6 +109,7 @@ def run(
 
 
 def main() -> int:
+    forget_git_location(os.environ)
     state, identity, *command = sys.argv[1:]
     try:
         result = run(Path(state), identity, command, os.environ)

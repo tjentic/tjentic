@@ -1,8 +1,12 @@
-use std::fmt;
+use std::{fmt, num::NonZeroU32};
 
 use thiserror::Error;
 
 const GITHUB: &str = "https://github.com/";
+/// The path segment of an issue's URL.
+const ISSUES: &str = "issues";
+/// The path segment of a pull request's URL.
+const PULL: &str = "pull";
 
 /// A GitHub repository: `owner/name`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -45,6 +49,11 @@ impl Repository {
     pub fn name(&self) -> &str {
         &self.name
     }
+
+    /// Whether `other` names the same repository. GitHub ignores the case of both parts.
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        self.owner.eq_ignore_ascii_case(&other.owner) && self.name.eq_ignore_ascii_case(&other.name)
+    }
 }
 
 impl fmt::Display for Repository {
@@ -75,6 +84,12 @@ struct Reference {
 }
 
 impl Reference {
+    /// Its canonical URL, `kind` being [`ISSUES`] or [`PULL`], whatever spelling of the number was
+    /// parsed.
+    fn write(&self, f: &mut fmt::Formatter<'_>, kind: &'static str) -> fmt::Result {
+        write!(f, "{GITHUB}{}/{kind}/{}", self.repository, self.number)
+    }
+
     fn parse(url: &str, kind: &'static str) -> Result<Self, ReferenceError> {
         let mut parts = url
             .strip_prefix(GITHUB)
@@ -96,7 +111,7 @@ impl Reference {
             Repository::parse(&format!("{owner}/{repo}")).map_err(ReferenceError::Repository)?;
         // Preview issue URLs retained the spelling accepted by u32::from_str.
         // Pull request links come from GitHub and retain their unsigned URL syntax.
-        if kind == "pull" && !number.bytes().all(|c| c.is_ascii_digit()) {
+        if kind == PULL && !number.bytes().all(|c| c.is_ascii_digit()) {
             return Err(ReferenceError::Number);
         }
         let number = number
@@ -119,7 +134,7 @@ pub struct IssueRef(Reference);
 impl IssueRef {
     /// Validate the HTTPS URL of a GitHub issue.
     pub fn parse(url: &str) -> Result<Self, ReferenceError> {
-        Reference::parse(url, "issues").map(Self)
+        Reference::parse(url, ISSUES).map(Self)
     }
     /// Borrow the original URL used to persist this link.
     pub fn as_str(&self) -> &str {
@@ -133,6 +148,13 @@ impl IssueRef {
     }
 }
 
+/// Its canonical full URL, for naming it in text instead of a bare `#14`.
+impl fmt::Display for IssueRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.write(f, ISSUES)
+    }
+}
+
 /// A link to one specific GitHub pull request.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PullRef(Reference);
@@ -140,11 +162,32 @@ pub struct PullRef(Reference);
 impl PullRef {
     /// Validate the HTTPS URL of a GitHub pull request.
     pub fn parse(url: &str) -> Result<Self, ReferenceError> {
-        Reference::parse(url, "pull").map(Self)
+        Reference::parse(url, PULL).map(Self)
+    }
+    /// Pull request `number` of `repository`, at its canonical URL.
+    pub fn new(repository: Repository, number: NonZeroU32) -> Self {
+        Self(Reference {
+            url: format!("{GITHUB}{repository}/{PULL}/{number}"),
+            repository,
+            number: number.get(),
+        })
     }
     /// Borrow the original URL used to persist this link.
     pub fn as_str(&self) -> &str {
         &self.0.url
+    }
+    pub(crate) fn repository(&self) -> &Repository {
+        &self.0.repository
+    }
+    pub(crate) fn number(&self) -> u32 {
+        self.0.number
+    }
+}
+
+/// Its canonical full URL, for naming it in text instead of a bare `#14`.
+impl fmt::Display for PullRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.write(f, PULL)
     }
 }
 
@@ -251,6 +294,29 @@ mod tests {
         ] {
             assert!(PullRef::parse(url).is_err());
         }
+    }
+
+    #[test]
+    fn pull_requests_and_issues_are_named_by_their_full_url_never_a_bare_number() {
+        let pull = PullRef::parse("https://github.com/tools/engine/pull/14").unwrap();
+        let issue = IssueRef::parse("https://github.com/tools/engine/issues/14").unwrap();
+        let text = format!("{pull} closes {issue}");
+        assert_eq!(
+            text,
+            "https://github.com/tools/engine/pull/14 closes https://github.com/tools/engine/issues/14"
+        );
+        assert!(!text.contains('#'), "{text}");
+        let preview = IssueRef::parse("https://github.com/tools/engine/issues/+0014").unwrap();
+        assert_eq!(
+            preview.to_string(),
+            "https://github.com/tools/engine/issues/14"
+        );
+        let numbered = PullRef::new(
+            Repository::parse("tools/engine").unwrap(),
+            NonZeroU32::new(14).unwrap(),
+        );
+        assert_eq!(numbered, pull);
+        assert_eq!(numbered.to_string(), pull.to_string());
     }
 
     #[test]

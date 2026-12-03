@@ -1,5 +1,5 @@
-//! Each plugin revision's tree on disk, at `<plugin>/<commit>/` in one folder, and the
-//! conventions read from it.
+//! Each plugin revision's tree on disk, at `<plugin>/<commit>/` in one folder or wherever a
+//! client installed it, and the conventions and task skills read from it.
 
 use std::{
     fs, io,
@@ -81,22 +81,80 @@ impl Folder {
         Self(folder.to_path_buf())
     }
 
-    /// The conventions of `revision`: one for each `skills/conventions/<name>/SKILL.md` in its
-    /// tree, in no order. Nothing else is read: not its tasks, nothing outside `skills/` and
-    /// nothing deeper, where Claude finds no skill. An entry without a `SKILL.md` isn't a
-    /// convention, and a tree without `skills/conventions/` has none.
+    /// The conventions of `revision`, read from its tree at `<plugin>/<commit>/`, as
+    /// [`Tree::conventions`] reads them.
     pub fn conventions(&self, revision: &Revision) -> Result<Vec<Convention>, ReadError> {
-        let tree = self
+        let path = self
             .0
             .join(revision.plugin().as_str())
             .join(revision.pin().commit().as_str());
-        if !tree.is_dir() {
-            return Err(ReadError::Missing {
-                revision: revision.clone(),
-                path: tree,
-            });
+        Tree::new(revision.clone(), &path).conventions()
+    }
+}
+
+/// One revision's tree, wherever it is on disk.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Tree {
+    revision: Revision,
+    path: PathBuf,
+}
+
+/// The tree holds no one task skill of the name.
+#[derive(Debug, Error)]
+pub enum TaskError {
+    /// The tree can't be read.
+    #[error("cannot read {revision}")]
+    Read {
+        /// The revision.
+        revision: Revision,
+        /// Why, boxed because a Windows path makes it large.
+        #[source]
+        source: Box<ReadError>,
+    },
+    /// The tree holds no skill of the name, or more than one.
+    #[error("{revision} holds {found} skills named {name}, not exactly one")]
+    Count {
+        /// The revision.
+        revision: Revision,
+        /// The skill's name.
+        name: String,
+        /// How many it holds.
+        found: usize,
+    },
+}
+
+impl Tree {
+    /// `revision`'s files at `path`.
+    pub fn new(revision: Revision, path: &Path) -> Self {
+        Self {
+            revision,
+            path: path.to_path_buf(),
         }
-        let folder = tree.join("skills").join("conventions");
+    }
+
+    /// The revision it holds.
+    pub fn revision(&self) -> &Revision {
+        &self.revision
+    }
+
+    /// The tree's folder, or why it isn't there.
+    fn folder(&self) -> Result<&Path, ReadError> {
+        if self.path.is_dir() {
+            Ok(&self.path)
+        } else {
+            Err(ReadError::Missing {
+                revision: self.revision.clone(),
+                path: self.path.clone(),
+            })
+        }
+    }
+
+    /// The conventions: one for each `skills/conventions/<name>/SKILL.md`, in no order.
+    /// Nothing else is read: not its tasks, nothing outside `skills/` and nothing deeper, where
+    /// Claude finds no skill. An entry without a `SKILL.md` isn't a convention, and a tree
+    /// without `skills/conventions/` has none.
+    pub fn conventions(&self) -> Result<Vec<Convention>, ReadError> {
+        let folder = self.folder()?.join("skills").join("conventions");
         let entries = match fs::read_dir(&folder) {
             Ok(entries) => entries,
             Err(error) if error.is_absent() => return Ok(Vec::new()),
@@ -113,21 +171,88 @@ impl Folder {
                 path: folder.clone(),
                 source,
             })?;
-            let file = entry.path().join("SKILL.md");
-            let bytes = match fs::read(&file) {
-                Ok(bytes) => bytes,
-                Err(error) if error.is_absent() => continue,
-                Err(source) => return Err(ReadError::Read { path: file, source }),
+            let Some(skill) = Skill::read(&entry.path().join("SKILL.md"))? else {
+                continue;
             };
             let name = entry
                 .file_name()
                 .into_string()
                 .map_err(|_| ReadError::NotUtf8 { path: entry.path() })?;
-            let text = String::from_utf8(bytes).map_err(|_| ReadError::NotUtf8 { path: file })?;
-            let text = Skill(text).text().to_owned();
-            conventions.push(Convention::new(revision.plugin().clone(), name, text));
+            conventions.push(Convention::new(
+                self.revision.plugin().clone(),
+                name,
+                skill.text().to_owned(),
+            ));
         }
         Ok(conventions)
+    }
+
+    /// The text of the skill `name`, which must be `skills/<group>/<name>/SKILL.md` in exactly
+    /// one group, such as `skills/tasks/review/`.
+    pub fn task(&self, name: &str) -> Result<String, TaskError> {
+        let unread = |source| TaskError::Read {
+            revision: self.revision.clone(),
+            source: Box::new(source),
+        };
+        let skills = self.folder().map_err(unread)?.join("skills");
+        let groups = match fs::read_dir(&skills) {
+            Ok(groups) => groups,
+            Err(error) if error.is_absent() => {
+                return Err(TaskError::Count {
+                    revision: self.revision.clone(),
+                    name: name.to_owned(),
+                    found: 0,
+                });
+            }
+            Err(source) => {
+                return Err(unread(ReadError::Read {
+                    path: skills,
+                    source,
+                }));
+            }
+        };
+        let mut found = Vec::new();
+        for group in groups {
+            let group = group
+                .map_err(|source| {
+                    unread(ReadError::Read {
+                        path: skills.clone(),
+                        source,
+                    })
+                })?
+                .path();
+            if let Some(skill) = Skill::read(&group.join(name).join("SKILL.md")).map_err(unread)? {
+                found.push(skill.text().to_owned());
+            }
+        }
+        match <[String; 1]>::try_from(found) {
+            Ok([text]) => Ok(text),
+            Err(found) => Err(TaskError::Count {
+                revision: self.revision.clone(),
+                name: name.to_owned(),
+                found: found.len(),
+            }),
+        }
+    }
+}
+
+impl Skill {
+    /// The `SKILL.md` at `file`, or `None` when there is no file.
+    fn read(file: &Path) -> Result<Option<Self>, ReadError> {
+        let bytes = match fs::read(file) {
+            Ok(bytes) => bytes,
+            Err(error) if error.is_absent() => return Ok(None),
+            Err(source) => {
+                return Err(ReadError::Read {
+                    path: file.to_owned(),
+                    source,
+                });
+            }
+        };
+        let text = String::from_utf8(bytes).map_err(|_| ReadError::NotUtf8 {
+            path: file.to_owned(),
+        })?;
+        Ok(Some(Self(text)))
     }
 }
 

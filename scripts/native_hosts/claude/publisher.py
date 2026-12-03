@@ -4,11 +4,11 @@ from pathlib import Path
 
 from native_hosts.registry import Commands
 from tjentic.hosts.claude import plugins
-from tjentic.plugins.worktree import checked_selection
+from tjentic.plugins.worktree import session_selection
 
 
 def selection(project: Path, env: dict[str, str]) -> list[str]:
-    return checked_selection(project, plugins.HOST, plugins.selected, env)[1]
+    return session_selection(project, plugins.settings, env).plugins
 
 
 def commands(project: Path, enabled: set[str], env: dict[str, str]) -> Commands:

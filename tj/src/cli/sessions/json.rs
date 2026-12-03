@@ -5,10 +5,10 @@ use std::path::Path;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use tj_listener::{
-    Uuid,
     domain::{session, tracker},
-    sqlite::{agent_store::ImportReport, sessions::LinkedItem},
+    sqlite::sessions::LinkedItem,
 };
+use uuid::Uuid;
 
 #[derive(Serialize)]
 pub(super) struct Reference {
@@ -251,39 +251,6 @@ impl<'a> From<&'a LinkedItem> for Item<'a> {
                     role: role.as_str(),
                 })
                 .collect(),
-        }
-    }
-}
-
-#[derive(Serialize)]
-pub(super) struct Import<'a> {
-    migrations: &'a [String],
-    sessions: usize,
-    sessions_present: usize,
-    links: usize,
-    references: usize,
-    launches: usize,
-    launches_present: usize,
-    claims: usize,
-    claims_present: usize,
-    resumes: usize,
-    backup: Option<&'a str>,
-}
-
-impl<'a> From<&'a ImportReport> for Import<'a> {
-    fn from(report: &'a ImportReport) -> Self {
-        Self {
-            migrations: &report.migrations,
-            sessions: report.sessions,
-            sessions_present: report.sessions_present,
-            links: report.links,
-            references: report.references,
-            launches: report.launches,
-            launches_present: report.launches_present,
-            claims: report.claims,
-            claims_present: report.claims_present,
-            resumes: report.resumes,
-            backup: report.backup.as_deref(),
         }
     }
 }

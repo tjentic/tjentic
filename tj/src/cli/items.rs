@@ -257,6 +257,21 @@ impl CreateError {
     }
 }
 
+/// The adapter for `tracker`, a project's selected destination: the project's settings choose
+/// it at run time.
+pub(crate) fn adapter(
+    tracker: project::Tracker,
+    credential: azure::Credential,
+    approvals: &Approvals,
+) -> Result<Box<dyn Tracker>> {
+    Ok(match tracker {
+        project::Tracker::GitHub { repository } => Box::new(Issues::new(repository)),
+        project::Tracker::Azure(settings) => {
+            Box::new(Boards::new(*settings, credential, || approvals.servers())?)
+        }
+    })
+}
+
 impl Items {
     /// Run the command against the TJ store in `state`.
     pub(crate) fn run(
@@ -282,13 +297,7 @@ impl Items {
                     project::Destination::select(&directory, tracker.as_deref())?;
                 let title = Title::parse(&title)?;
                 let description = description.read()?;
-                // The project's settings choose the adapter at run time.
-                let tracker: Box<dyn Tracker> = match tracker {
-                    project::Tracker::GitHub { repository } => Box::new(Issues::new(repository)),
-                    project::Tracker::Azure(settings) => {
-                        Box::new(Boards::new(*settings, credential, || approvals.servers())?)
-                    }
-                };
+                let tracker = adapter(tracker, credential, &approvals)?;
                 let parent = parent
                     .as_deref()
                     .map(|text| Reference::parse(text, Some(tracker.destination().tracker())))

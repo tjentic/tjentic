@@ -28,10 +28,10 @@
          end_reason -> Nullable<Text>,
 -        open -> Integer,
 +        open -> Bool,
-         origin -> Text,
      }
  }
-@@ -112,7 +112,7 @@
+ 
+@@ -111,7 +111,7 @@
          host -> Text,
          profile -> Text,
          thread -> Text,
@@ -40,7 +40,7 @@
          kind -> Text,
          reason -> Text,
          delivery -> Text,
-@@ -129,7 +129,7 @@
+@@ -128,7 +128,7 @@
          host -> Text,
          profile -> Text,
          thread -> Text,
@@ -49,7 +49,7 @@
          condition -> Text,
          state -> Text,
          last_error -> Nullable<Text>,
-@@ -172,7 +172,7 @@
+@@ -171,7 +171,7 @@
          worktree -> Nullable<Text>,
          terminal_kind -> Nullable<Text>,
          terminal_id -> Nullable<Text>,
@@ -58,7 +58,7 @@
          wrapper_started_at -> Nullable<Text>,
          title -> Nullable<Text>,
          parent -> Nullable<Text>,
-@@ -233,7 +233,7 @@
+@@ -232,7 +232,7 @@
  
  diesel::view! {
      pr_deliverable {
@@ -67,7 +67,7 @@
          item_key -> Nullable<Text>,
          item -> Nullable<Text>,
          pr -> Nullable<Text>,
-@@ -253,7 +253,7 @@
+@@ -252,7 +252,7 @@
          issue -> Nullable<Text>,
          pr -> Nullable<Text>,
          revision -> Nullable<Text>,
@@ -76,7 +76,7 @@
          host -> Nullable<Text>,
          profile -> Nullable<Text>,
          thread -> Nullable<Text>,
-@@ -266,10 +266,10 @@
+@@ -265,10 +265,10 @@
          issue -> Nullable<Text>,
          pr -> Nullable<Text>,
          revision -> Nullable<Text>,

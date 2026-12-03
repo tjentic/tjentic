@@ -1,0 +1,188 @@
+//! A GitHub CLI stand-in for `tj-listener review`: one repository with one pull request, its
+//! comments and its statuses. The folder `FAKE_GH` names holds the scenario: `repository`,
+//! the clone's `owner/name`; `pull`, the pull request's address, its base branch's tip and its
+//! head on three lines, and optionally a fourth, the stale `base.sha` the pull request reports;
+//! `base-branch`, the base branch's name, `main` if absent, and `base-branch-path`, how its
+//! reference's API path must spell it; and `refuse-comments`, which makes GitHub refuse each
+//! comment, `refuse-issues`, which makes it refuse each new issue, and `no-issues`, which turns
+//! the repository's Issues off. Each comment, status and new issue is appended to `log` there
+//! as one JSON line, and each new issue to `open-issues`, which lists the open issues.
+
+use std::{
+    env, fs,
+    io::{Read, Write},
+    path::Path,
+    process,
+};
+
+fn quote(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn reply(status: &str, body: &str) -> ! {
+    print!("HTTP/2.0 {status}\nContent-Type: application/json\n\n{body}");
+    process::exit(0);
+}
+
+fn log(folder: &Path, line: &str) -> usize {
+    let file = folder.join("log");
+    let mut stream = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&file)
+        .unwrap();
+    writeln!(stream, "{line}").unwrap();
+    fs::read_to_string(file).unwrap().lines().count()
+}
+
+fn main() {
+    let folder = env::var_os("FAKE_GH").expect("FAKE_GH names the scenario");
+    let folder = Path::new(&folder);
+    let args: Vec<String> = env::args().skip(1).collect();
+    let [api, include, hostname, host, rest @ ..] = args.as_slice() else {
+        eprintln!("unexpected gh call: {args:?}");
+        process::exit(2);
+    };
+    let (method, path, fields) = match rest {
+        [flag, method, path, fields @ ..] if flag == "--method" => (method.as_str(), path, fields),
+        [path, fields @ ..] => ("", path, fields),
+        [] => {
+            eprintln!("unexpected gh call: {args:?}");
+            process::exit(2);
+        }
+    };
+    assert_eq!(
+        [api, include, hostname, host].map(String::as_str),
+        ["api", "-i", "--hostname", "github.com"]
+    );
+    let repository = fs::read_to_string(folder.join("repository")).unwrap();
+    let pull = fs::read_to_string(folder.join("pull")).unwrap();
+    let lines: Vec<&str> = pull.lines().collect();
+    let [url, base, head, ..] = lines[..] else {
+        panic!("the pull file holds an address, a base head and a head");
+    };
+    let reported = lines.get(3).copied().unwrap_or(base);
+    let setting = |name: &str| {
+        fs::read_to_string(folder.join(name)).unwrap_or_else(|_| "main".to_owned())
+    };
+    let branch = setting("base-branch");
+    if path.ends_with(&format!("/git/ref/heads/{}", setting("base-branch-path"))) {
+        reply(
+            "200 OK",
+            &format!(
+                "{{\"ref\":{},\"object\":{{\"sha\":\"{base}\"}}}}",
+                quote(&format!("refs/heads/{branch}"))
+            ),
+        );
+    }
+    if path == "repos/{owner}/{repo}" {
+        reply(
+            "200 OK",
+            &format!("{{\"full_name\":{}}}", quote(repository.trim())),
+        );
+    }
+    if let Some(named) = path.strip_prefix("repos/")
+        && named.matches('/').count() == 1
+    {
+        reply(
+            "200 OK",
+            &format!(
+                "{{\"full_name\":{},\"has_issues\":{}}}",
+                quote(named),
+                !folder.join("no-issues").exists()
+            ),
+        );
+    }
+    if path.ends_with("/pulls/7") {
+        reply(
+            "200 OK",
+            &format!(
+                "{{\"html_url\":{},\"base\":{{\"ref\":{},\"sha\":\"{reported}\"}},\"head\":{{\"ref\":\"feature\",\"sha\":\"{head}\"}}}}",
+                quote(url),
+                quote(&branch)
+            ),
+        );
+    }
+    if path.ends_with("/issues/7/comments") {
+        assert_eq!(fields, ["-F", "body=@-"]);
+        let mut body = String::new();
+        std::io::stdin().read_to_string(&mut body).unwrap();
+        if folder.join("refuse-comments").exists() {
+            reply(
+                "422 Unprocessable Entity",
+                "{\"message\":\"Validation Failed\"}",
+            );
+        }
+        let count = log(
+            folder,
+            &format!("{{\"path\":{},\"comment\":{}}}", quote(path), quote(&body)),
+        );
+        reply(
+            "201 Created",
+            &format!("{{\"html_url\":{}}}", quote(&format!("{url}#comment-{count}"))),
+        );
+    }
+    if method == "POST" && path.ends_with("/issues") {
+        assert_eq!(fields, ["--input", "-"]);
+        let mut body = String::new();
+        std::io::stdin().read_to_string(&mut body).unwrap();
+        if folder.join("refuse-issues").exists() {
+            reply("410 Gone", "{\"message\":\"Issues are disabled\"}");
+        }
+        let number = log(folder, &format!("{{\"issue\":{body}}}"));
+        let repository = path
+            .strip_prefix("repos/")
+            .and_then(|rest| rest.strip_suffix("/issues"))
+            .unwrap();
+        // The posted title and body, with what GitHub adds.
+        let issue = format!(
+            "{},\"number\":{number},\"id\":{number},\"html_url\":\"https://github.com/{repository}/issues/{number}\",\"created_at\":\"2026-12-03T00:00:00Z\",\"pull_request\":null}}",
+            body.trim().strip_suffix('}').unwrap()
+        );
+        let mut open = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(folder.join("open-issues"))
+            .unwrap();
+        writeln!(open, "{issue}").unwrap();
+        reply("201 Created", &issue);
+    }
+    if path == "user" {
+        reply("200 OK", "{\"login\":\"you\"}");
+    }
+    if method == "GET" && path.ends_with("/issues") {
+        assert!(fields.iter().any(|field| field == "creator=you"), "{fields:?}");
+        let open = if fields.iter().any(|field| field == "page=1") {
+            fs::read_to_string(folder.join("open-issues")).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let issues: Vec<&str> = open.lines().collect();
+        reply("200 OK", &format!("[{}]", issues.join(",")));
+    }
+    if let Some(commit) = path.split("/statuses/").nth(1) {
+        let mut status = format!("{{\"commit\":{}", quote(commit));
+        for pair in fields.chunks(2) {
+            assert_eq!(pair[0], "-f");
+            let (key, value) = pair[1].split_once('=').unwrap();
+            status.push_str(&format!(",{}:{}", quote(key), quote(value)));
+        }
+        log(folder, &format!("{{\"status\":{status}}}}}"));
+        reply("201 Created", "{}");
+    }
+    eprintln!("unexpected gh call: {args:?}");
+    process::exit(2);
+}

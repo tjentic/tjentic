@@ -1,6 +1,6 @@
-# `schema.rs` describes the database that `tj-listener` migrates through its `user_version` chain,
-# so it is generated from a database the listener's own runner migrated, never by Diesel's
-# migrations. Regenerate it after changing the chain:
+# `schema.rs` describes the database that `tj-listener` builds from its baseline and records in
+# `user_version`, so it is generated from a database the listener built, never by Diesel's
+# migrations. Regenerate it after changing the baseline:
 #
 #     cargo run -- --state "$state" init
 #     diesel print-schema --database-url "$state/workflows.sqlite3" > src/sqlite/schema.rs

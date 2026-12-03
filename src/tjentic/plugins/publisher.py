@@ -6,9 +6,45 @@ import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 
+from tjentic.git_environment import without_git_location
 from tjentic.hosts.host import Host
-from tjentic.plugins.catalog import Catalog
+from tjentic.plugins.catalog import Catalog, PackageSource
 from tjentic.plugins.tree import PackageTree, TreeError
+
+
+def published_head(
+    identity: str, source: PackageSource, environment: Mapping[str, str]
+) -> str:
+    """The commit that a plugin source without a pin points at now."""
+    ref = source.ref or "HEAD"
+    names = (
+        [ref]
+        if ref == "HEAD" or ref.startswith("refs/")
+        else [f"refs/heads/{ref}", f"refs/tags/{ref}"]
+    )
+    patterns = [*names, *(f"{name}^{{}}" for name in names)]
+    failure = f"Cannot read the current commit of {identity} from its publisher."
+    try:
+        result = subprocess.run(
+            ["git", "ls-remote", "--", str(source.location), *patterns],
+            env={**without_git_location(environment), "GIT_TERMINAL_PROMPT": "0"},
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=90,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise TreeError(failure) from error
+    if result.returncode:
+        raise TreeError(f"{failure} {result.stderr.strip()}")
+    found = dict(line.split("\t")[::-1] for line in result.stdout.splitlines())
+    for name in names:
+        # An annotated tag lists its commit under the peeled name.
+        if commit := found.get(f"{name}^{{}}") or found.get(name):
+            return commit
+    raise TreeError(f"{failure} It has no ref {ref}.")
 
 
 def published_tree(
@@ -51,10 +87,15 @@ def published_tree(
                     f"{proof}^{{commit}}",
                 ],
                 cwd=store,
-                env={**environment, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""},
+                env={
+                    **without_git_location(environment),
+                    "GIT_NO_LAZY_FETCH": "1",
+                    "GIT_ALLOW_PROTOCOL": "",
+                },
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
+                errors="replace",
                 check=False,
             )
             if target.returncode or target.stdout.strip() != revision:
@@ -93,7 +134,10 @@ def published_tree(
             result = subprocess.run(
                 ["git", "-c", "core.longpaths=true", "--no-replace-objects", *args],
                 cwd=store,
-                env={**environment, "GIT_TERMINAL_PROMPT": "0"},
+                env={
+                    **without_git_location(environment),
+                    "GIT_TERMINAL_PROMPT": "0",
+                },
                 capture_output=True,
                 check=False,
                 timeout=90,

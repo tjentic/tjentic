@@ -6,11 +6,15 @@ import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
+from fake_install import Rig, posix
 
+from tjentic import standards
 from tjentic.cli import main
+from tjentic.hosts.codex.plugins import launch_options
 from tjentic.workflows import runner
 from tjentic.workflows.runner import bind_worktree
 from tjentic.workflows.store import database
@@ -338,6 +342,50 @@ def test_previously_managed_codex_requires_the_native_writer_to_be_released(
 @pytest.mark.parametrize(
     ("command", "resume"), [("codex", False), ("codex", True), ("recover", True)]
 )
+def test_every_codex_process_loads_the_current_selection_in_a_stale_branch(
+    command: str,
+    resume: bool,
+    session_id: str,
+    stale_branch: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    profile = {"CODEX_HOME": str(tmp_path / "codex-profile")}
+    monkeypatch.setenv("CODEX_HOME", profile["CODEX_HOME"])
+    monkeypatch.setattr(standards, "verify", MagicMock())
+    scenario = tmp_path / "stale.json"
+    scenario.write_text(
+        json.dumps({"pages": [[thread(session_id, stale_branch)]]}), encoding="utf-8"
+    )
+    monkeypatch.chdir(tmp_path if resume else stale_branch)
+    assert (
+        main(
+            [command, *(["--resume", session_id] if resume else [])],
+            codex_command=[sys.executable, str(FAKE), str(scenario)],
+        )
+        == 0
+    )
+    selection = launch_options(stale_branch, profile)
+    assert any("rust@tjentic" in option for option in selection)
+    terminal = next(row["argv"] for row in messages(scenario) if "argv" in row)
+    assert isinstance(terminal, list)
+    assert " ".join(selection) in " ".join(terminal)
+    servers = [
+        json.loads(line)
+        for line in scenario.with_suffix(".servers").read_text("utf-8").splitlines()
+    ]
+    # A resume ends with the server that takes the writer; the listener's earlier
+    # servers only read saved sessions, as does the one that records a new thread.
+    if resume:
+        assert servers[-1] == ["app-server", *selection]
+    else:
+        assert servers == [["app-server", *selection], ["app-server"]]
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.parametrize(
+    ("command", "resume"), [("codex", False), ("codex", True), ("recover", True)]
+)
 def test_native_launch_checks_its_checkout_before_acquiring_a_writer(
     session_id: str,
     command: str,
@@ -389,6 +437,23 @@ def test_failed_recovery_never_launches_a_session(tmp_path: Path, case: str) -> 
     assert result.returncode == 1
     assert result.stderr.startswith("tj: ")
     assert "argv" not in messages(scenario)[-1]
+
+
+@pytest.mark.parametrize(
+    "variable", ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"]
+)
+def test_tj_forgets_an_inherited_git_location(
+    variable: str,
+    editorial: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(variable, str(tmp_path / "another-repository"))
+    monkeypatch.chdir(editorial)
+    assert main(["plugins", "update", "--dry-run", "--host", "claude"]) == 0
+    # A command or client that tj starts inherits its environment.
+    probe = "import os, sys; sys.exit(sys.argv[1] in os.environ)"
+    subprocess.run([sys.executable, "-c", probe, variable], check=True)
 
 
 def test_invalid_uuid_is_refused_before_contacting_codex() -> None:
@@ -480,8 +545,10 @@ def test_workflow_uses_the_available_lane_configuration(
         state: Path,
         config: Path,
         *,
+        caller: str | None,
         environment: Mapping[str, str],
     ) -> int:
+        assert caller is None
         assert environment["XDG_CONFIG_HOME"] == str(tmp_path)
         seen.append(config)
         return 0
@@ -520,7 +587,16 @@ def test_launcher_finds_its_own_provider(
     [
         (["watch", "--once"], "inside a managed native session"),
         (
-            ["handoff", "inspect", "--lane", "L4", "--reason", "Specific scope."],
+            [
+                "handoff",
+                "inspect",
+                "--title",
+                "Inspect",
+                "--lane",
+                "L4",
+                "--reason",
+                "Specific scope.",
+            ],
             "--host",
         ),
     ],
@@ -557,9 +633,9 @@ REFUSAL = (
     "arguments",
     [
         ["handoff", "inspect"],
-        ["handoff", "inspect", "--lane", "L4"],
+        ["handoff", "inspect", "--title", "Inspect", "--lane", "L4"],
         ["handoff", "inspect", "--reason", "Specific scope."],
-        ["handoff", "inspect", "--lane", "L4", "--reason", "  "],
+        ["handoff", "inspect", "--title", "Inspect", "--lane", "L4", "--reason", "  "],
         ["handoff", "widget", "--next", "Review", "--to", FIRST],
         ["workflow", "run", "widget", "--task", "Fix it", "--check", "true"],
         [
@@ -630,3 +706,95 @@ def test_item_allow_approves_a_server_in_the_users_configuration(
     assert '"https://boards.example/tfs/Contoso"' in settings.read_text(
         encoding="utf-8"
     )
+
+
+LANE = ["--lane", "L4", "--reason", "Specific scope."]
+CHECKING = [
+    ["claude"],
+    ["codex"],
+    ["recover", "--resume", FIRST],
+    ["handoff", "inspect", "--title", "Inspect", *LANE],
+    ["handoff", "--retry", FIRST],
+    [
+        "handoff",
+        "widget",
+        "--title",
+        "Widget",
+        "--next",
+        "Review",
+        "--to",
+        FIRST,
+        *LANE,
+    ],
+    ["workflow", "start", "widget", "--thread", FIRST, "--check", "true"],
+    ["workflow", "run", "widget", "--task", "Fix it", *LANE, "--check", "true"],
+    ["workflow", "resume", "widget"],
+    ["workflow", "hold", "widget", "paused"],
+    ["workflow", "release", "widget"],
+    ["workflow", "retry-check", "widget"],
+    ["plugins", "update", "--host", "claude"],
+]
+UNCHECKED = [
+    ["handoff", "--accept", FIRST],
+    ["handoff", "--cancel", FIRST],
+    ["workflow", "status", "widget"],
+    ["recover", "assistant phrase"],
+    ["sessions", "list"],
+    ["item", "allow", "https://boards.example/tfs/Contoso/"],
+    ["watch"],
+    ["plugins", "check", "--host", "claude"],
+    ["plugins", "update", "--dry-run", "--host", "claude"],
+]
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@posix
+@pytest.mark.parametrize("arguments", [*CHECKING, *UNCHECKED], ids=" ".join)
+def test_session_commands_check_for_updates(
+    arguments: list[str], rig: Rig, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rig.advance()
+    rig.set_uv("fail")
+
+    status = rig.run(*arguments)
+
+    errors = capsys.readouterr().err
+    if arguments in CHECKING:
+        assert status == 1
+        assert "uv exited with status 2" in errors
+        assert len(rig.uv_calls()) == 1
+    else:
+        assert "behind" not in errors
+        assert rig.uv_calls() == []
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_workflow_run_passes_the_session_that_runs_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"):
+        monkeypatch.delenv(name, raising=False)
+    callers: list[tuple[str, str | None]] = []
+
+    async def capture_caller(
+        args: argparse.Namespace,
+        codex_command: Callable[[], Sequence[str]],
+        state: Path,
+        config: Path,
+        *,
+        caller: str | None,
+        environment: Mapping[str, str],
+    ) -> int:
+        callers.append((args.operation, caller))
+        return 0
+
+    monkeypatch.setattr(runner, "workflow", capture_caller)
+    run = ["workflow", "run", "item", "--task", "Do it", "--lane", "L1"]
+    run += ["--reason", "Consequential.", "--check", "true"]
+    assert main(run) == 0
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", FIRST)
+    assert main(run) == 0
+    # Other operations read no session markers, even contradictory ones.
+    monkeypatch.setenv("CODEX_THREAD_ID", SECOND)
+    assert main(["workflow", "status", "item"]) == 0
+    assert callers == [("run", None), ("run", FIRST), ("status", None)]

@@ -2,19 +2,39 @@
 
 ## Install TJentic
 
-Install uv, Python 3.12 or newer, and the native CLI you intend to use (`claude` or `codex`). Run the following from the TJentic checkout. Source builds compile the bundled Rust listener and require Cargo and a C compiler.
+Install uv, Git, Python 3.12 or newer, and the native CLI you intend to use (`claude` or `codex`). The install builds the bundled Rust listener, so it also needs Cargo and a C compiler.
 
 ```sh
-uv tool install .
+uv tool install git+https://github.com/tjentic/tjentic.git@main
 ```
 
-A prebuilt wheel includes the listener. To try the command directly from the checkout, run `uv run --locked tj --help`.
+This install follows `main` and keeps itself current, as [Keep TJentic current](#keep-tjentic-current) says. An install from a folder (`uv tool install .`) or from a wheel isn't kept current. To try the command directly from a checkout, run `uv run --locked tj --help`.
 
 ## Open a session
 
 From your project directory, run `tj claude` for Claude Code or `tj codex` for Codex. The launcher uses that host's executable on your PATH, account and settings. If your project selects contributor plugins, install and check them for the host you plan to use. [Set up contributor plugins](../project-standards/README.md)
 
 To resume a **known session ID**, run `tj claude --resume SESSION_UUID` or `tj codex --resume SESSION_UUID` from any directory. Replace `SESSION_UUID` with the conversation's UUID. TJ opens it in the directory its host recorded, with TJ's workflow tools and the project's selected standards.
+
+## Keep TJentic current
+
+Before a command that starts a session or writes plugin settings, `tj` compares the commit it was built from with the commit its branch names now, using `git ls-remote` at the URL it was installed from. The commands are `tj claude`, `tj codex`, `tj recover --resume`, `tj handoff` with a task, `--retry` or `--to`, `tj workflow` apart from `status`, and `tj plugins update` apart from `--dry-run`. Other commands never check.
+
+If the build is behind, `tj` copies the workflow database, has uv rebuild it from the branch, and replaces itself with the new build, which starts the session in the same terminal. A build takes about 30 seconds when only TJ's code changed and up to 3 minutes the first time. uv's build folders live under `~/.cache/tjentic` (`$XDG_CACHE_HOME/tjentic`), and clearing them costs one cold build. Press Ctrl-C to stop an update; nothing starts, and the next command tries again. A PR listener still running the old build hands over to the new one.
+
+The copy is `workflows.sqlite3.<time>.<commit>.bak` beside the database, named for the build that wrote the data. `tj` keeps the three newest. A copy that fails stops the update.
+
+`tj` starts nothing, and says why and what to do, when it can't check or update: the network is down, the branch is gone, `uv` or `git` isn't on PATH, the build failed, uv changed nothing, or a uv tool didn't install it. On Windows it refuses a build that is behind and prints the command to run once every `tj` and `tj-listener` is closed. At a plain shell the message adds that `claude` and `codex` still run on their own. Inside a Claude or Codex session it tells the agent to report the refusal instead.
+
+Some builds start with a one-line notice, because none follows a branch: an install from a folder or wheel, one with no install record, and one pinned to a commit. A checkout run in place, such as `uv run tj`, starts as it is.
+
+To roll back, close every `tj` tab, stop the PR listener with `pkill -f 'tj-liste[n]er.*serve'`, and install the earlier build pinned to its commit:
+
+```sh
+uv tool install --force 'git+https://github.com/tjentic/tjentic.git@COMMIT'
+```
+
+Delete `workflows.sqlite3-journal` if it exists, then copy the newest `.bak` for that commit over `workflows.sqlite3`. Anything written after the copy is lost. A pinned build isn't updated: install from `@main` to follow the branch again.
 
 ## Find a past conversation
 
@@ -55,15 +75,6 @@ tj sessions items
 
 An item is a GitHub or Azure Boards URL, any other absolute URL, or `provider:scope:id`. A bare `42` is refused because a repository's Git remote does not decide its tracker.
 
-## Move TJ Agents sessions into TJ
+## When the session database is replaced
 
-TJ keeps sessions, tracker links, managed launches and worktree claims in its workflow database. The first run of this version upgrades that database and keeps a copy of the previous one beside it as `workflows.sqlite3.vN.bak`, where N is the previous schema version (including 0 for the original workflow schema). To return to the previous TJ build, install it and restore that copy.
-
-To bring over TJ Agents' Agent Store records, preview the import, then run it once:
-
-```sh
-tj sessions import --from ~/.local/share/agent-store/agent-store.db --dry-run
-tj sessions import --from ~/.local/share/agent-store/agent-store.db
-```
-
-The import reads Agent Store 0.2 and 0.6 databases without changing them. The preview leaves TJ's own database untouched. The import copies the workflow database first and reports where. Records TJ already has are kept. If any record cannot be represented, nothing is imported and the message names the row. Running it again adds nothing.
+TJ keeps sessions, tracker links, managed launches and worktree claims in its workflow database. TJ never upgrades that database. The first run of a build with a new schema copies the old database beside it as `workflows.sqlite3.vN.bak`, where N is the old schema version, and starts a new, empty one. Your conversations stay in Claude's and Codex's own history, so `tj recover` still finds them. Tracker links, worktree claims, pull-request waits, reports, undelivered messages, workflow items and handoffs stay only in the copy. The one exception is a database that holds only the tables TJ's Python side creates first: TJ copies it the same way but builds its own tables beside them, so its workflow items and handoffs stay and the rest start empty. To return to the previous TJ build, install it and restore that copy.

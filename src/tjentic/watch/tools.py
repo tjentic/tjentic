@@ -1,11 +1,13 @@
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from uuid import UUID
 
 from tjentic import tracker
 from tjentic.errors import TjenticError
+from tjentic.git_environment import forget_git_location
 from tjentic.hosts.host import Host
 from tjentic.watch.native import Watch
 
@@ -97,6 +99,7 @@ def response(
 
 
 def main() -> None:
+    forget_git_location(os.environ)
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", type=Host, required=True)
     parser.add_argument("--state", type=Path, required=True)

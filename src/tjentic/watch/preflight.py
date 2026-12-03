@@ -12,7 +12,10 @@ from uuid import UUID
 
 from tjentic import standards
 from tjentic.errors import TjenticError
+from tjentic.git_environment import forget_git_location
+from tjentic.hosts.codex import plugins as codex
 from tjentic.hosts.host import Host
+from tjentic.plugins.worktree import session_selection
 from tjentic.sessions.codex import Session, connect
 from tjentic.workflows import store
 from tjentic.workflows.checks import verify_tree, worktree
@@ -29,17 +32,25 @@ async def verify(
     with closing(sqlite3.connect(database, uri=True)) as db:
         db.row_factory = sqlite3.Row
         root = verify_tree(db, store.item(db, item_key))
-    async with connect(command, directory=root, environment=environment) as codex:
-        session = Session.from_thread(await codex.read(owner))
+    async with connect(command, environment=environment) as server:
+        session = Session.from_thread(await server.read(owner))
     directory = session.directory.resolve(strict=True)
     if not directory.is_dir() or worktree(directory) != root:
         raise TjenticError(
             "The Codex thread does not belong to the registered worktree."
         )
     standards.verify(Host.CODEX, directory, environment)
+    selection = session_selection(directory, codex.settings, environment)
+    if edits := selection.checkout_edits:
+        # The wake resumes in Codex's shared daemon, which TJ passes no selection.
+        raise TjenticError(
+            f"A Codex wake loads only what {directory} itself sets. To receive it, "
+            f"change that checkout's plugin settings: {'; '.join(edits)}."
+        )
 
 
 def main() -> int:
+    forget_git_location(os.environ)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("state", type=Path)
     parser.add_argument("item_key")

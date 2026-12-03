@@ -151,7 +151,7 @@ fn failure(output: &Output) -> String {
 fn unresolved_request(error: &str) -> &str {
     error
         .split_whitespace()
-        .find(|word| tj_listener::Uuid::parse_str(word).is_ok())
+        .find(|word| uuid::Uuid::parse_str(word).is_ok())
         .expect("the error names the request to resolve")
 }
 

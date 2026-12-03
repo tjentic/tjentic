@@ -147,3 +147,32 @@ def test_a_ruleset_changed_since_the_rollout_is_restored_only_when_forced(
     require_review.restore(saved, dry_run=False, force=True)
 
     assert len(puts) == 1
+
+
+def test_a_restore_goes_on_past_a_changed_ruleset_and_fails_at_the_end(
+    monkeypatch: pytest.MonkeyPatch,
+    puts: list[dict[str, Any]],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    folder = tmp_path / "tjentic" / "rulesets"
+    folder.mkdir(parents=True)
+    saved = ruleset(["Renovate automerge"], [])
+    for name in ("a", "b"):
+        (folder / f"{name}.json").write_text(json.dumps(saved), encoding="utf-8")
+    kept = require_review.with_review(saved)
+    changed = {**kept, "rules": [*kept["rules"], {"type": "deletion"}]}
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setattr(
+        require_review,
+        "api",
+        lambda path: changed if "/a/" in path else kept,
+    )
+    monkeypatch.setattr("sys.argv", ["require_review.py", "--restore"])
+
+    assert require_review.main() == 1
+
+    assert len(puts) == 1
+    assert (folder / "a.json").exists()
+    assert not (folder / "b.json").exists()
+    assert "a: not restored" in capsys.readouterr().err

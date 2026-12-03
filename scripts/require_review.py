@@ -130,7 +130,8 @@ def restore(saved: Path, *, dry_run: bool, force: bool) -> None:
     if writable(current) != with_review(ruleset) and not force:
         raise SystemExit(
             f"{repository}: its ruleset changed after the rollout, so restoring "
-            "would undo that change. Check it, then use --force to restore anyway."
+            "would undo that change. Check it, then use --force REPOSITORY to "
+            "restore this one anyway."
         )
     if dry_run:
         print(f"{repository}: would restore ruleset {ruleset['id']}")
@@ -148,17 +149,29 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="write nothing")
     parser.add_argument(
         "--force",
-        action="store_true",
-        help="restore a ruleset changed since the rollout",
+        nargs="+",
+        default=[],
+        metavar="REPOSITORY",
+        help="restore these repositories' rulesets although they changed since the rollout",
     )
     arguments = parser.parse_args()
     cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
     folder = cache / "tjentic" / "rulesets"
     if arguments.restore:
-        # Every save, whatever became of its repository, so none is skipped unseen.
+        # Every save, whatever became of its repository, so none is skipped unseen. A
+        # refusal or a failure for one repository leaves the others to go on.
+        failed = 0
         for saved in sorted(folder.glob("*.json")):
-            restore(saved, dry_run=arguments.dry_run, force=arguments.force)
-        return 0
+            try:
+                restore(
+                    saved,
+                    dry_run=arguments.dry_run,
+                    force=saved.stem in arguments.force,
+                )
+            except (SystemExit, subprocess.CalledProcessError) as error:
+                print(f"{saved.stem}: not restored: {error}", file=sys.stderr)
+                failed += 1
+        return 1 if failed else 0
     for repository in public_repositories():
         require(
             repository["name"], repository["branch"], folder, dry_run=arguments.dry_run

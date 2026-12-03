@@ -2,6 +2,7 @@
 
 /// The comment a review posts.
 mod comment;
+pub mod filing;
 
 use std::{error::Error, fs, path::Path, sync::atomic::AtomicBool};
 
@@ -15,6 +16,7 @@ use super::api::{RequestError, api, read_in};
 use crate::{
     domain::{
         forge::{Oid, PullRef, Repository},
+        item::ports::{Requests, Tracker},
         review::{
             Candidate, Report, Reviewer,
             ports::{Forge, ForgeError},
@@ -160,6 +162,16 @@ impl Pull {
         self
     }
 
+    /// Where the review files its findings outside the change: `tracker`, recording each
+    /// request in `requests` so a retry never files it twice.
+    pub fn filing<R: Requests>(
+        &self,
+        tracker: Box<dyn Tracker>,
+        requests: R,
+    ) -> filing::Filing<'_, R> {
+        filing::Filing::new(self, tracker, requests)
+    }
+
     /// Read the pull request `named` from GitHub, refusing one of another repository than
     /// the one the clone at `clone` belongs to, after any rename.
     pub fn read(named: &Named, clone: &Path, interrupted: &AtomicBool) -> Result<Self, ReadError> {
@@ -201,6 +213,11 @@ impl Pull {
             });
         }
         Ok(pull)
+    }
+
+    /// The repository it belongs to.
+    pub fn repository(&self) -> &Repository {
+        &self.repository
     }
 
     /// The commit its base branch is at.

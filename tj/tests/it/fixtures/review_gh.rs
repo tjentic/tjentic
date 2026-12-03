@@ -4,8 +4,8 @@
 //! head on three lines, and optionally a fourth, the stale `base.sha` the pull request reports;
 //! `base-branch`, the base branch's name, `main` if absent, and `base-branch-path`, how its
 //! reference's API path must spell it; and `refuse-comments`, which makes GitHub refuse each
-//! comment. Each comment and
-//! status is appended to `log` there as one JSON line.
+//! comment, and `refuse-issues`, which makes it refuse each new issue. Each comment, status and
+//! new issue is appended to `log` there as one JSON line.
 
 use std::{
     env, fs,
@@ -51,9 +51,17 @@ fn main() {
     let folder = env::var_os("FAKE_GH").expect("FAKE_GH names the scenario");
     let folder = Path::new(&folder);
     let args: Vec<String> = env::args().skip(1).collect();
-    let [api, include, hostname, host, path, fields @ ..] = args.as_slice() else {
+    let [api, include, hostname, host, rest @ ..] = args.as_slice() else {
         eprintln!("unexpected gh call: {args:?}");
         process::exit(2);
+    };
+    let (method, path, fields) = match rest {
+        [flag, method, path, fields @ ..] if flag == "--method" => (method.as_str(), path, fields),
+        [path, fields @ ..] => ("", path, fields),
+        [] => {
+            eprintln!("unexpected gh call: {args:?}");
+            process::exit(2);
+        }
     };
     assert_eq!(
         [api, include, hostname, host].map(String::as_str),
@@ -112,6 +120,25 @@ fn main() {
         reply(
             "201 Created",
             &format!("{{\"html_url\":{}}}", quote(&format!("{url}#comment-{count}"))),
+        );
+    }
+    if method == "POST" && path.ends_with("/issues") {
+        assert_eq!(fields, ["--input", "-"]);
+        let mut body = String::new();
+        std::io::stdin().read_to_string(&mut body).unwrap();
+        if folder.join("refuse-issues").exists() {
+            reply("410 Gone", "{\"message\":\"Issues are disabled\"}");
+        }
+        let number = log(folder, &format!("{{\"issue\":{body}}}"));
+        let repository = path
+            .strip_prefix("repos/")
+            .and_then(|rest| rest.strip_suffix("/issues"))
+            .unwrap();
+        reply(
+            "201 Created",
+            &format!(
+                "{{\"number\":{number},\"id\":{number},\"html_url\":\"https://github.com/{repository}/issues/{number}\",\"title\":\"t\",\"body\":null,\"created_at\":\"2026-12-03T00:00:00Z\",\"pull_request\":null}}"
+            ),
         );
     }
     if let Some(commit) = path.split("/statuses/").nth(1) {

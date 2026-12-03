@@ -2,8 +2,8 @@ use display_full_error::DisplayFullErrorExt;
 use thiserror::Error;
 
 use super::{
-    Brief, Candidate, Change, Outcome, Report, Reviewer, Standards, Status,
-    ports::{Checkout, Forge, ForgeError, Passes, Unfinished},
+    Brief, Candidate, Change, Outcome, Report, Standards, Status,
+    ports::{Backlog, Checkout, Forge, ForgeError, Passes, Unfinished},
 };
 
 /// The review's result could not be put on the pull request.
@@ -30,7 +30,8 @@ pub struct Concluded {
 }
 
 /// Review `candidate`: set `pending`, run the built-in pass and the second pass in the
-/// checkout, checking it after each, then post the comment and the final status.
+/// checkout, checking it after each, file the findings outside the change in `backlog`, then
+/// post the comment and the final status.
 ///
 /// A pass that gives no result TJ can trust ends the review with `error`, reported like a
 /// verdict. A failure to report leaves no `pending` behind if GitHub accepts one more status.
@@ -38,17 +39,18 @@ pub fn review(
     forge: &impl Forge,
     passes: &impl Passes,
     checkout: &impl Checkout,
+    backlog: &impl Backlog,
     candidate: &Candidate,
     change: &Change,
-    reviewer: &Reviewer,
     standards: &Standards,
 ) -> Result<Concluded, ReviewError> {
+    let reviewer = passes.reviewer();
     if let Err(error) = forge.start(candidate, reviewer) {
         // `pending` may have reached GitHub before the reply was lost.
         let _ = forge.abandon(candidate, &error.to_string_full());
         return Err(ReviewError::Start(error));
     }
-    let passed = run(passes, checkout, candidate, change, standards);
+    let passed = run(passes, checkout, backlog, candidate, change, standards);
     let outcome = match &passed {
         Ok((native, findings)) => Outcome::Reviewed { findings, native },
         Err(error) => Outcome::Incomplete(error),
@@ -68,10 +70,12 @@ pub fn review(
     }
 }
 
-/// Both passes, with the checkout checked after each.
+/// Both passes, with the checkout checked after each, and the findings outside the change
+/// filed once the reviewer has read all of it.
 fn run(
     passes: &impl Passes,
     checkout: &impl Checkout,
+    backlog: &impl Backlog,
     candidate: &Candidate,
     change: &Change,
     standards: &Standards,
@@ -79,12 +83,18 @@ fn run(
     let native = passes.native(candidate).map_err(Unfinished::Pass)?;
     checkout.require_unchanged().map_err(Unfinished::Checkout)?;
     let brief = Brief::new(candidate, change, &native, standards).to_string();
-    let findings = passes
+    let mut findings = passes
         .judge(&brief)
         .map_err(Unfinished::Pass)?
         .read_in_full(change.held())
         .also_unread(change.unrendered());
     checkout.require_unchanged().map_err(Unfinished::Checkout)?;
+    // A review that didn't read the whole change ends in error, so it files nothing.
+    if findings.unread().is_empty() {
+        findings
+            .file(|finding| backlog.file(candidate, finding))
+            .map_err(Unfinished::File)?;
+    }
     Ok((native, findings))
 }
 
@@ -93,12 +103,12 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
-    use crate::domain::review::ports::{CheckoutError, PassError};
+    use crate::domain::review::ports::{CheckoutError, FileError, PassError};
     use crate::domain::{
         client::{Client, Effort},
         forge::Oid,
         lane::Lane,
-        review::{Finding, Findings, Kind, Location, Severity},
+        review::{Filed, Finding, Findings, Kind, Location, Reviewer, Scope, Severity},
         standards::Conventions,
     };
 
@@ -133,9 +143,29 @@ mod tests {
     struct Told {
         interrupted: bool,
         findings: Vec<Finding>,
+        reviewer: Reviewer,
+    }
+
+    impl Told {
+        fn new(interrupted: bool, findings: Vec<Finding>) -> Self {
+            Self {
+                interrupted,
+                findings,
+                reviewer: Reviewer::new(
+                    Client::Claude,
+                    Lane::L4,
+                    "sonnet".to_owned(),
+                    Effort::new("high".to_owned()).unwrap(),
+                ),
+            }
+        }
     }
 
     impl Passes for Told {
+        fn reviewer(&self) -> &Reviewer {
+            &self.reviewer
+        }
+
         fn native(&self, _: &Candidate) -> Result<String, PassError> {
             if self.interrupted {
                 Err(PassError::Interrupted)
@@ -168,17 +198,40 @@ mod tests {
         }
     }
 
-    fn defect() -> Finding {
+    /// A tracker that files each finding as the next number, or refuses.
+    #[derive(Default)]
+    struct Numbered {
+        filed: RefCell<Vec<String>>,
+        refuse: bool,
+    }
+
+    impl Backlog for Numbered {
+        fn file(&self, _: &Candidate, finding: &Finding) -> Result<Filed, FileError> {
+            if self.refuse {
+                return Err(FileError("HTTP 410".into()));
+            }
+            let mut filed = self.filed.borrow_mut();
+            filed.push(finding.summary().to_owned());
+            Ok(Filed::new(format!("#{}", filed.len()), None))
+        }
+    }
+
+    fn finding(severity: Severity, scope: Scope, exposes: bool) -> Finding {
         Finding::new(
             Location::new("a.rs".to_owned(), None).unwrap(),
             Kind::Defect,
-            Severity::High,
+            severity,
             None,
-            "wrong".to_owned(),
+            format!("{severity} {scope:?}"),
             "breaks".to_owned(),
             Some(0),
         )
         .unwrap()
+        .reaching(scope, exposes)
+    }
+
+    fn defect() -> Finding {
+        finding(Severity::High, Scope::Change, false)
     }
 
     fn reviewed(
@@ -186,14 +239,17 @@ mod tests {
         passes: &Told,
         changed_after: u32,
     ) -> Result<Concluded, ReviewError> {
+        filed_in(&Numbered::default(), forge, passes, changed_after)
+    }
+
+    fn filed_in(
+        backlog: &Numbered,
+        forge: &Recorded,
+        passes: &Told,
+        changed_after: u32,
+    ) -> Result<Concluded, ReviewError> {
         let oid = |c: char| Oid::parse(&c.to_string().repeat(40)).unwrap();
         let candidate = Candidate::new(oid('a'), oid('b'));
-        let reviewer = Reviewer::new(
-            Client::Claude,
-            Lane::L4,
-            "sonnet".to_owned(),
-            Effort::new("high".to_owned()).unwrap(),
-        );
         let standards = Standards::new(Vec::new(), Conventions::new([]), None);
         let tree = Tree {
             checks: RefCell::new(0),
@@ -201,17 +257,14 @@ mod tests {
         };
         let change = Change::new(vec!["a.rs".to_owned()]);
         review(
-            forge, passes, &tree, &candidate, &change, &reviewer, &standards,
+            forge, passes, &tree, backlog, &candidate, &change, &standards,
         )
     }
 
     #[test]
     fn a_defect_moves_pending_to_failure() {
         let forge = Recorded::default();
-        let passes = Told {
-            interrupted: false,
-            findings: vec![defect()],
-        };
+        let passes = Told::new(false, vec![defect()]);
         let concluded = reviewed(&forge, &passes, 2).unwrap();
         assert_eq!(concluded.status, Status::Failure);
         assert_eq!(*forge.calls.borrow(), ["pending", "failure"]);
@@ -220,10 +273,7 @@ mod tests {
     #[test]
     fn a_failed_pass_is_reported_as_error() {
         let forge = Recorded::default();
-        let passes = Told {
-            interrupted: true,
-            findings: Vec::new(),
-        };
+        let passes = Told::new(true, Vec::new());
         let concluded = reviewed(&forge, &passes, 2).unwrap();
         assert_eq!(concluded.status, Status::Error);
         assert_eq!(*forge.calls.borrow(), ["pending", "error"]);
@@ -233,10 +283,7 @@ mod tests {
     fn a_pass_that_changed_the_checkout_is_reported_as_error() {
         for changed_after in [0, 1] {
             let forge = Recorded::default();
-            let passes = Told {
-                interrupted: false,
-                findings: Vec::new(),
-            };
+            let passes = Told::new(false, Vec::new());
             let concluded = reviewed(&forge, &passes, changed_after).unwrap();
             assert_eq!(concluded.status, Status::Error, "{changed_after}");
             assert!(concluded.verdict.contains("changed the checkout"));
@@ -249,14 +296,64 @@ mod tests {
             refuse_finish: true,
             ..Recorded::default()
         };
-        let passes = Told {
-            interrupted: false,
-            findings: Vec::new(),
-        };
+        let passes = Told::new(false, Vec::new());
         let error = reviewed(&forge, &passes, 2).unwrap_err();
         assert!(matches!(error, ReviewError::Finish(_)));
         let calls = forge.calls.borrow();
         assert_eq!(calls[0], "pending");
         assert!(calls[1].starts_with("error: GitHub could not post the comment"));
+    }
+
+    #[test]
+    fn only_a_serious_finding_blocks_and_one_outside_the_change_is_filed() {
+        let backlog = Numbered::default();
+        let forge = Recorded::default();
+        let passes = Told::new(
+            false,
+            vec![
+                finding(Severity::Medium, Scope::Change, false),
+                finding(Severity::Low, Scope::Outside, false),
+            ],
+        );
+        let concluded = filed_in(&backlog, &forge, &passes, 2).unwrap();
+        assert_eq!(concluded.status, Status::Success);
+        assert_eq!(
+            concluded.verdict,
+            "No blocking findings in aaaaaaa..bbbbbbb: 1 to fix in this PR, 1 filed"
+        );
+        assert_eq!(*backlog.filed.borrow(), ["LOW Outside"]);
+    }
+
+    #[test]
+    fn a_serious_or_exposing_finding_blocks_and_is_never_filed() {
+        for blocking in [
+            finding(Severity::Critical, Scope::Outside, false),
+            finding(Severity::High, Scope::Outside, false),
+            finding(Severity::Low, Scope::Outside, true),
+        ] {
+            let backlog = Numbered::default();
+            let forge = Recorded::default();
+            let passes = Told::new(false, vec![blocking.clone()]);
+            let concluded = filed_in(&backlog, &forge, &passes, 2).unwrap();
+            assert_eq!(concluded.status, Status::Failure, "{blocking:?}");
+            assert!(backlog.filed.borrow().is_empty(), "{blocking:?}");
+        }
+    }
+
+    #[test]
+    fn a_finding_that_cannot_be_filed_ends_in_error() {
+        let backlog = Numbered {
+            refuse: true,
+            ..Numbered::default()
+        };
+        let forge = Recorded::default();
+        let passes = Told::new(false, vec![finding(Severity::Low, Scope::Outside, false)]);
+        let concluded = filed_in(&backlog, &forge, &passes, 2).unwrap();
+        assert_eq!(concluded.status, Status::Error);
+        assert!(
+            concluded.verdict.contains("could not file"),
+            "{}",
+            concluded.verdict
+        );
     }
 }

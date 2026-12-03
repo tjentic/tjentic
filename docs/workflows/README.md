@@ -160,9 +160,14 @@ TJ posts one comment naming the head and the range, then sets the head's `review
 | Status | When | `tj review` exits |
 | --- | --- | --- |
 | `pending` | The passes are running | |
-| `success` | No finding is a defect or a standards violation | 0 |
-| `failure` | At least one is | 1 |
-| `error` | A pass crashed, ran past 30 minutes, was stopped, returned output TJ can't read, couldn't read all of the change (a binary file over 256 KiB counts as unread), or wrote to the checkout, or GitHub refused the comment | 2 |
+| `success` | No finding is serious | 0 |
+| `failure` | At least one is: a defect or standards finding rated `CRITICAL` or `HIGH`, or any finding that could expose a secret, credential or private file | 1 |
+| `error` | A pass crashed, ran past 30 minutes, was stopped, returned output TJ can't read, couldn't read all of the change (a binary file over 256 KiB counts as unread), or wrote to the checkout, or a finding couldn't be filed, or GitHub refused the comment | 2 |
+
+A `MEDIUM` or `LOW` finding doesn't fail the review. The comment marks each one:
+
+- **Fix in this PR**: the pull request's own change brings it or makes it worse. Fix it before merging; the next `tj review` at the new head confirms the fix.
+- **Filed as** an issue: it was there before and the change doesn't worsen it. TJ files it before posting the comment, in the tracker your clone's `.tjentic/tracker.toml` selects, as `tj item create` would, or in the pull request's own repository when the clone selects none.
 
 `tj review` also exits 2 when it stops before setting a status, for example when `gh` isn't signed in or the head moved, so exit 1 always means a finding blocks the merge. Ctrl-C, closing the terminal or a `SIGTERM` stops the passes and sets `error`.
 

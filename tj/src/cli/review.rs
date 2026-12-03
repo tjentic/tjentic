@@ -4,7 +4,7 @@
 use std::{
     fs,
     io::Write,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitCode,
     sync::{
         Arc,
@@ -16,19 +16,25 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use clap::Args;
 use tj_listener::{
+    azure::{self, servers::Approvals},
     config,
     domain::{
         client::Client,
+        item::ports::Tracker,
         lane::Lane,
         plugin::{Name, Pin, Revision},
-        review::{Procedure, Reviewer, Skill, Standards, Status, service},
+        review::{Procedure, Skill, Standards, Status, service},
         standards::Conventions,
     },
     escape::StrExt,
-    github::pull::{Named, Pull},
+    github::{
+        issues::Issues,
+        pull::{Named, Pull},
+    },
     headless::{Pass, claude::Claude},
     project,
     revisions::Tree,
+    sqlite::Store,
     worktree::{Detached, Worktree},
 };
 
@@ -50,6 +56,10 @@ pub(super) struct Review {
     /// How many seconds each pass may run
     #[arg(long, hide = true, default_value_t = 30 * 60)]
     pass_seconds: u64,
+    /// TJ's configuration folder, holding the approved Azure DevOps servers in `azure.toml`
+    /// for filing findings outside the change (`tj` passes it).
+    #[arg(long)]
+    config: PathBuf,
 }
 
 /// `name=commit=folder`: a plugin revision and where its tree is.
@@ -66,8 +76,8 @@ fn parse_tree(text: &str) -> Result<Tree> {
 impl Review {
     /// Reviews the pull request. Anything that stops the review exits 2, as a review that
     /// didn't finish does, so 1 always means a finding blocks the merge.
-    pub(super) fn run(&self) -> ExitCode {
-        self.review().unwrap_or_else(|error| {
+    pub(super) fn run(&self, state: Option<&Path>, credential: azure::Credential) -> ExitCode {
+        self.review(state, credential).unwrap_or_else(|error| {
             // A failed write is ignored, because nothing is left to report it to.
             let _ = writeln!(
                 std::io::stderr().lock(),
@@ -78,7 +88,7 @@ impl Review {
         })
     }
 
-    fn review(&self) -> Result<ExitCode> {
+    fn review(&self, state: Option<&Path>, credential: azure::Credential) -> Result<ExitCode> {
         if self.host == Client::Codex {
             bail!(
                 "tj review can't review with Codex yet: its read-only sandbox can read every file \
@@ -94,6 +104,10 @@ impl Review {
             .with_context(|| format!("{} is not in a Git clone", directory.display()))?;
         let named = Named::parse(&self.pull_request)?;
         let pull = Pull::read(&named, clone.root(), &interrupted)?;
+        // Where findings outside the change go, chosen before `pending` so a selection TJ
+        // can't use stops the review before it starts.
+        let tracker = self.backlog(clone.root(), &pull, credential)?;
+        let requests = Store::open(state.context("--state is required for tj review")?)?;
         let scratch = scratch()?;
         let (candidate, checkout) = Detached::fetch(
             &pull.clone_url(),
@@ -141,11 +155,15 @@ impl Review {
             Duration::from_secs(self.pass_seconds),
             interrupted,
         );
-        let model = setting.family().to_string();
-        let reviewer = Reviewer::new(self.host, LANE, model.clone(), setting.effort().clone());
-        let passes = Claude::new(pass, model, setting.effort().clone(), LANE)?;
+        let passes = Claude::new(
+            pass,
+            setting.family().to_string(),
+            setting.effort().clone(),
+            LANE,
+        )?;
+        let backlog = pull.filing(tracker, requests);
         let concluded = service::review(
-            &pull, &passes, &checkout, &candidate, &change, &reviewer, &standards,
+            &pull, &passes, &checkout, &backlog, &candidate, &change, &standards,
         )?;
         // The checkout goes before its folder.
         drop(checkout);
@@ -158,6 +176,30 @@ impl Review {
             concluded.comment.for_terminal()
         );
         Ok(ExitCode::from(concluded.status.exit_code()))
+    }
+
+    /// The tracker the clone at `root` selects, as `tj item create` there would use it, or
+    /// `pull`'s own repository when it selects none.
+    fn backlog(
+        &self,
+        root: &Path,
+        pull: &Pull,
+        credential: azure::Credential,
+    ) -> Result<Box<dyn Tracker>> {
+        match project::Destination::select(root, None) {
+            Ok(destination) => super::items::adapter(
+                destination.tracker,
+                credential,
+                &Approvals::new(&self.config),
+            ),
+            Err(project::SelectError::Missing { .. }) => {
+                Ok(Box::new(Issues::new(pull.repository().clone())))
+            }
+            Err(error) => Err(error).context(
+                "tj review files each finding outside the change in the tracker this clone \
+                 selects",
+            ),
+        }
     }
 
     /// The selected plugins, their conventions and the procedure `skill` names.

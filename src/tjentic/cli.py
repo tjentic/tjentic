@@ -365,7 +365,10 @@ def main(
             standards.run(args, Path.cwd(), os.environ)
             return 0
         if args.command == "review":
-            return review.run(args, Path.cwd(), os.environ)
+            workflow_state.mkdir(mode=0o700, parents=True, exist_ok=True)
+            return review.run(
+                args, Path.cwd(), os.environ, state=workflow_state, config=config
+            )
         if args.command in {"codex", "claude", "watch"}:
             owner = None
             if args.command == "watch":

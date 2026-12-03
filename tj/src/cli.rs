@@ -518,6 +518,15 @@ fn describe(directory: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The Azure DevOps credential: a personal access token from the environment, or the Azure
+/// CLI's sign-in.
+fn credential() -> tj_listener::azure::Credential {
+    match std::env::var("AZURE_DEVOPS_EXT_PAT") {
+        Ok(pat) if !pat.is_empty() => tj_listener::azure::Credential::Pat(pat),
+        _ => tj_listener::azure::Credential::AzureCli,
+    }
+}
+
 pub(crate) fn run() -> Result<ExitCode> {
     let args = Cli::parse();
     let state = || {
@@ -527,7 +536,7 @@ pub(crate) fn run() -> Result<ExitCode> {
     };
     let done = |()| ExitCode::SUCCESS;
     match args.command {
-        Action::Review(review) => Ok(review.run()),
+        Action::Review(review) => Ok(review.run(args.state.as_deref(), credential())),
         Action::Worktree { directory } => describe(&directory).map(done),
         Action::Lanes => lanes::run().map(done),
         Action::Selection(selection) => selection.run().map(done),
@@ -539,14 +548,7 @@ pub(crate) fn run() -> Result<ExitCode> {
             sessions::run(&state()?, command, chrono::Utc::now()).map(done)
         }
         Action::Items(command) => command
-            .run(
-                &state()?,
-                match std::env::var("AZURE_DEVOPS_EXT_PAT") {
-                    Ok(pat) if !pat.is_empty() => tj_listener::azure::Credential::Pat(pat),
-                    _ => tj_listener::azure::Credential::AzureCli,
-                },
-                chrono::Utc::now,
-            )
+            .run(&state()?, credential(), chrono::Utc::now)
             .map(done),
         Action::Workflow(command) => {
             let state = state()?;

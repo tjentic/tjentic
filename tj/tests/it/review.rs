@@ -13,7 +13,7 @@ use url::Url;
 
 const REPOSITORY: &str = "tjentic/demo";
 const PULL: &str = "https://github.com/tjentic/demo/pull/7";
-const DEFECT: &str = r#"{"file":"app.py","line":1,"kind":"defect","severity":"HIGH","convention":null,"summary":"x is wrong.","consequence":"Every caller gets 2.","native":0}"#;
+const DEFECT: &str = r#"{"file":"app.py","line":1,"kind":"defect","severity":"HIGH","convention":null,"summary":"x is wrong.","consequence":"Every caller gets 2.","native":0,"scope":"change","exposes":false}"#;
 
 fn executable(name: &str) -> String {
     format!("{name}{}", env::consts::EXE_SUFFIX)
@@ -222,8 +222,14 @@ impl Forge {
         path.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
         let bare = Url::from_file_path(self.path().join("github.git")).unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_tj-listener"));
+        let state = self.path().join("state");
+        fs::create_dir_all(&state).unwrap();
         command
+            .arg("--state")
+            .arg(&state)
             .arg("review")
+            .arg("--config")
+            .arg(self.path().join("config"))
             .args(args)
             .current_dir(self.path().join("other"))
             .env("PATH", env::join_paths(path).unwrap())
@@ -634,6 +640,149 @@ fn your_own_attributes_cannot_hide_the_pull_request_s_changes_either() {
     let calls = forge.calls();
     let diff = calls[0]["diff"].as_str().unwrap();
     assert!(diff.contains("+y = 1"), "{diff}");
+}
+
+/// Pass 2's findings: each `(severity, scope, exposes)` a defect in `app.py`.
+fn rated(findings: &[(&str, &str, bool)]) -> String {
+    let findings: Vec<String> = findings
+        .iter()
+        .map(|(severity, scope, exposes)| {
+            format!(
+                r#"{{"file":"app.py","line":1,"kind":"defect","severity":"{severity}","convention":null,"summary":"{severity} {scope} @team #1","consequence":"It breaks.","native":null,"scope":"{scope}","exposes":{exposes}}}"#
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"findings":[{}],"dismissed":[],"gaps":[],"unread":[]}}"#,
+        findings.join(",")
+    )
+}
+
+impl Forge {
+    /// Each issue filed, as its JSON body.
+    fn issues(&self) -> Vec<Value> {
+        self.lines("gh/log")
+            .into_iter()
+            .filter_map(|post| post.get("issue").cloned())
+            .collect()
+    }
+}
+
+#[test]
+fn a_medium_finding_in_the_change_passes_and_one_outside_is_filed() {
+    let forge = Forge::new();
+    forge.answer(
+        "findings.json",
+        &rated(&[("MEDIUM", "change", false), ("LOW", "outside", false)]),
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.states(), ["pending", "success"]);
+    let statuses = forge.statuses();
+    assert_eq!(
+        statuses[1]["description"],
+        format!(
+            "No blocking findings in {}..{}: 1 to fix in this PR, 1 filed",
+            &forge.merge_base()[..7],
+            &forge.head[..7]
+        )
+    );
+    let [issue] = forge.issues().try_into().unwrap();
+    let title = issue["title"].as_str().unwrap();
+    assert!(
+        title.starts_with(&format!(
+            "Review finding outside {REPOSITORY}#7: LOW outside"
+        )),
+        "{title}"
+    );
+    assert!(!title.contains('@'), "{title}");
+    let body = issue["body"].as_str().unwrap();
+    assert!(body.contains(&forge.head), "{body}");
+    assert!(
+        body.contains("- Finding: ` LOW outside @team #1 `"),
+        "{body}"
+    );
+    let [comment] = forge.comments().try_into().unwrap();
+    assert!(comment.contains("| fix in this PR |"), "{comment}");
+    assert!(
+        comment.contains(&format!("filed as https://github.com/{REPOSITORY}/issues/")),
+        "{comment}"
+    );
+}
+
+#[test]
+fn a_finding_that_could_expose_a_secret_blocks_and_is_never_filed() {
+    let forge = Forge::new();
+    forge.answer("findings.json", &rated(&[("LOW", "outside", true)]));
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    assert_eq!(forge.states(), ["pending", "failure"]);
+    assert_eq!(forge.issues(), Vec::<Value>::new());
+}
+
+#[test]
+fn a_finding_the_tracker_refuses_ends_in_error() {
+    let forge = Forge::new();
+    forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
+    fs::write(forge.path().join("gh/refuse-issues"), "").unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    assert_eq!(forge.states(), ["pending", "error"]);
+    let [comment] = forge.comments().try_into().unwrap();
+    assert!(
+        comment.contains("could not file a finding outside the change"),
+        "{comment}"
+    );
+}
+
+#[test]
+fn a_finding_outside_the_change_goes_to_the_tracker_the_clone_selects() {
+    let forge = Forge::new();
+    forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
+    let settings = forge.path().join("other/.tjentic");
+    fs::create_dir_all(&settings).unwrap();
+    fs::write(
+        settings.join("tracker.toml"),
+        "[trackers.issues]\nprovider = \"github\"\nrepository = \"tjentic/backlog\"\ncreate = \"allow\"\n",
+    )
+    .unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let [comment] = forge.comments().try_into().unwrap();
+    assert!(
+        comment.contains("filed as https://github.com/tjentic/backlog/issues/"),
+        "{comment}"
+    );
+}
+
+#[test]
+fn a_tracker_selection_tj_cannot_use_is_refused_before_pending() {
+    let forge = Forge::new();
+    let settings = forge.path().join("other/.tjentic");
+    fs::create_dir_all(&settings).unwrap();
+    fs::write(
+        settings.join("tracker.toml"),
+        "[trackers.a]\nprovider = \"github\"\nrepository = \"o/a\"\ncreate = \"allow\"\n\n[trackers.b]\nprovider = \"github\"\nrepository = \"o/b\"\ncreate = \"allow\"\n",
+    )
+    .unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    assert_eq!(forge.statuses(), Vec::<Value>::new());
+    assert!(
+        stderr(&output).contains("tracker this clone selects"),
+        "{}",
+        stderr(&output)
+    );
 }
 
 #[test]

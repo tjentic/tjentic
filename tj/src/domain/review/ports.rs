@@ -2,7 +2,7 @@ use std::{error::Error, time::Duration};
 
 use thiserror::Error;
 
-use super::{Candidate, Findings, Report, Reviewer};
+use super::{Candidate, Filed, Finding, Findings, Report, Reviewer};
 
 /// Where a checkout holds the change's diff, relative to its root, for passes that have no
 /// shell. It is inside `.git`, so it is never part of the checkout's status.
@@ -96,10 +96,27 @@ pub enum Unfinished {
     /// A pass left the checkout changed, or it couldn't be checked.
     #[error(transparent)]
     Checkout(CheckoutError),
+    /// A finding outside the change couldn't be filed.
+    #[error(transparent)]
+    File(FileError),
+}
+
+/// A finding outside the change could not be filed.
+#[derive(Debug, Error)]
+#[error("could not file a finding outside the change")]
+pub struct FileError(#[source] pub Cause);
+
+/// Where TJ files the findings outside a pull request's change.
+pub trait Backlog {
+    /// File `finding`, which `candidate`'s review found outside its change, as its own item.
+    fn file(&self, candidate: &Candidate, finding: &Finding) -> Result<Filed, FileError>;
 }
 
 /// The two passes of one client.
 pub trait Passes {
+    /// Who reviews: the client, its lane, model and effort.
+    fn reviewer(&self) -> &Reviewer;
+
     /// The client's built-in review of the whole of `candidate`, as the text it ends with.
     fn native(&self, candidate: &Candidate) -> Result<String, PassError>;
 

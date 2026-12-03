@@ -60,22 +60,35 @@ impl<'a> Comment<'a> {
         ]
     }
 
-    /// `findings` as a table, a row each.
-    fn table(&self, findings: &[&Finding]) -> Vec<String> {
+    /// `findings` as a table, a row each, saying what happens to each when `next`.
+    fn table(&self, findings: &[&Finding], next: bool) -> Vec<String> {
         let cell = |text: &str| self.1.apply(text).cell();
+        let (head, rule) = if next {
+            (" Next |", " --- |")
+        } else {
+            ("", "")
+        };
         let mut rows = vec![
-            "| Where | Kind | Severity | Convention | Finding |".to_owned(),
-            "| --- | --- | --- | --- | --- |".to_owned(),
+            format!("| Where | Kind | Severity | Convention | Finding |{head}"),
+            format!("| --- | --- | --- | --- | --- |{rule}"),
         ];
         rows.extend(findings.iter().map(|finding| {
-            format!(
+            let row = format!(
                 "| {} | {} | {} | {} | {} |",
                 cell(&finding.location().to_string()),
                 finding.kind(),
                 finding.severity(),
                 cell(finding.convention().unwrap_or_default()),
                 cell(&finding_text(finding))
-            )
+            );
+            if !next {
+                return row;
+            }
+            // TJ's own text, so a filed item's address may link.
+            match finding.filed() {
+                Some(filed) => format!("{row} outside this change, filed as {} |", filed.place()),
+                None => format!("{row} fix in this PR |"),
+            }
         }));
         rows
     }
@@ -139,16 +152,20 @@ impl<'a> Comment<'a> {
                 Counted(blocking.len(), "blocking finding")
             ));
             lines.push(String::new());
-            lines.extend(self.table(&blocking));
+            lines.extend(self.table(&blocking, false));
         }
         let others: Vec<&Finding> = findings.others().collect();
         if !others.is_empty() {
             lines.extend([
                 String::new(),
-                format!("{} not blocking:", others.len()),
+                format!(
+                    "{} not blocking. Fix each marked for this PR before merging; the next \
+                     review at the new head confirms it.",
+                    others.len()
+                ),
                 String::new(),
             ]);
-            lines.extend(self.table(&others));
+            lines.extend(self.table(&others, true));
         }
         if !findings.dismissed().is_empty() {
             lines.extend([
@@ -212,7 +229,7 @@ impl fmt::Display for Comment<'_> {
 
 /// Reviewer text as the comment shows it.
 #[ext(StrExt)]
-impl str {
+pub(super) impl str {
     /// The text as one inert line: a code span, in which nothing links, mentions, embeds or
     /// renders as HTML, whatever the reviewer wrote.
     fn inline(&self) -> String {
@@ -335,8 +352,8 @@ mod tests {
         lane::Lane,
         plugin::{Name, Pin, Revision},
         review::{
-            Candidate, Dismissal, Findings, Kind, Location, Procedure, Reviewer, Severity, Skill,
-            Standards,
+            Candidate, Dismissal, Filed, Findings, Kind, Location, Procedure, Reviewer, Scope,
+            Severity, Skill, Standards,
             ports::{CheckoutError, Unfinished},
         },
         standards::Conventions,
@@ -400,14 +417,29 @@ mod tests {
     #[test]
     fn the_comment_names_the_head_range_reviewer_procedure_and_conventions() {
         let fixture = Fixture::new();
-        let findings = Findings::new(
+        let mut findings = Findings::new(
             vec![
                 finding(Kind::Defect, "Off by one."),
                 finding(Kind::Preference, "Rename."),
+                Finding::new(
+                    Location::new("src/b.rs".to_owned(), None).unwrap(),
+                    Kind::Defect,
+                    Severity::Low,
+                    None,
+                    "Old leak.".to_owned(),
+                    "It breaks.".to_owned(),
+                    None,
+                )
+                .unwrap()
+                .reaching(Scope::Outside, false),
             ],
             vec![Dismissal::new(1, "Not reachable.".to_owned())],
             vec!["Windows".to_owned()],
         );
+        let issue = "https://github.com/o/r/issues/9";
+        findings
+            .file(|_| Ok::<_, ()>(Filed::new("#9".to_owned(), Some(issue.to_owned()))))
+            .unwrap();
         let text = fixture.comment(Outcome::Reviewed {
             findings: &findings,
             native: "[P1] Off by one",
@@ -420,7 +452,9 @@ mod tests {
             "Conventions: `dev` at `cccccccccccc`.",
             "**1 blocking finding.**",
             "| ` src/a.rs:7 ` | defect | HIGH |  | ` Off by one. It breaks. ` |",
-            "1 not blocking:",
+            "2 not blocking. Fix each marked for this PR before merging",
+            "| ` src/a.rs:7 ` | preference | HIGH |  | ` Rename. It breaks. ` | fix in this PR |",
+            "| ` Old leak. It breaks. ` | outside this change, filed as https://github.com/o/r/issues/9 |",
             "- 1: ` Not reachable. `",
             "Not checked:",
             "```text\n[P1] Off by one\n```",

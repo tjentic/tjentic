@@ -3,10 +3,10 @@ use thiserror::Error;
 
 use super::{Pass, Returned, SCHEMA, unreadable};
 use crate::domain::{
-    client::Effort,
+    client::{Client, Effort},
     lane::Lane,
     review::{
-        Candidate, Findings,
+        Candidate, Findings, Reviewer,
         ports::{DIFF, PassError, Passes, WHOLE_DIFF},
     },
 };
@@ -68,8 +68,7 @@ pub struct UnsupportedEffort {
 #[derive(Debug, Clone)]
 pub struct Claude {
     pass: Pass,
-    model: String,
-    effort: Effort,
+    reviewer: Reviewer,
 }
 
 impl Claude {
@@ -89,8 +88,7 @@ impl Claude {
         }
         Ok(Self {
             pass,
-            model,
-            effort,
+            reviewer: Reviewer::new(Client::Claude, lane, model, effort),
         })
     }
 
@@ -101,7 +99,8 @@ impl Claude {
         command
             .arg("-p")
             .args(prompt)
-            .args(["--model", &self.model, "--effort", self.effort.as_str()])
+            .args(["--model", self.reviewer.model()])
+            .args(["--effort", self.reviewer.effort().as_str()])
             .args(["--tools", TOOLS])
             .args(ISOLATION);
         for variable in OVERRIDES {
@@ -121,11 +120,15 @@ impl Claude {
 }
 
 impl Passes for Claude {
+    fn reviewer(&self) -> &Reviewer {
+        &self.reviewer
+    }
+
     fn native(&self, candidate: &Candidate) -> Result<String, PassError> {
         let prompt = format!(
             "/code-review {} {}\n\nYou have no shell. The change's diff is in {DIFF}; read it \
              with the Read tool. {WHOLE_DIFF}",
-            self.effort.as_str(),
+            self.reviewer.effort().as_str(),
             candidate.range()
         );
         let output = self.ask(&[&prompt], None)?;

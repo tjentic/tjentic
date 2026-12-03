@@ -37,7 +37,7 @@ pub struct PathEncodingError;
 
 /// Paths as the session tables store them.
 #[ext(PathExt)]
-impl Path {
+pub(super) impl Path {
     /// The stored text.
     fn text(&self) -> Result<&str, PathEncodingError> {
         self.to_str().ok_or(PathEncodingError)
@@ -202,7 +202,7 @@ impl Tables<'_> {
     }
 
     /// Sessions a query selects, oldest first.
-    fn sessions(
+    pub(super) fn sessions(
         &mut self,
         query: sessions::BoxedQuery<'static, Sqlite>,
     ) -> Result<Vec<Session>, ReadError> {
@@ -222,9 +222,21 @@ impl Tables<'_> {
                     .order_by((session_links::linked_at, tracker_references::id))
                     .select(rows::Link::as_select())
                     .load(self.0)?;
-                Session::try_from((row, links))
+                let work = super::work::work_of(self.0, row.id()?)?;
+                Session::try_from((row, links, work))
             })
             .collect()
+    }
+
+    /// Every recorded launch, oldest first.
+    pub(super) fn launches(&mut self) -> Result<Vec<Launch>, ReadError> {
+        let found: Vec<rows::Launch> = launches::table
+            .left_join(tracker_references::table)
+            .left_join(sessions::table)
+            .order_by((launches::created_at, launches::id))
+            .select(rows::Launch::as_select())
+            .load(self.0)?;
+        found.into_iter().map(Launch::try_from).collect()
     }
 
     /// One recorded launch.

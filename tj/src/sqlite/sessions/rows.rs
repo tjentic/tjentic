@@ -15,7 +15,7 @@ use crate::{
         owner::Host,
         session::{
             self, Boot, Ending, Handle, LaunchState, Placement, Role, Saved, State, Terminal,
-            Title, Wrapper,
+            Title, Wrapper, work,
         },
         tracker::Reference,
     },
@@ -395,10 +395,12 @@ impl Session {
 }
 
 /// A recorded session and its links.
-impl TryFrom<(Session, Vec<Link>)> for session::Session {
+impl TryFrom<(Session, Vec<Link>, (work::State, Vec<work::Pull>))> for session::Session {
     type Error = ReadError;
 
-    fn try_from((row, links): (Session, Vec<Link>)) -> Result<Self, Self::Error> {
+    fn try_from(
+        (row, links, (work, pulls)): (Session, Vec<Link>, (work::State, Vec<work::Pull>)),
+    ) -> Result<Self, Self::Error> {
         row.check()?;
         for link in &links {
             link.check()?;
@@ -428,6 +430,8 @@ impl TryFrom<(Session, Vec<Link>)> for session::Session {
                 .into_iter()
                 .map(session::Link::try_from)
                 .collect::<Result<_, _>>()?,
+            work,
+            pulls,
         };
         session::Session::restore(saved).map_err(|e| ReadError::invalid("session_links", e))
     }
@@ -465,6 +469,7 @@ impl TryFrom<Link> for session::Link {
             item,
             Role::parse(&row.role.read("role")?).map_err(|e| ReadError::invalid("role", e))?,
             linked_at,
+            None,
         ))
     }
 }

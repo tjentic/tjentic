@@ -1,3 +1,6 @@
+/// The forge boundary a look asks about pull requests and issues.
+pub mod ports;
+
 use std::{fmt, num::NonZeroU32};
 
 use thiserror::Error;
@@ -210,6 +213,45 @@ impl Oid {
         }
     }
     /// Borrow the canonical hexadecimal encoding.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Its first seven digits, as people read a commit.
+    pub fn short(&self) -> &str {
+        &self.0[..7]
+    }
+}
+
+impl fmt::Display for Oid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A GitHub repository's node ID, which stays the same when the repository is renamed or moved.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RepositoryId(String);
+
+/// GitHub's ID for a repository is visible text.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("`{0}` is not a GitHub repository ID")]
+pub struct RepositoryIdError(String);
+
+impl RepositoryId {
+    /// Accept the ID GitHub gives, such as `R_kgDOabc123`.
+    pub fn parse(text: &str) -> Result<Self, RepositoryIdError> {
+        if text.is_empty()
+            || !text
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_=".contains(&c))
+        {
+            return Err(RepositoryIdError(text.to_owned()));
+        }
+        Ok(Self(text.to_owned()))
+    }
+
+    /// Borrow the ID.
     pub fn as_str(&self) -> &str {
         &self.0
     }

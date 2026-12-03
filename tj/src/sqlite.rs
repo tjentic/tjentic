@@ -13,6 +13,8 @@ mod schema;
 /// Native sessions, TJ launches and tracker links.
 pub mod sessions;
 mod stored;
+/// Sessions' work, the checkouts TJ reads and the work events outbox.
+mod work;
 
 use std::{
     error::Error,

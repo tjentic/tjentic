@@ -2,6 +2,8 @@
 mod ending;
 /// The operating-system boundary the session area needs.
 pub mod ports;
+/// A session's work: whether it is finished and how, and what is its own.
+pub mod work;
 
 use std::{
     fmt,
@@ -314,14 +316,21 @@ pub struct Link {
     item: Reference,
     role: Role,
     linked_at: DateTime<Utc>,
+    was_open: Option<bool>,
 }
 
 impl Link {
-    pub(crate) fn restore(item: Reference, role: Role, linked_at: DateTime<Utc>) -> Self {
+    pub(crate) fn restore(
+        item: Reference,
+        role: Role,
+        linked_at: DateTime<Utc>,
+        was_open: Option<bool>,
+    ) -> Self {
         Self {
             item,
             role,
             linked_at,
+            was_open,
         }
     }
 
@@ -338,6 +347,11 @@ impl Link {
     /// When the link was first made.
     pub fn linked_at(&self) -> DateTime<Utc> {
         self.linked_at
+    }
+
+    /// Whether the item was open at TJ's first look after the link, or `None` before then.
+    pub fn was_open(&self) -> Option<bool> {
+        self.was_open
     }
 }
 
@@ -642,6 +656,8 @@ pub(crate) struct Saved {
     pub(crate) started_at: DateTime<Utc>,
     pub(crate) state: State,
     pub(crate) links: Vec<Link>,
+    pub(crate) work: work::State,
+    pub(crate) pulls: Vec<work::Pull>,
 }
 
 /// A native conversation, where it last ran under TJ, and the tracker items it is linked to.
@@ -658,6 +674,9 @@ pub struct Session {
     started_at: DateTime<Utc>,
     state: State,
     links: Vec<Link>,
+    work: work::State,
+    pulls: Vec<work::Pull>,
+    events: Vec<work::Event>,
 }
 
 impl Session {
@@ -675,6 +694,9 @@ impl Session {
             started_at: now,
             state: State::Active,
             links: Vec::new(),
+            work: work::State::Untracked,
+            pulls: Vec::new(),
+            events: Vec::new(),
         };
         if let Some(item) = &launch.placement.item {
             session.link_if_absent(item.clone(), Role::owner(), now);
@@ -696,6 +718,9 @@ impl Session {
             started_at: now,
             state: State::Active,
             links: Vec::new(),
+            work: work::State::Untracked,
+            pulls: Vec::new(),
+            events: Vec::new(),
         }
     }
 
@@ -721,12 +746,15 @@ impl Session {
             started_at: saved.started_at,
             state: saved.state,
             links: Vec::with_capacity(saved.links.len()),
+            work: saved.work,
+            pulls: saved.pulls,
+            events: Vec::new(),
         };
         for link in saved.links {
-            let item = link.item.clone();
-            if !session.link_if_absent(link.item, link.role, link.linked_at) {
-                return Err(LinkedTwice(item));
+            if session.links.iter().any(|l| l.item == link.item) {
+                return Err(LinkedTwice(link.item));
             }
+            session.links.push(link);
         }
         Ok(session)
     }
@@ -814,6 +842,7 @@ impl Session {
                 item,
                 role,
                 linked_at: now,
+                was_open: None,
             }),
         }
     }
@@ -833,6 +862,7 @@ impl Session {
             item,
             role,
             linked_at,
+            was_open: None,
         });
         true
     }
@@ -932,6 +962,96 @@ impl Session {
     /// Linked tracker items, oldest first.
     pub fn links(&self) -> &[Link] {
         &self.links
+    }
+
+    /// Whether its work is finished.
+    pub fn work(&self) -> &work::State {
+        &self.work
+    }
+
+    /// Its own pull requests, in the order they were linked.
+    pub fn pulls(&self) -> &[work::Pull] {
+        &self.pulls
+    }
+
+    /// Whether it has work of its own: a linked item, or a pull request. Starting a worktree and
+    /// commits are work too, which [`Session::track`] records.
+    fn has_work(&self) -> bool {
+        !self.links.is_empty() || !self.pulls.is_empty()
+    }
+
+    /// Record that it has work of its own, so it is unfinished until an outcome holds. Unknown
+    /// work stays unknown, and work already tracked is unchanged.
+    pub fn track(&mut self) {
+        if self.work == work::State::Untracked {
+            self.work = work::State::Unfinished;
+        }
+    }
+
+    /// Track it if an item or pull request of its own makes it work.
+    pub fn track_if_work(&mut self) {
+        if self.has_work() {
+            self.track();
+        }
+    }
+
+    /// Record a pull request as its own, once. A second link to the same pull request keeps the
+    /// first. Returns whether it was added.
+    pub fn link_pull(&mut self, pull: work::Pull) -> bool {
+        if self
+            .pulls
+            .iter()
+            .any(|own| own.is(pull.repository(), pull.number()))
+        {
+            return false;
+        }
+        self.pulls.push(pull);
+        self.track();
+        true
+    }
+
+    /// Record `item`'s state at TJ's first look after its link. Later looks change nothing.
+    pub fn observe_item(&mut self, item: &Reference, open: bool) {
+        if let Some(link) = self.links.iter_mut().find(|link| link.item == *item) {
+            link.was_open.get_or_insert(open);
+        }
+    }
+
+    /// Record its work finished by `outcome` at `now`. A merge or its item finishes it only when
+    /// nothing is `left`; a declaration doesn't check, because you decide yours and the `finish`
+    /// tool makes its own checks.
+    pub fn finish(
+        &mut self,
+        outcome: work::Outcome,
+        left: &work::Left,
+        now: DateTime<Utc>,
+    ) -> Result<(), work::FinishError> {
+        if let work::State::Finished { .. } = self.work {
+            return Err(work::FinishError::AlreadyFinished(self.handle));
+        }
+        if !matches!(outcome, work::Outcome::Declared { .. }) && !left.is_nothing() {
+            return Err(work::FinishError::Left(self.handle, Box::new(left.clone())));
+        }
+        self.work = work::State::Finished { at: now, outcome };
+        self.events.push(work::Event::Finished);
+        Ok(())
+    }
+
+    /// Make finished work unfinished again: its worktree changed after the merge, or it ran
+    /// again and gained work.
+    pub fn reopen_work(&mut self) -> Result<(), work::NotFinished> {
+        let work::State::Finished { .. } = self.work else {
+            return Err(work::NotFinished(self.handle));
+        };
+        self.work = work::State::Unfinished;
+        self.events.push(work::Event::Reopened);
+        Ok(())
+    }
+
+    /// Take the events its work raised since they were last taken, for the store to record with
+    /// the state they describe.
+    pub fn take_events(&mut self) -> Vec<work::Event> {
+        std::mem::take(&mut self.events)
     }
 }
 

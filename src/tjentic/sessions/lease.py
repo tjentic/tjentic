@@ -2,12 +2,16 @@
 
 import json
 import os
+import select
 import signal
 import subprocess
+import sys
 import threading
+import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from enum import StrEnum
 from pathlib import Path
 from types import FrameType
 from uuid import UUID, uuid4
@@ -15,17 +19,210 @@ from uuid import UUID, uuid4
 from tjentic.hosts.host import Host
 from tjentic.watch.native import Watch
 
+# How long a hung-up launch waits to see whether its terminal process runs on, as it
+# does when only its tab closed. A terminal that quits, as at a logout, is gone well
+# within it.
+_SETTLE = 3.0
+# How long each question to logind and systemd may take.
+_QUERY_TIMEOUT = 1.0
+# Windows has no hangup signal, and its type stubs say so.
+_HANGUP: int | None = getattr(signal, "SIGHUP", None)
+
+
+class Ending(StrEnum):
+    """How a launch ended, as `sessions end` records it."""
+
+    QUIT = "quit"
+    TAB_CLOSED = "tab-closed"
+    HANGUP = "hangup"
+    TERMINATED = "terminated"
+    CRASHED = "crashed"
+    NOT_STARTED = "not-started"
+
+
+@dataclass(frozen=True, slots=True)
+class _Process:
+    """One process as `/proc/PID/stat` reports it."""
+
+    state: str
+    parent: int
+    # Clock ticks after boot, which a change to the system clock doesn't move.
+    start: int
+
+    @classmethod
+    def read(cls, pid: int) -> "_Process":
+        """Raise `OSError` or `ValueError` when the process can't be read."""
+        text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+        # The command name, in parentheses, may itself hold spaces and parentheses.
+        fields = text[text.rindex(")") + 1 :].split()
+        if len(fields) < 20:
+            raise ValueError(f"short process status for {pid}")
+        return cls(fields[0], int(fields[1]), int(fields[19]))
+
+    @property
+    def exited(self) -> bool:
+        return self.state in {"Z", "X"}
+
+
+@dataclass(frozen=True, slots=True)
+class _Terminal:
+    """The terminal a launch runs in: its device, and the process that owns it."""
+
+    device: int
+    pid: int
+    start: int
+
+    def hung_up(self) -> bool:
+        """Whether the terminal has hung up, which polling it reports at once."""
+        if sys.platform != "linux":
+            return False
+        poller = select.poll()
+        poller.register(self.device, 0)
+        return any(event & select.POLLHUP for _, event in poller.poll(0))
+
+    def running(self) -> bool:
+        """Whether the same terminal process still runs. Unreadable counts as gone."""
+        try:
+            seen = _Process.read(self.pid)
+        except (OSError, ValueError):
+            return False
+        return seen.start == self.start and not seen.exited
+
+    def outlives(self, seconds: float) -> bool:
+        """Whether the terminal process still runs `seconds` from now."""
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if not self.running():
+                return False
+            time.sleep(min(0.1, seconds))
+        return self.running()
+
+
+@contextmanager
+def _terminal() -> Iterator[_Terminal | None]:
+    """The controlling terminal of this process and the process that owns it: the parent
+    of this session's leader, as Kitty is of the shell in its tab. `None` off Linux, or
+    when there is no terminal or it can't be read.
+    """
+    if sys.platform != "linux":
+        yield None
+        return
+    try:
+        device = os.open("/dev/tty", os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK)
+    except OSError:
+        yield None
+        return
+    try:
+        leader = _Process.read(os.getsid(0))
+        owner = _Process.read(leader.parent)
+    except (OSError, ValueError):
+        found = None
+    else:
+        found = _Terminal(device, leader.parent, owner.start)
+    try:
+        yield found
+    finally:
+        os.close(device)
+
+
+# Each question to logind or systemd, and the answers that say nothing is stopping.
+_QUESTIONS: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (
+    (
+        (
+            "busctl",
+            "get-property",
+            "org.freedesktop.login1",
+            "/org/freedesktop/login1",
+            "org.freedesktop.login1.Manager",
+            "PreparingForShutdown",
+        ),
+        frozenset({"b false"}),
+    ),
+    (
+        (
+            "busctl",
+            "get-property",
+            "org.freedesktop.login1",
+            "/org/freedesktop/login1/session/auto",
+            "org.freedesktop.login1.Session",
+            "State",
+        ),
+        frozenset({'s "active"', 's "online"'}),
+    ),
+    (
+        ("systemctl", "is-system-running"),
+        frozenset({"initializing", "starting", "running", "degraded", "maintenance"}),
+    ),
+)
+
+
+def _stopping() -> bool:
+    """Whether the system is shutting down or this login session is closing, as logind
+    and systemd say. Yes unless every one of them confirms nothing is stopping: a
+    question whose command is missing, fails or takes too long can't confirm it, so a
+    doubtful hangup is never a closed tab.
+    """
+    for command, settled in _QUESTIONS:
+        try:
+            answer = subprocess.run(
+                command,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=_QUERY_TIMEOUT,
+                check=False,
+            ).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            return True
+        if answer not in settled:
+            return True
+    return False
+
+
+@dataclass(slots=True)
+class _Signals:
+    """The hangup and terminate signals that reached this process, in the order they
+    came.
+
+    The first one ends the launch by raising `SystemExit` while `leaving` holds. Once
+    the launch is ending, later ones are only remembered, so recording the ending isn't
+    cut short.
+    """
+
+    received: list[int] = field(default_factory=list)
+    leaving: bool = True
+
+    def handle(self, signum: int, frame: FrameType | None) -> None:
+        del frame
+        self.received.append(signum)
+        if self.leaving and len(self.received) == 1:
+            raise SystemExit(128 + signum)
+
+    @property
+    def hung_up(self) -> bool:
+        return _HANGUP in self.received
+
+    @property
+    def terminated(self) -> bool:
+        return any(signum != _HANGUP for signum in self.received)
+
+    @property
+    def first(self) -> int | None:
+        return self.received[0] if self.received else None
+
 
 @dataclass(slots=True)
 class Lease:
     """A recorded TJ terminal: where its host starts and what TJ last saw of it.
 
-    The terminal marks `started` once its native process exists.
+    The terminal marks `started` once its native process exists, and keeps `status`, the
+    host's exit status, when the host exited on its own.
     """
 
     launch: str
     directory: Path
     started: bool = False
+    status: int | None = None
 
     @contextmanager
     def terminal(
@@ -43,6 +240,31 @@ class Lease:
                         process.wait(timeout=2)
                     except subprocess.TimeoutExpired:
                         process.kill()
+                else:
+                    self.status = process.returncode
+
+    def ending(
+        self, signals: _Signals, terminal: _Terminal | None, *, settle: float
+    ) -> Ending:
+        """Decide how this launch ended, from what this process saw itself.
+
+        Only a quit with the terminal still up, or a hangup that the terminal process
+        outlived while nothing was stopping, is a close. After a hangup this waits up to
+        `settle` seconds for the terminal process, writing nothing to the terminal.
+        """
+        if not self.started:
+            return Ending.NOT_STARTED
+        if signals.first not in {None, _HANGUP}:
+            return Ending.TERMINATED
+        if signals.hung_up or (terminal is not None and terminal.hung_up()):
+            closed = (
+                terminal is not None
+                and terminal.outlives(settle)
+                and not signals.terminated
+                and not _stopping()
+            )
+            return Ending.TAB_CLOSED if closed else Ending.HANGUP
+        return Ending.QUIT if self.status == 0 else Ending.CRASHED
 
     def bind(self, watch: Watch, session: UUID) -> None:
         """Record the native session this terminal started, once its host named it."""
@@ -60,25 +282,23 @@ class Lease:
 type _Handler = Callable[[int, FrameType | None], object] | int | signal.Handlers | None
 
 
-def _leave(signum: int, frame: FrameType | None) -> None:
-    raise SystemExit(128 + signum)
-
-
 @contextmanager
-def _orderly_exit() -> Iterator[None]:
-    """Turn a closed tab or a terminate request into an exit that still ends the launch.
+def _orderly_exit() -> Iterator[_Signals]:
+    """Turn a closed tab or a terminate request into an exit that still ends the launch,
+    and remember which signals arrived until the ending is recorded.
 
     Otherwise the launch would look still open, and a later resume could not tell that
     this terminal was what last held the session.
     """
+    signals = _Signals()
     previous: dict[int, _Handler] = {}
     if threading.current_thread() is threading.main_thread():
         for name in ("SIGHUP", "SIGTERM", "SIGBREAK"):
             number = getattr(signal, name, None)
             if isinstance(number, int):
-                previous[number] = signal.signal(number, _leave)
+                previous[number] = signal.signal(number, signals.handle)
     try:
-        yield
+        yield signals
     finally:
         for number, handler in previous.items():
             signal.signal(number, handler)
@@ -100,13 +320,15 @@ def lease(
     *,
     directory: Path | None = None,
     codex: Sequence[str] | None = None,
+    settle: float = _SETTLE,
 ) -> Iterator[Lease]:
     """Record this terminal before the native host starts; end it when the host exits.
 
     With `directory`, a new session starts there. Otherwise `session` resumes in the
-    directory its native host recorded. The store refuses a session that another live
-    TJ terminal or native process still has open, and a recorded directory that no
-    longer exists, before anything is launched.
+    directory its native host recorded. The store refuses a session that another live TJ
+    terminal or native process still has open, and a recorded directory that no longer
+    exists, before anything is launched. The ending records how the launch ended,
+    waiting up to `settle` seconds after a hangup to tell a closed tab from a stop.
     """
     launch = str(uuid4())
     arguments = [
@@ -126,12 +348,19 @@ def lease(
         arguments.extend(["--cwd", str(directory)])
     opened = json.loads(watch.call(*arguments, capture=True))
     held = Lease(launch, Path(opened["directory"]))
-    try:
-        with _orderly_exit():
+    with _terminal() as terminal, _orderly_exit() as signals:
+        try:
             yield held
-    finally:
-        # A terminal refused before its host started must not count as managing it.
-        reason = "closed" if held.started else "not-started"
-        watch.call(
-            "sessions", "end", "--launch-id", launch, "--reason", reason, capture=True
-        )
+        finally:
+            signals.leaving = False
+            # A terminal refused before its host started must not count as managing it.
+            ending = held.ending(signals, terminal, settle=settle)
+            watch.call(
+                "sessions",
+                "end",
+                "--launch-id",
+                launch,
+                "--reason",
+                ending.value,
+                capture=True,
+            )

@@ -103,7 +103,7 @@ def test_recipient_owns_the_session_until_its_native_process_exits(
             "SELECT s.native_id, l.host, l.cwd, l.end_reason FROM launches l"
             " JOIN sessions s ON l.session=s.id"
         )
-        assert tuple(launch) == (receiver, host.value, str(project), "closed")
+        assert tuple(launch) == (receiver, host.value, str(project), "quit")
         assert (
             db.execute("SELECT state FROM transfers WHERE id=?", (request,)).fetchone()[
                 0

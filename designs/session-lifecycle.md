@@ -810,7 +810,7 @@ Every failure found in TJ Agents' closeout, cleanup and recovery becomes a case.
 
 | Step | What it builds | State |
 | --- | --- | --- |
-| This design | This page, the [core design](core.md#6-build-order)'s parts 2i to 2l and step 3b, and the [plan](../plans/migration/PLAN.md) | Draft pull request, for Tommy's approval |
+| This design | This page, the [core design](core.md#6-build-order)'s parts 2i to 2l and step 3b, and the [plan](../plans/migration/PLAN.md) | Accepted by Tommy, 3 Dec 2026, in [PR #151](https://github.com/tjentic/tjentic/pull/151) |
 | [2i](core.md#step-2i-finished-work) | Each launch's ending and each session's tab, work and outcomes, starters and own commits, linked pull requests, watching GitHub, `tj finish`, `tj status`, and the store migration | Not started; after 2f |
 | [2j](core.md#step-2j-worktree-removal) | Removal, saved refs, TJentic's `disposable` list | Not started; after 2i and 2g |
 | [2k](core.md#step-2k-tj-recover-reopens-unfinished-sessions) | Both forms of `tj recover`, recreating worktrees, the Kitty adapter and the Python hand-over; [`docs/sessions`](../docs/sessions/README.md) describes tabs, work, finishing, removal and recovery as they then work | Not started; after 2j |
@@ -928,6 +928,7 @@ Python changes in three parts: step 2i (the launcher records how its launch ende
 | 2 Dec 2026 | Revised after the third pass (lane L2), on the second fixes only, which resolved all six and found 2 medium and 1 low findings, all in checkouts outside `.worktrees/` or the merged lookup. All are fixed, as in the third-pass table: commits in your checkout are not a session's work; only what it left there alone counts, and its `finish` tool lists that rather than refusing. |
 | 2 Dec 2026 | Revised after the fourth pass (lane L2), on the third fixes only, which resolved all three and found 1 medium and 1 low finding in the rule for your checkout. Both are fixed, as in the fourth-pass table: commits there use the same merged test as in worktrees, and changes are snapshotted when each launch ends too. |
 | 2 Dec 2026 | Checked after the fifth pass (lane L4), on the fourth fixes only, which resolved both and found nothing medium or worse: 4 low edge cases and 4 unclear phrases in the rule for your checkout. The phrases are reworded, changes TJ can't date count for no one, and the remaining edges are recorded as given up. |
+| 3 Dec 2026 | Accepted by Tommy: L1, L2, L4's changed checks and L12 as recommended ([PR #151](https://github.com/tjentic/tjentic/pull/151)) |
 
 | # | Severity | Finding | Disposition |
 | --- | --- | --- | --- |

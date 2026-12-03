@@ -328,6 +328,12 @@ def test_retry_reconciles_the_receiver_reply_and_only_moves_one_item(
         assert final["state"] == ("accepted" if accept else "declined")
         assert bool(final["action_delivery"]) is accept
         assert item(db, "X")["thread"] == (str(RECEIVER) if accept else SENDER)
+        if accept:
+            assignment = db.execute(
+                "SELECT prompt FROM deliveries WHERE id=?", (final["action_delivery"],)
+            ).fetchone()["prompt"]
+            # A new task needs a title, so the command a recipient copies names one.
+            assert "tj handoff 'TASK' --title 'TAB NAME' --lane LANE" in assignment
         assert item(db, "Y")["thread"] == SENDER
         if accept:
             assert offer(db, item(db, "X"), args, SENDER)["id"] == identity

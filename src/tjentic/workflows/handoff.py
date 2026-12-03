@@ -258,9 +258,10 @@ def record_decision(
                 f"TJ assignment {action}\nTransfer {identity} accepted. "
                 f"You own only item {owner['name']} in {owner['worktree']}.\n"
                 f"Carry out this next action: {request['next_action']}\n"
-                "Report the result here. tj handoff 'TASK' --lane LANE --reason "
-                "'WHY' opens a task in a tab of its own, where LANE is the lane the "
-                "agent:lanes skill chose, L1 to L6. TJ sets the model and effort."
+                "Report the result here. tj handoff 'TASK' --title 'TAB NAME' --lane "
+                "LANE --reason 'WHY' opens a task in a tab of its own, where LANE is "
+                "the lane the agent:lanes skill chose, L1 to L6. TJ sets the model "
+                "and effort."
             )
             db.execute(
                 "INSERT INTO deliveries(id,thread,directory,prompt) VALUES(?,?,?,?)",

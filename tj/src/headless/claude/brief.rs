@@ -2,16 +2,8 @@
 
 use std::fmt;
 
+use super::{DIFF, WHOLE_DIFF};
 use crate::domain::review::{Candidate, Change, Standards, ports::RENDERING_LIMIT};
-
-/// Where a checkout holds the change's diff, relative to its root, for a pass that has no
-/// shell. It is inside `.git`, so it is never part of the checkout's status.
-pub const DIFF: &str = ".git/tj-review.diff";
-
-/// How a pass reads [`DIFF`], which can be longer than one read returns.
-pub(super) const WHOLE_DIFF: &str = "Read all of it: when one Read can't return the whole file, \
-                                     read it in parts with offset and limit until you reach its \
-                                     end.";
 
 /// The most paths a list in the brief names: the diff names every one.
 const LISTED: usize = 300;

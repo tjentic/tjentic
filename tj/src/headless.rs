@@ -18,7 +18,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use easy_ext::ext;
 #[cfg(target_os = "linux")]
 use nix::{
     sys::wait::{Id, WaitPidFlag, WaitStatus, waitid},
@@ -41,29 +40,6 @@ use crate::{
     domain::standards::Conventions,
     worktree::REPOSITORY_VARIABLES,
 };
-
-/// A client TJ started, as a pass waits for it.
-#[ext(ChildExt)]
-impl dyn ChildWrapper {
-    /// Whether the client has exited. On Linux it is left unreaped, so its process group's
-    /// ID stays reserved until TJ has stopped the group; elsewhere it is reaped.
-    #[cfg(target_os = "linux")]
-    fn exited(&mut self) -> std::io::Result<bool> {
-        let pid = Pid::from_raw(i32::try_from(self.id()).expect("a process ID fits an i32"));
-        let flags = WaitPidFlag::WEXITED | WaitPidFlag::WNOHANG | WaitPidFlag::WNOWAIT;
-        match waitid(Id::Pid(pid), flags) {
-            Ok(WaitStatus::StillAlive) => Ok(false),
-            Ok(_) => Ok(true),
-            Err(errno) => Err(errno.into()),
-        }
-    }
-
-    /// Whether the client has exited, reaped once it has.
-    #[cfg(not(target_os = "linux"))]
-    fn exited(&mut self) -> std::io::Result<bool> {
-        self.try_wait().map(|status| status.is_some())
-    }
-}
 
 /// The variables by which TJ and the clients recognise a session. A reviewer started with
 /// them would act as the developer's session.
@@ -247,6 +223,25 @@ impl Pass {
         let stdout = Reading::start(child.stdout().take().expect("stdout is piped"));
         let stderr = Reading::start(child.stderr().take().expect("stderr is piped"));
         let started = Instant::now();
+        // Whether the client has exited. On Linux it is left unreaped, so its process
+        // group's ID stays reserved until TJ has stopped the group; elsewhere it is reaped.
+        let exited = |child: &mut dyn ChildWrapper| -> std::io::Result<bool> {
+            #[cfg(target_os = "linux")]
+            {
+                let pid =
+                    Pid::from_raw(i32::try_from(child.id()).expect("a process ID fits an i32"));
+                let flags = WaitPidFlag::WEXITED | WaitPidFlag::WNOHANG | WaitPidFlag::WNOWAIT;
+                match waitid(Id::Pid(pid), flags) {
+                    Ok(WaitStatus::StillAlive) => Ok(false),
+                    Ok(_) => Ok(true),
+                    Err(errno) => Err(errno.into()),
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                child.try_wait().map(|status| status.is_some())
+            }
+        };
         let status = loop {
             let stopped = if self.interrupted.load(Ordering::SeqCst) {
                 Some(PassError::Interrupted)
@@ -263,7 +258,7 @@ impl Pass {
                 let _ = child.kill();
                 return Err(error);
             }
-            match child.exited() {
+            match exited(child.as_mut()) {
                 Ok(true) => {
                     // Before the client is reaped, so its group's ID can't yet belong to
                     // another: a process it left behind could hold its output open.
@@ -580,7 +575,10 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         for kind in rating("kind") {
-            let document = document("").replacen(r#""defect""#, &format!("{kind:?}"), 1);
+            // A standards finding names the convention it breaks.
+            let document = document("")
+                .replacen(r#""defect""#, &format!("{kind:?}"), 1)
+                .replacen(r#""convention":null"#, r#""convention":"rust:naming""#, 1);
             let findings = Findings::try_from(parse(&document).unwrap()).unwrap();
             let shown = findings.blocking().chain(findings.others()).next().unwrap();
             assert_eq!(shown.kind().to_string(), kind);

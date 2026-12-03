@@ -63,7 +63,10 @@ pub fn review(
             status: report.status(),
             verdict: report.to_string(),
             comment,
-            cause: passed.as_ref().err().map(DisplayFullErrorExt::to_string_full),
+            cause: passed
+                .as_ref()
+                .err()
+                .map(DisplayFullErrorExt::to_string_full),
         }),
         Err(error) => {
             // The second attempt fails too if GitHub is down; the first error explains why.

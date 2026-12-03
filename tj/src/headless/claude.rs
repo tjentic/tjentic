@@ -3,8 +3,7 @@ mod brief;
 use serde::Deserialize;
 use thiserror::Error;
 
-pub use self::brief::DIFF;
-use self::brief::{Brief, WHOLE_DIFF};
+use self::brief::Brief;
 use super::{Pass, Returned, Schema, unreadable};
 use crate::domain::{
     client::{Client, Effort},
@@ -15,6 +14,12 @@ use crate::domain::{
     },
 };
 
+/// Where a checkout holds the change's diff, relative to its root, for a pass that has no
+/// shell. It is inside `.git`, so it is never part of the checkout's status.
+pub const DIFF: &str = ".git/tj-review.diff";
+/// How a pass reads [`DIFF`], which can be longer than one read returns.
+const WHOLE_DIFF: &str = "Read all of it: when one Read can't return the whole file, read it \
+                          in parts with offset and limit until you reach its end.";
 const PROGRAM: &str = "claude";
 /// What Claude's result names as its command when `/code-review` ran (Claude Code 2.1.335).
 const CODE_REVIEW: &str = "code_review";

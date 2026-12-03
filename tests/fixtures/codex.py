@@ -1,6 +1,7 @@
 """A local Codex process double for history pages and native resume arguments.
 
-Its terminal writes its rollouts after `delay` seconds, then runs on for `linger`.
+Its terminal writes its rollouts after `delay` seconds, then runs on for `linger`
+seconds and exits, leaving `.exited` beside the scenario.
 """
 
 import json
@@ -43,6 +44,8 @@ def main() -> int:
                         file=rollout,
                     )
         time.sleep(config.get("linger", 0))
+        # Tests tell from this whether something happened before Codex exited.
+        scenario.with_suffix(".exited").touch()
         return int(config.get("exit_code", 0))
     with scenario.with_suffix(".servers").open("a", encoding="utf-8") as stream:
         print(json.dumps(sys.argv[2:]), file=stream)

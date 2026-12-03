@@ -3,6 +3,7 @@ import json
 import logging
 import re
 import subprocess
+import sys
 import time
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -25,9 +26,11 @@ from tjentic.watch.native import Watch
 
 _log = logging.getLogger(__name__)
 _LAUNCH_LABEL = "TJ managed launch"
-# How long a running new launch waits between looks for its thread. Once Codex has
-# written it, the next look binds it, so a hangup after that can't lose the session.
+# How long a running new launch waits before its first look for its thread, and how
+# long it waits again while nothing matches, doubling up to the limit. Once Codex has
+# written the thread, the next look binds it, so a hangup after that can't lose it.
 _BIND_INTERVAL = 3.0
+_BIND_LIMIT = 30.0
 
 
 class Model(StrEnum):
@@ -529,26 +532,25 @@ async def terminal(
         if identity is not None:
             args.append(str(identity))
         selection = await asyncio.to_thread(launch_options, directory, environment)
+        looking: asyncio.Task[None] | None = None
         with held.terminal(
             [*command, *interactive_options(watch, directory), *selection, *args],
             Host.CODEX.child_environment(environment),
         ) as process:
-            looking = (
-                asyncio.create_task(
+            if identity is None:
+                looking = asyncio.create_task(
                     _bind_while_running(
                         command, environment, watch, held, started, instructions
                     )
                 )
-                if identity is None
-                else None
-            )
             try:
                 result = await asyncio.to_thread(process.wait)
             finally:
-                if looking is not None:
+                # Stopping Codex never waits on the lookup's app server.
+                if looking is not None and not looking.cancelling():
                     looking.cancel()
-                    await asyncio.wait([looking])
-        if identity is None and not held.bound:
+        if looking is not None:
+            await asyncio.wait([looking])
             await _bind_new_thread(
                 command, environment, watch, held, started, instructions
             )
@@ -590,9 +592,10 @@ def _has_launch_receipt(path: Path, instructions: str) -> bool:
     return False
 
 
-async def _attested_thread(
+async def _attested_threads(
     codex: Codex, directory: Path, started: int, instructions: str
-) -> UUID | None:
+) -> list[UUID]:
+    """The threads this launch started, oldest first: Codex lists them newest first."""
     params: dict[str, object] = {
         "currentAccountOnly": True,
         "modelProviders": [],
@@ -602,7 +605,7 @@ async def _attested_thread(
         "sortKey": "created_at",
         "sortDirection": "desc",
     }
-    match = None
+    matches: list[UUID] = []
     cursors: set[str] = set()
     while True:
         page = await codex.request("thread/list", params)
@@ -613,7 +616,7 @@ async def _attested_thread(
             if not isinstance(row, dict) or type(row.get("createdAt")) is not int:
                 continue
             if row["createdAt"] < started:
-                return match
+                return matches[::-1]
             # Forks and subagents can inherit their parent's developer messages.
             if row.get("forkedFromId") or row.get("parentThreadId"):
                 continue
@@ -626,12 +629,10 @@ async def _attested_thread(
                 continue
             rollout = Path(path)
             if rollout.is_absolute() and _has_launch_receipt(rollout, instructions):
-                if match is not None and match != session.id:
-                    return None
-                match = session.id
+                matches.append(session.id)
         cursor = page.get("nextCursor")
         if cursor is None:
-            return match
+            return matches[::-1]
         if not isinstance(cursor, str) or not cursor or cursor in cursors:
             raise TjenticError("Invalid Codex thread list cursor.")
         cursors.add(cursor)
@@ -646,25 +647,32 @@ async def _bind_while_running(
     started: int,
     instructions: str,
 ) -> None:
-    """Bind the launch's thread once Codex has written it, looking every few seconds.
+    """Bind the launch's first thread once Codex has written it.
 
-    The caller cancels this when Codex exits. A failure to look only stops the
-    looking: the bind after Codex exits is the fallback.
+    The caller cancels this when Codex exits. A look or bind that fails is tried again
+    at the next one, and a server that won't start ends the looking: the look after
+    Codex exits is the fallback. Nothing is logged at a warning level, for Codex owns
+    the terminal.
     """
+    interval = _BIND_INTERVAL
+    # A Codex that exits within one interval never starts a second server.
+    await asyncio.sleep(interval)
     try:
-        # A Codex that exits within one interval never starts a second server.
-        await asyncio.sleep(_BIND_INTERVAL)
         async with connect(command, environment=environment) as codex:
-            while not held.bound:
-                thread = await _attested_thread(
-                    codex, held.directory, started, instructions
-                )
-                if thread is not None:
-                    held.bind(watch, thread)
-                else:
-                    await asyncio.sleep(_BIND_INTERVAL)
+            while True:
+                try:
+                    threads = await _attested_threads(
+                        codex, held.directory, started, instructions
+                    )
+                    if threads:
+                        held.bind(watch, threads[0])
+                        return
+                except (OSError, TjenticError) as error:
+                    _log.debug("could not look for the new Codex thread: %s", error)
+                interval = min(interval * 2, _BIND_LIMIT)
+                await asyncio.sleep(interval)
     except (OSError, TjenticError) as error:
-        _log.warning("could not look for the new Codex thread: %s", error)
+        _log.debug("could not start the server that looks for the thread: %s", error)
 
 
 async def _bind_new_thread(
@@ -675,12 +683,24 @@ async def _bind_new_thread(
     started: int,
     instructions: str,
 ) -> None:
+    """Look once more after Codex exits: bind the launch's first thread if the look
+    while it ran didn't, and name the other threads it started, which stay untracked.
+    """
     try:
         async with connect(command, environment=environment) as codex:
-            thread = await _attested_thread(
+            threads = await _attested_threads(
                 codex, held.directory, started, instructions
             )
-        if thread is not None:
-            held.bind(watch, thread)
+        if threads and held.session is None:
+            held.bind(watch, threads[0])
     except (OSError, TjenticError) as error:
         _log.warning("could not record the new Codex thread: %s", error)
+        return
+    untracked = [str(thread) for thread in threads if thread != held.session]
+    if untracked:
+        print(
+            "tj: this launch started more threads than the one TJ tracks. "
+            f"Untracked: {', '.join(untracked)}. "
+            "tj recover --resume <id> finds them.",
+            file=sys.stderr,
+        )

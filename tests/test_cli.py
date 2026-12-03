@@ -217,13 +217,13 @@ def launches(private: Path) -> list[tuple[str | None, str | None]]:
     [
         (["user"], [], False, None),
         (["user"], ["developer", "developer"], False, 1),
-        (["developer"], ["developer"], False, None),
+        (["developer"], ["developer"], False, 1),
         (["developer"], ["developer"], True, 0),
     ],
     ids=[
         "idle-with-native-quote",
         "one-attested-thread",
-        "ambiguous",
+        "oldest-of-several",
         "inherited-fork",
     ],
 )
@@ -243,10 +243,11 @@ def test_new_codex_terminal_records_only_the_thread_it_created(
     rows = [
         {
             **thread(identity, project),
-            "createdAt": 4_102_444_800,
+            # Codex lists the newest first, so the second is the older thread.
+            "createdAt": 4_102_444_800 + age,
             "path": str(tmp_path / identity),
         }
-        for identity in sessions
+        for age, identity in zip((1, 0), sessions, strict=True)
     ]
     if second_fork:
         rows[1]["forkedFromId"] = sessions[0]
@@ -285,20 +286,28 @@ def test_new_codex_terminal_records_only_the_thread_it_created(
 
 
 def running_codex_scenario(
-    tmp_path: Path, project: Path, session_id: str, **timing: float
+    tmp_path: Path, project: Path, *sessions: str, **timing: float
 ) -> Path:
-    """A new launch whose one thread's rollout appears `delay` seconds into the run."""
-    row = {
-        **thread(session_id, project),
-        "createdAt": 4_102_444_800,
-        "path": str(tmp_path / session_id),
-    }
+    """A new launch whose threads' rollouts appear `delay` seconds into the run.
+
+    The first of `sessions` is the oldest, and Codex lists the newest first.
+    """
+    rows = [
+        {
+            **thread(identity, project),
+            "createdAt": 4_102_444_800 + age,
+            "path": str(tmp_path / identity),
+        }
+        for age, identity in enumerate(sessions)
+    ]
     scenario = tmp_path / "running.json"
     scenario.write_text(
         json.dumps(
             {
-                "created_pages": [[row]],
-                "rollouts": {str(tmp_path / session_id): ["developer"]},
+                "created_pages": [rows[::-1]],
+                "rollouts": {
+                    str(tmp_path / identity): ["developer"] for identity in sessions
+                },
                 **timing,
             }
         ),
@@ -348,26 +357,17 @@ def test_new_codex_thread_is_bound_while_codex_runs(
     assert launches(private_state) == [(session_id, "terminated")]
 
 
-@pytest.mark.allow_hosts(["127.0.0.1"])
-@pytest.mark.parametrize(
-    "timing", [{"linger": 1.5}, {}], ids=["bound-while-running", "bound-after-exit"]
-)
-def test_new_codex_thread_is_bound_once(
-    timing: dict[str, float],
-    session_id: str,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    private_state: Path,
-) -> None:
-    project = project_folder(tmp_path)
-    scenario = running_codex_scenario(tmp_path, project, session_id, **timing)
-    monkeypatch.setattr(codex, "_BIND_INTERVAL", 0.1 if timing else 60)
-    binds: list[tuple[str, ...]] = []
+def run_new_codex(
+    scenario: Path, project: Path, monkeypatch: pytest.MonkeyPatch, *, interval: float
+) -> list[bool]:
+    """Run a new launch in this process, with whether Codex had exited at each bind."""
+    monkeypatch.setattr(codex, "_BIND_INTERVAL", interval)
+    exited: list[bool] = []
     call = Watch.call
 
     def spy(self: Watch, *args: str, **options: bool) -> str:
         if args[:2] == ("sessions", "bind"):
-            binds.append(args)
+            exited.append(scenario.with_suffix(".exited").exists())
         return call(self, *args, **options)
 
     monkeypatch.setattr(Watch, "call", spy)
@@ -375,8 +375,57 @@ def test_new_codex_thread_is_bound_once(
     assert (
         main(["codex"], codex_command=[sys.executable, str(FAKE), str(scenario)]) == 0
     )
-    assert len(binds) == 1
+    return exited
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.parametrize(
+    ("timing", "interval", "exited"),
+    [({"linger": 1.5}, 0.1, False), ({}, 60, True)],
+    ids=["bound-while-running", "bound-after-exit"],
+)
+def test_new_codex_thread_is_bound_once(
+    timing: dict[str, float],
+    interval: float,
+    exited: bool,
+    session_id: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    private_state: Path,
+) -> None:
+    project = project_folder(tmp_path)
+    scenario = running_codex_scenario(tmp_path, project, session_id, **timing)
+    assert run_new_codex(scenario, project, monkeypatch, interval=interval) == [exited]
     assert launches(private_state) == [(session_id, "quit")]
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.parametrize(
+    ("timing", "interval", "exited"),
+    [({"linger": 1.5}, 0.1, False), ({}, 60, True)],
+    ids=["found-while-running", "found-after-exit"],
+)
+def test_a_launch_of_several_threads_binds_the_first_and_names_the_rest(
+    timing: dict[str, float],
+    interval: float,
+    exited: bool,
+    session_id: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    private_state: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    later, last = str(uuid4()), str(uuid4())
+    project = project_folder(tmp_path)
+    scenario = running_codex_scenario(
+        tmp_path, project, session_id, later, last, **timing
+    )
+    assert run_new_codex(scenario, project, monkeypatch, interval=interval) == [exited]
+    assert launches(private_state) == [(session_id, "quit")]
+    warning = capsys.readouterr().err
+    assert f"{later}, {last}" in warning
+    assert session_id not in warning
+    assert "tj recover --resume <id>" in warning
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])

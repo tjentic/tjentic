@@ -9,7 +9,7 @@
 
 ### In 30 seconds
 
-- A tab owns one item. A subagent only does part of that item: investigation the tab directly needs. Separate work goes to a tab of its own. A full context is compacted in its tab and never moves to a new one.
+- A tab owns one item. A subagent only does part of that item, such as investigation the tab directly needs. Separate work goes to a tab of its own. A full context is compacted in its tab and never moves to a new one.
 - Tommy's test for separate work, 3 Dec 2026: "if its investigation work that YOURE GONNA directly need, then it should obviously be a subagent ... if its something id look into to get feedback on, approve, and watch it implement, then its genuinely truly seperate independent work, then yes its a handoff".
 - This is an invariant TJ enforces, not instruction text. Tommy rejects writing it into any `AGENTS.md`.
 - Tabs mostly work independently. When they need to sync, which should be rare, they send each other short TJ messages, such as "I'm done with this PR" (Tommy, 3 Dec 2026).
@@ -43,13 +43,13 @@ Every rule against this is text an agent has to remember: Tommy's own `AGENTS.md
 | 1 | A tab owns at most one live item, and an item has at most one owning tab. TJ knows a tab's item from the moment the tab has one. |
 | 2 | No command, option or tool moves an item from its tab to another. A closed tab's item continues when that tab's session resumes. Only a person, never an agent, releases an item from a tab whose session can't be resumed. |
 | 3 | When a tab's context fills, it is compacted in the same tab. The tab's item and the repository's standards are in front of the model after every compaction. |
-| 4 | A subagent works only on part of its tab's item. It may read anywhere, but writes only in that item's worktree. It creates no tracker item, pull request, handoff or further subagent. |
+| 4 | A subagent works only on part of its tab's item. It may read anywhere, but writes only to that item's worktree and the folders its tools need, never to another item's worktree or repository. It creates no tracker item, pull request, handoff or further subagent. |
 | 5 | Separate work goes to a tab of its own. Separate work is work the person reviews, approves and watches being built; work the owned item can merge without; work with its own tracker item; or work in another repository. Where TJ can tell that a tab or subagent is doing separate work itself, it refuses at that call and names the handoff. |
 | 6 | Each tracker item a tab files is either that tab's own item or separate work, and the tab says which. A tab that already owns a tracked item files only separate work, which is handed off or left filed. |
 | 7 | Each subagent and each handoff shows which item it belongs to: in its receipt, in `tj status` and in its own view. `tj status` also lists items a tab filed and nobody has picked up. |
 | 8 | All of this holds in a repository with no instruction files and no plugins beyond those TJ requires. TJ's prompts carry no delegation policy, only the facts and tools a session needs. |
 | 9 | Each refusal TJ writes says what happened and what to do instead: a subagent, a handoff, compaction or resuming a tab. An option TJ no longer has is refused as unknown. |
-| 10 | Tabs work independently. When one tab needs another to know something, such as that a pull request it waits on has merged, it sends that tab a short TJ message. The message reaches the recipient once, at its next turn, even if its tab was closed and resumed later. Messages stay rare and short: anything longer belongs in a handoff or on the tracker item. Source: Tommy, 3 Dec 2026, relayed by the coordinating tab. |
+| 10 | Tabs work independently. When one tab needs another to know something, such as that a pull request it waits on has merged, it sends that tab a short TJ message. The message reaches the recipient at its next turn, even if its tab was closed and resumed later. Messages stay rare and short: anything longer belongs in a handoff or on the tracker item. Source: Tommy, 3 Dec 2026, relayed by the coordinating tab. |
 
 ---
 
@@ -77,16 +77,16 @@ Every rule against this is text an agent has to remember: Tommy's own `AGENTS.md
 1. A handoff of an item a session owns, from that session or from a shell, is refused, and the refusal offers no route that moves the item.
 2. `tj handoff --successor` is refused, and no offer moves an item a session already owned, including one an older build saved.
 3. A tab whose context passes the client's limit is compacted in that tab. Its first request afterwards still carries the standards and names the tab's item.
-4. On Codex, a tab's own write to another repository is refused and changes nothing there, while its commit, `tj handoff` and a build from a cold cache still work.
-5. A subagent can read another worktree or repository, but its client refuses the subagent's write there, and nothing changes on disk.
-6. A subagent has no tool that creates an item, a pull request, a handoff or a subagent. Its `gh issue create`, `gh pr create`, `tj handoff`, `tj item create` and `tj workflow run` are refused, alone or inside a compound command.
-7. A `create_item` that files separate work leaves it unowned. The filing tab's later pull-request wait or merge for it is refused, `tj status` lists it until a tab takes it, and a handoff from the filing tab gives it a tab.
+4. On Codex, a tab's own write to another repository waits for Tommy's approval in that tab and changes nothing until he gives it, while its commit, `tj handoff` and a build from a cold cache still work.
+5. A subagent can read another worktree or repository, but its client refuses the subagent's write there, and nothing changes on disk. Its commit and a cold-cache build in its own worktree still work.
+6. A subagent has no tool that creates an item, a pull request, a handoff or a subagent. Its `gh issue create`, `gh pr create` and their `new` aliases, `tj handoff`, `tj item create` and `tj workflow run` are refused, alone or inside a compound command.
+7. A `create_item` that files separate work leaves it unowned. The filing tab's later pull-request wait, merge or reference for it is refused, whether that tab owns nothing or an untracked item; `tj status` lists it until a tab takes it, and a handoff from the filing tab gives it a tab.
 8. A tab whose item is untracked can file or name that item's tracker reference, and still owns one item.
 9. A pull-request wait or merge for a pull request that doesn't close the tab's item is refused.
-10. A handoff of a session's item from an agent's shell is refused, whether the shell removed its session variable, named another session or started `tj` through another process manager.
-11. Cases 1 to 9 pass in a disposable repository with no `AGENTS.md`, no `CLAUDE.md` and only the plugins TJ requires, none of which carries delegation policy, and no request TJ sends carries any.
+10. From an agent's shell that removed its session variable, a new task whose text names the session's item is refused, and so is a handoff whose `--from` names another session, also when `tj` starts through another process manager.
+11. Cases 1 to 9 pass, in tabs the Rust core starts, in a disposable repository with no `AGENTS.md`, no `CLAUDE.md` and only the plugins TJ requires, none of which carries delegation policy, and no request TJ sends carries any.
 12. Every subagent's and handoff's receipt, `tj status` row and view title names its item.
-13. A tab sends the tab that owns another item a one-line message naming a pull request. The recipient sees it once, at its next turn, with the sender's item and the pull request's full link, including after its closed tab is resumed. A longer message is refused, naming the handoff and the tracker item, and a subagent has no way to send one.
+13. A tab sends the tab that owns another item a one-line message naming a pull request. The recipient sees it at its next turn, with the sender's item and the pull request's full link, including after its closed tab is resumed. A longer message is refused, naming the handoff and the tracker item, and a subagent has no way to send one.
 
 ---
 
@@ -115,4 +115,4 @@ The vision's floor also makes a change to TJ's gates at least full.
 
 ## 9. Open questions
 
-- [ ] **Releasing an item whose tab can't be resumed** (owner: Tommy). An agent's shell can get a terminal with `script` or a pseudo-terminal, so a typed confirmation doesn't prove a person. *Recommendation:* answer it with the core design's question of how `tj approve` knows its caller is a person, and record the gap in the plan until then.
+- [ ] **Releasing an item whose tab can't be resumed** (owner: Tommy). An agent's shell can get a terminal with `script` or a pseudo-terminal, so a typed confirmation doesn't prove a person. *Recommendation:* answer it with the core design's open question [review before ready](../core.md#7-open-questions), which asks how `tj approve` knows its caller is a person, and record the gap in the plan until then.

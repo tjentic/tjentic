@@ -1,21 +1,36 @@
 use super::{ISSUE, MERGE, PR, SHA, THREAD, open, read_only, sql};
 use diesel::{
-    RunQueryDsl,
+    Connection, RunQueryDsl,
     connection::SimpleConnection,
     dsl, sql_query,
     sql_types::{BigInt, Bool, Text},
     sqlite::SqliteConnection,
 };
-use std::{path::Path, process::Command, thread};
+use std::{fs, path::Path, process::Command, thread};
 
-// Existing previews used the original migration; the upgrade must preserve those rows.
-fn version_one(root: &Path) -> SqliteConnection {
+/// The schema version this build records.
+const CURRENT: i64 = 6;
+
+fn init(root: &Path) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_tj-listener"))
+        .arg("--state")
+        .arg(root)
+        .arg("init")
+        .output()
+        .unwrap()
+}
+
+fn version(db: &mut SqliteConnection) -> i64 {
+    dsl::sql::<BigInt>("PRAGMA user_version")
+        .get_result(db)
+        .unwrap()
+}
+
+/// A database at this schema holding one workflow item, its merge wait and a review decision
+/// whose delivery is unknown.
+fn with_wait(root: &Path) -> SqliteConnection {
+    assert!(init(root).status.success());
     let mut db = sql(root);
-    db.batch_execute(include_str!("../../../src/tjentic/workflows/schema.sql"))
-        .unwrap();
-    db.batch_execute(include_str!("../../src/schema.sql"))
-        .unwrap();
-    db.batch_execute("PRAGMA user_version=1").unwrap();
     let directory = root.to_str().unwrap();
     sql_query("INSERT INTO items(id,name,thread,directory,worktree,git_dir,command,phase,host) VALUES('one','existing',?1,?2,?2,?3,'[]','assigned','codex')")
         .bind::<Text, _>(THREAD)
@@ -31,7 +46,7 @@ fn version_one(root: &Path) -> SqliteConnection {
         .bind::<Text, _>(THREAD)
         .execute(&mut db)
         .unwrap();
-    sql_query("INSERT INTO pr_decisions(item,pr,revision,host,profile,thread,generation,kind,reason,delivery) VALUES('one',?,?,'codex',?,?,1,'review','native result unknown','dispatching')")
+    sql_query("INSERT INTO pr_decisions(item,pr,revision,host,profile,thread,generation,kind,reason,delivery) VALUES('one',?,?,'codex',?,?,1,'review','native result unknown','uncertain')")
         .bind::<Text, _>(PR)
         .bind::<Text, _>(SHA)
         .bind::<Text, _>(directory)
@@ -41,19 +56,41 @@ fn version_one(root: &Path) -> SqliteConnection {
     db
 }
 
-fn init(root: &Path) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_tj-listener"))
-        .arg("--state")
-        .arg(root)
-        .arg("init")
-        .output()
-        .unwrap()
+/// A database an earlier build made at schema `found`, built from that build's real schema and
+/// holding a delivery, a workflow item with its merge wait and an imported launch.
+fn older(root: &Path, found: i64) -> SqliteConnection {
+    fs::create_dir_all(root).unwrap();
+    let mut db = sql(root);
+    db.batch_execute(include_str!("fixtures/schema-v4.sql"))
+        .unwrap();
+    sql_query("INSERT INTO deliveries(id,thread,directory,prompt,state) VALUES('kept',?1,'/w','review','done')")
+        .bind::<Text, _>(THREAD)
+        .execute(&mut db)
+        .unwrap();
+    db.batch_execute(
+        "INSERT INTO items(id,name,thread,directory,worktree,git_dir,command,phase,host)
+             VALUES('one','existing','t','/w','/w','/w/.git','[]','assigned','codex');
+         INSERT INTO pr_waits(item,issue,pr,revision,host,profile,thread)
+             VALUES('one','i','p','r','codex','/w','t');
+         INSERT INTO launches(launch_id,host,cwd,wrapper_pid,wrapper_started_at,created_at,origin)
+             VALUES('old','codex','/w',1,'then','then','agent-store');",
+    )
+    .unwrap();
+    db.batch_execute(&format!("PRAGMA user_version={found}"))
+        .unwrap();
+    db
 }
 
-fn version(db: &mut SqliteConnection) -> i64 {
-    dsl::sql::<BigInt>("PRAGMA user_version")
-        .get_result(db)
-        .unwrap()
+fn count(db: &mut SqliteConnection, query: &str) -> i64 {
+    dsl::sql::<BigInt>(query).get_result(db).unwrap()
+}
+
+fn has_origin(db: &mut SqliteConnection) -> bool {
+    dsl::sql::<Bool>(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('launches') WHERE name='origin')",
+    )
+    .get_result(db)
+    .unwrap()
 }
 
 #[test]
@@ -76,7 +113,14 @@ fn an_unversioned_workflow_database_can_be_restored_after_concurrent_first_use()
         assert!(a.join().unwrap().status.success());
         assert!(b.join().unwrap().status.success());
     });
-    assert_eq!(version(&mut db), 4);
+    assert_eq!(version(&mut db), CURRENT);
+    // Python's tables are this schema's own, so their rows stay.
+    assert_eq!(
+        dsl::sql::<Text>("SELECT prompt FROM deliveries WHERE id='receipt'")
+            .get_result::<String>(&mut db)
+            .unwrap(),
+        "review"
+    );
     let mut saved = read_only(&root.join("workflows.sqlite3.v0.bak"));
     assert_eq!(version(&mut saved), 0);
     assert_eq!(
@@ -88,7 +132,7 @@ fn an_unversioned_workflow_database_can_be_restored_after_concurrent_first_use()
 }
 
 #[test]
-fn an_outstanding_legacy_writer_must_finish_before_the_upgrade_can_take_its_copy() {
+fn an_outstanding_legacy_writer_must_finish_before_the_replacement_can_take_its_copy() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let mut db = sql(root);
@@ -100,7 +144,7 @@ fn an_outstanding_legacy_writer_must_finish_before_the_upgrade_can_take_its_copy
         )
         .bind::<Text, _>(THREAD)
         .execute(pending)?;
-        // The old Python writer only holds SQLite's lock. Let the upgrader time out on it.
+        // The old Python writer only holds SQLite's lock. Let the replacement time out on it.
         assert!(!init(root).status.success());
         assert!(!root.join("workflows.sqlite3.v0.bak").exists());
         diesel::QueryResult::Ok(())
@@ -118,79 +162,230 @@ fn an_outstanding_legacy_writer_must_finish_before_the_upgrade_can_take_its_copy
 }
 
 #[test]
-fn a_new_database_needs_no_version_zero_backup() {
+fn a_new_database_is_built_at_this_schema_without_a_backup() {
     let tmp = tempfile::tempdir().unwrap();
     assert!(init(tmp.path()).status.success());
+    assert_eq!(version(&mut sql(tmp.path())), CURRENT);
+    assert_eq!(
+        count(&mut sql(tmp.path()), "SELECT count(*) FROM reports"),
+        0
+    );
     assert!(!tmp.path().join("workflows.sqlite3.v0.bak").exists());
+    // Opening it again changes nothing.
+    assert!(init(tmp.path()).status.success());
+    assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
 }
 
 #[test]
-fn simultaneous_upgrade_preserves_v1_bindings_and_quarantines_an_unknown_delivery() {
+fn an_older_schema_is_replaced_by_a_new_database_with_a_copy_beside_it() {
+    use tj_listener::sqlite::Store;
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let mut db = version_one(root);
+    drop(older(root, 4));
+    assert!(init(root).status.success());
+    let mut db = sql(root);
+    assert_eq!(version(&mut db), CURRENT);
+    assert!(!has_origin(&mut db));
+    for table in ["launches", "deliveries", "items", "pr_waits"] {
+        assert_eq!(count(&mut db, &format!("SELECT count(*) FROM {table}")), 0);
+    }
+    // The old schema's objects are gone, and the new baseline's own trigger and indexes exist.
+    assert_eq!(
+        count(
+            &mut db,
+            "SELECT count(*) FROM sqlite_schema WHERE name IN ('pr_owner_changed','pr_closeout_once','launches_reference')"
+        ),
+        3
+    );
+    assert_eq!(
+        count(&mut db, "SELECT count(*) FROM pragma_foreign_key_check"),
+        0
+    );
+    assert!(Store::open(root).unwrap().sessions().unwrap().is_empty());
+    let mut copy = read_only(&root.join("workflows.sqlite3.v4.bak"));
+    assert_eq!(version(&mut copy), 4);
+    assert!(has_origin(&mut copy));
+    assert_eq!(
+        count(
+            &mut copy,
+            "SELECT count(*) FROM launches WHERE origin='agent-store'"
+        ),
+        1
+    );
+    assert_eq!(
+        count(&mut copy, "SELECT count(*) FROM deliveries WHERE id='kept'"),
+        1
+    );
+    assert_eq!(count(&mut copy, "SELECT count(*) FROM pr_waits"), 1);
+    assert_eq!(
+        count(
+            &mut copy,
+            "SELECT count(*) FROM items WHERE name='existing'"
+        ),
+        1
+    );
+}
+
+#[test]
+fn a_version_5_database_opened_by_two_processes_at_once_is_copied_and_rebuilt_with_reports() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut db = sql(root);
+    db.batch_execute(include_str!("fixtures/schema-v5.sql"))
+        .unwrap();
+    db.batch_execute(
+        "INSERT INTO sessions(host,native_id,cwd,started_at) VALUES('codex','kept','/w','then');
+         PRAGMA user_version=5;",
+    )
+    .unwrap();
+    drop(db);
     thread::scope(|scope| {
         let a = scope.spawn(|| init(root));
         let b = scope.spawn(|| init(root));
-        assert!(a.join().unwrap().status.success());
-        assert!(b.join().unwrap().status.success());
+        for run in [a, b] {
+            let output = run.join().unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
     });
-    assert_eq!(version(&mut db), 4);
-    let saved: (String, String, String, String) = dsl::sql::<(Text, Text, Text, Text)>("SELECT i.name,w.thread,d.delivery,d.reason FROM items i JOIN pr_waits w ON w.item=i.id JOIN pr_decisions d ON d.item=w.item")
-        .get_result(&mut db)
-        .unwrap();
+    let mut db = sql(root);
+    assert_eq!(version(&mut db), CURRENT);
+    assert_eq!(count(&mut db, "SELECT count(*) FROM sessions"), 0);
+    assert_eq!(count(&mut db, "SELECT count(*) FROM reports"), 0);
+    let mut copy = read_only(&root.join("workflows.sqlite3.v5.bak"));
+    assert_eq!(version(&mut copy), 5);
     assert_eq!(
-        saved,
-        (
-            "existing".into(),
-            THREAD.into(),
-            "uncertain".into(),
-            "native result unknown".into()
-        )
+        count(
+            &mut copy,
+            "SELECT count(*) FROM sessions WHERE native_id='kept'"
+        ),
+        1
     );
     assert_eq!(
-        dsl::sql::<BigInt>("SELECT count(*) FROM pragma_foreign_key_check")
-            .get_result::<i64>(&mut db)
-            .unwrap(),
+        count(
+            &mut copy,
+            "SELECT count(*) FROM sqlite_schema WHERE name='reports'"
+        ),
         0
     );
 }
 
 #[test]
-fn failed_upgrade_does_not_modify_v1_data_or_advance_its_version() {
+fn a_database_that_cannot_be_copied_is_left_as_it_was() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let mut db = version_one(root);
-    db.batch_execute("CREATE TRIGGER simulate_disk_failure BEFORE UPDATE ON pr_decisions BEGIN SELECT RAISE(ABORT,'fixture denied migration update'); END;").unwrap();
-    let result = init(root);
-    assert!(!result.status.success());
-    assert_eq!(version(&mut db), 1);
-    assert_eq!(
-        dsl::sql::<Text>("SELECT delivery FROM pr_decisions")
-            .get_result::<String>(&mut db)
-            .unwrap(),
-        "dispatching"
-    );
-    assert_eq!(
-        dsl::sql::<BigInt>(
-            "SELECT count(*) FROM pragma_table_info('pr_decisions') WHERE name='dispatch_token'"
-        )
-        .get_result::<i64>(&mut db)
-        .unwrap(),
-        0
-    );
-    db.batch_execute("DROP TRIGGER simulate_disk_failure;")
-        .unwrap();
-    assert!(init(root).status.success());
+    let mut db = older(root, 4);
+    // A folder in the copy's place keeps the copy from being moved there.
+    fs::create_dir_all(root.join("workflows.sqlite3.v4.bak").join("taken")).unwrap();
+    assert!(!init(root).status.success());
     assert_eq!(version(&mut db), 4);
+    assert!(has_origin(&mut db));
+    assert_eq!(count(&mut db, "SELECT count(*) FROM deliveries"), 1);
+    fs::remove_dir_all(root.join("workflows.sqlite3.v4.bak")).unwrap();
+    assert!(init(root).status.success());
+    assert_eq!(version(&mut db), CURRENT);
 }
 
 #[test]
-fn upgrade_cannot_dispatch_or_close_an_unknown_legacy_condition() {
+fn concurrent_openers_of_a_large_older_database_keep_one_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut db = older(root, 2);
+    // Several megabytes make a copy slow enough for another opener to overtake it.
+    let filler = "x".repeat(4096);
+    db.transaction(|tx| {
+        for n in 0..2000 {
+            sql_query(
+                "INSERT INTO deliveries(id,thread,directory,prompt,state) VALUES(?,?,'/w',?,'done')",
+            )
+            .bind::<Text, _>(format!("filler-{n}"))
+            .bind::<Text, _>(THREAD)
+            .bind::<Text, _>(&filler)
+            .execute(tx)?;
+        }
+        diesel::QueryResult::Ok(())
+    })
+    .unwrap();
+    drop(db);
+    thread::scope(|scope| {
+        let runs: Vec<_> = (0..8).map(|_| scope.spawn(|| init(root))).collect();
+        for run in runs {
+            let output = run.join().unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    });
+    let mut copy = open(&root.join("workflows.sqlite3.v2.bak"));
+    assert_eq!(version(&mut copy), 2);
+    assert_eq!(count(&mut copy, "SELECT count(*) FROM deliveries"), 2001);
+    let mut db = sql(root);
+    assert_eq!(version(&mut db), CURRENT);
+    assert_eq!(count(&mut db, "SELECT count(*) FROM deliveries"), 0);
+}
+
+#[test]
+fn an_empty_copy_left_by_an_interrupted_replacement_is_replaced() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    drop(older(root, 3));
+    fs::write(root.join("workflows.sqlite3.v3.bak"), "").unwrap();
+    fs::write(root.join("workflows.sqlite3.v3.bak.partial"), "torn").unwrap();
+    assert!(init(root).status.success());
+    let mut copy = open(&root.join("workflows.sqlite3.v3.bak"));
+    assert_eq!(version(&mut copy), 3);
+    assert_eq!(count(&mut copy, "SELECT count(*) FROM deliveries"), 1);
+    assert!(!root.join("workflows.sqlite3.v3.bak.partial").exists());
+}
+
+#[test]
+fn an_unversioned_database_in_an_older_layout_is_replaced_with_a_copy() {
+    for older in [
+        // Python's original items, keyed by name.
+        "CREATE TABLE items(name TEXT PRIMARY KEY, thread TEXT NOT NULL);
+         INSERT INTO items VALUES('kept','thread');",
+        // Listener tables left at version 0.
+        "CREATE TABLE items(id TEXT PRIMARY KEY, name TEXT);
+         CREATE TABLE pr_waits(item TEXT PRIMARY KEY);
+         INSERT INTO items VALUES('kept','kept');",
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        sql(root).batch_execute(older).unwrap();
+        assert!(init(root).status.success());
+        let mut db = sql(root);
+        assert_eq!(version(&mut db), CURRENT);
+        assert_eq!(count(&mut db, "SELECT count(*) FROM items"), 0);
+        let mut copy = read_only(&root.join("workflows.sqlite3.v0.bak"));
+        assert_eq!(
+            count(&mut copy, "SELECT count(*) FROM items WHERE name='kept'"),
+            1
+        );
+    }
+}
+
+#[test]
+fn a_newer_schema_is_refused_and_left_as_it_was() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut db = older(root, CURRENT + 1);
+    assert!(!init(root).status.success());
+    assert_eq!(version(&mut db), CURRENT + 1);
+    assert!(has_origin(&mut db));
+    assert_eq!(count(&mut db, "SELECT count(*) FROM deliveries"), 1);
+}
+
+#[test]
+fn an_unknown_wait_condition_is_never_dispatched_or_closed() {
     use tj_listener::{domain::owner::Host, sqlite::Store};
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let mut db = version_one(root);
+    let mut db = with_wait(root);
     db.batch_execute("UPDATE pr_waits SET condition='unrecognised'")
         .unwrap();
     db.batch_execute("UPDATE pr_decisions SET delivery='pending'")
@@ -226,7 +421,7 @@ fn add_preview_wait(db: &mut SqliteConnection, item: &str, issue: &str) {
 }
 
 #[test]
-fn signed_preview_issues_reconcile_and_invalid_records_only_block_their_own_items() {
+fn signed_issue_numbers_reconcile_and_invalid_records_only_block_their_own_items() {
     use tj_listener::{
         domain::{
             forge::{Links, Oid, Pull, State},
@@ -236,7 +431,7 @@ fn signed_preview_issues_reconcile_and_invalid_records_only_block_their_own_item
     };
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let mut db = version_one(root);
+    let mut db = with_wait(root);
     let preview = "https://github.com/paper/widget/issues/+10";
     add_preview_wait(&mut db, "signed", preview);
     add_preview_wait(
@@ -310,76 +505,4 @@ fn signed_preview_issues_reconcile_and_invalid_records_only_block_their_own_item
             .get_result(&mut db)
             .unwrap();
     assert!(cleared);
-}
-
-fn version_three(root: &Path) -> SqliteConnection {
-    let mut db = version_one(root);
-    db.batch_execute(include_str!("../../src/sqlite/002-delivery.sql"))
-        .unwrap();
-    db.batch_execute(include_str!("../../src/sqlite/003-sessions.sql"))
-        .unwrap();
-    db.batch_execute("PRAGMA user_version=3").unwrap();
-    db.batch_execute(
-        "INSERT INTO tracker_references(provider,scope,native_id) VALUES('github','github.com/paper/widget','7')",
-    )
-    .unwrap();
-    sql_query(
-        "INSERT INTO sessions(host,native_id,cwd,started_at) VALUES('codex',?1,'/w','2026-11-28T12:00:00Z')",
-    )
-    .bind::<Text, _>(THREAD)
-    .execute(&mut db)
-    .unwrap();
-    db.batch_execute(
-        "INSERT INTO session_links(session,reference,role,linked_at) VALUES(1,1,'working','2026-11-28T12:00:00Z')",
-    )
-    .unwrap();
-    db
-}
-
-fn sessions_and_links(db: &mut SqliteConnection) -> (String, String) {
-    dsl::sql::<(Text, Text)>(
-        "SELECT s.native_id, r.provider||':'||r.scope||':'||r.native_id FROM sessions s JOIN session_links l ON l.session=s.id JOIN tracker_references r ON r.id=l.reference",
-    )
-    .get_result(db)
-    .unwrap()
-}
-
-fn has_item_requests(db: &mut SqliteConnection) -> bool {
-    dsl::sql::<Bool>("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='item_requests')")
-        .get_result(db)
-        .unwrap()
-}
-
-#[test]
-fn the_item_request_upgrade_keeps_sessions_links_and_a_schema_three_copy() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let mut db = version_three(root);
-    let before = sessions_and_links(&mut db);
-    assert!(init(root).status.success());
-    assert_eq!(version(&mut db), 4);
-    assert!(has_item_requests(&mut db));
-    assert_eq!(sessions_and_links(&mut db), before);
-    let mut copy = open(&root.join("workflows.sqlite3.v3.bak"));
-    assert_eq!(version(&mut copy), 3);
-    assert!(!has_item_requests(&mut copy));
-    assert_eq!(sessions_and_links(&mut copy), before);
-}
-
-#[test]
-fn a_failed_item_request_upgrade_leaves_schema_three() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let mut db = version_three(root);
-    let before = sessions_and_links(&mut db);
-    // A table in the way makes the version 4 migration fail.
-    db.batch_execute("CREATE TABLE item_requests(id TEXT);")
-        .unwrap();
-    assert!(!init(root).status.success());
-    assert_eq!(version(&mut db), 3);
-    assert_eq!(sessions_and_links(&mut db), before);
-    db.batch_execute("DROP TABLE item_requests;").unwrap();
-    assert!(init(root).status.success());
-    assert_eq!(version(&mut db), 4);
-    assert!(has_item_requests(&mut db));
 }

@@ -98,7 +98,6 @@ diesel::table! {
         ended_at -> Nullable<Text>,
         end_reason -> Nullable<Text>,
         open -> Bool,
-        origin -> Text,
     }
 }
 
@@ -143,6 +142,19 @@ diesel::table! {
         prompt -> Text,
         directory -> Text,
         history -> Text,
+    }
+}
+
+diesel::table! {
+    reports (id) {
+        id -> Nullable<BigInt>,
+        recorded_at -> Text,
+        host -> Nullable<Text>,
+        native_id -> Nullable<Text>,
+        tj_version -> Text,
+        client_version -> Nullable<Text>,
+        command -> Text,
+        output -> Text,
     }
 }
 
@@ -303,6 +315,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     pr_decisions,
     pr_waits,
     recipient_launches,
+    reports,
     session_links,
     session_resumes,
     sessions,

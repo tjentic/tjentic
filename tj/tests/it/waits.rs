@@ -94,16 +94,12 @@ fn simultaneous_recovery_after_offline_merge_records_one_closeout_for_each_host(
         let root = tmp.path();
         let tree = checkout(root);
         let mut db = sql(root);
-        db.batch_execute("CREATE TABLE items(name TEXT PRIMARY KEY,thread TEXT NOT NULL,directory TEXT NOT NULL,worktree TEXT NOT NULL,git_dir TEXT NOT NULL,command TEXT NOT NULL,phase TEXT NOT NULL,hold TEXT,last_error TEXT);").unwrap();
-        sql_query("INSERT INTO items VALUES('widget',?1,?2,?2,?3,'[]','assigned',NULL,NULL)")
-            .bind::<Text, _>(THREAD)
-            .bind::<Text, _>(tree.root().to_str().unwrap())
-            .bind::<Text, _>(tree.git_dir().to_str().unwrap())
-            .execute(&mut db)
-            .unwrap();
         {
             let mut store = Store::open(root).unwrap();
-            sql_query("UPDATE items SET host=?")
+            sql_query("INSERT INTO items(id,name,thread,directory,worktree,git_dir,command,phase,host) VALUES('widget','widget',?1,?2,?2,?3,'[]','assigned',?4)")
+                .bind::<Text, _>(THREAD)
+                .bind::<Text, _>(tree.root().to_str().unwrap())
+                .bind::<Text, _>(tree.git_dir().to_str().unwrap())
                 .bind::<Text, _>(host.as_str())
                 .execute(&mut db)
                 .unwrap();

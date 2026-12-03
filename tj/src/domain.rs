@@ -13,6 +13,7 @@ pub mod lane;
 /// The native session responsible for an item.
 pub mod owner;
 pub mod plugin;
+pub mod report;
 /// Reviews of a pull request's exact head, and the `review` status they set.
 pub mod review;
 /// Native sessions, TJ launches, tracker links and worktree claims.

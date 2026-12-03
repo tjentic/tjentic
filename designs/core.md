@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed 29 Nov 2026, revised 30 Nov 2026 and approved by Tommy that day in [PR #30](https://github.com/tjentic/tjentic/pull/30). He settled the seven [decisions before building](#decisions-before-building) on 30 Nov 2026. Step 1 merged in [PR #37](https://github.com/tjentic/tjentic/pull/37). Step 2a merged in [PR #38](https://github.com/tjentic/tjentic/pull/38), and its standards fixes in [PR #39](https://github.com/tjentic/tjentic/pull/39). Step 2b is delivered by [PR #136](https://github.com/tjentic/tjentic/pull/136), and step 2c by [PR #143](https://github.com/tjentic/tjentic/pull/143). |
+| Status | Proposed 29 Nov 2026, revised 30 Nov 2026 and approved by Tommy that day in [PR #30](https://github.com/tjentic/tjentic/pull/30). He settled the seven [decisions before building](#decisions-before-building) on 30 Nov 2026. Step 1 merged in [PR #37](https://github.com/tjentic/tjentic/pull/37). Step 2a merged in [PR #38](https://github.com/tjentic/tjentic/pull/38), and its standards fixes in [PR #39](https://github.com/tjentic/tjentic/pull/39). Step 2b is delivered by [PR #136](https://github.com/tjentic/tjentic/pull/136), and step 2c by [PR #143](https://github.com/tjentic/tjentic/pull/143). Tommy accepted step 2d's design answers on 2 Dec 2026, and [PR #197](https://github.com/tjentic/tjentic/pull/197) builds it. |
 | Owner | Tommy (maintainer) |
 | Scope | The core: the `tj` program, the Codex and Claude drivers, and the harness behind them |
 | Decided before this page | [Full control of Claude and Codex](../plans/migration/PLAN.md#full-control-of-claude-and-codex) and [Core rebuild](../plans/migration/PLAN.md#core-rebuild) |
@@ -564,7 +564,7 @@ The listener's store stays. It uses one SQLite database, a busy timeout and imme
 | Change | Design |
 | --- | --- |
 | New tables | `reports`, `children` (each subagent and its state), `threads` (each conversation TJ drives, the tool set TJ gave it, the revision of conventions its instructions hold and whether its history shows it), `loaded` (each open session's generation of each plugin), `copies` (each Codex copy TJ wrote), `approvals` (each pull request head you approved with `tj approve`), `pins` (the marketplace commit TJ last read, and each plugin's pinned commit in it), and `messages` with `receipts` |
-| Who migrates | Today the listener applies Python's `schema.sql` and its own numbered files under SQLite's `user_version` ([store record](../plans/migration/STORE.md#diesel)). At cutover `tj` becomes the only runner: Python's files move into `tj/` and the `user_version` chain continues, as the [Diesel migrations convention](https://github.com/tjentic/rust-standards/blob/263f0415132214dea3b9444e835e6e10d102e045/plugins/diesel/skills/conventions/migrations/SKILL.md) asks when another runner already owns the history. |
+| Who migrates | Today the listener applies Python's `schema.sql` and its own baseline, and replaces a database from any older schema rather than upgrading it ([importer removal design](remove-agent-store/design.md)). At cutover `tj` becomes the only runner: Python's files move into `tj/` and the `user_version` record continues, as the [Diesel migrations convention](https://github.com/tjentic/rust-standards/blob/263f0415132214dea3b9444e835e6e10d102e045/plugins/diesel/skills/conventions/migrations/SKILL.md) asks when another runner already owns the history. |
 | Two processes starting at once | A process migrates inside an immediate transaction. If that fails because another process applied the same migration a moment earlier, it runs the migrations again and carries on, as the Diesel migrations convention asks. |
 | Delivery | A new revision or a message is a row. A session records a receipt when its driver has delivered it, and a reconnecting session receives only rows without its receipt. The listener's pull-request waits already work this way. Delivery is at least once: a crash between delivering and recording the receipt can repeat one notice, which is harmless, and nothing is lost. |
 
@@ -630,7 +630,7 @@ The [Rust design checklist](https://github.com/tjentic/rust-standards/blob/263f0
 | --- | --- |
 | Ports | `session::ports::Driver` (two real clients), `session::ports::Processes` (the process table, kept), and `plugin::ports::Feed`, `Pins` and `Revisions` (GitHub and disk). Storage has one port per area, each implemented by `sqlite`: `report::ports::Reports` (`record`, `list`), `message::ports::Messages` (`send`, `pending` for a session, `receipt`) and `plugin::ports::Loaded` (`record` a session's generation, `forget` a session's rows, `in_use`). No port exists only to be mocked. The clock and the build's version are read in `main` and passed in. |
 | Wire and row types | `config`'s `Document` and its `Entry` tables convert into a `Ladder` with `TryFrom`: the adapter parses each table's client and lane names, builds a checked `lane::Override` from each `Entry`, and applies them to the default `Ladder`, so no unchecked text reaches the domain. It reads `[lanes.<client>.<lane>]` tables of `model` and `effort`, refuses any other key in one and ignores the file's other tables. It parses each client table's name into `Client`, so an unknown client is refused even when its table holds no lane. `marketplace`'s `Manifest` and `Entry` convert into `plugin::Marketplace` with `TryFrom`, refusing a short pin or an unknown source kind (`url` and `git-subdir` are known). TJ reads Claude Code's manifest, because only it records dependencies. 2b keeps no plugin's source; 2h adds `Source` with the checks that fetching needs. `project::selection` reads each client's settings file on the default branch, at the merge base and in the checkout, and the personal layer `tjentic/config.toml` in the Git folder, into unchecked listings that `plugin::Selection` checks. It reads no plugin names from `.tjentic/` ([decision D3](#decisions-before-building)). `revisions` reads each convention's `SKILL.md` into a private `Skill`, which drops the frontmatter and gives the rest to a `standards::Convention`. `codex::protocol` is generated, and `codex` converts it into `session::Event`, `tool::Call` and `permission::Prompt`. `ipc` frames are JSON lines it owns. `sqlite` has a row type per table. No domain type derives a serde or Diesel trait. |
-| Storage | Diesel, as selected. Each operation owns its one transaction: recording a report is one insert; sending a message inserts it with `on_conflict(id).do_nothing()` and then compares bodies, so a resend is harmless and a different body under one ID is a conflict; delivering inserts a receipt; a reconnecting session reads messages with no receipt of its own. Failures map to not found, conflict (a unique or foreign-key violation) and unavailable. Migrations continue the listener's `user_version` chain. `Message::restore` runs `Body::new`; `Report::restore` has no rule to check and returns `Self`. |
+| Storage | Diesel, as selected. Each operation owns its one transaction: recording a report is one insert; sending a message inserts it with `on_conflict(id).do_nothing()` and then compares bodies, so a resend is harmless and a different body under one ID is a conflict; delivering inserts a receipt; a reconnecting session reads messages with no receipt of its own. Failures map to not found, conflict (a unique or foreign-key violation) and unavailable. The schema is one baseline whose `user_version` rises with each change, and an older database is copied beside itself and rebuilt ([store](#25-store)). `Message::restore` runs `Body::new`; `Report::restore` has no rule to check and returns `Self`. |
 
 **Errors.** One enum per fallible operation, beside it. A lower error crosses a layer inside a variant that names what failed, with the cause as its `#[source]`, added with `map_err` rather than a blanket `#[from]`. A message of TJ's own that quotes text it refuses shows it escaped, since it may hold control characters. The TOML library's messages don't: an unknown key inside a lane table is quoted as it decodes, and its excerpt of the file is raw. So `main` escapes every control character but tabs and line breaks, `\r\n` included, in the error report it prints.
 
@@ -656,13 +656,12 @@ The [Rust design checklist](https://github.com/tjentic/rust-standards/blob/263f0
 | Opening a Codex session (3) | `session::OpenError { Spawn(source), Handshake(source), Refused { method, message }, Exited { status } }` |
 | Answering or reloading (3) | `AnswerError { Closed, Write(source) }`; `ReloadError { Refused { method, message }, Closed }` |
 
-**Panics.** Nothing a client, a file, GitHub or the store sends can panic TJ: each returns an error. Three states are treated as impossible, each with an `expect` saying why:
+**Panics.** Nothing a client, a file, GitHub or the store sends can panic TJ: each returns an error. Two states are treated as impossible, each with an `expect` saying why:
 
 - A built-in lane's effort that fails its own check, in `Client::default_setting`: `expect("a built-in effort is a lowercase word")`. A built-in model is a `Family`, so it needs no check. A test builds every client's setting for every lane and checks that each family is that client's.
 - A child's standard input after TJ asked for a pipe: `expect("stdin was piped")`.
-- A report's row number below zero: `expect("SQLite assigns positive row numbers and TJ never sets one")`.
 
-A closed channel is not one of them. When the store thread or a reader task has ended, the caller gets `Unavailable` or `None`. The `typify` spike checks that the generated code has no panics on input.
+A stored report number below 1 is not one of them: it is an error naming the row (Tommy, 2 Dec 2026). A closed channel isn't either. When the store thread or a reader task has ended, the caller gets `Unavailable` or `None`. The `typify` spike checks that the generated code has no panics on input.
 
 **Crates compared** for the needs steps 2 and 3 add, read from crates.io on 30 Nov 2026. The others are in [dependencies](#24-dependencies). "Commit" is the repository's latest commit, and the number in brackets counts direct dependents.
 
@@ -696,6 +695,23 @@ Decided on 1 Dec 2026 while building [#46](https://github.com/tjentic/tjentic/is
 | Wiring | No command: nothing puts a tree on disk before 2h, so the cases call the library. `Revision::new`, `Name::parse`, `Pin::parse`, `revisions::Folder` and `Conventions::new` are public because `tests/it` uses them. |
 | Errors and panics | `revisions::ReadError`, in the errors table. No panics. |
 | Tests | The cases in [step 2c](#step-2c-conventions). The fixtures are checked in with LF line endings on every platform, as a publisher's tarball holds them. |
+
+**Step 2d: reports**
+
+Accepted by Tommy on 2 Dec 2026, after they were written while building [#47](https://github.com/tjentic/tjentic/issues/47). The parts above already decide the module, `Id<Report>`, the port's two operations and their errors; these answer what they leave open. How a report from another project reaches TJentic's tracker stays [open](../plans/migration/PLAN.md#full-control-of-claude-and-codex) until step 3 builds the tool.
+
+| Decision | Answer |
+| --- | --- |
+| Modules | `domain::report` holds `Failure` and `Report`; `report/ports.rs` holds `Reports`, `RecordError` and `ListError`. No `service.rs`: nothing in 2d is a use case. `sqlite::reports`, private, implements `Reports` for `Store` with its row types. `cli::report`, in the binary, is the command. |
+| Values | `report::Failure` is what a report says, before the store numbers it: `at` (`DateTime<Utc>`), `session` (`Option<session::Handle>`), `tj_version` (`String`), `client_version` (`Option<String>`), `command` (`String`) and `output` (`String`). It has no rule, so its fields are public and named, which keeps its four texts from being swapped. A session is optional because a driver can fail before its client gives a thread ID, and the runtime's reports, such as a failing marketplace read, have no session. The client's version is the line the client prints for `--version`, such as `codex-cli 0.172.0`, which names the client, so a report from before a session still says which client ran. Derives `Debug`, `Clone`, `PartialEq`, `Eq` and `Hash`. |
+| Entities | `report::Report` is a `Failure` with its `Id<Report>`, read through `report.id()` and `report.failure()`. `Report::restore(id, failure)` returns `Self`. |
+| Ports | `report::ports::Reports`, the store as a boundary: `record(&mut self, &Failure) -> Result<Id<Report>, RecordError>` and `list(&mut self) -> Result<Vec<Report>, ListError>`, oldest first. Synchronous, like the rest of 2d; step 2f's store thread makes them `async`. The clock and the build's version reach a `Failure` from whoever records it; nothing records one outside the tests until step 3. |
+| Storage | A `reports` table in the baseline `tj/src/sqlite/schema.sql`, whose version becomes 6: `id INTEGER PRIMARY KEY`, `recorded_at`, `host` and `native_id` (both or neither, with `host` checked as in `sessions`), `tj_version`, `client_version`, `command` and `output`. The session is two columns rather than a reference to `sessions`, because a report can come before the session's row. No `AUTOINCREMENT`: nothing deletes a report, so no number is reused until a schema change rebuilds the database, which starts again at 1 and keeps the old reports in its copy. Recording is one `INSERT … RETURNING id` in a write transaction, which rolls back when a damaged row below 0 makes the new number below 1; listing is one query ordered by `id`. A version-5 database is copied to `.v5.bak` and rebuilt, as the [store](#25-store) does for every older one; there is no upgrade migration. `NewReport` writes a row, recording returns its `NumberRow`, and `ReportRow`, which embeds the `NumberRow` and reads its other columns as `Stored` like the store's other rows, reads one back, each converting at the edge. |
+| Errors | `RecordError::Unavailable` and `ListError::Unavailable`, as above. A row `tj` can't read back, such as a session that isn't `host:uuid`, a time that isn't RFC 3339 or a number below 1, is `Unavailable` with the store's `ReadError::Invalid` naming the column as its source: only `tj` writes the table, so such a row is damage to the store, not a refusal. |
+| Panics | None. Tommy decided on 2 Dec 2026 that a stored report number below 1 is an error naming the row, not a panic. |
+| Wiring | `tj-listener report` takes `--state`, opens the store and lists through `Reports`. It prints a block per report, oldest first and a blank line between: `Report <n>`, then `recorded`, `session`, `tj`, `client` and `command` lines, leaving out an absent session or client, then `output:` and the output with each line indented two spaces. Every text goes through `StrExt::for_terminal`, and a labelled line's breaks are escaped too, so no text can start a line that reads as a label or another report. With no reports it prints `No reports.` Showing one report by number waits for the tool in step 3. |
+| Crates | None new: `chrono`, `diesel` and `thiserror` are already used |
+| Tests | The cases in [step 2d](#step-2d-reports), plus a damaged row, and a row whose number is below 1, each listed as an error, not a panic (integration, real SQLite). The version-5 case builds from a checked-in `tests/it/fixtures/schema-v5.sql`: Python's tables and the listener's baseline at `643270c`, as `schema-v4.sql` does for version 4. |
 
 **Step 2h: revisions**
 
@@ -1168,7 +1184,8 @@ Tommy's choices in the [TJ Agents move-over list](https://claude.ai/artifact/QPx
 
 | Code | Path at [`5f2ee7d`](https://github.com/tjentic/tjentic/tree/5f2ee7d6416e285e7f5cf670cd116e08dd7d2b1f) | Decision |
 | --- | --- | --- |
-| Session store, launches, claims, Agent Store import | `listener/src/sqlite*`, `listener/src/domain/session.rs` | **Kept**, moved to `tj/`; already reviewed against the standards ([store record](../plans/migration/STORE.md#standards-evidence)) |
+| Session store, launches, claims | `listener/src/sqlite*`, `listener/src/domain/session.rs` | **Kept**, moved to `tj/`; already reviewed against the standards ([store record](../plans/migration/STORE.md#standards-evidence)) |
+| Agent Store import | `listener/src/sqlite/agent_store.rs`, `tj-listener sessions import` | **Retired**: TJentic never imports TJ Agents' data ([#191](https://github.com/tjentic/tjentic/issues/191)) |
 | Recovery: transcripts, process table, worktrees | `listener/src/history/`, `processes.rs`, `workspace.rs`, `worktree.rs`, `cli/recover.rs` | **Kept** |
 | Tracker items and adapters | `listener/src/domain/item*`, `domain/tracker.rs`, `github/issues.rs`, `azure*`, `project.rs`, `cli/items.rs` | **Kept**, and reviewed against the standards when moved, which the store record says has not happened yet |
 | Pull-request waits | `listener/src/domain/wait.rs`, `forge.rs`, `owner.rs`, `github.rs`, `cli.rs` (`workflow serve`) | **Kept**; `serve` becomes `tj runtime` |
@@ -1340,12 +1357,12 @@ The installed check is `tj-listener selection`, which prints the repository's re
 
 #### Step 2d: reports
 
-`domain::report`, `report::ports::Reports`, and the `reports` table with its migration, written with Diesel as the listener already uses it.
+`domain::report`, `report::ports::Reports`, and the `reports` table in the schema baseline, written with Diesel as the listener already uses it ([its answers](#26-design-checklist-for-steps-2-and-3)).
 
 | Case | Passes when | Tier |
 | --- | --- | --- |
 | Report | A recorded `Report` holds session, `tj` and client versions, command and output, and `tj-listener report` lists it by number | Integration, real SQLite |
-| Migrations | An empty database and a copy of the current schema both migrate; two processes starting together both succeed | Integration, real SQLite, two processes |
+| Migrations | An empty database builds; a version-5 database is copied beside itself and rebuilt; two processes starting together both succeed | Integration, real SQLite, two processes |
 
 #### Step 2e: messages
 

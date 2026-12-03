@@ -29,7 +29,7 @@ use crate::{
     domain::{
         item::{
             Created, Destination, Draft, FieldName,
-            ports::{CheckError, FindError, LinkError, NotCreated, SendError, Tracker},
+            ports::{Cause, CheckError, FindError, LinkError, NotCreated, SendError, Tracker},
         },
         tracker::{self, Collection, CollectionError, Provider, Reference, Selection},
     },
@@ -305,6 +305,20 @@ impl Boards {
             self.destination.tracker().scope().as_str(),
             &id.to_string(),
         )
+    }
+
+    /// The ids of the work items `wiql` selects, posted to `url`.
+    fn query(&self, url: &Url, wiql: &Wiql) -> Result<Vec<u64>, Cause> {
+        let reply = self.call(Method::POST, url, Some((JSON, wiql)))?;
+        if !reply.succeeded() {
+            return Err(reply.rejection().into());
+        }
+        Ok(reply
+            .json::<WorkItemQueryResult>()?
+            .work_items
+            .into_iter()
+            .map(|entry| entry.id)
+            .collect())
     }
 
     /// `{base}[/{project}]/{tail}?{query}`, with each segment percent-encoded.
@@ -597,19 +611,7 @@ impl Tracker for Boards {
             &format!("{API_VERSION}&timePrecision=true"),
         );
         let wiql = Wiql::created(&self.work_item_type, draft, since);
-        let reply = self
-            .call(Method::POST, &url, Some((JSON, &wiql)))
-            .map_err(|error| failed(error.into()))?;
-        if !reply.succeeded() {
-            return Err(failed(reply.rejection().into()));
-        }
-        let ids: Vec<u64> = reply
-            .json::<WorkItemQueryResult>()
-            .map_err(|error| failed(error.into()))?
-            .work_items
-            .into_iter()
-            .map(|entry| entry.id)
-            .collect();
+        let ids = self.query(&url, &wiql).map_err(failed)?;
         let mut found = Vec::new();
         for chunk in ids.chunks(BATCH) {
             let list: Vec<String> = chunk.iter().map(ToString::to_string).collect();
@@ -641,6 +643,20 @@ impl Tracker for Boards {
             }
         }
         Ok(found)
+    }
+
+    fn open_marked(&self, marker: &str) -> Result<Vec<Created>, FindError> {
+        let failed = |source| FindError {
+            tracker: TRACKER,
+            source,
+        };
+        let url = self.endpoint(true, &["_apis", "wit", "wiql"], API_VERSION);
+        let ids = self
+            .query(&url, &Wiql::marked(&self.work_item_type, marker))
+            .map_err(failed)?;
+        ids.iter()
+            .map(|&id| self.item(id, None).map_err(|error| failed(error.into())))
+            .collect()
     }
 
     fn link_parent(&self, item: &Reference, parent: &Reference) -> Result<(), LinkError> {
@@ -981,6 +997,20 @@ struct Wiql {
 }
 
 impl Wiql {
+    /// The open work items of `work_item_type` whose description holds `marker`.
+    fn marked(work_item_type: &str, marker: &str) -> Self {
+        let literal = |text: &str| text.replace('\'', "''");
+        Self {
+            query: format!(
+                "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project \
+                 AND [System.WorkItemType] = '{}' AND [System.Description] CONTAINS WORDS '{}' \
+                 AND [System.State] NOT IN ('Closed', 'Done', 'Removed')",
+                literal(work_item_type),
+                literal(marker)
+            ),
+        }
+    }
+
     /// The work items of `work_item_type` titled as `draft` that the signed-in user created at or
     /// after `since`.
     fn created(work_item_type: &str, draft: &Draft, since: DateTime<Utc>) -> Self {
@@ -1580,6 +1610,18 @@ mod tests {
         );
         assert!(wiql.query.contains("[System.WorkItemType] = 'Bob''s type'"));
         assert!(wiql.query.contains("[System.Title] = 'it''s ''x'''"));
+    }
+
+    #[test]
+    fn a_marked_query_finds_open_items_by_a_word_of_their_description() {
+        let wiql = Wiql::marked("Bob's type", "tjreview0a1b");
+        for expected in [
+            "[System.WorkItemType] = 'Bob''s type'",
+            "[System.Description] CONTAINS WORDS 'tjreview0a1b'",
+            "[System.State] NOT IN ('Closed', 'Done', 'Removed')",
+        ] {
+            assert!(wiql.query.contains(expected), "{expected}: {}", wiql.query);
+        }
     }
 
     #[test]

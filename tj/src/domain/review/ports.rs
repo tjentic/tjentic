@@ -96,15 +96,18 @@ pub enum Unfinished {
     /// A pass left the checkout changed, or it couldn't be checked.
     #[error(transparent)]
     Checkout(CheckoutError),
-    /// A finding outside the change couldn't be filed.
-    #[error(transparent)]
-    File(FileError),
 }
 
-/// A finding outside the change could not be filed.
+/// A finding outside the change was not filed.
 #[derive(Debug, Error)]
-#[error("could not file a finding outside the change")]
-pub struct FileError(#[source] pub Cause);
+pub enum FileError {
+    /// The user pressed Ctrl-C, so TJ filed no more.
+    #[error("the review was interrupted before it filed every finding outside the change")]
+    Interrupted,
+    /// The tracker refused it, or couldn't be reached.
+    #[error("could not file a finding outside the change")]
+    Refused(#[source] Cause),
+}
 
 /// Where TJ files the findings outside a pull request's change.
 pub trait Backlog {

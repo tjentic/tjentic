@@ -2,22 +2,14 @@ use std::fmt;
 
 use display_full_error::DisplayFullErrorExt;
 
-use easy_ext::ext;
-
-use super::Hidden;
-use crate::{
-    domain::review::{Counted, Finding, Outcome, Report},
-    excerpt::StrExt as _,
-};
+use super::{CUT, Hidden, StrExt as _};
+use crate::domain::review::{Counted, Finding, Outcome, Report};
 
 /// GitHub refuses a comment over 65,536 characters. Lengths here count bytes, which are never
 /// fewer, so the comment fits whatever it holds.
 const LIMIT: usize = 60_000;
 /// What the built-in reviewer's output keeps however long the findings are.
 const NATIVE_ROOM: usize = 5_000;
-/// The most of one finding, reason or gap the comment shows.
-const ITEM_LIMIT: usize = 2_000;
-const CUT: &str = "[TJ cut the rest: it is too long for a comment.]";
 
 /// A review's report as one Markdown comment.
 ///
@@ -87,7 +79,8 @@ impl<'a> Comment<'a> {
             // TJ's own text, so a filed item's address may link.
             match finding.filed() {
                 Some(filed) => format!("{row} outside this change, filed as {} |", filed.place()),
-                None => format!("{row} fix in this PR |"),
+                None if finding.in_change() => format!("{row} fix in this PR |"),
+                None => format!("{row} outside this change, not filed |"),
             }
         }));
         rows
@@ -118,6 +111,14 @@ impl<'a> Comment<'a> {
         });
         lines.push(String::new());
         let blocking: Vec<&Finding> = findings.blocking().collect();
+        if let Some(reason) = findings.unfiled() {
+            lines.extend([
+                format!("**The review did not finish:** {}", self.inline(reason)),
+                String::new(),
+                "Its findings follow, with what TJ filed before it stopped.".to_owned(),
+                String::new(),
+            ]);
+        }
         if !findings.unread().is_empty() {
             lines.push(
                 "**The review did not finish: the reviewer could not read all of the change.**"
@@ -228,52 +229,6 @@ impl fmt::Display for Comment<'_> {
 }
 
 /// Reviewer text as the comment shows it.
-#[ext(StrExt)]
-pub(super) impl str {
-    /// The text as one inert line: a code span, in which nothing links, mentions, embeds or
-    /// renders as HTML, whatever the reviewer wrote.
-    fn inline(&self) -> String {
-        let mut line = self.one_line();
-        if line.is_empty() {
-            return line;
-        }
-        if let Some((end, _)) = line.char_indices().nth(ITEM_LIMIT) {
-            line.truncate(end);
-            line = format!("{line} {CUT}");
-        }
-        let longest = line
-            .backtick_runs()
-            .filter(|(_, is_ticks)| *is_ticks)
-            .map(|(run, _)| run.len())
-            .max()
-            .unwrap_or(0);
-        let fence = "`".repeat(longest + 1);
-        // The spaces let the text start or end with a backtick; Markdown strips one each side.
-        format!("{fence} {line} {fence}")
-    }
-
-    /// The text in a table cell.
-    fn cell(&self) -> String {
-        self.inline().replace('|', "\\|")
-    }
-
-    /// The text split into runs of backticks and runs of anything else, each marked whether it
-    /// is backticks.
-    fn backtick_runs(&self) -> impl Iterator<Item = (&str, bool)> {
-        let mut rest = self;
-        std::iter::from_fn(move || {
-            let first = rest.chars().next()?;
-            let ticks = first == '`';
-            let end = rest
-                .find(|c: char| (c == '`') != ticks)
-                .unwrap_or(rest.len());
-            let (run, after) = rest.split_at(end);
-            rest = after;
-            Some((run, ticks))
-        })
-    }
-}
-
 /// A finding's summary and consequence, and the built-in finding it keeps.
 fn finding_text(finding: &Finding) -> String {
     let text = format!("{} {}", finding.summary(), finding.consequence());
@@ -354,7 +309,7 @@ mod tests {
         review::{
             Candidate, Dismissal, Filed, Findings, Kind, Location, Procedure, Reviewer, Scope,
             Severity, Skill, Standards,
-            ports::{CheckoutError, Unfinished},
+            ports::{CheckoutError, FileError, Unfinished},
         },
         standards::Conventions,
     };
@@ -437,9 +392,7 @@ mod tests {
             vec!["Windows".to_owned()],
         );
         let issue = "https://github.com/o/r/issues/9";
-        findings
-            .file(|_| Ok::<_, ()>(Filed::new("#9".to_owned(), Some(issue.to_owned()))))
-            .unwrap();
+        findings.file(|_| Ok(Filed::new("#9".to_owned(), Some(issue.to_owned()))));
         let text = fixture.comment(Outcome::Reviewed {
             findings: &findings,
             native: "[P1] Off by one",
@@ -464,9 +417,60 @@ mod tests {
     }
 
     #[test]
+    fn a_review_that_stopped_filing_keeps_its_findings_and_marks_what_it_did_not_file() {
+        let fixture = Fixture::new();
+        let outside = |summary: &str| {
+            Finding::new(
+                Location::new("src/b.rs".to_owned(), None).unwrap(),
+                Kind::Defect,
+                Severity::Low,
+                None,
+                summary.to_owned(),
+                "It breaks.".to_owned(),
+                None,
+            )
+            .unwrap()
+            .reaching(Scope::Outside, false)
+        };
+        let mut findings = Findings::new(
+            vec![
+                finding(Kind::Defect, "Off by one."),
+                outside("Old leak."),
+                outside("Old race."),
+            ],
+            Vec::new(),
+            Vec::new(),
+        );
+        let mut filed = 0;
+        findings.file(|_| {
+            filed += 1;
+            if filed == 1 {
+                Ok(Filed::new("#9".to_owned(), None))
+            } else {
+                Err(FileError::Refused("HTTP 410".into()))
+            }
+        });
+        let text = fixture.comment(Outcome::Reviewed {
+            findings: &findings,
+            native: "",
+        });
+        for expected in [
+            "**The review did not finish:** ` could not file a finding outside the change: HTTP 410 `",
+            "**1 blocking finding.**",
+            "` Old leak. It breaks. ` | outside this change, filed as #9 |",
+            "` Old race. It breaks. ` | outside this change, not filed |",
+        ] {
+            assert!(text.contains(expected), "{expected}\n{text}");
+        }
+    }
+
+    #[test]
     fn a_local_folder_is_hidden_before_long_text_is_cut() {
         let fixture = Fixture::new();
-        let long = format!("{}/home/alice/a.rs", "y".repeat(ITEM_LIMIT - 8));
+        let long = format!(
+            "{}/home/alice/a.rs",
+            "y".repeat(crate::github::pull::ITEM_LIMIT - 8)
+        );
         let findings = Findings::new(
             vec![finding(Kind::Defect, &long)],
             Vec::new(),
@@ -490,20 +494,6 @@ mod tests {
             text.contains("**The review did not finish:** ` the reviewer changed the checkout")
         );
         assert!(text.contains("The `review` status is `error`"));
-    }
-
-    #[test]
-    fn reviewer_text_cannot_mention_link_or_embed() {
-        assert_eq!(
-            "@team see ![x](https://e/a.png) <img src=x> GH-1 #2\nnext".inline(),
-            "` @team see ![x](https://e/a.png) <img src=x> GH-1 #2 next `"
-        );
-        assert_eq!("a `b` c``".inline(), "``` a `b` c`` ```");
-        assert_eq!("".inline(), "");
-        assert_eq!("a|b".cell(), "` a\\|b `");
-        let long = "x".repeat(ITEM_LIMIT + 5).inline();
-        assert!(long.ends_with(&format!("{CUT} `")));
-        assert!(long.starts_with(&format!("` {}", "x".repeat(ITEM_LIMIT))));
     }
 
     #[test]

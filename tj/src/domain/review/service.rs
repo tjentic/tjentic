@@ -91,9 +91,7 @@ fn run(
     checkout.require_unchanged().map_err(Unfinished::Checkout)?;
     // A review that didn't read the whole change ends in error, so it files nothing.
     if findings.unread().is_empty() {
-        findings
-            .file(|finding| backlog.file(candidate, finding))
-            .map_err(Unfinished::File)?;
+        findings.file(|finding| backlog.file(candidate, finding));
     }
     Ok((native, findings))
 }
@@ -198,17 +196,18 @@ mod tests {
         }
     }
 
-    /// A tracker that files each finding as the next number, or refuses.
+    /// A tracker that files each finding as the next number, refusing once it has filed
+    /// `refuse_after`.
     #[derive(Default)]
     struct Numbered {
         filed: RefCell<Vec<String>>,
-        refuse: bool,
+        refuse_after: Option<usize>,
     }
 
     impl Backlog for Numbered {
         fn file(&self, _: &Candidate, finding: &Finding) -> Result<Filed, FileError> {
-            if self.refuse {
-                return Err(FileError("HTTP 410".into()));
+            if self.refuse_after == Some(self.filed.borrow().len()) {
+                return Err(FileError::Refused("HTTP 410".into()));
             }
             let mut filed = self.filed.borrow_mut();
             filed.push(finding.summary().to_owned());
@@ -341,19 +340,27 @@ mod tests {
     }
 
     #[test]
-    fn a_finding_that_cannot_be_filed_ends_in_error() {
+    fn a_finding_that_cannot_be_filed_ends_in_error_after_what_was_filed() {
         let backlog = Numbered {
-            refuse: true,
+            refuse_after: Some(1),
             ..Numbered::default()
         };
         let forge = Recorded::default();
-        let passes = Told::new(false, vec![finding(Severity::Low, Scope::Outside, false)]);
+        let passes = Told::new(
+            false,
+            vec![
+                finding(Severity::High, Scope::Change, false),
+                finding(Severity::Low, Scope::Outside, false),
+                finding(Severity::Medium, Scope::Outside, false),
+            ],
+        );
         let concluded = filed_in(&backlog, &forge, &passes, 2).unwrap();
         assert_eq!(concluded.status, Status::Error);
-        assert!(
-            concluded.verdict.contains("could not file"),
-            "{}",
-            concluded.verdict
+        assert_eq!(
+            concluded.verdict,
+            "Review did not finish: could not file a finding outside the change: HTTP 410"
         );
+        assert_eq!(*backlog.filed.borrow(), ["LOW Outside"]);
+        assert_eq!(*forge.calls.borrow(), ["pending", "error"]);
     }
 }

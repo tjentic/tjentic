@@ -8,7 +8,7 @@ pub mod service;
 
 use std::{fmt, path::Path};
 
-use self::ports::{DIFF, WHOLE_DIFF};
+use self::ports::{DIFF, FileError, WHOLE_DIFF};
 
 use display_full_error::DisplayFullErrorExt;
 use easy_ext::ext;
@@ -74,7 +74,8 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// Whether a finding of this kind fails the review.
+    /// Whether a finding of this kind can fail the review: one rated serious enough does,
+    /// as [`Finding::blocks`] decides.
     pub(crate) fn blocks(self) -> bool {
         matches!(self, Self::Defect | Self::Standards)
     }
@@ -222,6 +223,16 @@ impl Finding {
         self.exposes || (self.kind.blocks() && self.severity.blocks())
     }
 
+    /// What makes a later review's finding the same item: its file, and the convention it
+    /// breaks or else its kind. A reviewer words a finding afresh each run, so its text can't.
+    pub(crate) fn subject(&self) -> String {
+        let rule = self
+            .convention
+            .clone()
+            .unwrap_or_else(|| self.kind.to_string());
+        format!("{}\n{rule}", self.location.file)
+    }
+
     /// Whether TJ files it: it doesn't block, and the change didn't bring it.
     fn to_file(&self) -> bool {
         self.scope == Scope::Outside && !self.blocks()
@@ -230,6 +241,11 @@ impl Finding {
     /// The item TJ filed for it.
     pub(crate) fn filed(&self) -> Option<&Filed> {
         self.filed.as_ref()
+    }
+
+    /// Whether the change brought it.
+    pub(crate) fn in_change(&self) -> bool {
+        self.scope == Scope::Change
     }
 
     pub(crate) fn location(&self) -> &Location {
@@ -294,6 +310,7 @@ pub struct Findings {
     dismissed: Vec<Dismissal>,
     gaps: Vec<String>,
     unread: Vec<String>,
+    unfiled: Option<String>,
 }
 
 impl Findings {
@@ -308,6 +325,7 @@ impl Findings {
             dismissed,
             gaps,
             unread: Vec::new(),
+            unfiled: None,
         }
     }
 
@@ -348,18 +366,27 @@ impl Findings {
         self.kept.iter().filter(|finding| !finding.blocks())
     }
 
-    /// File each finding outside the change that doesn't block with `file`, stopping at the
-    /// first it can't.
-    pub(crate) fn file<E>(
-        &mut self,
-        mut file: impl FnMut(&Finding) -> Result<Filed, E>,
-    ) -> Result<(), E> {
+    /// File each finding outside the change that doesn't block with `file`. At the first it
+    /// can't, filing stops and the review ends in `error`, keeping the findings and what was
+    /// filed.
+    pub(crate) fn file(&mut self, mut file: impl FnMut(&Finding) -> Result<Filed, FileError>) {
         for finding in self.kept.iter_mut().filter(|finding| finding.to_file()) {
-            if finding.filed.is_none() {
-                finding.filed = Some(file(finding)?);
+            if finding.filed.is_some() {
+                continue;
+            }
+            match file(finding) {
+                Ok(filed) => finding.filed = Some(filed),
+                Err(error) => {
+                    self.unfiled = Some(error.to_string_full());
+                    return;
+                }
             }
         }
-        Ok(())
+    }
+
+    /// Why TJ stopped filing the findings outside the change.
+    pub(crate) fn unfiled(&self) -> Option<&str> {
+        self.unfiled.as_deref()
     }
 
     /// How many findings that don't block are the author's to fix, and how many TJ filed.
@@ -386,10 +413,11 @@ impl Findings {
         &self.unread
     }
 
-    /// `error` when the reviewer didn't read the whole change, since that is no review of it;
-    /// otherwise `failure` when any finding blocks, and `success` when none does.
+    /// `error` when the reviewer didn't read the whole change, since that is no review of it,
+    /// or TJ couldn't file every finding outside it; otherwise `failure` when any finding
+    /// blocks, and `success` when none does.
     pub(crate) fn status(&self) -> Status {
-        if !self.unread.is_empty() {
+        if !self.unread.is_empty() || self.unfiled.is_some() {
             Status::Error
         } else if self.blocking().next().is_some() {
             Status::Failure
@@ -793,6 +821,9 @@ impl fmt::Display for Report<'_> {
                 "Review did not finish: the reviewer could not read all of {range}: {} unread",
                 Counted(findings.unread().len(), "path")
             ),
+            Outcome::Reviewed { findings, .. } if let Some(reason) = findings.unfiled() => {
+                write!(f, "Review did not finish: {reason}")
+            }
             Outcome::Reviewed { findings, .. } => {
                 let blocking = findings.blocking().count();
                 if blocking == 0 {

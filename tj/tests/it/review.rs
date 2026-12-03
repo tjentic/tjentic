@@ -195,9 +195,14 @@ impl Forge {
 
     /// Commit TJ's settings to the base branch.
     fn configure(&mut self, text: &str) {
+        self.settle(".tjentic/config.toml", text);
+    }
+
+    /// Commit `file` of TJ's settings to the base branch.
+    fn settle(&mut self, file: &str, text: &str) {
         let author = self.author();
         git(&author, &["checkout", "--quiet", "main"]);
-        self.base = commit(&author, &[(".tjentic/config.toml", text)], "Settings");
+        self.base = commit(&author, &[(file, text)], "Settings");
         git(&author, &["push", "--quiet", &self.bare(), "main"]);
         self.write_pull();
     }
@@ -713,6 +718,44 @@ fn a_medium_finding_in_the_change_passes_and_one_outside_is_filed() {
 }
 
 #[test]
+fn a_later_review_links_the_issue_an_earlier_one_filed_for_the_same_file_and_rule() {
+    let forge = Forge::new();
+    forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
+    assert_eq!(code(&forge.review(&[])), 0);
+    // The next review words the same finding differently, and finds one more elsewhere.
+    let again = rated(&[("MEDIUM", "outside", false), ("LOW", "outside", false)])
+        .replacen("MEDIUM outside", "Reworded", 1)
+        .replacen(
+            r#""file":"app.py","line":1,"kind":"defect","severity":"LOW""#,
+            r#""file":"other.py","line":1,"kind":"defect","severity":"LOW""#,
+            1,
+        );
+    forge.answer("findings.json", &again);
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let issues = forge.issues();
+    assert_eq!(issues.len(), 2, "{issues:?}");
+    assert!(
+        issues[1]["body"].as_str().unwrap().contains("other.py"),
+        "{issues:?}"
+    );
+    let comments = forge.comments();
+    let filed = |comment: &str| -> Vec<String> {
+        comment
+            .split("filed as ")
+            .skip(1)
+            .map(|rest| rest.split(' ').next().unwrap().to_owned())
+            .collect()
+    };
+    let [first] = filed(&comments[0]).try_into().unwrap();
+    let again = filed(&comments[1]);
+    assert_eq!(again.len(), 2, "{}", comments[1]);
+    assert!(again.contains(&first), "{}", comments[1]);
+}
+
+#[test]
 fn a_finding_that_could_expose_a_secret_blocks_and_is_never_filed() {
     let forge = Forge::new();
     forge.answer("findings.json", &rated(&[("LOW", "outside", true)]));
@@ -725,9 +768,12 @@ fn a_finding_that_could_expose_a_secret_blocks_and_is_never_filed() {
 }
 
 #[test]
-fn a_finding_the_tracker_refuses_ends_in_error() {
+fn a_finding_the_tracker_refuses_ends_in_error_and_keeps_the_findings() {
     let forge = Forge::new();
-    forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
+    forge.answer(
+        "findings.json",
+        &rated(&[("HIGH", "change", false), ("LOW", "outside", false)]),
+    );
     fs::write(forge.path().join("gh/refuse-issues"), "").unwrap();
 
     let output = forge.review(&[]);
@@ -735,21 +781,95 @@ fn a_finding_the_tracker_refuses_ends_in_error() {
     assert_eq!(code(&output), 2, "{}", stderr(&output));
     assert_eq!(forge.states(), ["pending", "error"]);
     let [comment] = forge.comments().try_into().unwrap();
+    for expected in [
+        "**The review did not finish:** ` could not file a finding outside the change",
+        "**1 blocking finding.**",
+        "HIGH change",
+        "outside this change, not filed |",
+    ] {
+        assert!(comment.contains(expected), "{expected}\n{comment}");
+    }
+}
+
+#[test]
+fn findings_on_one_file_and_rule_are_filed_once() {
+    let forge = Forge::new();
+    forge.answer(
+        "findings.json",
+        &rated(&[("LOW", "outside", false), ("MEDIUM", "outside", false)]),
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let [issue] = forge.issues().try_into().unwrap();
     assert!(
-        comment.contains("could not file a finding outside the change"),
-        "{comment}"
+        issue["body"].as_str().unwrap().contains("tjreview"),
+        "{issue}"
+    );
+    let [comment] = forge.comments().try_into().unwrap();
+    let filed: Vec<&str> = comment
+        .split("filed as ")
+        .skip(1)
+        .map(|rest| rest.split(' ').next().unwrap())
+        .collect();
+    assert_eq!(filed.len(), 2, "{comment}");
+    assert_eq!(filed[0], filed[1], "{comment}");
+}
+
+#[test]
+fn a_filed_title_holds_no_local_folder_or_control_character() {
+    let forge = Forge::new();
+    forge.answer(
+        "findings.json",
+        &rated(&[("LOW", "outside", false)])
+            .replace("LOW outside @team #1", "Reads {cwd}/app.py \\u001b[31m"),
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let [issue] = forge.issues().try_into().unwrap();
+    let title = issue["title"].as_str().unwrap();
+    assert!(title.contains("Reads <checkout>/app.py [31m"), "{title}");
+    assert!(!title.chars().any(char::is_control), "{title}");
+}
+
+#[test]
+fn a_tracker_that_needs_fields_is_refused_before_pending() {
+    let mut forge = Forge::new();
+    forge.settle(
+        ".tjentic/tracker.toml",
+        "[trackers.boards]\nprovider = \"azure-devops\"\norganization = \"contoso\"\nproject = \"web\"\nwork_item_type = \"Task\"\ncreate = \"allow\"\n\n[trackers.boards.fields.attribution]\nfield = \"Custom.Attribution\"\n",
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    assert_eq!(forge.statuses(), Vec::<Value>::new());
+    assert!(
+        stderr(&output).contains("which can't take one"),
+        "{}",
+        stderr(&output)
     );
 }
 
 #[test]
-fn a_finding_outside_the_change_goes_to_the_tracker_the_clone_selects() {
-    let forge = Forge::new();
+fn a_finding_outside_the_change_goes_to_the_tracker_the_base_selects() {
+    let mut forge = Forge::new();
     forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
+    let selection = |repository: &str| {
+        format!(
+            "[trackers.issues]\nprovider = \"github\"\nrepository = \"{repository}\"\ncreate = \"allow\"\n"
+        )
+    };
+    forge.settle(".tjentic/tracker.toml", &selection("tjentic/backlog"));
+    // The working tree's selection, as a pull request's branch could have it, isn't the base's.
     let settings = forge.path().join("other/.tjentic");
     fs::create_dir_all(&settings).unwrap();
     fs::write(
         settings.join("tracker.toml"),
-        "[trackers.issues]\nprovider = \"github\"\nrepository = \"tjentic/backlog\"\ncreate = \"allow\"\n",
+        selection("tjentic/elsewhere"),
     )
     .unwrap();
 
@@ -765,21 +885,18 @@ fn a_finding_outside_the_change_goes_to_the_tracker_the_clone_selects() {
 
 #[test]
 fn a_tracker_selection_tj_cannot_use_is_refused_before_pending() {
-    let forge = Forge::new();
-    let settings = forge.path().join("other/.tjentic");
-    fs::create_dir_all(&settings).unwrap();
-    fs::write(
-        settings.join("tracker.toml"),
+    let mut forge = Forge::new();
+    forge.settle(
+        ".tjentic/tracker.toml",
         "[trackers.a]\nprovider = \"github\"\nrepository = \"o/a\"\ncreate = \"allow\"\n\n[trackers.b]\nprovider = \"github\"\nrepository = \"o/b\"\ncreate = \"allow\"\n",
-    )
-    .unwrap();
+    );
 
     let output = forge.review(&[]);
 
     assert_eq!(code(&output), 2, "{}", stderr(&output));
     assert_eq!(forge.statuses(), Vec::<Value>::new());
     assert!(
-        stderr(&output).contains("tracker this clone selects"),
+        stderr(&output).contains("tracker the pull request's base selects"),
         "{}",
         stderr(&output)
     );

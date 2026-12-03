@@ -4,7 +4,7 @@ TJ creates an issue or work item in the tracker your project selects, from a ter
 
 ## Select the project's tracker
 
-Add `.tjentic/tracker.toml` at the root of the project's Git worktree and commit it. TJ never picks a tracker from your Git remote, so a repository hosted on GitHub can use Azure Boards.
+Add `.tjentic/tracker.toml` at the root of the project's Git worktree and commit it. `tj item create` never picks a tracker from your Git remote, so a repository hosted on GitHub can use Azure Boards. Only `tj review`, when the base branch selects no tracker, files the findings outside a pull request's change in the pull request's own repository. [Review a pull request](../workflows/README.md#review-a-pull-request)
 
 ```toml
 [trackers.issues]

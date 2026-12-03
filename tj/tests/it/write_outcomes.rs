@@ -57,6 +57,10 @@ impl Tracker for LostReply {
         Ok(self.candidates.clone())
     }
 
+    fn open_marked(&self, _: &str) -> Result<Vec<Created>, FindError> {
+        Ok(Vec::new())
+    }
+
     fn link_parent(&self, _: &Reference, _: &Reference) -> Result<(), LinkError> {
         unreachable!("these items have no parent")
     }

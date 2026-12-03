@@ -157,7 +157,9 @@ fn main() {
         }
         _ => {}
     }
+    // `{cwd}` in findings is the checkout, escaped for JSON.
     let findings = read("findings.json")
+        .map(|text| text.replace("{cwd}", &cwd.display().to_string().replace('\\', "\\\\")))
         .unwrap_or_else(|| "{\"findings\":[],\"dismissed\":[],\"gaps\":[],\"unread\":[]}".to_owned());
     let text = if behaviour.trim() == "blank" {
         String::new()

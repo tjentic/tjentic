@@ -169,6 +169,48 @@ impl Tracker for Issues {
         Ok(found)
     }
 
+    fn open_marked(&self, marker: &str) -> Result<Vec<Created>, FindError> {
+        let failed = |source| FindError {
+            tracker: TRACKER,
+            source,
+        };
+        let path = self.path();
+        let mut found = Vec::new();
+        // Every open issue is read, since search is indexed late and may miss a new one.
+        for page in 1.. {
+            let issues: Vec<Returned> = read(&[
+                "--method",
+                "GET",
+                &path,
+                "-f",
+                "state=open",
+                "-f",
+                &format!("per_page={PAGE}"),
+                "-f",
+                &format!("page={page}"),
+            ])
+            .map_err(|error| failed(error.into()))?;
+            let full = issues.len() == PAGE;
+            for issue in issues.iter().filter(|issue| {
+                issue.pull_request.is_none()
+                    && issue
+                        .body
+                        .as_deref()
+                        .is_some_and(|body| body.contains(marker))
+            }) {
+                found.push(
+                    issue
+                        .item(self.destination.tracker())
+                        .map_err(|error| failed(error.into()))?,
+                );
+            }
+            if !full {
+                break;
+            }
+        }
+        Ok(found)
+    }
+
     fn link_parent(&self, item: &Reference, parent: &Reference) -> Result<(), LinkError> {
         let failed = |source| LinkError {
             tracker: TRACKER,

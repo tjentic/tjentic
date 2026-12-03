@@ -184,6 +184,10 @@ impl Tracker for Fake {
             .collect())
     }
 
+    fn open_marked(&self, _: &str) -> Result<Vec<Created>, FindError> {
+        Ok(Vec::new())
+    }
+
     fn link_parent(&self, item: &Reference, parent: &Reference) -> Result<(), LinkError> {
         self.board.link_requests.fetch_add(1, Ordering::SeqCst);
         let mut failing = self.board.failing_links.lock().unwrap();

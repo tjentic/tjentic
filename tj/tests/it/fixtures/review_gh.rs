@@ -5,7 +5,8 @@
 //! `base-branch`, the base branch's name, `main` if absent, and `base-branch-path`, how its
 //! reference's API path must spell it; and `refuse-comments`, which makes GitHub refuse each
 //! comment, and `refuse-issues`, which makes it refuse each new issue. Each comment, status and
-//! new issue is appended to `log` there as one JSON line.
+//! new issue is appended to `log` there as one JSON line, and each new issue to `open-issues`,
+//! which lists the open issues.
 
 use std::{
     env, fs,
@@ -134,12 +135,27 @@ fn main() {
             .strip_prefix("repos/")
             .and_then(|rest| rest.strip_suffix("/issues"))
             .unwrap();
-        reply(
-            "201 Created",
-            &format!(
-                "{{\"number\":{number},\"id\":{number},\"html_url\":\"https://github.com/{repository}/issues/{number}\",\"title\":\"t\",\"body\":null,\"created_at\":\"2026-12-03T00:00:00Z\",\"pull_request\":null}}"
-            ),
+        // The posted title and body, with what GitHub adds.
+        let issue = format!(
+            "{},\"number\":{number},\"id\":{number},\"html_url\":\"https://github.com/{repository}/issues/{number}\",\"created_at\":\"2026-12-03T00:00:00Z\",\"pull_request\":null}}",
+            body.trim().strip_suffix('}').unwrap()
         );
+        let mut open = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(folder.join("open-issues"))
+            .unwrap();
+        writeln!(open, "{issue}").unwrap();
+        reply("201 Created", &issue);
+    }
+    if method == "GET" && path.ends_with("/issues") {
+        let open = if fields.iter().any(|field| field == "page=1") {
+            fs::read_to_string(folder.join("open-issues")).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let issues: Vec<&str> = open.lines().collect();
+        reply("200 OK", &format!("[{}]", issues.join(",")));
     }
     if let Some(commit) = path.split("/statuses/").nth(1) {
         let mut status = format!("{{\"commit\":{}", quote(commit));

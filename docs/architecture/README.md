@@ -101,9 +101,9 @@ The crate is `tj-listener`, built into the Python wheel by `setuptools-rust` and
 | `domain::client`, `lane` | The two clients, their model families and efforts, and the lanes that map onto them |
 | `domain::plugin`, `standards` | Plugin names, a project's selection, the marketplace's pins, and the convention text built from a plugin revision |
 | `domain::report` | Reports: errors recorded with their session, the `tj` and client versions, the command and its output, numbered by the store |
-| `domain::review` | A review of a pull request's exact head: its findings and status, the reviewer's brief, the ports for GitHub, the passes and the checkout, and the use case from `pending` to the result |
+| `domain::review` | A review of a pull request's exact head: its findings and status, the reviewer's brief, the ports for GitHub, the passes, the checkout and the backlog where findings outside the change are filed, and the use case from `pending` to the result |
 | `sqlite` | The database: its schema baseline, waits, receipts, sessions, item requests and reports |
-| `github`, `azure` | GitHub Issues and closing pull requests through `gh`, a reviewed pull request's reading, comment and status in `github::pull`, and Azure Boards through its REST API, with the servers the user approved |
+| `github`, `azure` | GitHub Issues and closing pull requests through `gh`, a reviewed pull request's reading, comment and status in `github::pull`, with the filing of its findings outside the change in `github::pull::filing`, and Azure Boards through its REST API, with the servers the user approved |
 | `history` | Claude's and Codex's saved conversations |
 | `project`, `project::selection`, `project::review` | `.tjentic/tracker.toml`, the `review` settings of `.tjentic/config.toml` at a commit, and the plugins selected by both clients' settings and the personal layer |
 | `marketplace` | The marketplace's manifest, read from a copy of its repository |

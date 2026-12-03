@@ -104,9 +104,6 @@ impl Review {
             .with_context(|| format!("{} is not in a Git clone", directory.display()))?;
         let named = Named::parse(&self.pull_request)?;
         let pull = Pull::read(&named, clone.root(), &interrupted)?;
-        // Where findings outside the change go, chosen before `pending` so a selection TJ
-        // can't use stops the review before it starts.
-        let tracker = self.backlog(clone.root(), &pull, credential)?;
         let requests = Store::open(state.context("--state is required for tj review")?)?;
         let scratch = scratch()?;
         let (candidate, checkout) = Detached::fetch(
@@ -139,6 +136,9 @@ impl Review {
             pull.base_head().as_str()
         );
         let procedures = project::review::procedures(checkout.repository(), pull.base_head())?;
+        // Where findings outside the change go, chosen before `pending` so a selection TJ
+        // can't use stops the review before it starts.
+        let tracker = self.backlog(checkout.repository(), &pull, credential)?;
         let standards = self.standards(procedures.for_change(&change))?;
         let ladder = config::File::locate(
             std::env::var_os(config::File::VARIABLE),
@@ -149,6 +149,11 @@ impl Review {
         if interrupted.load(Ordering::SeqCst) {
             bail!("the review was interrupted before it started");
         }
+        let backlog = pull.filing(tracker, requests, Arc::clone(&interrupted));
+        backlog.check().context(
+            "tj review files each finding outside the change in the tracker the pull request's \
+             base selects, which can't take one",
+        )?;
         let pass = Pass::new(
             checkout.root(),
             scratch.path(),
@@ -161,7 +166,6 @@ impl Review {
             setting.effort().clone(),
             LANE,
         )?;
-        let backlog = pull.filing(tracker, requests);
         let concluded = service::review(
             &pull, &passes, &checkout, &backlog, &candidate, &change, &standards,
         )?;
@@ -178,15 +182,16 @@ impl Review {
         Ok(ExitCode::from(concluded.status.exit_code()))
     }
 
-    /// The tracker the clone at `root` selects, as `tj item create` there would use it, or
-    /// `pull`'s own repository when it selects none.
+    /// The tracker `repository` selects at `pull`'s base, as `tj item create` would use it, or
+    /// `pull`'s own repository when it selects none. The base, so the pull request can't choose
+    /// where its findings go.
     fn backlog(
         &self,
-        root: &Path,
+        repository: &Worktree,
         pull: &Pull,
         credential: azure::Credential,
     ) -> Result<Box<dyn Tracker>> {
-        match project::Destination::select(root, None) {
+        match project::Destination::select_at(repository, pull.base_head(), None) {
             Ok(destination) => super::items::adapter(
                 destination.tracker,
                 credential,
@@ -196,8 +201,8 @@ impl Review {
                 Ok(Box::new(Issues::new(pull.repository().clone())))
             }
             Err(error) => Err(error).context(
-                "tj review files each finding outside the change in the tracker this clone \
-                 selects",
+                "tj review files each finding outside the change in the tracker the pull \
+                 request's base selects",
             ),
         }
     }

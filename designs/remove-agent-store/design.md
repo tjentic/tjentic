@@ -50,7 +50,7 @@
 
 | Decision | Options | Chosen and why | Given up |
 | --- | --- | --- | --- |
-| D1: how an older database meets the new schema | (a) Add an upgrade step that drops the column. (b) Rewrite the baseline and replace any older database, keeping a copy. | **(b)**, by Tommy's rules: no compatibility by default, and while a schema is in development, rewrite the baseline and rebuild rather than add upgrade migrations (`personal:migration-baselines`). Tommy's database is disposable development data. | Records in an older database don't carry over. They stay readable in the copy. |
+| D1: how an older database meets the new schema | (a) Add an upgrade step that drops the column. (b) Rewrite the baseline and replace any older database, keeping a copy. | **(b)**, by Tommy's rules: no compatibility by default, and while a schema is in development, rewrite the baseline and rebuild rather than add upgrade migrations (`personal:migrations`). Tommy's database is disposable development data. | Records in an older database don't carry over. They stay readable in the copy. |
 | D2: how to replace it | (a) Delete the file and create a new one. (b) Drop every object inside the open transaction. | **(b)**. Python may hold the file open, and Windows can't replace an open file. A transaction also leaves the old database whole if anything fails. | None |
 | D3: what version 0 means | Treat it as older, or as Python's first use | **Python's first use.** Python creates its tables before the listener may run, and replacing them would lose work Python recorded. | None |
 | D4: keep `Origin` with one value | Keep it for a future second launcher, or remove it | **Remove.** No second launcher is planned, and one with a real need can add a column then. | None |
@@ -102,7 +102,7 @@ Nothing to run by hand. The first `tj` of the new build copies the installed dat
 - Domain types: `Origin` and `OriginError` removed. `Launch::restore` takes one argument fewer. No new value, entity, state or event.
 - Ports: unchanged. `Requests::Guard` for the SQLite store is now the lock file itself, because the store always has a file.
 - Row types: the launch row loses `origin`. Rows no longer derive `QueryableByName`, which only the import's by-name queries needed.
-- Storage: Diesel, as selected. One baseline recorded in `user_version`, applied by `Store::migrate` in its one write transaction. No `diesel_migrations`, because Python shares the database.
+- Storage: Diesel, as selected. One baseline recorded in `user_version`, applied by `Store::build` in its one write transaction. No `diesel_migrations`, because Python shares the database.
 - Errors: the import's `ImportError` removed. `OpenError` is unchanged: `Version` for a newer schema, `Backup` and `BackupFile` for a failed copy.
 - Panics: none added.
 - Tests: as above.

@@ -35,7 +35,7 @@ use crate::{
 /// The most of one finding, reason or gap the comment or a filed item shows.
 const ITEM_LIMIT: usize = 2_000;
 /// Where TJ cut text that is too long.
-const CUT: &str = "[TJ cut the rest: it is too long for a comment.]";
+const CUT: &str = "[TJ cut the rest: it is too long to show here.]";
 /// What the comment and filed items show in place of the checkout's folder.
 pub const CHECKOUT: &str = "<checkout>";
 /// The status context a review sets, which rulesets require.

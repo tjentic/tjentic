@@ -266,15 +266,7 @@ fn finding_text(finding: &Finding) -> String {
     } else {
         ""
     };
-    let impact = finding
-        .impact()
-        .map(|impact| format!("Impact: {impact}. "))
-        .unwrap_or_default();
-    let text = format!(
-        "{exposes}{impact}{} {}",
-        finding.summary(),
-        finding.consequence()
-    );
+    let text = format!("{exposes}{} {}", finding.summary(), finding.consequence());
     match finding.native() {
         Some(native) => format!("{text} (built-in finding {native})"),
         None => text,

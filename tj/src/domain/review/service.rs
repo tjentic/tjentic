@@ -85,7 +85,7 @@ fn run(
     checkout.require_unchanged().map_err(Unfinished::Checkout)?;
     let brief = Brief::new(candidate, change, &native, standards).to_string();
     let mut findings = passes
-        .judge(&brief)
+        .judge(&brief, &standards.conventions)
         .map_err(Unfinished::Pass)?
         .read_in_full(change.held())
         .also_unread(change.unrendered());
@@ -176,7 +176,7 @@ mod tests {
             }
         }
 
-        fn judge(&self, brief: &str) -> Result<Findings, PassError> {
+        fn judge(&self, brief: &str, _: &Conventions) -> Result<Findings, PassError> {
             assert!(brief.contains("<native-review>"));
             Ok(Findings::new(self.findings.clone(), Vec::new(), Vec::new()))
         }

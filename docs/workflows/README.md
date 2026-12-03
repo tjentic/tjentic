@@ -161,7 +161,7 @@ TJ posts one comment naming the head and the range, then sets the head's `review
 | --- | --- | --- |
 | `pending` | The passes are running | |
 | `success` | No finding is serious | 0 |
-| `failure` | At least one is: a finding rated `CRITICAL` or `HIGH`, or any finding that could expose a secret, credential or private file. A `CRITICAL` or `HIGH` finding names its material impact (lost or corrupted data, a security or credential exposure, a wrong merge decision or a broken command for real users), which the comment shows; the reviewer rates one with none `MEDIUM`, and so does TJ | 1 |
+| `failure` | At least one is: a finding rated `CRITICAL` or `HIGH`, or any finding that could expose a secret, credential or private file | 1 |
 | `error` | A pass crashed, ran past 30 minutes, was stopped, returned output TJ can't read, couldn't read all of the change (a binary file over 256 KiB counts as unread), or wrote to the checkout, or GitHub refused the comment | 2 |
 
 A `MEDIUM` or `LOW` finding doesn't fail the review unless it could expose a secret, credential or private file. The comment marks each one that doesn't:

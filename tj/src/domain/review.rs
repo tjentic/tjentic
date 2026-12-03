@@ -263,6 +263,13 @@ impl Findings {
         self
     }
 
+    /// These findings, without `paths` among the unread: TJ knows the diff holds all of them.
+    pub(crate) fn read_in_full<'a>(mut self, paths: impl IntoIterator<Item = &'a String>) -> Self {
+        let paths: Vec<&String> = paths.into_iter().collect();
+        self.unread.retain(|path| !paths.contains(&path));
+        self
+    }
+
     /// The findings that fail the review.
     pub(crate) fn blocking(&self) -> impl Iterator<Item = &Finding> {
         self.kept.iter().filter(|finding| finding.kind.blocks())
@@ -402,6 +409,23 @@ pub struct Change {
     binary: Vec<String>,
     renderings: Vec<Rendering>,
     unrendered: Vec<String>,
+    held: Vec<Held>,
+}
+
+/// A changed binary file holding exactly what a file of the base holds, as a moved or copied
+/// file does. Its content was reviewed when it reached the base, so the diff's line for it is
+/// all there is to read.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Held {
+    path: String,
+    from: String,
+}
+
+impl Held {
+    /// `path`, holding what the base's `from` holds.
+    pub fn new(path: String, from: String) -> Self {
+        Self { path, from }
+    }
 }
 
 /// A changed file Git shows as binary, and where TJ wrote it out as text for the reviewer.
@@ -426,6 +450,7 @@ impl Change {
             binary: Vec::new(),
             renderings: Vec::new(),
             unrendered: Vec::new(),
+            held: Vec::new(),
         }
     }
 
@@ -452,6 +477,17 @@ impl Change {
         self.renderings = renderings;
         self.unrendered.extend(unrendered);
         self
+    }
+
+    /// This change, with `held` among its binary files.
+    #[must_use]
+    pub fn with_held(self, held: Vec<Held>) -> Self {
+        Self { held, ..self }
+    }
+
+    /// The binary files whose content the base holds: read in full once the diff is.
+    pub fn held(&self) -> impl Iterator<Item = &String> {
+        self.held.iter().map(|held| &held.path)
     }
 
     /// The binary files TJ couldn't write out for the reviewer, which count as unread.
@@ -797,6 +833,21 @@ impl fmt::Display for Brief<'_> {
                  the diff, and review what it holds: a file that is code or text is reviewed as \
                  such. For an image you may Read the file itself instead.\n{}",
                 renderings.listed()
+            )?;
+        }
+        if !self.change.held.is_empty() {
+            let held: Vec<String> = self
+                .change
+                .held
+                .iter()
+                .map(|held| format!("{} is the same as {} in the base", held.path, held.from))
+                .collect();
+            write!(
+                f,
+                "\n\nThese changed binary files hold exactly what a file of the base holds, as a \
+                 moved or copied file does, so the diff's line for each is all there is to read: \
+                 they are not unread. Review only where each one now is.\n{}",
+                held.listed()
             )?;
         }
         if !self.change.unrendered.is_empty() {

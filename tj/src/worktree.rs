@@ -3,7 +3,7 @@ use crate::{
     domain::{
         forge::{Oid, OidError},
         review::{
-            Candidate, Change, Rendering,
+            Candidate, Change, Held, Rendering,
             ports::{Checkout, CheckoutError, DIFF, RENDERING_LIMIT, RENDERINGS},
         },
     },
@@ -11,7 +11,7 @@ use crate::{
 use easy_ext::ext;
 use file_id::FileId;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
@@ -810,16 +810,22 @@ impl Detached {
                 "ls-tree",
                 "-r",
                 "-z",
-                "--format=%(objectname)",
+                "--format=%(objectname) %(path)",
                 candidate.merge_base().as_str(),
             ],
         )
         .and_then(Answer::printed)
         .map_err(failed)?;
-        let held: HashSet<&[u8]> = held
-            .split(|&byte| byte == 0)
-            .filter(|object| !object.is_empty())
-            .collect();
+        // `<object> <path>`, the first path holding each object.
+        let mut holders: HashMap<&[u8], String> = HashMap::new();
+        for entry in held.split(|&byte| byte == 0) {
+            if let Some(space) = entry.iter().position(|&byte| byte == b' ') {
+                holders
+                    .entry(&entry[..space])
+                    .or_insert_with(|| String::from_utf8_lossy(&entry[space + 1..]).into_owned());
+            }
+        }
+        let mut held = Vec::new();
         // Files are read by object, since a name that isn't UTF-8 reaches TJ altered.
         let raw = Self::run(
             root,
@@ -850,7 +856,8 @@ impl Detached {
             if !binary.contains(path.as_str()) || status == "D" || mode == "160000" {
                 continue;
             }
-            if held.contains(object.as_bytes()) {
+            if let Some(from) = holders.get(object.as_bytes()) {
+                held.push(Held::new(path, from.clone()));
                 continue;
             }
             let size = Self::run(root, &["cat-file", "-s", object])
@@ -875,7 +882,9 @@ impl Detached {
                 })?;
             renderings.push(Rendering::new(path, file));
         }
-        Ok(change.with_renderings(renderings, oversized))
+        Ok(change
+            .with_renderings(renderings, oversized)
+            .with_held(held))
     }
 
     /// Git in `folder` and nowhere else, running no hook and no file monitor: the checkout

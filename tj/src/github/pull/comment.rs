@@ -4,6 +4,7 @@ use display_full_error::DisplayFullErrorExt;
 
 use easy_ext::ext;
 
+use super::Hidden;
 use crate::{
     domain::review::{Counted, Finding, Outcome, Report},
     excerpt::StrExt as _,
@@ -24,11 +25,18 @@ const CUT: &str = "[TJ cut the rest: it is too long for a comment.]";
 /// developer, so the reviewer's text is shown inert: no mention, image, link, HTML or line
 /// break, and its output in a fence it can't close.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Comment<'a>(Report<'a>);
+pub(super) struct Comment<'a>(Report<'a>, &'a Hidden);
 
 impl<'a> Comment<'a> {
-    pub(super) fn new(report: Report<'a>) -> Self {
-        Self(report)
+    /// The comment for `report`, with each of the `hidden` folders shown as its placeholder.
+    pub(super) fn new(report: Report<'a>, hidden: &'a Hidden) -> Self {
+        Self(report, hidden)
+    }
+
+    /// `text`, which the reviewer or an error wrote, as the comment shows it, inert and on
+    /// one line.
+    fn inline(&self, text: &str) -> String {
+        self.1.apply(text).inline()
     }
 
     fn header(&self) -> Vec<String> {
@@ -50,6 +58,26 @@ impl<'a> Comment<'a> {
                 reviewer.lane()
             ),
         ]
+    }
+
+    /// `findings` as a table, a row each.
+    fn table(&self, findings: &[&Finding]) -> Vec<String> {
+        let cell = |text: &str| self.1.apply(text).cell();
+        let mut rows = vec![
+            "| Where | Kind | Severity | Convention | Finding |".to_owned(),
+            "| --- | --- | --- | --- | --- |".to_owned(),
+        ];
+        rows.extend(findings.iter().map(|finding| {
+            format!(
+                "| {} | {} | {} | {} | {} |",
+                cell(&finding.location().to_string()),
+                finding.kind(),
+                finding.severity(),
+                cell(finding.convention().unwrap_or_default()),
+                cell(&finding_text(finding))
+            )
+        }));
+        rows
     }
 
     fn reviewed(&self, findings: &crate::domain::review::Findings, native: &str) -> Vec<String> {
@@ -91,7 +119,7 @@ impl<'a> Comment<'a> {
                 findings
                     .unread()
                     .iter()
-                    .map(|path| format!("- {}", path.inline())),
+                    .map(|path| format!("- {}", self.inline(path))),
             );
             lines.extend([
                 String::new(),
@@ -111,7 +139,7 @@ impl<'a> Comment<'a> {
                 Counted(blocking.len(), "blocking finding")
             ));
             lines.push(String::new());
-            lines.extend(table(&blocking));
+            lines.extend(self.table(&blocking));
         }
         let others: Vec<&Finding> = findings.others().collect();
         if !others.is_empty() {
@@ -120,7 +148,7 @@ impl<'a> Comment<'a> {
                 format!("{} not blocking:", others.len()),
                 String::new(),
             ]);
-            lines.extend(table(&others));
+            lines.extend(self.table(&others));
         }
         if !findings.dismissed().is_empty() {
             lines.extend([
@@ -132,7 +160,7 @@ impl<'a> Comment<'a> {
                 findings
                     .dismissed()
                     .iter()
-                    .map(|item| format!("- {}: {}", item.native(), item.reason().inline())),
+                    .map(|item| format!("- {}: {}", item.native(), self.inline(item.reason()))),
             );
         }
         if !findings.gaps().is_empty() {
@@ -141,14 +169,14 @@ impl<'a> Comment<'a> {
                 findings
                     .gaps()
                     .iter()
-                    .map(|gap| format!("- {}", gap.inline())),
+                    .map(|gap| format!("- {}", self.inline(gap))),
             );
         }
         let mut lines = within(lines, LIMIT - NATIVE_ROOM);
         let used: usize = lines.iter().map(|line| line.len() + 1).sum();
         lines.extend(details(
             "The built-in reviewer's output",
-            native,
+            &self.1.apply(native),
             LIMIT.saturating_sub(used),
         ));
         lines
@@ -165,7 +193,7 @@ impl fmt::Display for Comment<'_> {
                     String::new(),
                     format!(
                         "**The review did not finish:** {}",
-                        reason.to_string_full().inline()
+                        self.inline(&reason.to_string_full())
                     ),
                     String::new(),
                     "The `review` status is `error`, which blocks the merge. Run `tj review` \
@@ -236,24 +264,6 @@ fn finding_text(finding: &Finding) -> String {
         Some(native) => format!("{text} (built-in finding {native})"),
         None => text,
     }
-}
-
-fn table(findings: &[&Finding]) -> Vec<String> {
-    let mut rows = vec![
-        "| Where | Kind | Severity | Convention | Finding |".to_owned(),
-        "| --- | --- | --- | --- | --- |".to_owned(),
-    ];
-    rows.extend(findings.iter().map(|finding| {
-        format!(
-            "| {} | {} | {} | {} | {} |",
-            finding.location().to_string().cell(),
-            finding.kind(),
-            finding.severity(),
-            finding.convention().unwrap_or_default().cell(),
-            finding_text(finding).cell()
-        )
-    }));
-    rows
 }
 
 /// `text` in a collapsed block, in a fence longer than any run of backticks it holds, the
@@ -349,6 +359,7 @@ mod tests {
         candidate: Candidate,
         reviewer: Reviewer,
         standards: Standards,
+        hidden: Hidden,
     }
 
     impl Fixture {
@@ -373,16 +384,15 @@ mod tests {
                         String::new(),
                     )),
                 ),
+                hidden: Hidden(vec![("/home/alice".to_owned(), "~")]),
             }
         }
 
         fn comment(&self, outcome: Outcome<'_>) -> String {
-            Comment::new(Report::new(
-                &self.candidate,
-                &self.reviewer,
-                &self.standards,
-                outcome,
-            ))
+            Comment::new(
+                Report::new(&self.candidate, &self.reviewer, &self.standards, outcome),
+                &self.hidden,
+            )
             .to_string()
         }
     }
@@ -417,6 +427,24 @@ mod tests {
         ] {
             assert!(text.contains(expected), "{expected}\n{text}");
         }
+    }
+
+    #[test]
+    fn a_local_folder_is_hidden_before_long_text_is_cut() {
+        let fixture = Fixture::new();
+        let long = format!("{}/home/alice/a.rs", "y".repeat(ITEM_LIMIT - 8));
+        let findings = Findings::new(
+            vec![finding(Kind::Defect, &long)],
+            Vec::new(),
+            vec![long.clone()],
+        );
+        let text = fixture.comment(Outcome::Reviewed {
+            findings: &findings,
+            native: "/home/alice/b.rs",
+        });
+        assert!(!text.contains("/home/al"), "{text}");
+        assert!(text.contains("~/a.rs"), "{text}");
+        assert!(text.contains("~/b.rs"), "{text}");
     }
 
     #[test]

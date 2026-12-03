@@ -712,11 +712,22 @@ fn moving_a_binary_file_over_the_rendering_limit_passes() {
     git(&author, &["merge", "--quiet", "--no-edit", "main"]);
     git(&author, &["mv", "big.bin", "moved.bin"]);
     forge.publish(&[]);
+    // Claude's Read refuses the file, so a reviewer may well call it unread.
+    forge.answer(
+        "findings.json",
+        r#"{"findings":[],"dismissed":[],"gaps":[],"unread":["moved.bin"]}"#,
+    );
 
     let output = forge.review(&[]);
 
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     assert_eq!(forge.states(), ["pending", "success"]);
+    let calls = forge.calls();
+    let brief = calls[1]["stdin"].as_str().unwrap();
+    assert!(
+        brief.contains("- moved.bin is the same as big.bin in the base"),
+        "{brief}"
+    );
 }
 
 #[cfg(unix)]

@@ -119,9 +119,24 @@ pub struct Pull {
     url: String,
     base_head: Oid,
     head: Oid,
-    /// Local folders, as text, and what GitHub shows in their place, in the order they're
-    /// replaced.
-    hidden: Vec<(String, &'static str)>,
+    hidden: Hidden,
+}
+
+/// Local folders, as text, and what GitHub shows in their place, in the order they're
+/// replaced.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+struct Hidden(Vec<(String, &'static str)>);
+
+impl Hidden {
+    /// `text` with each hidden folder replaced. Text is hidden before it's cut to fit, since a
+    /// cut can split a folder's name so it no longer matches.
+    fn apply(&self, text: &str) -> String {
+        self.0
+            .iter()
+            .fold(text.to_owned(), |text, (folder, shown)| {
+                text.replace(folder, shown)
+            })
+    }
 }
 
 impl Pull {
@@ -137,21 +152,12 @@ impl Pull {
             // Windows paths can reach the text with either separator, and with each backslash
             // doubled inside JSON, as the built-in reviewer's output is.
             for text in [text.replace('\\', "\\\\"), text.replace('\\', "/"), text] {
-                if !text.is_empty() && !self.hidden.iter().any(|(hidden, _)| *hidden == text) {
-                    self.hidden.push((text, shown));
+                if !text.is_empty() && !self.hidden.0.iter().any(|(hidden, _)| *hidden == text) {
+                    self.hidden.0.push((text, shown));
                 }
             }
         }
         self
-    }
-
-    /// `text` with each hidden folder replaced.
-    fn public(&self, text: &str) -> String {
-        self.hidden
-            .iter()
-            .fold(text.to_owned(), |text, (folder, shown)| {
-                text.replace(folder, shown)
-            })
     }
 
     /// Read the pull request `named` from GitHub, refusing one of another repository than
@@ -228,7 +234,7 @@ impl Pull {
         let fields = [
             format!("state={status}"),
             format!("context={CONTEXT}"),
-            format!("description={}", self.public(description).fit()),
+            format!("description={}", self.hidden.apply(description).fit()),
             format!("target_url={target}"),
         ];
         let mut args = vec![format!(
@@ -249,7 +255,7 @@ impl Pull {
     /// Post `body` as a new comment, and return its address.
     fn comment(&self, body: &str) -> Result<String, RequestError> {
         let path = format!("repos/{}/issues/{}/comments", self.repository, self.number);
-        let posted: Posted = api(&[&path, "-F", "body=@-"], Some(&self.public(body)))
+        let posted: Posted = api(&[&path, "-F", "body=@-"], Some(body))
             .map_err(RequestError::Exchange)?
             .success()?;
         Ok(posted.html_url)
@@ -269,7 +275,7 @@ impl Forge for Pull {
 
     fn finish(&self, report: &Report<'_>) -> Result<String, ForgeError> {
         let comment = self
-            .comment(&Comment::new(*report).to_string())
+            .comment(&Comment::new(*report, &self.hidden).to_string())
             .map_err(|source| ForgeError::new("post the review comment", source.into()))?;
         self.set(
             report.candidate().head(),
@@ -366,7 +372,7 @@ impl TryFrom<Returned> for Pull {
             number: address.number(),
             base_head: commit(&returned.base.sha)?,
             head: commit(&returned.head.sha)?,
-            hidden: Vec::new(),
+            hidden: Hidden::default(),
             url: returned.html_url,
         })
     }
@@ -420,7 +426,7 @@ mod tests {
             .unwrap()
             .hiding(Path::new(r"C:\Users\alice\checkout"), "<checkout>");
 
-        let text = pull.public(
+        let text = pull.hidden.apply(
             r#"C:\Users\alice\checkout\a.rs, C:/Users/alice/checkout/b.rs and {"file":"C:\\Users\\alice\\checkout\\c.rs"}"#,
         );
 

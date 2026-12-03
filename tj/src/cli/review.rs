@@ -14,6 +14,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use chrono::Utc;
 use clap::Args;
 use tj_listener::{
     azure::{self, servers::Approvals},
@@ -162,6 +163,7 @@ impl Review {
             target,
             requests,
             state.join("review-filing.lock"),
+            Utc::now,
             Arc::clone(&interrupted),
         );
         let pass = Pass::new(

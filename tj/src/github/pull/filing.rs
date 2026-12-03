@@ -2,15 +2,17 @@
 
 use std::{
     cell::{Cell, RefCell},
-    fs::File,
+    fs::{File, TryLockError},
     path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    thread,
+    time::Duration,
 };
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use display_full_error::DisplayFullErrorExt;
 use easy_ext::ext;
 use uuid::Uuid;
@@ -32,6 +34,8 @@ use crate::github::issues::Issues;
 
 /// The most of a finding's summary an item's title holds, in characters.
 const TITLE_ROOM: usize = 80;
+/// How often a review waiting for another's turn to file checks for a stop.
+const LOCK_POLL: Duration = Duration::from_millis(100);
 /// How each marker starts.
 const MARK: &str = "tjreview";
 
@@ -82,6 +86,8 @@ pub struct Filing<'a, R> {
     /// The file each review on this machine locks while it searches for an item and files it,
     /// so two reviews of one pull request don't both file one.
     lock: PathBuf,
+    /// When an item request is recorded.
+    clock: fn() -> DateTime<Utc>,
     interrupted: Arc<AtomicBool>,
     /// The error that stopped the filing, in full, for you alone.
     detail: RefCell<Option<String>>,
@@ -95,6 +101,7 @@ impl<'a, R: Requests> Filing<'a, R> {
         target: Target,
         requests: Option<R>,
         lock: PathBuf,
+        clock: fn() -> DateTime<Utc>,
         interrupted: Arc<AtomicBool>,
     ) -> Self {
         Self {
@@ -103,6 +110,7 @@ impl<'a, R: Requests> Filing<'a, R> {
             checked: Cell::new(false),
             requests: requests.map(RefCell::new),
             lock,
+            clock,
             interrupted,
             detail: RefCell::new(None),
             places: RefCell::new(Vec::new()),
@@ -185,7 +193,13 @@ impl<'a, R: Requests> Filing<'a, R> {
     fn marker(&self, finding: &Finding) -> String {
         let (file, rule) = finding.subject();
         // A reviewer may name the file by its path in the checkout, which differs each review.
-        let file = self.pull.hidden.apply(file).replace('\\', "/");
+        // The brief shows each `@` as U+FF20, so a reviewer may spell the file either way.
+        let file = self
+            .pull
+            .hidden
+            .apply(file)
+            .replace('\\', "/")
+            .replace('\u{ff20}', "@");
         let file = file
             .strip_prefix(CHECKOUT)
             .and_then(|path| path.strip_prefix('/'))
@@ -291,8 +305,20 @@ impl<'a, R: Requests> Filing<'a, R> {
             .truncate(false)
             .write(true)
             .open(&self.lock)
-            .and_then(|lock| lock.lock().map(|()| lock))
             .map_err(|error| FileError::Refused(error.into()))?;
+        // Waiting for another review's turn ends at a stop.
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(TryLockError::WouldBlock) => {
+                    if self.interrupted.load(Ordering::SeqCst) {
+                        return Err(FileError::Interrupted(None));
+                    }
+                    thread::sleep(LOCK_POLL);
+                }
+                Err(TryLockError::Error(error)) => return Err(FileError::Refused(error.into())),
+            }
+        }
         let filed = self.search_or_file(tracker, candidate, findings, marker);
         drop(lock);
         filed
@@ -326,9 +352,14 @@ impl<'a, R: Requests> Filing<'a, R> {
                 return Err(FileError::Interrupted(None));
             }
             let draft = self.draft(candidate, findings, marker, earlier.as_deref())?;
-            let Outcome { request, source } =
-                service::create(&mut *requests.borrow_mut(), tracker, draft, None, Utc::now)
-                    .map_err(|error| FileError::Refused(error.into()))?;
+            let Outcome { request, source } = service::create(
+                &mut *requests.borrow_mut(),
+                tracker,
+                draft,
+                None,
+                self.clock,
+            )
+            .map_err(|error| FileError::Refused(error.into()))?;
             let item = request
                 .progress()
                 .item()

@@ -882,6 +882,27 @@ fn a_file_named_two_ways_in_one_review_is_one_item_describing_both() {
 }
 
 #[test]
+fn a_file_spelled_with_the_brief_s_at_sign_is_the_same_file() {
+    let forge = Forge::new();
+    forge.answer(
+        "findings.json",
+        &rated(&[("LOW", "outside", false), ("MEDIUM", "outside", false)])
+            .replacen(r#""file":"app.py""#, r#""file":"pkg/@x/app.py""#, 1)
+            .replacen(r#""file":"app.py""#, "\"file\":\"pkg/\u{ff20}x/app.py\"", 1),
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let [issue] = forge.issues().try_into().unwrap();
+    let body = issue["body"].as_str().unwrap();
+    assert!(
+        body.contains("LOW outside") && body.contains("MEDIUM outside"),
+        "{issue}"
+    );
+}
+
+#[test]
 fn a_refused_comment_leaves_the_filed_items_named_on_the_terminal() {
     let forge = Forge::new();
     forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));

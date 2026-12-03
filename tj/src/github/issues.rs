@@ -64,11 +64,6 @@ impl Issues {
         api::read(args, &self.stop)
     }
 
-    /// Run the GitHub API request `args` with `input` and read its reply.
-    fn api(&self, args: &[&str], input: Option<&str>) -> Result<Response, Failure> {
-        api::api(args, input, &self.stop)
-    }
-
     /// Whether the repository has Issues turned on.
     ///
     /// # Errors
@@ -166,12 +161,13 @@ impl Tracker for Issues {
             title: draft.title().as_str(),
             body: draft.description(),
         };
-        let response = self
-            .api(
-                &["--method", "POST", &self.path(), "--input", "-"],
-                Some(&serde_json::to_string(&body).expect("an issue body serializes")),
-            )
-            .map_err(Failure::into_send)?;
+        // Never stopped, so a stop during it keeps the issue it creates.
+        let response = api::api(
+            &["--method", "POST", &self.path(), "--input", "-"],
+            Some(&serde_json::to_string(&body).expect("an issue body serializes")),
+            &AtomicBool::new(false),
+        )
+        .map_err(Failure::into_send)?;
         if response.status != StatusCode::CREATED {
             return Err(response.rejection().into_send());
         }

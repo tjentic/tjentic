@@ -11,6 +11,7 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 
+use chrono::{DateTime, Utc};
 use easy_ext::ext;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
@@ -175,15 +176,17 @@ impl Pull {
 
     /// Where the review files its findings outside the change: `target`, recording each
     /// request in `requests`, without which it files nothing, so a retry never files it twice,
-    /// and holding the file `lock` while it searches and files, until `interrupted` is set.
+    /// holding the file `lock` while it searches and files and reading the time from `clock`,
+    /// until `interrupted` is set.
     pub fn filing<R: Requests>(
         &self,
         target: filing::Target,
         requests: Option<R>,
         lock: PathBuf,
+        clock: fn() -> DateTime<Utc>,
         interrupted: Arc<AtomicBool>,
     ) -> filing::Filing<'_, R> {
-        filing::Filing::new(self, target, requests, lock, interrupted)
+        filing::Filing::new(self, target, requests, lock, clock, interrupted)
     }
 
     /// Read the pull request `named` from GitHub, refusing one of another repository than

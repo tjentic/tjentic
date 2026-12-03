@@ -49,6 +49,11 @@ impl Repository {
     pub fn name(&self) -> &str {
         &self.name
     }
+
+    /// Whether `other` names the same repository. GitHub ignores the case of both parts.
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        self.owner.eq_ignore_ascii_case(&other.owner) && self.name.eq_ignore_ascii_case(&other.name)
+    }
 }
 
 impl fmt::Display for Repository {
@@ -162,6 +167,12 @@ impl PullRef {
     /// Borrow the original URL used to persist this link.
     pub fn as_str(&self) -> &str {
         &self.0.url
+    }
+    pub(crate) fn repository(&self) -> &Repository {
+        &self.0.repository
+    }
+    pub(crate) fn number(&self) -> u32 {
+        self.0.number
     }
 }
 

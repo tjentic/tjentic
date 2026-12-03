@@ -131,11 +131,13 @@ impl Revision {
         Self { plugin, pin }
     }
 
-    pub(crate) fn plugin(&self) -> &Name {
+    /// The plugin this is a commit of.
+    pub fn plugin(&self) -> &Name {
         &self.plugin
     }
 
-    pub(crate) fn pin(&self) -> &Pin {
+    /// The commit it is at.
+    pub fn pin(&self) -> &Pin {
         &self.pin
     }
 }

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import NoReturn
 from uuid import UUID
 
-from tjentic import folders, standards
+from tjentic import folders, review, standards
 from tjentic.errors import TjenticError
 from tjentic.git_environment import forget_git_location
 from tjentic.hosts.host import Host
@@ -145,7 +145,7 @@ def _installed(
 
 
 def _checks_first(args: argparse.Namespace) -> bool:
-    """Whether the command starts a session or writes plugin settings."""
+    """Whether the command starts a session, writes plugin settings or runs a review."""
     match args.command:
         case "claude" | "codex":
             return True
@@ -159,6 +159,8 @@ def _checks_first(args: argparse.Namespace) -> bool:
             return bool(args.operation != "status")
         case "plugins":
             return bool(args.plugins_action == "update" and not args.dry_run)
+        case "review":
+            return True
         case _:
             return False
 
@@ -177,6 +179,7 @@ def main(
     )
     commands = parser.add_subparsers(dest="command", required=True)
     standards.add_command(commands)
+    review.add_command(commands)
     recovery = commands.add_parser(
         "recover",
         help="find a saved Claude or Codex conversation or resume its exact session",
@@ -361,6 +364,11 @@ def main(
         if args.command == "plugins":
             standards.run(args, Path.cwd(), os.environ)
             return 0
+        if args.command == "review":
+            workflow_state.mkdir(mode=0o700, parents=True, exist_ok=True)
+            return review.run(
+                args, Path.cwd(), os.environ, state=workflow_state, config=config
+            )
         if args.command in {"codex", "claude", "watch"}:
             owner = None
             if args.command == "watch":
@@ -484,6 +492,7 @@ def main(
         return recover(args, codex_command, workflow_state, os.environ)
     except (OSError, TjenticError) as error:
         print(f"tj: {_display(str(error))}", file=sys.stderr)
-        return 1
+        # `tj review` keeps 1 for a finding that blocks the merge.
+        return 2 if args.command == "review" else 1
     except KeyboardInterrupt:
-        return 130
+        return 2 if args.command == "review" else 130

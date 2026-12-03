@@ -19,6 +19,8 @@ mod migrations;
 #[cfg(test)]
 mod reports;
 #[cfg(test)]
+mod review;
+#[cfg(test)]
 mod selection;
 #[cfg(test)]
 mod sessions;

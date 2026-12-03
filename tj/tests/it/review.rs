@@ -450,6 +450,18 @@ fn the_range_starts_at_the_base_branch_s_tip_not_the_pull_request_s_stale_base()
 }
 
 #[test]
+fn a_base_branch_name_reaches_github_whole() {
+    let forge = Forge::new();
+    // Unencoded, `#` would end the address at `release`, another branch's name.
+    fs::write(forge.path().join("gh/base-branch"), "release#2").unwrap();
+    fs::write(forge.path().join("gh/base-branch-path"), "release%232").unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+}
+
+#[test]
 fn a_review_after_a_push_sets_the_status_on_the_new_head_only() {
     let mut forge = Forge::new();
     let first = forge.head.clone();

@@ -6,6 +6,7 @@ mod comment;
 use std::{error::Error, path::Path, sync::atomic::AtomicBool};
 
 use easy_ext::ext;
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -148,7 +149,10 @@ impl Pull {
         // A pull request's own `base.sha` can stay where its base branch was long after the
         // branch moves, even across pushes to the head (seen on #189). The review would then
         // cover base commits the head has merged since, so it takes the branch's tip.
-        let path = format!("repos/{repository}/git/ref/heads/{}", returned.base.branch);
+        let path = format!(
+            "repos/{repository}/git/ref/heads/{}",
+            utf8_percent_encode(&returned.base.branch, BRANCH)
+        );
         let branch: Branch = read_in(clone, &[&path], interrupted).map_err(request)?;
         returned.base.sha = branch.object.sha;
         let pull = Self::try_from(returned)?;
@@ -272,6 +276,15 @@ impl str {
 struct Hosted {
     full_name: String,
 }
+
+/// What a branch name keeps percent-encoded in an API path. Git allows `#`, `%`, `?` and
+/// braces in a branch name; unencoded, GitHub would read them as part of the address and `gh`
+/// would expand `{branch}`, so another branch's tip could become the base.
+const BRANCH: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'/')
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.');
 
 /// A pull request as GitHub returns it.
 #[derive(Deserialize)]

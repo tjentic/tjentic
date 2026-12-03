@@ -2,7 +2,9 @@
 //! comments and its statuses. The folder `FAKE_GH` names holds the scenario: `repository`,
 //! the clone's `owner/name`; `pull`, the pull request's address, its base branch's tip and its
 //! head on three lines, and optionally a fourth, the stale `base.sha` the pull request reports;
-//! and `refuse-comments`, which makes GitHub refuse each comment. Each comment and
+//! `base-branch`, the base branch's name, `main` if absent, and `base-branch-path`, how its
+//! reference's API path must spell it; and `refuse-comments`, which makes GitHub refuse each
+//! comment. Each comment and
 //! status is appended to `log` there as one JSON line.
 
 use std::{
@@ -64,10 +66,17 @@ fn main() {
         panic!("the pull file holds an address, a base head and a head");
     };
     let reported = lines.get(3).copied().unwrap_or(base);
-    if path.ends_with("/git/ref/heads/main") {
+    let setting = |name: &str| {
+        fs::read_to_string(folder.join(name)).unwrap_or_else(|_| "main".to_owned())
+    };
+    let branch = setting("base-branch");
+    if path.ends_with(&format!("/git/ref/heads/{}", setting("base-branch-path"))) {
         reply(
             "200 OK",
-            &format!("{{\"ref\":\"refs/heads/main\",\"object\":{{\"sha\":\"{base}\"}}}}"),
+            &format!(
+                "{{\"ref\":{},\"object\":{{\"sha\":\"{base}\"}}}}",
+                quote(&format!("refs/heads/{branch}"))
+            ),
         );
     }
     if path == "repos/{owner}/{repo}" {
@@ -80,8 +89,9 @@ fn main() {
         reply(
             "200 OK",
             &format!(
-                "{{\"html_url\":{},\"base\":{{\"ref\":\"main\",\"sha\":\"{reported}\"}},\"head\":{{\"ref\":\"feature\",\"sha\":\"{head}\"}}}}",
-                quote(url)
+                "{{\"html_url\":{},\"base\":{{\"ref\":{},\"sha\":\"{reported}\"}},\"head\":{{\"ref\":\"feature\",\"sha\":\"{head}\"}}}}",
+                quote(url),
+                quote(&branch)
             ),
         );
     }

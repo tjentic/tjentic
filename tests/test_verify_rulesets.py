@@ -45,13 +45,11 @@ def serve(
     ran: list[str],
 ) -> None:
     """Answer the API calls `problems_with` makes for one repository."""
-    rules = full["rules"]
+    rules = [{**rule, "ruleset_id": 7} for rule in full["rules"]]
 
     def answer(path: str) -> Any:  # noqa: ANN401 - canned JSON of any shape
         if path.endswith("/rules/branches/main"):
             return rules
-        if path.endswith("/rulesets"):
-            return [{"id": 7, "target": "branch", "enforcement": "active"}]
         if path.endswith("/rulesets/7"):
             return full
         if "/pulls?" in path:

@@ -97,19 +97,10 @@ def bypass_problems(
 
 
 def active_rulesets(repository: str, branch: str) -> list[dict[str, Any]]:
-    """The active branch rulesets that name the default branch, each in full."""
-    listed = api(f"repos/{ORGANIZATION}/{repository}/rulesets")
-    full = [
-        api(f"repos/{ORGANIZATION}/{repository}/rulesets/{ruleset['id']}")
-        for ruleset in listed
-        if ruleset["target"] == "branch" and ruleset["enforcement"] == "active"
-    ]
-    names = {"~DEFAULT_BRANCH", f"refs/heads/{branch}"}
-    return [
-        ruleset
-        for ruleset in full
-        if names & set(ruleset["conditions"]["ref_name"]["include"])
-    ]
+    """Every ruleset GitHub applies to `branch`, each in full."""
+    rules = api(f"repos/{ORGANIZATION}/{repository}/rules/branches/{branch}")
+    ids = sorted({rule["ruleset_id"] for rule in rules})
+    return [api(f"repos/{ORGANIZATION}/{repository}/rulesets/{id_}") for id_ in ids]
 
 
 def problems_with(repository: str, branch: str) -> list[str]:

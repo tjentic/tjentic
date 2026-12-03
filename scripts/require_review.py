@@ -116,7 +116,10 @@ def require(repository: str, branch: str, folder: Path, *, dry_run: bool) -> Non
     try:
         put(repository, ruleset["id"], changed)
     except SystemExit:
-        saved.unlink()  # Nothing changed, so there is nothing to restore.
+        # A lost reply may hide an update that GitHub applied, so the save goes only if
+        # the ruleset is still as it was.
+        if writable(governing(repository, branch)) == writable(ruleset):
+            saved.unlink()
         raise
     print(f"{repository}: requires {REVIEW}; was saved in {saved}")
 

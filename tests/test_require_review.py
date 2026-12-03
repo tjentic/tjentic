@@ -103,3 +103,23 @@ def test_a_refused_update_leaves_no_save_so_a_rerun_can_try_again(
         require_review.require("repo", "main", tmp_path, dry_run=False)
     assert list(tmp_path.iterdir()) == []
     assert puts == []
+
+
+def test_an_update_whose_reply_was_lost_after_it_applied_keeps_its_save(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    current = [ruleset(["Renovate automerge"], [])]
+
+    def apply_then_lose_reply(repository: str, _id: int, body: dict[str, Any]) -> None:
+        current[0] = {**current[0], **body}
+        raise SystemExit(f"{repository}: no reply")
+
+    monkeypatch.setattr(require_review, "put", apply_then_lose_reply)
+    monkeypatch.setattr(
+        require_review, "active_rulesets", lambda _repository, _branch: current
+    )
+
+    with pytest.raises(SystemExit, match="no reply"):
+        require_review.require("repo", "main", tmp_path, dry_run=False)
+    saved = json.loads((tmp_path / "repo.json").read_text(encoding="utf-8"))
+    assert saved["bypass_actors"] == []

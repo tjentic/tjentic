@@ -15,8 +15,7 @@ use crate::{
         owner::Host,
         session::{
             self, Boot, Handle, LaunchState, Placement, Role, Saved, SavedLaunch, State, Terminal,
-            Title, Work, Wrapper,
-            ending::Ending,
+            Title, Work, Wrapper, ending::Ending,
         },
         tracker::Reference,
     },

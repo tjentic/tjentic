@@ -208,6 +208,15 @@ def launches(private: Path) -> list[tuple[str | None, str]]:
         ).fetchall()
 
 
+def started_launches(private: Path) -> list[bool]:
+    """Whether each launch recorded that its client started, oldest first."""
+    with sqlite3.connect(workflow_state(private) / "workflows.sqlite3") as db:
+        rows = db.execute(
+            "SELECT client_started_at IS NOT NULL FROM launches ORDER BY id"
+        ).fetchall()
+    return [bool(started) for (started,) in rows]
+
+
 @pytest.mark.allow_hosts(["127.0.0.1"])
 @pytest.mark.parametrize(
     ("first_roles", "second_roles", "second_fork", "expected_index"),
@@ -279,6 +288,8 @@ def test_new_codex_terminal_records_only_the_thread_it_created(
     assert marker == f"TJ managed launch {launch}"
     expected = sessions[expected_index] if expected_index is not None else None
     assert launches(private_state) == [(expected, "quit")]
+    # The client started, so a `tj recover` that opened this tab reports it reopened.
+    assert started_launches(private_state) == [True]
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
@@ -300,6 +311,8 @@ def test_codex_session_still_held_elsewhere_stays_refused_on_retry(
         assert "codex app-server daemon stop" in result.stderr
     assert not [row for row in messages(scenario) if "argv" in row]
     assert launches(private_state) == [(session_id, "not-started")] * 2
+    # The launches bound the session, but the client never started: not reopened.
+    assert started_launches(private_state) == [False, False]
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])

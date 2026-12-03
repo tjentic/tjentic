@@ -135,7 +135,9 @@ def launch(tmp_path: Path) -> Iterator[Start]:
         tools.mkdir()
         listener = tools / "tj-listener"
         listener.write_text(
-            LISTENER.format(python=sys.executable, ending=str(ending), calls=str(calls)),
+            LISTENER.format(
+                python=sys.executable, ending=str(ending), calls=str(calls)
+            ),
             encoding="utf-8",
         )
         for name in ("busctl", "systemctl"):

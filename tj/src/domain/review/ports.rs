@@ -101,15 +101,14 @@ pub enum Unfinished {
 /// A finding outside the change was not filed.
 #[derive(Debug, Error)]
 pub enum FileError {
-    /// The user pressed Ctrl-C, so TJ filed no more. A request already on its way may have
-    /// filed this finding's item.
+    /// The user pressed Ctrl-C, so TJ filed no more, which ends the review in `error`. A
+    /// request already on its way may have filed this finding's item.
     #[error("the review was interrupted before it filed every finding outside the change")]
     Interrupted(Option<Filed>),
-    /// The tracker refused it, or couldn't be reached.
+    /// The tracker refused it, or couldn't be reached. TJ files no more in this review.
     #[error("could not file a finding outside the change")]
     Refused(#[source] Cause),
-    /// There is no tracker TJ can file in, as the reason says. This review files nothing, and
-    /// that doesn't stop it, so a finding that doesn't block never blocks the merge.
+    /// There is no tracker TJ can file in, as the reason says. This review files nothing.
     #[error("{0}")]
     Unavailable(String),
 }

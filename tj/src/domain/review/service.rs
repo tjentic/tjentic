@@ -345,7 +345,7 @@ mod tests {
     }
 
     #[test]
-    fn a_finding_that_cannot_be_filed_ends_in_error_after_what_was_filed() {
+    fn a_finding_that_cannot_be_filed_does_not_change_the_status() {
         let backlog = Numbered {
             refuse_after: Some(1),
             ..Numbered::default()
@@ -360,13 +360,9 @@ mod tests {
             ],
         );
         let concluded = filed_in(&backlog, &forge, &passes, 2).unwrap();
-        assert_eq!(concluded.status, Status::Error);
-        assert_eq!(
-            concluded.verdict,
-            "Review did not finish: could not file a finding outside the change: HTTP 410"
-        );
+        assert_eq!(concluded.status, Status::Failure);
         assert_eq!(*backlog.filed.borrow(), ["LOW Outside"]);
-        assert_eq!(*forge.calls.borrow(), ["pending", "error"]);
+        assert_eq!(*forge.calls.borrow(), ["pending", "failure"]);
     }
 
     #[test]

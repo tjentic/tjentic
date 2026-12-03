@@ -11,13 +11,14 @@ use std::{
 
 use chrono::Utc;
 use display_full_error::DisplayFullErrorExt;
+use easy_ext::ext;
 use uuid::Uuid;
 
 use super::{CHECKOUT, Pull, StrExt as _};
 use crate::domain::{
     item::{
         Draft, Title,
-        ports::{CheckError, Requests, Tracker},
+        ports::{Requests, Tracker},
         service::{self, Outcome},
     },
     review::{
@@ -69,51 +70,29 @@ impl<'a, R: Requests> Filing<'a, R> {
         }
     }
 
-    /// Check the tracker takes the items TJ files, which carry no fields, before the review
-    /// starts. One whose rules refuse them, such as an Azure Boards project that declares
-    /// fields, becomes [`Target::Unavailable`], so the review goes on and files nothing.
-    ///
-    /// # Errors
-    ///
-    /// The tracker couldn't check, such as for want of a credential, which you can fix before
-    /// running the review again.
-    pub fn check(&mut self) -> Result<(), CheckError> {
+    /// Check, before the review starts, that the tracker takes the items TJ files, which carry
+    /// no fields. One that refuses them, such as an Azure Boards project that declares fields or
+    /// one TJ has no credential for, becomes [`Target::Unavailable`], so the review goes on and
+    /// files nothing.
+    pub fn check(&mut self) {
         let Target::Tracker(tracker) = &self.target else {
-            return Ok(());
+            return;
         };
-        let rules = match Title::parse(&self.title(&"x".repeat(TITLE_ROOM + 1))) {
+        let refusal = match Title::parse(&self.title(&"x".repeat(TITLE_ROOM + 1))) {
             Ok(title) => match Draft::new(title, "", [], None) {
-                Ok(draft) => tracker.check(&draft),
-                Err(error) => {
-                    self.unavailable(&error);
-                    return Ok(());
-                }
+                Ok(draft) => tracker
+                    .check(&draft)
+                    .err()
+                    .map(|error| error.to_string_full()),
+                Err(error) => Some(error.to_string_full()),
             },
-            Err(error) => {
-                self.unavailable(&error);
-                return Ok(());
-            }
+            Err(error) => Some(error.to_string_full()),
         };
-        match rules {
-            Err(
-                error @ (CheckError::Missing { .. }
-                | CheckError::Undeclared { .. }
-                | CheckError::TitleLength { .. }
-                | CheckError::Parent { .. }),
-            ) => {
-                self.unavailable(&error);
-                Ok(())
-            }
-            other => other,
+        if let Some(refusal) = refusal {
+            self.target = Target::Unavailable(format!(
+                "the tracker can't take the items TJ files: {refusal}"
+            ));
         }
-    }
-
-    /// Make the target unavailable because of `error`.
-    fn unavailable(&mut self, error: &dyn std::error::Error) {
-        self.target = Target::Unavailable(format!(
-            "the tracker can't take the items TJ files: {}",
-            error.to_string_full()
-        ));
     }
 
     /// The pull request, as `owner/repo#N`.
@@ -174,7 +153,7 @@ impl<'a, R: Requests> Filing<'a, R> {
     ) -> Result<Draft, FileError> {
         let title = Title::parse(&self.title(finding.summary()))
             .map_err(|error| FileError::Refused(error.into()))?;
-        let shown = |text: &str| unmarked(&self.pull.hidden.apply(text)).inline();
+        let shown = |text: &str| self.pull.hidden.apply(text).unmarked().inline();
         let convention = finding
             .convention()
             .map(|convention| format!(", convention {}", shown(convention)))
@@ -260,20 +239,24 @@ impl<R: Requests> Backlog for Filing<'_, R> {
     }
 }
 
-/// `text` with each `tjreview`, in any case, spelled `tj-review`, so reviewer text can't carry a
-/// marker that would make another finding's search find its item.
-fn unmarked(text: &str) -> String {
-    // ASCII lower case keeps every byte where it was.
-    let lower = text.to_ascii_lowercase();
-    let mut spelled = String::with_capacity(text.len());
-    let mut from = 0;
-    for (at, _) in lower.match_indices(MARK) {
-        spelled.push_str(&text[from..at + 2]);
-        spelled.push('-');
-        from = at + 2;
+/// Reviewer text in a filed item.
+#[ext(MarkerExt)]
+impl str {
+    /// The text with each `tjreview`, in any case, spelled `tj-review`, so it can't carry a
+    /// marker that would make another finding's search find its item.
+    fn unmarked(&self) -> String {
+        // ASCII lower case keeps every byte where it was.
+        let lower = self.to_ascii_lowercase();
+        let mut spelled = String::with_capacity(self.len());
+        let mut from = 0;
+        for (at, _) in lower.match_indices(MARK) {
+            spelled.push_str(&self[from..at + 2]);
+            spelled.push('-');
+            from = at + 2;
+        }
+        spelled.push_str(&self[from..]);
+        spelled
     }
-    spelled.push_str(&text[from..]);
-    spelled
 }
 
 #[cfg(test)]
@@ -283,9 +266,9 @@ mod tests {
     #[test]
     fn reviewer_text_carries_no_marker() {
         assert_eq!(
-            unmarked("see TJReview0a and tjreviewtjreview, é"),
+            "see TJReview0a and tjreviewtjreview, é".unmarked(),
             "see TJ-Review0a and tj-reviewtj-review, é"
         );
-        assert_eq!(unmarked("plain"), "plain");
+        assert_eq!("plain".unmarked(), "plain");
     }
 }

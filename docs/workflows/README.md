@@ -161,16 +161,14 @@ TJ posts one comment naming the head and the range, then sets the head's `review
 | --- | --- | --- |
 | `pending` | The passes are running | |
 | `success` | No finding is serious | 0 |
-| `failure` | At least one is: a defect or standards finding rated `CRITICAL` or `HIGH`, or any finding that could expose a secret, credential or private file | 1 |
-| `error` | A pass crashed, ran past 30 minutes, was stopped, returned output TJ can't read, couldn't read all of the change (a binary file over 256 KiB counts as unread), or wrote to the checkout, or TJ stopped filing findings, or GitHub refused the comment | 2 |
+| `failure` | At least one is: a finding rated `CRITICAL` or `HIGH`, or any finding that could expose a secret, credential or private file | 1 |
+| `error` | A pass crashed, ran past 30 minutes, was stopped, returned output TJ can't read, couldn't read all of the change (a binary file over 256 KiB counts as unread), or wrote to the checkout, or you stopped it while it filed findings, or GitHub refused the comment | 2 |
 
 A `MEDIUM` or `LOW` finding doesn't fail the review. The comment marks each one:
 
 - **Fix in this PR**: the pull request's own change brings it or makes it worse. Fix it before merging; the next `tj review` at the new head confirms the fix.
 - **Filed as** an issue: it was there before and the change doesn't worsen it. TJ files it before posting the comment, in the tracker `.tjentic/tracker.toml` selects on the base branch, as `tj item create` would, or in the pull request's own repository when the base selects none. A later review of the same pull request links the open issue filed for the same file and rule instead of filing another.
-- **Not filed**: it is outside the change, but TJ stopped filing before it, because the tracker refused an issue or you pressed Ctrl-C, or because the reviewer didn't read all of the change. The review's status is then `error`.
-
-  It is also not filed when there is nowhere to file: the base branch's `.tjentic/tracker.toml` lists several trackers and no default, doesn't allow creation or isn't valid, the tracker requires fields TJ's issues don't carry, or the selected repository, or the pull request's own when none is selected, has Issues turned off. Then the review files nothing, and its comment says why. That doesn't block the merge; fix the selection on the base branch so later reviews file. A problem on your own machine, such as an Azure DevOps Server you haven't approved with `tj item allow`, stops the review before it sets any status.
+- **Not filed**: it is outside the change, but TJ couldn't file it, and the comment says why. The base branch's `.tjentic/tracker.toml` may list several trackers and no default, not allow creation or not be valid. The tracker may require fields TJ's issues don't carry, or need a credential or a `tj item allow` approval you haven't given, or the repository may have Issues turned off. A request may also have failed. That doesn't change the status; fix the cause and the next review files it. A review that didn't read all of the change, or that you stopped while filing, also leaves findings not filed, and its status is `error`.
 
 `tj review` also exits 2 when it stops before setting a status, for example when `gh` isn't signed in or the head moved, so exit 1 always means a finding blocks the merge. Ctrl-C, closing the terminal or a `SIGTERM` stops the passes and sets `error`.
 

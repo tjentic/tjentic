@@ -112,12 +112,26 @@ impl<'a> Comment<'a> {
         lines.push(String::new());
         let blocking: Vec<&Finding> = findings.blocking().collect();
         if let Some(reason) = findings.unfiled() {
-            lines.extend([
-                format!("**The review did not finish:** {}", self.inline(reason)),
-                String::new(),
-                "Its findings follow, with what TJ filed before it stopped.".to_owned(),
-                String::new(),
-            ]);
+            lines.extend(if findings.stopped() {
+                [
+                    format!("**The review did not finish:** {}", self.inline(reason)),
+                    String::new(),
+                    "Its findings follow, with what TJ filed before it stopped. An item being \
+                     filed as it stopped may exist too; the next review links it."
+                        .to_owned(),
+                    String::new(),
+                ]
+            } else {
+                [
+                    format!(
+                        "TJ filed no more of the findings outside this change: {}",
+                        self.inline(reason)
+                    ),
+                    String::new(),
+                    "That doesn't block the merge. The next review files them.".to_owned(),
+                    String::new(),
+                ]
+            });
         }
         if !findings.unread().is_empty() {
             lines.push(
@@ -185,15 +199,6 @@ impl<'a> Comment<'a> {
                 format!("{} not blocking.{advice}", others.len()),
                 String::new(),
             ]);
-            if let Some(reason) = findings.unavailable() {
-                lines.extend([
-                    format!(
-                        "TJ filed none of the findings outside this change: {}",
-                        self.inline(reason)
-                    ),
-                    String::new(),
-                ]);
-            }
             lines.extend(self.table(&others, true));
         }
         if !findings.dismissed().is_empty() {
@@ -402,7 +407,16 @@ mod tests {
         let mut findings = Findings::new(
             vec![
                 finding(Kind::Defect, "Off by one."),
-                finding(Kind::Preference, "Rename."),
+                Finding::new(
+                    Location::new("src/a.rs".to_owned(), Some(7)).unwrap(),
+                    Kind::Preference,
+                    Severity::Medium,
+                    None,
+                    "Rename.".to_owned(),
+                    "It breaks.".to_owned(),
+                    None,
+                )
+                .unwrap(),
                 Finding::new(
                     Location::new("src/b.rs".to_owned(), None).unwrap(),
                     Kind::Defect,
@@ -433,7 +447,7 @@ mod tests {
             "**1 blocking finding.**",
             "| ` src/a.rs:7 ` | defect | HIGH |  | ` Off by one. It breaks. ` |",
             "2 not blocking. Fix each marked for this PR before merging",
-            "| ` src/a.rs:7 ` | preference | HIGH |  | ` Rename. It breaks. ` | fix in this PR |",
+            "| ` src/a.rs:7 ` | preference | MEDIUM |  | ` Rename. It breaks. ` | fix in this PR |",
             "| ` Old leak. It breaks. ` | outside this change, filed as https://github.com/o/r/issues/9 |",
             "Filed outside this change: https://github.com/o/r/issues/9.",
             "- 1: ` Not reachable. `",
@@ -445,7 +459,7 @@ mod tests {
     }
 
     #[test]
-    fn a_review_that_stopped_filing_keeps_its_findings_and_marks_what_it_did_not_file() {
+    fn a_refused_filing_keeps_the_findings_and_marks_what_it_did_not_file() {
         let fixture = Fixture::new();
         let outside = |summary: &str| {
             Finding::new(
@@ -483,7 +497,8 @@ mod tests {
             native: "",
         });
         for expected in [
-            "**The review did not finish:** ` could not file a finding outside the change: HTTP 410 `",
+            "TJ filed no more of the findings outside this change: ` could not file a finding outside the change: HTTP 410 `",
+            "That doesn't block the merge. The next review files them.",
             "**1 blocking finding.**",
             "` Old leak. It breaks. ` | outside this change, filed as #9 |",
             "` Old race. It breaks. ` | outside this change, not filed |",

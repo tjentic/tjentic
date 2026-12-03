@@ -595,16 +595,16 @@ fn two_selected_plugins_of_one_name_are_refused_before_pending() {
 }
 
 #[test]
-fn a_defect_or_standards_finding_fails_and_a_lone_preference_passes() {
+fn a_high_finding_fails_whatever_its_kind_and_a_medium_one_passes() {
     let forge = Forge::new();
     forge.answer(
         "findings.json",
-        &findings(&[&DEFECT.replace("\"defect\"", "\"preference\"")]),
+        &findings(&[&DEFECT.replace("\"HIGH\"", "\"MEDIUM\"")]),
     );
     assert_eq!(code(&forge.review(&[])), 0);
     forge.answer(
         "findings.json",
-        &findings(&[&DEFECT.replace("\"defect\"", "\"standards\"")]),
+        &findings(&[&DEFECT.replace("\"defect\"", "\"preference\"")]),
     );
     assert_eq!(code(&forge.review(&[])), 1);
 
@@ -774,7 +774,7 @@ fn a_finding_that_could_expose_a_secret_blocks_and_is_never_filed() {
 }
 
 #[test]
-fn a_finding_the_tracker_refuses_ends_in_error_and_keeps_the_findings() {
+fn a_finding_the_tracker_refuses_is_not_filed_and_leaves_the_status_alone() {
     let forge = Forge::new();
     forge.answer(
         "findings.json",
@@ -784,11 +784,11 @@ fn a_finding_the_tracker_refuses_ends_in_error_and_keeps_the_findings() {
 
     let output = forge.review(&[]);
 
-    assert_eq!(code(&output), 2, "{}", stderr(&output));
-    assert_eq!(forge.states(), ["pending", "error"]);
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    assert_eq!(forge.states(), ["pending", "failure"]);
     let [comment] = forge.comments().try_into().unwrap();
     for expected in [
-        "**The review did not finish:** ` could not file a finding outside the change",
+        "TJ filed no more of the findings outside this change: ` could not file a finding outside the change",
         "**1 blocking finding.**",
         "HIGH change",
         "outside this change, not filed |",
@@ -919,7 +919,7 @@ fn a_tracker_selection_tj_cannot_use_files_nothing_and_does_not_block() {
     assert_eq!(forge.issues(), Vec::<Value>::new());
     let [comment] = forge.comments().try_into().unwrap();
     for expected in [
-        "TJ filed none of the findings outside this change: ` .tjentic/tracker.toml on the base branch lists several trackers (a, b) and no default: name one as its default",
+        "TJ filed no more of the findings outside this change: ` .tjentic/tracker.toml on the base branch lists several trackers (a, b) and no default: name one as its default",
         "outside this change, not filed |",
     ] {
         assert!(comment.contains(expected), "{expected}\n{comment}");
@@ -953,8 +953,9 @@ fn a_selected_repository_without_issues_files_nothing() {
 }
 
 #[test]
-fn an_unapproved_server_refuses_the_review_before_pending() {
+fn an_unapproved_server_files_nothing() {
     let mut forge = Forge::new();
+    forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
     forge.settle(
         ".tjentic/tracker.toml",
         "[trackers.boards]\nprovider = \"azure-devops\"\norganization = \"Contoso\"\nurl = \"https://boards.example/tfs/Contoso\"\nproject = \"web\"\nwork_item_type = \"Task\"\ncreate = \"allow\"\n",
@@ -962,12 +963,13 @@ fn an_unapproved_server_refuses_the_review_before_pending() {
 
     let output = forge.review(&[]);
 
-    assert_eq!(code(&output), 2, "{}", stderr(&output));
-    assert_eq!(forge.statuses(), Vec::<Value>::new());
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let [comment] = forge.comments().try_into().unwrap();
     assert!(
-        stderr(&output).contains("cannot use the tracker the pull request's base selects"),
-        "{}",
-        stderr(&output)
+        comment.contains(
+            "TJ filed no more of the findings outside this change: `` TJ can't use the tracker"
+        ),
+        "{comment}"
     );
 }
 
@@ -985,7 +987,7 @@ fn a_tracker_that_needs_fields_files_nothing() {
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     let [comment] = forge.comments().try_into().unwrap();
     assert!(
-        comment.contains("TJ filed none of the findings outside this change: ` the tracker can't take the items TJ files: Azure Boards requires"),
+        comment.contains("TJ filed no more of the findings outside this change: ` the tracker can't take the items TJ files: Azure Boards requires"),
         "{comment}"
     );
 }

@@ -1,8 +1,10 @@
 use serde::Deserialize;
+use thiserror::Error;
 
 use super::{Pass, Returned, SCHEMA, unreadable};
 use crate::domain::{
     client::Effort,
+    lane::Lane,
     review::{
         Candidate, Findings,
         ports::{DIFF, PassError, Passes, WHOLE_DIFF},
@@ -32,6 +34,21 @@ const ISOLATION: [&str; 10] = [
 /// 2 Dec 2026). A list of what it may use, not of what it may not, so no shell, web tool or
 /// tool a later Claude adds can reach past the checkout.
 const TOOLS: &str = "Read,Grep,Glob";
+/// The efforts `/code-review` takes as its level and `--effort` accepts. `ultra` is a review
+/// in the cloud, which a pass confined to the checkout can't run.
+const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+/// An effort Claude's built-in review doesn't take.
+#[derive(Debug, Error)]
+#[error(
+    "Claude's review takes no effort {:?}: set lane {lane}'s Claude effort to low, medium, \
+     high, xhigh or max",
+    effort.as_str()
+)]
+pub struct UnsupportedEffort {
+    lane: Lane,
+    effort: Effort,
+}
 
 /// Claude Code reviewing with one model at one effort.
 #[derive(Debug, Clone)]
@@ -42,13 +59,25 @@ pub struct Claude {
 }
 
 impl Claude {
-    /// Claude running `model`, as Claude names it, at `effort`.
-    pub fn new(pass: Pass, model: String, effort: Effort) -> Self {
-        Self {
+    /// Claude running `model`, as Claude names it, at `effort`, the setting of `lane`.
+    ///
+    /// # Errors
+    ///
+    /// [`UnsupportedEffort`] when `/code-review` doesn't take `effort`.
+    pub fn new(
+        pass: Pass,
+        model: String,
+        effort: Effort,
+        lane: Lane,
+    ) -> Result<Self, UnsupportedEffort> {
+        if !EFFORTS.contains(&effort.as_str()) {
+            return Err(UnsupportedEffort { lane, effort });
+        }
+        Ok(Self {
             pass,
             model,
             effort,
-        }
+        })
     }
 
     /// Run `prompt`, the arguments after `-p`, reading `input` from standard input, and return

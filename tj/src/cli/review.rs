@@ -126,7 +126,7 @@ impl Review {
         );
         let model = setting.family().to_string();
         let reviewer = Reviewer::new(self.host, LANE, model.clone(), setting.effort().clone());
-        let passes = Claude::new(pass, model, setting.effort().clone());
+        let passes = Claude::new(pass, model, setting.effort().clone(), LANE)?;
         let concluded = service::review(
             &pull, &passes, &checkout, &candidate, &change, &reviewer, &standards,
         )?;

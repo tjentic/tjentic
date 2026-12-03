@@ -757,6 +757,31 @@ fn codex_is_refused_before_anything_is_fetched_or_set() {
 }
 
 #[test]
+fn an_effort_claude_s_review_does_not_take_is_refused_before_pending() {
+    for effort in ["minimal", "ultra"] {
+        let forge = Forge::new();
+        let settings = forge.path().join("config/tjentic");
+        fs::create_dir_all(&settings).unwrap();
+        fs::write(
+            settings.join("config.toml"),
+            format!("[lanes.claude.L4]\neffort = \"{effort}\"\n"),
+        )
+        .unwrap();
+
+        let output = forge.review(&[]);
+
+        assert_eq!(code(&output), 2, "{effort}");
+        assert!(
+            stderr(&output).contains(&format!("takes no effort \"{effort}\"")),
+            "{}",
+            stderr(&output)
+        );
+        assert_eq!(forge.statuses(), Vec::<Value>::new());
+        assert_eq!(forge.calls(), Vec::<Value>::new());
+    }
+}
+
+#[test]
 fn the_reviewer_runs_apart_from_tj_state_the_session_and_github_tokens() {
     let forge = Forge::new();
 

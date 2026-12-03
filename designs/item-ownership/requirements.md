@@ -48,7 +48,7 @@ Every rule against this is text an agent has to remember: Tommy's own `AGENTS.md
 | 6 | Each tracker item a tab files is either that tab's own item or separate work, and the tab says which. A tab that already owns a tracked item files only separate work, which is handed off or left filed. |
 | 7 | Each subagent and each handoff shows which item it belongs to: in its receipt, in `tj status` and in its own view. `tj status` also lists items a tab filed and nobody has picked up. |
 | 8 | All of this holds in a repository with no instruction files and no plugins beyond those TJ requires. TJ's prompts carry no delegation policy, only the facts and tools a session needs. |
-| 9 | Each refusal TJ writes says what happened and what to do instead: a subagent, a handoff, compaction or resuming a tab. An option TJ no longer has is refused as unknown, and a write a client's sandbox blocks is the client's refusal, not TJ's. |
+| 9 | Each refusal TJ writes says what happened and what to do instead: a subagent, a handoff, compaction or resuming a tab. An option TJ no longer has is refused as unknown. Where a client's sandbox blocks a write, TJ adds what to do instead where the client lets it, and records the gap where it can't. |
 | 10 | Tabs work independently. When one tab needs another to know something, such as that a pull request it waits on has merged, it sends that tab a short TJ message. The message reaches the recipient at its next turn, even if its tab was closed and resumed later. Messages stay rare and short: anything longer belongs in a handoff or on the tracker item. Source: Tommy, 3 Dec 2026, relayed by the coordinating tab. |
 
 ---
@@ -68,7 +68,7 @@ Every rule against this is text an agent has to remember: Tommy's own `AGENTS.md
 - The Python `tj` runs handoffs and shares one store with the Rust core until [core step 8](../core.md#68-step-8-cutover-to-one-tj). A rule in that store must not break the Python handoff. New behaviour goes into the Rust core, except where Tommy asks for a Python change, as he did for step 1.
 - Claude's own screen accepts no outside control until [core step 9](../core.md#69-step-9-tjs-own-view-for-your-main-claude-conversation), so there TJ can refuse only through launch options.
 - Agents share Tommy's `gh` login and user account. `gh api` gets past any rule a client applies to `gh` commands, as it does for merging. TJ can't tell Tommy's shell from an agent's by its terminal.
-- TJ confines writes only through each client's own sandbox and permissions. What gets past them, such as `gh api` or a process manager outside the sandbox, is a gap TJ records, not one it works around.
+- TJ confines writes only through each client's own sandbox and permissions. What gets past them, such as `gh api`, is a gap TJ records with its next step, not one it works around.
 - It works on Linux and Windows.
 
 ---

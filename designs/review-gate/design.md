@@ -270,10 +270,10 @@ Rollback: `scripts/require_review.py --restore` writes back the saved rulesets, 
 | Step | Pull request | State |
 | --- | --- | --- |
 | This design | [#189](https://github.com/tjentic/tjentic/pull/189), `Refs #187` | Accepted 2 Dec 2026 |
-| 1. `tj-listener review` and its pass-through `tj review`, the command block on statuses for Claude, the tests and `docs/workflows/README.md` | [#189](https://github.com/tjentic/tjentic/pull/189) | Built in Rust, in review |
+| 1. `tj-listener review` and its pass-through `tj review`, the command block on statuses for Claude, the tests and `docs/workflows/README.md` | [#189](https://github.com/tjentic/tjentic/pull/189) | Merged |
 | 2. `dev:review` keeps only judgment, and a re-review covers the whole pull request | dev-standards, not opened | After step 1 is released |
-| 3. Renovate preset and `marketplace` | Not opened | After step 1 is released |
-| 4. `require_review.py`, `verify_rulesets.py` and the ruleset change | [#263](https://github.com/tjentic/tjentic/pull/263) | In review, 3 Dec 2026 |
+| 3. Renovate preset and `marketplace` | [renovate-config#10](https://github.com/tjentic/renovate-config/pull/10), [marketplace#24](https://github.com/tjentic/marketplace/pull/24) | Merged, 3 Dec 2026 |
+| 4. `require_review.py`, `verify_rulesets.py` and the ruleset change | [#263](https://github.com/tjentic/tjentic/pull/263) | Merged, and every public repository's ruleset requires `review`, 3 Dec 2026 |
 | 5. TJ's own GitHub App sets `review` as a check run, and each ruleset pins it by `integration_id` | Not designed | Next, after step 4 |
 
 ---

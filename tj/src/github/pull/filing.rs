@@ -1,7 +1,7 @@
 //! Filing a review's findings outside the pull request's change as tracker items.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     sync::{
         Arc,
@@ -19,14 +19,16 @@ use crate::domain::{
     item::{
         Draft, Title,
         ports::{Requests, Tracker},
-        service::{self, Outcome},
+        service::{self, Outcome, Source},
     },
     review::{
         Candidate, Filed, Finding,
         ports::{Backlog, FileError},
     },
+    tracker::Reference,
 };
 use crate::excerpt::StrExt as _;
+use crate::github::issues::Issues;
 
 /// The most of a finding's summary an item's title holds, in characters.
 const TITLE_ROOM: usize = 80;
@@ -37,6 +39,14 @@ const MARK: &str = "tjreview";
 pub enum Target {
     /// This tracker.
     Tracker(Box<dyn Tracker>),
+    /// These GitHub issues, once GitHub says the repository has them turned on, or nowhere,
+    /// saying so with `more`.
+    Issues {
+        /// The issues.
+        issues: Issues,
+        /// What the comment adds when Issues are off, such as why TJ files there.
+        more: String,
+    },
     /// Nowhere, such as where the tracker selection can't be used. The review goes on and
     /// files nothing.
     Unavailable {
@@ -63,7 +73,10 @@ impl Target {
 /// reviews already filed, on the same file and rule, is linked to its open item instead.
 pub struct Filing<'a, R> {
     pull: &'a Pull,
-    target: Target,
+    /// Checked when the review first files, so a review with nothing to file asks nothing of
+    /// the tracker.
+    target: RefCell<Target>,
+    checked: Cell<bool>,
     /// TJ's record of each item request, without which it files nothing.
     requests: Option<RefCell<R>>,
     interrupted: Arc<AtomicBool>,
@@ -82,7 +95,8 @@ impl<'a, R: Requests> Filing<'a, R> {
     ) -> Self {
         Self {
             pull,
-            target,
+            target: RefCell::new(target),
+            checked: Cell::new(false),
             requests: requests.map(RefCell::new),
             interrupted,
             filed: RefCell::new(HashMap::new()),
@@ -90,21 +104,48 @@ impl<'a, R: Requests> Filing<'a, R> {
         }
     }
 
-    /// The error that stopped the filing, in full. It may name things on your machine, so it
-    /// is for your terminal, never the comment.
+    /// The error that stopped the filing, in full, when the review filed anything. It may name
+    /// things on your machine, so it is for your terminal, never the comment.
     pub fn detail(&self) -> Option<String> {
-        self.detail.borrow().clone().or_else(|| match &self.target {
-            Target::Unavailable { detail, .. } => detail.clone(),
-            Target::Tracker(_) => None,
-        })
+        if !self.checked.get() {
+            return None;
+        }
+        self.detail
+            .borrow()
+            .clone()
+            .or_else(|| match &*self.target.borrow() {
+                Target::Unavailable { detail, .. } => detail.clone(),
+                Target::Tracker(_) | Target::Issues { .. } => None,
+            })
     }
 
-    /// Check, before the review starts, that the tracker takes the items TJ files, which carry
-    /// no fields. One that refuses them, such as an Azure Boards project that declares fields or
-    /// one TJ has no credential for, becomes [`Target::Unavailable`], so the review goes on and
-    /// files nothing.
-    pub fn check(&mut self) {
-        let Target::Tracker(tracker) = &self.target else {
+    /// Check, once, that the tracker takes the items TJ files, which carry no fields. One that
+    /// refuses them, such as a repository with Issues turned off, an Azure Boards project that
+    /// declares fields or one TJ has no credential for, becomes [`Target::Unavailable`], so the
+    /// review files nothing.
+    fn check(&self) {
+        if self.checked.replace(true) {
+            return;
+        }
+        let mut target = self.target.borrow_mut();
+        *target = match std::mem::replace(&mut *target, Target::unavailable("", None)) {
+            Target::Issues { issues, more } => {
+                let repository = issues.repository().clone();
+                match issues.turned_on() {
+                    Ok(true) => Target::Tracker(Box::new(issues)),
+                    Ok(false) => Target::unavailable(
+                        format!("{repository} has Issues turned off{more}"),
+                        None,
+                    ),
+                    Err(error) => Target::unavailable(
+                        format!("GitHub didn't say whether {repository} has Issues turned on"),
+                        Some(&error),
+                    ),
+                }
+            }
+            settled => settled,
+        };
+        let Target::Tracker(tracker) = &*target else {
             return;
         };
         let refusal: Option<Box<dyn std::error::Error + Send + Sync>> =
@@ -116,7 +157,7 @@ impl<'a, R: Requests> Filing<'a, R> {
                 Err(error) => Some(error.into()),
             };
         if let Some(refusal) = refusal {
-            self.target = Target::unavailable(
+            *target = Target::unavailable(
                 "the tracker can't take the items TJ files from this machine",
                 Some(refusal.as_ref()),
             );
@@ -171,47 +212,65 @@ impl<'a, R: Requests> Filing<'a, R> {
         format!("Review finding outside {}: {short}", self.name())
     }
 
-    /// The item for `finding`. Reviewer text is shown as code, as in the comment, since the
-    /// pull request can steer it and the item is filed as you.
+    /// The item for `findings`, which share a file and rule, naming the `earlier` item TJ filed
+    /// for them, now closed. Reviewer text is shown as code, as in the comment, since the pull
+    /// request can steer it and the item is filed as you.
     fn draft(
         &self,
         candidate: &Candidate,
-        finding: &Finding,
+        findings: &[&Finding],
         marker: &str,
+        earlier: Option<&Reference>,
     ) -> Result<Draft, FileError> {
-        let title = Title::parse(&self.title(finding.summary()))
+        let first = findings
+            .first()
+            .ok_or_else(|| FileError::Refused("a review asked to file no finding".into()))?;
+        let title = Title::parse(&self.title(first.summary()))
             .map_err(|error| FileError::Refused(error.into()))?;
         let shown = |text: &str| self.pull.hidden.apply(text).unmarked().inline();
-        let convention = finding
-            .convention()
-            .map(|convention| format!(", convention {}", shown(convention)))
+        let described: Vec<String> = findings
+            .iter()
+            .map(|finding| {
+                let convention = finding
+                    .convention()
+                    .map(|convention| format!(", convention {}", shown(convention)))
+                    .unwrap_or_default();
+                format!(
+                    "- Where: {}\n\
+                     - Rated: {}, {}{convention}\n\
+                     - Finding: {}\n\
+                     - Consequence: {}\n",
+                    shown(&finding.location().to_string()),
+                    finding.kind(),
+                    finding.severity(),
+                    shown(finding.summary()),
+                    shown(finding.consequence()),
+                )
+            })
+            .collect();
+        let earlier = earlier
+            .map(|earlier| format!("TJ filed {earlier} for this before. It is closed, so this item tracks it now.\n\n"))
             .unwrap_or_default();
         let description = format!(
-            "TJ's review of {} at {} found this outside the pull request's change: it was \
-             there before, and the change doesn't worsen it.\n\n\
-             - Where: {}\n\
-             - Rated: {}, {}{convention}\n\
-             - Finding: {}\n\
-             - Consequence: {}\n\n\
+            "TJ's review of {} at {} found what follows outside the pull request's change: \
+             each was there before, and the change doesn't worsen it.\n\n\
+             {}\n\
+             {earlier}\
              TJ links a later review's finding of this pull request on the same file and rule \
              here instead of filing another: {marker}\n",
             self.name(),
             candidate.head().as_str(),
-            shown(&finding.location().to_string()),
-            finding.kind(),
-            finding.severity(),
-            shown(finding.summary()),
-            shown(finding.consequence()),
+            described.join("\n"),
         );
         Draft::new(title, &description, [], None).map_err(|error| FileError::Refused(error.into()))
     }
 
-    /// The item for `finding`: the open one marked `marker`, or a new one.
+    /// The item for `findings`: the open one marked `marker`, or a new one.
     fn item(
         &self,
         tracker: &dyn Tracker,
         candidate: &Candidate,
-        finding: &Finding,
+        findings: &[&Finding],
         marker: &str,
     ) -> Result<Filed, FileError> {
         let found = tracker
@@ -223,44 +282,64 @@ impl<'a, R: Requests> Filing<'a, R> {
                 item.url().map(str::to_owned),
             ));
         }
-        // The search can take a while, and a stop must come before anything is created.
-        if self.interrupted.load(Ordering::SeqCst) {
-            return Err(FileError::Interrupted(None));
-        }
-        let draft = self.draft(candidate, finding, marker)?;
         let requests = self.requests.as_ref().ok_or_else(|| {
             FileError::Unavailable("TJ's state can't record what it files".to_owned())
         })?;
-        let Outcome { request, .. } =
-            service::create(&mut *requests.borrow_mut(), tracker, draft, None, Utc::now)
-                .map_err(|error| FileError::Refused(error.into()))?;
-        let item = request
-            .progress()
-            .item()
-            .ok_or_else(|| FileError::Refused("the tracker returned no item".into()))?;
-        Ok(Filed::new(
-            item.reference().to_string(),
-            item.url().map(str::to_owned),
-        ))
+        let mut earlier = None;
+        loop {
+            // The search can take a while, and a stop must come before anything is created.
+            if self.interrupted.load(Ordering::SeqCst) {
+                return Err(FileError::Interrupted(None));
+            }
+            let draft = self.draft(candidate, findings, marker, earlier.as_ref())?;
+            let Outcome { request, source } =
+                service::create(&mut *requests.borrow_mut(), tracker, draft, None, Utc::now)
+                    .map_err(|error| FileError::Refused(error.into()))?;
+            let item = request
+                .progress()
+                .item()
+                .ok_or_else(|| FileError::Refused("the tracker returned no item".into()))?;
+            // An item TJ recorded for this same draft that the search didn't find open is
+            // closed, so TJ files another, naming it.
+            if source == Source::Recorded {
+                earlier = Some(item.reference().clone());
+                continue;
+            }
+            return Ok(Filed::new(
+                item.reference().to_string(),
+                item.url().map(str::to_owned),
+            ));
+        }
     }
 }
 
 impl<R: Requests> Backlog for Filing<'_, R> {
-    fn file(&self, candidate: &Candidate, finding: &Finding) -> Result<Filed, FileError> {
-        let tracker = match &self.target {
+    fn file(&self, candidate: &Candidate, findings: &[&Finding]) -> Result<Filed, FileError> {
+        self.check();
+        if self.interrupted.load(Ordering::SeqCst) {
+            return Err(FileError::Interrupted(None));
+        }
+        let target = self.target.borrow();
+        let tracker = match &*target {
             Target::Tracker(tracker) => tracker.as_ref(),
             Target::Unavailable { reason, .. } => {
                 return Err(FileError::Unavailable(reason.clone()));
             }
+            // Checking settles it, so this isn't reached.
+            Target::Issues { .. } => {
+                return Err(FileError::Unavailable(
+                    "TJ didn't check the tracker".to_owned(),
+                ));
+            }
         };
-        if self.interrupted.load(Ordering::SeqCst) {
-            return Err(FileError::Interrupted(None));
-        }
-        let marker = self.marker(finding);
+        let first = findings
+            .first()
+            .ok_or_else(|| FileError::Refused("a review asked to file no finding".into()))?;
+        let marker = self.marker(first);
         if let Some(filed) = self.filed.borrow().get(&marker) {
             return Ok(filed.clone());
         }
-        let filed = self.item(tracker, candidate, finding, &marker);
+        let filed = self.item(tracker, candidate, findings, &marker);
         // A stop during the request stops the filing, keeping what the request filed.
         if self.interrupted.load(Ordering::SeqCst) {
             return Err(FileError::Interrupted(filed.ok()));

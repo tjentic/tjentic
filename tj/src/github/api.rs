@@ -18,15 +18,25 @@ use crate::{child::ChildExt, excerpt::StrExt};
 /// Longest a single GitHub request may run before its outcome is treated as unknown.
 const TIMEOUT: Duration = Duration::from_mins(1);
 
-/// Run the GitHub API request `args` and parse its successful reply.
-pub(super) fn read<T: DeserializeOwned>(args: &[&str]) -> Result<T, RequestError> {
-    api(args, None).map_err(RequestError::Exchange)?.success()
+/// Run the GitHub API request `args` and parse its successful reply. The request stops once
+/// `stop` is set.
+pub(super) fn read<T: DeserializeOwned>(
+    args: &[&str],
+    stop: &AtomicBool,
+) -> Result<T, RequestError> {
+    api(args, None, stop)
+        .map_err(RequestError::Exchange)?
+        .success()
 }
 
 /// Run `gh api -i` with `args`, writing `input` to its stdin, and read the HTTP status and body
-/// it printed.
-pub(super) fn api(args: &[&str], input: Option<&str>) -> Result<Response, Failure> {
-    exchange(Command::new("gh"), args, input, &AtomicBool::new(false))
+/// it printed. The request stops once `stop` is set.
+pub(super) fn api(
+    args: &[&str],
+    input: Option<&str>,
+    stop: &AtomicBool,
+) -> Result<Response, Failure> {
+    exchange(Command::new("gh"), args, input, stop)
 }
 
 /// Run the GitHub API request `args` in `clone`, so `{owner}` and `{repo}` in its path name the

@@ -140,7 +140,7 @@ impl Review {
         // the item service needs. Nowhere doesn't stop the review.
         let (target, requests) = match Store::open(state) {
             Ok(store) => (
-                self.backlog(checkout.repository(), &pull, credential),
+                self.backlog(checkout.repository(), &pull, credential, &interrupted),
                 Some(store),
             ),
             Err(error) => (
@@ -155,12 +155,10 @@ impl Review {
         )?
         .ladder()?;
         let setting = ladder.setting(LANE, self.host);
-        let mut backlog = pull.filing(target, requests, Arc::clone(&interrupted));
-        backlog.check();
-        // Last, since checking the tracker can take a while.
         if interrupted.load(Ordering::SeqCst) {
             bail!("the review was interrupted before it started");
         }
+        let backlog = pull.filing(target, requests, Arc::clone(&interrupted));
         let pass = Pass::new(
             checkout.root(),
             scratch.path(),
@@ -200,7 +198,13 @@ impl Review {
     /// `pull`'s own repository when it selects none. The base, so the pull request can't choose
     /// where its findings go. Where TJ can't file, the review goes on and files nothing, so the
     /// pull request that repairs the selection can be reviewed and pass.
-    fn backlog(&self, repository: &Worktree, pull: &Pull, credential: azure::Credential) -> Target {
+    fn backlog(
+        &self,
+        repository: &Worktree,
+        pull: &Pull,
+        credential: azure::Credential,
+        interrupted: &Arc<AtomicBool>,
+    ) -> Target {
         let selection = format!("{} on the base branch", project::FILE);
         let destination = match project::Destination::select_at(repository, pull.base_head(), None)
         {
@@ -209,6 +213,7 @@ impl Review {
                 return issues(
                     pull.repository(),
                     &format!(", and {selection} selects no tracker"),
+                    interrupted,
                 );
             }
             Err(project::SelectError::Ambiguous { names }) => {
@@ -229,7 +234,7 @@ impl Review {
             }
         };
         if let project::Tracker::GitHub { repository } = &destination.tracker {
-            return issues(repository, "");
+            return issues(repository, "", interrupted);
         }
         match super::items::adapter(
             destination.tracker,
@@ -315,17 +320,12 @@ fn scratch() -> Result<tempfile::TempDir> {
     Ok(scratch)
 }
 
-/// The issues of `repository`, or nowhere when it has Issues turned off, saying so with `more`,
-/// or GitHub can't say.
-fn issues(repository: &Repository, more: &str) -> Target {
-    let issues = Issues::new(repository.clone());
-    match issues.turned_on() {
-        Ok(true) => Target::Tracker(Box::new(issues)),
-        Ok(false) => Target::unavailable(format!("{repository} has Issues turned off{more}"), None),
-        Err(error) => Target::unavailable(
-            format!("GitHub didn't say whether {repository} has Issues turned on"),
-            Some(&error),
-        ),
+/// The issues of `repository`, whose requests stop once `interrupted` is set, or nowhere when it
+/// has Issues turned off, saying so with `more`.
+fn issues(repository: &Repository, more: &str, interrupted: &Arc<AtomicBool>) -> Target {
+    Target::Issues {
+        issues: Issues::new(repository.clone()).stopped_by(Arc::clone(interrupted)),
+        more: more.to_owned(),
     }
 }
 

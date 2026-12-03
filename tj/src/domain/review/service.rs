@@ -91,7 +91,7 @@ fn run(
     checkout.require_unchanged().map_err(Unfinished::Checkout)?;
     // A review that didn't read the whole change ends in error, so it files nothing.
     if findings.unread().is_empty() {
-        findings.file(|finding| backlog.file(candidate, finding));
+        findings.file(|subject| backlog.file(candidate, subject));
     }
     Ok((native, findings))
 }
@@ -207,7 +207,7 @@ mod tests {
     }
 
     impl Backlog for Numbered {
-        fn file(&self, _: &Candidate, finding: &Finding) -> Result<Filed, FileError> {
+        fn file(&self, _: &Candidate, findings: &[&Finding]) -> Result<Filed, FileError> {
             if self.refuse_after == Some(self.filed.borrow().len()) {
                 return Err(self.refusal.map_or_else(
                     || FileError::Refused("HTTP 410".into()),
@@ -215,14 +215,21 @@ mod tests {
                 ));
             }
             let mut filed = self.filed.borrow_mut();
-            filed.push(finding.summary().to_owned());
+            filed.push(
+                findings
+                    .iter()
+                    .map(|finding| finding.summary())
+                    .collect::<Vec<_>>()
+                    .join(" + "),
+            );
             Ok(Filed::new(format!("#{}", filed.len()), None))
         }
     }
 
+    /// A finding on a file of its own, so each is filed as its own item.
     fn finding(severity: Severity, scope: Scope, exposes: bool) -> Finding {
         Finding::new(
-            Location::new("a.rs".to_owned(), None).unwrap(),
+            Location::new(format!("{severity}-{scope:?}.rs"), None).unwrap(),
             Kind::Defect,
             severity,
             None,

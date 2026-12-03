@@ -115,8 +115,9 @@ pub enum FileError {
 
 /// Where TJ files the findings outside a pull request's change.
 pub trait Backlog {
-    /// File `finding`, which `candidate`'s review found outside its change, as its own item.
-    fn file(&self, candidate: &Candidate, finding: &Finding) -> Result<Filed, FileError>;
+    /// File `findings`, which `candidate`'s review found outside its change on one file and
+    /// rule, as one item that describes each.
+    fn file(&self, candidate: &Candidate, findings: &[&Finding]) -> Result<Filed, FileError>;
 }
 
 /// The two passes of one client.

@@ -369,27 +369,46 @@ impl Findings {
         self.kept.iter().filter(|finding| !finding.blocks())
     }
 
-    /// File each finding outside the change that doesn't block with `file`, until the first it
-    /// can't or a stop. Filing never changes the review's status, so a finding that doesn't
-    /// block never blocks the merge: the comment says why the rest weren't filed, and the next
-    /// review files them. An item a request filed as the stop came stays named.
-    pub(crate) fn file(&mut self, mut file: impl FnMut(&Finding) -> Result<Filed, FileError>) {
-        for finding in self.kept.iter_mut().filter(|finding| finding.to_file()) {
-            if finding.filed.is_some() {
+    /// File the findings outside the change that don't block with `file`, those on one file
+    /// and rule as one item, until the first it can't or a stop. Filing never changes the
+    /// review's status, so a finding that doesn't block never blocks the merge: the comment says
+    /// why the rest weren't filed, and the next review files them. An item a request filed as
+    /// the stop came stays named.
+    pub(crate) fn file(&mut self, mut file: impl FnMut(&[&Finding]) -> Result<Filed, FileError>) {
+        let mut subjects: Vec<Vec<usize>> = Vec::new();
+        for (at, finding) in self.kept.iter().enumerate() {
+            if !finding.to_file() || finding.filed.is_some() {
                 continue;
             }
-            match file(finding) {
-                Ok(filed) => finding.filed = Some(filed),
-                Err(FileError::Interrupted(filed)) => {
-                    finding.filed = filed;
-                    self.unfiled = Some(FileError::Interrupted(None).to_string());
-                    return;
-                }
-                // Without its source, which may name things on this machine.
-                Err(error) => {
+            match subjects
+                .iter_mut()
+                .find(|subject| self.kept[subject[0]].subject() == finding.subject())
+            {
+                Some(subject) => subject.push(at),
+                None => subjects.push(vec![at]),
+            }
+        }
+        for subject in subjects {
+            let findings: Vec<&Finding> = subject.iter().map(|&at| &self.kept[at]).collect();
+            let (filed, stopped) = match file(&findings) {
+                Ok(filed) => (Some(filed), None),
+                Err(FileError::Interrupted(filed)) => (filed, Some(FileError::Interrupted(None))),
+                Err(error) => (None, Some(error)),
+            };
+            for &at in &subject {
+                self.kept[at].filed.clone_from(&filed);
+            }
+            if let Some(error) = stopped {
+                // Only when some finding is left unfiled, in words without the error's source,
+                // which may name things on this machine.
+                if self
+                    .kept
+                    .iter()
+                    .any(|finding| finding.to_file() && finding.filed.is_none())
+                {
                     self.unfiled = Some(error.to_string());
-                    return;
                 }
+                return;
             }
         }
     }
@@ -1162,6 +1181,79 @@ mod tests {
             Findings::new(Vec::new(), Vec::new(), Vec::new()).status(),
             Status::Success
         );
+    }
+
+    /// A low finding outside the change on `file`, saying `summary`.
+    fn outside(file: &str, summary: &str) -> Finding {
+        Finding::new(
+            Location::new(file.to_owned(), None).unwrap(),
+            Kind::Defect,
+            Severity::Low,
+            None,
+            summary.to_owned(),
+            "y".to_owned(),
+            None,
+        )
+        .unwrap()
+        .reaching(Scope::Outside, false)
+    }
+
+    #[test]
+    fn findings_on_one_file_and_rule_are_filed_together_as_one_item() {
+        let mut findings = Findings::new(
+            vec![
+                outside("a.rs", "one"),
+                outside("b.rs", "two"),
+                outside("a.rs", "three"),
+            ],
+            Vec::new(),
+            Vec::new(),
+        );
+        let mut asked = Vec::new();
+        findings.file(|subject| {
+            asked.push(
+                subject
+                    .iter()
+                    .map(|f| f.summary())
+                    .collect::<Vec<_>>()
+                    .join("+"),
+            );
+            Ok(Filed::new(format!("#{}", asked.len()), None))
+        });
+
+        assert_eq!(asked, ["one+three", "two"]);
+        let filed: Vec<_> = findings
+            .kept
+            .iter()
+            .map(|f| f.filed().unwrap().place().to_owned())
+            .collect();
+        assert_eq!(filed, ["#1", "#2", "#1"]);
+        assert_eq!(findings.unfiled(), None);
+    }
+
+    #[test]
+    fn a_stop_once_everything_is_filed_leaves_nothing_unfiled() {
+        let mut findings = Findings::new(vec![outside("a.rs", "one")], Vec::new(), Vec::new());
+        findings.file(|_| {
+            Err(FileError::Interrupted(Some(Filed::new(
+                "#1".to_owned(),
+                None,
+            ))))
+        });
+        assert_eq!(findings.unfiled(), None);
+
+        let mut findings = Findings::new(
+            vec![outside("a.rs", "one"), outside("b.rs", "two")],
+            Vec::new(),
+            Vec::new(),
+        );
+        findings.file(|_| {
+            Err(FileError::Interrupted(Some(Filed::new(
+                "#1".to_owned(),
+                None,
+            ))))
+        });
+        assert!(findings.unfiled().is_some());
     }
 
     #[test]

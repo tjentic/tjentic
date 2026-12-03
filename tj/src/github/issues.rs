@@ -1,11 +1,16 @@
 //! GitHub Issues as an item tracker, through the authenticated GitHub CLI.
 
+use std::sync::{Arc, atomic::AtomicBool};
+
 use chrono::{DateTime, SecondsFormat, Utc};
 use http::StatusCode;
-use serde::{Deserialize, Serialize, de::IgnoredAny};
+use serde::{
+    Deserialize, Serialize,
+    de::{DeserializeOwned, IgnoredAny},
+};
 use thiserror::Error;
 
-use super::api::{Failure, Rejection, RequestError, api, read};
+use super::api::{self, Failure, Rejection, RequestError, Response};
 use crate::domain::{
     forge::Repository,
     item::{
@@ -27,6 +32,8 @@ const PAGE: usize = 100;
 pub struct Issues {
     repository: Repository,
     destination: Destination,
+    /// Set to stop a request under way.
+    stop: Arc<AtomicBool>,
 }
 
 impl Issues {
@@ -37,7 +44,29 @@ impl Issues {
         Self {
             repository,
             destination: Destination::new(tracker, ""),
+            stop: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// The repository the issues are in.
+    pub fn repository(&self) -> &Repository {
+        &self.repository
+    }
+
+    /// The same issues, with each request stopping once `stop` is set.
+    #[must_use]
+    pub fn stopped_by(self, stop: Arc<AtomicBool>) -> Self {
+        Self { stop, ..self }
+    }
+
+    /// Run the GitHub API request `args` and parse its successful reply.
+    fn read<T: DeserializeOwned>(&self, args: &[&str]) -> Result<T, RequestError> {
+        api::read(args, &self.stop)
+    }
+
+    /// Run the GitHub API request `args` with `input` and read its reply.
+    fn api(&self, args: &[&str], input: Option<&str>) -> Result<Response, Failure> {
+        api::api(args, input, &self.stop)
     }
 
     /// Whether the repository has Issues turned on.
@@ -46,8 +75,9 @@ impl Issues {
     ///
     /// GitHub couldn't say.
     pub fn turned_on(&self) -> Result<bool, SettingsError> {
-        let settings: Settings =
-            read(&[&format!("repos/{}", self.repository)]).map_err(|source| SettingsError {
+        let settings: Settings = self
+            .read(&[&format!("repos/{}", self.repository)])
+            .map_err(|source| SettingsError {
                 repository: self.repository.clone(),
                 source: source.into(),
             })?;
@@ -103,7 +133,7 @@ impl Tracker for Issues {
             tracker: TRACKER,
             parent: parent.clone(),
         };
-        let Some(issue) = Issue::from_reference(parent).filter(|issue| {
+        let Some(issue) = Issue::from_reference(parent, &self.stop).filter(|issue| {
             issue
                 .repository
                 .owner()
@@ -136,11 +166,12 @@ impl Tracker for Issues {
             title: draft.title().as_str(),
             body: draft.description(),
         };
-        let response = api(
-            &["--method", "POST", &self.path(), "--input", "-"],
-            Some(&serde_json::to_string(&body).expect("an issue body serializes")),
-        )
-        .map_err(Failure::into_send)?;
+        let response = self
+            .api(
+                &["--method", "POST", &self.path(), "--input", "-"],
+                Some(&serde_json::to_string(&body).expect("an issue body serializes")),
+            )
+            .map_err(Failure::into_send)?;
         if response.status != StatusCode::CREATED {
             return Err(response.rejection().into_send());
         }
@@ -166,24 +197,25 @@ impl Tracker for Issues {
         let mut found = Vec::new();
         // Issues updated since the attempt, newest first; created ones are among them.
         for page in 1.. {
-            let issues: Vec<Returned> = read(&[
-                "--method",
-                "GET",
-                &path,
-                "-f",
-                "state=all",
-                "-f",
-                &format!("since={since_text}"),
-                "-f",
-                "sort=created",
-                "-f",
-                "direction=desc",
-                "-f",
-                &format!("per_page={PAGE}"),
-                "-f",
-                &format!("page={page}"),
-            ])
-            .map_err(|error| failed(error.into()))?;
+            let issues: Vec<Returned> = self
+                .read(&[
+                    "--method",
+                    "GET",
+                    &path,
+                    "-f",
+                    "state=all",
+                    "-f",
+                    &format!("since={since_text}"),
+                    "-f",
+                    "sort=created",
+                    "-f",
+                    "direction=desc",
+                    "-f",
+                    &format!("per_page={PAGE}"),
+                    "-f",
+                    &format!("page={page}"),
+                ])
+                .map_err(|error| failed(error.into()))?;
             let full = issues.len() == PAGE;
             let older = issues.last().is_some_and(|issue| issue.created_at < since);
             for issue in issues.iter().filter(|issue| issue.matches(draft, since)) {
@@ -207,24 +239,25 @@ impl Tracker for Issues {
         };
         let path = self.path();
         // Only your own, so nobody else can plant the marker.
-        let you: User = read(&["user"]).map_err(|error| failed(error.into()))?;
+        let you: User = self.read(&["user"]).map_err(|error| failed(error.into()))?;
         let mut found = Vec::new();
         // Every open issue is read, since search is indexed late and may miss a new one.
         for page in 1.. {
-            let issues: Vec<Returned> = read(&[
-                "--method",
-                "GET",
-                &path,
-                "-f",
-                "state=open",
-                "-f",
-                &format!("creator={}", you.login),
-                "-f",
-                &format!("per_page={PAGE}"),
-                "-f",
-                &format!("page={page}"),
-            ])
-            .map_err(|error| failed(error.into()))?;
+            let issues: Vec<Returned> = self
+                .read(&[
+                    "--method",
+                    "GET",
+                    &path,
+                    "-f",
+                    "state=open",
+                    "-f",
+                    &format!("creator={}", you.login),
+                    "-f",
+                    &format!("per_page={PAGE}"),
+                    "-f",
+                    &format!("page={page}"),
+                ])
+                .map_err(|error| failed(error.into()))?;
             let full = issues.len() == PAGE;
             for issue in issues.iter().filter(|issue| {
                 issue.pull_request.is_none()
@@ -252,7 +285,7 @@ impl Tracker for Issues {
             source,
         };
         let issue = |reference: &Reference| {
-            Issue::from_reference(reference)
+            Issue::from_reference(reference, &self.stop)
                 .ok_or_else(|| failed(Foreign(reference.clone()).into()))
         };
         let (child, parent) = (issue(item)?, issue(parent)?);
@@ -271,31 +304,47 @@ impl Tracker for Issues {
 }
 
 /// One issue, addressed through the GitHub API.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone)]
 struct Issue {
     repository: Repository,
     number: u64,
+    /// Set to stop a request under way.
+    stop: Arc<AtomicBool>,
 }
 
 impl Issue {
     /// The GitHub issue `item` names, if it names one.
-    fn from_reference(item: &Reference) -> Option<Self> {
+    fn from_reference(item: &Reference, stop: &Arc<AtomicBool>) -> Option<Self> {
         if item.provider().as_str() != Provider::GITHUB {
             return None;
         }
         let repository =
             Repository::parse(item.scope().as_str().strip_prefix("github.com/")?).ok()?;
         let number = item.native_id().as_str().parse().ok()?;
-        Some(Self { repository, number })
+        Some(Self {
+            repository,
+            number,
+            stop: Arc::clone(stop),
+        })
     }
 
     fn path(&self) -> String {
         format!("repos/{}/issues/{}", self.repository, self.number)
     }
 
+    /// Run the GitHub API request `args` and parse its successful reply.
+    fn read<T: DeserializeOwned>(&self, args: &[&str]) -> Result<T, RequestError> {
+        api::read(args, &self.stop)
+    }
+
+    /// Run the GitHub API request `args` with `input` and read its reply.
+    fn api(&self, args: &[&str], input: Option<&str>) -> Result<Response, Failure> {
+        api::api(args, input, &self.stop)
+    }
+
     /// The issue as GitHub returns it.
     fn fetch(&self) -> Result<Returned, RequestError> {
-        read(&[&self.path()])
+        self.read(&[&self.path()])
     }
 
     /// The database ids of every sub-issue.
@@ -307,7 +356,7 @@ impl Issue {
         let path = format!("{}/sub_issues", self.path());
         let mut ids = Vec::new();
         for page in 1.. {
-            let subs: Vec<Sub> = read(&[
+            let subs: Vec<Sub> = self.read(&[
                 "--method",
                 "GET",
                 &path,
@@ -328,17 +377,18 @@ impl Issue {
     /// Make the issue with database id `id` a sub-issue of this one.
     fn add_sub_issue(&self, id: u64) -> Result<(), AddError> {
         let body = SubIssue { sub_issue_id: id };
-        let response = api(
-            &[
-                "--method",
-                "POST",
-                &format!("{}/sub_issues", self.path()),
-                "--input",
-                "-",
-            ],
-            Some(&serde_json::to_string(&body).expect("a sub-issue body serializes")),
-        )
-        .map_err(AddError::Exchange)?;
+        let response = self
+            .api(
+                &[
+                    "--method",
+                    "POST",
+                    &format!("{}/sub_issues", self.path()),
+                    "--input",
+                    "-",
+                ],
+                Some(&serde_json::to_string(&body).expect("a sub-issue body serializes")),
+            )
+            .map_err(AddError::Exchange)?;
         if response.status.is_success() {
             Ok(())
         } else {
@@ -618,7 +668,9 @@ mod tests {
 
     #[test]
     fn only_github_issue_references_are_addressable() {
-        let of = |text: &str| Issue::from_reference(&Reference::parse(text, None).unwrap());
+        let of = |text: &str| {
+            Issue::from_reference(&Reference::parse(text, None).unwrap(), &Arc::default())
+        };
         assert_eq!(
             of("github:github.com/paper/widget:7").map(|issue| issue.path()),
             Some("repos/paper/widget/issues/7".to_owned())

@@ -276,7 +276,8 @@ impl Pull {
             args.extend(["-f".to_owned(), field]);
         }
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        api(&args, None)
+        // Posting finishes even after a stop, so the status never stays pending.
+        api(&args, None, &AtomicBool::new(false))
             .map_err(RequestError::Exchange)?
             .success::<serde::de::IgnoredAny>()
             .map(drop)
@@ -285,9 +286,13 @@ impl Pull {
     /// Post `body` as a new comment, and return its address.
     fn comment(&self, body: &str) -> Result<String, RequestError> {
         let path = format!("repos/{}/issues/{}/comments", self.repository, self.number);
-        let posted: Posted = api(&[&path, "-F", "body=@-"], Some(body))
-            .map_err(RequestError::Exchange)?
-            .success()?;
+        let posted: Posted = api(
+            &[&path, "-F", "body=@-"],
+            Some(body),
+            &AtomicBool::new(false),
+        )
+        .map_err(RequestError::Exchange)?
+        .success()?;
         Ok(posted.html_url)
     }
 }

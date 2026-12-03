@@ -123,8 +123,8 @@ impl<'a> Comment<'a> {
                     self.inline(reason)
                 ),
                 String::new(),
-                "That doesn't change the status. The next review files them, and links any \
-                 filed already."
+                "That doesn't change the status. Once the cause is gone, the next review files \
+                 them and links any filed already."
                     .to_owned(),
                 String::new(),
             ]);
@@ -257,13 +257,16 @@ impl fmt::Display for Comment<'_> {
     }
 }
 
-/// A finding's summary and consequence, whether it could expose something, which makes it
-/// block whatever its severity, and the built-in finding it keeps.
+/// A finding's summary and consequence, and the built-in finding it keeps. First, so a long
+/// finding's cut keeps it, whether it could expose something, which makes it block whatever
+/// its severity.
 fn finding_text(finding: &Finding) -> String {
-    let mut text = format!("{} {}", finding.summary(), finding.consequence());
-    if finding.exposes() {
-        text.push_str(" (could expose a secret, credential or private file)");
-    }
+    let exposes = if finding.exposes() {
+        "Could expose a secret, credential or private file: "
+    } else {
+        ""
+    };
+    let text = format!("{exposes}{} {}", finding.summary(), finding.consequence());
     match finding.native() {
         Some(native) => format!("{text} (built-in finding {native})"),
         None => text,
@@ -461,9 +464,10 @@ mod tests {
     #[test]
     fn a_refused_filing_keeps_the_findings_and_marks_what_it_did_not_file() {
         let fixture = Fixture::new();
+        // Each on a file of its own, so each is its own item.
         let outside = |summary: &str| {
             Finding::new(
-                Location::new("src/b.rs".to_owned(), None).unwrap(),
+                Location::new(format!("src/{summary}rs"), None).unwrap(),
                 Kind::Defect,
                 Severity::Low,
                 None,
@@ -498,7 +502,7 @@ mod tests {
         });
         for expected in [
             "TJ filed no more of the findings outside this change: ` could not file a finding outside the change `",
-            "That doesn't change the status. The next review files them, and links any filed already.",
+            "That doesn't change the status. Once the cause is gone, the next review files them and links any filed already.",
             "**1 blocking finding.**",
             "` Old leak. It breaks. ` | outside this change, filed as #9 |",
             "` Old race. It breaks. ` | outside this change, not filed: ` could not file a finding outside the change ` |",
@@ -569,7 +573,7 @@ mod tests {
         });
         assert!(
             text.contains(
-                "` Logs the token. It leaks. (could expose a secret, credential or private file) `"
+                "` Could expose a secret, credential or private file: Logs the token. It leaks. `"
             ),
             "{text}"
         );

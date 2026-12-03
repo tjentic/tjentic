@@ -843,8 +843,11 @@ fn findings_on_one_file_and_rule_are_filed_once() {
 
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     let [issue] = forge.issues().try_into().unwrap();
+    let body = issue["body"].as_str().unwrap();
+    assert!(body.contains("tjreview"), "{issue}");
+    // The one item describes both.
     assert!(
-        issue["body"].as_str().unwrap().contains("tjreview"),
+        body.contains("LOW outside") && body.contains("MEDIUM outside"),
         "{issue}"
     );
     let [comment] = forge.comments().try_into().unwrap();
@@ -855,6 +858,46 @@ fn findings_on_one_file_and_rule_are_filed_once() {
         .collect();
     assert_eq!(filed.len(), 2, "{comment}");
     assert_eq!(filed[0], filed[1], "{comment}");
+}
+
+#[test]
+fn a_finding_whose_recorded_item_was_closed_is_filed_again() {
+    let forge = Forge::new();
+    forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
+    assert_eq!(code(&forge.review(&[])), 0);
+    // Its issue is closed, and the next review at the same head words the finding the same.
+    fs::remove_file(forge.path().join("gh/open-issues")).unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let issues = forge.issues();
+    assert_eq!(issues.len(), 2, "{issues:?}");
+    assert!(
+        issues[1]["body"].as_str().unwrap().contains("It is closed"),
+        "{issues:?}"
+    );
+}
+
+#[test]
+fn a_review_with_nothing_to_file_asks_nothing_of_the_tracker() {
+    let mut forge = Forge::new();
+    forge.answer("findings.json", &rated(&[("LOW", "change", false)]));
+    forge.settle(
+        ".tjentic/tracker.toml",
+        "[trackers.boards]\nprovider = \"azure-devops\"\norganization = \"Contoso\"\nurl = \"https://boards.example/tfs/Contoso\"\nproject = \"web\"\nwork_item_type = \"Task\"\ncreate = \"allow\"\n",
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(
+        !stderr(&output).contains("filed no more"),
+        "{}",
+        stderr(&output)
+    );
+    let [comment] = forge.comments().try_into().unwrap();
+    assert!(!comment.contains("TJ filed no more"), "{comment}");
 }
 
 #[test]

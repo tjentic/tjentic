@@ -37,9 +37,25 @@ const MARK: &str = "tjreview";
 pub enum Target {
     /// This tracker.
     Tracker(Box<dyn Tracker>),
-    /// Nowhere, for this reason, such as a tracker selection TJ can't use. The review goes on
-    /// and files nothing.
-    Unavailable(String),
+    /// Nowhere, such as where the tracker selection can't be used. The review goes on and
+    /// files nothing.
+    Unavailable {
+        /// Why, in TJ's own words, which the comment shows.
+        reason: String,
+        /// The error behind it, which may name things on your machine, so it is shown only to
+        /// you.
+        detail: Option<String>,
+    },
+}
+
+impl Target {
+    /// Nowhere, for `reason`, which the comment shows, because of `error`, which only you see.
+    pub fn unavailable(reason: impl Into<String>, error: Option<&dyn std::error::Error>) -> Self {
+        Self::Unavailable {
+            reason: reason.into(),
+            detail: error.map(DisplayFullErrorExt::to_string_full),
+        }
+    }
 }
 
 /// A review's findings outside the pull request's change, filed as items in a tracker
@@ -48,26 +64,39 @@ pub enum Target {
 pub struct Filing<'a, R> {
     pull: &'a Pull,
     target: Target,
-    requests: RefCell<R>,
+    /// TJ's record of each item request, without which it files nothing.
+    requests: Option<RefCell<R>>,
     interrupted: Arc<AtomicBool>,
     /// What this review filed, by marker.
     filed: RefCell<HashMap<String, Filed>>,
+    /// The error that stopped the filing, in full, for you alone.
+    detail: RefCell<Option<String>>,
 }
 
 impl<'a, R: Requests> Filing<'a, R> {
     pub(super) fn new(
         pull: &'a Pull,
         target: Target,
-        requests: R,
+        requests: Option<R>,
         interrupted: Arc<AtomicBool>,
     ) -> Self {
         Self {
             pull,
             target,
-            requests: RefCell::new(requests),
+            requests: requests.map(RefCell::new),
             interrupted,
             filed: RefCell::new(HashMap::new()),
+            detail: RefCell::new(None),
         }
+    }
+
+    /// The error that stopped the filing, in full. It may name things on your machine, so it
+    /// is for your terminal, never the comment.
+    pub fn detail(&self) -> Option<String> {
+        self.detail.borrow().clone().or_else(|| match &self.target {
+            Target::Unavailable { detail, .. } => detail.clone(),
+            Target::Tracker(_) => None,
+        })
     }
 
     /// Check, before the review starts, that the tracker takes the items TJ files, which carry
@@ -78,20 +107,19 @@ impl<'a, R: Requests> Filing<'a, R> {
         let Target::Tracker(tracker) = &self.target else {
             return;
         };
-        let refusal = match Title::parse(&self.title(&"x".repeat(TITLE_ROOM + 1))) {
-            Ok(title) => match Draft::new(title, "", [], None) {
-                Ok(draft) => tracker
-                    .check(&draft)
-                    .err()
-                    .map(|error| error.to_string_full()),
-                Err(error) => Some(error.to_string_full()),
-            },
-            Err(error) => Some(error.to_string_full()),
-        };
+        let refusal: Option<Box<dyn std::error::Error + Send + Sync>> =
+            match Title::parse(&self.title(&"x".repeat(TITLE_ROOM + 1))) {
+                Ok(title) => match Draft::new(title, "", [], None) {
+                    Ok(draft) => tracker.check(&draft).err().map(Into::into),
+                    Err(error) => Some(error.into()),
+                },
+                Err(error) => Some(error.into()),
+            };
         if let Some(refusal) = refusal {
-            self.target = Target::Unavailable(format!(
-                "the tracker can't take the items TJ files: {refusal}"
-            ));
+            self.target = Target::unavailable(
+                "the tracker can't take the items TJ files from this machine",
+                Some(refusal.as_ref()),
+            );
         }
     }
 
@@ -195,15 +223,17 @@ impl<'a, R: Requests> Filing<'a, R> {
                 item.url().map(str::to_owned),
             ));
         }
+        // The search can take a while, and a stop must come before anything is created.
+        if self.interrupted.load(Ordering::SeqCst) {
+            return Err(FileError::Interrupted(None));
+        }
         let draft = self.draft(candidate, finding, marker)?;
-        let Outcome { request, .. } = service::create(
-            &mut *self.requests.borrow_mut(),
-            tracker,
-            draft,
-            None,
-            Utc::now,
-        )
-        .map_err(|error| FileError::Refused(error.into()))?;
+        let requests = self.requests.as_ref().ok_or_else(|| {
+            FileError::Unavailable("TJ's state can't record what it files".to_owned())
+        })?;
+        let Outcome { request, .. } =
+            service::create(&mut *requests.borrow_mut(), tracker, draft, None, Utc::now)
+                .map_err(|error| FileError::Refused(error.into()))?;
         let item = request
             .progress()
             .item()
@@ -219,7 +249,9 @@ impl<R: Requests> Backlog for Filing<'_, R> {
     fn file(&self, candidate: &Candidate, finding: &Finding) -> Result<Filed, FileError> {
         let tracker = match &self.target {
             Target::Tracker(tracker) => tracker.as_ref(),
-            Target::Unavailable(reason) => return Err(FileError::Unavailable(reason.clone())),
+            Target::Unavailable { reason, .. } => {
+                return Err(FileError::Unavailable(reason.clone()));
+            }
         };
         if self.interrupted.load(Ordering::SeqCst) {
             return Err(FileError::Interrupted(None));
@@ -233,7 +265,9 @@ impl<R: Requests> Backlog for Filing<'_, R> {
         if self.interrupted.load(Ordering::SeqCst) {
             return Err(FileError::Interrupted(filed.ok()));
         }
-        let filed = filed?;
+        let filed = filed.inspect_err(|error| {
+            *self.detail.borrow_mut() = Some(error.to_string_full());
+        })?;
         self.filed.borrow_mut().insert(marker, filed.clone());
         Ok(filed)
     }

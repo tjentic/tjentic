@@ -15,7 +15,6 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::Args;
-use display_full_error::DisplayFullErrorExt;
 use tj_listener::{
     azure::{self, servers::Approvals},
     config,
@@ -105,7 +104,7 @@ impl Review {
             .with_context(|| format!("{} is not in a Git clone", directory.display()))?;
         let named = Named::parse(&self.pull_request)?;
         let pull = Pull::read(&named, clone.root(), &interrupted)?;
-        let requests = Store::open(state.context("--state is required for tj review")?)?;
+        let state = state.context("--state is required for tj review")?;
         let scratch = scratch()?;
         let (candidate, checkout) = Detached::fetch(
             &pull.clone_url(),
@@ -137,8 +136,18 @@ impl Review {
             pull.base_head().as_str()
         );
         let procedures = project::review::procedures(checkout.repository(), pull.base_head())?;
-        // Where findings outside the change go. Nowhere doesn't stop the review.
-        let target = self.backlog(checkout.repository(), &pull, credential);
+        // Where findings outside the change go, and TJ's record of what it files there, which
+        // the item service needs. Nowhere doesn't stop the review.
+        let (target, requests) = match Store::open(state) {
+            Ok(store) => (
+                self.backlog(checkout.repository(), &pull, credential),
+                Some(store),
+            ),
+            Err(error) => (
+                Target::unavailable("TJ's state can't record what it files", Some(&error)),
+                None,
+            ),
+        };
         let standards = self.standards(procedures.for_change(&change))?;
         let ladder = config::File::locate(
             std::env::var_os(config::File::VARIABLE),
@@ -146,11 +155,12 @@ impl Review {
         )?
         .ladder()?;
         let setting = ladder.setting(LANE, self.host);
+        let mut backlog = pull.filing(target, requests, Arc::clone(&interrupted));
+        backlog.check();
+        // Last, since checking the tracker can take a while.
         if interrupted.load(Ordering::SeqCst) {
             bail!("the review was interrupted before it started");
         }
-        let mut backlog = pull.filing(target, requests, Arc::clone(&interrupted));
-        backlog.check();
         let pass = Pass::new(
             checkout.root(),
             scratch.path(),
@@ -166,6 +176,13 @@ impl Review {
         let concluded = service::review(
             &pull, &passes, &checkout, &backlog, &candidate, &change, &standards,
         )?;
+        if let Some(detail) = backlog.detail() {
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "tj review filed no more findings outside the change: {}",
+                detail.for_terminal()
+            );
+        }
         // The checkout goes before its folder.
         drop(checkout);
         drop(scratch);
@@ -195,17 +212,20 @@ impl Review {
                 );
             }
             Err(project::SelectError::Ambiguous { names }) => {
-                return Target::Unavailable(format!(
-                    "{selection} lists several trackers ({}) and no default: name one as its \
-                     default",
-                    names.join(", ")
-                ));
+                return Target::unavailable(
+                    format!(
+                        "{selection} lists several trackers ({}) and no default: name one as \
+                         its default",
+                        names.join(", ")
+                    ),
+                    None,
+                );
             }
             Err(error) => {
-                return Target::Unavailable(format!(
-                    "{selection} selects no tracker TJ can use: {}",
-                    error.to_string_full()
-                ));
+                return Target::unavailable(
+                    format!("{selection} selects no tracker TJ can use"),
+                    Some(&error),
+                );
             }
         };
         if let project::Tracker::GitHub { repository } = &destination.tracker {
@@ -217,9 +237,10 @@ impl Review {
             &Approvals::new(&self.config),
         ) {
             Ok(tracker) => Target::Tracker(tracker),
-            Err(error) => Target::Unavailable(format!(
-                "TJ can't use the tracker {selection} selects: {error:#}"
-            )),
+            Err(error) => Target::unavailable(
+                format!("TJ can't use the tracker {selection} selects from this machine"),
+                Some(error.as_ref()),
+            ),
         }
     }
 
@@ -300,8 +321,11 @@ fn issues(repository: &Repository, more: &str) -> Target {
     let issues = Issues::new(repository.clone());
     match issues.turned_on() {
         Ok(true) => Target::Tracker(Box::new(issues)),
-        Ok(false) => Target::Unavailable(format!("{repository} has Issues turned off{more}")),
-        Err(error) => Target::Unavailable(error.to_string_full()),
+        Ok(false) => Target::unavailable(format!("{repository} has Issues turned off{more}"), None),
+        Err(error) => Target::unavailable(
+            format!("GitHub didn't say whether {repository} has Issues turned on"),
+            Some(&error),
+        ),
     }
 }
 

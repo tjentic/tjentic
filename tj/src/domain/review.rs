@@ -61,7 +61,8 @@ impl Candidate {
     }
 }
 
-/// What a finding is, which decides whether it blocks the merge.
+/// What a finding is. Its severity and whether it exposes something, not its kind, decide
+/// whether it blocks the merge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Display)]
 #[strum(serialize_all = "lowercase")]
 pub enum Kind {
@@ -88,7 +89,7 @@ pub enum Severity {
 }
 
 impl Severity {
-    /// Whether a defect or standards finding this serious fails the review.
+    /// Whether a finding this serious fails the review, whatever its kind.
     fn blocks(self) -> bool {
         matches!(self, Self::Critical | Self::High)
     }
@@ -239,6 +240,11 @@ impl Finding {
         self.filed.as_ref()
     }
 
+    /// Whether it could expose a secret, credential or private file.
+    pub(crate) fn exposes(&self) -> bool {
+        self.exposes
+    }
+
     /// Whether the change brought it.
     pub(crate) fn in_change(&self) -> bool {
         self.scope == Scope::Change
@@ -376,11 +382,12 @@ impl Findings {
                 Ok(filed) => finding.filed = Some(filed),
                 Err(FileError::Interrupted(filed)) => {
                     finding.filed = filed;
-                    self.unfiled = Some(FileError::Interrupted(None).to_string_full());
+                    self.unfiled = Some(FileError::Interrupted(None).to_string());
                     return;
                 }
+                // Without its source, which may name things on this machine.
                 Err(error) => {
-                    self.unfiled = Some(error.to_string_full());
+                    self.unfiled = Some(error.to_string());
                     return;
                 }
             }

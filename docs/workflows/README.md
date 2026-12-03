@@ -164,7 +164,7 @@ TJ posts one comment naming the head and the range, then sets the head's `review
 | `failure` | At least one is: a finding rated `CRITICAL` or `HIGH`, or any finding that could expose a secret, credential or private file | 1 |
 | `error` | A pass crashed, ran past 30 minutes, was stopped, returned output TJ can't read, couldn't read all of the change (a binary file over 256 KiB counts as unread), or wrote to the checkout, or GitHub refused the comment | 2 |
 
-A `MEDIUM` or `LOW` finding doesn't fail the review. The comment marks each one:
+A `MEDIUM` or `LOW` finding doesn't fail the review unless it could expose a secret, credential or private file. The comment marks each one that doesn't:
 
 - **Fix in this PR**: the pull request's own change brings it or makes it worse. Fix it before merging; the next `tj review` at the new head confirms the fix.
 - **Filed as** an issue: it was there before and the change doesn't worsen it. TJ files it before posting the comment, in the tracker `.tjentic/tracker.toml` selects on the base branch, as `tj item create` would, or in the pull request's own repository when the base selects none. A later review of the same pull request links the open issue filed for the same file and rule instead of filing another.

@@ -174,11 +174,12 @@ impl Pull {
     }
 
     /// Where the review files its findings outside the change: `target`, recording each
-    /// request in `requests` so a retry never files it twice, until `interrupted` is set.
+    /// request in `requests`, without which it files nothing, so a retry never files it twice,
+    /// until `interrupted` is set.
     pub fn filing<R: Requests>(
         &self,
         target: filing::Target,
-        requests: R,
+        requests: Option<R>,
         interrupted: Arc<AtomicBool>,
     ) -> filing::Filing<'_, R> {
         filing::Filing::new(self, target, requests, interrupted)

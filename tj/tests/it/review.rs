@@ -967,8 +967,33 @@ fn an_unapproved_server_files_nothing() {
     let [comment] = forge.comments().try_into().unwrap();
     assert!(
         comment.contains(
-            "TJ filed no more of the findings outside this change: `` TJ can't use the tracker"
+            "TJ filed no more of the findings outside this change: ` TJ can't use the tracker \
+             .tjentic/tracker.toml on the base branch selects from this machine `"
         ),
+        "{comment}"
+    );
+    // Why, which names this machine's settings, is for your terminal alone.
+    assert!(!comment.contains("tj item allow"), "{comment}");
+    assert!(
+        stderr(&output).contains("tj item allow"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn a_state_tj_cannot_open_files_nothing() {
+    let forge = Forge::new();
+    forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
+    // A folder where the database should be.
+    fs::create_dir_all(forge.path().join("state/workflows.sqlite3")).unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let [comment] = forge.comments().try_into().unwrap();
+    assert!(
+        comment.contains("` TJ's state can't record what it files `"),
         "{comment}"
     );
 }
@@ -987,8 +1012,13 @@ fn a_tracker_that_needs_fields_files_nothing() {
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     let [comment] = forge.comments().try_into().unwrap();
     assert!(
-        comment.contains("TJ filed no more of the findings outside this change: ` the tracker can't take the items TJ files: Azure Boards requires"),
+        comment.contains("TJ filed no more of the findings outside this change: ` the tracker can't take the items TJ files from this machine `"),
         "{comment}"
+    );
+    assert!(
+        stderr(&output).contains("Azure Boards requires"),
+        "{}",
+        stderr(&output)
     );
 }
 

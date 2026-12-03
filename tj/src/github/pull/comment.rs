@@ -257,9 +257,13 @@ impl fmt::Display for Comment<'_> {
     }
 }
 
-/// A finding's summary and consequence, and the built-in finding it keeps.
+/// A finding's summary and consequence, whether it could expose something, which makes it
+/// block whatever its severity, and the built-in finding it keeps.
 fn finding_text(finding: &Finding) -> String {
-    let text = format!("{} {}", finding.summary(), finding.consequence());
+    let mut text = format!("{} {}", finding.summary(), finding.consequence());
+    if finding.exposes() {
+        text.push_str(" (could expose a secret, credential or private file)");
+    }
     match finding.native() {
         Some(native) => format!("{text} (built-in finding {native})"),
         None => text,
@@ -493,11 +497,11 @@ mod tests {
             native: "",
         });
         for expected in [
-            "TJ filed no more of the findings outside this change: ` could not file a finding outside the change: HTTP 410 `",
+            "TJ filed no more of the findings outside this change: ` could not file a finding outside the change `",
             "That doesn't change the status. The next review files them, and links any filed already.",
             "**1 blocking finding.**",
             "` Old leak. It breaks. ` | outside this change, filed as #9 |",
-            "` Old race. It breaks. ` | outside this change, not filed: ` could not file a finding outside the change: HTTP 410 ` |",
+            "` Old race. It breaks. ` | outside this change, not filed: ` could not file a finding outside the change ` |",
         ] {
             assert!(text.contains(expected), "{expected}\n{text}");
         }
@@ -541,7 +545,34 @@ mod tests {
             native: "",
         });
         assert!(text.contains(CUT), "{text}");
-        assert!(text.contains("TJ filed no more of the findings outside this change: ` could not file a finding outside the change: HTTP 410 `"));
+        assert!(text.contains("TJ filed no more of the findings outside this change: ` could not file a finding outside the change `"));
+    }
+
+    #[test]
+    fn a_finding_that_blocks_by_exposing_says_so() {
+        let fixture = Fixture::new();
+        let exposing = Finding::new(
+            Location::new("src/b.rs".to_owned(), None).unwrap(),
+            Kind::Preference,
+            Severity::Low,
+            None,
+            "Logs the token.".to_owned(),
+            "It leaks.".to_owned(),
+            None,
+        )
+        .unwrap()
+        .reaching(Scope::Change, true);
+        let findings = Findings::new(vec![exposing], Vec::new(), Vec::new());
+        let text = fixture.comment(Outcome::Reviewed {
+            findings: &findings,
+            native: "",
+        });
+        assert!(
+            text.contains(
+                "` Logs the token. It leaks. (could expose a secret, credential or private file) `"
+            ),
+            "{text}"
+        );
     }
 
     #[test]

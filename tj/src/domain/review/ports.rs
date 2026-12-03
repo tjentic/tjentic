@@ -3,6 +3,7 @@ use std::{error::Error, time::Duration};
 use thiserror::Error;
 
 use super::{Candidate, Filed, Finding, Findings, Report, Reviewer};
+use crate::domain::standards::Conventions;
 
 /// Where a checkout holds the change's diff, relative to its root, for passes that have no
 /// shell. It is inside `.git`, so it is never part of the checkout's status.
@@ -132,8 +133,9 @@ pub trait Passes {
     /// The client's built-in review of the whole of `candidate`, as the text it ends with.
     fn native(&self, candidate: &Candidate) -> Result<String, PassError>;
 
-    /// The second pass, following `brief`, as findings in TJ's schema.
-    fn judge(&self, brief: &str) -> Result<Findings, PassError>;
+    /// The second pass, following `brief`, as findings in TJ's schema, each naming one of
+    /// `conventions` or none.
+    fn judge(&self, brief: &str, conventions: &Conventions) -> Result<Findings, PassError>;
 }
 
 /// The checkout the passes run in.

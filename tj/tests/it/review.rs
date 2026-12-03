@@ -560,6 +560,43 @@ fn the_review_applies_the_selected_conventions_and_the_named_procedure() {
 }
 
 #[test]
+fn a_finding_must_name_a_convention_the_review_applies() {
+    for (convention, expected) in [("python:testing", 0), ("python:naming", 2)] {
+        let forge = Forge::new();
+        let python = forge.plugin(
+            "python",
+            'b',
+            &[("skills/conventions/testing/SKILL.md", "Use pytest.")],
+        );
+        let named = DEFECT
+            .replace(r#""kind":"defect""#, r#""kind":"standards""#)
+            .replace(r#""severity":"HIGH""#, r#""severity":"LOW""#)
+            .replace(
+                r#""convention":null"#,
+                &format!(r#""convention":"{convention}""#),
+            );
+        forge.answer("findings.json", &findings(&[&named]));
+
+        let output = forge.review(&["--plugin", &python]);
+
+        assert_eq!(code(&output), expected, "{convention}: {}", stderr(&output));
+        let schema = forge.calls()[1]["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .skip_while(|arg| arg.as_str() != Some("--json-schema"))
+            .nth(1)
+            .and_then(Value::as_str)
+            .unwrap()
+            .to_owned();
+        assert!(
+            schema.contains(r#""enum":["python:testing",null]"#),
+            "{schema}"
+        );
+    }
+}
+
+#[test]
 fn a_procedure_the_repository_does_not_select_or_hold_is_refused_before_any_status() {
     let mut forge = Forge::new();
     forge.configure("review = \"dev:review\"\n");

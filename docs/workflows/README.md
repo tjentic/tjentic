@@ -101,10 +101,11 @@ that a new task is genuinely separate work. The same refusals apply to
 The receiving Claude Code or Codex conversation opens in another tab in the
 same window, in the item's worktree. TJ sends the assignment as the first prompt
 and transfers ownership when the native session records it.
-You can keep using your original tab for other work while the recipient starts.
+Your original tab carries on with its own item while the recipient starts.
 
-For an existing item, use
+For a tracked item that no session owns, use
 `tj handoff ITEM --next "Review the parser change" --lane L4 --reason "WHY"`.
+An item a session owns can't be offered: its work stays in that session's tab.
 `--to THREAD` resumes an existing recipient in a new tab on the lane's model
 and effort, so it takes a lane too. TJ refuses `--to` the thread that already
 owns the item.

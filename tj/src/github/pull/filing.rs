@@ -29,6 +29,8 @@ use crate::excerpt::StrExt as _;
 
 /// The most of a finding's summary an item's title holds, in characters.
 const TITLE_ROOM: usize = 80;
+/// How each marker starts.
+const MARK: &str = "tjreview";
 
 /// Where a review files its findings outside the change.
 pub enum Target {
@@ -132,7 +134,7 @@ impl<'a, R: Requests> Filing<'a, R> {
         let file = file.trim_start_matches("./");
         let subject = format!("{}\n{file}\n{rule}", self.name());
         format!(
-            "tjreview{}",
+            "{MARK}{}",
             Uuid::new_v5(&Uuid::NAMESPACE_URL, subject.as_bytes()).simple()
         )
     }
@@ -172,7 +174,7 @@ impl<'a, R: Requests> Filing<'a, R> {
     ) -> Result<Draft, FileError> {
         let title = Title::parse(&self.title(finding.summary()))
             .map_err(|error| FileError::Refused(error.into()))?;
-        let shown = |text: &str| self.pull.hidden.apply(text).inline();
+        let shown = |text: &str| unmarked(&self.pull.hidden.apply(text)).inline();
         let convention = finding
             .convention()
             .map(|convention| format!(", convention {}", shown(convention)))
@@ -241,19 +243,49 @@ impl<R: Requests> Backlog for Filing<'_, R> {
             Target::Unavailable(reason) => return Err(FileError::Unavailable(reason.clone())),
         };
         if self.interrupted.load(Ordering::SeqCst) {
-            return Err(FileError::Interrupted);
+            return Err(FileError::Interrupted(None));
         }
         let marker = self.marker(finding);
         if let Some(filed) = self.filed.borrow().get(&marker) {
             return Ok(filed.clone());
         }
         let filed = self.item(tracker, candidate, finding, &marker);
-        // A stop during the request ends the review as stopped, whatever the request did.
+        // A stop during the request ends the review as stopped, keeping what the request filed.
         if self.interrupted.load(Ordering::SeqCst) {
-            return Err(FileError::Interrupted);
+            return Err(FileError::Interrupted(filed.ok()));
         }
         let filed = filed?;
         self.filed.borrow_mut().insert(marker, filed.clone());
         Ok(filed)
+    }
+}
+
+/// `text` with each `tjreview`, in any case, spelled `tj-review`, so reviewer text can't carry a
+/// marker that would make another finding's search find its item.
+fn unmarked(text: &str) -> String {
+    // ASCII lower case keeps every byte where it was.
+    let lower = text.to_ascii_lowercase();
+    let mut spelled = String::with_capacity(text.len());
+    let mut from = 0;
+    for (at, _) in lower.match_indices(MARK) {
+        spelled.push_str(&text[from..at + 2]);
+        spelled.push('-');
+        from = at + 2;
+    }
+    spelled.push_str(&text[from..]);
+    spelled
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reviewer_text_carries_no_marker() {
+        assert_eq!(
+            unmarked("see TJReview0a and tjreviewtjreview, é"),
+            "see TJ-Review0a and tj-reviewtj-review, é"
+        );
+        assert_eq!(unmarked("plain"), "plain");
     }
 }

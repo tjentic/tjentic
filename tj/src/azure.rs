@@ -29,7 +29,10 @@ use crate::{
     domain::{
         item::{
             Created, Destination, Draft, FieldName,
-            ports::{Cause, CheckError, FindError, LinkError, NotCreated, SendError, Tracker},
+            ports::{
+                Cause, CheckError, FindError, LinkError, MarkedError, NotCreated, SendError,
+                Tracker,
+            },
         },
         tracker::{self, Collection, CollectionError, Provider, Reference, Selection},
     },
@@ -310,6 +313,33 @@ impl Boards {
             self.destination.tracker().scope().as_str(),
             &id.to_string(),
         )
+    }
+
+    /// The states of the work item type in which a work item is finished: those in the
+    /// `Completed` or `Removed` category, whatever a custom process names them.
+    fn closed_states(&self) -> Result<Vec<String>, Cause> {
+        let url = self.endpoint(
+            true,
+            &[
+                "_apis",
+                "wit",
+                "workitemtypes",
+                &self.work_item_type,
+                "states",
+            ],
+            API_VERSION,
+        );
+        let reply = self.get(&url)?;
+        if !reply.succeeded() {
+            return Err(reply.rejection().into());
+        }
+        Ok(reply
+            .json::<States>()?
+            .value
+            .into_iter()
+            .filter(|state| matches!(state.category.as_str(), "Completed" | "Removed"))
+            .map(|state| state.name)
+            .collect())
     }
 
     /// The ids of the work items `wiql` selects, posted to `url`.
@@ -648,14 +678,15 @@ impl Tracker for Boards {
         Ok(found)
     }
 
-    fn open_marked(&self, marker: &str) -> Result<Vec<Created>, FindError> {
-        let failed = |source| FindError {
+    fn open_marked(&self, marker: &str) -> Result<Vec<Created>, MarkedError> {
+        let failed = |source| MarkedError {
             tracker: TRACKER,
             source,
         };
+        let closed = self.closed_states().map_err(failed)?;
         let url = self.endpoint(true, &["_apis", "wit", "wiql"], API_VERSION);
         let ids = self
-            .query(&url, &Wiql::marked(&self.work_item_type, marker))
+            .query(&url, &Wiql::marked(&self.work_item_type, marker, &closed))
             .map_err(failed)?;
         ids.iter()
             .map(|&id| self.item(id, None).map_err(|error| failed(error.into())))
@@ -760,13 +791,13 @@ impl fmt::Debug for Token {
 }
 
 impl Token {
-    /// Ask the Azure CLI for a token. It is read from the CLI's output, never passed on a command
-    /// line, and the CLI is stopped after [`TOKEN_TIMEOUT`].
     /// Whether a token TJ asked for `age` ago may be sent again.
     fn reusable(age: Duration) -> bool {
         age < TOKEN_REUSE
     }
 
+    /// Ask the Azure CLI for a token. It is read from the CLI's output, never passed on a command
+    /// line, and the CLI is stopped after [`TOKEN_TIMEOUT`].
     fn issue() -> Result<Self, CliError> {
         for program in ["az", "az.cmd"] {
             // std runs `az.cmd` through cmd.exe with Windows' batch-file quoting rules.
@@ -1005,15 +1036,20 @@ struct Wiql {
 }
 
 impl Wiql {
-    /// The open work items of `work_item_type` the signed-in user created whose description
-    /// holds `marker`.
-    fn marked(work_item_type: &str, marker: &str) -> Self {
-        let literal = |text: &str| text.replace('\'', "''");
+    /// The work items of `work_item_type` the signed-in user created whose description holds
+    /// `marker`, in none of the `closed` states.
+    fn marked(work_item_type: &str, marker: &str, closed: &[String]) -> Self {
+        let literal = |text: &str| format!("'{}'", text.replace('\'', "''"));
+        let open = if closed.is_empty() {
+            String::new()
+        } else {
+            let names: Vec<String> = closed.iter().map(|name| literal(name)).collect();
+            format!(" AND [System.State] NOT IN ({})", names.join(", "))
+        };
         Self {
             query: format!(
                 "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project \
-                 AND [System.WorkItemType] = '{}' AND [System.Description] CONTAINS WORDS '{}' \
-                 AND [System.State] NOT IN ('Closed', 'Done', 'Removed') \
+                 AND [System.WorkItemType] = {} AND [System.Description] CONTAINS WORDS {}{open} \
                  AND [System.CreatedBy] = @Me",
                 literal(work_item_type),
                 literal(marker)
@@ -1058,6 +1094,20 @@ struct Made {
     id: u64,
     #[serde(rename = "_links")]
     links: Option<Links>,
+}
+
+/// A work item type's states, as Azure DevOps returns them.
+#[derive(Deserialize)]
+struct States {
+    #[serde(default)]
+    value: Vec<State>,
+}
+
+/// One state, and the category, such as `Completed`, that says what it means.
+#[derive(Deserialize)]
+struct State {
+    name: String,
+    category: String,
 }
 
 /// The work items a WIQL query matched.
@@ -1624,11 +1674,15 @@ mod tests {
 
     #[test]
     fn a_marked_query_finds_open_items_by_a_word_of_their_description() {
-        let wiql = Wiql::marked("Bob's type", "tjreview0a1b");
+        let wiql = Wiql::marked(
+            "Bob's type",
+            "tjreview0a1b",
+            &["Shipped".to_owned(), "Won't do".to_owned()],
+        );
         for expected in [
             "[System.WorkItemType] = 'Bob''s type'",
             "[System.Description] CONTAINS WORDS 'tjreview0a1b'",
-            "[System.State] NOT IN ('Closed', 'Done', 'Removed')",
+            "[System.State] NOT IN ('Shipped', 'Won''t do')",
             "[System.CreatedBy] = @Me",
         ] {
             assert!(wiql.query.contains(expected), "{expected}: {}", wiql.query);

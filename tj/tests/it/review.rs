@@ -798,6 +798,40 @@ fn a_finding_the_tracker_refuses_ends_in_error_and_keeps_the_findings() {
 }
 
 #[test]
+fn a_marker_in_reviewer_text_does_not_capture_another_finding() {
+    let forge = Forge::new();
+    forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
+    assert_eq!(code(&forge.review(&[])), 0);
+    let [issue] = forge.issues().try_into().unwrap();
+    let marker = issue["body"]
+        .as_str()
+        .unwrap()
+        .split_whitespace()
+        .last()
+        .unwrap()
+        .to_owned();
+    // Its issue is closed, and a finding elsewhere quotes its marker.
+    fs::remove_file(forge.path().join("gh/open-issues")).unwrap();
+    forge.answer(
+        "findings.json",
+        &rated(&[("LOW", "outside", false)])
+            .replace(r#""file":"app.py""#, r#""file":"other.py""#)
+            .replace("LOW outside @team #1", &format!("Quotes {marker}")),
+    );
+    assert_eq!(code(&forge.review(&[])), 0);
+    // The first finding again, worded afresh.
+    forge.answer(
+        "findings.json",
+        &rated(&[("LOW", "outside", false)]).replace("LOW outside @team #1", "Reworded"),
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.issues().len(), 3, "{:?}", forge.issues());
+}
+
+#[test]
 fn findings_on_one_file_and_rule_are_filed_once() {
     let forge = Forge::new();
     forge.answer(
@@ -885,7 +919,7 @@ fn a_tracker_selection_tj_cannot_use_files_nothing_and_does_not_block() {
     assert_eq!(forge.issues(), Vec::<Value>::new());
     let [comment] = forge.comments().try_into().unwrap();
     for expected in [
-        "TJ filed none of the findings outside this change: ` .tjentic/tracker.toml on the base branch selects no tracker TJ can use: this project selects several trackers",
+        "TJ filed none of the findings outside this change: ` .tjentic/tracker.toml on the base branch lists several trackers (a, b) and no default: name one as its default",
         "outside this change, not filed |",
     ] {
         assert!(comment.contains(expected), "{expected}\n{comment}");
@@ -894,6 +928,46 @@ fn a_tracker_selection_tj_cannot_use_files_nothing_and_does_not_block() {
         stdout(&output).contains("0 to fix in this PR, 0 filed, 1 not filed"),
         "{}",
         stdout(&output)
+    );
+}
+
+#[test]
+fn a_selected_repository_without_issues_files_nothing() {
+    let mut forge = Forge::new();
+    forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
+    forge.settle(
+        ".tjentic/tracker.toml",
+        "[trackers.issues]\nprovider = \"github\"\nrepository = \"tjentic/backlog\"\ncreate = \"allow\"\n",
+    );
+    fs::write(forge.path().join("gh/no-issues"), "").unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.issues(), Vec::<Value>::new());
+    let [comment] = forge.comments().try_into().unwrap();
+    assert!(
+        comment.contains("` tjentic/backlog has Issues turned off `"),
+        "{comment}"
+    );
+}
+
+#[test]
+fn an_unapproved_server_refuses_the_review_before_pending() {
+    let mut forge = Forge::new();
+    forge.settle(
+        ".tjentic/tracker.toml",
+        "[trackers.boards]\nprovider = \"azure-devops\"\norganization = \"Contoso\"\nurl = \"https://boards.example/tfs/Contoso\"\nproject = \"web\"\nwork_item_type = \"Task\"\ncreate = \"allow\"\n",
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    assert_eq!(forge.statuses(), Vec::<Value>::new());
+    assert!(
+        stderr(&output).contains("cannot use the tracker the pull request's base selects"),
+        "{}",
+        stderr(&output)
     );
 }
 

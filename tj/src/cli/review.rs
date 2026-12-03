@@ -15,11 +15,13 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::Args;
+use display_full_error::DisplayFullErrorExt;
 use tj_listener::{
     azure::{self, servers::Approvals},
     config,
     domain::{
         client::Client,
+        forge::Repository,
         lane::Lane,
         plugin::{Name, Pin, Revision},
         review::{Procedure, Skill, Standards, Status, service},
@@ -135,9 +137,9 @@ impl Review {
             pull.base_head().as_str()
         );
         let procedures = project::review::procedures(checkout.repository(), pull.base_head())?;
-        // Where findings outside the change go, chosen before `pending` so a selection TJ
-        // can't use stops the review before it starts.
-        let target = self.backlog(checkout.repository(), &pull, credential);
+        // Where findings outside the change go, chosen before `pending` so a failure on this
+        // machine stops the review before it starts.
+        let target = self.backlog(checkout.repository(), &pull, credential)?;
         let standards = self.standards(procedures.for_change(&change))?;
         let ladder = config::File::locate(
             std::env::var_os(config::File::VARIABLE),
@@ -183,39 +185,70 @@ impl Review {
 
     /// The tracker `repository` selects at `pull`'s base, as `tj item create` would use it, or
     /// `pull`'s own repository when it selects none. The base, so the pull request can't choose
-    /// where its findings go. A selection TJ can't use leaves the review nowhere to file, rather
-    /// than refusing it, so the pull request that repairs the selection can be reviewed.
-    fn backlog(&self, repository: &Worktree, pull: &Pull, credential: azure::Credential) -> Target {
-        let unavailable = |error: anyhow::Error| {
-            Target::Unavailable(format!(
-                "{:#}",
-                error.context(format!(
-                    "{} on the base branch selects no tracker TJ can use",
-                    project::FILE
-                ))
-            ))
+    /// where its findings go. A selection the base gets wrong, or a repository with Issues off,
+    /// leaves the review nowhere to file rather than refusing it, so the pull request that
+    /// repairs it can be reviewed. A failure on this machine refuses the review: you can fix it
+    /// and run it again.
+    fn backlog(
+        &self,
+        repository: &Worktree,
+        pull: &Pull,
+        credential: azure::Credential,
+    ) -> Result<Target> {
+        let selection = format!("{} on the base branch", project::FILE);
+        let destination = match project::Destination::select_at(repository, pull.base_head(), None)
+        {
+            Ok(destination) => destination,
+            Err(project::SelectError::Missing { .. }) => {
+                return Self::issues(
+                    pull.repository(),
+                    &format!(", and {selection} selects no tracker"),
+                );
+            }
+            Err(project::SelectError::Ambiguous { names }) => {
+                return Ok(Target::Unavailable(format!(
+                    "{selection} lists several trackers ({}) and no default: name one as its default",
+                    names.join(", ")
+                )));
+            }
+            Err(
+                error @ (project::SelectError::Syntax { .. }
+                | project::SelectError::Default { .. }
+                | project::SelectError::Entry { .. }
+                | project::SelectError::Unknown { .. }
+                | project::SelectError::Denied { .. }),
+            ) => {
+                return Ok(Target::Unavailable(format!(
+                    "{selection} selects no tracker TJ can use: {}",
+                    error.to_string_full()
+                )));
+            }
+            Err(error) => {
+                return Err(error)
+                    .context("cannot read the tracker the pull request's base selects");
+            }
         };
-        match project::Destination::select_at(repository, pull.base_head(), None) {
-            Ok(destination) => {
-                match super::items::adapter(
-                    destination.tracker,
-                    credential,
-                    &Approvals::new(&self.config),
-                ) {
-                    Ok(tracker) => Target::Tracker(tracker),
-                    Err(error) => unavailable(error),
-                }
-            }
-            Err(project::SelectError::Missing { .. }) if pull.takes_issues() => {
-                Target::Tracker(Box::new(Issues::new(pull.repository().clone())))
-            }
-            Err(project::SelectError::Missing { .. }) => Target::Unavailable(format!(
-                "{} has Issues turned off, and {} on the base branch selects no tracker",
-                pull.repository(),
-                project::FILE
-            )),
-            Err(error) => unavailable(error.into()),
+        if let project::Tracker::GitHub { repository } = &destination.tracker {
+            return Self::issues(repository, "");
         }
+        let tracker = super::items::adapter(
+            destination.tracker,
+            credential,
+            &Approvals::new(&self.config),
+        )
+        .context("cannot use the tracker the pull request's base selects")?;
+        Ok(Target::Tracker(tracker))
+    }
+
+    /// The issues of `repository`, or nowhere when it has Issues turned off, saying so with
+    /// `more`.
+    fn issues(repository: &Repository, more: &str) -> Result<Target> {
+        let issues = Issues::new(repository.clone());
+        Ok(if issues.turned_on()? {
+            Target::Tracker(Box::new(issues))
+        } else {
+            Target::Unavailable(format!("{repository} has Issues turned off{more}"))
+        })
     }
 
     /// The selected plugins, their conventions and the procedure `skill` names.

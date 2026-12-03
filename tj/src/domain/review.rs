@@ -386,6 +386,12 @@ impl Findings {
                     self.unavailable = Some(reason);
                     return;
                 }
+                Err(FileError::Interrupted(filed)) => {
+                    // The item a request filed as the stop came stays named.
+                    finding.filed = filed;
+                    self.unfiled = Some(FileError::Interrupted(None).to_string_full());
+                    return;
+                }
                 Err(error) => {
                     self.unfiled = Some(error.to_string_full());
                     return;

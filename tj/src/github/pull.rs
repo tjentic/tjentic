@@ -133,8 +133,6 @@ pub struct Pull {
     base_head: Oid,
     head: Oid,
     hidden: Hidden,
-    /// Whether its repository has Issues turned on.
-    issues: bool,
 }
 
 /// Local folders, as text, and what GitHub shows in their place, in the order they're
@@ -196,7 +194,6 @@ impl Pull {
                     source: source.into(),
                 }
             })?;
-        let issues = own.has_issues;
         let own = Repository::parse(&own.full_name)
             .map_err(|_| ReadError::Unusable("the clone's repository has no owner/name"))?;
         let (repository, number) = match named {
@@ -220,10 +217,7 @@ impl Pull {
         );
         let branch: Branch = read_in(clone, &[&path], interrupted).map_err(request)?;
         returned.base.sha = branch.object.sha;
-        let pull = Self {
-            issues,
-            ..Self::try_from(returned)?
-        };
+        let pull = Self::try_from(returned)?;
         if !pull.repository.is(&own) {
             return Err(ReadError::Elsewhere {
                 pull: pull.repository,
@@ -236,11 +230,6 @@ impl Pull {
     /// The repository it belongs to.
     pub fn repository(&self) -> &Repository {
         &self.repository
-    }
-
-    /// Whether its repository takes issues.
-    pub fn takes_issues(&self) -> bool {
-        self.issues
     }
 
     /// The commit its base branch is at.
@@ -396,7 +385,6 @@ impl str {
 #[derive(Deserialize)]
 struct Hosted {
     full_name: String,
-    has_issues: bool,
 }
 
 /// What a branch name keeps percent-encoded in an API path. Git allows `#`, `%`, `?` and
@@ -457,7 +445,6 @@ impl TryFrom<Returned> for Pull {
             base_head: commit(&returned.base.sha)?,
             head: commit(&returned.head.sha)?,
             hidden: Hidden::default(),
-            issues: true,
             url: returned.html_url,
         })
     }

@@ -91,9 +91,17 @@ fn main() {
     if path == "repos/{owner}/{repo}" {
         reply(
             "200 OK",
+            &format!("{{\"full_name\":{}}}", quote(repository.trim())),
+        );
+    }
+    if let Some(named) = path.strip_prefix("repos/")
+        && named.matches('/').count() == 1
+    {
+        reply(
+            "200 OK",
             &format!(
                 "{{\"full_name\":{},\"has_issues\":{}}}",
-                quote(repository.trim()),
+                quote(named),
                 !folder.join("no-issues").exists()
             ),
         );

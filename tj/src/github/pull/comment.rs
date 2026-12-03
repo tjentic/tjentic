@@ -3,7 +3,7 @@ use std::fmt;
 use display_full_error::DisplayFullErrorExt;
 
 use super::{CUT, Hidden, StrExt as _};
-use crate::domain::review::{Counted, Finding, Outcome, Report};
+use crate::domain::review::{Counted, Filed, Finding, Outcome, Report};
 
 /// GitHub refuses a comment over 65,536 characters. Lengths here count bytes, which are never
 /// fewer, so the comment fits whatever it holds.
@@ -141,6 +141,23 @@ impl<'a> Comment<'a> {
                 String::new(),
             ]);
         }
+        // Before the tables, which a long comment cuts, so it always names what TJ filed.
+        let mut filed: Vec<&str> = Vec::new();
+        for place in findings
+            .others()
+            .filter_map(Finding::filed)
+            .map(Filed::place)
+        {
+            if !filed.contains(&place) {
+                filed.push(place);
+            }
+        }
+        if !filed.is_empty() {
+            lines.extend([
+                format!("Filed outside this change: {}.", filed.join(", ")),
+                String::new(),
+            ]);
+        }
         if blocking.is_empty() {
             lines.push(if findings.unread().is_empty() {
                 "**No blocking findings.**".to_owned()
@@ -157,13 +174,15 @@ impl<'a> Comment<'a> {
         }
         let others: Vec<&Finding> = findings.others().collect();
         if !others.is_empty() {
+            let advice = if others.iter().any(|finding| finding.in_change()) {
+                " Fix each marked for this PR before merging; the next review at the new head \
+                 confirms it."
+            } else {
+                ""
+            };
             lines.extend([
                 String::new(),
-                format!(
-                    "{} not blocking. Fix each marked for this PR before merging; the next \
-                     review at the new head confirms it.",
-                    others.len()
-                ),
+                format!("{} not blocking.{advice}", others.len()),
                 String::new(),
             ]);
             if let Some(reason) = findings.unavailable() {
@@ -416,6 +435,7 @@ mod tests {
             "2 not blocking. Fix each marked for this PR before merging",
             "| ` src/a.rs:7 ` | preference | HIGH |  | ` Rename. It breaks. ` | fix in this PR |",
             "| ` Old leak. It breaks. ` | outside this change, filed as https://github.com/o/r/issues/9 |",
+            "Filed outside this change: https://github.com/o/r/issues/9.",
             "- 1: ` Not reachable. `",
             "Not checked:",
             "```text\n[P1] Off by one\n```",
@@ -470,6 +490,36 @@ mod tests {
         ] {
             assert!(text.contains(expected), "{expected}\n{text}");
         }
+    }
+
+    #[test]
+    fn a_cut_comment_still_names_what_tj_filed_and_asks_no_fix_of_none() {
+        let fixture = Fixture::new();
+        let long = "y".repeat(crate::github::pull::ITEM_LIMIT);
+        let mut kept: Vec<Finding> = (0..40).map(|_| finding(Kind::Defect, &long)).collect();
+        kept.push(
+            Finding::new(
+                Location::new("src/b.rs".to_owned(), None).unwrap(),
+                Kind::Defect,
+                Severity::Low,
+                None,
+                "Old leak.".to_owned(),
+                "It breaks.".to_owned(),
+                None,
+            )
+            .unwrap()
+            .reaching(Scope::Outside, false),
+        );
+        let mut findings = Findings::new(kept, Vec::new(), Vec::new());
+        findings.file(|_| Ok(Filed::new("#9".to_owned(), None)));
+        let text = fixture.comment(Outcome::Reviewed {
+            findings: &findings,
+            native: "",
+        });
+        assert!(text.contains(CUT), "{text}");
+        assert!(!text.contains("Old leak."));
+        assert!(text.contains("Filed outside this change: #9."));
+        assert!(!text.contains("Fix each marked"));
     }
 
     #[test]

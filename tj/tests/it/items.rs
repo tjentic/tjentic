@@ -19,7 +19,10 @@ use tj_listener::{
     domain::{
         item::{
             Created, Destination, Draft, FieldName, Progress, Request, Title,
-            ports::{CheckError, FindError, LinkError, NotCreated, Requests, SendError, Tracker},
+            ports::{
+                CheckError, FindError, LinkError, MarkedError, NotCreated, Requests, SendError,
+                Tracker,
+            },
             service::{self, CreateError, Resolution, Source, Unresolved},
         },
         tracker::{Reference, Selection},
@@ -184,7 +187,7 @@ impl Tracker for Fake {
             .collect())
     }
 
-    fn open_marked(&self, _: &str) -> Result<Vec<Created>, FindError> {
+    fn open_marked(&self, _: &str) -> Result<Vec<Created>, MarkedError> {
         Ok(Vec::new())
     }
 

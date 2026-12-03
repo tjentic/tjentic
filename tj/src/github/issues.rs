@@ -10,7 +10,9 @@ use crate::domain::{
     forge::Repository,
     item::{
         Created, Destination, Draft,
-        ports::{CheckError, FindError, LinkError, NotCreated, SendError, Tracker},
+        ports::{
+            Cause, CheckError, FindError, LinkError, MarkedError, NotCreated, SendError, Tracker,
+        },
     },
     tracker::{self, Provider, Reference, Selection},
 };
@@ -38,9 +40,38 @@ impl Issues {
         }
     }
 
+    /// Whether the repository has Issues turned on.
+    ///
+    /// # Errors
+    ///
+    /// GitHub couldn't say.
+    pub fn turned_on(&self) -> Result<bool, SettingsError> {
+        let settings: Settings =
+            read(&[&format!("repos/{}", self.repository)]).map_err(|source| SettingsError {
+                repository: self.repository.clone(),
+                source: source.into(),
+            })?;
+        Ok(settings.has_issues)
+    }
+
     fn path(&self) -> String {
         format!("repos/{}/issues", self.repository)
     }
+}
+
+/// GitHub couldn't say whether a repository has Issues turned on.
+#[derive(Debug, Error)]
+#[error("could not read whether {repository} has Issues turned on")]
+pub struct SettingsError {
+    repository: Repository,
+    #[source]
+    source: Cause,
+}
+
+/// A repository's settings as GitHub returns them.
+#[derive(Deserialize)]
+struct Settings {
+    has_issues: bool,
 }
 
 impl Tracker for Issues {
@@ -169,8 +200,8 @@ impl Tracker for Issues {
         Ok(found)
     }
 
-    fn open_marked(&self, marker: &str) -> Result<Vec<Created>, FindError> {
-        let failed = |source| FindError {
+    fn open_marked(&self, marker: &str) -> Result<Vec<Created>, MarkedError> {
+        let failed = |source| MarkedError {
             tracker: TRACKER,
             source,
         };
@@ -406,13 +437,13 @@ struct SubIssue {
     sub_issue_id: u64,
 }
 
-/// An issue as GitHub returns it.
 /// The signed-in user, as GitHub returns it.
 #[derive(Deserialize)]
 struct User {
     login: String,
 }
 
+/// An issue as GitHub returns it.
 #[derive(Deserialize)]
 struct Returned {
     number: u64,

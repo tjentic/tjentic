@@ -373,7 +373,7 @@ mod tests {
     fn a_stop_while_filing_ends_in_error() {
         let backlog = Numbered {
             refuse_after: Some(0),
-            refusal: Some(|| FileError::Interrupted),
+            refusal: Some(|| FileError::Interrupted(None)),
             ..Numbered::default()
         };
         let forge = Recorded::default();
@@ -385,6 +385,27 @@ mod tests {
             "{}",
             concluded.verdict
         );
+    }
+
+    #[test]
+    fn an_item_filed_as_a_stop_came_stays_named() {
+        let mut findings = Findings::new(
+            vec![
+                finding(Severity::Low, Scope::Outside, false),
+                finding(Severity::Medium, Scope::Outside, false),
+            ],
+            Vec::new(),
+            Vec::new(),
+        );
+        findings.file(|_| {
+            Err(FileError::Interrupted(Some(Filed::new(
+                "#4".to_owned(),
+                None,
+            ))))
+        });
+        assert_eq!(findings.status(), Status::Error);
+        let filed: Vec<Option<&Filed>> = findings.others().map(Finding::filed).collect();
+        assert_eq!(filed, [Some(&Filed::new("#4".to_owned(), None)), None]);
     }
 
     #[test]

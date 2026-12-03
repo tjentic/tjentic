@@ -2,6 +2,8 @@
 
 /// Requests to create tracker items.
 pub mod items;
+/// Messages to a session and their receipts.
+mod messages;
 /// Reports and their numbers.
 mod reports;
 mod rows;
@@ -58,7 +60,7 @@ const BASE: &str = include_str!("../../src/tjentic/workflows/schema.sql");
 const SCHEMA: &str = include_str!("sqlite/schema.sql");
 /// The version a database built from [`BASE`] and [`SCHEMA`] records. Python's first use records 0,
 /// and any other version is an older or newer schema.
-const VERSION: i64 = 6;
+const VERSION: i64 = 7;
 
 /// How long a connection waits for another connection's lock before failing.
 const BUSY: Duration = Duration::from_secs(10);

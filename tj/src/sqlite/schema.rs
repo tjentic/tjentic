@@ -102,6 +102,16 @@ diesel::table! {
 }
 
 diesel::table! {
+    messages (sequence) {
+        sequence -> Nullable<BigInt>,
+        id -> Text,
+        host -> Text,
+        native_id -> Text,
+        body -> Text,
+    }
+}
+
+diesel::table! {
     pr_decisions (id) {
         id -> Nullable<BigInt>,
         item -> Text,
@@ -132,6 +142,12 @@ diesel::table! {
         condition -> Text,
         state -> Text,
         last_error -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    receipts (message) {
+        message -> Text,
     }
 }
 
@@ -312,8 +328,10 @@ diesel::allow_tables_to_appear_in_same_query!(
     items,
     lane_decisions,
     launches,
+    messages,
     pr_decisions,
     pr_waits,
+    receipts,
     recipient_launches,
     reports,
     session_links,

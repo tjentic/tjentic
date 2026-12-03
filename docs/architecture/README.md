@@ -72,7 +72,7 @@ flowchart TB
 
 | Place | Holds | Read and written by |
 | --- | --- | --- |
-| `workflows.sqlite3` in `$XDG_STATE_HOME/tjentic/`, or `%LOCALAPPDATA%\tjentic\` on Windows | Native sessions, launches, tracker links, worktree claims, item requests, pull-request waits, their decisions and delivery receipts, and reports | `tj-listener`, which writes them and builds their tables. It copies an older database beside it, then replaces it, or builds beside Python's tables when only those exist. `tj workflow status` reads the waits. |
+| `workflows.sqlite3` in `$XDG_STATE_HOME/tjentic/`, or `%LOCALAPPDATA%\tjentic\` on Windows | Native sessions, launches, tracker links, worktree claims, item requests, pull-request waits, their decisions and delivery receipts, reports, and messages with their receipts | `tj-listener`, which writes them and builds their tables. It copies an older database beside it, then replaces it, or builds beside Python's tables when only those exist. `tj workflow status` reads the waits. |
 | The same database | Handoffs, workflow items, checks, deliveries and lane decisions | The Python `tj`, from `src/tjentic/workflows/schema.sql` |
 | The same folder | `pr-listener.lock`, the watcher's `pr-listener.log`, and one `watch-*.lock` per subscribed session | `tj-listener` |
 | `~/.config/tjentic/`, or `%APPDATA%\tjentic\` | `lanes.toml`, which the Python `tj` reads for each lane's model and effort, and `config.toml`, whose `[lanes]` table `tj-listener lanes` and `tj-listener review` read | `tj`, `tj-listener lanes`, `tj-listener review` |
@@ -96,13 +96,14 @@ The crate is `tj-listener`, built into the Python wheel by `setuptools-rust` and
 | `cli`, in the binary | Each subcommand: `worktree`, `recover`, `sessions`, `items`, `lanes`, `selection`, `report`, `review`, and the workflow commands `init`, `ensure`, `serve`, `reconcile`, `register` and `watch` |
 | `hosts`, in the binary | Delivering a notice to each client: a JSON line for Claude's monitor, `codex queue` for Codex |
 | `domain::session`, `owner`, `id`, `slug` | Native sessions, TJ launches, tracker links and worktree claims |
-| `domain::wait`, `forge`, `delivery` | Waits on a linked pull request, GitHub identities, and the notices recorded for an exact session |
+| `domain::wait`, `forge`, `delivery` | Waits on a linked pull request, GitHub identities, which `tj-listener` names in its text by their full URL, and the notices recorded for an exact session, with the text each is given |
 | `domain::item`, `tracker` | Creating a tracker item once across lost replies, restarts and concurrent callers, and provider-scoped item references |
 | `domain::client`, `lane` | The two clients, their model families and efforts, and the lanes that map onto them |
 | `domain::plugin`, `standards` | Plugin names, a project's selection, the marketplace's pins, and the convention text built from a plugin revision |
 | `domain::report` | Reports: errors recorded with their session, the `tj` and client versions, the command and its output, numbered by the store |
+| `domain::message` | Messages: text for one session, named by its sender so sending again stores nothing new, pending until the session's driver records a receipt |
 | `domain::review` | A review of a pull request's exact head: its findings and status, the reviewer's brief, the ports for GitHub, the passes, the checkout and the backlog where findings outside the change are filed, and the use case from `pending` to the result |
-| `sqlite` | The database: its schema baseline, waits, receipts, sessions, item requests and reports |
+| `sqlite` | The database: its schema baseline, waits, receipts, sessions, item requests, reports and messages |
 | `github`, `azure` | GitHub Issues and closing pull requests through `gh`, a reviewed pull request's reading, comment and status in `github::pull`, with the filing of its findings outside the change in `github::pull::filing`, and Azure Boards through its REST API, with the servers the user approved |
 | `history` | Claude's and Codex's saved conversations |
 | `project`, `project::selection`, `project::review` | `.tjentic/tracker.toml`, the `review` settings of `.tjentic/config.toml` at a commit, and the plugins selected by both clients' settings and the personal layer |
@@ -136,6 +137,7 @@ The domain modules do no I/O. The adapters around them do, and the binary wires 
 - `tj-listener lanes` and `tj-listener selection` work on their own, but `tj` doesn't call them. `tj handoff` and `tj workflow` take lanes from the Python `lanes.toml`, and plugin selection from the Python `plugins` module.
 - Only `tj-listener review` calls `revisions` and `domain::standards`, to brief the reviewer. A session's conventions reach the model through the plugins each client loads itself.
 - Nothing records a report outside the tests: step 3's driver and `report` tool will. `tj-listener report` lists what is recorded.
+- Nothing sends a message or records its receipt outside the tests: the runtime and step 3's driver will. Review notices still go through the listener's own outbox, not `messages`.
 - A new `tj handoff` opens its recipient in a Kitty tab, and refuses outside Kitty.
 - Nothing reads `merge` in `.tjentic/config.toml`. Agents merge with their own `gh`, and the repository's ruleset decides what may merge.
 

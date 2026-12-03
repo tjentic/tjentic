@@ -1,5 +1,5 @@
--- The workflow database schema at version 5, the last one before the reports table: Python's tables,
--- then the listener's baseline, both at 643270c.
+-- The workflow database schema at version 6, the last one before the messages and receipts tables:
+-- Python's tables, then the listener's baseline, both at 9e5581e.
 CREATE TABLE IF NOT EXISTS items(
     id TEXT PRIMARY KEY, name TEXT NOT NULL, thread TEXT NOT NULL,
     directory TEXT NOT NULL,
@@ -192,4 +192,17 @@ CREATE TABLE item_requests(
     CHECK((state = 'attempted') = (attempted_at IS NOT NULL)),
     CHECK((state IN ('created','complete')) = (reference IS NOT NULL)),
     CHECK(state <> 'complete' OR detail IS NULL)
+);
+
+-- Errors TJ recorded, numbered by SQLite's row number. Nothing deletes one, so no number is
+-- reused until a schema change rebuilds the database, which starts again at 1 and keeps the old
+-- reports in its copy. A report can come before its session's row, so it holds the session's
+-- handle, not a reference to `sessions`.
+CREATE TABLE reports(
+    id INTEGER PRIMARY KEY,
+    recorded_at TEXT NOT NULL,
+    host TEXT CHECK(host IN ('claude','codex')), native_id TEXT,
+    tj_version TEXT NOT NULL, client_version TEXT,
+    command TEXT NOT NULL, output TEXT NOT NULL,
+    CHECK((host IS NULL) = (native_id IS NULL))
 );

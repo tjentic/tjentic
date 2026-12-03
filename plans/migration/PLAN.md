@@ -387,20 +387,29 @@ Use two disposable repositories and the same developer profile. Give the team pr
 
 ### One item per tab
 
-**TJ guarantees it** (Tommy, 3 December 2026, [#265](https://github.com/tjentic/tjentic/issues/265), which folds in [#260](https://github.com/tjentic/tjentic/issues/260)). A tab owns one item; a subagent does only part of it; separate work goes to a tab of its own; a full context is compacted in its tab and never moves. The [requirements](../../designs/item-ownership/requirements.md) and [design](../../designs/item-ownership/design.md) are proposed. Step 1, the Python `tj` without `--successor`, is built.
+**TJ guarantees it** (Tommy, 3 December 2026, [#265](https://github.com/tjentic/tjentic/issues/265), which folds in [#260](https://github.com/tjentic/tjentic/issues/260)). A tab owns one item; a subagent does only part of it; separate work goes to a tab of its own; a full context is compacted in its tab and never moves. The [requirements](../../designs/item-ownership/requirements.md) and [design](../../designs/item-ownership/design.md) are proposed. Step 1, the Python `tj` without `--successor`, is in review in [#269](https://github.com/tjentic/tjentic/pull/269).
 
-**The gap until core step 3:** nothing binds a tab started with `tj claude` or `tj codex` to an item, native subagents run outside TJ, and whether work is separate is the agent's call.
+**The gaps, each until the step that closes it:**
+
+- Nothing binds a tab started with `tj claude` or `tj codex` to an item, and whether work is separate is the agent's call. Codex from core step 3; Claude's screen from step 7, and after launch from step 9.
+- Native subagents run outside TJ, with no confinement. Codex from step 5, Claude from step 7.
+- The Python handoff and `tj workflow run` can give a session a second item. Step 8.
+- Claude's own screen: its writes are unconfined, `/clear` starts a session TJ doesn't see, and whether its compaction summary keeps the tab's item is unverified. Step 9.
+- An item whose session can't be resumed can't be released, since step 1 removed the shell's `--successor`. It waits for the answer to how `tj approve` knows its caller is a person.
+- Two items can share a worktree, because a handoff opens the recipient in the sender's worktree ([#179](https://github.com/tjentic/tjentic/issues/179)).
+- An agent's shell that removes its session variable, or names another session with `--from`, passes as a shell. Step 8.
 
 Acceptance cases, each waiting for the step its design names:
 
-- **No handoff in 24 hours** (3 December 2026). The session that owned #187 filed #252, #255, #257, #258 and #259 and handed none of them off, running until Claude compacted it. Case: each item a tab files as separate work shows in `tj status` with that tab and the time, and that tab's pull-request wait or merge for it is refused. Core step 3.
-- **Compacted in place.** A tab past its client's compaction limit is compacted in the same tab, and its first request afterwards carries the conventions and the tab's item once. Core steps 3, 6 and 9.
-- **Another repository is its own tab** (2 December 2026: the tab #150 had left fixed the lanes skill, the Renovate pins and the Rust standards). A delegation of a change to another repository is refused, naming the handoff, and no subagent starts. Core steps 5 and 7.
-- **A subagent stays in its item's worktree.** Its write to another worktree or repository is refused by its client, and nothing changes on disk. Core steps 5 and 6.
-- **A subagent creates no separate work.** It has none of TJ's tools for items, pull-request waits, merging or delegating, and on Claude its `gh issue create`, `gh pr create` and `tj handoff` are refused. Core steps 5 and 6.
-- **One live item per session**, held by the store whichever command binds it. Core step 3.
-- **Identity isn't read from the environment.** `env -u CLAUDECODE tj handoff <own item>` from an agent's shell is refused. Core step 8.
-- **Any repository, no text.** These cases pass in a disposable repository with no instruction files and no plugins, and no request TJ sends carries delegation policy. Every step.
+- **No handoff in 24 hours** (3 December 2026). The session that owned #187 filed #252, #255, #257, #258 and #259 and handed none of them off, running until Claude compacted it. Case: each item a tab files as separate work shows in `tj status` with that tab and the time, that tab's pull-request wait or merge for it is refused, and `tj handoff REFERENCE` from that tab offers it. Core step 3 for Codex, step 7 for Claude, where the incident happened.
+- **Compacted in place.** A tab past its client's compaction limit is compacted in the same tab, and its first request afterwards carries the conventions and the tab's item once. Core step 3 for Codex, step 9 for Claude.
+- **Another repository is its own tab** (2 December 2026: the tab #150 had left fixed the lanes skill, the Renovate pins and the Rust standards). A Codex tab's write to another repository is refused and changes nothing there, while its commit, `tj handoff` and a cold-cache build still work. Core step 3.
+- **A subagent stays in its item's worktree.** It can read another worktree or repository, but its client refuses its writes there, and nothing changes on disk. Core steps 5 and 7.
+- **A subagent creates no separate work.** It has none of TJ's tools for items, pull-request waits, merging or delegating, and its `gh issue create`, `gh pr create`, `tj handoff`, `tj item create` and `tj workflow run` are refused, alone or in a compound command. Core steps 5 and 7.
+- **One live item per session**, refused by the Rust binding call from core step 3 and held by the store's index for every caller from step 8.
+- **Identity isn't read from the environment.** `tj handoff <own item>` from an agent's shell is refused, with the session variable removed, with `--from`, or started through `systemd-run --user`, `setsid -f` or `tmux new -d`. Core step 8.
+- **Tabs sync by short messages** (Tommy, 3 December 2026). A tab's one-line TJ message to the tab that owns another item, such as "I'm done with this PR", reaches it once at its next turn, including after a closed tab resumes, and a longer one is refused. Built on step 2e's messages: core step 3 for Codex and for Claude receiving, step 7 for Claude sending.
+- **Any repository, no text.** These cases pass in a disposable repository with no instruction files and only the plugins TJ requires, and no request TJ sends carries delegation policy. Every step, on Linux and Windows.
 
 ### Requirements and design before code
 

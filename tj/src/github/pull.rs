@@ -21,7 +21,7 @@ use super::api::{RequestError, api, read_in};
 use crate::{
     domain::{
         forge::{Oid, PullRef, Repository},
-        item::ports::{Requests, Tracker},
+        item::ports::Requests,
         review::{
             Candidate, Report, Reviewer,
             ports::{Forge, ForgeError},
@@ -34,6 +34,8 @@ use crate::{
 const ITEM_LIMIT: usize = 2_000;
 /// Where TJ cut text that is too long.
 const CUT: &str = "[TJ cut the rest: it is too long for a comment.]";
+/// What the comment and filed items show in place of the checkout's folder.
+pub const CHECKOUT: &str = "<checkout>";
 /// The status context a review sets, which rulesets require.
 const CONTEXT: &str = "review";
 /// GitHub's limit for a commit status's description, in characters.
@@ -131,6 +133,8 @@ pub struct Pull {
     base_head: Oid,
     head: Oid,
     hidden: Hidden,
+    /// Whether its repository has Issues turned on.
+    issues: bool,
 }
 
 /// Local folders, as text, and what GitHub shows in their place, in the order they're
@@ -171,15 +175,15 @@ impl Pull {
         self
     }
 
-    /// Where the review files its findings outside the change: `tracker`, recording each
+    /// Where the review files its findings outside the change: `target`, recording each
     /// request in `requests` so a retry never files it twice, until `interrupted` is set.
     pub fn filing<R: Requests>(
         &self,
-        tracker: Box<dyn Tracker>,
+        target: filing::Target,
         requests: R,
         interrupted: Arc<AtomicBool>,
     ) -> filing::Filing<'_, R> {
-        filing::Filing::new(self, tracker, requests, interrupted)
+        filing::Filing::new(self, target, requests, interrupted)
     }
 
     /// Read the pull request `named` from GitHub, refusing one of another repository than
@@ -192,6 +196,7 @@ impl Pull {
                     source: source.into(),
                 }
             })?;
+        let issues = own.has_issues;
         let own = Repository::parse(&own.full_name)
             .map_err(|_| ReadError::Unusable("the clone's repository has no owner/name"))?;
         let (repository, number) = match named {
@@ -215,7 +220,10 @@ impl Pull {
         );
         let branch: Branch = read_in(clone, &[&path], interrupted).map_err(request)?;
         returned.base.sha = branch.object.sha;
-        let pull = Self::try_from(returned)?;
+        let pull = Self {
+            issues,
+            ..Self::try_from(returned)?
+        };
         if !pull.repository.is(&own) {
             return Err(ReadError::Elsewhere {
                 pull: pull.repository,
@@ -228,6 +236,11 @@ impl Pull {
     /// The repository it belongs to.
     pub fn repository(&self) -> &Repository {
         &self.repository
+    }
+
+    /// Whether its repository takes issues.
+    pub fn takes_issues(&self) -> bool {
+        self.issues
     }
 
     /// The commit its base branch is at.
@@ -383,6 +396,7 @@ impl str {
 #[derive(Deserialize)]
 struct Hosted {
     full_name: String,
+    has_issues: bool,
 }
 
 /// What a branch name keeps percent-encoded in an API path. Git allows `#`, `%`, `?` and
@@ -443,6 +457,7 @@ impl TryFrom<Returned> for Pull {
             base_head: commit(&returned.base.sha)?,
             head: commit(&returned.head.sha)?,
             hidden: Hidden::default(),
+            issues: true,
             url: returned.html_url,
         })
     }

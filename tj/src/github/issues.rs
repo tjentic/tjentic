@@ -175,6 +175,8 @@ impl Tracker for Issues {
             source,
         };
         let path = self.path();
+        // Only your own, so nobody else can plant the marker.
+        let you: User = read(&["user"]).map_err(|error| failed(error.into()))?;
         let mut found = Vec::new();
         // Every open issue is read, since search is indexed late and may miss a new one.
         for page in 1.. {
@@ -184,6 +186,8 @@ impl Tracker for Issues {
                 &path,
                 "-f",
                 "state=open",
+                "-f",
+                &format!("creator={}", you.login),
                 "-f",
                 &format!("per_page={PAGE}"),
                 "-f",
@@ -403,6 +407,12 @@ struct SubIssue {
 }
 
 /// An issue as GitHub returns it.
+/// The signed-in user, as GitHub returns it.
+#[derive(Deserialize)]
+struct User {
+    login: String,
+}
+
 #[derive(Deserialize)]
 struct Returned {
     number: u64,

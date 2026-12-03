@@ -170,6 +170,8 @@ A `MEDIUM` or `LOW` finding doesn't fail the review. The comment marks each one:
 - **Filed as** an issue: it was there before and the change doesn't worsen it. TJ files it before posting the comment, in the tracker `.tjentic/tracker.toml` selects on the base branch, as `tj item create` would, or in the pull request's own repository when the base selects none. A later review of the same pull request links the open issue filed for the same file and rule instead of filing another.
 - **Not filed**: it is outside the change, but TJ stopped filing before it, because the tracker refused an issue or you pressed Ctrl-C, or because the reviewer didn't read all of the change. The review's status is then `error`.
 
+  It is also not filed when there is nowhere to file: the base branch's `.tjentic/tracker.toml` lists several trackers and no default, doesn't allow creation or isn't valid, the tracker requires fields TJ's issues don't carry, or no tracker is selected and the repository has Issues turned off. Then the review files nothing, and its comment says why. That doesn't block the merge; fix the selection on the base branch so later reviews file.
+
 `tj review` also exits 2 when it stops before setting a status, for example when `gh` isn't signed in or the head moved, so exit 1 always means a finding blocks the merge. Ctrl-C, closing the terminal or a `SIGTERM` stops the passes and sets `error`.
 
 A status belongs to one commit, so a new push needs a new review. A repository's ruleset can require the `review` status.

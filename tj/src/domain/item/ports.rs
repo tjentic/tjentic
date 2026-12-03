@@ -156,7 +156,7 @@ pub trait Tracker {
     /// These are candidates to inspect when the outcome of a create request is unknown.
     fn find(&self, draft: &Draft, since: DateTime<Utc>) -> Result<Vec<Created>, FindError>;
 
-    /// The open items whose description holds `marker`, one word of ASCII
+    /// The open items you created whose description holds `marker`, one word of ASCII
     /// letters and digits that a caller puts there to find its item again.
     fn open_marked(&self, marker: &str) -> Result<Vec<Created>, FindError>;
 

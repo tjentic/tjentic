@@ -202,12 +202,17 @@ mod tests {
     struct Numbered {
         filed: RefCell<Vec<String>>,
         refuse_after: Option<usize>,
+        /// How it refuses.
+        refusal: Option<fn() -> FileError>,
     }
 
     impl Backlog for Numbered {
         fn file(&self, _: &Candidate, finding: &Finding) -> Result<Filed, FileError> {
             if self.refuse_after == Some(self.filed.borrow().len()) {
-                return Err(FileError::Refused("HTTP 410".into()));
+                return Err(self.refusal.map_or_else(
+                    || FileError::Refused("HTTP 410".into()),
+                    |refusal| refusal(),
+                ));
             }
             let mut filed = self.filed.borrow_mut();
             filed.push(finding.summary().to_owned());
@@ -362,5 +367,49 @@ mod tests {
         );
         assert_eq!(*backlog.filed.borrow(), ["LOW Outside"]);
         assert_eq!(*forge.calls.borrow(), ["pending", "error"]);
+    }
+
+    #[test]
+    fn a_stop_while_filing_ends_in_error() {
+        let backlog = Numbered {
+            refuse_after: Some(0),
+            refusal: Some(|| FileError::Interrupted),
+            ..Numbered::default()
+        };
+        let forge = Recorded::default();
+        let passes = Told::new(false, vec![finding(Severity::Low, Scope::Outside, false)]);
+        let concluded = filed_in(&backlog, &forge, &passes, 2).unwrap();
+        assert_eq!(concluded.status, Status::Error);
+        assert!(
+            concluded.verdict.contains("interrupted"),
+            "{}",
+            concluded.verdict
+        );
+    }
+
+    #[test]
+    fn nowhere_to_file_files_nothing_and_does_not_block() {
+        let backlog = Numbered {
+            refuse_after: Some(0),
+            refusal: Some(|| FileError::Unavailable("Issues are off".to_owned())),
+            ..Numbered::default()
+        };
+        let forge = Recorded::default();
+        let passes = Told::new(
+            false,
+            vec![
+                finding(Severity::Medium, Scope::Change, false),
+                finding(Severity::Low, Scope::Outside, false),
+            ],
+        );
+        let concluded = filed_in(&backlog, &forge, &passes, 2).unwrap();
+        assert_eq!(concluded.status, Status::Success);
+        assert!(
+            concluded
+                .verdict
+                .ends_with(": 1 to fix in this PR, 0 filed, 1 not filed"),
+            "{}",
+            concluded.verdict
+        );
     }
 }

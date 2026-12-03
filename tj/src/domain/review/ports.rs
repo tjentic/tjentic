@@ -107,6 +107,10 @@ pub enum FileError {
     /// The tracker refused it, or couldn't be reached.
     #[error("could not file a finding outside the change")]
     Refused(#[source] Cause),
+    /// There is no tracker TJ can file in, as the reason says. This review files nothing, and
+    /// that doesn't stop it, so a finding that doesn't block never blocks the merge.
+    #[error("{0}")]
+    Unavailable(String),
 }
 
 /// Where TJ files the findings outside a pull request's change.

@@ -4,9 +4,9 @@
 //! head on three lines, and optionally a fourth, the stale `base.sha` the pull request reports;
 //! `base-branch`, the base branch's name, `main` if absent, and `base-branch-path`, how its
 //! reference's API path must spell it; and `refuse-comments`, which makes GitHub refuse each
-//! comment, and `refuse-issues`, which makes it refuse each new issue. Each comment, status and
-//! new issue is appended to `log` there as one JSON line, and each new issue to `open-issues`,
-//! which lists the open issues.
+//! comment, `refuse-issues`, which makes it refuse each new issue, and `no-issues`, which turns
+//! the repository's Issues off. Each comment, status and new issue is appended to `log` there
+//! as one JSON line, and each new issue to `open-issues`, which lists the open issues.
 
 use std::{
     env, fs,
@@ -91,7 +91,11 @@ fn main() {
     if path == "repos/{owner}/{repo}" {
         reply(
             "200 OK",
-            &format!("{{\"full_name\":{}}}", quote(repository.trim())),
+            &format!(
+                "{{\"full_name\":{},\"has_issues\":{}}}",
+                quote(repository.trim()),
+                !folder.join("no-issues").exists()
+            ),
         );
     }
     if path.ends_with("/pulls/7") {
@@ -148,7 +152,11 @@ fn main() {
         writeln!(open, "{issue}").unwrap();
         reply("201 Created", &issue);
     }
+    if path == "user" {
+        reply("200 OK", "{\"login\":\"you\"}");
+    }
     if method == "GET" && path.ends_with("/issues") {
+        assert!(fields.iter().any(|field| field == "creator=you"), "{fields:?}");
         let open = if fields.iter().any(|field| field == "page=1") {
             fs::read_to_string(folder.join("open-issues")).unwrap_or_default()
         } else {

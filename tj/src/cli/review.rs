@@ -20,7 +20,6 @@ use tj_listener::{
     config,
     domain::{
         client::Client,
-        item::ports::Tracker,
         lane::Lane,
         plugin::{Name, Pin, Revision},
         review::{Procedure, Skill, Standards, Status, service},
@@ -29,7 +28,7 @@ use tj_listener::{
     escape::StrExt,
     github::{
         issues::Issues,
-        pull::{Named, Pull},
+        pull::{self, Named, Pull, filing::Target},
     },
     headless::{Pass, claude::Claude},
     project,
@@ -117,7 +116,7 @@ impl Review {
         // After the fetch, so the checkout's folder exists in both spellings, as written and
         // with links resolved.
         let mut pull = pull
-            .hiding(checkout.root(), "<checkout>")
+            .hiding(checkout.root(), pull::CHECKOUT)
             .hiding(scratch.path(), "<review folder>");
         if let Some(home) = std::env::home_dir() {
             pull = pull.hiding(&home, "~");
@@ -138,7 +137,7 @@ impl Review {
         let procedures = project::review::procedures(checkout.repository(), pull.base_head())?;
         // Where findings outside the change go, chosen before `pending` so a selection TJ
         // can't use stops the review before it starts.
-        let tracker = self.backlog(checkout.repository(), &pull, credential)?;
+        let target = self.backlog(checkout.repository(), &pull, credential);
         let standards = self.standards(procedures.for_change(&change))?;
         let ladder = config::File::locate(
             std::env::var_os(config::File::VARIABLE),
@@ -149,10 +148,10 @@ impl Review {
         if interrupted.load(Ordering::SeqCst) {
             bail!("the review was interrupted before it started");
         }
-        let backlog = pull.filing(tracker, requests, Arc::clone(&interrupted));
+        let mut backlog = pull.filing(target, requests, Arc::clone(&interrupted));
         backlog.check().context(
             "tj review files each finding outside the change in the tracker the pull request's \
-             base selects, which can't take one",
+             base selects, and could not check it",
         )?;
         let pass = Pass::new(
             checkout.root(),
@@ -184,26 +183,38 @@ impl Review {
 
     /// The tracker `repository` selects at `pull`'s base, as `tj item create` would use it, or
     /// `pull`'s own repository when it selects none. The base, so the pull request can't choose
-    /// where its findings go.
-    fn backlog(
-        &self,
-        repository: &Worktree,
-        pull: &Pull,
-        credential: azure::Credential,
-    ) -> Result<Box<dyn Tracker>> {
+    /// where its findings go. A selection TJ can't use leaves the review nowhere to file, rather
+    /// than refusing it, so the pull request that repairs the selection can be reviewed.
+    fn backlog(&self, repository: &Worktree, pull: &Pull, credential: azure::Credential) -> Target {
+        let unavailable = |error: anyhow::Error| {
+            Target::Unavailable(format!(
+                "{:#}",
+                error.context(format!(
+                    "{} on the base branch selects no tracker TJ can use",
+                    project::FILE
+                ))
+            ))
+        };
         match project::Destination::select_at(repository, pull.base_head(), None) {
-            Ok(destination) => super::items::adapter(
-                destination.tracker,
-                credential,
-                &Approvals::new(&self.config),
-            ),
-            Err(project::SelectError::Missing { .. }) => {
-                Ok(Box::new(Issues::new(pull.repository().clone())))
+            Ok(destination) => {
+                match super::items::adapter(
+                    destination.tracker,
+                    credential,
+                    &Approvals::new(&self.config),
+                ) {
+                    Ok(tracker) => Target::Tracker(tracker),
+                    Err(error) => unavailable(error),
+                }
             }
-            Err(error) => Err(error).context(
-                "tj review files each finding outside the change in the tracker the pull \
-                 request's base selects",
-            ),
+            Err(project::SelectError::Missing { .. }) if pull.takes_issues() => {
+                Target::Tracker(Box::new(Issues::new(pull.repository().clone())))
+            }
+            Err(project::SelectError::Missing { .. }) => Target::Unavailable(format!(
+                "{} has Issues turned off, and {} on the base branch selects no tracker",
+                pull.repository(),
+                project::FILE
+            )),
+            Err(error) => unavailable(error.into()),
         }
     }
 

@@ -223,14 +223,18 @@ impl Finding {
         self.exposes || (self.kind.blocks() && self.severity.blocks())
     }
 
-    /// What makes a later review's finding the same item: its file, and the convention it
-    /// breaks or else its kind. A reviewer words a finding afresh each run, so its text can't.
-    pub(crate) fn subject(&self) -> String {
-        let rule = self
-            .convention
-            .clone()
-            .unwrap_or_else(|| self.kind.to_string());
-        format!("{}\n{rule}", self.location.file)
+    /// What makes a later review's finding the same item: its file as the reviewer named it,
+    /// and the convention it breaks, without its plugin and in lower case, or else its kind. A
+    /// reviewer words a finding afresh each run, so its text can't.
+    pub(crate) fn subject(&self) -> (&str, String) {
+        let rule = self.convention.as_deref().map_or_else(
+            || self.kind.to_string(),
+            |convention| {
+                let name = convention.rsplit(':').next().unwrap_or(convention);
+                name.trim().to_lowercase()
+            },
+        );
+        (&self.location.file, rule)
     }
 
     /// Whether TJ files it: it doesn't block, and the change didn't bring it.
@@ -311,6 +315,7 @@ pub struct Findings {
     gaps: Vec<String>,
     unread: Vec<String>,
     unfiled: Option<String>,
+    unavailable: Option<String>,
 }
 
 impl Findings {
@@ -326,6 +331,7 @@ impl Findings {
             gaps,
             unread: Vec::new(),
             unfiled: None,
+            unavailable: None,
         }
     }
 
@@ -368,7 +374,7 @@ impl Findings {
 
     /// File each finding outside the change that doesn't block with `file`. At the first it
     /// can't, filing stops and the review ends in `error`, keeping the findings and what was
-    /// filed.
+    /// filed. Where there is no tracker to file in, it files none, and the review goes on.
     pub(crate) fn file(&mut self, mut file: impl FnMut(&Finding) -> Result<Filed, FileError>) {
         for finding in self.kept.iter_mut().filter(|finding| finding.to_file()) {
             if finding.filed.is_some() {
@@ -376,6 +382,10 @@ impl Findings {
             }
             match file(finding) {
                 Ok(filed) => finding.filed = Some(filed),
+                Err(FileError::Unavailable(reason)) => {
+                    self.unavailable = Some(reason);
+                    return;
+                }
                 Err(error) => {
                     self.unfiled = Some(error.to_string_full());
                     return;
@@ -389,13 +399,20 @@ impl Findings {
         self.unfiled.as_deref()
     }
 
-    /// How many findings that don't block are the author's to fix, and how many TJ filed.
-    pub(crate) fn followed_up(&self) -> (usize, usize) {
+    /// Why TJ had no tracker to file the findings outside the change in.
+    pub(crate) fn unavailable(&self) -> Option<&str> {
+        self.unavailable.as_deref()
+    }
+
+    /// How many findings that don't block are the author's to fix, how many TJ filed, and how
+    /// many outside the change it didn't.
+    pub(crate) fn followed_up(&self) -> (usize, usize, usize) {
+        let fix = self.others().filter(|finding| finding.in_change()).count();
         let filed = self
             .others()
             .filter(|finding| finding.filed.is_some())
             .count();
-        (self.others().count() - filed, filed)
+        (fix, filed, self.others().count() - fix - filed)
     }
 
     /// The built-in findings the second pass dropped.
@@ -829,8 +846,12 @@ impl fmt::Display for Report<'_> {
                 if blocking == 0 {
                     write!(f, "No blocking findings in {range}")?;
                     return match findings.followed_up() {
-                        (0, 0) => Ok(()),
-                        (fix, filed) => write!(f, ": {fix} to fix in this PR, {filed} filed"),
+                        (0, 0, 0) => Ok(()),
+                        (fix, filed, 0) => write!(f, ": {fix} to fix in this PR, {filed} filed"),
+                        (fix, filed, unfiled) => write!(
+                            f,
+                            ": {fix} to fix in this PR, {filed} filed, {unfiled} not filed"
+                        ),
                     };
                 }
                 let counted = |kind| {
@@ -1086,6 +1107,26 @@ mod tests {
     fn a_candidate_names_its_whole_range() {
         assert_eq!(candidate().range(), format!("{BASE}..{HEAD}"));
         assert_eq!(candidate().short_range(), "aaaaaaa..bbbbbbb");
+    }
+
+    #[test]
+    fn a_finding_s_subject_names_its_convention_without_the_plugin() {
+        let finding = |convention: Option<&str>| {
+            Finding::new(
+                Location::new("app.py".to_owned(), Some(3)).unwrap(),
+                Kind::Standards,
+                Severity::Low,
+                convention.map(str::to_owned),
+                "x".to_owned(),
+                "y".to_owned(),
+                None,
+            )
+            .unwrap()
+        };
+        let spelled = finding(Some("python:Errors")).subject().1;
+        assert_eq!(spelled, "errors");
+        assert_eq!(finding(Some("errors")).subject().1, spelled);
+        assert_eq!(finding(None).subject(), ("app.py", "standards".to_owned()));
     }
 
     #[test]

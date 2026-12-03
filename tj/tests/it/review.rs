@@ -327,6 +327,10 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
 fn strings(call: &Value, key: &str) -> Vec<String> {
     call[key]
         .as_array()
@@ -729,7 +733,9 @@ fn a_later_review_links_the_issue_an_earlier_one_filed_for_the_same_file_and_rul
             r#""file":"app.py","line":1,"kind":"defect","severity":"LOW""#,
             r#""file":"other.py","line":1,"kind":"defect","severity":"LOW""#,
             1,
-        );
+        )
+        // It names the file by its path in this review's checkout.
+        .replacen(r#""file":"app.py""#, r#""file":"{cwd}/app.py""#, 1);
     forge.answer("findings.json", &again);
 
     let output = forge.review(&[]);
@@ -836,25 +842,6 @@ fn a_filed_title_holds_no_local_folder_or_control_character() {
 }
 
 #[test]
-fn a_tracker_that_needs_fields_is_refused_before_pending() {
-    let mut forge = Forge::new();
-    forge.settle(
-        ".tjentic/tracker.toml",
-        "[trackers.boards]\nprovider = \"azure-devops\"\norganization = \"contoso\"\nproject = \"web\"\nwork_item_type = \"Task\"\ncreate = \"allow\"\n\n[trackers.boards.fields.attribution]\nfield = \"Custom.Attribution\"\n",
-    );
-
-    let output = forge.review(&[]);
-
-    assert_eq!(code(&output), 2, "{}", stderr(&output));
-    assert_eq!(forge.statuses(), Vec::<Value>::new());
-    assert!(
-        stderr(&output).contains("which can't take one"),
-        "{}",
-        stderr(&output)
-    );
-}
-
-#[test]
 fn a_finding_outside_the_change_goes_to_the_tracker_the_base_selects() {
     let mut forge = Forge::new();
     forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
@@ -884,8 +871,9 @@ fn a_finding_outside_the_change_goes_to_the_tracker_the_base_selects() {
 }
 
 #[test]
-fn a_tracker_selection_tj_cannot_use_is_refused_before_pending() {
+fn a_tracker_selection_tj_cannot_use_files_nothing_and_does_not_block() {
     let mut forge = Forge::new();
+    forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
     forge.settle(
         ".tjentic/tracker.toml",
         "[trackers.a]\nprovider = \"github\"\nrepository = \"o/a\"\ncreate = \"allow\"\n\n[trackers.b]\nprovider = \"github\"\nrepository = \"o/b\"\ncreate = \"allow\"\n",
@@ -893,12 +881,55 @@ fn a_tracker_selection_tj_cannot_use_is_refused_before_pending() {
 
     let output = forge.review(&[]);
 
-    assert_eq!(code(&output), 2, "{}", stderr(&output));
-    assert_eq!(forge.statuses(), Vec::<Value>::new());
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.issues(), Vec::<Value>::new());
+    let [comment] = forge.comments().try_into().unwrap();
+    for expected in [
+        "TJ filed none of the findings outside this change: ` .tjentic/tracker.toml on the base branch selects no tracker TJ can use: this project selects several trackers",
+        "outside this change, not filed |",
+    ] {
+        assert!(comment.contains(expected), "{expected}\n{comment}");
+    }
     assert!(
-        stderr(&output).contains("tracker the pull request's base selects"),
+        stdout(&output).contains("0 to fix in this PR, 0 filed, 1 not filed"),
         "{}",
-        stderr(&output)
+        stdout(&output)
+    );
+}
+
+#[test]
+fn a_tracker_that_needs_fields_files_nothing() {
+    let mut forge = Forge::new();
+    forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
+    forge.settle(
+        ".tjentic/tracker.toml",
+        "[trackers.boards]\nprovider = \"azure-devops\"\norganization = \"contoso\"\nproject = \"web\"\nwork_item_type = \"Task\"\ncreate = \"allow\"\n\n[trackers.boards.fields.attribution]\nfield = \"Custom.Attribution\"\n",
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let [comment] = forge.comments().try_into().unwrap();
+    assert!(
+        comment.contains("TJ filed none of the findings outside this change: ` the tracker can't take the items TJ files: Azure Boards requires"),
+        "{comment}"
+    );
+}
+
+#[test]
+fn a_repository_without_issues_and_no_selection_files_nothing() {
+    let forge = Forge::new();
+    forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
+    fs::write(forge.path().join("gh/no-issues"), "").unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.issues(), Vec::<Value>::new());
+    let [comment] = forge.comments().try_into().unwrap();
+    assert!(
+        comment.contains(&format!("` {REPOSITORY} has Issues turned off")),
+        "{comment}"
     );
 }
 

@@ -7,7 +7,7 @@ use std::{
     fmt, io,
     process::{Command, Stdio},
     sync::{Mutex, PoisonError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -50,6 +50,10 @@ const JSON: &str = "application/json";
 const BATCH: usize = 200;
 /// Longest the Azure CLI may take to issue a token.
 const TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
+/// Longest TJ reuses a token the Azure CLI issued. The CLI renews a token with five minutes or
+/// less left, so one it issued lasts at least this long, however long TJ waits between requests,
+/// such as a review's passes between its check and its filing.
+const TOKEN_REUSE: Duration = Duration::from_mins(4);
 
 /// A field the destination requires, with the values it accepts.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -242,7 +246,8 @@ pub struct Boards {
     area_path: Option<String>,
     fields: Vec<Field>,
     credential: Credential,
-    token: Mutex<Option<Token>>,
+    /// The Azure CLI's token, and when TJ asked for it.
+    token: Mutex<Option<(Token, Instant)>>,
     agent: Agent,
 }
 
@@ -405,16 +410,14 @@ impl Boards {
             Credential::Pat(pat) => Ok(format!("Basic {}", STANDARD.encode(format!(":{pat}")))),
             Credential::AzureCli => {
                 let mut cached = self.token.lock().unwrap_or_else(PoisonError::into_inner);
-                if cached.is_none() {
-                    *cached = Some(Token::issue()?);
+                let fresh = cached
+                    .as_ref()
+                    .is_some_and(|(_, asked)| Token::reusable(asked.elapsed()));
+                if !fresh {
+                    *cached = Some((Token::issue()?, Instant::now()));
                 }
-                Ok(format!(
-                    "Bearer {}",
-                    cached
-                        .as_ref()
-                        .expect("the token was cached above")
-                        .as_str()
-                ))
+                let (token, _) = cached.as_ref().expect("the token was cached above");
+                Ok(format!("Bearer {}", token.as_str()))
             }
         }
     }
@@ -759,6 +762,11 @@ impl fmt::Debug for Token {
 impl Token {
     /// Ask the Azure CLI for a token. It is read from the CLI's output, never passed on a command
     /// line, and the CLI is stopped after [`TOKEN_TIMEOUT`].
+    /// Whether a token TJ asked for `age` ago may be sent again.
+    fn reusable(age: Duration) -> bool {
+        age < TOKEN_REUSE
+    }
+
     fn issue() -> Result<Self, CliError> {
         for program in ["az", "az.cmd"] {
             // std runs `az.cmd` through cmd.exe with Windows' batch-file quoting rules.
@@ -997,14 +1005,16 @@ struct Wiql {
 }
 
 impl Wiql {
-    /// The open work items of `work_item_type` whose description holds `marker`.
+    /// The open work items of `work_item_type` the signed-in user created whose description
+    /// holds `marker`.
     fn marked(work_item_type: &str, marker: &str) -> Self {
         let literal = |text: &str| text.replace('\'', "''");
         Self {
             query: format!(
                 "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project \
                  AND [System.WorkItemType] = '{}' AND [System.Description] CONTAINS WORDS '{}' \
-                 AND [System.State] NOT IN ('Closed', 'Done', 'Removed')",
+                 AND [System.State] NOT IN ('Closed', 'Done', 'Removed') \
+                 AND [System.CreatedBy] = @Me",
                 literal(work_item_type),
                 literal(marker)
             ),
@@ -1619,9 +1629,17 @@ mod tests {
             "[System.WorkItemType] = 'Bob''s type'",
             "[System.Description] CONTAINS WORDS 'tjreview0a1b'",
             "[System.State] NOT IN ('Closed', 'Done', 'Removed')",
+            "[System.CreatedBy] = @Me",
         ] {
             assert!(wiql.query.contains(expected), "{expected}: {}", wiql.query);
         }
+    }
+
+    #[test]
+    fn a_token_is_asked_for_again_once_it_may_be_near_its_expiry() {
+        assert!(Token::reusable(Duration::from_mins(1)));
+        assert!(!Token::reusable(TOKEN_REUSE));
+        assert!(!Token::reusable(Duration::from_mins(31)));
     }
 
     #[test]

@@ -166,6 +166,15 @@ impl<'a> Comment<'a> {
                 ),
                 String::new(),
             ]);
+            if let Some(reason) = findings.unavailable() {
+                lines.extend([
+                    format!(
+                        "TJ filed none of the findings outside this change: {}",
+                        self.inline(reason)
+                    ),
+                    String::new(),
+                ]);
+            }
             lines.extend(self.table(&others, true));
         }
         if !findings.dismissed().is_empty() {
@@ -228,7 +237,6 @@ impl fmt::Display for Comment<'_> {
     }
 }
 
-/// Reviewer text as the comment shows it.
 /// A finding's summary and consequence, and the built-in finding it keeps.
 fn finding_text(finding: &Finding) -> String {
     let text = format!("{} {}", finding.summary(), finding.consequence());

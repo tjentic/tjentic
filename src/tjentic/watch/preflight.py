@@ -20,7 +20,7 @@ from tjentic.sessions.codex import Session, connect
 from tjentic.workflows import store
 from tjentic.workflows.checks import verify_tree, worktree
 
-# As long as `tj watch` waits for a lock, because a refusal here ends a Codex watch.
+# As long as the listener's WATCH_LOCK_WAIT, because a refusal here ends a Codex watch.
 _LOCK_WAIT_SECONDS = 300
 
 

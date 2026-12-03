@@ -6,7 +6,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 from uuid import uuid4
 
 import pytest
@@ -15,6 +15,7 @@ from fake_install import Rig, posix
 from tjentic import standards
 from tjentic.cli import main
 from tjentic.hosts.codex.plugins import launch_options
+from tjentic.watch.native import Watch
 from tjentic.workflows import runner
 from tjentic.workflows.runner import bind_worktree
 from tjentic.workflows.store import database
@@ -621,6 +622,25 @@ def test_session_command_without_a_host_does_not_start_the_listener(
     assert main(arguments) == 1
     assert diagnostic in capsys.readouterr().err
     assert not state.exists()
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_only_tj_watch_asks_ensure_to_wait_out_a_long_lock(
+    private_state: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for variable in ("CODEX_THREAD_ID", "TJ_HOST"):
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setenv("CLAUDECODE", "1")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", FIRST)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    listener = MagicMock(return_value="")
+    monkeypatch.setattr(Watch, "call", listener)
+    assert main(["watch"]) == 0
+    assert listener.call_args_list[0] == call("ensure", "--for-watch")
+    listener.reset_mock()
+    # No provider is installed, so the launch stops after its `ensure`.
+    assert main(["claude"]) == 1
+    assert listener.call_args_list == [call("ensure")]
 
 
 REFUSAL = (

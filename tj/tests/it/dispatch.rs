@@ -378,6 +378,26 @@ fn a_watchs_ensure_outlasts_another_processs_write_transaction() {
 }
 
 #[test]
+fn the_background_listener_outlasts_another_processs_write_transaction() {
+    let mut trial = Trial::new("codex");
+    let mut service = trial.command("serve", "ok").spawn().unwrap();
+    wait_until_asleep(&mut trial);
+    trial.db.set_busy_timeout(Duration::from_secs(10));
+    trial.db.batch_execute("BEGIN EXCLUSIVE").unwrap();
+    // The next poll is fifteen seconds on, and with ten-second waits its second read would
+    // end the listener twenty seconds after that.
+    thread::sleep(Duration::from_secs(40));
+    let stopped = service.try_wait().unwrap();
+    trial.db.batch_execute("COMMIT").unwrap();
+    service.kill().unwrap();
+    service.wait().unwrap();
+    assert!(
+        stopped.is_none(),
+        "the listener exited with the database locked"
+    );
+}
+
+#[test]
 fn claude_watch_outlasts_another_processs_write_transaction_and_delivers_the_next_event() {
     let mut trial = Trial::new("claude");
     trial.db.set_busy_timeout(Duration::from_secs(5));
@@ -486,7 +506,6 @@ fn replace(program: &Path) {
 }
 
 /// Wait until `serve` has delivered the pending notice, so it is asleep between rounds.
-#[cfg(unix)]
 fn wait_until_asleep(trial: &mut Trial) {
     let deadline = Instant::now() + Duration::from_secs(10);
     // The running `serve` can hold the database's write lock when this reads.

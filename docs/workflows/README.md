@@ -133,7 +133,7 @@ Before sending a review event, the listener rechecks the item’s owner, hold, a
 
 Claude’s session plugin runs `tj watch` to receive events. On versions without plugin monitors the tool can arm a native background Bash subscription. Codex uses its native queue addressed to the recorded thread. Routine merges and unchanged CI use zero model requests.
 
-While another process holds the workflow database locked, `tj watch` waits up to five minutes for the lock and carries on once it is released. Other commands wait ten seconds, the background listener among them.
+While another process holds the workflow database locked, `tj watch` and the background listener wait up to five minutes for the lock and carry on once it is released. Codex's wake preflight waits as long, whichever command runs it.
 
 ## Review a pull request
 

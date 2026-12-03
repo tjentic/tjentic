@@ -33,9 +33,9 @@ use tj_listener::{
 };
 use uuid::Uuid;
 
-/// How long `tj watch` waits for another process's lock on the workflow database before it
-/// reports failure. A watch that exits leaves its session without events, so this outlasts any
-/// healthy write. Codex's wake preflight, in Python, waits as long.
+/// How long `tj watch` and the background listener wait for another process's lock on the
+/// workflow database before they report failure. Either one exiting leaves sessions without
+/// events, so this outlasts any healthy write. Codex's wake preflight, in Python, waits as long.
 const WATCH_LOCK_WAIT: Duration = Duration::from_mins(5);
 
 #[derive(Parser)]
@@ -400,7 +400,8 @@ impl Service {
     }
 
     fn deliver_to(&self, owner: &Owner) -> Result<()> {
-        let mut db = Store::open(&self.state)?;
+        // `serve`'s delivery threads wait as long as it does.
+        let mut db = Store::open_waiting(&self.state, WATCH_LOCK_WAIT)?;
         deliver(&mut db, &self.queue(), Some(owner), false)?;
         Ok(())
     }
@@ -443,9 +444,10 @@ impl Service {
 
     fn run(&self, command: Workflow) -> Result<()> {
         let mut db = match command {
-            // `tj watch` runs `ensure` and then `watch`, and stops if either fails. A launch
-            // runs `ensure` too, and keeps the ordinary wait rather than stall in silence.
-            Workflow::Ensure { for_watch: true } | Workflow::Watch { .. } => {
+            // `tj watch` runs `ensure` and then `watch`, and stops if either fails; `serve`
+            // observes the events it delivers. A launch runs `ensure` too, and keeps the
+            // ordinary wait rather than stall in silence.
+            Workflow::Ensure { for_watch: true } | Workflow::Watch { .. } | Workflow::Serve => {
                 Store::open_waiting(&self.state, WATCH_LOCK_WAIT)
             }
             _ => Store::open(&self.state),

@@ -2,6 +2,7 @@ use diesel::{
     Insertable, NullableExpressionMethods, QueryDsl, Queryable, RunQueryDsl, Selectable,
     SelectableHelper, sqlite::Sqlite,
 };
+use thiserror::Error;
 use uuid::Uuid;
 
 use super::{DateTimeExt, ReadError, Store, schema::reports, stored::Stored};
@@ -23,12 +24,19 @@ struct NumberRow {
     id: i64,
 }
 
-impl From<NumberRow> for Id<Report> {
-    fn from(row: NumberRow) -> Self {
+/// A stored report number below 1, which `SQLite` never assigns but a row can be given.
+#[derive(Debug, Error)]
+#[error("report {0} has a number below 1")]
+struct NumberError(i64);
+
+impl TryFrom<NumberRow> for Id<Report> {
+    type Error = ReadError;
+
+    fn try_from(row: NumberRow) -> Result<Self, Self::Error> {
         u64::try_from(row.id)
             .ok()
             .and_then(|number| Id::new(number).ok())
-            .expect("SQLite assigns positive row numbers and TJ never sets one")
+            .ok_or_else(|| ReadError::invalid("id", NumberError(row.id)))
     }
 }
 
@@ -63,7 +71,7 @@ impl TryFrom<ReportRow> for Report {
             ))
         };
         Ok(Report::restore(
-            Id::from(row.number),
+            Id::try_from(row.number)?,
             Failure {
                 at: row.recorded_at.time("recorded_at")?,
                 session,
@@ -111,8 +119,8 @@ impl Reports for Store {
             .values(NewReport::from(failure))
             .returning(NumberRow::as_returning())
             .get_result::<NumberRow>(&mut self.connection)
-            .map(Id::from)
             .map_err(|e| RecordError::Unavailable(Box::new(e)))
+            .and_then(|row| Id::try_from(row).map_err(|e| RecordError::Unavailable(Box::new(e))))
     }
 
     fn list(&mut self) -> Result<Vec<Report>, ListError> {

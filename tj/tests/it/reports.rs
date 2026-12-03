@@ -124,3 +124,32 @@ fn a_damaged_report_is_an_error_naming_its_column_not_a_panic() {
     assert!(stderr.contains("native_id"), "{stderr}");
     assert!(!stderr.contains("panicked"), "{stderr}");
 }
+
+#[test]
+fn a_report_number_below_1_is_an_error_naming_the_row_not_a_panic() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut store = Store::open(root).unwrap();
+    store.record(&in_session()).unwrap();
+    for number in [0, -4] {
+        sql_query("UPDATE reports SET id=?")
+            .bind::<diesel::sql_types::BigInt, _>(number)
+            .execute(&mut sql(root))
+            .unwrap();
+
+        let ListError::Unavailable(source) = store.list().unwrap_err();
+        assert!(
+            source.to_string().contains(&format!("report {number} ")),
+            "{source}"
+        );
+
+        let output = report(root);
+        assert!(!output.status.success());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            stderr.contains(&format!("report {number} has a number below 1")),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("panicked"), "{stderr}");
+    }
+}

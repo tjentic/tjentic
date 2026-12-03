@@ -224,6 +224,7 @@ pub struct Findings {
     kept: Vec<Finding>,
     dismissed: Vec<Dismissal>,
     gaps: Vec<String>,
+    unread: Vec<String>,
 }
 
 impl Findings {
@@ -237,6 +238,16 @@ impl Findings {
             kept: findings,
             dismissed,
             gaps,
+            unread: Vec::new(),
+        }
+    }
+
+    /// These findings from a reviewer that couldn't read all of `paths`: the diff or a
+    /// changed file, in full.
+    pub(crate) fn with_unread(self, paths: Vec<String>) -> Self {
+        Self {
+            unread: paths,
+            ..self
         }
     }
 
@@ -260,9 +271,17 @@ impl Findings {
         &self.gaps
     }
 
-    /// `failure` when any finding blocks, otherwise `success`.
+    /// What the reviewer couldn't read in full.
+    pub(crate) fn unread(&self) -> &[String] {
+        &self.unread
+    }
+
+    /// `error` when the reviewer didn't read the whole change, since that is no review of it;
+    /// otherwise `failure` when any finding blocks, and `success` when none does.
     pub(crate) fn status(&self) -> Status {
-        if self.blocking().next().is_some() {
+        if !self.unread.is_empty() {
+            Status::Error
+        } else if self.blocking().next().is_some() {
             Status::Failure
         } else {
             Status::Success
@@ -573,6 +592,11 @@ impl fmt::Display for Report<'_> {
             Outcome::Incomplete(reason) => {
                 write!(f, "Review did not finish: {}", reason.to_string_full())
             }
+            Outcome::Reviewed { findings, .. } if !findings.unread().is_empty() => write!(
+                f,
+                "Review did not finish: the reviewer could not read all of {range}: {} unread",
+                Counted(findings.unread().len(), "path")
+            ),
             Outcome::Reviewed { findings, .. } => {
                 let blocking = findings.blocking().count();
                 if blocking == 0 {
@@ -699,7 +723,10 @@ impl fmt::Display for Brief<'_> {
              one about the whole change, such as missing tests, name the changed path it most \
              concerns, with a null line. Set \"native\" to the built-in \
              finding it keeps, or null. List each built-in finding you drop in \"dismissed\", \
-             with the reason, and anything you could not check in \"gaps\".",
+             with the reason, and anything you could not check in \"gaps\". List in \"unread\" \
+             the diff file and each changed file you could not read in full, for any reason; \
+             leave it empty only when you read all of them. A review that didn't read the \
+             whole change is no review: anything in \"unread\" ends it in error.",
         )?;
         write!(f, "\n\n{SETTLED}")
     }
@@ -766,6 +793,15 @@ mod tests {
             Findings::new(Vec::new(), Vec::new(), Vec::new()).status(),
             Status::Success
         );
+    }
+
+    #[test]
+    fn a_review_that_did_not_read_the_whole_change_is_an_error() {
+        for kind in [Kind::Defect, Kind::Preference] {
+            let findings = Findings::new(vec![finding(kind)], Vec::new(), Vec::new())
+                .with_unread(vec![".git/tj-review.diff".to_owned()]);
+            assert_eq!(findings.status(), Status::Error, "{kind}");
+        }
     }
 
     #[test]

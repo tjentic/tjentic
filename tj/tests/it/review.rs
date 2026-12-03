@@ -21,7 +21,7 @@ fn executable(name: &str) -> String {
 
 fn findings(rows: &[&str]) -> String {
     format!(
-        r#"{{"findings":[{}],"dismissed":[],"gaps":[]}}"#,
+        r#"{{"findings":[{}],"dismissed":[],"gaps":[],"unread":[]}}"#,
         rows.join(",")
     )
 }
@@ -587,6 +587,34 @@ fn a_defect_or_standards_finding_fails_and_a_lone_preference_passes() {
 }
 
 #[test]
+fn a_review_that_did_not_read_the_whole_change_ends_in_error() {
+    for unread in [".git/tj-review.diff", "src/app.rs"] {
+        let forge = Forge::new();
+        forge.answer(
+            "findings.json",
+            &format!(r#"{{"findings":[],"dismissed":[],"gaps":[],"unread":["{unread}"]}}"#),
+        );
+
+        let output = forge.review(&[]);
+
+        assert_eq!(code(&output), 2, "{unread}: {}", stderr(&output));
+        assert_eq!(forge.states(), ["pending", "error"], "{unread}");
+        let statuses = forge.statuses();
+        let description = statuses.last().unwrap()["description"].as_str().unwrap();
+        assert!(
+            description.contains("could not read all of"),
+            "{description}"
+        );
+        let [comment] = forge.comments().try_into().unwrap();
+        assert!(
+            comment.contains("**Not read in full, so this is no review:**"),
+            "{comment}"
+        );
+        assert!(comment.contains(unread), "{comment}");
+    }
+}
+
+#[test]
 fn a_pass_without_a_trustworthy_result_fails_closed_with_an_error_status() {
     let extra = findings(&[&DEFECT.replace("\"native\":0", "\"native\":0,\"extra\":1")]);
     let cases = [
@@ -598,6 +626,10 @@ fn a_pass_without_a_trustworthy_result_fails_closed_with_an_error_status() {
         ("native", "silent"),
         ("native", "blank"),
         ("findings.json", r#"{"findings":[],"gaps":[]}"#),
+        (
+            "findings.json",
+            r#"{"findings":[],"dismissed":[],"gaps":[]}"#,
+        ),
         ("findings.json", extra.as_str()),
     ];
     for (file, text) in cases {

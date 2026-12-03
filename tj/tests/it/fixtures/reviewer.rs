@@ -132,7 +132,7 @@ fn main() {
         _ => {}
     }
     let findings = read("findings.json")
-        .unwrap_or_else(|| "{\"findings\":[],\"dismissed\":[],\"gaps\":[]}".to_owned());
+        .unwrap_or_else(|| "{\"findings\":[],\"dismissed\":[],\"gaps\":[],\"unread\":[]}".to_owned());
     let text = if behaviour.trim() == "blank" {
         String::new()
     } else if step == "native" {

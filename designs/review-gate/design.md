@@ -120,10 +120,12 @@ Pass 2 returns this shape. It is TJ's, whatever the client, and every property i
 | `kind` | `defect`, `standards` or `preference` |
 | `severity` | `CRITICAL`, `HIGH`, `MEDIUM` or `LOW`, as `dev:review-findings` defines them |
 | `dismissed[]` | A pass 1 finding pass 2 dropped, with the reason |
-| `gaps[]` | What the reviewer couldn't check |
+| `gaps[]` | What the reviewer couldn't check, such as tests it couldn't run |
+| `unread[]` | The diff file and each changed file the reviewer couldn't read in full, for any reason; empty only when it read them all |
 
 - **Blocking.** A finding with kind `defect` or `standards` blocks. A `preference` doesn't. That is [requirement 4](https://github.com/tjentic/tjentic/issues/187)'s rule. Under `dev:review-findings` every rated finding is actionable, so in a repository that selects `dev`, any finding blocks.
-- **Fail closed.** The review is `error` when either pass exits non-zero or times out, when Claude's result isn't `subtype: success` or has `is_error`, when pass 1 prints nothing, when pass 2's output doesn't parse into the shape above, or when the checkout moved or its `git status`, ignored files included, differs from the status straight after checkout (line endings or a filter can show files changed before any pass runs). TJ parses the shape into its wire types and refuses any field that is missing, unknown or of the wrong type, and any kind or severity the schema doesn't list. Clients have changed their review output before, so TJ never trusts that one did what it was asked.
+- **Fail closed.** The review is `error` when either pass exits non-zero or times out, when Claude's result isn't `subtype: success` or has `is_error`, when pass 1 prints nothing, when pass 2's output doesn't parse into the shape above, when `unread` names anything, or when the checkout moved or its `git status`, ignored files included, differs from the status straight after checkout (line endings or a filter can show files changed before any pass runs). TJ parses the shape into its wire types and refuses any field that is missing, unknown or of the wrong type, and any kind or severity the schema doesn't list. Clients have changed their review output before, so TJ never trusts that one did what it was asked.
+- **Unread is no review.** A review that didn't read the whole change, the diff and every changed file, is no whole-PR review at the exact head ([requirement 1](https://github.com/tjentic/tjentic/issues/187)), so any path in `unread` sets `error`, whatever the findings. TJ can't see which files a pass read, so the reviewer reports it in a required field rather than in free text.
 - `gaps` and `dismissed` never block on their own, but the comment shows both, with pass 1's raw output in a collapsed block, so a reader can see what pass 2 dropped.
 
 ### 2.5 The comment and the status
@@ -135,9 +137,9 @@ Pass 2 returns this shape. It is TJ's, whatever the client, and every property i
 | `pending` | After the selection is checked, before pass 1 | `TJ is reviewing a1b2c3d..e4f5a6b with claude` |
 | `success` | No blocking finding | `No blocking findings in a1b2c3d..e4f5a6b` |
 | `failure` | One or more blocking findings | `3 blocking findings in a1b2c3d..e4f5a6b: 2 defects, 1 standards finding` |
-| `error` | Section 2.4's fail-closed cases, or the comment couldn't be posted | `Review did not finish: <reason>`, cut to fit |
+| `error` | Section 2.4's fail-closed cases, an `unread` path among them, or the comment couldn't be posted | `Review did not finish: <reason>`, cut to fit |
 
-- **Comment.** TJ posts one comment per run with `gh api repos/O/R/issues/N/comments`. It names the head and the range in full, the client, the model and effort, the procedure, and each plugin with its pinned commit. Then it lists the blocking findings, the rest, the dismissed ones, the gaps and pass 1's raw output. An earlier comment is never edited: each one records the head it reviewed.
+- **Comment.** TJ posts one comment per run with `gh api repos/O/R/issues/N/comments`. It names the head and the range in full, the client, the model and effort, the procedure, and each plugin with its pinned commit. Then it lists the blocking findings, the rest, the dismissed ones, any path not read in full, the gaps and pass 1's raw output. An earlier comment is never edited: each one records the head it reviewed.
 - **Reviewer text is inert.** The pull request can steer what the reviewer writes, and the comment is posted as you. Each finding, reason and gap is one line in a code span, fenced with more backticks than it holds, so nothing in it mentions, links, embeds, renders HTML or autolinks an issue (`#12`, `GH-12`) or a commit. Pass 1's output is in a code block whose fence is longer than any backtick run inside.
 
 - A status belongs to one commit, so a new push leaves the new head with no `review` status, and the ruleset blocks the merge ([requirement 4](https://github.com/tjentic/tjentic/issues/187)). A `pending` left by a killed `tj` blocks too.
@@ -170,7 +172,7 @@ Pass 2 returns this shape. It is TJ's, whatever the client, and every property i
 | D12 | Which base | The base branch's tip, read from the branch through GitHub's API when the review starts, with its name percent-encoded in the path | The pull request's own `base.sha`: on #189 it stayed on an old commit of `main` after later pushes to the head, so a head that merged `main` since would be reviewed with `main`'s commits. Rereading the tip after the passes: a base that moves during a review changes the merge base, not the head, and the status names the head. |
 | D13 | Where the commits come from | `https://github.com/<owner>/<repo>.git`, with your git credential for HTTPS | The clone's remotes, which can be stale or point elsewhere. A clone that only has SSH access needs an HTTPS credential; [the workflow guide](../../docs/workflows/README.md) says so. |
 | D14 | Which plugins apply | Those a session in your clone loads, checked by the launcher, until [step 2h](../core.md#step-2h-http-on-tokio-the-marketplace-at-launch-and-plugin-revisions) reads the selection in the Rust core | Reading the selection at the head now: it needs step 2h's trees (2.3) |
-| D15 | Whether a gap blocks | No: `gaps` show in the comment and never block, as 2.4 says | Blocking on a gap: every review lists one, such as tests it couldn't run without a shell, so every pull request would block |
+| D15 | Whether a gap blocks | No: a gap in what was checked, such as tests the reviewer couldn't run, shows in the comment and never blocks, as 2.4 says. A gap in what was read is not a gap: an `unread` path sets `error` | Blocking on a gap: every review lists one, such as tests it couldn't run without a shell, so every pull request would block. Letting an unread diff or file pass as a gap: the review would end `success` without having read the change |
 
 ---
 
@@ -308,6 +310,7 @@ Status: Accepted by Tommy, 2 Dec 2026; amendments accepted 3 Dec 2026.
 
 | Date | Change |
 | --- | --- |
+| 3 Dec 2026 | D15 narrowed: a gap in what was checked never blocks, but the reviewer lists in a required `unread` field anything of the change it couldn't read in full, and any such path sets `error` (2.4). Decided by the coordinator, overriding a dismissal in the dogfood review of #189 |
 | 3 Dec 2026 | An effort `/code-review` doesn't take is refused before `pending` (2.2, model and effort), found by the final `dev:review` of #189 |
 | 3 Dec 2026 | Amendments accepted by Tommy: the comment before the status (2.5), the base from the base branch's current tip (D12), a gap never blocking (D15) and Codex refused until it can be confined |
 | 3 Dec 2026 | The base is the base branch's tip, not the pull request's lagging `base.sha` (D12), found by the final `dev:review` of #189 |

@@ -55,7 +55,7 @@ const RELEASE: Duration = Duration::from_secs(10);
 
 /// What the second pass must return: TJ's findings, as a JSON schema the client enforces.
 /// Every property is required.
-pub(crate) const SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"required":["findings","dismissed","gaps"],"properties":{"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["file","line","kind","severity","convention","summary","consequence","native"],"properties":{"file":{"type":"string","minLength":1},"line":{"type":["integer","null"],"minimum":0,"maximum":4294967295},"kind":{"type":"string","enum":["defect","standards","preference"]},"severity":{"type":"string","enum":["CRITICAL","HIGH","MEDIUM","LOW"]},"convention":{"type":["string","null"]},"summary":{"type":"string","minLength":1},"consequence":{"type":"string"},"native":{"type":["integer","null"],"minimum":0,"maximum":4294967295}}}},"dismissed":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["native","reason"],"properties":{"native":{"type":"integer","minimum":0,"maximum":4294967295},"reason":{"type":"string"}}}},"gaps":{"type":"array","items":{"type":"string"}}}}"#;
+pub(crate) const SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"required":["findings","dismissed","gaps","unread"],"properties":{"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["file","line","kind","severity","convention","summary","consequence","native"],"properties":{"file":{"type":"string","minLength":1},"line":{"type":["integer","null"],"minimum":0,"maximum":4294967295},"kind":{"type":"string","enum":["defect","standards","preference"]},"severity":{"type":"string","enum":["CRITICAL","HIGH","MEDIUM","LOW"]},"convention":{"type":["string","null"]},"summary":{"type":"string","minLength":1},"consequence":{"type":"string"},"native":{"type":["integer","null"],"minimum":0,"maximum":4294967295}}}},"dismissed":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["native","reason"],"properties":{"native":{"type":"integer","minimum":0,"maximum":4294967295},"reason":{"type":"string"}}}},"gaps":{"type":"array","items":{"type":"string"}},"unread":{"type":"array","items":{"type":"string","minLength":1}}}}"#;
 
 /// Where and how each pass of one review runs.
 #[derive(Debug, Clone)]
@@ -214,6 +214,7 @@ pub(crate) struct Returned {
     findings: Vec<Reported>,
     dismissed: Vec<Dropped>,
     gaps: Vec<String>,
+    unread: Vec<String>,
 }
 
 /// One finding as the client reports it.
@@ -319,7 +320,7 @@ impl TryFrom<Returned> for Findings {
             .into_iter()
             .map(|dropped| Dismissal::new(dropped.native, dropped.reason))
             .collect();
-        Ok(Findings::new(findings, dismissed, returned.gaps))
+        Ok(Findings::new(findings, dismissed, returned.gaps).with_unread(returned.unread))
     }
 }
 
@@ -371,7 +372,7 @@ mod tests {
     /// finding's.
     fn document(finding: &str) -> String {
         format!(
-            r#"{{"findings":[{{"file":"a.rs","line":3,"kind":"defect","severity":"HIGH","convention":null,"summary":"s","consequence":"c","native":0{finding}}}],"dismissed":[{{"native":1,"reason":"r"}}],"gaps":["g"]}}"#
+            r#"{{"findings":[{{"file":"a.rs","line":3,"kind":"defect","severity":"HIGH","convention":null,"summary":"s","consequence":"c","native":0{finding}}}],"dismissed":[{{"native":1,"reason":"r"}}],"gaps":["g"],"unread":[]}}"#
         )
     }
 
@@ -381,7 +382,7 @@ mod tests {
         let set = |names: &[String]| names.iter().cloned().collect::<BTreeSet<_>>();
         assert_eq!(
             set(&schema.required),
-            set(&["findings", "dismissed", "gaps"].map(str::to_owned))
+            set(&["findings", "dismissed", "gaps", "unread"].map(str::to_owned))
         );
         let finding = set(&schema.properties.findings.items.required);
         let returned = parse(&document("")).unwrap();

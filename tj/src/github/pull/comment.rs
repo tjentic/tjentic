@@ -109,6 +109,19 @@ impl<'a> Comment<'a> {
                     .map(|item| format!("- {}: {}", item.native(), item.reason().inline())),
             );
         }
+        if !findings.unread().is_empty() {
+            lines.extend([
+                String::new(),
+                "**Not read in full, so this is no review:**".to_owned(),
+                String::new(),
+            ]);
+            lines.extend(
+                findings
+                    .unread()
+                    .iter()
+                    .map(|path| format!("- {}", path.inline())),
+            );
+        }
         if !findings.gaps().is_empty() {
             lines.extend([String::new(), "Not checked:".to_owned(), String::new()]);
             lines.extend(

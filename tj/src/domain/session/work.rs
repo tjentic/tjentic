@@ -328,6 +328,15 @@ impl Visit {
         self.from < end && self.until.is_none_or(|until| until >= second)
     }
 
+    /// Whether it lasts the whole second starting at `second`, so its session was there
+    /// whenever in that second the entry was written.
+    fn holds(&self, second: DateTime<Utc>) -> bool {
+        self.from <= second
+            && self
+                .until
+                .is_none_or(|until| until >= second + TimeDelta::seconds(1))
+    }
+
     /// Whether it overlaps the span from `from` to `until`, or to now.
     fn overlaps(&self, from: DateTime<Utc>, until: Option<DateTime<Utc>>) -> bool {
         until.is_none_or(|until| self.from <= until) && self.until.is_none_or(|end| end >= from)
@@ -637,9 +646,12 @@ impl Worktree {
         let mut found = Vec::new();
         for entry in moves.iter().filter(|m| m.made_here()) {
             let present: Vec<&Visit> = visits.iter().filter(|v| v.covers(entry.at)).collect();
+            // Alone only if its session was there for the whole second. In a second it began
+            // or ended in, the entry may have come before it arrived or after it left, so the
+            // commit counts as work but never as its own.
             let shared = match Presence::of(present.iter().copied()) {
                 Presence::Nobody => continue,
-                Presence::Alone(_) => false,
+                Presence::Alone(_) => !present.iter().any(|v| v.holds(entry.at)),
                 Presence::Several => true,
             };
             let mut sessions: Vec<Handle> = present.iter().filter_map(|v| v.session).collect();
@@ -667,7 +679,7 @@ impl Worktree {
             let Some(session) = visit.session else {
                 continue;
             };
-            let during = moves.iter().filter(|m| visit.covers(m.at));
+            let during = moves.iter().filter(|m| visit.holds(m.at));
             for branch in visit
                 .branch
                 .iter()
@@ -885,14 +897,26 @@ mod tests {
     }
 
     #[test]
-    fn a_visit_counts_for_any_part_of_the_second_the_entry_names() {
+    fn a_commit_in_the_second_a_visit_began_or_ended_is_work_but_not_its_own() {
         let late = Visit::new(
             Some(session(1)),
             at(10) + TimeDelta::milliseconds(500),
             None,
             None,
         );
-        assert_eq!(tree().commits(&[made('a', 10)], &[late]).len(), 1);
+        let early = Visit::new(
+            Some(session(2)),
+            at(1),
+            Some(at(20) + TimeDelta::milliseconds(500)),
+            None,
+        );
+        let commits = tree().commits(&[made('a', 10), made('b', 20)], &[late]);
+        assert_eq!(commits.len(), 2);
+        assert!(commits[0].1.is_shared(), "it may predate the visit");
+        let commits = tree().commits(&[made('b', 20)], &[early]);
+        assert!(commits[0].1.is_shared(), "it may come after the visit");
+        let commits = tree().commits(&[made('a', 10)], &[visit(1, 10, None)]);
+        assert!(!commits[0].1.is_shared(), "a whole second counts");
     }
 
     #[test]

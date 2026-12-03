@@ -321,6 +321,7 @@ impl World {
             self.root.path(),
             &["sessions", "end", "--launch-id", launch, "--reason", "quit"],
         );
+        thread::sleep(Duration::from_millis(1100));
     }
 
     fn work(&self, id: &str) -> String {

@@ -122,6 +122,7 @@ None.
 
 - 2 Dec 2026: proposed with a schema 5 migration that dropped the column, then changed the same day to a rewritten baseline that replaces older databases, by Tommy's rules on development schemas.
 - 2 Dec 2026: accepted by Tommy and built in #193.
+- 3 Dec 2026: after the merge, the plan says only the newest-first drop order protects the replacement, not deferred foreign keys, as #196 found; two stale names are corrected.
 
 </details>
 

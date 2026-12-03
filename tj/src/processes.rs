@@ -5,7 +5,10 @@ use easy_ext::ext;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use uuid::Uuid;
 
-use crate::domain::session::ports::{ProcessTableError, Processes};
+use crate::domain::session::{
+    Boot,
+    ports::{ProcessTableError, Processes},
+};
 
 /// Seconds since the Unix epoch at which sysinfo saw a process start; zero means it could not
 /// inspect the process.
@@ -64,6 +67,59 @@ impl Processes for Table {
             _ => Ok(None),
         }
     }
+
+    #[cfg(target_os = "linux")]
+    fn boot(&self, pid: u32) -> Result<Option<Boot>, ProcessTableError> {
+        linux::boot(pid)
+    }
+}
+
+/// Linux reports each process's start in clock ticks after boot, in `/proc`.
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::{fs, io};
+
+    use uuid::Uuid;
+
+    use crate::domain::session::{Boot, ports::ProcessTableError};
+
+    fn failed(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> ProcessTableError {
+        ProcessTableError(error.into())
+    }
+
+    /// The boot the running process `pid` started in, or `None` when no such process runs.
+    pub(super) fn boot(pid: u32) -> Result<Option<Boot>, ProcessTableError> {
+        let stat = match fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => stat,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(failed(error)),
+        };
+        let Some(ticks) = start_ticks(&stat)? else {
+            return Ok(None);
+        };
+        let id = fs::read_to_string("/proc/sys/kernel/random/boot_id").map_err(failed)?;
+        let id = Uuid::parse_str(id.trim()).map_err(failed)?;
+        Ok(Some(Boot::new(id, ticks)))
+    }
+
+    /// The start ticks in a `/proc/<pid>/stat` line, or `None` for a process that has exited and
+    /// waits only for its parent. The command name, in parentheses, may hold spaces and
+    /// parentheses itself, so fields are counted after its last `)`: the state is field 3 and the
+    /// start time field 22.
+    pub(super) fn start_ticks(stat: &str) -> Result<Option<u64>, ProcessTableError> {
+        let malformed = || failed(format!("malformed process status: {stat}"));
+        let (_, rest) = stat.rsplit_once(')').ok_or_else(malformed)?;
+        let mut fields = rest.split_ascii_whitespace();
+        let state = fields.next().ok_or_else(malformed)?;
+        if matches!(state, "Z" | "X") {
+            return Ok(None);
+        }
+        fields
+            .nth(22 - 4)
+            .and_then(|ticks| ticks.parse().ok())
+            .map(Some)
+            .ok_or_else(malformed)
+    }
 }
 
 impl Table {
@@ -121,8 +177,43 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(me.is_running(&Table).unwrap());
-        let reused = Wrapper::new(me.pid(), me.started_at() - chrono::TimeDelta::minutes(5));
+        let reused = Wrapper::new(
+            me.pid(),
+            me.started_at() - chrono::TimeDelta::minutes(5),
+            None,
+        );
         assert!(!reused.is_running(&Table).unwrap());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn this_process_reports_its_boot_and_keeps_it() {
+        let me = Wrapper::running(std::process::id(), &Table)
+            .unwrap()
+            .unwrap();
+        let boot = me.boot().unwrap();
+        assert_eq!(Table.boot(std::process::id()).unwrap(), Some(boot));
+        // A start time an hour off, as after a clock step, doesn't matter once the boot matches.
+        let stepped = Wrapper::new(
+            me.pid(),
+            me.started_at() + chrono::TimeDelta::hours(1),
+            Some(boot),
+        );
+        assert!(stepped.is_running(&Table).unwrap());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn start_ticks_are_counted_after_the_command_name() {
+        let line = "42 (a) b (c)) S 1 42 42 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 123456 \
+                    1000 10 18446744073709551615";
+        assert_eq!(linux::start_ticks(line).unwrap(), Some(123_456));
+        assert_eq!(
+            linux::start_ticks(&line.replace(") S ", ") Z ")).unwrap(),
+            None
+        );
+        assert!(linux::start_ticks("42 (truncated").is_err());
+        assert!(linux::start_ticks("42 (a) S 1").is_err());
     }
 
     #[test]

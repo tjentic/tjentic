@@ -14,6 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tempfile::TempDir;
+use tj_listener::processes::Table;
 
 use super::{ISSUE, MERGE, PR, SHA, THREAD};
 
@@ -380,7 +381,7 @@ fn finishing_a_superseded_claim_cannot_acknowledge_a_different_submission() {
         sqlite::{FinishError, Store},
     };
     let mut trial = Trial::new("codex");
-    let mut store = Store::open(&trial.root.path().join("state")).unwrap();
+    let mut store = Store::open(&trial.root.path().join("state"), &Table).unwrap();
     let notice = store.notices(Host::Codex, None).unwrap().remove(0);
     let claim = store.begin_submission(&notice).unwrap().unwrap();
     trial

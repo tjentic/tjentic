@@ -33,6 +33,7 @@ use tj_listener::{
         pull::{self, Named, Pull, filing::Target},
     },
     headless::{Pass, claude::Claude},
+    processes::Table,
     project,
     revisions::Tree,
     sqlite::Store,
@@ -139,7 +140,7 @@ impl Review {
         let procedures = project::review::procedures(checkout.repository(), pull.base_head())?;
         // Where findings outside the change go, and TJ's record of what it files there, which
         // the item service needs. Nowhere doesn't stop the review.
-        let (target, requests) = match Store::open(state) {
+        let (target, requests) = match Store::open(state, &Table) {
             Ok(store) => (
                 self.backlog(checkout.repository(), &pull, credential, &interrupted),
                 Some(store),

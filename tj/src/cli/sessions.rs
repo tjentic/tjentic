@@ -14,10 +14,7 @@ use serde_json::json;
 use tj_listener::{
     domain::{
         owner::Host,
-        session::{
-            ClaimOwner, ClaimPath, EndReason, Handle, Launch, Placement, Role, Terminal, Title,
-            Wrapper,
-        },
+        session::{Ending, Handle, Launch, Placement, Role, Terminal, Title, Wrapper},
         tracker::Reference,
     },
     history::{Conversation, claude, codex::AppServer},
@@ -98,29 +95,6 @@ impl Profiles {
     }
 }
 
-/// A worktree to claim for a session and its exact launch.
-#[derive(Args)]
-pub(crate) struct Claim {
-    #[command(flatten)]
-    owner: Owner,
-    #[arg(long)]
-    path: PathBuf,
-}
-
-impl Claim {
-    /// The resolved path, which must be an existing directory.
-    fn path(&self) -> Result<ClaimPath> {
-        let path = self
-            .path
-            .canonicalize()
-            .with_context(|| format!("cannot resolve {}", self.path.display()))?;
-        if !path.is_dir() {
-            bail!("worktree path must be a directory");
-        }
-        Ok(ClaimPath::new(&path)?)
-    }
-}
-
 /// A TJ terminal launch to record.
 #[derive(Args)]
 pub(crate) struct Open {
@@ -188,13 +162,15 @@ pub(crate) enum Command {
         #[arg(long)]
         session: Uuid,
     },
-    /// Record that a launch's terminal finished: `closed` after its host ran, or
-    /// `not-started` when it was refused first.
+    /// Record how a launch's terminal finished: `quit`, `tab-closed`, `hangup`, `terminated`,
+    /// `crashed` or `finished` after its host ran, or `not-started` when it was refused first.
+    /// `closed`, which launchers from before these names send, records no cause.
     End {
         #[arg(long)]
         launch_id: Uuid,
-        #[arg(long)]
-        reason: String,
+        /// How it ended.
+        #[arg(long = "reason", value_name = "ENDING", value_parser = Ending::parse)]
+        ending: Ending,
     },
     /// Link a session to a tracker item, recording a native session found outside TJ.
     Link {
@@ -216,41 +192,10 @@ pub(crate) enum Command {
         #[arg(long)]
         item: String,
     },
-    /// Claim an existing directory for a session and its exact launch.
-    Claim(Claim),
-    /// Release this owner's claim on a path.
-    Release {
-        #[command(flatten)]
-        owner: Owner,
-        #[arg(long)]
-        path: PathBuf,
-    },
-    /// List worktrees owned by exactly this session and launch.
-    Claims {
-        #[command(flatten)]
-        owner: Owner,
-    },
-}
-
-#[derive(Args)]
-pub(crate) struct Owner {
-    #[arg(long)]
-    session: String,
-    #[arg(long)]
-    launch_id: Option<Uuid>,
-}
-
-impl Owner {
-    fn parse(&self) -> Result<ClaimOwner> {
-        Ok(ClaimOwner {
-            session: Handle::parse(&self.session)?,
-            launch: self.launch_id.map(TypedUuid::from_untyped_uuid),
-        })
-    }
 }
 
 pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<()> {
-    let mut store = Store::open(state)?;
+    let mut store = Store::open(state, &Table)?;
     let output = match command {
         Command::Open(open) => {
             let handle = open.session.map(|id| Handle::new(open.host, id));
@@ -302,12 +247,8 @@ pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<
             let bound = store.bind_launch(launch, Handle::new(host, session), &Table)?;
             json!({"session": json::Session::from(&bound)})
         }
-        Command::End { launch_id, reason } => {
-            let ended = store.end_launch(
-                TypedUuid::from_untyped_uuid(launch_id),
-                &EndReason::parse(&reason)?,
-                now,
-            )?;
+        Command::End { launch_id, ending } => {
+            let ended = store.end_launch(TypedUuid::from_untyped_uuid(launch_id), &ending, now)?;
             json!({
                 "launch": json::Launch::from(&ended.launch),
                 "session": ended.session.as_ref().map(json::Session::from),
@@ -352,18 +293,6 @@ pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<
                 "item": json::Reference::from(&reference),
                 "sessions": sessions.iter().map(json::Session::from).collect::<Vec<_>>(),
             })
-        }
-        Command::Claim(claim) => {
-            let claim = store.claim(&claim.owner.parse()?, &claim.path()?, now)?;
-            json!({"worktree": json::Claim::from(&claim)})
-        }
-        Command::Release { owner, path } => {
-            store.release(&owner.parse()?, &ClaimPath::new(&path)?)?;
-            json!({"released": true})
-        }
-        Command::Claims { owner } => {
-            let claims = store.claims(&owner.parse()?)?;
-            json!({"worktrees": claims.iter().map(json::Claim::from).collect::<Vec<_>>()})
         }
     };
     println!("{output}");

@@ -7,9 +7,10 @@ use diesel::{
     sqlite::SqliteConnection,
 };
 use std::{fs, path::Path, process::Command, thread};
+use tj_listener::processes::Table;
 
 /// The schema version this build records.
-const CURRENT: i64 = 7;
+const CURRENT: i64 = 8;
 
 fn init(root: &Path) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_tj-listener"))
@@ -205,7 +206,13 @@ fn an_older_schema_is_replaced_by_a_new_database_with_a_copy_beside_it() {
         count(&mut db, "SELECT count(*) FROM pragma_foreign_key_check"),
         0
     );
-    assert!(Store::open(root).unwrap().sessions().unwrap().is_empty());
+    assert!(
+        Store::open(root, &Table)
+            .unwrap()
+            .sessions()
+            .unwrap()
+            .is_empty()
+    );
     let mut copy = read_only(&root.join("workflows.sqlite3.v4.bak"));
     assert_eq!(version(&mut copy), 4);
     assert!(has_origin(&mut copy));
@@ -231,7 +238,7 @@ fn an_older_schema_is_replaced_by_a_new_database_with_a_copy_beside_it() {
 }
 
 #[test]
-fn a_version_6_database_opened_by_two_processes_at_once_is_copied_and_rebuilt_with_messages() {
+fn a_version_6_database_opened_by_two_processes_at_once_is_copied_and_replaced() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let mut db = sql(root);
@@ -402,7 +409,7 @@ fn an_unknown_wait_condition_is_never_dispatched_or_closed() {
         .unwrap();
     db.batch_execute("UPDATE pr_decisions SET delivery='pending'")
         .unwrap();
-    let mut store = Store::open(root).unwrap();
+    let mut store = Store::open(root, &Table).unwrap();
     assert!(store.notices(Host::Codex, None).unwrap().is_empty());
     assert!(store.waits().unwrap().is_empty());
     db.batch_execute("UPDATE pr_waits SET condition='unknown later',last_error=NULL")
@@ -459,7 +466,7 @@ fn signed_issue_numbers_reconcile_and_invalid_records_only_block_their_own_items
          FROM pr_waits WHERE item!='one';",
     ).unwrap();
 
-    let mut store = Store::open(root).unwrap();
+    let mut store = Store::open(root, &Table).unwrap();
     let notices = store.notices(Host::Codex, None).unwrap();
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].item_key().as_str(), "signed");
@@ -517,4 +524,287 @@ fn signed_issue_numbers_reconcile_and_invalid_records_only_block_their_own_items
             .get_result(&mut db)
             .unwrap();
     assert!(cleared);
+}
+
+// Sessions and launches in a version 7 database, the last before launches recorded endings.
+const ENDED: &str = "019a0000-0000-7000-8000-00000000e001";
+const RUNNING: &str = "019a0000-0000-7000-8000-00000000e002";
+const KILLED: &str = "019a0000-0000-7000-8000-00000000e003";
+const ENDED_LAUNCH: &str = "019a0000-0000-7000-8000-00000000f001";
+const RUNNING_LAUNCH: &str = "019a0000-0000-7000-8000-00000000f002";
+const KILLED_LAUNCH: &str = "019a0000-0000-7000-8000-00000000f003";
+
+/// Python's tables, as its own first use creates them.
+const PYTHON: &str = include_str!("../../../src/tjentic/workflows/schema.sql");
+
+/// A version 7 database built from that build's real schema. It holds Python's records, a session
+/// whose launch ended `closed`, one whose launch runs in this test's process, and one whose
+/// launcher was killed before the upgrade, with a tracker link, a worktree claim, a takeover, a
+/// report and a message.
+fn version_7(root: &Path) -> SqliteConnection {
+    use tj_listener::domain::session::Wrapper;
+    fs::create_dir_all(root).unwrap();
+    let mut db = sql(root);
+    db.batch_execute(include_str!("fixtures/schema-v7.sql"))
+        .unwrap();
+    let running = Wrapper::running(std::process::id(), &Table)
+        .unwrap()
+        .unwrap();
+    let started = running
+        .started_at()
+        .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true);
+    let mut gone = Command::new(env!("CARGO_BIN_EXE_tj-listener"))
+        .arg("--help")
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let killed = gone.id();
+    gone.wait().unwrap();
+    db.batch_execute(&format!(
+        "INSERT INTO deliveries(id,thread,directory,prompt,state) VALUES('kept','{THREAD}','/w','review','done');
+         INSERT INTO items(id,name,thread,directory,worktree,git_dir,command,phase,host)
+             VALUES('one','existing','t','/w','/w','/w/.git','[]','assigned','codex');
+         INSERT INTO tracker_references(id,provider,scope,native_id)
+             VALUES(1,'github','github.com/paper/widget','7');
+         INSERT INTO sessions(id,host,native_id,cwd,wrapper_pid,wrapper_started_at,launch_id,
+                              started_at,ended_at,end_reason) VALUES
+             (1,'claude','{ENDED}','/w',1,'2026-11-01T00:00:00Z','{ENDED_LAUNCH}',
+              '2026-11-01T00:00:00Z','2026-11-01T01:00:00Z','closed'),
+             (2,'claude','{RUNNING}','/w',{pid},'{started}','{RUNNING_LAUNCH}',
+              '2026-11-01T00:00:00Z',NULL,NULL),
+             (3,'codex','{KILLED}','/w',{killed},'2026-11-01T00:00:00Z','{KILLED_LAUNCH}',
+              '2026-11-01T00:00:00Z',NULL,NULL);
+         INSERT INTO launches(launch_id,host,cwd,wrapper_pid,wrapper_started_at,created_at,
+                              session,ended_at,end_reason,open) VALUES
+             ('{ENDED_LAUNCH}','claude','/w',1,'2026-11-01T00:00:00Z','2026-11-01T00:00:00Z',
+              1,'2026-11-01T01:00:00Z','closed',0),
+             ('{RUNNING_LAUNCH}','claude','/w',{pid},'{started}','2026-11-01T00:00:00Z',
+              2,NULL,NULL,1),
+             ('{KILLED_LAUNCH}','codex','/w',{killed},'2026-11-01T00:00:00Z',
+              '2026-11-01T00:00:00Z',3,NULL,NULL,1);
+         INSERT INTO session_links VALUES(2,1,'owner','2026-11-01T00:00:00Z');
+         INSERT INTO session_resumes VALUES(2,'{ENDED_LAUNCH}','{RUNNING_LAUNCH}');
+         INSERT INTO worktree_claims VALUES('/w',2,'{RUNNING_LAUNCH}','2026-11-01T00:00:00Z');
+         INSERT INTO reports(recorded_at,tj_version,command,output)
+             VALUES('2026-11-01T00:00:00Z','0.1.0','c','o');
+         INSERT INTO messages(id,host,native_id,body)
+             VALUES('019a0000-0000-7000-8000-00000000d001','claude','{RUNNING}','hello');
+         PRAGMA user_version=7;",
+        pid = running.pid(),
+    ))
+    .unwrap();
+    db
+}
+
+/// Each table's columns, indexes, triggers and views, and each foreign key, as `SQLite` reports
+/// them.
+fn shape(db: &mut SqliteConnection) -> Vec<String> {
+    dsl::sql::<Text>(
+        "SELECT m.name || '.' || p.cid || ' ' || p.name || ' ' || p.type || ' ' || p.\"notnull\"
+                || ' ' || ifnull(p.dflt_value, '-') || ' ' || p.pk
+         FROM sqlite_schema m, pragma_table_xinfo(m.name) p WHERE m.type='table'
+         UNION ALL
+         SELECT m.name || ' -> ' || f.\"table\" || '(' || ifnull(f.\"to\", '') || ') ' || f.\"from\"
+         FROM sqlite_schema m, pragma_foreign_key_list(m.name) f WHERE m.type='table'
+         UNION ALL
+         SELECT type || ' ' || name || ' on ' || tbl_name FROM sqlite_schema
+         WHERE type IN ('index','trigger','view') AND name NOT GLOB 'sqlite_*'
+         ORDER BY 1",
+    )
+    .load(db)
+    .unwrap()
+}
+
+/// The text of each of Python's tables and indexes.
+fn python_schema(db: &mut SqliteConnection) -> Vec<String> {
+    let mut python = SqliteConnection::establish(":memory:").unwrap();
+    python.batch_execute(PYTHON).unwrap();
+    let names: Vec<String> = dsl::sql::<Text>(
+        "SELECT name FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY name",
+    )
+    .load(&mut python)
+    .unwrap();
+    names
+        .iter()
+        .map(|name| {
+            dsl::sql::<Text>("SELECT sql FROM sqlite_schema WHERE name=")
+                .bind::<Text, _>(name)
+                .get_result(db)
+                .unwrap()
+        })
+        .collect()
+}
+
+fn end(root: &Path, launch: &str, ending: &str) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_tj-listener"))
+        .arg("--state")
+        .arg(root)
+        .args(["sessions", "end", "--launch-id", launch, "--reason", ending])
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn a_version_7_database_is_upgraded_in_place_keeping_its_sessions_and_launches() {
+    use tj_listener::{
+        domain::session::{Stop, Tab},
+        sqlite::Store,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut db = version_7(root);
+    let python = python_schema(&mut db);
+    let output = init(root);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(version(&mut db), CURRENT);
+    // Every record stays, apart from the retired claims.
+    assert_eq!(
+        count(
+            &mut db,
+            "SELECT (SELECT count(*) FROM sessions) * 1000 + (SELECT count(*) FROM launches) * 100
+                    + (SELECT count(*) FROM session_links) * 10 + (SELECT count(*) FROM session_resumes)"
+        ),
+        3311
+    );
+    for kept in [
+        "SELECT count(*) FROM deliveries WHERE id='kept'",
+        "SELECT count(*) FROM items WHERE name='existing'",
+        "SELECT count(*) FROM reports",
+        "SELECT count(*) FROM messages WHERE body='hello'",
+    ] {
+        assert_eq!(count(&mut db, kept), 1, "{kept}");
+    }
+    assert_eq!(python_schema(&mut db), python);
+    assert_eq!(
+        count(
+            &mut db,
+            "SELECT count(*) FROM sqlite_schema WHERE name GLOB 'worktree_claims*'"
+        ),
+        0
+    );
+    // An ended session's work is unknown; one still running belongs to the cutover.
+    let work: Vec<String> = dsl::sql::<Text>("SELECT work FROM sessions ORDER BY id")
+        .load(&mut db)
+        .unwrap();
+    assert_eq!(work, ["unknown", "untracked", "untracked"]);
+    assert_eq!(
+        count(
+            &mut db,
+            "SELECT count(*) FROM launches WHERE cutover = (ended_at IS NULL)"
+        ),
+        3
+    );
+    #[cfg(target_os = "linux")]
+    {
+        let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+        let filled: Vec<String> = dsl::sql::<Text>(
+            "SELECT l.launch_id FROM launches l JOIN sessions s ON s.id=l.session
+             WHERE l.wrapper_boot_id IS NOT NULL AND s.wrapper_boot_id=l.wrapper_boot_id
+             AND s.wrapper_start_ticks=l.wrapper_start_ticks AND l.wrapper_boot_id=",
+        )
+        .bind::<Text, _>(boot.trim())
+        .load(&mut db)
+        .unwrap();
+        assert_eq!(filled, [RUNNING_LAUNCH]);
+    }
+    assert_eq!(
+        count(&mut db, "SELECT count(*) FROM pragma_foreign_key_check"),
+        0
+    );
+    let copy_version = version(&mut read_only(&root.join("workflows.sqlite3.v7.bak")));
+    assert_eq!(copy_version, 7);
+    assert_eq!(
+        count(
+            &mut read_only(&root.join("workflows.sqlite3.v7.bak")),
+            "SELECT count(*) FROM worktree_claims"
+        ),
+        1
+    );
+
+    let tab = |launch: &str| {
+        Store::open(root, &Table)
+            .unwrap()
+            .launch(launch.parse().unwrap())
+            .unwrap()
+            .unwrap()
+            .tab(&Table)
+            .unwrap()
+    };
+    assert_eq!(tab(ENDED_LAUNCH), Some(Tab::Unknown));
+    assert_eq!(tab(RUNNING_LAUNCH), Some(Tab::Open));
+    assert_eq!(tab(KILLED_LAUNCH), Some(Tab::Stopped(Stop::Lost)));
+    // Its old launcher ends the running one `closed`, which reads as stopped while open.
+    let ended = end(root, RUNNING_LAUNCH, "closed");
+    assert!(
+        ended.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ended.stderr)
+    );
+    assert_eq!(tab(RUNNING_LAUNCH), Some(Tab::Stopped(Stop::Cutover)));
+    let sessions = Store::open(root, &Table).unwrap().sessions().unwrap();
+    assert_eq!(sessions.len(), 3);
+}
+
+#[test]
+fn an_upgraded_database_has_the_shape_of_a_new_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let upgraded = tmp.path().join("upgraded");
+    let built = tmp.path().join("built");
+    drop(version_7(&upgraded));
+    assert!(init(&upgraded).status.success());
+    assert!(init(&built).status.success());
+    assert_eq!(shape(&mut sql(&upgraded)), shape(&mut sql(&built)));
+}
+
+#[test]
+fn a_failed_upgrade_leaves_version_7_as_it_was() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut db = version_7(root);
+    // A table in the way of one the upgrade creates makes it fail after it changed others.
+    db.batch_execute("CREATE TABLE session_pulls(taken TEXT)")
+        .unwrap();
+    let before = shape(&mut db);
+    assert!(!init(root).status.success());
+    assert_eq!(version(&mut db), 7);
+    assert_eq!(shape(&mut db), before);
+    assert_eq!(count(&mut db, "SELECT count(*) FROM worktree_claims"), 1);
+    assert_eq!(count(&mut db, "SELECT count(*) FROM sessions"), 3);
+    db.batch_execute("DROP TABLE session_pulls").unwrap();
+    assert!(init(root).status.success());
+    assert_eq!(version(&mut db), CURRENT);
+    assert_eq!(count(&mut db, "SELECT count(*) FROM sessions"), 3);
+}
+
+#[test]
+fn concurrent_openers_upgrade_a_version_7_database_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    drop(version_7(root));
+    thread::scope(|scope| {
+        let runs: Vec<_> = (0..8).map(|_| scope.spawn(|| init(root))).collect();
+        for run in runs {
+            let output = run.join().unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    });
+    let mut db = sql(root);
+    assert_eq!(version(&mut db), CURRENT);
+    assert_eq!(count(&mut db, "SELECT count(*) FROM sessions"), 3);
+    assert_eq!(
+        count(&mut db, "SELECT count(*) FROM launches WHERE cutover"),
+        2
+    );
+    assert_eq!(
+        version(&mut read_only(&root.join("workflows.sqlite3.v7.bak"))),
+        7
+    );
 }

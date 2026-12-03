@@ -1,4 +1,5 @@
 use std::{path::Path, process::Command};
+use tj_listener::processes::Table;
 
 use chrono::{DateTime, Utc};
 use diesel::{RunQueryDsl, sql_query};
@@ -57,7 +58,7 @@ fn outside_session() -> Failure {
 fn a_recorded_report_holds_everything_and_is_listed_by_number() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let mut store = Store::open(root).unwrap();
+    let mut store = Store::open(root, &Table).unwrap();
     let empty = report(root);
     assert!(empty.status.success());
     assert_eq!(String::from_utf8(empty.stdout).unwrap(), "No reports.\n");
@@ -67,7 +68,7 @@ fn a_recorded_report_holds_everything_and_is_listed_by_number() {
     assert_eq!((first.get(), second.get()), (1, 2));
 
     // Another connection reads both back whole, in the order they were recorded.
-    let listed = Store::open(root).unwrap().list().unwrap();
+    let listed = Store::open(root, &Table).unwrap().list().unwrap();
     assert_eq!(listed.len(), 2);
     assert_eq!(listed[0].id(), first);
     assert_eq!(listed[0].failure(), &in_session());
@@ -108,7 +109,7 @@ output:
 fn a_damaged_report_is_an_error_naming_its_column_not_a_panic() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let mut store = Store::open(root).unwrap();
+    let mut store = Store::open(root, &Table).unwrap();
     store.record(&in_session()).unwrap();
     sql_query("UPDATE reports SET native_id='not-a-uuid'")
         .execute(&mut sql(root))
@@ -129,7 +130,7 @@ fn a_damaged_report_is_an_error_naming_its_column_not_a_panic() {
 fn a_report_number_below_1_is_an_error_naming_the_row_not_a_panic() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let mut store = Store::open(root).unwrap();
+    let mut store = Store::open(root, &Table).unwrap();
     store.record(&in_session()).unwrap();
     for number in [0, -4] {
         sql_query("UPDATE reports SET id=?")

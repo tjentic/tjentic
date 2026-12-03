@@ -11,6 +11,7 @@ use std::{
     },
     thread,
 };
+use tj_listener::processes::Table;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use diesel::{RunQueryDsl, sql_query};
@@ -221,7 +222,7 @@ fn draft(title: &str, parent: Option<&str>) -> Draft {
 }
 
 fn open(state: &Path) -> Store {
-    Store::open(state).unwrap()
+    Store::open(state, &Table).unwrap()
 }
 
 #[test]
@@ -594,7 +595,7 @@ fn concurrent_callers_of_the_same_request_create_one_item() {
         let state = state.path().to_path_buf();
         thread::spawn(move || {
             service::create(
-                &mut Store::open(&state).unwrap(),
+                &mut Store::open(&state, &Table).unwrap(),
                 &Fake::new(&board),
                 draft("Fix", None),
                 None,

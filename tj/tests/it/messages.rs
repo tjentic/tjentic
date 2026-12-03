@@ -1,4 +1,5 @@
 use std::path::Path;
+use tj_listener::processes::Table;
 
 use diesel::{RunQueryDsl, sql_query, sql_types::Text};
 use newtype_uuid::{GenericUuid, TypedUuid};
@@ -39,7 +40,7 @@ fn message(n: u128, recipient: Handle, body: &str) -> Message {
 
 /// The IDs and bodies of a session's pending messages, read through a new connection.
 fn pending(root: &Path, session: Handle) -> Vec<(TypedUuid<Message>, String)> {
-    Store::open(root)
+    Store::open(root, &Table)
         .unwrap()
         .pending(session)
         .unwrap()
@@ -67,7 +68,7 @@ fn receipts(root: &Path) -> i64 {
 fn a_session_is_given_each_message_until_its_receipt_and_never_after() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let mut store = Store::open(root).unwrap();
+    let mut store = Store::open(root, &Table).unwrap();
     let [other_host, other_thread] = neighbours();
     // Sent out of ID order, so the order returned is the order sent.
     store.send(&message(3, session(), "first")).unwrap();
@@ -109,7 +110,7 @@ fn a_session_is_given_each_message_until_its_receipt_and_never_after() {
 fn a_receipt_names_a_message_sent_to_that_session() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let mut store = Store::open(root).unwrap();
+    let mut store = Store::open(root, &Table).unwrap();
     let [other_host, other_thread] = neighbours();
     store.send(&message(1, other_host, "other host")).unwrap();
     store
@@ -132,11 +133,11 @@ fn a_receipt_names_a_message_sent_to_that_session() {
 fn a_message_sent_twice_is_stored_once_and_other_content_under_its_id_is_a_conflict() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let mut store = Store::open(root).unwrap();
+    let mut store = Store::open(root, &Table).unwrap();
     let [other_host, other_thread] = neighbours();
     let sent = message(1, session(), "Subagent finished.");
     store.send(&sent).unwrap();
-    Store::open(root).unwrap().send(&sent).unwrap();
+    Store::open(root, &Table).unwrap().send(&sent).unwrap();
     assert_eq!(messages(root), 1);
 
     for other in [
@@ -167,7 +168,7 @@ fn a_message_sent_twice_is_stored_once_and_other_content_under_its_id_is_a_confl
 fn the_store_holds_message_and_session_ids_only_as_tj_spells_them() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let mut store = Store::open(root).unwrap();
+    let mut store = Store::open(root, &Table).unwrap();
     store.send(&message(0xbad, session(), "first")).unwrap();
     let canonical = id(0xbad).to_string();
     for spelling in [
@@ -194,7 +195,7 @@ fn the_store_holds_message_and_session_ids_only_as_tj_spells_them() {
 fn a_damaged_message_is_an_error_naming_its_column_not_a_panic() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let mut store = Store::open(root).unwrap();
+    let mut store = Store::open(root, &Table).unwrap();
     store.send(&message(0xbad, session(), "first")).unwrap();
     sql_query("UPDATE messages SET id='zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz'")
         .execute(&mut sql(root))

@@ -88,9 +88,9 @@ impl<'a> From<&'a session::State> for Lifecycle<'a> {
                 closing_requested_at: Some(*requested_at),
                 ..Self::new("closing")
             },
-            session::State::Ended { at, reason } => Self {
+            session::State::Ended { at, ending } => Self {
                 ended_at: Some(*at),
-                end_reason: Some(reason.as_str()),
+                end_reason: Some(ending.as_str()),
                 ..Self::new("ended")
             },
         }
@@ -105,9 +105,9 @@ impl<'a> From<&'a session::LaunchState> for Lifecycle<'a> {
                 closing_requested_at: Some(*requested_at),
                 ..Self::new("closing")
             },
-            session::LaunchState::Ended { at, reason } => Self {
+            session::LaunchState::Ended { at, ending } => Self {
                 ended_at: Some(*at),
-                end_reason: Some(reason.as_str()),
+                end_reason: Some(ending.as_str()),
                 ..Self::new("ended")
             },
         }
@@ -204,25 +204,6 @@ impl<'a> From<&'a session::Launch> for Launch<'a> {
             session: launch.session().map(|s| s.to_string()),
             lifecycle: Lifecycle::from(launch.state()),
             open: launch.state().is_open(),
-        }
-    }
-}
-
-#[derive(Serialize)]
-pub(super) struct Claim<'a> {
-    path: &'a str,
-    session: String,
-    launch_id: Option<String>,
-    claimed_at: DateTime<Utc>,
-}
-
-impl<'a> From<&'a session::Claim> for Claim<'a> {
-    fn from(claim: &'a session::Claim) -> Self {
-        Self {
-            path: claim.path().as_str(),
-            session: claim.owner().session.to_string(),
-            launch_id: claim.owner().launch.map(|id| id.to_string()),
-            claimed_at: claim.claimed_at(),
         }
     }
 }

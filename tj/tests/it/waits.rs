@@ -5,6 +5,7 @@ use diesel::{
     sql_types::{BigInt, Nullable, Text},
 };
 use std::{path::Path, process::Command, sync::Barrier, thread};
+use tj_listener::processes::Table;
 use tj_listener::{
     domain::{
         delivery::Receipt,
@@ -95,7 +96,7 @@ fn simultaneous_recovery_after_offline_merge_records_one_closeout_for_each_host(
         let tree = checkout(root);
         let mut db = sql(root);
         {
-            let mut store = Store::open(root).unwrap();
+            let mut store = Store::open(root, &Table).unwrap();
             sql_query("INSERT INTO items(id,name,thread,directory,worktree,git_dir,command,phase,host) VALUES('widget','widget',?1,?2,?2,?3,'[]','assigned',?4)")
                 .bind::<Text, _>(THREAD)
                 .bind::<Text, _>(tree.root().to_str().unwrap())
@@ -119,7 +120,7 @@ fn simultaneous_recovery_after_offline_merge_records_one_closeout_for_each_host(
         thread::scope(|scope| {
             for _ in 0..2 {
                 scope.spawn(|| {
-                    let mut store = Store::open(root).unwrap();
+                    let mut store = Store::open(root, &Table).unwrap();
                     let mut wait = store.waits().unwrap().remove(0);
                     barrier.wait();
                     for _ in 0..2 {
@@ -165,7 +166,7 @@ fn simultaneous_recovery_after_offline_merge_records_one_closeout_for_each_host(
 fn held_transferred_or_changed_candidates_never_consume_the_original_wait() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let mut store = Store::open(root).unwrap();
+    let mut store = Store::open(root, &Table).unwrap();
     let original = owner(Host::Codex, root, THREAD);
     bind(&mut store, root, &original);
     let mut while_held = store.waits().unwrap().remove(0);
@@ -232,7 +233,7 @@ fn held_transferred_or_changed_candidates_never_consume_the_original_wait() {
             .is_empty()
     );
     drop(store);
-    let mut reopened = Store::open(root).unwrap();
+    let mut reopened = Store::open(root, &Table).unwrap();
     let mut pending = reopened.waits().unwrap().remove(0);
     pending.observe(&links(State::Closed, SHA)).unwrap();
     assert_eq!(pending.events(), []);
@@ -242,13 +243,13 @@ fn held_transferred_or_changed_candidates_never_consume_the_original_wait() {
 fn already_merged_on_first_observation_is_idempotent() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let mut store = Store::open(root).unwrap();
+    let mut store = Store::open(root, &Table).unwrap();
     let session = owner(Host::Codex, root, THREAD);
     let mut wait = bind(&mut store, root, &session);
     wait.observe(&links(merged(), SHA)).unwrap();
     store.save(&mut wait).unwrap();
     drop(store);
-    let mut reopened = Store::open(root).unwrap();
+    let mut reopened = Store::open(root, &Table).unwrap();
     let mut completed = bind(&mut reopened, root, &session);
     assert!(completed.observe(&links(State::Open, SHA)).is_err());
     assert!(reopened.waits().unwrap().is_empty());
@@ -266,7 +267,7 @@ fn already_merged_on_first_observation_is_idempotent() {
 fn a_forge_outage_preserves_the_wait_and_a_successful_read_clears_the_error() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let mut store = Store::open(root).unwrap();
+    let mut store = Store::open(root, &Table).unwrap();
     let mut wait = bind(&mut store, root, &owner(Host::Codex, root, THREAD));
     store.record_error(&wait, "GitHub unavailable").unwrap();
     assert_eq!(store.waits().unwrap().len(), 1);
@@ -284,7 +285,7 @@ fn a_forge_outage_preserves_the_wait_and_a_successful_read_clears_the_error() {
 fn a_failed_closeout_rolls_back_its_receipt_and_retains_the_event_for_retry() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let mut store = Store::open(root).unwrap();
+    let mut store = Store::open(root, &Table).unwrap();
     let mut wait = bind(&mut store, root, &owner(Host::Codex, root, THREAD));
     wait.observe(&links(merged(), SHA)).unwrap();
     let mut db = sql(root);
@@ -311,7 +312,7 @@ fn a_failed_closeout_rolls_back_its_receipt_and_retains_the_event_for_retry() {
 fn a_return_to_an_earlier_revision_does_not_revive_its_superseded_notice() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let mut store = Store::open(root).unwrap();
+    let mut store = Store::open(root, &Table).unwrap();
     let session = owner(Host::Codex, root, THREAD);
     let mut first = bind(&mut store, root, &session);
     first.observe(&links(State::Closed, SHA)).unwrap();
@@ -334,7 +335,7 @@ fn accepted_transfers_allow_closeout_after_all_recipient_work_is_finished() {
     for delegated_action in [false, true] {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        let mut store = Store::open(root).unwrap();
+        let mut store = Store::open(root, &Table).unwrap();
         let mut wait = bind(&mut store, root, &owner(Host::Codex, root, NEXT));
         let mut db = sql(root);
         sql_query("INSERT INTO deliveries(id,thread,directory,prompt) VALUES('work',?1,?2,'recipient assignment')")
@@ -368,7 +369,7 @@ fn only_explicit_registration_accepts_a_replacement_pr_and_fences_stale_replays(
     const REPLACEMENT: &str = "https://github.com/paper/widget/pull/18";
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let mut store = Store::open(root).unwrap();
+    let mut store = Store::open(root, &Table).unwrap();
     let session = owner(Host::Claude, root, THREAD);
     let mut first = bind(&mut store, root, &session);
     first.observe(&pull(REPLACEMENT, State::Open, SHA)).unwrap();
@@ -436,7 +437,7 @@ fn a_replacement_requires_the_existing_issue_and_authorised_owner() {
     const REPLACEMENT: &str = "https://github.com/paper/widget/pull/18";
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let mut store = Store::open(root).unwrap();
+    let mut store = Store::open(root, &Table).unwrap();
     let session = owner(Host::Claude, root, THREAD);
     bind(&mut store, root, &session);
     for other in [

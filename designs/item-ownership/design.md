@@ -7,15 +7,15 @@
 | Requirements | [The requirements](requirements.md). This page links them and doesn't repeat them. |
 | Item | [#265](https://github.com/tjentic/tjentic/issues/265) |
 | Scope | Ownership in the store; the handoff, `create_item`, `watch_pull_request` and `merge` gates; the Codex main thread's sandbox; the delegate tools and how each driver confines a subagent; how each driver keeps a tab's item through compaction; short messages between tabs; the text TJ injects; and the rule text that goes from instruction files and `agent:lanes` |
-| Builds on | The [core design](../core.md), accepted 30 Nov 2026: [lanes and delegation](../core.md#35-lanes-and-delegation), [TJ's tools](../core.md#37-tjs-tools-and-errors) and [permission prompts](../core.md#38-permission-prompts-in-subagents). [O10 and O11](#3-decisions) depart from it, for Tommy's acceptance. |
+| Builds on | The [core design](../core.md), accepted 30 Nov 2026: [lanes and delegation](../core.md#35-lanes-and-delegation), [TJ's tools](../core.md#37-tjs-tools-and-errors) and [permission prompts](../core.md#38-permission-prompts-in-subagents). [O10, O11, O13 and O15](#3-decisions) depart from it, or from the vision's monitor exception, for Tommy's acceptance. |
 | Code read | `main` at `92fefe7`, and agent-standards `main` at `fbcfade`, 3 Dec 2026 |
 
 ### In 30 seconds
 
 - **Nothing moves an item between tabs.** `--successor` is gone. A session can't hand off its own item, and a shell can't take it. A full context is compacted where it is, with the tab's item in the text each client rebuilds afterwards. A closed tab is resumed with `tj recover --resume`.
 - **A tab owns one item, bound once.** Every `create_item` says whether its item is this tab's or separate, and a pull-request wait or merge binds a tab that owns nothing. After that the tab files only separate work, and TJ refuses its wait or merge for any other item.
-- **A subagent writes only in its item's worktree.** It may read anywhere. Its client refuses its writes elsewhere, and it gets none of the tools that create separate work.
-- **Tabs sync by short messages, rarely.** A tab sends another a one-line TJ message, addressed by the item that tab owns, on step 2e's messages. It arrives once, at the recipient's next turn.
+- **A subagent writes only where its item's work needs.** It may read anywhere. A write outside its item's worktree and tool folders waits for a person, and it gets none of the tools that create separate work.
+- **Tabs sync by short messages, rarely.** A tab sends another a one-line TJ message, addressed by the item that tab owns, on step 2e's messages. It arrives at the recipient's next turn.
 - **The rule leaves the text.** The invariant's own wording moves in step 1 into the vision and TJ's refusals. Guidance that TJ doesn't enforce yet stays until the step that enforces it.
 
 ---
@@ -57,7 +57,7 @@ The rules:
   - Why two stages: until step 8, the Python handoff gives a new task's item to its sender while the offer is open, and Python's `tj workflow run`, `tj workflow start --thread` and `tj handoff --to` bind with no check.
   - An index would fail those `INSERT`s with a traceback, because their `ON CONFLICT(worktree,name)` covers only its own index.
   - The plan records the Python gap.
-  - Step 8's index is a schema change too. Its rebuild keeps each session's most recently bound live item and clears the owner of any other, which `tj status` then lists as unowned. The `.vN.bak` copy keeps the old state. The index covers only rows whose `thread` isn't empty.
+  - Step 8's index is a schema change too. Its rebuild keeps each session's most recently bound live item, since that is the tab's current work, and clears the owner of any other, which `tj status` then lists as unowned. The `.vN.bak` copy keeps the old state. The index covers only rows whose `thread` isn't empty.
 - **Bound once, at the first of:**
   - an accepted handoff;
   - a `tj workflow run`;
@@ -108,18 +108,20 @@ A pull request is ITEM's when its closing references include ITEM's issue, or wh
 | --- | --- | --- |
 | `create_item` | `item` is required. `"this-tab"` files the item and binds it. `"separate"` files it unowned. | `"this-tab"` gives ITEM its tracker reference, only while it has none. `"separate"` files it unowned. The result names `tj handoff REFERENCE`. |
 | `watch_pull_request` | Binds the issue's item, if no tab owns it and this tab didn't file it as separate | Allowed for ITEM's issue. While ITEM is untracked, gives ITEM the reference of an issue no tab owns and this tab didn't file as separate. Otherwise refused. |
-| `merge` (core step 3) | Binds the pull request's item, if no tab owns it and this tab didn't file it as separate, then merges as designed | Merges ITEM's pull request. While ITEM is untracked, a pull request that closes no issue a tab owns, or that this tab filed as separate, becomes ITEM's reference. Otherwise refused, naming the handoff. |
+| `merge` (core step 3) | Binds the pull request's item, if no tab owns it and this tab didn't file it as separate, then merges as designed | Merges ITEM's pull request. While ITEM is untracked, a pull request whose head branch is the one checked out in ITEM's worktree becomes ITEM's reference, unless it closes an issue another tab owns or this tab filed as separate. Otherwise refused, naming the handoff. |
 | `delegate` | Starts the subagent in the tab's worktree | Starts it in ITEM's worktree |
 | `tj handoff` | As today | As in 2.2 |
 
 A `"separate"` item gets no workflow row, only a record of the tab that filed it and when.
 - `tj handoff REFERENCE --next ACTION` from the filing tab creates its row and offers it, as a handoff of a named item does today, so the route works before step 8.
 - `tj status` lists each separate item that no tab owns, with its tab and time. That makes "five items in 24 hours, none handed off" visible on one screen, without TJ guessing which ones Tommy wants started.
-- The filing tab can't take it back: its wait, merge or reference for that item is refused. Another tab, such as one Tommy opens for it, may bind it.
+- The filing tab can't take it back: its wait, merge, reference or workflow run for that item is refused. Filing it as separate said it isn't this tab's work, and doing it here is the #260 failure. Another tab, such as one Tommy opens for it, may bind it. The Python `tj workflow start --thread` can still bind it until step 8.
 
 `delegate` doesn't read the task's text. Investigation the tab needs may read another item or repository, as D6's 29 Nov failure requires, so only writes are confined (2.6).
 
-Each gate reaches each client in its own step. Every cell applies to tabs the Rust core starts: Codex tabs `tj-listener codex` opens from step 3, and Claude's screen from step 7. A tab the Python `tj` opens gets only the pull-request wait gate, through `tj-listener register`, until step 8 replaces the Python launcher. Those are tabs from `tj codex`, `tj claude`, a `tj handoff` recipient or `tj recover --resume`. The plan records that gap.
+Each gate reaches each client in its own step:
+- Every cell applies to tabs the Rust core starts: Codex tabs `tj-listener codex` opens from step 3, and Claude's screen from step 7.
+- A tab the Python `tj` opens, from `tj codex`, `tj claude`, a `tj handoff` recipient or `tj recover --resume`, gets only the pull-request wait gate, through `tj-listener register`. Step 8 replaces the Python launcher, and the plan records the gap until then.
 
 | Gate | Codex, from `tj-listener codex` | Claude's own screen |
 | --- | --- | --- |
@@ -133,31 +135,35 @@ Each gate reaches each client in its own step. Every cell applies to tabs the Ru
 
 ### 2.5 The main thread's writes, on Codex
 
-From step 3 ([O3](#3-decisions)), the relay starts each main thread with `thread/start`'s `sandbox: "workspace-write"` and an approval policy of `on-request`. A write outside the roots below then asks Tommy in his own terminal, with the agent's reason. He sees any attempt at separate work and can refuse it, or allow a one-off such as an edit to his own `~/AGENTS.md`. Its first `turn/start` carries the `sandboxPolicy`, which holds for later turns ✔:
+From step 3 ([O3](#3-decisions)), the relay starts each main thread with `thread/start`'s `sandbox: "workspace-write"` an approval policy of `on-request` and `approvalsReviewer: "user"` ([O15](#3-decisions)). Its first `turn/start` carries the `sandboxPolicy`, which holds for later turns ✔.
+
+- A write outside the writable roots fails. The model may then ask to run it unsandboxed, with a reason, which reaches Tommy in his own terminal. He refuses separate work there, or allows a one-off such as an edit to his own `~/AGENTS.md`. Whether the model asks after a failed write is unverified; if it doesn't, the write just fails.
+- `approvalsReviewer: "user"` keeps a configured `auto_review` from deciding. Without it, a thread on the maintainer's machine takes `auto_review` from his `config.toml` ✔.
+
+The writable roots:
 
 | Allowed | Why |
 | --- | --- |
 | Writes to ITEM's worktree, or the launch worktree while the tab owns nothing | The work itself. Not the repository's other worktrees, which hold other items. |
 | Writes to that worktree's Git directories, both `git rev-parse --git-common-dir` and `--git-dir` | A commit writes `index.lock` in the worktree's own Git directory, which for a linked worktree is `.git/worktrees/NAME`. Codex keeps both read-only under every writable root, and naming only the common directory still fails in a linked worktree ✔. |
-| Writes to TJ's state folder and each client's home, `$CODEX_HOME` and `CLAUDE_CONFIG_DIR` | Until step 8, the Python `tj handoff` and `tj workflow run` write the store, and a handoff's recipient launch writes the client's home |
+| Writes to TJ's state folder, and the files that a handoff's preparation writes in each client's home, as step 3's native case names them | Until step 8, the Python `tj handoff` and `tj workflow run` write the store and prepare the recipient's client. The homes themselves aren't roots: a running app-server re-reads `$CODEX_HOME/config.toml` at every `thread/start` ✔, so a writable home would let the agent loosen later threads, change command rules or add hooks. If the preparation can't be named file by file, `tj handoff` from the main thread asks Tommy until step 8. |
 | Writes to the temporary folders, and the toolchain caches the native cases find, by name | A build from a cold cache writes `~/.cache`, `~/.cargo` and the like ✔ |
 | Network access | Fetching, pushing and `gh` need it |
 
-What is given up, none of it wider than Claude's screen in bypass mode today:
-- Codex protects `.git/hooks` and `.git/config` under a writable root, and naming the Git directories removes that protection.
-- A writable client home lets the agent change its client's settings. TJ sets a thread's sandbox when it starts the thread, so the change reaches no thread TJ starts.
+What is given up, no wider than Claude's screen in bypass mode today: Codex protects `.git/hooks` and `.git/config` under a writable root, and naming the Git directories removes that protection.
 
 What it doesn't stop, recorded as gaps in the plan:
-- **A clone into a writable folder.** An agent refused a write to another repository can clone it into a temporary folder, edit it there and push. Step 3 checks whether a thread can load command rules of its own. If it can, `git clone` and `gh repo clone` ask Tommy, as a blocked write does.
+- **A process manager.** With the network on, `systemd-run --user` and `kitten @ launch` run a command outside the sandbox without asking ✔. It is a standing gap, as `gh api` is: TJ confines through each client's sandbox and doesn't work around it.
+- **A clone into a writable folder.** An agent refused a write to another repository can clone it into a temporary folder, edit it there and push. A command rule can make `git clone` ask, but `git -C DIR clone`, `git worktree add`, and `git init` followed by `git fetch` get past a prefix ✔, so this is a standing gap too.
 - **Other items' worktrees inside ITEM's.** When ITEM's worktree is the primary checkout, its `.worktrees/` folder lies inside the root ✔, so other items' linked worktrees are writable. That closes when each item gets a linked worktree of its own ([#179](https://github.com/tjentic/tjentic/issues/179)).
-- **Items filed without the choice.** The main thread's `tj item create` and `gh issue create` skip `create_item`'s `item`. From step 8, when the command is Rust's, `tj item create` inside a session requires `--item this-tab` or `--item separate`. `gh issue create` asks Tommy once thread rules load, as cloning does.
+- **Items filed without the choice.** The main thread's `tj item create` and `gh issue create` skip `create_item`'s `item`. From step 8, when the command is Rust's, `tj item create` inside a session requires `--item this-tab` or `--item separate`. A prefix rule on `gh issue create` catches only that spelling, so `gh` stays a standing gap.
 
-The terminal's own requests may carry settings that would replace TJ's: `turn/start`'s `sandboxPolicy`, `permissions`, `cwd` and `runtimeWorkspaceRoots`, and the `sandbox` of `thread/resume` and `thread/fork`. Workspace-write always makes `cwd` writable, so the relay keeps `cwd` inside ITEM's worktree.
+The terminal's own requests may carry settings that would replace TJ's. The relay replaces each of them on `turn/start`, `thread/resume` and `thread/fork`: `approvalPolicy`, `approvalsReviewer`, `sandboxPolicy` or `sandbox`, `permissions`, `cwd` and `runtimeWorkspaceRoots`. `runtimeWorkspaceRoots` adds writable roots ✔, and workspace-write always makes `cwd` writable, so the relay keeps both inside ITEM's worktree.
 - The relay replaces the terminal's default with TJ's, as it does for collaboration modes.
 - A change Tommy makes with the terminal's permissions command stands for that thread, since only he types there.
 - Whether the terminal sends a policy on every turn is checked in step 3.
 
-A write to another repository asks Tommy, which is the separate-work test TJ can observe. Claude's own screen gets no such confinement until step 9.
+A write to another repository fails or asks Tommy, which is the separate-work test TJ can observe. Claude's own screen gets no such confinement until step 9.
 
 ### 2.6 Subagents
 
@@ -166,12 +172,14 @@ A TJ subagent is started by `delegate`: on Codex in core step 5, on Claude in co
 | | Codex | Claude, headless |
 | --- | --- | --- |
 | Where it runs | `thread/start` with `cwd` at ITEM's worktree | `claude -p` started in ITEM's worktree |
-| Writes | The sandbox of 2.5 with approval `never`, since a subagent's prompt would reach TJ, which never answers "allow". Its roots are ITEM's worktree, its Git directories, the temporary folders and the caches. TJ's state folder and the client homes aren't roots, because the commands that write them are withheld. | Undecided ([O10](#3-decisions)) |
+| Writes | The sandbox of 2.5, with its parent's `on-request` and `approvalsReviewer: "user"`, as the core's permission prompts say. Its roots are ITEM's worktree, its Git directories, the temporary folders and the caches, but not TJ's state folder, since the commands that write it are withheld. | Undecided ([O10](#3-decisions)) |
 | TJ's tools | All but `delegate` and its companions, `create_item`, `watch_pull_request`, `merge` and `message_tab` | The same |
 | `report` | Returns the problem to the parent in its result, rather than offering an issue | The same |
 | Commands | Codex's command rules can forbid a prefix: `prefix_rule(pattern = ["gh", "pr", "create"], decision = "forbidden")` gives `forbidden` ✔. Step 5 checks whether a thread can load rules of its own rather than the machine-wide `$CODEX_HOME/rules`, or the plan records the gap. | `--disallowedTools` for `Bash(gh issue create*)`, `Bash(gh issue new*)`, `Bash(gh pr create*)`, `Bash(gh pr new*)`, `Bash(az boards work-item create*)`, `Bash(tj handoff*)`, `Bash(tj item create*)`, `Bash(tj workflow run*)`, `Bash(tj workflow start*)`, `Bash(claude *)` and `Bash(codex *)` |
 
-The same commands are withheld in both clients. A subagent's refused write is a denial TJ makes without a person, which the core's [permission prompts](../core.md#38-permission-prompts-in-subagents) rule rejects, because a subagent then quietly works around it. Here the refusal is the point: the denial names the handoff, and the subagent's result reports it to its parent ([O10](#3-decisions)). Step 6's check of compound commands, such as `cd x && gh pr create`, covers them.
+The same commands are withheld in both clients. Step 6's check of compound commands, such as `cd x && gh pr create`, covers them.
+
+A subagent's write outside its roots becomes a prompt that waits for a person, as the core's [permission prompts](../core.md#38-permission-prompts-in-subagents) say. TJ never answers it. The person refuses separate work there and hands it off.
 
 Every delegate result, `list_agents` row, `tj status` row and `tj open` title reads "part of ITEM", beside the lane.
 
@@ -196,7 +204,7 @@ Tabs work independently. When one needs another to know something, such as "I'm 
 
 - **Addressing.** The item is named by its tracker reference, or by its name and worktree while it is untracked. A name that matches items in several worktrees is refused, listing them. TJ finds the item's owner. It refuses when no tab owns the item, naming the tracker item instead, and when the item is the sender's own.
 - **Storing.** The call carries a `request_id`, which becomes the message's ID. TJ sends it through step 2e's `Messages` to the owner's session, so a retry stores one message. The body reads "From the tab that owns SENDER-ITEM: TEXT", or "From a tab in WORKTREE: TEXT" when the sender owns nothing, and each pull request or issue in it is a full link.
-- **Delivery.** The recipient's driver submits its pending messages at its next turn and records each receipt. Delivery is at least once, as for every message TJ sends, so a crash between submitting and recording can repeat one, and a recorded receipt keeps it from coming back after a resume. A closed tab gets its messages when it resumes. Codex receives them as input before its next turn. Claude's screen receives them through the monitor that brings review notices today, if Tommy accepts that departure ([O13](#3-decisions)).
+- **Delivery.** The recipient's driver submits its pending messages at its next turn and records each receipt. Delivery is at least once, as for every message TJ sends, so a crash between submitting and recording can repeat one, and a recorded receipt keeps it from coming back after a resume. A closed tab gets its messages when it resumes: from step 3 when `tj-listener codex` resumes it, and from step 8 through `tj recover --resume`. Codex receives them as input before its next turn. Claude's screen receives them through the monitor that brings review notices today, if Tommy accepts that departure ([O13](#3-decisions)).
 - **Short and rare.** The text is one line of at most 200 characters ([O12](#3-decisions)). A longer one is refused, naming a handoff for new work and the tracker item for a record. TJ shows each message in both tabs' `tj status`, so a pair of tabs that talk often is visible.
 - **Not from subagents.** A subagent reports to its parent only, so `message_tab` is withheld from it (2.6).
 - **One route.** Each client's own cross-session messaging stays until `message_tab` reaches that client, then is withheld, as native subagents are.
@@ -208,7 +216,7 @@ Tabs work independently. When one needs another to know something, such as "I'm 
 
 ### 2.9 The text that goes
 
-The invariant's own wording goes in step 1, because Tommy's decision O5 puts it only in the vision and TJ's refusals. A sentence that guides an agent where TJ doesn't refuse yet stays until the step that refuses, so an agent is never left with neither the text nor the refusal. The plan records each as a gap. Keeping the two `agent:lanes` sentences below until then is a transition that needs Tommy's acceptance ([O5](#3-decisions)).
+The invariant's own wording goes in step 1, because Tommy's decision O5 puts it only in the vision and TJ's refusals. A sentence that guides an agent where TJ doesn't refuse yet stays until the step that refuses, so an agent is never left with neither the text nor the refusal. The plan records each as a gap. Keeping the two `agent:lanes` sentences below until then needs Tommy's acceptance ([O14](#3-decisions)).
 
 | Text | Where | Goes in |
 | --- | --- | --- |
@@ -234,15 +242,17 @@ A tool's own description, such as `delegate`'s "part of the item this tab owns",
 | O2 | When a tab gets its item | Decided: by Tommy for `create_item`, 3 Dec 2026; by this design for the other calls | Bound once, at the first binding call (2.1) | Every tab owns an item from launch: a tab started for a quick question would need a name for its work before it had any |
 | O3 | Confining a tab's main thread | Decided, Tommy, 3 Dec 2026 | Codex from step 3, network on (2.5); Claude's screen a recorded gap until step 9 | Confining Claude's screen now needs a permission mode other than bypass, which Tommy uses |
 | O4 | Native subagents before TJ's `delegate` ships | Decided, Tommy, 3 Dec 2026 | Kept, with the gap recorded | Disabling them now: no subagents at all on Claude until step 7 |
-| O5 | Where the invariant is written | Decided, Tommy, 3 Dec 2026 | One principle row in the vision, and TJ's refusals | Any `AGENTS.md` or skill text stating it: an instruction an agent has to remember. Two `agent:lanes` sentences still stay until the step that enforces them (2.9), which needs his acceptance; removing them now leaves agents with neither text nor refusal. |
+| O5 | Where the invariant is written | Decided, Tommy, 3 Dec 2026 | One principle row in the vision, and TJ's refusals | Any `AGENTS.md` or skill text stating it: an instruction an agent has to remember |
 | O6 | Reading context use | Decided, this design | TJ reads none | Reading it to show in `tj status`: no decision depends on it yet |
 | O7 | Releasing an orphaned item | Undecided ([open question](requirements.md#9-open-questions)) | Recommended: answer it with `tj approve`'s question of how TJ knows its caller is a person | A typed confirmation at a terminal: an agent gets one with `script` or a pseudo-terminal. A plain command: any agent's shell could run it. |
 | O8 | A new task's item before acceptance | Decided, this design | No owner, from step 8; the transfer records the sender | The sender owns it, as today: a second item in the sender's tab |
 | O9 | What `create_item` asks | Decided, this design | A required `item` of `"this-tab"` or `"separate"`, from every tab. `"this-tab"` is how `create_item` binds, as Tommy decided. | Binding a tab that owns nothing without asking: a coordinating tab, or one that files a gap it noticed, would own that item and couldn't hand it off. Asking whether it's "part of" the item (#260): an item with its own reference is separate by the invariant. |
-| O10 | Confining a Claude subagent's writes | Undecided (owner: step 6's design; Tommy accepts the departure) | Recommended: start TJ's Claude subagents in `acceptEdits`, with an allow rule for `Bash` and Claude's sandbox confining its writes to the same roots as a Codex subagent's (2.6). The client itself then accepts work inside the worktree, and only a write outside reaches `can_use_tool`, which TJ denies. This departs from the core's [permission prompts](../core.md#38-permission-prompts-in-subagents) in two ways: a subagent starts in its parent's mode there, and TJ never denies on its own there. If step 6 finds that work inside the worktree would reach TJ, record the gap instead. | Denying in `can_use_tool` under the parent's bypass mode: `Edit` and `Write` never reach it. Another mode with no allow rules: every command would reach TJ, which never answers "allow". Step 6 also checks that `Bash`'s `dangerouslyDisableSandbox` reaches `can_use_tool` or is switched off. |
-| O11 | Codex's native subagents between steps 3 and 5 | Follows from O4 (Tommy, 3 Dec 2026); the departure from core step 3 needs his acceptance | Kept on until step 5, which moves `--disable multi_agent` and the "No stray spawning" case from core step 3 to step 5. | Turning them off at step 3, as the core design says: Codex tabs have no subagents for two steps |
+| O10 | Confining a Claude subagent's writes | Undecided (owner: step 6's design; Tommy accepts the departure) | Recommended: start TJ's Claude subagents in `acceptEdits`, with an allow rule for `Bash` and Claude's sandbox confining its writes to the same roots as a Codex subagent's (2.6). The client itself then accepts work inside the worktree, and only a write outside reaches `can_use_tool`, where it waits for a person as the core's rule says. This departs from the core's [permission prompts](../core.md#38-permission-prompts-in-subagents) rule that a subagent starts in its parent's permission mode. If step 6 finds that work inside the worktree would reach TJ, record the gap instead. | Denying in `can_use_tool` under the parent's bypass mode: `Edit` and `Write` never reach it. Another mode with no allow rules: every command would reach TJ, which never answers "allow". Step 6 also checks that `Bash`'s `dangerouslyDisableSandbox` reaches `can_use_tool` or is switched off. |
+| O11 | Codex's native subagents between steps 3 and 5 | Undecided (owner: Tommy) | Recommended, following O4: keep them on until step 5, which moves `--disable multi_agent` and the "No stray spawning" case from core step 3 to step 5. | Turning them off at step 3, as the core design says: Codex tabs have no subagents for two steps |
 | O12 | How TJ keeps tab messages short and rare | Decided, this design | One line of at most 200 characters, shown in both tabs' `tj status` | A count limit per tab: any number is arbitrary and would block a "merged" message when it matters. No limit: tabs would hold a conversation, which is one tab's work split in two. |
 | O13 | Tab messages on Claude's screen before step 9 | Undecided (owner: Tommy) | Recommended: deliver them through the notice monitor. The vision's exception and core D4 allow that monitor for notices only, and a tab message's text is an agent's, even as one line prefixed with its sender, so this departs from that exception. | Waiting for step 9's view: Claude tabs couldn't hear "I'm done with this PR" for six steps |
+| O14 | The two `agent:lanes` sentences TJ doesn't enforce yet (2.9) | Undecided (owner: Tommy) | Recommended: keep each until the step that enforces it, so an agent is never left with neither the text nor a refusal | Removing them now, as O5 reads: until core step 7 nothing would tell an agent where separate work goes |
+| O15 | TJ's approval settings for the threads it starts | Undecided (owner: Tommy) | Recommended: `on-request` with `approvalsReviewer: "user"` on every thread TJ starts, resumes or forks, overriding the `never` and `auto_review` in Tommy's own `config.toml` | Keeping his settings: `never` hides an attempt at separate work, and `auto_review` lets a model approve on his behalf, which the vision rules out |
 
 ---
 
@@ -255,7 +265,7 @@ A tool's own description, such as `delegate`'s "part of the item this tab owns",
 | The sandbox refuses a legitimate write: a commit, TJ's store or a cache | 2.5 names each folder. Native cases run a commit from a linked worktree, a `tj handoff` from the main thread, and a cold-cache `cargo build` and `uv sync` in the sandbox. A folder they need is added by name. |
 | An offer an older build saved still moves an item when its recipient accepts it | Its sender can't rerun it (2.2). None was outstanding on the maintainer's machine, TJ's only installation, when step 1 was built on 3 Dec 2026. |
 | Tabs the Python `tj` opens miss the Rust gates until step 8 | Only the pull-request wait gate reaches them, through `tj-listener register`. The plan records the rest, and step 8 closes it. |
-| An agent clones another repository into a temporary folder and works there | It can't be refused by roots alone. `git clone` and `gh repo clone` ask Tommy once a thread loads its own command rules (2.5); until then the plan records the gap. |
+| An agent works on another repository through a clone in a temporary folder, or through a process manager outside the sandbox | A standing gap, recorded in the plan, as `gh api` is: TJ confines through the clients' sandboxes and doesn't work around them (2.5) |
 | Running sessions keep the old hint, which names `--successor`, until they restart | The flag is refused as unknown, and the next attempt meets the ownership refusal, which says what to do |
 | An item whose session can't be resumed is stuck. Step 1 removed the shell's `--successor`, the only route. | O7, with `tj approve`. Until then the plan records the gap beside #179. |
 | A tab files a gap with `"separate"`, and nobody starts it | `tj status` lists it with the tab and time. The trigger that starts it is #105's (D6). |
@@ -276,8 +286,8 @@ A tool's own description, such as `delegate`'s "part of the item this tab owns",
 | `tj handoff ITEM --successor` exits with `unrecognized arguments: --successor` and writes nothing | 2 | 1 (built) | Python, `test_cli.py` |
 | An older build's saved offer of an item its sender owns isn't rerun | 2 | 1 (built) | Python unit |
 | After `/compact`, `thread/compact/start` and a forced automatic compaction, the first request carries the conventions and "This tab owns ITEM" once | 3 | 3 Codex, 9 Claude | Native |
-| A Codex main thread's write to another repository asks Tommy and changes nothing when he refuses. Its commit from a linked worktree, `tj handoff`, and cold-cache `cargo build` and `uv sync` succeed. | 4 | 3 | Native |
-| A subagent reads a file in another worktree and in another repository; its client refuses its edits to both, leaving them unchanged; its commit and a cold-cache build in ITEM's worktree succeed | 5 | 5, 7 | Native |
+| With `auto_review` in the home configuration, a Codex main thread's write to another repository fails, or asks Tommy and changes nothing when he refuses; no model decides it. Its commit from a linked worktree, `tj handoff`, and cold-cache `cargo build` and `uv sync` succeed. | 4 | 3 | Native |
+| A subagent reads a file in another worktree and in another repository; its edits to both wait for a person and change nothing when refused; its commit and a cold-cache build in ITEM's worktree succeed | 5 | 5, 7 | Native |
 | A tab whose item is untracked merges its own pull request that closes no issue, which becomes ITEM's reference | 9 | 3 | Integration against a fake `gh` |
 | A subagent's tool list has none of `create_item`, `watch_pull_request`, `merge` or the delegate tools, and its withheld commands are refused, alone and after `cd x &&` | 6 | 5, 7 | Native |
 | `create_item` with `"separate"` files the item unowned. This tab's wait, merge and reference for it are refused, whether it owns nothing or an untracked item; `tj status` lists it; `tj handoff REFERENCE` from this tab offers it; another tab may bind it. | 7 | 3 Codex, 7 Claude | Integration, then native |
@@ -288,7 +298,7 @@ A tool's own description, such as `delegate`'s "part of the item this tab owns",
 | In a disposable repository with no instruction files and only TJ's required plugins, the native cases above pass in tabs the Rust core starts, and their first request carries no delegation policy | 11 | 3, 5, 7; every tab from 8 | Native |
 | Each subagent's receipt, `list_agents` row, `tj status` row and `tj open` title reads "part of ITEM" | 12 | 5, 7 | Native |
 | The 3 Dec case (#260): five `"separate"` items filed in one Claude tab show in `tj status` with their tab and time | 7 | 7 | Native |
-| A tab's `message_tab` to the tab owning another item reaches it at its next turn, with the sender's item and a full link; a resumed closed tab gets it then; a two-line or 201-character text is refused | 13 | 3 Codex; 3 and 7 Claude | Unit for the text, integration for storing, native for delivery |
+| A tab's `message_tab` to the tab owning another item reaches it at its next turn, with the sender's item and a full link; a resumed closed tab gets it then; a two-line or 201-character text is refused | 13 | Codex 3, and 8 for a tab `tj recover` resumes; Claude 3 if O13 is taken, otherwise 9, and 7 for sending | Unit for the text, integration for storing, native for delivery |
 | A subagent has no `message_tab` | 13 | 5, 7 | Native |
 | The native cases of steps 3, 5 and 7, on Windows | 4, 5 | 3, 5, 7 | Native, Windows |
 
@@ -309,7 +319,7 @@ The schema change in step 3 replaces the database once, after copying it beside 
 | 1 | The Python `tj`: `--successor` removed, a rerun limited to a new task's offer, and the refusals and hints rewritten. Also the vision row, and `AGENTS.md`, `docs/workflows/README.md`, the plan and the native recovery check updated. | In review, [#269](https://github.com/tjentic/tjentic/pull/269) |
 | 1, agent-standards | `agent:lanes` loses the successor and "item stays" sentences | In review, [agent-standards#34](https://github.com/tjentic/agent-standards/pull/34) |
 | Core 3 | Codex: the one-item check, `create_item`'s `item`, separate-item records, the wait and merge gates, the item in developer instructions, the main thread's sandbox, `tj status`' list of separate items, and `message_tab`. Claude: the check on pull-request waits, and receiving tab messages if O13 is taken. `docs/sessions/README.md` loses "One session can work on several items". | Waits for core step 3 |
-| Core 5 | Codex `delegate`'s confinement, withheld tools and "part of ITEM"; native subagents off (O11) | Waits for that step and #105's design |
+| Core 5 | Codex `delegate`'s confinement, withheld tools and "part of ITEM"; native subagents off, if O11 is taken | Waits for that step and #105's design |
 | Core 6 | Claude headless: the item in `appendSystemPrompt`, O10's write confinement and the `Bash` sandbox check | Waits for core step 6 |
 | Core 7 | Claude's screen and Claude delegation: `create_item`'s `item`, the merge gate, the item at launch, subagent confinement and sending tab messages | Waits for core step 7 |
 | Core 8 | Handoff in Rust, so every tab gets every gate: the one-item index, O8, reference matching for the Python routes' replacements, the caller found by process, `--from` removed and the hint replaced by the tool's schema; release once O7 is answered | Waits for core step 8 |
@@ -328,7 +338,7 @@ The acceptance cases for steps 3 to 9 wait in the [plan](../../plans/migration/P
 | Distribution, modules, public API | Unchanged: `tjentic`'s `cli`, `workflows.handoff`, `workflows.ownership`, `workflows.runner` and `sessions.claude`/`codex`. No new module or export. |
 | Entry point and I/O | Unchanged; argparse drops one option |
 | Dependency direction | Unchanged |
-| Records, enums, dispatch, behaviour owner | Unchanged. `refuse_owned_work` loses a branch, and `offered_by` counts only a new task's offer. The `_OWNED` query loses a clause that only a successor offer could reach; an older build's offers are in [what could go wrong](#4-what-could-go-wrong). |
+| Records, enums, dispatch, behaviour owner | Unchanged. `refuse_owned_work` loses a branch, and `offered_by` counts only a new task's offer. The `_OWNED` query is unchanged, so an accepted task stays owned when an older build's later offer of it was cancelled. An older build's open offers are in [what could go wrong](#4-what-could-go-wrong). |
 | Adapters, protocols | Not applicable |
 | Exceptions, absence, reporting | `TjenticError`, as today, with new texts only |
 | Packages | None needed |
@@ -352,10 +362,10 @@ Each step's building agent writes the detailed answers into the core design's [c
 | State | An item's owner goes from none to a session once, by a binding call, follows the tab to its new main thread (2.1), and goes back to none only by closeout or release. Each transition is a method returning a result. |
 | Behaviour | `Ownership` has one method per gate in 2.4, `create`, `watch`, `merge` and `delegate`, each returning its own result, and `follow` for a new main thread. There are no free functions. |
 | Events | Binding returns the new ownership. The tool handler passes it to the Codex driver, which resumes the thread with the new developer instructions (2.3). Release raises nothing a module reacts to, beyond the store's `pr_owner_changed` trigger. |
-| Ports | `ownership::ports::Bindings`, the store as a boundary, since the core gives each area one port: bind, follow, release and the separate items. `sqlite` implements it. No port exists only for a mock. |
+| Ports | `ownership::ports::Bindings`, the store as a boundary, since the core gives each area one port: bind, follow, release and the separate items. `follow` re-addresses the item's pending messages in the same transaction, a write 2e's `Messages` port lacks, so `Bindings` owns it. `sqlite` implements it. No port exists only for a mock. |
 | Wire and row types | `create_item`'s `item` argument converts to `Relation` at the tool edge. Rows stay in `sqlite`. |
-| Storage | Diesel and SQLite, as selected. The one-item check runs in the binding's transaction. From step 8 the index is the final check, and its unique violation maps to "already owns", not to a storage error. Separate items get a table with the filing session and time. The schema change is a new baseline version. |
-| Error enums | `sqlite::BindError`, the registration error, gains `AlreadyOwns { item }`. `domain::session::BindError`, about launches, is unchanged. Each other gate in 2.4 gets its own enum in `domain::ownership`, with variants for another item's pull request and for a second `"this-tab"`. Each names the item and the route to take. Release's enum waits for O7. `message_tab` has `MessageTabError { Ambiguous, NoOwner, OwnItem, Lookup(ReadError), Note(NoteError), Send(SendError) }`, with 2e's `SendError` as its source. |
+| Storage | Diesel and SQLite, as selected. The one-item check runs in the binding's transaction. From step 8 the index is the final check, and its unique violation maps to "already owns", not to a storage error. Separate items get a table with the filing session and time, and untracked items' tracker references get a table beside `items` (2.1). The schema change is a new baseline version. |
+| Error enums | `sqlite::BindError`, the registration error, gains `AlreadyOwns { item }`. `domain::session::BindError`, about launches, is unchanged. Each other gate in 2.4 gets its own enum in `domain::ownership`, with variants for another item's pull request, a second `"this-tab"` and an item this tab filed as separate (`FiledAsSeparate { item }`). `follow` has its own `FollowError`. Each names the item and the route to take. Release's enum waits for O7. `message_tab` has `MessageTabError { Ambiguous { matches }, NoOwner { item }, OwnItem, Lookup(BindingsError), Note(NoteError), Send(SendError) }`, with the `Bindings` port's error and 2e's `SendError` as sources. |
 | Panics | None: every refusal is a result |
 | Crates compared | No general-purpose need until step 8: the sandbox and permission options are the clients' own, and the store is the existing Diesel adapter |
 | Tests | As in [the tests](#5-the-tests): store cases against real SQLite in `tests/it`, gates as unit tests beside `ownership`, and the rest native |
@@ -368,7 +378,9 @@ Each step's building agent writes the detailed answers into the core design's [c
 - [ ] **O7, releasing an orphaned item** (owner: Tommy), as in the [requirements](requirements.md#9-open-questions)
 - [ ] **O10, confining a Claude subagent's writes** (owner: step 6's design, with Tommy accepting the departure from the core design)
 - [ ] **O13, tab messages on Claude's screen before step 9** (owner: Tommy)
-- [ ] **The O5 transition and the O11 departure** (owner: Tommy): keeping two `agent:lanes` sentences until the steps that enforce them, and moving Codex's `--disable multi_agent` to step 5
+- [ ] **O11, Codex's native subagents between steps 3 and 5** (owner: Tommy)
+- [ ] **O14, the two `agent:lanes` sentences TJ doesn't enforce yet** (owner: Tommy)
+- [ ] **O15, TJ's approval settings for the threads it starts** (owner: Tommy)
 
 ---
 
@@ -385,12 +397,14 @@ Proposed 3 Dec 2026.
 | 3 Dec 2026 | Changed after the independent review:<ul><li>The one-item rule is a check in the Rust binding until step 8, so it doesn't break the Python handoff.</li><li>The Codex sandbox names its real fields and every folder a commit, a handoff and a build need.</li><li>`delegate` confines writes and no longer reads the task's text.</li><li>`create_item` always asks whether its item is this tab's or separate.</li><li>Each gate has a step per client.</li><li>Claude subagent writes are undecided (O10), and so are Codex's native subagents (O11).</li><li>Release waits for `tj approve`'s answer.</li><li>Ownership follows a tab's main thread.</li><li>A pull request is ITEM's by its closing references.</li><li>The Rust checklist is corrected, and the Windows and shared-worktree gaps are added.</li></ul> |
 | 3 Dec 2026 | Messages between tabs (2.8, O12), from Tommy's requirement relayed by the coordinating tab |
 | 3 Dec 2026 | Changed after the second independent review:<ul><li>The gates are scoped to tabs the Rust core starts; Python-opened tabs wait for step 8.</li><li>The filing tab can't take back its own separate item.</li><li>The main thread asks Tommy on a blocked write (`on-request`), and its Git directories and client homes are named.</li><li>The clone, nested-worktree and unchosen-filing gaps are recorded.</li><li>A move on `/new` rebinds waits and messages.</li><li>An untracked item can merge its own pull request.</li><li>O11 follows from O4, and tab messages on Claude's screen become O13.</li><li>The Rust checklist gives a port, per-gate methods and the item ID's spelling.</li></ul> |
+| 3 Dec 2026 | Changed after the third independent review:<ul><li>TJ's threads pass `approvalsReviewer: "user"`, so no configured `auto_review` model decides (O15).</li><li>The relay replaces every approval and sandbox field.</li><li>The client homes aren't writable roots.</li><li>A subagent's blocked write waits for a person, as the core says, instead of being denied.</li><li>An untracked item adopts only the pull request from its own branch.</li><li>The process-manager and clone routes are standing gaps.</li><li>The O5 transition is its own decision (O14), and O11 is undecided.</li></ul> |
 
 </details>
 
 Not verified when written:
 - Claude's `acceptEdits` behaviour and whether its sandbox confines `Bash` writes (O10).
 - Whether the Codex terminal sends a sandbox policy on every turn, and whether a Codex thread can load command rules of its own.
+- Whether a Codex model asks to run a write unsandboxed after the sandbox blocks it.
 - Whether Claude's compaction summary keeps the item.
 - Both sandboxes on Windows.
 

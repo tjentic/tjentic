@@ -25,6 +25,7 @@ from tjentic.sessions.codex import (
     TerminalLaunch,
     receipt,
 )
+from tjentic.sessions.lease import Lease
 from tjentic.watch.native import Watch
 
 
@@ -275,3 +276,14 @@ def test_launch_options_read_no_selection_in_an_untrusted_folder(
     )
     (stale_branch / ".codex/config.toml").write_text("not [valid", encoding="utf-8")
     assert launch_options(stale_branch, environment) == []
+
+
+def test_a_launch_binds_one_session_once(tmp_path: Path) -> None:
+    watch = MagicMock()
+    held = Lease("launch", tmp_path)
+
+    held.bind(watch, UUID(int=1))
+    held.bind(watch, UUID(int=2))
+
+    watch.call.assert_called_once()
+    assert str(UUID(int=1)) in watch.call.call_args.args

@@ -1,9 +1,11 @@
 import argparse
 import json
 import os
+import signal
 import sqlite3
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -15,6 +17,8 @@ from fake_install import Rig, posix
 from tjentic import standards
 from tjentic.cli import main
 from tjentic.hosts.codex.plugins import launch_options
+from tjentic.sessions import codex
+from tjentic.watch.native import Watch
 from tjentic.workflows import runner
 from tjentic.workflows.runner import bind_worktree
 from tjentic.workflows.store import database
@@ -199,7 +203,7 @@ def test_recover_resumes_through_the_managed_terminal_in_the_recorded_directory(
     assert ended == [(1, session_id, str(recorded))]
 
 
-def launches(private: Path) -> list[tuple[str | None, str]]:
+def launches(private: Path) -> list[tuple[str | None, str | None]]:
     with sqlite3.connect(workflow_state(private) / "workflows.sqlite3") as db:
         return db.execute(
             "SELECT s.native_id, l.end_reason FROM launches l"
@@ -278,6 +282,101 @@ def test_new_codex_terminal_records_only_the_thread_it_created(
     assert marker == f"TJ managed launch {launch}"
     expected = sessions[expected_index] if expected_index is not None else None
     assert launches(private_state) == [(expected, "quit")]
+
+
+def running_codex_scenario(
+    tmp_path: Path, project: Path, session_id: str, **timing: float
+) -> Path:
+    """A new launch whose one thread's rollout appears `delay` seconds into the run."""
+    row = {
+        **thread(session_id, project),
+        "createdAt": 4_102_444_800,
+        "path": str(tmp_path / session_id),
+    }
+    scenario = tmp_path / "running.json"
+    scenario.write_text(
+        json.dumps(
+            {
+                "created_pages": [[row]],
+                "rollouts": {str(tmp_path / session_id): ["developer"]},
+                **timing,
+            }
+        ),
+        encoding="utf-8",
+    )
+    return scenario
+
+
+def project_folder(tmp_path: Path) -> Path:
+    project = tmp_path / "project"
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
+    return project
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM is POSIX's")
+def test_new_codex_thread_is_bound_while_codex_runs(
+    session_id: str, tmp_path: Path, private_state: Path
+) -> None:
+    project = project_folder(tmp_path)
+    scenario = running_codex_scenario(
+        tmp_path, project, session_id, delay=0.5, linger=60
+    )
+    launcher = (
+        "import sys; import tjentic.sessions.codex as codex; "
+        "from tjentic.cli import main; codex._BIND_INTERVAL = 0.1; "
+        "sys.exit(main(['codex'], codex_command=[sys.executable, *sys.argv[1:]]))"
+    )
+    with subprocess.Popen(
+        [sys.executable, "-c", launcher, str(FAKE), str(scenario)], cwd=project
+    ) as process:
+        try:
+            deadline = time.monotonic() + 20
+            while True:
+                try:
+                    if launches(private_state) == [(session_id, None)]:
+                        break
+                except sqlite3.OperationalError:
+                    # The launcher hasn't created the database yet.
+                    pass
+                assert time.monotonic() < deadline, "the thread was never bound"
+                time.sleep(0.05)
+            process.send_signal(signal.SIGTERM)
+            process.wait(timeout=20)
+        finally:
+            process.kill()
+    assert launches(private_state) == [(session_id, "terminated")]
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.parametrize(
+    "timing", [{"linger": 1.5}, {}], ids=["bound-while-running", "bound-after-exit"]
+)
+def test_new_codex_thread_is_bound_once(
+    timing: dict[str, float],
+    session_id: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    private_state: Path,
+) -> None:
+    project = project_folder(tmp_path)
+    scenario = running_codex_scenario(tmp_path, project, session_id, **timing)
+    monkeypatch.setattr(codex, "_BIND_INTERVAL", 0.1 if timing else 60)
+    binds: list[tuple[str, ...]] = []
+    call = Watch.call
+
+    def spy(self: Watch, *args: str, **options: bool) -> str:
+        if args[:2] == ("sessions", "bind"):
+            binds.append(args)
+        return call(self, *args, **options)
+
+    monkeypatch.setattr(Watch, "call", spy)
+    monkeypatch.chdir(project)
+    assert (
+        main(["codex"], codex_command=[sys.executable, str(FAKE), str(scenario)]) == 0
+    )
+    assert len(binds) == 1
+    assert launches(private_state) == [(session_id, "quit")]
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])

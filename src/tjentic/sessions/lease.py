@@ -216,13 +216,15 @@ class Lease:
     """A recorded TJ terminal: where its host starts and what TJ last saw of it.
 
     The terminal marks `started` once its native process exists, and keeps `status`, the
-    host's exit status, when the host exited on its own.
+    host's exit status, when the host exited on its own. `bound` says the store has the
+    native session this launch started.
     """
 
     launch: str
     directory: Path
     started: bool = False
     status: int | None = None
+    bound: bool = False
 
     @contextmanager
     def terminal(
@@ -267,7 +269,12 @@ class Lease:
         return Ending.QUIT if self.status == 0 else Ending.CRASHED
 
     def bind(self, watch: Watch, session: UUID) -> None:
-        """Record the native session this terminal started, once its host named it."""
+        """Record the native session this terminal started, once its host named it.
+
+        A launch started one session, so a second call changes nothing.
+        """
+        if self.bound:
+            return
         watch.call(
             "sessions",
             "bind",
@@ -277,6 +284,7 @@ class Lease:
             str(session),
             capture=True,
         )
+        self.bound = True
 
 
 type _Handler = Callable[[int, FrameType | None], object] | int | signal.Handlers | None

@@ -1,8 +1,12 @@
-"""A local Codex process double for history pages and native resume arguments."""
+"""A local Codex process double for history pages and native resume arguments.
+
+Its terminal writes its rollouts after `delay` seconds, then runs on for `linger`.
+"""
 
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 
@@ -20,6 +24,8 @@ def main() -> int:
                 "inherited_thread": os.environ.get("CODEX_THREAD_ID"),
             }
             print(json.dumps(launch), file=stream)
+        # Codex writes its rollout once the conversation has begun, not at launch.
+        time.sleep(config.get("delay", 0))
         for path, roles in config.get("rollouts", {}).items():
             option = next(
                 arg for arg in sys.argv if arg.startswith("developer_instructions=")
@@ -36,6 +42,7 @@ def main() -> int:
                         json.dumps({"type": "response_item", "payload": message}),
                         file=rollout,
                     )
+        time.sleep(config.get("linger", 0))
         return int(config.get("exit_code", 0))
     with scenario.with_suffix(".servers").open("a", encoding="utf-8") as stream:
         print(json.dumps(sys.argv[2:]), file=stream)

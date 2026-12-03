@@ -25,6 +25,9 @@ from tjentic.watch.native import Watch
 
 _log = logging.getLogger(__name__)
 _LAUNCH_LABEL = "TJ managed launch"
+# How long a running new launch waits between looks for its thread. Once Codex has
+# written it, the next look binds it, so a hangup after that can't lose the session.
+_BIND_INTERVAL = 3.0
 
 
 class Model(StrEnum):
@@ -530,8 +533,22 @@ async def terminal(
             [*command, *interactive_options(watch, directory), *selection, *args],
             Host.CODEX.child_environment(environment),
         ) as process:
-            result = await asyncio.to_thread(process.wait)
-        if identity is None:
+            looking = (
+                asyncio.create_task(
+                    _bind_while_running(
+                        command, environment, watch, held, started, instructions
+                    )
+                )
+                if identity is None
+                else None
+            )
+            try:
+                result = await asyncio.to_thread(process.wait)
+            finally:
+                if looking is not None:
+                    looking.cancel()
+                    await asyncio.wait([looking])
+        if identity is None and not held.bound:
             await _bind_new_thread(
                 command, environment, watch, held, started, instructions
             )
@@ -619,6 +636,35 @@ async def _attested_thread(
             raise TjenticError("Invalid Codex thread list cursor.")
         cursors.add(cursor)
         params["cursor"] = cursor
+
+
+async def _bind_while_running(
+    command: Sequence[str],
+    environment: Mapping[str, str],
+    watch: Watch,
+    held: Lease,
+    started: int,
+    instructions: str,
+) -> None:
+    """Bind the launch's thread once Codex has written it, looking every few seconds.
+
+    The caller cancels this when Codex exits. A failure to look only stops the
+    looking: the bind after Codex exits is the fallback.
+    """
+    try:
+        # A Codex that exits within one interval never starts a second server.
+        await asyncio.sleep(_BIND_INTERVAL)
+        async with connect(command, environment=environment) as codex:
+            while not held.bound:
+                thread = await _attested_thread(
+                    codex, held.directory, started, instructions
+                )
+                if thread is not None:
+                    held.bind(watch, thread)
+                else:
+                    await asyncio.sleep(_BIND_INTERVAL)
+    except (OSError, TjenticError) as error:
+        _log.warning("could not look for the new Codex thread: %s", error)
 
 
 async def _bind_new_thread(

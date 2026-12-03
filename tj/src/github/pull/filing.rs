@@ -240,7 +240,7 @@ impl<R: Requests> Backlog for Filing<'_, R> {
 }
 
 /// Reviewer text in a filed item.
-#[ext(MarkerExt)]
+#[ext(StrExt)]
 impl str {
     /// The text with each `tjreview`, in any case, spelled `tj-review`, so it can't carry a
     /// marker that would make another finding's search find its item.

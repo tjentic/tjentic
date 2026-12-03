@@ -13,7 +13,7 @@ use url::Url;
 
 const REPOSITORY: &str = "tjentic/demo";
 const PULL: &str = "https://github.com/tjentic/demo/pull/7";
-const DEFECT: &str = r#"{"file":"app.py","line":1,"kind":"defect","severity":"HIGH","convention":null,"summary":"x is wrong.","consequence":"Every caller gets 2.","native":0}"#;
+const DEFECT: &str = r#"{"file":"app.py","line":1,"kind":"defect","severity":"HIGH","impact":"merge","convention":null,"summary":"x is wrong.","consequence":"Every caller gets 2.","native":0,"scope":"change","exposes":false}"#;
 
 fn executable(name: &str) -> String {
     format!("{name}{}", env::consts::EXE_SUFFIX)
@@ -195,9 +195,14 @@ impl Forge {
 
     /// Commit TJ's settings to the base branch.
     fn configure(&mut self, text: &str) {
+        self.settle(".tjentic/config.toml", text);
+    }
+
+    /// Commit `file` of TJ's settings to the base branch.
+    fn settle(&mut self, file: &str, text: &str) {
         let author = self.author();
         git(&author, &["checkout", "--quiet", "main"]);
-        self.base = commit(&author, &[(".tjentic/config.toml", text)], "Settings");
+        self.base = commit(&author, &[(file, text)], "Settings");
         git(&author, &["push", "--quiet", &self.bare(), "main"]);
         self.write_pull();
     }
@@ -222,8 +227,14 @@ impl Forge {
         path.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
         let bare = Url::from_file_path(self.path().join("github.git")).unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_tj-listener"));
+        let state = self.path().join("state");
+        fs::create_dir_all(&state).unwrap();
         command
+            .arg("--state")
+            .arg(&state)
             .arg("review")
+            .arg("--config")
+            .arg(self.path().join("config"))
             .args(args)
             .current_dir(self.path().join("other"))
             .env("PATH", env::join_paths(path).unwrap())
@@ -314,6 +325,10 @@ fn code(output: &Output) -> i32 {
 
 fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
 fn strings(call: &Value, key: &str) -> Vec<String> {
@@ -580,16 +595,16 @@ fn two_selected_plugins_of_one_name_are_refused_before_pending() {
 }
 
 #[test]
-fn a_defect_or_standards_finding_fails_and_a_lone_preference_passes() {
+fn a_high_finding_fails_whatever_its_kind_and_a_medium_one_passes() {
     let forge = Forge::new();
     forge.answer(
         "findings.json",
-        &findings(&[&DEFECT.replace("\"defect\"", "\"preference\"")]),
+        &findings(&[&DEFECT.replace("\"HIGH\"", "\"MEDIUM\"")]),
     );
     assert_eq!(code(&forge.review(&[])), 0);
     forge.answer(
         "findings.json",
-        &findings(&[&DEFECT.replace("\"defect\"", "\"standards\"")]),
+        &findings(&[&DEFECT.replace("\"defect\"", "\"preference\"")]),
     );
     assert_eq!(code(&forge.review(&[])), 1);
 
@@ -634,6 +649,529 @@ fn your_own_attributes_cannot_hide_the_pull_request_s_changes_either() {
     let calls = forge.calls();
     let diff = calls[0]["diff"].as_str().unwrap();
     assert!(diff.contains("+y = 1"), "{diff}");
+}
+
+/// Pass 2's findings: each `(severity, scope, exposes)` a defect in `app.py`.
+fn rated(findings: &[(&str, &str, bool)]) -> String {
+    let findings: Vec<String> = findings
+        .iter()
+        .map(|(severity, scope, exposes)| {
+            let impact = if matches!(*severity, "CRITICAL" | "HIGH") {
+                r#""merge""#
+            } else {
+                "null"
+            };
+            format!(
+                r#"{{"file":"app.py","line":1,"kind":"defect","severity":"{severity}","impact":{impact},"convention":null,"summary":"{severity} {scope} @team #1","consequence":"It breaks.","native":null,"scope":"{scope}","exposes":{exposes}}}"#
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"findings":[{}],"dismissed":[],"gaps":[],"unread":[]}}"#,
+        findings.join(",")
+    )
+}
+
+impl Forge {
+    /// Each issue filed, as its JSON body.
+    fn issues(&self) -> Vec<Value> {
+        self.lines("gh/log")
+            .into_iter()
+            .filter_map(|post| post.get("issue").cloned())
+            .collect()
+    }
+}
+
+#[test]
+fn a_medium_finding_in_the_change_passes_and_one_outside_is_filed() {
+    let forge = Forge::new();
+    forge.answer(
+        "findings.json",
+        &rated(&[("MEDIUM", "change", false), ("LOW", "outside", false)]),
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.states(), ["pending", "success"]);
+    let statuses = forge.statuses();
+    assert_eq!(
+        statuses[1]["description"],
+        format!(
+            "No blocking findings in {}..{}: 1 to fix in this PR, 1 filed",
+            &forge.merge_base()[..7],
+            &forge.head[..7]
+        )
+    );
+    let [issue] = forge.issues().try_into().unwrap();
+    let title = issue["title"].as_str().unwrap();
+    assert!(
+        title.starts_with(&format!(
+            "Review finding outside {REPOSITORY}#7: LOW outside"
+        )),
+        "{title}"
+    );
+    assert!(!title.contains('@'), "{title}");
+    let body = issue["body"].as_str().unwrap();
+    assert!(body.contains(&forge.head), "{body}");
+    assert!(
+        body.contains("- Finding: ` LOW outside @team #1 `"),
+        "{body}"
+    );
+    let [comment] = forge.comments().try_into().unwrap();
+    assert!(comment.contains("| fix in this PR |"), "{comment}");
+    assert!(
+        comment.contains(&format!("filed as https://github.com/{REPOSITORY}/issues/")),
+        "{comment}"
+    );
+}
+
+#[test]
+fn a_later_review_links_the_issue_an_earlier_one_filed_for_the_same_file_and_rule() {
+    let forge = Forge::new();
+    forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
+    assert_eq!(code(&forge.review(&[])), 0);
+    // The next review words the same finding differently, and finds one more elsewhere.
+    let again = rated(&[("MEDIUM", "outside", false), ("LOW", "outside", false)])
+        .replacen("MEDIUM outside", "Reworded", 1)
+        .replacen(
+            r#""file":"app.py","line":1,"kind":"defect","severity":"LOW""#,
+            r#""file":"other.py","line":1,"kind":"defect","severity":"LOW""#,
+            1,
+        )
+        // It names the file by its path in this review's checkout.
+        .replacen(r#""file":"app.py""#, r#""file":"{cwd}/app.py""#, 1);
+    forge.answer("findings.json", &again);
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let issues = forge.issues();
+    assert_eq!(issues.len(), 2, "{issues:?}");
+    assert!(
+        issues[1]["body"].as_str().unwrap().contains("other.py"),
+        "{issues:?}"
+    );
+    let comments = forge.comments();
+    let filed = |comment: &str| -> Vec<String> {
+        comment
+            .split("filed as ")
+            .skip(1)
+            .map(|rest| rest.split(' ').next().unwrap().to_owned())
+            .collect()
+    };
+    let [first] = filed(&comments[0]).try_into().unwrap();
+    let again = filed(&comments[1]);
+    assert_eq!(again.len(), 2, "{}", comments[1]);
+    assert!(again.contains(&first), "{}", comments[1]);
+}
+
+#[test]
+fn a_finding_that_could_expose_a_secret_blocks_and_is_never_filed() {
+    let forge = Forge::new();
+    forge.answer("findings.json", &rated(&[("LOW", "outside", true)]));
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    assert_eq!(forge.states(), ["pending", "failure"]);
+    assert_eq!(forge.issues(), Vec::<Value>::new());
+}
+
+#[test]
+fn a_finding_the_tracker_refuses_is_not_filed_and_leaves_the_status_alone() {
+    let forge = Forge::new();
+    forge.answer(
+        "findings.json",
+        &rated(&[("HIGH", "change", false), ("LOW", "outside", false)]),
+    );
+    fs::write(forge.path().join("gh/refuse-issues"), "").unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    assert_eq!(forge.states(), ["pending", "failure"]);
+    let [comment] = forge.comments().try_into().unwrap();
+    for expected in [
+        "TJ filed no more of the findings outside this change: ` could not file a finding outside the change",
+        "**1 blocking finding.**",
+        "HIGH change",
+        "outside this change, not filed: `",
+    ] {
+        assert!(comment.contains(expected), "{expected}\n{comment}");
+    }
+}
+
+#[test]
+fn a_marker_in_reviewer_text_does_not_capture_another_finding() {
+    let forge = Forge::new();
+    forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
+    assert_eq!(code(&forge.review(&[])), 0);
+    let [issue] = forge.issues().try_into().unwrap();
+    let marker = issue["body"]
+        .as_str()
+        .unwrap()
+        .split_whitespace()
+        .last()
+        .unwrap()
+        .to_owned();
+    // Its issue is closed, and a finding elsewhere quotes its marker.
+    fs::remove_file(forge.path().join("gh/open-issues")).unwrap();
+    forge.answer(
+        "findings.json",
+        &rated(&[("LOW", "outside", false)])
+            .replace(r#""file":"app.py""#, r#""file":"other.py""#)
+            .replace("LOW outside @team #1", &format!("Quotes {marker}")),
+    );
+    assert_eq!(code(&forge.review(&[])), 0);
+    // The first finding again, worded afresh.
+    forge.answer(
+        "findings.json",
+        &rated(&[("LOW", "outside", false)]).replace("LOW outside @team #1", "Reworded"),
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.issues().len(), 3, "{:?}", forge.issues());
+}
+
+#[test]
+fn findings_on_one_file_and_rule_are_filed_once() {
+    let forge = Forge::new();
+    forge.answer(
+        "findings.json",
+        &rated(&[("LOW", "outside", false), ("MEDIUM", "outside", false)]),
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let [issue] = forge.issues().try_into().unwrap();
+    let body = issue["body"].as_str().unwrap();
+    assert!(body.contains("tjreview"), "{issue}");
+    // The one item describes both.
+    assert!(
+        body.contains("LOW outside") && body.contains("MEDIUM outside"),
+        "{issue}"
+    );
+    let [comment] = forge.comments().try_into().unwrap();
+    let filed: Vec<&str> = comment
+        .split("filed as ")
+        .skip(1)
+        .map(|rest| rest.split(' ').next().unwrap())
+        .collect();
+    assert_eq!(filed.len(), 2, "{comment}");
+    assert_eq!(filed[0], filed[1], "{comment}");
+}
+
+#[test]
+fn a_file_named_two_ways_in_one_review_is_one_item_describing_both() {
+    let forge = Forge::new();
+    forge.answer(
+        "findings.json",
+        &rated(&[("LOW", "outside", false), ("MEDIUM", "outside", false)])
+            .replacen(r#""file":"app.py""#, r#""file":"{cwd}/app.py""#, 1)
+            .replacen(r#""file":"app.py""#, r#""file":"./app.py""#, 1),
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let [issue] = forge.issues().try_into().unwrap();
+    let body = issue["body"].as_str().unwrap();
+    assert!(
+        body.contains("LOW outside") && body.contains("MEDIUM outside"),
+        "{issue}"
+    );
+}
+
+#[test]
+fn a_file_spelled_with_the_brief_s_at_sign_is_the_same_file() {
+    let forge = Forge::new();
+    forge.answer(
+        "findings.json",
+        &rated(&[("LOW", "outside", false), ("MEDIUM", "outside", false)])
+            .replacen(r#""file":"app.py""#, r#""file":"pkg/@x/app.py""#, 1)
+            .replacen(r#""file":"app.py""#, "\"file\":\"pkg/\u{ff20}x/app.py\"", 1),
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let [issue] = forge.issues().try_into().unwrap();
+    let body = issue["body"].as_str().unwrap();
+    assert!(
+        body.contains("LOW outside") && body.contains("MEDIUM outside"),
+        "{issue}"
+    );
+}
+
+#[test]
+fn a_refused_comment_leaves_the_filed_items_named_on_the_terminal() {
+    let forge = Forge::new();
+    forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
+    fs::write(forge.path().join("gh/refuse-comments"), "").unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    let [issue] = forge.issues().try_into().unwrap();
+    assert!(issue["title"].is_string(), "{issue}");
+    assert!(
+        stderr(&output).contains("filed or linked, for findings outside the change"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn a_blocking_finding_names_its_material_impact_and_one_without_is_medium() {
+    let forge = Forge::new();
+    forge.answer(
+        "findings.json",
+        &rated(&[("HIGH", "change", false), ("HIGH", "change", false)]).replacen(
+            r#""impact":"merge""#,
+            r#""impact":null"#,
+            1,
+        ),
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    let [comment] = forge.comments().try_into().unwrap();
+    assert!(comment.contains("**1 blocking finding.**"), "{comment}");
+    assert!(
+        comment.contains("Impact: a wrong merge decision. HIGH change"),
+        "{comment}"
+    );
+    assert!(comment.contains("| MEDIUM |"), "{comment}");
+}
+
+#[test]
+fn a_finding_whose_recorded_item_was_closed_is_filed_again() {
+    let forge = Forge::new();
+    forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
+    assert_eq!(code(&forge.review(&[])), 0);
+    // Its issue is closed, and the next review at the same head words the finding the same.
+    fs::remove_file(forge.path().join("gh/open-issues")).unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let issues = forge.issues();
+    assert_eq!(issues.len(), 2, "{issues:?}");
+    assert!(
+        issues[1]["body"]
+            .as_str()
+            .unwrap()
+            .contains("no longer finds open"),
+        "{issues:?}"
+    );
+}
+
+#[test]
+fn a_review_with_nothing_to_file_asks_nothing_of_the_tracker() {
+    let mut forge = Forge::new();
+    forge.answer("findings.json", &rated(&[("LOW", "change", false)]));
+    forge.settle(
+        ".tjentic/tracker.toml",
+        "[trackers.boards]\nprovider = \"azure-devops\"\norganization = \"Contoso\"\nurl = \"https://boards.example/tfs/Contoso\"\nproject = \"web\"\nwork_item_type = \"Task\"\ncreate = \"allow\"\n",
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(
+        !stderr(&output).contains("filed no more"),
+        "{}",
+        stderr(&output)
+    );
+    let [comment] = forge.comments().try_into().unwrap();
+    assert!(!comment.contains("TJ filed no more"), "{comment}");
+}
+
+#[test]
+fn a_filed_title_holds_no_local_folder_or_control_character() {
+    let forge = Forge::new();
+    forge.answer(
+        "findings.json",
+        &rated(&[("LOW", "outside", false)])
+            .replace("LOW outside @team #1", "Reads {cwd}/app.py \\u001b[31m"),
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let [issue] = forge.issues().try_into().unwrap();
+    let title = issue["title"].as_str().unwrap();
+    assert!(title.contains("Reads <checkout>/app.py [31m"), "{title}");
+    assert!(!title.chars().any(char::is_control), "{title}");
+}
+
+#[test]
+fn a_finding_outside_the_change_goes_to_the_tracker_the_base_selects() {
+    let mut forge = Forge::new();
+    forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
+    let selection = |repository: &str| {
+        format!(
+            "[trackers.issues]\nprovider = \"github\"\nrepository = \"{repository}\"\ncreate = \"allow\"\n"
+        )
+    };
+    forge.settle(".tjentic/tracker.toml", &selection("tjentic/backlog"));
+    // The working tree's selection, as a pull request's branch could have it, isn't the base's.
+    let settings = forge.path().join("other/.tjentic");
+    fs::create_dir_all(&settings).unwrap();
+    fs::write(
+        settings.join("tracker.toml"),
+        selection("tjentic/elsewhere"),
+    )
+    .unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let [comment] = forge.comments().try_into().unwrap();
+    assert!(
+        comment.contains("filed as https://github.com/tjentic/backlog/issues/"),
+        "{comment}"
+    );
+}
+
+#[test]
+fn a_tracker_selection_tj_cannot_use_files_nothing_and_does_not_block() {
+    let mut forge = Forge::new();
+    forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
+    forge.settle(
+        ".tjentic/tracker.toml",
+        "[trackers.a]\nprovider = \"github\"\nrepository = \"o/a\"\ncreate = \"allow\"\n\n[trackers.b]\nprovider = \"github\"\nrepository = \"o/b\"\ncreate = \"allow\"\n",
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.issues(), Vec::<Value>::new());
+    let [comment] = forge.comments().try_into().unwrap();
+    for expected in [
+        "TJ filed no more of the findings outside this change: ` .tjentic/tracker.toml on the base branch lists several trackers (a, b) and no default: name one as its default",
+        "outside this change, not filed: `",
+    ] {
+        assert!(comment.contains(expected), "{expected}\n{comment}");
+    }
+    assert!(
+        stdout(&output).contains("0 to fix in this PR, 0 filed, 1 not filed"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn a_selected_repository_without_issues_files_nothing() {
+    let mut forge = Forge::new();
+    forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
+    forge.settle(
+        ".tjentic/tracker.toml",
+        "[trackers.issues]\nprovider = \"github\"\nrepository = \"tjentic/backlog\"\ncreate = \"allow\"\n",
+    );
+    fs::write(forge.path().join("gh/no-issues"), "").unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.issues(), Vec::<Value>::new());
+    let [comment] = forge.comments().try_into().unwrap();
+    assert!(
+        comment.contains("` tjentic/backlog has Issues turned off `"),
+        "{comment}"
+    );
+}
+
+#[test]
+fn an_unapproved_server_files_nothing() {
+    let mut forge = Forge::new();
+    forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
+    forge.settle(
+        ".tjentic/tracker.toml",
+        "[trackers.boards]\nprovider = \"azure-devops\"\norganization = \"Contoso\"\nurl = \"https://boards.example/tfs/Contoso\"\nproject = \"web\"\nwork_item_type = \"Task\"\ncreate = \"allow\"\n",
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let [comment] = forge.comments().try_into().unwrap();
+    assert!(
+        comment.contains(
+            "TJ filed no more of the findings outside this change: ` TJ can't use the tracker \
+             .tjentic/tracker.toml on the base branch selects from this machine `"
+        ),
+        "{comment}"
+    );
+    // Why, which names this machine's settings, is for your terminal alone.
+    assert!(!comment.contains("tj item allow"), "{comment}");
+    assert!(
+        stderr(&output).contains("tj item allow"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn a_state_tj_cannot_open_files_nothing() {
+    let forge = Forge::new();
+    forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
+    // A folder where the database should be.
+    fs::create_dir_all(forge.path().join("state/workflows.sqlite3")).unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let [comment] = forge.comments().try_into().unwrap();
+    assert!(
+        comment.contains("` TJ's state can't record what it files `"),
+        "{comment}"
+    );
+}
+
+#[test]
+fn a_tracker_that_needs_fields_files_nothing() {
+    let mut forge = Forge::new();
+    forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
+    forge.settle(
+        ".tjentic/tracker.toml",
+        "[trackers.boards]\nprovider = \"azure-devops\"\norganization = \"contoso\"\nproject = \"web\"\nwork_item_type = \"Task\"\ncreate = \"allow\"\n\n[trackers.boards.fields.attribution]\nfield = \"Custom.Attribution\"\n",
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let [comment] = forge.comments().try_into().unwrap();
+    assert!(
+        comment.contains("TJ filed no more of the findings outside this change: ` the tracker can't take the items TJ files from this machine `"),
+        "{comment}"
+    );
+    assert!(
+        stderr(&output).contains("Azure Boards requires"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn a_repository_without_issues_and_no_selection_files_nothing() {
+    let forge = Forge::new();
+    forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
+    fs::write(forge.path().join("gh/no-issues"), "").unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.issues(), Vec::<Value>::new());
+    let [comment] = forge.comments().try_into().unwrap();
+    assert!(
+        comment.contains(&format!("` {REPOSITORY} has Issues turned off")),
+        "{comment}"
+    );
 }
 
 #[test]
@@ -1154,13 +1692,14 @@ fn an_effort_claude_s_review_does_not_take_is_refused_before_pending() {
 }
 
 #[test]
-fn the_reviewer_runs_apart_from_tj_state_the_session_and_github_tokens() {
+fn the_reviewer_runs_apart_from_tj_state_the_session_and_tokens() {
     let forge = Forge::new();
 
     let output = forge
         .command(&["7", "--host", "claude"])
         .env("CLAUDE_CODE_SESSION_ID", "a-session")
         .env("GH_TOKEN", "a-token")
+        .env("AZURE_DEVOPS_EXT_PAT", "a-pat")
         .output()
         .unwrap();
 
@@ -1168,6 +1707,7 @@ fn the_reviewer_runs_apart_from_tj_state_the_session_and_github_tokens() {
     for call in forge.calls() {
         assert!(call["session"].is_null());
         assert!(call["token"].is_null());
+        assert!(call["pat"].is_null());
         let state = PathBuf::from(call["state"].as_str().unwrap());
         assert!(state.ends_with("state"), "{}", state.display());
         if cfg!(unix) {

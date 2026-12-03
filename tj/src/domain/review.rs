@@ -8,7 +8,7 @@ pub mod service;
 
 use std::{fmt, path::Path};
 
-use self::ports::{DIFF, WHOLE_DIFF};
+use self::ports::{DIFF, FileError, WHOLE_DIFF};
 
 use display_full_error::DisplayFullErrorExt;
 use easy_ext::ext;
@@ -61,7 +61,8 @@ impl Candidate {
     }
 }
 
-/// What a finding is, which decides whether it blocks the merge.
+/// What a finding is. Its severity and whether it exposes something, not its kind, decide
+/// whether it blocks the merge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Display)]
 #[strum(serialize_all = "lowercase")]
 pub enum Kind {
@@ -73,14 +74,7 @@ pub enum Kind {
     Preference,
 }
 
-impl Kind {
-    /// Whether a finding of this kind fails the review.
-    pub(crate) fn blocks(self) -> bool {
-        matches!(self, Self::Defect | Self::Standards)
-    }
-}
-
-/// How serious a finding is. It is shown, and never decides the status.
+/// How serious a finding is, which decides whether the finding blocks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Display)]
 #[strum(serialize_all = "UPPERCASE")]
 pub enum Severity {
@@ -92,6 +86,58 @@ pub enum Severity {
     Medium,
     /// A small defect or a minor departure.
     Low,
+}
+
+/// The material impact that makes a finding `CRITICAL` or `HIGH`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Display)]
+pub enum Impact {
+    /// Data is lost or corrupted.
+    #[strum(serialize = "lost or corrupted data")]
+    Data,
+    /// A security failure, or a secret or credential exposed.
+    #[strum(serialize = "a security or credential exposure")]
+    Security,
+    /// A pull request merges, or is refused, when it shouldn't be.
+    #[strum(serialize = "a wrong merge decision")]
+    Merge,
+    /// A command fails for real users.
+    #[strum(serialize = "a broken command for real users")]
+    Command,
+}
+
+impl Severity {
+    /// Whether a finding this serious fails the review, whatever its kind.
+    fn blocks(self) -> bool {
+        matches!(self, Self::Critical | Self::High)
+    }
+}
+
+/// Whether the pull request's own change brings a finding, or it was there before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Scope {
+    /// The change brings it or makes it worse: the author fixes it in this pull request.
+    Change,
+    /// It was there before and the change doesn't worsen it: TJ files it.
+    Outside,
+}
+
+/// An item TJ filed for a finding outside the change.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Filed {
+    reference: String,
+    url: Option<String>,
+}
+
+impl Filed {
+    /// The item `reference`, as its tracker names it, at `url` when it has one.
+    pub fn new(reference: String, url: Option<String>) -> Self {
+        Self { reference, url }
+    }
+
+    /// Where a reader finds it: its address, or its reference when it has none.
+    pub(crate) fn place(&self) -> &str {
+        self.url.as_deref().unwrap_or(&self.reference)
+    }
 }
 
 /// Where a finding is: a file, and a line when the reviewer gave one.
@@ -135,6 +181,10 @@ pub struct Finding {
     summary: String,
     consequence: String,
     native: Option<u32>,
+    scope: Scope,
+    exposes: bool,
+    impact: Option<Impact>,
+    filed: Option<Filed>,
 }
 
 impl Finding {
@@ -161,7 +211,84 @@ impl Finding {
             summary,
             consequence,
             native,
+            scope: Scope::Change,
+            exposes: false,
+            impact: None,
+            filed: None,
         })
+    }
+
+    /// This finding, with the material `impact` the reviewer named for it. A `CRITICAL` or
+    /// `HIGH` finding with none is at most `MEDIUM`, since only a material impact makes a
+    /// finding that serious.
+    #[must_use]
+    pub(crate) fn impacting(self, impact: Option<Impact>) -> Self {
+        let severity = if impact.is_none() && self.severity.blocks() {
+            Severity::Medium
+        } else {
+            self.severity
+        };
+        Self {
+            severity,
+            impact,
+            ..self
+        }
+    }
+
+    /// The material impact the reviewer named for it.
+    pub(crate) fn impact(&self) -> Option<Impact> {
+        self.impact
+    }
+
+    /// This finding, in `scope`, and exposing a secret, credential or private file when
+    /// `exposes`.
+    #[must_use]
+    pub(crate) fn reaching(self, scope: Scope, exposes: bool) -> Self {
+        Self {
+            scope,
+            exposes,
+            ..self
+        }
+    }
+
+    /// Whether it fails the review: a finding rated `CRITICAL` or `HIGH`, whatever its kind, or
+    /// any finding that could expose a secret, credential or private file.
+    pub(crate) fn blocks(&self) -> bool {
+        self.exposes || self.severity.blocks()
+    }
+
+    /// What makes a later review's finding the same item: its file as the reviewer named it,
+    /// and the convention it breaks, without its plugin and in lower case, or else its kind. A
+    /// reviewer words a finding afresh each run, so its text can't.
+    pub(crate) fn subject(&self) -> (&str, String) {
+        let rule = self.convention.as_deref().map_or_else(
+            || self.kind.to_string(),
+            |convention| {
+                let name = convention.rsplit(':').next().unwrap_or(convention);
+                name.trim().to_lowercase()
+            },
+        );
+        (&self.location.file, rule)
+    }
+
+    /// Whether TJ files it: it doesn't block, and the change didn't bring it.
+    fn to_file(&self) -> bool {
+        self.scope == Scope::Outside && !self.blocks()
+    }
+
+    /// The item TJ filed for it.
+    pub(crate) fn filed(&self) -> Option<&Filed> {
+        self.filed.as_ref()
+    }
+
+    /// Whether it could expose a secret, credential or private file.
+    pub(crate) fn exposes(&self) -> bool {
+        self.exposes
+    }
+
+    /// Whether the change brought it.
+    pub(crate) fn in_change(&self) -> bool {
+        self.scope == Scope::Change
     }
 
     pub(crate) fn location(&self) -> &Location {
@@ -226,6 +353,8 @@ pub struct Findings {
     dismissed: Vec<Dismissal>,
     gaps: Vec<String>,
     unread: Vec<String>,
+    /// Why TJ filed no more of the findings outside the change.
+    unfiled: Option<String>,
 }
 
 impl Findings {
@@ -240,6 +369,7 @@ impl Findings {
             dismissed,
             gaps,
             unread: Vec::new(),
+            unfiled: None,
         }
     }
 
@@ -272,12 +402,92 @@ impl Findings {
 
     /// The findings that fail the review.
     pub(crate) fn blocking(&self) -> impl Iterator<Item = &Finding> {
-        self.kept.iter().filter(|finding| finding.kind.blocks())
+        self.kept.iter().filter(|finding| finding.blocks())
     }
 
     /// The findings that don't.
     pub(crate) fn others(&self) -> impl Iterator<Item = &Finding> {
-        self.kept.iter().filter(|finding| !finding.kind.blocks())
+        self.kept.iter().filter(|finding| !finding.blocks())
+    }
+
+    /// File the findings outside the change that don't block with `file`, those with one
+    /// `subject` as one item, until the first it can't or a stop. Filing never changes the
+    /// review's status, so a finding that doesn't block never blocks the merge: the comment says
+    /// why the rest weren't filed, and the next review files them. An item a request filed as
+    /// the stop came stays named.
+    pub(crate) fn file(
+        &mut self,
+        subject: impl Fn(&Finding) -> String,
+        mut file: impl FnMut(&[&Finding]) -> Result<Filed, FileError>,
+    ) {
+        let mut subjects: Vec<(String, Vec<usize>)> = Vec::new();
+        for (at, finding) in self.kept.iter().enumerate() {
+            if !finding.to_file() || finding.filed.is_some() {
+                continue;
+            }
+            let key = subject(finding);
+            match subjects.iter_mut().find(|(known, _)| *known == key) {
+                Some((_, members)) => members.push(at),
+                None => subjects.push((key, vec![at])),
+            }
+        }
+        for (_, subject) in subjects {
+            let findings: Vec<&Finding> = subject.iter().map(|&at| &self.kept[at]).collect();
+            let (filed, stopped) = match file(&findings) {
+                Ok(filed) => (Some(filed), None),
+                Err(FileError::Interrupted(filed)) => (filed, Some(FileError::Interrupted(None))),
+                Err(error) => (None, Some(error)),
+            };
+            for &at in &subject {
+                self.kept[at].filed.clone_from(&filed);
+            }
+            if let Some(error) = stopped {
+                // Only when some finding is left unfiled, in words without the error's source,
+                // which may name things on this machine.
+                if self
+                    .kept
+                    .iter()
+                    .any(|finding| finding.to_file() && finding.filed.is_none())
+                {
+                    self.unfiled = Some(error.to_string());
+                }
+                return;
+            }
+        }
+    }
+
+    /// Why TJ filed no more of the findings outside the change.
+    pub(crate) fn unfiled(&self) -> Option<&str> {
+        self.unfiled.as_deref()
+    }
+
+    /// Why a finding outside the change has no item: TJ files nothing from a review that
+    /// didn't read all of the change, and otherwise filing stopped.
+    pub(crate) fn not_filed_because(&self) -> Option<&str> {
+        if self.unread.is_empty() {
+            self.unfiled()
+        } else {
+            Some("the review didn't read all of the change, so TJ filed nothing")
+        }
+    }
+
+    /// How many findings that don't block are the author's to fix, how many items TJ filed or
+    /// linked for the rest, and how many of the rest it didn't file.
+    pub(crate) fn followed_up(&self) -> (usize, usize, usize) {
+        let fix = self.others().filter(|finding| finding.in_change()).count();
+        let mut places: Vec<&str> = self
+            .others()
+            .filter_map(Finding::filed)
+            .map(Filed::place)
+            .collect();
+        let filed_findings = places.len();
+        places.sort_unstable();
+        places.dedup();
+        (
+            fix,
+            places.len(),
+            self.others().count() - fix - filed_findings,
+        )
     }
 
     /// The built-in findings the second pass dropped.
@@ -296,7 +506,8 @@ impl Findings {
     }
 
     /// `error` when the reviewer didn't read the whole change, since that is no review of it;
-    /// otherwise `failure` when any finding blocks, and `success` when none does.
+    /// otherwise `failure` when any finding blocks, and `success` when none does. Filing never
+    /// decides it.
     pub(crate) fn status(&self) -> Status {
         if !self.unread.is_empty() {
             Status::Error
@@ -705,19 +916,33 @@ impl fmt::Display for Report<'_> {
             Outcome::Reviewed { findings, .. } => {
                 let blocking = findings.blocking().count();
                 if blocking == 0 {
-                    return write!(f, "No blocking findings in {range}");
+                    write!(f, "No blocking findings in {range}")?;
+                    return match findings.followed_up() {
+                        (0, 0, 0) => Ok(()),
+                        (fix, filed, 0) => write!(f, ": {fix} to fix in this PR, {filed} filed"),
+                        (fix, filed, unfiled) => write!(
+                            f,
+                            ": {fix} to fix in this PR, {filed} filed, {unfiled} not filed"
+                        ),
+                    };
                 }
-                let defects = findings
-                    .blocking()
-                    .filter(|finding| finding.kind == Kind::Defect)
-                    .count();
+                let counted = |kind| {
+                    findings
+                        .blocking()
+                        .filter(|finding| finding.kind == kind)
+                        .count()
+                };
                 write!(
                     f,
                     "{} in {range}: {}, {}",
                     Counted(blocking, "blocking finding"),
-                    Counted(defects, "defect"),
-                    Counted(blocking - defects, "standards finding")
-                )
+                    Counted(counted(Kind::Defect), "defect"),
+                    Counted(counted(Kind::Standards), "standards finding")
+                )?;
+                match counted(Kind::Preference) {
+                    0 => Ok(()),
+                    other => write!(f, ", {}", Counted(other, "other finding")),
+                }
             }
         }
     }
@@ -883,7 +1108,18 @@ impl fmt::Display for Brief<'_> {
              the changed behaviour. Return every finding that remains. Give each a kind: \
              \"defect\" for a correctness, security or data defect, \"standards\" for a \
              convention the change breaks, naming it, and \"preference\" for anything else. \
-             Rate its severity CRITICAL, HIGH, MEDIUM or LOW. Every finding names a file: for \
+             Rate its severity CRITICAL, HIGH, MEDIUM or LOW. \
+             Rate a finding CRITICAL or HIGH only when it has a material impact, and name it \
+             in \"impact\": \"data\" for lost or corrupted data, \"security\" for a security \
+             or credential exposure, \"merge\" for a wrong merge decision, or \"command\" for a \
+             broken command for real users. Where you can name none, rate it MEDIUM at most, \
+             with a null impact. A built-in finding rated important that you keep is at least \
+             HIGH, so keep one only when it has such an impact, and otherwise dismiss it with \
+             the reason. Set \"scope\" to \"change\" when the \
+             pull request's change brings the problem or makes it worse, and to \"outside\" \
+             when it was there before and the change doesn't worsen it. Set \"exposes\" to \
+             true when the finding could expose a secret, credential or private file. Every \
+             finding names a file: for \
              one about the whole change, such as missing tests, name the changed path it most \
              concerns, with a null line. Set \"native\" to the built-in \
              finding it keeps, or null. List each built-in finding you drop in \"dismissed\", \
@@ -913,10 +1149,14 @@ mod tests {
     }
 
     fn finding(kind: Kind) -> Finding {
+        rated(kind, Severity::High)
+    }
+
+    fn rated(kind: Kind, severity: Severity) -> Finding {
         Finding::new(
             Location::new("app.rs".to_owned(), Some(3)).unwrap(),
             kind,
-            Severity::Low,
+            severity,
             None,
             "x".to_owned(),
             "y".to_owned(),
@@ -948,19 +1188,151 @@ mod tests {
     }
 
     #[test]
-    fn defects_and_standards_findings_block_and_preferences_do_not() {
-        for (kind, status) in [
-            (Kind::Defect, Status::Failure),
-            (Kind::Standards, Status::Failure),
-            (Kind::Preference, Status::Success),
+    fn a_finding_s_subject_names_its_convention_without_the_plugin() {
+        let finding = |convention: Option<&str>| {
+            Finding::new(
+                Location::new("app.py".to_owned(), Some(3)).unwrap(),
+                Kind::Standards,
+                Severity::Low,
+                convention.map(str::to_owned),
+                "x".to_owned(),
+                "y".to_owned(),
+                None,
+            )
+            .unwrap()
+        };
+        let spelled = finding(Some("python:Errors")).subject().1;
+        assert_eq!(spelled, "errors");
+        assert_eq!(finding(Some("errors")).subject().1, spelled);
+        assert_eq!(finding(None).subject(), ("app.py", "standards".to_owned()));
+    }
+
+    #[test]
+    fn serious_findings_block_whatever_their_kind_and_others_do_not() {
+        for (kind, severity, status) in [
+            (Kind::Defect, Severity::Critical, Status::Failure),
+            (Kind::Defect, Severity::High, Status::Failure),
+            (Kind::Standards, Severity::High, Status::Failure),
+            (Kind::Preference, Severity::Critical, Status::Failure),
+            (Kind::Defect, Severity::Medium, Status::Success),
+            (Kind::Standards, Severity::Low, Status::Success),
+            (Kind::Preference, Severity::Medium, Status::Success),
         ] {
-            let findings = Findings::new(vec![finding(kind)], Vec::new(), Vec::new());
-            assert_eq!(findings.status(), status, "{kind}");
+            let findings = Findings::new(vec![rated(kind, severity)], Vec::new(), Vec::new());
+            assert_eq!(findings.status(), status, "{kind} {severity}");
+        }
+        for kind in [Kind::Defect, Kind::Standards, Kind::Preference] {
+            let exposing = rated(kind, Severity::Low).reaching(Scope::Outside, true);
+            let findings = Findings::new(vec![exposing], Vec::new(), Vec::new());
+            assert_eq!(findings.status(), Status::Failure, "{kind} exposing");
         }
         assert_eq!(
             Findings::new(Vec::new(), Vec::new(), Vec::new()).status(),
             Status::Success
         );
+    }
+
+    /// A low finding outside the change on `file`, saying `summary`.
+    fn outside(file: &str, summary: &str) -> Finding {
+        Finding::new(
+            Location::new(file.to_owned(), None).unwrap(),
+            Kind::Defect,
+            Severity::Low,
+            None,
+            summary.to_owned(),
+            "y".to_owned(),
+            None,
+        )
+        .unwrap()
+        .reaching(Scope::Outside, false)
+    }
+
+    #[test]
+    fn findings_on_one_file_and_rule_are_filed_together_as_one_item() {
+        let mut findings = Findings::new(
+            vec![
+                outside("a.rs", "one"),
+                outside("b.rs", "two"),
+                outside("a.rs", "three"),
+            ],
+            Vec::new(),
+            Vec::new(),
+        );
+        let mut asked = Vec::new();
+        findings.file(
+            |finding| finding.location().to_string(),
+            |subject| {
+                asked.push(
+                    subject
+                        .iter()
+                        .map(|f| f.summary())
+                        .collect::<Vec<_>>()
+                        .join("+"),
+                );
+                Ok(Filed::new(format!("#{}", asked.len()), None))
+            },
+        );
+
+        assert_eq!(asked, ["one+three", "two"]);
+        let filed: Vec<_> = findings
+            .kept
+            .iter()
+            .map(|f| f.filed().unwrap().place().to_owned())
+            .collect();
+        assert_eq!(filed, ["#1", "#2", "#1"]);
+        assert_eq!(findings.unfiled(), None);
+    }
+
+    #[test]
+    fn an_item_filed_as_a_stop_came_stays_named() {
+        let mut findings = Findings::new(
+            vec![outside("a.rs", "one"), outside("b.rs", "two")],
+            Vec::new(),
+            Vec::new(),
+        );
+        findings.file(
+            |finding| finding.location().to_string(),
+            |_| {
+                Err(FileError::Interrupted(Some(Filed::new(
+                    "#4".to_owned(),
+                    None,
+                ))))
+            },
+        );
+        assert_eq!(findings.status(), Status::Success);
+        let filed: Vec<Option<&Filed>> = findings.kept.iter().map(Finding::filed).collect();
+        assert_eq!(filed, [Some(&Filed::new("#4".to_owned(), None)), None]);
+    }
+
+    #[test]
+    fn a_stop_once_everything_is_filed_leaves_nothing_unfiled() {
+        let mut findings = Findings::new(vec![outside("a.rs", "one")], Vec::new(), Vec::new());
+        findings.file(
+            |finding| finding.location().to_string(),
+            |_| {
+                Err(FileError::Interrupted(Some(Filed::new(
+                    "#1".to_owned(),
+                    None,
+                ))))
+            },
+        );
+        assert_eq!(findings.unfiled(), None);
+
+        let mut findings = Findings::new(
+            vec![outside("a.rs", "one"), outside("b.rs", "two")],
+            Vec::new(),
+            Vec::new(),
+        );
+        findings.file(
+            |finding| finding.location().to_string(),
+            |_| {
+                Err(FileError::Interrupted(Some(Filed::new(
+                    "#1".to_owned(),
+                    None,
+                ))))
+            },
+        );
+        assert!(findings.unfiled().is_some());
     }
 
     #[test]
@@ -999,8 +1371,27 @@ mod tests {
             line(&one),
             "1 blocking finding in aaaaaaa..bbbbbbb: 1 defect, 0 standards findings"
         );
-        let none = Findings::new(vec![finding(Kind::Preference)], Vec::new(), Vec::new());
-        assert_eq!(line(&none), "No blocking findings in aaaaaaa..bbbbbbb");
+        let none = Findings::new(
+            vec![rated(Kind::Preference, Severity::Low)],
+            Vec::new(),
+            Vec::new(),
+        );
+        assert_eq!(
+            line(&none),
+            "No blocking findings in aaaaaaa..bbbbbbb: 1 to fix in this PR, 0 filed"
+        );
+        let clean = Findings::new(Vec::new(), Vec::new(), Vec::new());
+        assert_eq!(line(&clean), "No blocking findings in aaaaaaa..bbbbbbb");
+        let exposing = Findings::new(
+            vec![rated(Kind::Preference, Severity::Low).reaching(Scope::Change, true)],
+            Vec::new(),
+            Vec::new(),
+        );
+        assert_eq!(
+            line(&exposing),
+            "1 blocking finding in aaaaaaa..bbbbbbb: 0 defects, 0 standards findings, 1 other \
+             finding"
+        );
         let failed = ports::Unfinished::Pass(ports::PassError::Interrupted);
         let report = Report::new(
             &candidate,

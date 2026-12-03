@@ -4,7 +4,7 @@
 use std::{
     fs,
     io::Write,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitCode,
     sync::{
         Arc,
@@ -14,21 +14,28 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use chrono::Utc;
 use clap::Args;
 use tj_listener::{
+    azure::{self, servers::Approvals},
     config,
     domain::{
         client::Client,
+        forge::Repository,
         lane::Lane,
         plugin::{Name, Pin, Revision},
-        review::{Procedure, Reviewer, Skill, Standards, Status, service},
+        review::{Procedure, Skill, Standards, Status, service},
         standards::Conventions,
     },
     escape::StrExt,
-    github::pull::{Named, Pull},
+    github::{
+        issues::Issues,
+        pull::{self, Named, Pull, filing::Target},
+    },
     headless::{Pass, claude::Claude},
     project,
     revisions::Tree,
+    sqlite::Store,
     worktree::{Detached, Worktree},
 };
 
@@ -50,6 +57,10 @@ pub(super) struct Review {
     /// How many seconds each pass may run
     #[arg(long, hide = true, default_value_t = 30 * 60)]
     pass_seconds: u64,
+    /// TJ's configuration folder, holding the approved Azure DevOps servers in `azure.toml`
+    /// for filing findings outside the change (`tj` passes it).
+    #[arg(long)]
+    config: PathBuf,
 }
 
 /// `name=commit=folder`: a plugin revision and where its tree is.
@@ -66,8 +77,8 @@ fn parse_tree(text: &str) -> Result<Tree> {
 impl Review {
     /// Reviews the pull request. Anything that stops the review exits 2, as a review that
     /// didn't finish does, so 1 always means a finding blocks the merge.
-    pub(super) fn run(&self) -> ExitCode {
-        self.review().unwrap_or_else(|error| {
+    pub(super) fn run(&self, state: Option<&Path>, credential: azure::Credential) -> ExitCode {
+        self.review(state, credential).unwrap_or_else(|error| {
             // A failed write is ignored, because nothing is left to report it to.
             let _ = writeln!(
                 std::io::stderr().lock(),
@@ -78,7 +89,7 @@ impl Review {
         })
     }
 
-    fn review(&self) -> Result<ExitCode> {
+    fn review(&self, state: Option<&Path>, credential: azure::Credential) -> Result<ExitCode> {
         if self.host == Client::Codex {
             bail!(
                 "tj review can't review with Codex yet: its read-only sandbox can read every file \
@@ -94,6 +105,7 @@ impl Review {
             .with_context(|| format!("{} is not in a Git clone", directory.display()))?;
         let named = Named::parse(&self.pull_request)?;
         let pull = Pull::read(&named, clone.root(), &interrupted)?;
+        let state = state.context("--state is required for tj review")?;
         let scratch = scratch()?;
         let (candidate, checkout) = Detached::fetch(
             &pull.clone_url(),
@@ -106,7 +118,7 @@ impl Review {
         // After the fetch, so the checkout's folder exists in both spellings, as written and
         // with links resolved.
         let mut pull = pull
-            .hiding(checkout.root(), "<checkout>")
+            .hiding(checkout.root(), pull::CHECKOUT)
             .hiding(scratch.path(), "<review folder>");
         if let Some(home) = std::env::home_dir() {
             pull = pull.hiding(&home, "~");
@@ -125,6 +137,18 @@ impl Review {
             pull.base_head().as_str()
         );
         let procedures = project::review::procedures(checkout.repository(), pull.base_head())?;
+        // Where findings outside the change go, and TJ's record of what it files there, which
+        // the item service needs. Nowhere doesn't stop the review.
+        let (target, requests) = match Store::open(state) {
+            Ok(store) => (
+                self.backlog(checkout.repository(), &pull, credential, &interrupted),
+                Some(store),
+            ),
+            Err(error) => (
+                Target::unavailable("TJ's state can't record what it files", Some(&error)),
+                None,
+            ),
+        };
         let standards = self.standards(procedures.for_change(&change))?;
         let ladder = config::File::locate(
             std::env::var_os(config::File::VARIABLE),
@@ -135,18 +159,45 @@ impl Review {
         if interrupted.load(Ordering::SeqCst) {
             bail!("the review was interrupted before it started");
         }
+        let backlog = pull.filing(
+            target,
+            requests,
+            state.join("review-filing.lock"),
+            Utc::now,
+            Arc::clone(&interrupted),
+        );
         let pass = Pass::new(
             checkout.root(),
             scratch.path(),
             Duration::from_secs(self.pass_seconds),
             interrupted,
         );
-        let model = setting.family().to_string();
-        let reviewer = Reviewer::new(self.host, LANE, model.clone(), setting.effort().clone());
-        let passes = Claude::new(pass, model, setting.effort().clone(), LANE)?;
-        let concluded = service::review(
-            &pull, &passes, &checkout, &candidate, &change, &reviewer, &standards,
+        let passes = Claude::new(
+            pass,
+            setting.family().to_string(),
+            setting.effort().clone(),
+            LANE,
         )?;
+        let concluded = service::review(
+            &pull, &passes, &checkout, &backlog, &candidate, &change, &standards,
+        );
+        // Even when posting failed, since only the terminal says why filing stopped.
+        if let Some(detail) = backlog.detail() {
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "tj review filed no more findings outside the change: {}",
+                detail.for_terminal()
+            );
+        }
+        let places = backlog.places();
+        if concluded.is_err() && !places.is_empty() {
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "tj review filed or linked, for findings outside the change: {}",
+                places.join(", ").for_terminal()
+            );
+        }
+        let concluded = concluded?;
         // The checkout goes before its folder.
         drop(checkout);
         drop(scratch);
@@ -158,6 +209,61 @@ impl Review {
             concluded.comment.for_terminal()
         );
         Ok(ExitCode::from(concluded.status.exit_code()))
+    }
+
+    /// The tracker `repository` selects at `pull`'s base, as `tj item create` would use it, or
+    /// `pull`'s own repository when it selects none. The base, so the pull request can't choose
+    /// where its findings go. Where TJ can't file, the review goes on and files nothing, so the
+    /// pull request that repairs the selection can be reviewed and pass.
+    fn backlog(
+        &self,
+        repository: &Worktree,
+        pull: &Pull,
+        credential: azure::Credential,
+        interrupted: &Arc<AtomicBool>,
+    ) -> Target {
+        let selection = format!("{} on the base branch", project::FILE);
+        let destination = match project::Destination::select_at(repository, pull.base_head(), None)
+        {
+            Ok(destination) => destination,
+            Err(project::SelectError::Missing { .. }) => {
+                return issues(
+                    pull.repository(),
+                    &format!(", and {selection} selects no tracker"),
+                    interrupted,
+                );
+            }
+            Err(project::SelectError::Ambiguous { names }) => {
+                return Target::unavailable(
+                    format!(
+                        "{selection} lists several trackers ({}) and no default: name one as \
+                         its default",
+                        names.join(", ")
+                    ),
+                    None,
+                );
+            }
+            Err(error) => {
+                return Target::unavailable(
+                    format!("{selection} selects no tracker TJ can use"),
+                    Some(&error),
+                );
+            }
+        };
+        if let project::Tracker::GitHub { repository } = &destination.tracker {
+            return issues(repository, "", interrupted);
+        }
+        match super::items::adapter(
+            destination.tracker,
+            credential,
+            &Approvals::new(&self.config),
+        ) {
+            Ok(tracker) => Target::Tracker(tracker),
+            Err(error) => Target::unavailable(
+                format!("TJ can't use the tracker {selection} selects from this machine"),
+                Some(error.as_ref()),
+            ),
+        }
     }
 
     /// The selected plugins, their conventions and the procedure `skill` names.
@@ -229,6 +335,15 @@ fn scratch() -> Result<tempfile::TempDir> {
     fs::create_dir(scratch.path().join("state"))
         .context("cannot make the review's state folder")?;
     Ok(scratch)
+}
+
+/// The issues of `repository`, whose requests stop once `interrupted` is set, or nowhere when it
+/// has Issues turned off, saying so with `more`.
+fn issues(repository: &Repository, more: &str, interrupted: &Arc<AtomicBool>) -> Target {
+    Target::Issues {
+        issues: Issues::new(repository.clone()).stopped_by(Arc::clone(interrupted)),
+        more: more.to_owned(),
+    }
 }
 
 #[cfg(test)]

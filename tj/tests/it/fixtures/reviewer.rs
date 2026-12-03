@@ -114,7 +114,7 @@ fn main() {
     found.sort();
     let variable = |name: &str| env::var(name).map_or("null".to_owned(), |value| quote(&value));
     let entry = format!(
-        "{{\"client\":{},\"step\":{},\"args\":{},\"stdin\":{},\"cwd\":{},\"head\":{},\"files\":{},\"state\":{},\"session\":{},\"token\":{},\"refs\":{},\"objects\":{},\"diff\":{},\"identity\":{},\"renderings\":{},\"overrides\":{}}}",
+        "{{\"client\":{},\"step\":{},\"args\":{},\"stdin\":{},\"cwd\":{},\"head\":{},\"files\":{},\"state\":{},\"session\":{},\"token\":{},\"pat\":{},\"refs\":{},\"objects\":{},\"diff\":{},\"identity\":{},\"renderings\":{},\"overrides\":{}}}",
         quote(&client),
         quote(step),
         list(args.iter().cloned()),
@@ -125,6 +125,7 @@ fn main() {
         variable(if cfg!(windows) { "LOCALAPPDATA" } else { "XDG_STATE_HOME" }),
         variable("CLAUDE_CODE_SESSION_ID"),
         variable("GH_TOKEN"),
+        variable("AZURE_DEVOPS_EXT_PAT"),
         list(refs.lines().map(str::to_owned)),
         list(objects.lines().map(str::to_owned)),
         quote(&diff),
@@ -157,7 +158,9 @@ fn main() {
         }
         _ => {}
     }
+    // `{cwd}` in findings is the checkout, escaped for JSON.
     let findings = read("findings.json")
+        .map(|text| text.replace("{cwd}", &cwd.display().to_string().replace('\\', "\\\\")))
         .unwrap_or_else(|| "{\"findings\":[],\"dismissed\":[],\"gaps\":[],\"unread\":[]}".to_owned());
     let text = if behaviour.trim() == "blank" {
         String::new()

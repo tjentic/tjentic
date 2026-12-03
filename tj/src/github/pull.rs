@@ -2,9 +2,16 @@
 
 /// The comment a review posts.
 mod comment;
+pub mod filing;
 
-use std::{error::Error, fs, path::Path, sync::atomic::AtomicBool};
+use std::{
+    error::Error,
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, atomic::AtomicBool},
+};
 
+use chrono::{DateTime, Utc};
 use easy_ext::ext;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
@@ -15,6 +22,7 @@ use super::api::{RequestError, api, read_in};
 use crate::{
     domain::{
         forge::{Oid, PullRef, Repository},
+        item::ports::Requests,
         review::{
             Candidate, Report, Reviewer,
             ports::{Forge, ForgeError},
@@ -23,6 +31,12 @@ use crate::{
     excerpt::StrExt as _,
 };
 
+/// The most of one finding, reason or gap the comment or a filed item shows.
+const ITEM_LIMIT: usize = 2_000;
+/// Where TJ cut text that is too long.
+const CUT: &str = "[TJ cut the rest: it is too long for a comment.]";
+/// What the comment and filed items show in place of the checkout's folder.
+pub const CHECKOUT: &str = "<checkout>";
 /// The status context a review sets, which rulesets require.
 const CONTEXT: &str = "review";
 /// GitHub's limit for a commit status's description, in characters.
@@ -160,6 +174,21 @@ impl Pull {
         self
     }
 
+    /// Where the review files its findings outside the change: `target`, recording each
+    /// request in `requests`, without which it files nothing, so a retry never files it twice,
+    /// holding the file `lock` while it searches and files and reading the time from `clock`,
+    /// until `interrupted` is set.
+    pub fn filing<R: Requests>(
+        &self,
+        target: filing::Target,
+        requests: Option<R>,
+        lock: PathBuf,
+        clock: fn() -> DateTime<Utc>,
+        interrupted: Arc<AtomicBool>,
+    ) -> filing::Filing<'_, R> {
+        filing::Filing::new(self, target, requests, lock, clock, interrupted)
+    }
+
     /// Read the pull request `named` from GitHub, refusing one of another repository than
     /// the one the clone at `clone` belongs to, after any rename.
     pub fn read(named: &Named, clone: &Path, interrupted: &AtomicBool) -> Result<Self, ReadError> {
@@ -201,6 +230,11 @@ impl Pull {
             });
         }
         Ok(pull)
+    }
+
+    /// The repository it belongs to.
+    pub fn repository(&self) -> &Repository {
+        &self.repository
     }
 
     /// The commit its base branch is at.
@@ -246,7 +280,8 @@ impl Pull {
             args.extend(["-f".to_owned(), field]);
         }
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        api(&args, None)
+        // Posting finishes even after a stop, so the status never stays pending.
+        api(&args, None, &AtomicBool::new(false))
             .map_err(RequestError::Exchange)?
             .success::<serde::de::IgnoredAny>()
             .map(drop)
@@ -255,9 +290,13 @@ impl Pull {
     /// Post `body` as a new comment, and return its address.
     fn comment(&self, body: &str) -> Result<String, RequestError> {
         let path = format!("repos/{}/issues/{}/comments", self.repository, self.number);
-        let posted: Posted = api(&[&path, "-F", "body=@-"], Some(body))
-            .map_err(RequestError::Exchange)?
-            .success()?;
+        let posted: Posted = api(
+            &[&path, "-F", "body=@-"],
+            Some(body),
+            &AtomicBool::new(false),
+        )
+        .map_err(RequestError::Exchange)?
+        .success()?;
         Ok(posted.html_url)
     }
 }
@@ -294,9 +333,52 @@ impl Forge for Pull {
     }
 }
 
-/// Text as a status shows it.
+/// Text as a status, the comment or a filed item shows it.
 #[ext(StrExt)]
 impl str {
+    /// The text as one inert line: a code span, in which nothing links, mentions, embeds or
+    /// renders as HTML, whatever the reviewer wrote.
+    fn inline(&self) -> String {
+        let mut line = self.one_line();
+        if line.is_empty() {
+            return line;
+        }
+        if let Some((end, _)) = line.char_indices().nth(ITEM_LIMIT) {
+            line.truncate(end);
+            line = format!("{line} {CUT}");
+        }
+        let longest = line
+            .backtick_runs()
+            .filter(|(_, is_ticks)| *is_ticks)
+            .map(|(run, _)| run.len())
+            .max()
+            .unwrap_or(0);
+        let fence = "`".repeat(longest + 1);
+        // The spaces let the text start or end with a backtick; Markdown strips one each side.
+        format!("{fence} {line} {fence}")
+    }
+
+    /// The text in a table cell.
+    fn cell(&self) -> String {
+        self.inline().replace('|', "\\|")
+    }
+
+    /// The text split into runs of backticks and runs of anything else, each marked whether it
+    /// is backticks.
+    fn backtick_runs(&self) -> impl Iterator<Item = (&str, bool)> {
+        let mut rest = self;
+        std::iter::from_fn(move || {
+            let first = rest.chars().next()?;
+            let ticks = first == '`';
+            let end = rest
+                .find(|c: char| (c == '`') != ticks)
+                .unwrap_or(rest.len());
+            let (run, after) = rest.split_at(end);
+            rest = after;
+            Some((run, ticks))
+        })
+    }
+
     /// The text on one line, cut to fit a status's description.
     fn fit(&self) -> String {
         let line = self.one_line();
@@ -381,6 +463,20 @@ impl TryFrom<Returned> for Pull {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reviewer_text_cannot_mention_link_or_embed() {
+        assert_eq!(
+            "@team see ![x](https://e/a.png) <img src=x> GH-1 #2\nnext".inline(),
+            "` @team see ![x](https://e/a.png) <img src=x> GH-1 #2 next `"
+        );
+        assert_eq!("a `b` c``".inline(), "``` a `b` c`` ```");
+        assert_eq!("".inline(), "");
+        assert_eq!("a|b".cell(), "` a\\|b `");
+        let long = "x".repeat(ITEM_LIMIT + 5).inline();
+        assert!(long.ends_with(&format!("{CUT} `")));
+        assert!(long.starts_with(&format!("` {}", "x".repeat(ITEM_LIMIT))));
+    }
 
     #[test]
     fn a_pull_request_is_named_by_number_reference_or_address() {

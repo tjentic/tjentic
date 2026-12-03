@@ -48,6 +48,8 @@ def run(
     directory: Path,
     environment: Mapping[str, str],
     *,
+    state: Path,
+    config: Path,
     listener: Path | None = None,
     verified: Verified = standards.verified,
 ) -> int:
@@ -55,17 +57,23 @@ def run(
     set, and 2 when it was killed.
 
     Until core step 2h, when the Rust core reads its own plugin trees, this passes it
-    each plugin the launcher checks for a session in `directory`.
+    each plugin the launcher checks for a session in `directory`. `state` holds TJ's
+    item requests, through which the listener files findings outside the change, and
+    `config` the approved Azure DevOps servers.
     """
     host = args.host or Host.current(environment)
     if host is None:
         raise TjenticError("Outside a host session, pass --host claude.")
     command = [
         str(listener or listener_path()),
+        "--state",
+        str(state),
         "review",
         args.pull_request,
         "--host",
         host.value,
+        "--config",
+        str(config),
     ]
     for identity, install in sorted(verified(host, directory, environment).items()):
         name = identity.partition("@")[0]

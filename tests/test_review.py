@@ -65,16 +65,22 @@ def test_review_passes_the_client_and_each_checked_plugin_to_the_listener(
         {},
         listener=_listener(tmp_path, 1),
         verified=verified,
+        state=tmp_path / "state",
+        config=tmp_path / "config",
     )
 
     assert code == 1
     assert checked == [(Host.CODEX, tmp_path)]
     call = json.loads((tmp_path / "call.json").read_text(encoding="utf-8"))
     assert call["args"] == [
+        "--state",
+        str(tmp_path / "state"),
         "review",
         "o/r#7",
         "--host",
         "codex",
+        "--config",
+        str(tmp_path / "config"),
         "--plugin",
         f"dev={'a' * 40}={tmp_path / 'dev'}",
         "--plugin",
@@ -98,14 +104,33 @@ def test_review_takes_the_session_s_client_and_needs_one_outside_a_session(
             {"CLAUDECODE": "1"},
             listener=listener,
             verified=lambda *_: {},
+            state=tmp_path,
+            config=tmp_path,
         )
         == 0
     )
 
     call = json.loads((tmp_path / "call.json").read_text(encoding="utf-8"))
-    assert call["args"] == ["review", "7", "--host", "claude"]
+    assert call["args"] == [
+        "--state",
+        str(tmp_path),
+        "review",
+        "7",
+        "--host",
+        "claude",
+        "--config",
+        str(tmp_path),
+    ]
     with pytest.raises(TjenticError, match="pass --host"):
-        run(args, tmp_path, {}, listener=listener, verified=lambda *_: {})
+        run(
+            args,
+            tmp_path,
+            {},
+            listener=listener,
+            verified=lambda *_: {},
+            state=tmp_path,
+            config=tmp_path,
+        )
 
 
 def _stoppable(tmp_path: Path) -> tuple[Path, Path, Path]:
@@ -149,6 +174,8 @@ def test_review_hands_a_stop_to_the_listener_and_exits_2_when_it_is_killed(
         {},
         listener=script,
         verified=lambda *_: {},
+        state=tmp_path,
+        config=tmp_path,
     )
 
     assert code == 2
@@ -177,6 +204,8 @@ def test_a_stop_while_the_listener_starts_still_reaches_it(
         {},
         listener=script,
         verified=lambda *_: {},
+        state=tmp_path,
+        config=tmp_path,
     )
 
     assert code == 2

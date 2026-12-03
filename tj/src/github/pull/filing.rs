@@ -1,0 +1,464 @@
+//! Filing a review's findings outside the pull request's change as tracker items.
+
+use std::{
+    cell::{Cell, RefCell},
+    fs::{File, TryLockError},
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::Duration,
+};
+
+use chrono::{DateTime, Utc};
+use display_full_error::DisplayFullErrorExt;
+use easy_ext::ext;
+use uuid::Uuid;
+
+use super::{CHECKOUT, Pull, StrExt as _};
+use crate::domain::{
+    item::{
+        Draft, Title,
+        ports::{Requests, Tracker},
+        service::{self, Outcome, Source},
+    },
+    review::{
+        Candidate, Filed, Finding,
+        ports::{Backlog, FileError},
+    },
+};
+use crate::excerpt::StrExt as _;
+use crate::github::issues::Issues;
+
+/// The most of a finding's summary an item's title holds, in characters.
+const TITLE_ROOM: usize = 80;
+/// How often a review waiting for another's turn to file checks for a stop.
+const LOCK_POLL: Duration = Duration::from_millis(100);
+/// How each marker starts.
+const MARK: &str = "tjreview";
+
+/// Where a review files its findings outside the change.
+pub enum Target {
+    /// This tracker.
+    Tracker(Box<dyn Tracker>),
+    /// These GitHub issues, once GitHub says the repository has them turned on, or nowhere,
+    /// saying so with `more`.
+    Issues {
+        /// The issues.
+        issues: Issues,
+        /// What the comment adds when Issues are off, such as why TJ files there.
+        more: String,
+    },
+    /// Nowhere, such as where the tracker selection can't be used. The review goes on and
+    /// files nothing.
+    Unavailable {
+        /// Why, in TJ's own words, which the comment shows.
+        reason: String,
+        /// The error behind it, which may name things on your machine, so it is shown only to
+        /// you.
+        detail: Option<String>,
+    },
+}
+
+impl Target {
+    /// Nowhere, for `reason`, which the comment shows, because of `error`, which only you see.
+    pub fn unavailable(reason: impl Into<String>, error: Option<&dyn std::error::Error>) -> Self {
+        Self::Unavailable {
+            reason: reason.into(),
+            detail: error.map(DisplayFullErrorExt::to_string_full),
+        }
+    }
+}
+
+/// A review's findings outside the pull request's change, filed as items in a tracker
+/// through TJ's item service, as `tj item create` files them. A finding this pull request's
+/// reviews already filed, on the same file and rule, is linked to its open item instead.
+pub struct Filing<'a, R> {
+    pull: &'a Pull,
+    /// Checked when the review first files, so a review with nothing to file asks nothing of
+    /// the tracker.
+    target: RefCell<Target>,
+    checked: Cell<bool>,
+    /// TJ's record of each item request, without which it files nothing.
+    requests: Option<RefCell<R>>,
+    /// The file each review on this machine locks while it searches for an item and files it,
+    /// so two reviews of one pull request don't both file one.
+    lock: PathBuf,
+    /// When an item request is recorded.
+    clock: fn() -> DateTime<Utc>,
+    interrupted: Arc<AtomicBool>,
+    /// The error that stopped the filing, in full, for you alone.
+    detail: RefCell<Option<String>>,
+    /// Where each item this review filed or linked is.
+    places: RefCell<Vec<String>>,
+}
+
+impl<'a, R: Requests> Filing<'a, R> {
+    pub(super) fn new(
+        pull: &'a Pull,
+        target: Target,
+        requests: Option<R>,
+        lock: PathBuf,
+        clock: fn() -> DateTime<Utc>,
+        interrupted: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            pull,
+            target: RefCell::new(target),
+            checked: Cell::new(false),
+            requests: requests.map(RefCell::new),
+            lock,
+            clock,
+            interrupted,
+            detail: RefCell::new(None),
+            places: RefCell::new(Vec::new()),
+        }
+    }
+
+    /// Where each item this review filed or linked is, for your terminal when the comment that
+    /// names them can't be posted.
+    pub fn places(&self) -> Vec<String> {
+        self.places.borrow().clone()
+    }
+
+    /// The error that stopped the filing, in full, when the review filed anything. It may name
+    /// things on your machine, so it is for your terminal, never the comment.
+    pub fn detail(&self) -> Option<String> {
+        if !self.checked.get() {
+            return None;
+        }
+        self.detail
+            .borrow()
+            .clone()
+            .or_else(|| match &*self.target.borrow() {
+                Target::Unavailable { detail, .. } => detail.clone(),
+                Target::Tracker(_) | Target::Issues { .. } => None,
+            })
+    }
+
+    /// Check, once, that the tracker takes the items TJ files, which carry no fields. One that
+    /// refuses them, such as a repository with Issues turned off, an Azure Boards project that
+    /// declares fields or one TJ has no credential for, becomes [`Target::Unavailable`], so the
+    /// review files nothing.
+    fn check(&self) {
+        if self.checked.replace(true) {
+            return;
+        }
+        let mut target = self.target.borrow_mut();
+        *target = match std::mem::replace(&mut *target, Target::unavailable("", None)) {
+            Target::Issues { issues, more } => {
+                let repository = issues.repository().clone();
+                match issues.turned_on() {
+                    Ok(true) => Target::Tracker(Box::new(issues)),
+                    Ok(false) => Target::unavailable(
+                        format!("{repository} has Issues turned off{more}"),
+                        None,
+                    ),
+                    Err(error) => Target::unavailable(
+                        format!("GitHub didn't say whether {repository} has Issues turned on"),
+                        Some(&error),
+                    ),
+                }
+            }
+            settled => settled,
+        };
+        let Target::Tracker(tracker) = &*target else {
+            return;
+        };
+        let refusal: Option<Box<dyn std::error::Error + Send + Sync>> =
+            match Title::parse(&self.title(&"x".repeat(TITLE_ROOM + 1))) {
+                Ok(title) => match Draft::new(title, "", [], None) {
+                    Ok(draft) => tracker.check(&draft).err().map(Into::into),
+                    Err(error) => Some(error.into()),
+                },
+                Err(error) => Some(error.into()),
+            };
+        if let Some(refusal) = refusal {
+            *target = Target::unavailable(
+                "the tracker can't take the items TJ files from this machine",
+                Some(refusal.as_ref()),
+            );
+        }
+    }
+
+    /// The pull request, as `owner/repo#N`.
+    fn name(&self) -> String {
+        format!("{}#{}", self.pull.repository, self.pull.number)
+    }
+
+    /// The word TJ writes into the item for `finding`, the same for each finding of this pull
+    /// request with the same subject, so a later review finds the item and files no other.
+    fn marker(&self, finding: &Finding) -> String {
+        let (file, rule) = finding.subject();
+        // A reviewer may name the file by its path in the checkout, which differs each review.
+        // The brief shows each `@` as U+FF20, so a reviewer may spell the file either way.
+        let file = self
+            .pull
+            .hidden
+            .apply(file)
+            .replace('\\', "/")
+            .replace('\u{ff20}', "@");
+        let file = file
+            .strip_prefix(CHECKOUT)
+            .and_then(|path| path.strip_prefix('/'))
+            .unwrap_or(&file);
+        let file = file.trim_start_matches("./");
+        let subject = format!("{}\n{file}\n{rule}", self.name());
+        format!(
+            "{MARK}{}",
+            Uuid::new_v5(&Uuid::NAMESPACE_URL, subject.as_bytes()).simple()
+        )
+    }
+
+    /// The title of the item for a finding summarised as `summary`: on one line, without the
+    /// local folders TJ hides, control characters or mentions, and cut short.
+    fn title(&self, summary: &str) -> String {
+        let summary: String = self
+            .pull
+            .hidden
+            .apply(summary)
+            .one_line()
+            .chars()
+            .filter(|character| !character.is_control())
+            .map(|character| {
+                if character == '@' {
+                    '\u{ff20}'
+                } else {
+                    character
+                }
+            })
+            .collect();
+        let mut short: String = summary.chars().take(TITLE_ROOM).collect();
+        if short.len() < summary.len() {
+            short.push('…');
+        }
+        format!("Review finding outside {}: {short}", self.name())
+    }
+
+    /// The item for `findings`, which share a file and rule, naming the `earlier` item TJ filed
+    /// for them, which its search no longer finds open. Reviewer text is shown as code, as in the comment, since the pull
+    /// request can steer it and the item is filed as you.
+    fn draft(
+        &self,
+        candidate: &Candidate,
+        findings: &[&Finding],
+        marker: &str,
+        earlier: Option<&str>,
+    ) -> Result<Draft, FileError> {
+        let first = findings
+            .first()
+            .ok_or_else(|| FileError::Refused("a review asked to file no finding".into()))?;
+        let title = Title::parse(&self.title(first.summary()))
+            .map_err(|error| FileError::Refused(error.into()))?;
+        let shown = |text: &str| self.pull.hidden.apply(text).unmarked().inline();
+        let described: Vec<String> = findings
+            .iter()
+            .map(|finding| {
+                let convention = finding
+                    .convention()
+                    .map(|convention| format!(", convention {}", shown(convention)))
+                    .unwrap_or_default();
+                format!(
+                    "- Where: {}\n\
+                     - Rated: {}, {}{convention}\n\
+                     - Finding: {}\n\
+                     - Consequence: {}\n",
+                    shown(&finding.location().to_string()),
+                    finding.kind(),
+                    finding.severity(),
+                    shown(finding.summary()),
+                    shown(finding.consequence()),
+                )
+            })
+            .collect();
+        let earlier = earlier
+            .map(|earlier| format!("TJ filed {earlier} for this before, which its search no longer finds open, so this item tracks it now.\n\n"))
+            .unwrap_or_default();
+        let description = format!(
+            "TJ's review of {} at {} found what follows outside the pull request's change: \
+             each was there before, and the change doesn't worsen it.\n\n\
+             {}\n\
+             Close it once the base branch no longer has what it describes.\n\n\
+             {earlier}\
+             TJ links a later review's finding of this pull request on the same file and rule \
+             here instead of filing another: {marker}\n",
+            self.name(),
+            candidate.head().as_str(),
+            described.join("\n"),
+        );
+        Draft::new(title, &description, [], None).map_err(|error| FileError::Refused(error.into()))
+    }
+
+    /// The item for `findings`: the open one marked `marker`, or a new one.
+    fn item(
+        &self,
+        tracker: &dyn Tracker,
+        candidate: &Candidate,
+        findings: &[&Finding],
+        marker: &str,
+    ) -> Result<Filed, FileError> {
+        // Held until the item is filed; closing the file releases it.
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&self.lock)
+            .map_err(|error| FileError::Refused(error.into()))?;
+        // Waiting for another review's turn ends at a stop.
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(TryLockError::WouldBlock) => {
+                    if self.interrupted.load(Ordering::SeqCst) {
+                        return Err(FileError::Interrupted(None));
+                    }
+                    thread::sleep(LOCK_POLL);
+                }
+                Err(TryLockError::Error(error)) => return Err(FileError::Refused(error.into())),
+            }
+        }
+        let filed = self.search_or_file(tracker, candidate, findings, marker);
+        drop(lock);
+        filed
+    }
+
+    /// The open item marked `marker`, or a new one for `findings`, while this review holds the
+    /// lock.
+    fn search_or_file(
+        &self,
+        tracker: &dyn Tracker,
+        candidate: &Candidate,
+        findings: &[&Finding],
+        marker: &str,
+    ) -> Result<Filed, FileError> {
+        let found = tracker
+            .open_marked(marker)
+            .map_err(|error| FileError::Refused(error.into()))?;
+        if let Some(item) = found.first() {
+            return Ok(Filed::new(
+                item.reference().to_string(),
+                item.url().map(str::to_owned),
+            ));
+        }
+        let requests = self.requests.as_ref().ok_or_else(|| {
+            FileError::Unavailable("TJ's state can't record what it files".to_owned())
+        })?;
+        let mut earlier = None;
+        loop {
+            // The search can take a while, and a stop must come before anything is created.
+            if self.interrupted.load(Ordering::SeqCst) {
+                return Err(FileError::Interrupted(None));
+            }
+            let draft = self.draft(candidate, findings, marker, earlier.as_deref())?;
+            let Outcome { request, source } = service::create(
+                &mut *requests.borrow_mut(),
+                tracker,
+                draft,
+                None,
+                self.clock,
+            )
+            .map_err(|error| FileError::Refused(error.into()))?;
+            let item = request
+                .progress()
+                .item()
+                .ok_or_else(|| FileError::Refused("the tracker returned no item".into()))?;
+            // An item TJ recorded for this same draft that the search didn't find open is
+            // closed, so TJ files another, naming it.
+            if source == Source::Recorded {
+                earlier = Some(
+                    item.url()
+                        .map_or_else(|| item.reference().to_string(), str::to_owned),
+                );
+                continue;
+            }
+            return Ok(Filed::new(
+                item.reference().to_string(),
+                item.url().map(str::to_owned),
+            ));
+        }
+    }
+}
+
+impl<R: Requests> Backlog for Filing<'_, R> {
+    fn subject(&self, finding: &Finding) -> String {
+        self.marker(finding)
+    }
+
+    fn file(&self, candidate: &Candidate, findings: &[&Finding]) -> Result<Filed, FileError> {
+        // Before and after the check, which can take a while, so a stop asks the tracker
+        // nothing more.
+        if self.interrupted.load(Ordering::SeqCst) {
+            return Err(FileError::Interrupted(None));
+        }
+        self.check();
+        if self.interrupted.load(Ordering::SeqCst) {
+            return Err(FileError::Interrupted(None));
+        }
+        let target = self.target.borrow();
+        let tracker = match &*target {
+            Target::Tracker(tracker) => tracker.as_ref(),
+            Target::Unavailable { reason, .. } => {
+                return Err(FileError::Unavailable(reason.clone()));
+            }
+            // Checking settles it, so this isn't reached.
+            Target::Issues { .. } => {
+                return Err(FileError::Unavailable(
+                    "TJ didn't check the tracker".to_owned(),
+                ));
+            }
+        };
+        let first = findings
+            .first()
+            .ok_or_else(|| FileError::Refused("a review asked to file no finding".into()))?;
+        let marker = self.marker(first);
+        let filed = self
+            .item(tracker, candidate, findings, &marker)
+            .inspect_err(|error| {
+                *self.detail.borrow_mut() = Some(error.to_string_full());
+            });
+        if let Ok(filed) = &filed {
+            self.places.borrow_mut().push(filed.place().to_owned());
+        }
+        // A stop during the request stops the filing, keeping what the request filed.
+        if self.interrupted.load(Ordering::SeqCst) {
+            return Err(FileError::Interrupted(filed.ok()));
+        }
+        filed
+    }
+}
+
+/// Reviewer text in a filed item.
+#[ext(StrExt)]
+impl str {
+    /// The text with each `tjreview`, in any case, spelled `tj-review`, so it can't carry a
+    /// marker that would make another finding's search find its item.
+    fn unmarked(&self) -> String {
+        // ASCII lower case keeps every byte where it was.
+        let lower = self.to_ascii_lowercase();
+        let mut spelled = String::with_capacity(self.len());
+        let mut from = 0;
+        for (at, _) in lower.match_indices(MARK) {
+            spelled.push_str(&self[from..at + 2]);
+            spelled.push('-');
+            from = at + 2;
+        }
+        spelled.push_str(&self[from..]);
+        spelled
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reviewer_text_carries_no_marker() {
+        assert_eq!(
+            "see TJReview0a and tjreviewtjreview, é".unmarked(),
+            "see TJ-Review0a and tj-reviewtj-review, é"
+        );
+        assert_eq!("plain".unmarked(), "plain");
+    }
+}

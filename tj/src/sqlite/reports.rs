@@ -5,7 +5,7 @@ use diesel::{
 use thiserror::Error;
 use uuid::Uuid;
 
-use super::{DateTimeExt, ReadError, Store, schema::reports, stored::Stored};
+use super::{DateTimeExt, ReadError, SqliteConnectionExt, Store, schema::reports, stored::Stored};
 use crate::domain::{
     id::Id,
     owner::Host,
@@ -115,12 +115,19 @@ impl<'a> From<&'a Failure> for NewReport<'a> {
 
 impl Reports for Store {
     fn record(&mut self, failure: &Failure) -> Result<Id<Report>, RecordError> {
-        diesel::insert_into(reports::table)
-            .values(NewReport::from(failure))
-            .returning(NumberRow::as_returning())
-            .get_result::<NumberRow>(&mut self.connection)
-            .map_err(|e| RecordError::Unavailable(Box::new(e)))
-            .and_then(|row| Id::try_from(row).map_err(|e| RecordError::Unavailable(Box::new(e))))
+        // A damaged row numbered below 0 makes SQLite number the new one below 1 too, which is
+        // refused, so the insert commits only with a number that can be read back.
+        self.connection.write(
+            |e| RecordError::Unavailable(Box::new(e)),
+            |tx| {
+                let row = diesel::insert_into(reports::table)
+                    .values(NewReport::from(failure))
+                    .returning(NumberRow::as_returning())
+                    .get_result::<NumberRow>(tx)
+                    .map_err(|e| RecordError::Unavailable(Box::new(e)))?;
+                Id::try_from(row).map_err(|e| RecordError::Unavailable(Box::new(e)))
+            },
+        )
     }
 
     fn list(&mut self) -> Result<Vec<Report>, ListError> {

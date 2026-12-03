@@ -152,4 +152,11 @@ fn a_report_number_below_1_is_an_error_naming_the_row_not_a_panic() {
         );
         assert!(!stderr.contains("panicked"), "{stderr}");
     }
+
+    // After a row numbered -4, SQLite numbers the next one -3: it is refused and not kept.
+    assert!(store.record(&outside_session()).is_err());
+    let count: i64 = diesel::dsl::sql::<diesel::sql_types::BigInt>("SELECT count(*) FROM reports")
+        .get_result(&mut sql(root))
+        .unwrap();
+    assert_eq!(count, 1);
 }

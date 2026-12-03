@@ -24,6 +24,7 @@ use process_wrap::std::JobObject;
 use process_wrap::std::ProcessGroup;
 use process_wrap::std::{CommandWrap, KillOnDrop};
 use serde::{Deserialize, Deserializer};
+use thiserror::Error;
 
 use crate::{
     child::Reading,
@@ -64,28 +65,54 @@ const SHAPE: &str = r#"{"type":"object","additionalProperties":false,"required":
 /// What the second pass must return: TJ's findings, as a JSON schema the client enforces. A
 /// finding names a convention the review applies, by its tag's name, or none, so a later
 /// review names it the same way.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Schema(serde_json::Value);
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Schema {
+    text: String,
+    conventions: Vec<String>,
+}
+
+/// A finding names a convention the review doesn't apply, which its schema refuses.
+#[derive(Debug, Error)]
+#[error("a finding names {0:?}, a convention the review doesn't apply")]
+pub(crate) struct UnknownConvention(String);
 
 impl Schema {
     /// The schema for a review that applies `conventions`.
     pub(crate) fn new(conventions: &Conventions) -> Self {
         let mut schema: serde_json::Value =
             serde_json::from_str(SHAPE).expect("the shape is valid JSON");
+        let conventions: Vec<String> = conventions.names().collect();
         let named: Vec<serde_json::Value> = conventions
-            .names()
-            .map(serde_json::Value::from)
+            .iter()
+            .map(|name| serde_json::Value::from(name.as_str()))
             .chain([serde_json::Value::Null])
             .collect();
         schema["properties"]["findings"]["items"]["properties"]["convention"]["enum"] =
             serde_json::Value::Array(named);
-        Self(schema)
+        Self {
+            text: schema.to_string(),
+            conventions,
+        }
+    }
+
+    /// Refuse `findings` when one names a convention this schema doesn't list: a client that
+    /// let it through didn't keep to the schema.
+    pub(crate) fn check(&self, findings: &Findings) -> Result<(), UnknownConvention> {
+        match findings
+            .blocking()
+            .chain(findings.others())
+            .filter_map(Finding::convention)
+            .find(|name| !self.conventions.iter().any(|known| known == name))
+        {
+            Some(unknown) => Err(UnknownConvention(unknown.to_owned())),
+            None => Ok(()),
+        }
     }
 }
 
 impl fmt::Display for Schema {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
+        f.write_str(&self.text)
     }
 }
 
@@ -411,6 +438,13 @@ mod tests {
         Schema::new(&Conventions::new([]))
     }
 
+    impl Schema {
+        /// The schema as JSON, to inspect.
+        fn value(&self) -> serde_json::Value {
+            serde_json::from_str(&self.text).unwrap()
+        }
+    }
+
     /// The parts of [`Schema`] the wire types must agree with.
     #[derive(Deserialize)]
     struct Required {
@@ -468,7 +502,7 @@ mod tests {
 
     #[test]
     fn the_schema_refuses_what_tj_cannot_read() {
-        let schema = schema().0;
+        let schema = schema().value();
         let finding = &schema["properties"]["findings"]["items"]["properties"];
         let dropped = &schema["properties"]["dismissed"]["items"]["properties"];
         for text in [&finding["file"], &finding["summary"]] {
@@ -482,7 +516,7 @@ mod tests {
 
     #[test]
     fn every_rating_the_schema_allows_is_one_tj_reads() {
-        let schema = schema().0;
+        let schema = schema().value();
         let rating = |field: &str| {
             schema["properties"]["findings"]["items"]["properties"][field]["enum"]
                 .as_array()
@@ -539,12 +573,25 @@ mod tests {
             "naming".to_owned(),
             "N".to_owned(),
         )]);
-        let applies = Schema::new(&conventions).0;
+        let applies = Schema::new(&conventions);
         assert_eq!(
-            applies["properties"]["findings"]["items"]["properties"]["convention"]["enum"],
+            applies.value()["properties"]["findings"]["items"]["properties"]["convention"]["enum"],
             serde_json::json!(["rust:naming", null])
         );
-        let applies_none = schema().0;
+        let named = |convention: &str| {
+            Findings::try_from(
+                parse(&document("").replacen(
+                    r#""convention":null"#,
+                    &format!(r#""convention":"{convention}""#),
+                    1,
+                ))
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        assert!(applies.check(&named("rust:naming")).is_ok());
+        assert!(applies.check(&named("rust:errors")).is_err());
+        let applies_none = schema().value();
         assert_eq!(
             applies_none["properties"]["findings"]["items"]["properties"]["convention"]["enum"],
             serde_json::json!([null])

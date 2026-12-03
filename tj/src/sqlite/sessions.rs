@@ -19,14 +19,13 @@ use thiserror::Error;
 
 use super::{
     DateTimeExt, ReadError, SqliteConnectionExt, StorageError, Store,
-    schema::{
-        launches, session_links, session_resumes, sessions, tracker_references, worktree_claims,
-    },
+    schema::{launches, session_links, session_resumes, sessions, tracker_references},
 };
 use crate::domain::{
     session::{
-        self, AdoptError, Claim, ClaimOwner, ClaimPath, EndReason, Handle, Launch, LaunchEnded,
-        Link, Resume, Role, Session, TakeOverError, ports::Processes,
+        self, AdoptError, Ending, Handle, Launch, LaunchEnded, Link, Resume, Role, Session, Tab,
+        TakeOverError,
+        ports::{ProcessTableError, Processes},
     },
     tracker::Reference,
 };
@@ -137,38 +136,15 @@ pub enum BindError {
     Write(#[source] WriteError),
 }
 
-/// A worktree could not be claimed.
+/// A session's tab could not be read.
 #[derive(Debug, Error)]
-pub enum ClaimError {
-    /// The session has no record.
-    #[error("session {0} is not registered")]
-    NotRegistered(Handle),
-    /// The owner is not the session's active, exact launch binding.
-    #[error("worktree ownership does not match the active session and launch")]
-    Binding,
-    /// Another owner holds the worktree.
-    #[error("worktree {} is owned by {}", .0.path().as_str(), .0.owner().session)]
-    Claimed(Box<Claim>),
-    /// The recorded session, launch or claim could not be read.
-    #[error("cannot read the recorded worktree claim")]
-    Read(#[source] ReadError),
-    /// The claim could not be recorded.
-    #[error("cannot record the worktree claim")]
-    Write(#[source] StorageError),
-}
-
-/// A worktree claim could not be released.
-#[derive(Debug, Error)]
-pub enum ReleaseError {
-    /// Another owner holds the worktree.
-    #[error("worktree {} is owned by {}", .0.path().as_str(), .0.owner().session)]
-    Claimed(Box<Claim>),
-    /// The recorded claim could not be read.
-    #[error("cannot read the recorded worktree claim")]
-    Read(#[source] ReadError),
-    /// The release could not be recorded.
-    #[error("cannot release the worktree claim")]
-    Write(#[source] StorageError),
+pub enum TabError {
+    /// The session's launches could not be read.
+    #[error("cannot read the session's launches")]
+    Read(#[from] ReadError),
+    /// Whether its last launcher still runs is unknown.
+    #[error("cannot tell whether the session's last launcher still runs")]
+    Processes(#[from] ProcessTableError),
 }
 
 /// A recorded launch with the session it binds, if any.
@@ -303,6 +279,8 @@ impl Tables<'_> {
                     sessions::terminal_id.eq(excluded(sessions::terminal_id)),
                     sessions::wrapper_pid.eq(excluded(sessions::wrapper_pid)),
                     sessions::wrapper_started_at.eq(excluded(sessions::wrapper_started_at)),
+                    sessions::wrapper_boot_id.eq(excluded(sessions::wrapper_boot_id)),
+                    sessions::wrapper_start_ticks.eq(excluded(sessions::wrapper_start_ticks)),
                     sessions::title.eq(excluded(sessions::title)),
                     sessions::parent.eq(excluded(sessions::parent)),
                     sessions::launch_id.eq(excluded(sessions::launch_id)),
@@ -344,6 +322,22 @@ impl Tables<'_> {
         Ok(true)
     }
 
+    /// The launches that bound this session, oldest first.
+    fn launches_of(&mut self, handle: Handle) -> Result<Vec<Launch>, ReadError> {
+        let found: Vec<rows::Launch> = launches::table
+            .left_join(tracker_references::table)
+            .left_join(sessions::table)
+            .filter(sessions::host.eq(handle.host().as_str()))
+            .filter(sessions::native_id.eq(handle.native_id().to_string()))
+            .order_by(launches::id)
+            .select(rows::Launch::as_select())
+            .load(self.0)?;
+        for row in &found {
+            row.check()?;
+        }
+        found.into_iter().map(Launch::try_from).collect()
+    }
+
     /// Record a launch unless its id is already recorded. Its session must be recorded first.
     /// Returns whether it was added.
     pub(super) fn insert_launch(&mut self, launch: &Launch) -> Result<bool, WriteError> {
@@ -383,21 +377,6 @@ impl Tables<'_> {
         Ok(())
     }
 
-    /// Move the session's claims from the launch that held it to the one that took it over.
-    fn transfer_claims(&mut self, resume: &Resume) -> Result<(), StorageError> {
-        let (host, native_id) = Some(resume.session).columns();
-        diesel::update(worktree_claims::table)
-            .filter(
-                worktree_claims::session
-                    .nullable()
-                    .eq(session_row(host, native_id)),
-            )
-            .filter(worktree_claims::launch_id.eq(resume.source.to_string()))
-            .set(worktree_claims::launch_id.eq(resume.destination.to_string()))
-            .execute(self.0)?;
-        Ok(())
-    }
-
     /// Record a takeover receipt unless it is already recorded. Both launches and the session
     /// must be recorded. Returns whether it was added.
     pub(super) fn record_resume(&mut self, resume: &Resume) -> Result<bool, StorageError> {
@@ -411,57 +390,6 @@ impl Tables<'_> {
             .on_conflict_do_nothing()
             .execute(self.0)?;
         Ok(added == 1)
-    }
-
-    fn claim_at(&mut self, path: &ClaimPath) -> Result<Option<Claim>, ReadError> {
-        let mut found: Vec<rows::Claim> = worktree_claims::table
-            .inner_join(sessions::table)
-            .filter(worktree_claims::path.eq(path.as_str()))
-            .select(rows::Claim::as_select())
-            .load(self.0)?;
-        for row in &found {
-            row.check()?;
-        }
-        found.pop().map(Claim::try_from).transpose()
-    }
-
-    fn claims(&mut self, owner: &ClaimOwner) -> Result<Vec<Claim>, ReadError> {
-        let found: Vec<rows::Claim> = worktree_claims::table
-            .inner_join(sessions::table)
-            .filter(sessions::host.eq(owner.session.host().as_str()))
-            .filter(sessions::native_id.eq(owner.session.native_id().to_string()))
-            .filter(worktree_claims::launch_id.is(owner.launch.map(|id| id.to_string())))
-            .order_by(worktree_claims::path)
-            .select(rows::Claim::as_select())
-            .load(self.0)?;
-        for row in &found {
-            row.check()?;
-        }
-        found.into_iter().map(Claim::try_from).collect()
-    }
-
-    /// Record a claim unless its path is already claimed. Returns whether it was added.
-    pub(super) fn insert_claim(&mut self, claim: &Claim) -> Result<bool, StorageError> {
-        let owner = claim.owner();
-        let (host, native_id) = Some(owner.session).columns();
-        let added = diesel::insert_into(worktree_claims::table)
-            .values((
-                worktree_claims::path.eq(claim.path().as_str()),
-                worktree_claims::session.eq(session_row(host, native_id).assume_not_null()),
-                worktree_claims::launch_id.eq(owner.launch.map(|id| id.to_string())),
-                worktree_claims::claimed_at.eq(claim.claimed_at().stamp()),
-            ))
-            .on_conflict(worktree_claims::path)
-            .do_nothing()
-            .execute(self.0)?;
-        Ok(added == 1)
-    }
-
-    fn delete_claim(&mut self, path: &ClaimPath) -> Result<(), StorageError> {
-        diesel::delete(worktree_claims::table)
-            .filter(worktree_claims::path.eq(path.as_str()))
-            .execute(self.0)?;
-        Ok(())
     }
 
     fn items(&mut self) -> Result<Vec<LinkedItem>, ReadError> {
@@ -502,8 +430,7 @@ impl Store {
     /// Record a TJ launch and, for a known native session, bind it in one write transaction.
     ///
     /// A session whose previous TJ wrapper still runs is refused. Otherwise the session moves
-    /// into this launch with its claims from the previous launch, and a takeover receipt is
-    /// recorded. Repeating the exact launch, wrapper and session returns the existing binding.
+    /// into this launch, and a takeover receipt is recorded. Repeating the exact launch, wrapper and session returns the existing binding.
     pub fn open_launch(
         &mut self,
         mut launch: Launch,
@@ -549,7 +476,6 @@ impl Store {
                 tables.insert_launch(&launch).map_err(OpenError::Write)?;
                 if let Some(resume) = resume {
                     let write = |e| OpenError::Write(WriteError::Storage(e));
-                    tables.transfer_claims(&resume).map_err(write)?;
                     if let Some(mut previous) =
                         tables.launch(resume.source).map_err(OpenError::Read)?
                     {
@@ -609,7 +535,7 @@ impl Store {
     pub fn end_launch(
         &mut self,
         id: TypedUuid<Launch>,
-        reason: &EndReason,
+        ending: &Ending,
         now: DateTime<Utc>,
     ) -> Result<Ended, EndError> {
         self.connection.write(
@@ -620,7 +546,7 @@ impl Store {
                     .launch(id)
                     .map_err(EndError::Read)?
                     .ok_or_else(|| EndError::Unknown(id))?;
-                launch.end(reason.clone(), now)?;
+                launch.end(ending.clone(), now)?;
                 tables
                     .save_launch(&launch)
                     .map_err(|e| EndError::Write(WriteError::Storage(e)))?;
@@ -674,69 +600,6 @@ impl Store {
             .map(|_| ())
     }
 
-    /// Claim an existing worktree for an active session and its exact launch binding.
-    /// Repeating a claim by the same owner keeps the original claim time.
-    pub fn claim(
-        &mut self,
-        owner: &ClaimOwner,
-        path: &ClaimPath,
-        now: DateTime<Utc>,
-    ) -> Result<Claim, ClaimError> {
-        self.connection.write(
-            |e| ClaimError::Write(StorageError::from(e)),
-            |tx| {
-                let mut tables = Tables(tx);
-                let session = tables
-                    .session(owner.session)
-                    .map_err(ClaimError::Read)?
-                    .ok_or(ClaimError::NotRegistered(owner.session))?;
-                let launch = match owner.launch {
-                    Some(id) => Some(
-                        tables
-                            .launch(id)
-                            .map_err(ClaimError::Read)?
-                            .ok_or(ClaimError::Binding)?,
-                    ),
-                    None => None,
-                };
-                if !session.may_claim(launch.as_ref()) {
-                    return Err(ClaimError::Binding);
-                }
-                if let Some(existing) = tables.claim_at(path).map_err(ClaimError::Read)? {
-                    if existing.owner() == owner {
-                        return Ok(existing);
-                    }
-                    return Err(ClaimError::Claimed(Box::new(existing)));
-                }
-                let claim = Claim::new(path.clone(), owner.clone(), now);
-                tables.insert_claim(&claim).map_err(ClaimError::Write)?;
-                Ok(claim)
-            },
-        )
-    }
-
-    /// Release the owner's claim. Releasing an absent claim succeeds; another owner's is refused.
-    pub fn release(&mut self, owner: &ClaimOwner, path: &ClaimPath) -> Result<(), ReleaseError> {
-        self.connection.write(
-            |e| ReleaseError::Write(StorageError::from(e)),
-            |tx| {
-                let mut tables = Tables(tx);
-                if let Some(existing) = tables.claim_at(path).map_err(ReleaseError::Read)? {
-                    if existing.owner() != owner {
-                        return Err(ReleaseError::Claimed(Box::new(existing)));
-                    }
-                    tables.delete_claim(path).map_err(ReleaseError::Write)?;
-                }
-                Ok(())
-            },
-        )
-    }
-
-    /// Worktrees owned by exactly this session and launch, by path.
-    pub fn claims(&mut self, owner: &ClaimOwner) -> Result<Vec<Claim>, ReadError> {
-        Tables(&mut self.connection).claims(owner)
-    }
-
     /// One recorded session.
     pub fn session(&mut self, handle: Handle) -> Result<Option<Session>, ReadError> {
         // A session and its links are read in separate statements, so they share one snapshot.
@@ -771,6 +634,14 @@ impl Store {
     /// Every tracker item that has linked sessions.
     pub fn items(&mut self) -> Result<Vec<LinkedItem>, ReadError> {
         Tables(&mut self.connection).items()
+    }
+
+    /// Whether you have the session's terminal open: its last started launch's tab.
+    pub fn tab(&mut self, session: &Session, processes: &impl Processes) -> Result<Tab, TabError> {
+        let launches = self
+            .connection
+            .read(ReadError::from, |tx| Tables(tx).launches_of(session.id()))?;
+        Ok(session.tab(&launches, processes)?)
     }
 
     /// One recorded launch.

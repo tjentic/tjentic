@@ -60,6 +60,30 @@ impl From<session::Wrapper> for Wrapper {
     }
 }
 
+/// Whether you have a tab open: `open`, `closed` by `you` or `tj`, `stopped` as `hangup`,
+/// `terminated`, `crashed` or `lost`, or `unknown`.
+#[derive(Serialize)]
+struct Tab {
+    state: &'static str,
+    detail: Option<&'static str>,
+}
+
+impl From<session::Tab> for Tab {
+    fn from(tab: session::Tab) -> Self {
+        let (state, detail) = match tab {
+            session::Tab::Open => ("open", None),
+            session::Tab::Closed(session::Closer::You) => ("closed", Some("you")),
+            session::Tab::Closed(session::Closer::Tj) => ("closed", Some("tj")),
+            session::Tab::Stopped(session::Stop::HungUp) => ("stopped", Some("hangup")),
+            session::Tab::Stopped(session::Stop::Terminated) => ("stopped", Some("terminated")),
+            session::Tab::Stopped(session::Stop::Crashed) => ("stopped", Some("crashed")),
+            session::Tab::Stopped(session::Stop::Lost) => ("stopped", Some("lost")),
+            session::Tab::Unknown => ("unknown", None),
+        };
+        Self { state, detail }
+    }
+}
+
 /// A lifecycle's state name, close request, end time and end reason.
 #[derive(Serialize)]
 struct Lifecycle<'a> {
@@ -88,9 +112,9 @@ impl<'a> From<&'a session::State> for Lifecycle<'a> {
                 closing_requested_at: Some(*requested_at),
                 ..Self::new("closing")
             },
-            session::State::Ended { at, reason } => Self {
+            session::State::Ended { at, ending } => Self {
                 ended_at: Some(*at),
-                end_reason: Some(reason.as_str()),
+                end_reason: Some(ending.as_str()),
                 ..Self::new("ended")
             },
         }
@@ -105,9 +129,9 @@ impl<'a> From<&'a session::LaunchState> for Lifecycle<'a> {
                 closing_requested_at: Some(*requested_at),
                 ..Self::new("closing")
             },
-            session::LaunchState::Ended { at, reason } => Self {
+            session::LaunchState::Ended { at, ending } => Self {
                 ended_at: Some(*at),
-                end_reason: Some(reason.as_str()),
+                end_reason: Some(ending.as_str()),
                 ..Self::new("ended")
             },
         }
@@ -137,11 +161,13 @@ pub(super) struct Session<'a> {
     started_at: DateTime<Utc>,
     #[serde(flatten)]
     lifecycle: Lifecycle<'a>,
+    tab: Tab,
     links: Vec<Link<'a>>,
 }
 
-impl<'a> From<&'a session::Session> for Session<'a> {
-    fn from(session: &'a session::Session) -> Self {
+impl<'a> Session<'a> {
+    /// The session with the tab you have open for it.
+    pub(super) fn new(session: &'a session::Session, tab: session::Tab) -> Self {
         Self {
             handle: session.id().to_string(),
             host: session.id().host().as_str(),
@@ -155,6 +181,7 @@ impl<'a> From<&'a session::Session> for Session<'a> {
             launch_id: session.launch().map(|id| id.to_string()),
             started_at: session.started_at(),
             lifecycle: Lifecycle::from(session.state()),
+            tab: Tab::from(tab),
             links: session
                 .links()
                 .iter()
@@ -185,10 +212,12 @@ pub(super) struct Launch<'a> {
     #[serde(flatten)]
     lifecycle: Lifecycle<'a>,
     open: bool,
+    tab: Tab,
 }
 
-impl<'a> From<&'a session::Launch> for Launch<'a> {
-    fn from(launch: &'a session::Launch) -> Self {
+impl<'a> Launch<'a> {
+    /// The launch with the tab it holds.
+    pub(super) fn new(launch: &'a session::Launch, tab: session::Tab) -> Self {
         let placement = launch.placement();
         Self {
             id: launch.id().to_string(),
@@ -204,25 +233,7 @@ impl<'a> From<&'a session::Launch> for Launch<'a> {
             session: launch.session().map(|s| s.to_string()),
             lifecycle: Lifecycle::from(launch.state()),
             open: launch.state().is_open(),
-        }
-    }
-}
-
-#[derive(Serialize)]
-pub(super) struct Claim<'a> {
-    path: &'a str,
-    session: String,
-    launch_id: Option<String>,
-    claimed_at: DateTime<Utc>,
-}
-
-impl<'a> From<&'a session::Claim> for Claim<'a> {
-    fn from(claim: &'a session::Claim) -> Self {
-        Self {
-            path: claim.path().as_str(),
-            session: claim.owner().session.to_string(),
-            launch_id: claim.owner().launch.map(|id| id.to_string()),
-            claimed_at: claim.claimed_at(),
+            tab: Tab::from(tab),
         }
     }
 }

@@ -14,10 +14,7 @@ use serde_json::json;
 use tj_listener::{
     domain::{
         owner::Host,
-        session::{
-            ClaimOwner, ClaimPath, EndReason, Handle, Launch, Placement, Role, Terminal, Title,
-            Wrapper,
-        },
+        session::{Ending, Handle, Launch, Placement, Role, Session, Terminal, Title, Wrapper},
         tracker::Reference,
     },
     history::{Conversation, claude, codex::AppServer},
@@ -98,29 +95,6 @@ impl Profiles {
     }
 }
 
-/// A worktree to claim for a session and its exact launch.
-#[derive(Args)]
-pub(crate) struct Claim {
-    #[command(flatten)]
-    owner: Owner,
-    #[arg(long)]
-    path: PathBuf,
-}
-
-impl Claim {
-    /// The resolved path, which must be an existing directory.
-    fn path(&self) -> Result<ClaimPath> {
-        let path = self
-            .path
-            .canonicalize()
-            .with_context(|| format!("cannot resolve {}", self.path.display()))?;
-        if !path.is_dir() {
-            bail!("worktree path must be a directory");
-        }
-        Ok(ClaimPath::new(&path)?)
-    }
-}
-
 /// A TJ terminal launch to record.
 #[derive(Args)]
 pub(crate) struct Open {
@@ -188,8 +162,9 @@ pub(crate) enum Command {
         #[arg(long)]
         session: Uuid,
     },
-    /// Record that a launch's terminal finished: `closed` after its host ran, or
-    /// `not-started` when it was refused first.
+    /// Record how a launch's terminal ended: quit, tab-closed, hangup, terminated, crashed,
+    /// finished or not-started. `closed`, from a launcher that predates these, is accepted as
+    /// an ending with no recorded cause.
     End {
         #[arg(long)]
         launch_id: Uuid,
@@ -216,37 +191,20 @@ pub(crate) enum Command {
         #[arg(long)]
         item: String,
     },
-    /// Claim an existing directory for a session and its exact launch.
-    Claim(Claim),
-    /// Release this owner's claim on a path.
-    Release {
-        #[command(flatten)]
-        owner: Owner,
-        #[arg(long)]
-        path: PathBuf,
-    },
-    /// List worktrees owned by exactly this session and launch.
-    Claims {
-        #[command(flatten)]
-        owner: Owner,
-    },
 }
 
-#[derive(Args)]
-pub(crate) struct Owner {
-    #[arg(long)]
-    session: String,
-    #[arg(long)]
-    launch_id: Option<Uuid>,
+/// A launch as printed, with the tab it holds.
+fn launch_json(launch: &Launch) -> Result<serde_json::Value> {
+    Ok(json!(json::Launch::new(launch, launch.tab(&Table)?)))
 }
 
-impl Owner {
-    fn parse(&self) -> Result<ClaimOwner> {
-        Ok(ClaimOwner {
-            session: Handle::parse(&self.session)?,
-            launch: self.launch_id.map(TypedUuid::from_untyped_uuid),
-        })
-    }
+/// A session as printed, with the tab you have open for it; `null` for no session.
+fn session_json(store: &mut Store, session: Option<&Session>) -> Result<serde_json::Value> {
+    let Some(session) = session else {
+        return Ok(serde_json::Value::Null);
+    };
+    let tab = store.tab(session, &Table)?;
+    Ok(json!(json::Session::new(session, tab)))
 }
 
 pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<()> {
@@ -288,8 +246,8 @@ pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<
             let opened = store.open_launch(launch, handle, &Table, now)?;
             json!({
                 "directory": opened.launch.placement().cwd,
-                "launch": json::Launch::from(&opened.launch),
-                "session": opened.session.as_ref().map(json::Session::from),
+                "launch": launch_json(&opened.launch)?,
+                "session": session_json(&mut store, opened.session.as_ref())?,
             })
         }
         Command::Bind { launch_id, session } => {
@@ -300,17 +258,17 @@ pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<
                 .placement()
                 .host;
             let bound = store.bind_launch(launch, Handle::new(host, session), &Table)?;
-            json!({"session": json::Session::from(&bound)})
+            json!({"session": session_json(&mut store, Some(&bound))?})
         }
         Command::End { launch_id, reason } => {
             let ended = store.end_launch(
                 TypedUuid::from_untyped_uuid(launch_id),
-                &EndReason::parse(&reason)?,
+                &Ending::parse(&reason)?,
                 now,
             )?;
             json!({
-                "launch": json::Launch::from(&ended.launch),
-                "session": ended.session.as_ref().map(json::Session::from),
+                "launch": launch_json(&ended.launch)?,
+                "session": session_json(&mut store, ended.session.as_ref())?,
             })
         }
         Command::Link {
@@ -332,14 +290,14 @@ pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<
                 Role::parse(&role)?,
                 now,
             )?;
-            json!({"session": json::Session::from(&linked)})
+            json!({"session": session_json(&mut store, Some(&linked))?})
         }
         Command::Show { session } => {
             let handle = Handle::parse(&session)?;
             let found = store
                 .session(handle)?
                 .with_context(|| format!("session {handle} is not registered"))?;
-            json!({"session": json::Session::from(&found)})
+            json!({"session": session_json(&mut store, Some(&found))?})
         }
         Command::Items => {
             let items = store.items()?;
@@ -350,20 +308,11 @@ pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<
             let sessions = store.linked(&reference)?;
             json!({
                 "item": json::Reference::from(&reference),
-                "sessions": sessions.iter().map(json::Session::from).collect::<Vec<_>>(),
+                "sessions": sessions
+                    .iter()
+                    .map(|session| session_json(&mut store, Some(session)))
+                    .collect::<Result<Vec<_>>>()?,
             })
-        }
-        Command::Claim(claim) => {
-            let claim = store.claim(&claim.owner.parse()?, &claim.path()?, now)?;
-            json!({"worktree": json::Claim::from(&claim)})
-        }
-        Command::Release { owner, path } => {
-            store.release(&owner.parse()?, &ClaimPath::new(&path)?)?;
-            json!({"released": true})
-        }
-        Command::Claims { owner } => {
-            let claims = store.claims(&owner.parse()?)?;
-            json!({"worktrees": claims.iter().map(json::Claim::from).collect::<Vec<_>>()})
         }
     };
     println!("{output}");

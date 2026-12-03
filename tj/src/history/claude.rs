@@ -15,7 +15,7 @@ use super::{Conversation, Query};
 use crate::domain::{
     owner::Host,
     session::{
-        Handle,
+        Handle, Start,
         ports::{ProcessTableError, Processes},
     },
 };
@@ -337,8 +337,8 @@ impl Profile {
             };
             if live.session_id == id
                 && processes
-                    .started_at(live.pid)?
-                    .is_some_and(|started| started <= recorded + TimeDelta::seconds(2))
+                    .start(live.pid)?
+                    .is_some_and(|start| start.at() <= recorded + TimeDelta::seconds(2))
             {
                 return Ok(Some(live.pid));
             }
@@ -358,8 +358,8 @@ mod tests {
     struct Table(HashMap<u32, DateTime<Utc>>);
 
     impl Processes for Table {
-        fn started_at(&self, pid: u32) -> Result<Option<DateTime<Utc>>, ProcessTableError> {
-            Ok(self.0.get(&pid).copied())
+        fn start(&self, pid: u32) -> Result<Option<Start>, ProcessTableError> {
+            Ok(self.0.get(&pid).map(|&at| Start::new(at, None)))
         }
     }
 

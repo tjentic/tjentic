@@ -83,7 +83,7 @@ enum Action {
     },
     /// Find saved Claude and Codex conversations, or resolve one exactly.
     Recover(recover::Recover),
-    /// Record and query TJ launches, native sessions, tracker links and worktree claims.
+    /// Record and query TJ launches, native sessions, tracker links and how each launch ended.
     #[command(subcommand)]
     Sessions(sessions::Command),
     /// Create tracker items once, in the tracker the project selects.

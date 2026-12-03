@@ -14,15 +14,15 @@ use crate::{
     domain::{
         owner::Host,
         session::{
-            self, ClaimOwner, ClaimPath, EndReason, Handle, LaunchState, Placement, Role, Saved,
-            State, Terminal, Title, Wrapper,
+            self, Boot, Ending, Handle, LaunchState, Placement, Role, Saved, Start, State,
+            Terminal, Title, Wrapper,
         },
         tracker::Reference,
     },
     sqlite::{
         DateTimeExt, ReadError,
         rows::{MissingRow, ReferenceColumns},
-        schema::{launches, session_links, sessions, worktree_claims},
+        schema::{launches, session_links, sessions},
         stored::Stored,
     },
 };
@@ -36,6 +36,11 @@ struct LifecycleError;
 #[derive(Debug, Error)]
 #[error("a wrapper's PID and start time must be stored together")]
 struct WrapperError;
+
+/// A wrapper's boot ID and start ticks are stored together or not at all.
+#[derive(Debug, Error)]
+#[error("a wrapper's boot ID and start ticks must be stored together")]
+struct BootError;
 
 /// A native session handle stored as host and UUID columns, which are NULL together when an
 /// outer join finds no session. Selected from a joined `sessions`.
@@ -141,8 +146,7 @@ impl TryFrom<StateColumns> for State {
             (Some(requested_at), None, None) => Ok(State::Closing { requested_at }),
             (None, Some(at), Some(reason)) => Ok(State::Ended {
                 at,
-                reason: EndReason::parse(&reason)
-                    .map_err(|e| ReadError::invalid("end_reason", e))?,
+                ending: Ending::restore(&reason),
             }),
             _ => Err(ReadError::invalid("lifecycle", LifecycleError)),
         }
@@ -157,9 +161,9 @@ impl From<&State> for StateColumns {
                 closing_requested_at: Some(*requested_at),
                 ..Self::running()
             },
-            State::Ended { at, reason } => Self {
+            State::Ended { at, ending } => Self {
                 ended_at: Some(*at),
-                end_reason: Some(reason.as_str().to_owned()),
+                end_reason: Some(ending.as_str().to_owned()),
                 ..Self::running()
             },
         }
@@ -184,7 +188,7 @@ impl TryFrom<LaunchStateColumns> for LaunchState {
                 open: columns.open,
             },
             // An ended launch's tab cannot hold its session.
-            State::Ended { at, reason } => LaunchState::Ended { at, reason },
+            State::Ended { at, ending } => LaunchState::Ended { at, ending },
         })
     }
 }
@@ -196,9 +200,9 @@ impl From<&LaunchState> for LaunchStateColumns {
             LaunchState::Closing { requested_at, .. } => StateColumns::from(&State::Closing {
                 requested_at: *requested_at,
             }),
-            LaunchState::Ended { at, reason } => StateColumns::from(&State::Ended {
+            LaunchState::Ended { at, ending } => StateColumns::from(&State::Ended {
                 at: *at,
-                reason: reason.clone(),
+                ending: ending.clone(),
             }),
         };
         Self {
@@ -267,21 +271,36 @@ impl PlaceColumns {
     }
 }
 
-/// A wrapper process stored as PID and start-time columns.
+/// A wrapper process stored as PID, start-time, boot ID and start-ticks columns.
 struct WrapperColumns {
     pid: Option<i64>,
     started_at: Option<DateTime<Utc>>,
+    boot: Option<Boot>,
 }
 
 impl WrapperColumns {
-    /// Read the stored PID and start time.
+    /// Read the stored PID, start time, boot ID and start ticks.
     fn read(
         pid: &Stored<Option<i64>>,
         started_at: &Stored<Option<String>>,
+        boot_id: &Stored<Option<String>>,
+        start_ticks: &Stored<Option<i64>>,
     ) -> Result<Self, ReadError> {
+        let boot = match (
+            boot_id.checked("wrapper_boot_id")?,
+            start_ticks.checked("wrapper_start_ticks")?,
+        ) {
+            (Some(id), Some(ticks)) => Some(Boot::new(
+                Uuid::parse_str(id).map_err(|e| ReadError::invalid("wrapper_boot_id", e))?,
+                *ticks,
+            )),
+            (None, None) => None,
+            _ => return Err(ReadError::invalid("wrapper", BootError)),
+        };
         Ok(Self {
             pid: *pid.checked("wrapper_pid")?,
             started_at: started_at.optional_time("wrapper_started_at")?,
+            boot,
         })
     }
 }
@@ -293,9 +312,9 @@ impl TryFrom<WrapperColumns> for Option<Wrapper> {
         match (columns.pid, columns.started_at) {
             (Some(pid), Some(started_at)) => Ok(Some(Wrapper::new(
                 u32::try_from(pid).map_err(|e| ReadError::invalid("wrapper_pid", e))?,
-                started_at,
+                Start::new(started_at, columns.boot),
             ))),
-            (None, None) => Ok(None),
+            (None, None) if columns.boot.is_none() => Ok(None),
             _ => Err(ReadError::invalid("wrapper", WrapperError)),
         }
     }
@@ -316,6 +335,8 @@ pub(in crate::sqlite) struct Session {
     parent: Stored<Option<String>>,
     wrapper_pid: Stored<Option<i64>>,
     wrapper_started_at: Stored<Option<String>>,
+    wrapper_boot_id: Stored<Option<String>>,
+    wrapper_start_ticks: Stored<Option<i64>>,
     launch_id: Stored<Option<String>>,
     started_at: Stored<String>,
     closing_requested_at: Stored<Option<String>>,
@@ -341,7 +362,12 @@ impl Session {
     }
 
     fn wrapper(&self) -> Result<WrapperColumns, ReadError> {
-        WrapperColumns::read(&self.wrapper_pid, &self.wrapper_started_at)
+        WrapperColumns::read(
+            &self.wrapper_pid,
+            &self.wrapper_started_at,
+            &self.wrapper_boot_id,
+            &self.wrapper_start_ticks,
+        )
     }
 
     fn state(&self) -> Result<StateColumns, ReadError> {
@@ -453,6 +479,8 @@ pub(in crate::sqlite) struct Launch {
     parent: Stored<Option<String>>,
     wrapper_pid: Stored<Option<i64>>,
     wrapper_started_at: Stored<Option<String>>,
+    wrapper_boot_id: Stored<Option<String>>,
+    wrapper_start_ticks: Stored<Option<i64>>,
     reference: Stored<Option<i64>>,
     #[diesel(embed)]
     item: ReferenceColumns,
@@ -479,7 +507,12 @@ impl Launch {
     }
 
     fn wrapper(&self) -> Result<WrapperColumns, ReadError> {
-        WrapperColumns::read(&self.wrapper_pid, &self.wrapper_started_at)
+        WrapperColumns::read(
+            &self.wrapper_pid,
+            &self.wrapper_started_at,
+            &self.wrapper_boot_id,
+            &self.wrapper_start_ticks,
+        )
     }
 
     fn state(&self) -> Result<LaunchStateColumns, ReadError> {
@@ -553,52 +586,6 @@ impl TryFrom<Launch> for session::Launch {
     }
 }
 
-/// A row of `worktree_claims` with its owning session.
-#[derive(Queryable, Selectable)]
-#[diesel(table_name = worktree_claims, check_for_backend(Sqlite))]
-pub(in crate::sqlite) struct Claim {
-    path: Stored<String>,
-    launch_id: Stored<Option<String>>,
-    claimed_at: Stored<String>,
-    #[diesel(embed)]
-    session: HandleColumns,
-}
-
-impl Claim {
-    /// Check every column, in order, for a value of its type.
-    pub(in crate::sqlite) fn check(&self) -> Result<(), ReadError> {
-        self.path.checked("path")?;
-        self.session.check()?;
-        self.launch_id.checked("launch_id")?;
-        self.claimed_at.time("claimed_at")?;
-        Ok(())
-    }
-}
-
-impl TryFrom<Claim> for session::Claim {
-    type Error = ReadError;
-
-    fn try_from(row: Claim) -> Result<Self, Self::Error> {
-        row.check()?;
-        let claimed_at = row.claimed_at.time("claimed_at")?;
-        Ok(session::Claim::new(
-            ClaimPath::new(Path::new(&row.path.read("path")?))
-                .map_err(|e| ReadError::invalid("path", e))?,
-            ClaimOwner {
-                session: row.session.require()?,
-                launch: row
-                    .launch_id
-                    .read("launch_id")?
-                    .as_deref()
-                    .map(TypedUuid::from_str)
-                    .transpose()
-                    .map_err(|e| ReadError::invalid("launch_id", e))?,
-            },
-            claimed_at,
-        ))
-    }
-}
-
 /// A session's `sessions` row as the listener writes it.
 #[derive(Insertable)]
 #[diesel(table_name = sessions)]
@@ -611,6 +598,8 @@ pub(in crate::sqlite) struct NewSession<'a> {
     terminal_id: Option<&'a str>,
     wrapper_pid: Option<i64>,
     wrapper_started_at: Option<String>,
+    wrapper_boot_id: Option<String>,
+    wrapper_start_ticks: Option<i64>,
     title: Option<&'a str>,
     parent: Option<String>,
     launch_id: Option<String>,
@@ -626,6 +615,7 @@ impl<'a> TryFrom<&'a session::Session> for NewSession<'a> {
     fn try_from(session: &'a session::Session) -> Result<Self, Self::Error> {
         let handle = session.id();
         let state = StateColumns::from(session.state());
+        let boot = session.wrapper().and_then(Wrapper::boot);
         Ok(Self {
             host: handle.host().as_str(),
             native_id: handle.native_id().to_string(),
@@ -635,6 +625,8 @@ impl<'a> TryFrom<&'a session::Session> for NewSession<'a> {
             terminal_id: session.terminal().and_then(Terminal::id),
             wrapper_pid: session.wrapper().map(|w| i64::from(w.pid())),
             wrapper_started_at: session.wrapper().map(|w| w.started_at().stamp()),
+            wrapper_boot_id: boot.map(|boot| boot.id().to_string()),
+            wrapper_start_ticks: boot.map(Boot::ticks),
             title: session.title().map(Title::as_str),
             parent: session.parent().map(|p| p.to_string()),
             launch_id: session.launch().map(|id| id.to_string()),
@@ -660,6 +652,8 @@ pub(in crate::sqlite) struct NewLaunch<'a> {
     terminal_id: Option<&'a str>,
     wrapper_pid: i64,
     wrapper_started_at: String,
+    wrapper_boot_id: Option<String>,
+    wrapper_start_ticks: Option<i64>,
     reference: Option<i64>,
     parent: Option<String>,
     created_at: String,
@@ -677,6 +671,7 @@ impl<'a> NewLaunch<'a> {
     ) -> Result<Self, PathEncodingError> {
         let placement = launch.placement();
         let state = LaunchStateColumns::from(launch.state());
+        let boot = launch.wrapper().boot();
         Ok(Self {
             launch_id: launch.id().to_string(),
             host: placement.host.as_str(),
@@ -687,6 +682,8 @@ impl<'a> NewLaunch<'a> {
             terminal_id: placement.terminal.as_ref().and_then(Terminal::id),
             wrapper_pid: i64::from(launch.wrapper().pid()),
             wrapper_started_at: launch.wrapper().started_at().stamp(),
+            wrapper_boot_id: boot.map(|boot| boot.id().to_string()),
+            wrapper_start_ticks: boot.map(Boot::ticks),
             reference,
             parent: placement.parent.map(|p| p.to_string()),
             created_at: launch.created_at().stamp(),

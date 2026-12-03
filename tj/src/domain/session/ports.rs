@@ -1,5 +1,6 @@
-use chrono::{DateTime, Utc};
 use thiserror::Error;
+
+use super::Start;
 
 /// The process table could not be read, so liveness is unknown; it never means "stopped".
 #[derive(Debug, Error)]
@@ -9,5 +10,5 @@ pub struct ProcessTableError(#[source] pub Box<dyn std::error::Error + Send + Sy
 /// Reads the operating system's process table.
 pub trait Processes {
     /// When the process with this PID started, or `None` when no such process runs.
-    fn started_at(&self, pid: u32) -> Result<Option<DateTime<Utc>>, ProcessTableError>;
+    fn start(&self, pid: u32) -> Result<Option<Start>, ProcessTableError>;
 }

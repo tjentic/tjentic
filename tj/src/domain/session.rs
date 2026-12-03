@@ -3,7 +3,7 @@ pub mod ports;
 
 use std::{
     fmt,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
 use chrono::{DateTime, TimeDelta, Utc};
@@ -121,20 +121,124 @@ impl Role {
     }
 }
 
-/// Why a session or launch ended, such as `closed` or `not-started`.
+/// How a launch's tab ended, as the process that owned it recorded it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct EndReason(Slug);
+pub enum Ending {
+    /// You quit the client, with its terminal still up.
+    Quit,
+    /// You closed the tab: the terminal hung up and kept running.
+    TabClosed,
+    /// The terminal hung up and went too, or the system or your login session was stopping.
+    HungUp,
+    /// The process was told to terminate, as at a logout or shutdown, or by a `kill`.
+    Terminated,
+    /// The client exited non-zero or by a signal, with no hangup.
+    Crashed,
+    /// TJ ended the launch because its work finished.
+    Finished,
+    /// The launch was refused before its client started.
+    NotStarted,
+    /// It ended, and what ended it was not recorded in a name this build knows. Holds the text
+    /// stored with it, such as `closed`, which launchers that predate these names record.
+    Unrecorded(String),
+}
 
-impl EndReason {
-    /// Accept any lowercase reason.
-    pub fn parse(text: &str) -> Result<Self, slug::ParseError> {
-        Slug::parse(text).map(Self)
+/// The text is not the name of an ending a launcher records.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error(
+    "`{0}` is not an ending; use quit, tab-closed, hangup, terminated, crashed, finished or \
+     not-started"
+)]
+pub struct EndingError(String);
+
+impl Ending {
+    /// The old launcher's name for every ending, which records no cause.
+    const UNRECORDED: &'static str = "closed";
+
+    /// Accept the name of an ending, or `closed` as [`Ending::Unrecorded`] for a launcher
+    /// started before these names.
+    pub fn parse(text: &str) -> Result<Self, EndingError> {
+        match text {
+            "quit" => Ok(Self::Quit),
+            "tab-closed" => Ok(Self::TabClosed),
+            "hangup" => Ok(Self::HungUp),
+            "terminated" => Ok(Self::Terminated),
+            "crashed" => Ok(Self::Crashed),
+            "finished" => Ok(Self::Finished),
+            "not-started" => Ok(Self::NotStarted),
+            Self::UNRECORDED => Ok(Self::Unrecorded(text.to_owned())),
+            _ => Err(EndingError(text.to_owned())),
+        }
     }
 
-    /// Borrow the reason.
+    /// Read a stored name. One this build doesn't know reads as [`Ending::Unrecorded`] keeping
+    /// its text, because an ended launch is never written again.
+    pub(crate) fn restore(text: &str) -> Self {
+        Self::parse(text).unwrap_or_else(|_| Self::Unrecorded(text.to_owned()))
+    }
+
+    /// The name stored and printed.
     pub fn as_str(&self) -> &str {
-        self.0.as_str()
+        match self {
+            Self::Quit => "quit",
+            Self::TabClosed => "tab-closed",
+            Self::HungUp => "hangup",
+            Self::Terminated => "terminated",
+            Self::Crashed => "crashed",
+            Self::Finished => "finished",
+            Self::NotStarted => "not-started",
+            Self::Unrecorded(text) => text,
+        }
     }
+
+    /// What this ending makes of the launch's tab.
+    pub fn tab(&self) -> Tab {
+        match self {
+            Self::Quit | Self::TabClosed => Tab::Closed(Closer::You),
+            Self::Finished => Tab::Closed(Closer::Tj),
+            Self::HungUp => Tab::Stopped(Stop::HungUp),
+            Self::Terminated => Tab::Stopped(Stop::Terminated),
+            Self::Crashed => Tab::Stopped(Stop::Crashed),
+            Self::NotStarted | Self::Unrecorded(_) => Tab::Unknown,
+        }
+    }
+}
+
+/// Who closed a tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Closer {
+    /// You did, by quitting the client or closing the tab.
+    You,
+    /// TJ did, because the session's work finished.
+    Tj,
+}
+
+/// Why a tab stopped while you had it open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Stop {
+    /// Its terminal hung up and went with it, or the system or your login session was stopping.
+    HungUp,
+    /// Its process was told to terminate.
+    Terminated,
+    /// Its client crashed.
+    Crashed,
+    /// Its launcher is gone and recorded no ending, as when the computer lost power. Derived
+    /// from the process table at each read and never stored, so a check that went wrong once
+    /// can't end a running launch for good.
+    Lost,
+}
+
+/// Whether you have a session's terminal tab open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Tab {
+    /// Its launcher is running.
+    Open,
+    /// You or TJ closed it.
+    Closed(Closer),
+    /// It stopped while open, so `tj recover --open` reopens it.
+    Stopped(Stop),
+    /// It ended without a recorded cause, or no launch ever started it.
+    Unknown,
 }
 
 /// The terminal tab or pane a session runs in.
@@ -164,20 +268,82 @@ impl Terminal {
     }
 }
 
-/// Recorded start times are compared at this precision, so a reused PID is not the same process.
+/// Recorded start times are compared at this precision when no boot is recorded.
 const SAME_PROCESS: TimeDelta = TimeDelta::seconds(2);
 
-/// The TJ process that owns a launch's terminal, identified by PID and start time.
+/// A process's start as the kernel counts it: the boot's ID and the ticks since that boot.
+///
+/// Neither depends on the clock, so stepping the clock never makes a running process look new,
+/// and a process ID the system reuses, in this boot or the next, never matches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Boot {
+    id: Uuid,
+    ticks: i64,
+}
+
+impl Boot {
+    /// A process that started `ticks` clock ticks into the boot `id`. Ticks are signed, as the
+    /// database stores them; a boot's never reach the limit.
+    pub fn new(id: Uuid, ticks: i64) -> Self {
+        Self { id, ticks }
+    }
+
+    /// The boot's ID.
+    pub fn id(self) -> Uuid {
+        self.id
+    }
+
+    /// The process's start, in clock ticks since the boot.
+    pub fn ticks(self) -> i64 {
+        self.ticks
+    }
+}
+
+/// When a process started, and on Linux which boot it started in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Start {
+    at: DateTime<Utc>,
+    boot: Option<Boot>,
+}
+
+impl Start {
+    /// A start read at `at`, with the kernel's own count where the system has one.
+    pub fn new(at: DateTime<Utc>, boot: Option<Boot>) -> Self {
+        Self { at, boot }
+    }
+
+    /// When the process started.
+    pub fn at(self) -> DateTime<Utc> {
+        self.at
+    }
+
+    /// The kernel's count, on Linux.
+    pub fn boot(self) -> Option<Boot> {
+        self.boot
+    }
+
+    /// Whether `now`, read from a live process, is the process this start was read from: the
+    /// same boot and ticks, or, where the system keeps no boot, a start time within
+    /// [`SAME_PROCESS`] of this one.
+    fn is_same_process(self, now: Self) -> bool {
+        match (self.boot, now.boot) {
+            (Some(recorded), Some(current)) => recorded == current,
+            _ => (self.at - now.at).abs() <= SAME_PROCESS,
+        }
+    }
+}
+
+/// The TJ process that owns a launch's terminal, identified by PID and start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Wrapper {
     pid: u32,
-    started_at: DateTime<Utc>,
+    start: Start,
 }
 
 impl Wrapper {
     /// Identify a running process.
-    pub fn new(pid: u32, started_at: DateTime<Utc>) -> Self {
-        Self { pid, started_at }
+    pub fn new(pid: u32, start: Start) -> Self {
+        Self { pid, start }
     }
 
     /// Identify a live process from the process table.
@@ -185,9 +351,7 @@ impl Wrapper {
         pid: u32,
         processes: &impl Processes,
     ) -> Result<Option<Self>, ProcessTableError> {
-        Ok(processes
-            .started_at(pid)?
-            .map(|started_at| Self::new(pid, started_at)))
+        Ok(processes.start(pid)?.map(|start| Self::new(pid, start)))
     }
 
     /// The process id.
@@ -197,14 +361,19 @@ impl Wrapper {
 
     /// When the process started.
     pub fn started_at(self) -> DateTime<Utc> {
-        self.started_at
+        self.start.at
     }
 
-    /// Whether this exact process still runs; a reused PID with another start time does not count.
+    /// The kernel's count of when the process started, on Linux.
+    pub fn boot(self) -> Option<Boot> {
+        self.start.boot
+    }
+
+    /// Whether this exact process still runs; a reused PID with another start does not count.
     pub fn is_running(self, processes: &impl Processes) -> Result<bool, ProcessTableError> {
         Ok(processes
-            .started_at(self.pid)?
-            .is_some_and(|started| (started - self.started_at).abs() <= SAME_PROCESS))
+            .start(self.pid)?
+            .is_some_and(|now| self.start.is_same_process(now)))
     }
 }
 
@@ -222,8 +391,8 @@ pub enum State {
     Ended {
         /// When it ended.
         at: DateTime<Utc>,
-        /// Why it ended.
-        reason: EndReason,
+        /// How it ended.
+        ending: Ending,
     },
 }
 
@@ -245,8 +414,8 @@ pub enum LaunchState {
     Ended {
         /// When it ended.
         at: DateTime<Utc>,
-        /// Why it ended.
-        reason: EndReason,
+        /// How it ended.
+        ending: Ending,
     },
 }
 
@@ -421,11 +590,11 @@ impl Launch {
     }
 
     /// Record that the tab and its wrapper finished.
-    pub fn end(&mut self, reason: EndReason, now: DateTime<Utc>) -> Result<(), LaunchEnded> {
+    pub fn end(&mut self, ending: Ending, now: DateTime<Utc>) -> Result<(), LaunchEnded> {
         if let LaunchState::Ended { .. } = self.state {
             return Err(LaunchEnded(self.id));
         }
-        self.state = LaunchState::Ended { at: now, reason };
+        self.state = LaunchState::Ended { at: now, ending };
         Ok(())
     }
 
@@ -443,6 +612,16 @@ impl Launch {
         self.wrapper == request.wrapper
             && self.placement.host == request.placement.host
             && self.session == session
+    }
+
+    /// Whether you have this launch's terminal open. One that recorded no ending is open while
+    /// its launcher runs and lost once it is gone, judged each time and never stored.
+    pub fn tab(&self, processes: &impl Processes) -> Result<Tab, ProcessTableError> {
+        match &self.state {
+            LaunchState::Ended { ending, .. } => Ok(ending.tab()),
+            _ if self.wrapper.is_running(processes)? => Ok(Tab::Open),
+            _ => Ok(Tab::Stopped(Stop::Lost)),
+        }
     }
 
     /// The id the launcher chose before any native session id was known.
@@ -655,7 +834,7 @@ impl Session {
     ///
     /// The session adopts the launch's location, terminal, wrapper, title (when set) and parent,
     /// becomes active again and keeps its start time and links. Returns the receipt naming the
-    /// previous launch, whose worktree claims the caller transfers in the same transaction.
+    /// previous launch.
     pub fn take_over(
         &mut self,
         launch: &Launch,
@@ -751,18 +930,18 @@ impl Session {
     }
 
     /// Record that the session stopped.
-    pub fn end(&mut self, reason: EndReason, now: DateTime<Utc>) -> Result<(), AlreadyEnded> {
+    pub fn end(&mut self, ending: Ending, now: DateTime<Utc>) -> Result<(), AlreadyEnded> {
         if let State::Ended { .. } = self.state {
             return Err(AlreadyEnded(self.handle));
         }
-        self.state = State::Ended { at: now, reason };
+        self.state = State::Ended { at: now, ending };
         Ok(())
     }
 
     /// End the session with `launch` when that launch still owns it and has ended. Returns
     /// whether the session ended now.
     pub fn end_with(&mut self, launch: &Launch) -> bool {
-        let LaunchState::Ended { at, reason } = &launch.state else {
+        let LaunchState::Ended { at, ending } = &launch.state else {
             return false;
         };
         if self.launch.as_ref() != Some(&launch.id) || matches!(self.state, State::Ended { .. }) {
@@ -770,7 +949,7 @@ impl Session {
         }
         self.state = State::Ended {
             at: *at,
-            reason: reason.clone(),
+            ending: ending.clone(),
         };
         true
     }
@@ -792,15 +971,28 @@ impl Session {
         Ok(!wrapper.is_running(processes)?)
     }
 
-    /// Whether this session and its exact launch may own a worktree now.
-    pub fn may_claim(&self, launch: Option<&Launch>) -> bool {
-        self.state == State::Active
-            && self.launch == launch.map(Launch::id)
-            && launch.is_none_or(|launch| {
-                launch.placement.host == self.handle.host
-                    && launch.session == Some(self.handle)
-                    && matches!(launch.state, LaunchState::Open | LaunchState::Detached)
+    /// Whether you have this session's terminal open: its last started launch's tab, which
+    /// `launches` lists oldest first. A launch that ended `not-started` never held the session,
+    /// so the launch before it decides. A session no launch started has an unknown tab.
+    pub fn tab(
+        &self,
+        launches: &[Launch],
+        processes: &impl Processes,
+    ) -> Result<Tab, ProcessTableError> {
+        launches
+            .iter()
+            .rev()
+            .filter(|launch| launch.session == Some(self.handle))
+            .find(|launch| {
+                !matches!(
+                    launch.state,
+                    LaunchState::Ended {
+                        ending: Ending::NotStarted,
+                        ..
+                    }
+                )
             })
+            .map_or(Ok(Tab::Unknown), |launch| launch.tab(processes))
     }
 
     /// The native conversation.
@@ -859,75 +1051,6 @@ impl Session {
     }
 }
 
-/// A canonical absolute directory path claimed as a worktree.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ClaimPath(String);
-
-/// A claim path must be absolute UTF-8 text with no parent components.
-#[derive(Debug, Error, PartialEq, Eq)]
-#[error("worktree path must be an absolute UTF-8 path without parent components")]
-pub struct ClaimPathError;
-
-impl ClaimPath {
-    /// Accept an already canonical directory path.
-    pub fn new(path: &Path) -> Result<Self, ClaimPathError> {
-        if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
-            return Err(ClaimPathError);
-        }
-        path.to_str()
-            .map(|text| Self(text.to_owned()))
-            .ok_or(ClaimPathError)
-    }
-
-    /// Borrow the stored path.
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-/// Who owns a worktree: a session, under one exact launch or unmanaged.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ClaimOwner {
-    /// The owning session.
-    pub session: Handle,
-    /// The launch that owns it, or `None` for unmanaged ownership.
-    pub launch: Option<TypedUuid<Launch>>,
-}
-
-/// A worktree owned by one session until that owner releases it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Claim {
-    path: ClaimPath,
-    owner: ClaimOwner,
-    claimed_at: DateTime<Utc>,
-}
-
-impl Claim {
-    /// Record that `owner` now owns `path`.
-    pub fn new(path: ClaimPath, owner: ClaimOwner, claimed_at: DateTime<Utc>) -> Self {
-        Self {
-            path,
-            owner,
-            claimed_at,
-        }
-    }
-
-    /// The claimed directory.
-    pub fn path(&self) -> &ClaimPath {
-        &self.path
-    }
-
-    /// The owner.
-    pub fn owner(&self) -> &ClaimOwner {
-        &self.owner
-    }
-
-    /// When it was first claimed.
-    pub fn claimed_at(&self) -> DateTime<Utc> {
-        self.claimed_at
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -942,8 +1065,8 @@ mod tests {
     struct Table(HashMap<u32, DateTime<Utc>>);
 
     impl Processes for Table {
-        fn started_at(&self, pid: u32) -> Result<Option<DateTime<Utc>>, ProcessTableError> {
-            Ok(self.0.get(&pid).copied())
+        fn start(&self, pid: u32) -> Result<Option<Start>, ProcessTableError> {
+            Ok(self.0.get(&pid).map(|&started| Start::new(started, None)))
         }
     }
 
@@ -972,7 +1095,7 @@ mod tests {
                 item: item_id.map(item),
                 parent: None,
             },
-            Wrapper::new(pid, at(0)),
+            Wrapper::new(pid, Start::new(at(0), None)),
             at(0),
         )
     }
@@ -1022,9 +1145,7 @@ mod tests {
     #[test]
     fn a_cleanly_ended_session_can_reopen_from_a_still_running_wrapper() {
         let mut session = Session::begin(handle(), &launch("a", 7, None), at(0));
-        session
-            .end(EndReason::parse("closed").unwrap(), at(1))
-            .unwrap();
+        session.end(Ending::Quit, at(1)).unwrap();
         let running = Table(HashMap::from([(7, at(0))]));
         assert!(
             session
@@ -1037,9 +1158,7 @@ mod tests {
     #[test]
     fn a_reused_pid_or_stopped_wrapper_allows_takeover_and_keeps_links() {
         let mut session = Session::begin(handle(), &launch("a", 7, Some("1")), at(0));
-        session
-            .end(EndReason::parse("closed").unwrap(), at(1))
-            .unwrap();
+        session.end(Ending::Quit, at(1)).unwrap();
         let reused = Table(HashMap::from([(7, at(30))]));
         let resume = session
             .take_over(&launch("b", 8, Some("2")), &reused, at(40))
@@ -1097,7 +1216,7 @@ mod tests {
     struct Unreadable;
 
     impl Processes for Unreadable {
-        fn started_at(&self, _: u32) -> Result<Option<DateTime<Utc>>, ProcessTableError> {
+        fn start(&self, _: u32) -> Result<Option<Start>, ProcessTableError> {
             Err(ProcessTableError(Box::new(std::io::Error::other("denied"))))
         }
     }
@@ -1180,17 +1299,11 @@ mod tests {
         assert!(!session.is_interrupted(&open, &stopped).unwrap());
         let mut ended = launch("b", 8, None);
         let owned = Session::begin(handle(), &ended, at(0));
-        ended
-            .end(EndReason::parse("closed").unwrap(), at(1))
-            .unwrap();
+        ended.end(Ending::Quit, at(1)).unwrap();
         ended.detach();
         assert!(matches!(ended.state(), LaunchState::Ended { .. }));
         assert!(!owned.is_interrupted(&ended, &stopped).unwrap());
-        assert!(
-            ended
-                .end(EndReason::parse("closed").unwrap(), at(2))
-                .is_err()
-        );
+        assert!(ended.end(Ending::Quit, at(2)).is_err());
     }
 
     #[test]
@@ -1203,9 +1316,7 @@ mod tests {
         ));
         let mut found = Session::discover(handle(), "/native".into(), at(0));
         let mut ended = launch("b", 8, None);
-        ended
-            .end(EndReason::parse("closed").unwrap(), at(5))
-            .unwrap();
+        ended.end(Ending::Quit, at(5)).unwrap();
         found.adopt(&ended, &none).unwrap();
         assert_eq!(found.launch().unwrap(), launch_id("b"));
         assert!(matches!(found.state(), State::Ended { at: when, .. } if *when == at(5)));
@@ -1217,13 +1328,9 @@ mod tests {
         let mut session = Session::started_by(handle(), &first);
         assert_eq!(session.state(), &State::Active);
         let mut other = launch("b", 8, None);
-        other
-            .end(EndReason::parse("closed").unwrap(), at(1))
-            .unwrap();
+        other.end(Ending::Quit, at(1)).unwrap();
         assert!(!session.end_with(&other));
-        first
-            .end(EndReason::parse("closed").unwrap(), at(2))
-            .unwrap();
+        first.end(Ending::Quit, at(2)).unwrap();
         assert!(session.end_with(&first));
         assert!(!session.end_with(&first));
     }
@@ -1236,8 +1343,160 @@ mod tests {
     }
 
     #[test]
-    fn claim_paths_are_absolute_without_parent_components() {
-        assert!(ClaimPath::new(Path::new("relative")).is_err());
-        assert!(ClaimPath::new(Path::new("/a/../b")).is_err());
+    fn an_ending_is_parsed_strictly_and_closed_is_unrecorded() {
+        for name in [
+            "quit",
+            "tab-closed",
+            "hangup",
+            "terminated",
+            "crashed",
+            "finished",
+            "not-started",
+        ] {
+            assert_eq!(Ending::parse(name).unwrap().as_str(), name);
+        }
+        assert_eq!(
+            Ending::parse("closed").unwrap(),
+            Ending::Unrecorded("closed".to_owned())
+        );
+        for wrong in [
+            "",
+            "Quit",
+            "not_started",
+            "unrecorded",
+            "tab_closed",
+            "quit ",
+        ] {
+            assert_eq!(Ending::parse(wrong), Err(EndingError(wrong.to_owned())));
+        }
+    }
+
+    #[test]
+    fn a_stored_name_this_build_does_not_know_reads_as_unrecorded_with_its_text() {
+        assert_eq!(Ending::restore("hangup"), Ending::HungUp);
+        let unknown = Ending::restore("not_started");
+        assert_eq!(unknown, Ending::Unrecorded("not_started".to_owned()));
+        assert_eq!(unknown.as_str(), "not_started");
+    }
+
+    #[test]
+    fn each_ending_makes_its_tab() {
+        let tabs = [
+            (Ending::Quit, Tab::Closed(Closer::You)),
+            (Ending::TabClosed, Tab::Closed(Closer::You)),
+            (Ending::Finished, Tab::Closed(Closer::Tj)),
+            (Ending::HungUp, Tab::Stopped(Stop::HungUp)),
+            (Ending::Terminated, Tab::Stopped(Stop::Terminated)),
+            (Ending::Crashed, Tab::Stopped(Stop::Crashed)),
+            (Ending::NotStarted, Tab::Unknown),
+            (Ending::Unrecorded("closed".to_owned()), Tab::Unknown),
+        ];
+        for (ending, tab) in tabs {
+            assert_eq!(ending.tab(), tab, "{ending:?}");
+        }
+    }
+
+    #[test]
+    fn a_launch_without_an_ending_is_open_while_its_wrapper_runs_and_lost_after() {
+        let open = launch("a", 7, None);
+        let running = Table(HashMap::from([(7, at(0))]));
+        assert_eq!(open.tab(&running).unwrap(), Tab::Open);
+        let gone = Table(HashMap::new());
+        assert_eq!(open.tab(&gone).unwrap(), Tab::Stopped(Stop::Lost));
+        assert!(open.tab(&Unreadable).is_err(), "unknown liveness is no tab");
+    }
+
+    #[test]
+    fn a_recorded_ending_decides_the_tab_whether_or_not_the_wrapper_runs() {
+        let mut ended = launch("a", 7, None);
+        ended.end(Ending::Crashed, at(1)).unwrap();
+        let running = Table(HashMap::from([(7, at(0))]));
+        assert_eq!(ended.tab(&running).unwrap(), Tab::Stopped(Stop::Crashed));
+        assert_eq!(
+            ended.tab(&Table(HashMap::new())).unwrap(),
+            Tab::Stopped(Stop::Crashed)
+        );
+    }
+
+    /// A process table whose clock puts every process at `at` but whose boot is `boot`.
+    struct Booted(Start);
+
+    impl Processes for Booted {
+        fn start(&self, _: u32) -> Result<Option<Start>, ProcessTableError> {
+            Ok(Some(self.0))
+        }
+    }
+
+    fn boot(id: u128, ticks: i64) -> Option<Boot> {
+        Some(Boot::new(Uuid::from_u128(id), ticks))
+    }
+
+    #[test]
+    fn a_stepped_clock_does_not_make_a_running_wrapper_look_new_or_lost() {
+        let wrapper = Wrapper::new(7, Start::new(at(0), boot(1, 500)));
+        let hour_later = at(0) + TimeDelta::hours(1);
+        let now = Booted(Start::new(hour_later, boot(1, 500)));
+        assert!(wrapper.is_running(&now).unwrap());
+    }
+
+    #[test]
+    fn a_reused_pid_is_not_the_wrapper_even_at_the_same_second() {
+        let wrapper = Wrapper::new(7, Start::new(at(0), boot(1, 500)));
+        let later_process = Booted(Start::new(at(0), boot(1, 501)));
+        assert!(!wrapper.is_running(&later_process).unwrap());
+        let next_boot = Booted(Start::new(at(0), boot(2, 500)));
+        assert!(!wrapper.is_running(&next_boot).unwrap());
+    }
+
+    #[test]
+    fn without_a_boot_the_start_time_decides() {
+        let wrapper = Wrapper::new(7, Start::new(at(0), None));
+        assert!(
+            wrapper
+                .is_running(&Table(HashMap::from([(7, at(1))])))
+                .unwrap()
+        );
+        assert!(
+            !wrapper
+                .is_running(&Table(HashMap::from([(7, at(30))])))
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn a_session_has_the_tab_of_its_last_started_launch() {
+        let mut first = launch("a", 7, None);
+        first.bind(handle()).unwrap();
+        first.end(Ending::Quit, at(1)).unwrap();
+        let mut second = launch("b", 8, None);
+        second.bind(handle()).unwrap();
+        second.end(Ending::HungUp, at(2)).unwrap();
+        let session = Session::begin(handle(), &second, at(0));
+        let none = Table(HashMap::new());
+        let launches = [first.clone(), second.clone()];
+        assert_eq!(
+            session.tab(&launches, &none).unwrap(),
+            Tab::Stopped(Stop::HungUp)
+        );
+        let mut refused = launch("c", 9, None);
+        refused.bind(handle()).unwrap();
+        refused.end(Ending::NotStarted, at(3)).unwrap();
+        let launches = [first, second, refused];
+        assert_eq!(
+            session.tab(&launches, &none).unwrap(),
+            Tab::Stopped(Stop::HungUp),
+            "a launch that never started defers to the one before it"
+        );
+    }
+
+    #[test]
+    fn a_session_no_launch_started_has_an_unknown_tab() {
+        let found = Session::discover(handle(), "/native".into(), at(0));
+        let none = Table(HashMap::new());
+        assert_eq!(found.tab(&[], &none).unwrap(), Tab::Unknown);
+        let mut refused = launch("a", 7, None);
+        refused.bind(handle()).unwrap();
+        refused.end(Ending::NotStarted, at(1)).unwrap();
+        assert_eq!(found.tab(&[refused], &none).unwrap(), Tab::Unknown);
     }
 }

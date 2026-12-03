@@ -90,6 +90,8 @@ diesel::table! {
         terminal_id -> Nullable<Text>,
         wrapper_pid -> BigInt,
         wrapper_started_at -> Text,
+        wrapper_boot_id -> Nullable<Text>,
+        wrapper_start_ticks -> Nullable<BigInt>,
         reference -> Nullable<BigInt>,
         parent -> Nullable<Text>,
         created_at -> Text,
@@ -202,6 +204,8 @@ diesel::table! {
         terminal_id -> Nullable<Text>,
         wrapper_pid -> Nullable<BigInt>,
         wrapper_started_at -> Nullable<Text>,
+        wrapper_boot_id -> Nullable<Text>,
+        wrapper_start_ticks -> Nullable<BigInt>,
         title -> Nullable<Text>,
         parent -> Nullable<Text>,
         launch_id -> Nullable<Text>,
@@ -239,15 +243,6 @@ diesel::table! {
         detail -> Nullable<Text>,
         action_delivery -> Nullable<Text>,
         action_error -> Nullable<Text>,
-    }
-}
-
-diesel::table! {
-    worktree_claims (path) {
-        path -> Nullable<Text>,
-        session -> BigInt,
-        launch_id -> Nullable<Text>,
-        claimed_at -> Text,
     }
 }
 
@@ -317,7 +312,6 @@ diesel::joinable!(session_resumes -> sessions (session));
 diesel::joinable!(terminal_offers -> transfers (id));
 diesel::joinable!(transfers -> deliveries (action_delivery));
 diesel::joinable!(transfers -> items (item));
-diesel::joinable!(worktree_claims -> sessions (session));
 diesel::joinable!(worktree_ids -> items (item));
 
 diesel::allow_tables_to_appear_in_same_query!(
@@ -340,7 +334,6 @@ diesel::allow_tables_to_appear_in_same_query!(
     terminal_offers,
     tracker_references,
     transfers,
-    worktree_claims,
     worktree_ids,
     pr_deliverable,
     pr_eligible,

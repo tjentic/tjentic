@@ -111,6 +111,7 @@ diesel::table! {
         wrapper_boot_id -> Nullable<Text>,
         wrapper_start_ticks -> Nullable<BigInt>,
         cutover -> Bool,
+        branch -> Nullable<Text>,
     }
 }
 
@@ -262,6 +263,7 @@ diesel::table! {
         declarer -> Nullable<Text>,
         summary -> Nullable<Text>,
         finished_at -> Nullable<Text>,
+        item_was_open -> Nullable<Bool>,
     }
 }
 

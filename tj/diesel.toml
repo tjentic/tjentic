@@ -11,7 +11,7 @@ file = "src/sqlite/schema.rs"
 include_views = true
 # Row ids are 64-bit; Diesel otherwise maps `INTEGER PRIMARY KEY` to a 32-bit `Integer`.
 sqlite_integer_primary_key_is_bigint = true
-# SQLite's `INTEGER` is 64-bit, the `open`, `cutover` and `shared` markers are booleans, and a
-# view column computed by an expression has no declared type. Without the patch, `print-schema` maps `INTEGER` to a 32-bit
-# `Integer` and an undeclared type to `Binary`.
+# SQLite's `INTEGER` is 64-bit, the `open`, `cutover`, `shared` and `item_was_open` markers are
+# booleans, and a view column computed by an expression has no declared type. Without the patch,
+# `print-schema` maps `INTEGER` to a 32-bit `Integer` and an undeclared type to `Binary`.
 patch_file = "src/sqlite/schema.patch"

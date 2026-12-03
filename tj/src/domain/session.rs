@@ -371,6 +371,7 @@ pub struct Launch {
     session: Option<Handle>,
     state: LaunchState,
     cutover: bool,
+    branch: Option<String>,
 }
 
 /// The launch has already ended.
@@ -425,17 +426,19 @@ impl Launch {
             session: None,
             state: LaunchState::Open,
             cutover: false,
+            branch: None,
         }
     }
 
-    /// Rebuild a saved launch, binding its session with the same checks as [`Launch::bind`].
-    /// A `cutover` launch was still unended when TJ began recording endings.
+    /// Rebuild a saved launch, binding its session and the branch recorded with it with the same
+    /// checks as [`Launch::bind`]. A `cutover` launch was still unended when TJ began recording
+    /// endings.
     pub(crate) fn restore(
         id: TypedUuid<Launch>,
         placement: Placement,
         wrapper: Wrapper,
         created_at: DateTime<Utc>,
-        session: Option<Handle>,
+        bound: Option<(Handle, Option<String>)>,
         state: LaunchState,
         cutover: bool,
     ) -> Result<Self, BindError> {
@@ -447,16 +450,18 @@ impl Launch {
             session: None,
             state,
             cutover,
+            branch: None,
         };
-        if let Some(session) = session {
-            launch.bind(session)?;
+        if let Some((session, branch)) = bound {
+            launch.bind(session, branch)?;
         }
         Ok(launch)
     }
 
-    /// Record the native session this launch started. Recording the same session again is a
-    /// retry and succeeds.
-    pub fn bind(&mut self, session: Handle) -> Result<(), BindError> {
+    /// Record the native session this launch started, and `branch`, the branch its folder holds
+    /// now, which `tj recover` compares with the folder's branch later. Recording the same
+    /// session again is a retry and succeeds, keeping the branch recorded first.
+    pub fn bind(&mut self, session: Handle, branch: Option<String>) -> Result<(), BindError> {
         if session.host() != self.placement.host {
             return Err(BindError::Host {
                 launch: self.id,
@@ -469,8 +474,10 @@ impl Launch {
                 launch: self.id,
                 bound,
             }),
-            _ => {
+            Some(_) => Ok(()),
+            None => {
                 self.session = Some(session);
+                self.branch = branch;
                 Ok(())
             }
         }
@@ -529,6 +536,12 @@ impl Launch {
     /// The recorded lifecycle.
     pub fn state(&self) -> &LaunchState {
         &self.state
+    }
+
+    /// The branch its folder held when it bound: `None` before then, or when the folder was no
+    /// checkout or its `HEAD` was detached.
+    pub fn branch(&self) -> Option<&str> {
+        self.branch.as_deref()
     }
 
     /// Whether the launch was still unended when TJ began recording endings, so its old launcher
@@ -1142,16 +1155,17 @@ mod tests {
     #[test]
     fn a_launch_binds_one_session_of_its_own_host() {
         let mut started = launch("a", 7, None);
-        started.bind(handle()).unwrap();
-        started.bind(handle()).unwrap();
+        started.bind(handle(), Some("main".to_owned())).unwrap();
+        started.bind(handle(), Some("later".to_owned())).unwrap();
+        assert_eq!(started.branch(), Some("main"));
         let other = Handle::parse("claude:019a0000-0000-7000-8000-000000000002").unwrap();
         assert!(matches!(
-            started.bind(other),
+            started.bind(other, None),
             Err(BindError::Bound { bound, .. }) if bound == handle()
         ));
         let codex = Handle::parse("codex:019a0000-0000-7000-8000-000000000003").unwrap();
         assert!(matches!(
-            launch("b", 8, None).bind(codex),
+            launch("b", 8, None).bind(codex, None),
             Err(BindError::Host { .. })
         ));
     }

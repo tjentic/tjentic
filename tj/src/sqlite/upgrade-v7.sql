@@ -20,11 +20,13 @@ ALTER TABLE sessions ADD COLUMN declarer TEXT
               AND (declarer IS NULL OR declarer IN ('you','agent')));
 ALTER TABLE sessions ADD COLUMN summary TEXT CHECK(summary IS NULL OR outcome IS 'declared');
 ALTER TABLE sessions ADD COLUMN finished_at TEXT CHECK((finished_at IS NULL) = (outcome IS NULL));
+ALTER TABLE sessions ADD COLUMN item_was_open INTEGER CHECK(item_was_open IN (0,1));
 
 ALTER TABLE launches ADD COLUMN wrapper_boot_id TEXT;
 ALTER TABLE launches ADD COLUMN wrapper_start_ticks INTEGER
         CHECK((wrapper_boot_id IS NULL) = (wrapper_start_ticks IS NULL));
 ALTER TABLE launches ADD COLUMN cutover INTEGER NOT NULL DEFAULT 0 CHECK(cutover IN (0,1));
+ALTER TABLE launches ADD COLUMN branch TEXT;
 
 -- A launch still unended belongs to the cutover: its old launcher records `closed` however it
 -- ends. A session ended before now is unknown work, and one still running is untracked.

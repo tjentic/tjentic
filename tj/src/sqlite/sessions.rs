@@ -344,6 +344,7 @@ impl Tables<'_> {
                 launches::ended_at.eq(state.lifecycle.ended_at.map(|t| t.stamp())),
                 launches::end_reason.eq(state.lifecycle.end_reason),
                 launches::open.eq(state.open),
+                launches::branch.eq(launch.branch()),
             ))
             .execute(self.0)?;
         Ok(())
@@ -455,7 +456,8 @@ impl Tables<'_> {
 }
 
 impl Store {
-    /// Record a TJ launch and, for a known native session, bind it in one write transaction.
+    /// Record a TJ launch and, for a known native session, bind it in one write transaction,
+    /// with `branch`, the branch the launch's folder holds.
     ///
     /// A session whose previous TJ wrapper still runs is refused. Otherwise the session moves
     /// into this launch, the previous launch is detached, and a takeover receipt is recorded. Repeating the exact launch, wrapper and session returns the existing binding.
@@ -463,6 +465,7 @@ impl Store {
         &mut self,
         mut launch: Launch,
         session: Option<Handle>,
+        branch: Option<String>,
         processes: &impl Processes,
         now: DateTime<Utc>,
     ) -> Result<Opened, OpenError> {
@@ -492,7 +495,7 @@ impl Store {
                         session: None,
                     });
                 };
-                launch.bind(handle)?;
+                launch.bind(handle, branch)?;
                 let (session, resume) = match tables.session(handle).map_err(OpenError::Read)? {
                     Some(mut current) => {
                         let resume = current.take_over(&launch, processes, now)?;
@@ -521,11 +524,13 @@ impl Store {
     }
 
     /// Record the native session a launch started once its id is known, as for a new Codex
-    /// thread. A session another launch already owns is never moved by this.
+    /// thread, with `branch`, the branch the launch's folder holds now. A session another launch
+    /// already owns is never moved by this.
     pub fn bind_launch(
         &mut self,
         id: TypedUuid<Launch>,
         handle: Handle,
+        branch: Option<String>,
         processes: &impl Processes,
     ) -> Result<Session, BindError> {
         self.connection.write(
@@ -542,7 +547,7 @@ impl Store {
                         .map_err(BindError::Read)?
                         .ok_or(BindError::Missing(handle));
                 }
-                launch.bind(handle)?;
+                launch.bind(handle, branch)?;
                 let session = match tables.session(handle).map_err(BindError::Read)? {
                     Some(mut current) => {
                         current.adopt(&launch, processes)?;

@@ -20,7 +20,7 @@ use tj_listener::{
     history::{Conversation, claude, codex::AppServer},
     processes::Table,
     sqlite::Store,
-    worktree::Worktree,
+    worktree::{Worktree, checked_out_branch},
 };
 use uuid::Uuid;
 
@@ -123,6 +123,13 @@ pub(crate) struct Open {
     terminal_id: Option<String>,
     #[command(flatten)]
     profiles: Profiles,
+}
+
+/// The branch a launch's folder holds, for recording as it binds. A folder outside any checkout
+/// has none, and a branch Git can't tell is left unrecorded rather than refusing the launch.
+fn folder_branch(placement: &Placement) -> Option<String> {
+    placement.worktree.as_ref()?;
+    checked_out_branch(&placement.cwd).ok().flatten()
 }
 
 impl Open {
@@ -230,7 +237,8 @@ pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<
                 wrapper,
                 now,
             );
-            let opened = store.open_launch(launch, handle, &Table, now)?;
+            let branch = handle.and_then(|_| folder_branch(launch.placement()));
+            let opened = store.open_launch(launch, handle, branch, &Table, now)?;
             json!({
                 "directory": opened.launch.placement().cwd,
                 "launch": json::Launch::from(&opened.launch),
@@ -239,12 +247,16 @@ pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<
         }
         Command::Bind { launch_id, session } => {
             let launch = TypedUuid::from_untyped_uuid(launch_id);
-            let host = store
+            let recorded = store
                 .launch(launch)?
-                .with_context(|| format!("launch {launch_id} is not recorded"))?
-                .placement()
-                .host;
-            let bound = store.bind_launch(launch, Handle::new(host, session), &Table)?;
+                .with_context(|| format!("launch {launch_id} is not recorded"))?;
+            let placement = recorded.placement();
+            let bound = store.bind_launch(
+                launch,
+                Handle::new(placement.host, session),
+                folder_branch(placement),
+                &Table,
+            )?;
             json!({"session": json::Session::from(&bound)})
         }
         Command::End { launch_id, ending } => {

@@ -33,10 +33,10 @@
 -        cutover -> Integer,
 +        wrapper_start_ticks -> Nullable<BigInt>,
 +        cutover -> Bool,
+         branch -> Nullable<Text>,
      }
  }
- 
-@@ -134,7 +134,7 @@
+@@ -135,7 +135,7 @@
          host -> Text,
          profile -> Text,
          thread -> Text,
@@ -45,7 +45,7 @@
          kind -> Text,
          reason -> Text,
          delivery -> Text,
-@@ -151,7 +151,7 @@
+@@ -152,7 +152,7 @@
          host -> Text,
          profile -> Text,
          thread -> Text,
@@ -54,7 +54,7 @@
          condition -> Text,
          state -> Text,
          last_error -> Nullable<Text>,
-@@ -203,7 +203,7 @@
+@@ -204,7 +204,7 @@
          oid -> Text,
          branch -> Nullable<Text>,
          committed_at -> Text,
@@ -63,7 +63,7 @@
      }
  }
  
-@@ -220,7 +220,7 @@
+@@ -221,7 +221,7 @@
      session_pulls (session, repository, number) {
          session -> BigInt,
          repository -> Text,
@@ -72,7 +72,7 @@
          link -> Text,
          oid -> Nullable<Text>,
          linked_at -> Text,
-@@ -244,7 +244,7 @@
+@@ -245,7 +245,7 @@
          worktree -> Nullable<Text>,
          terminal_kind -> Nullable<Text>,
          terminal_id -> Nullable<Text>,
@@ -81,7 +81,7 @@
          wrapper_started_at -> Nullable<Text>,
          title -> Nullable<Text>,
          parent -> Nullable<Text>,
-@@ -254,7 +254,7 @@
+@@ -255,7 +255,7 @@
          ended_at -> Nullable<Text>,
          end_reason -> Nullable<Text>,
          wrapper_boot_id -> Nullable<Text>,
@@ -90,7 +90,16 @@
          work -> Text,
          outcome -> Nullable<Text>,
          outcome_item -> Nullable<BigInt>,
-@@ -332,7 +332,7 @@
+@@ -263,7 +263,7 @@
+         declarer -> Nullable<Text>,
+         summary -> Nullable<Text>,
+         finished_at -> Nullable<Text>,
+-        item_was_open -> Nullable<Integer>,
++        item_was_open -> Nullable<Bool>,
+     }
+ }
+ 
+@@ -334,7 +334,7 @@
  
  diesel::view! {
      pr_deliverable {
@@ -99,7 +108,7 @@
          item_key -> Nullable<Text>,
          item -> Nullable<Text>,
          pr -> Nullable<Text>,
-@@ -352,7 +352,7 @@
+@@ -354,7 +354,7 @@
          issue -> Nullable<Text>,
          pr -> Nullable<Text>,
          revision -> Nullable<Text>,
@@ -108,7 +117,7 @@
          host -> Nullable<Text>,
          profile -> Nullable<Text>,
          thread -> Nullable<Text>,
-@@ -365,10 +365,10 @@
+@@ -367,10 +367,10 @@
          issue -> Nullable<Text>,
          pr -> Nullable<Text>,
          revision -> Nullable<Text>,

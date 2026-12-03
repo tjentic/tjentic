@@ -182,6 +182,8 @@ pub(super) struct Launch<'a> {
     parent: Option<String>,
     created_at: DateTime<Utc>,
     session: Option<String>,
+    /// The branch its folder held when it bound.
+    branch: Option<&'a str>,
     #[serde(flatten)]
     lifecycle: Lifecycle<'a>,
     open: bool,
@@ -202,6 +204,7 @@ impl<'a> From<&'a session::Launch> for Launch<'a> {
             parent: placement.parent.map(|p| p.to_string()),
             created_at: launch.created_at(),
             session: launch.session().map(|s| s.to_string()),
+            branch: launch.branch(),
             lifecycle: Lifecycle::from(launch.state()),
             open: launch.state().is_open(),
         }

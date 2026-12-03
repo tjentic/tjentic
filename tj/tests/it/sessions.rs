@@ -769,3 +769,82 @@ fn a_closing_launch_keeps_its_open_marker_and_an_ended_one_drops_it() {
     assert!(matches!(ended, LaunchState::Ended { .. }));
     assert!(!ended.is_open());
 }
+
+fn git(directory: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+        ])
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "init.defaultBranch=main",
+        ])
+        .args(args)
+        .current_dir(directory)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {}", stderr(&output));
+}
+
+#[test]
+fn a_launch_records_the_branch_its_folder_held_when_it_bound_and_keeps_it() {
+    let mut bench = Bench::new();
+    let work = workspace(&bench, "checkout");
+    git(&work, &["init", "--quiet"]);
+    git(
+        &work,
+        &["commit", "--quiet", "--allow-empty", "-m", "start"],
+    );
+    let state = bench.state();
+    let branch = |launch: &str| {
+        dsl::sql::<diesel::sql_types::Nullable<Text>>(
+            "SELECT branch FROM launches WHERE launch_id=",
+        )
+        .bind::<Text, _>(launch)
+        .get_result::<Option<String>>(&mut super::sql(&state))
+        .unwrap()
+    };
+    // A new Codex launch binds once its thread is known, on the branch checked out then.
+    let wrapper = bench.process();
+    let pid = wrapper.to_string();
+    let mut start = vec![
+        "sessions",
+        "open",
+        "--launch-id",
+        FRESH,
+        "--host",
+        "codex",
+        "--wrapper-pid",
+        &pid,
+        "--cwd",
+        work.to_str().unwrap(),
+    ];
+    let profiles = bench.profiles();
+    start.extend(profiles.iter().map(String::as_str));
+    bench.ok(&start);
+    assert_eq!(branch(FRESH), None);
+    git(&work, &["switch", "--quiet", "-c", "feature/widgets"]);
+    let bound = bench.ok(&["sessions", "bind", "--launch-id", FRESH, "--session", CODEX]);
+    assert_eq!(bound["session"]["launch_id"], FRESH);
+    assert_eq!(branch(FRESH).as_deref(), Some("feature/widgets"));
+    // A retried bind keeps the branch recorded first.
+    git(&work, &["switch", "--quiet", "-c", "later"]);
+    bench.ok(&["sessions", "bind", "--launch-id", FRESH, "--session", CODEX]);
+    assert_eq!(branch(FRESH).as_deref(), Some("feature/widgets"));
+    // A resume binds as it opens, and a detached `HEAD` holds no branch.
+    bench.transcript(CLAUDE, &work, "Fix widgets");
+    let claude = bench.process();
+    let opened = stdout(&bench.open(ONE, "claude", claude, CLAUDE));
+    assert_eq!(opened["launch"]["branch"], "later");
+    git(&work, &["switch", "--quiet", "--detach"]);
+    bench.stop(claude);
+    let again = bench.process();
+    stdout(&bench.open(TWO, "claude", again, CLAUDE));
+    assert_eq!(branch(TWO), None);
+    assert_eq!(branch(ONE).as_deref(), Some("later"));
+}

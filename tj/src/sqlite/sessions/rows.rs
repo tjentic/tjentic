@@ -499,6 +499,7 @@ pub(in crate::sqlite) struct Launch {
     wrapper_boot_id: Stored<Option<String>>,
     wrapper_start_ticks: Stored<Option<i64>>,
     cutover: Stored<bool>,
+    branch: Stored<Option<String>>,
 }
 
 impl Launch {
@@ -546,6 +547,7 @@ impl Launch {
         self.handle.check()?;
         self.state()?;
         self.cutover.checked("cutover")?;
+        self.branch.checked("branch")?;
         Ok(())
     }
 }
@@ -564,6 +566,7 @@ impl TryFrom<Launch> for session::Launch {
             (Some(_), false) => Option::<Reference>::try_from(row.item)?,
             (Some(_), true) => return Err(ReadError::invalid("reference", MissingRow)),
         };
+        let branch = row.branch.read("branch")?;
         let session = match (row.session.read("session")?, row.handle.is_absent()) {
             (None, _) => None,
             (Some(_), false) => Option::<Handle>::try_from(row.handle)?,
@@ -587,7 +590,7 @@ impl TryFrom<Launch> for session::Launch {
             placement,
             wrapper,
             created_at,
-            session,
+            session.map(|handle| (handle, branch)),
             LaunchState::try_from(state)?,
             row.cutover.read("cutover")?,
         )
@@ -670,6 +673,7 @@ pub(in crate::sqlite) struct NewLaunch<'a> {
     ended_at: Option<String>,
     end_reason: Option<String>,
     open: bool,
+    branch: Option<&'a str>,
 }
 
 impl<'a> NewLaunch<'a> {
@@ -700,6 +704,7 @@ impl<'a> NewLaunch<'a> {
             ended_at: state.lifecycle.ended_at.map(|t| t.stamp()),
             end_reason: state.lifecycle.end_reason,
             open: state.open,
+            branch: launch.branch(),
         })
     }
 }

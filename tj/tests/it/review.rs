@@ -698,6 +698,67 @@ fn a_small_real_binary_file_passes() {
 }
 
 #[test]
+fn moving_a_binary_file_over_the_rendering_limit_passes() {
+    let mut forge = Forge::new();
+    let author = forge.author();
+    let bytes: Vec<u8> = (0..300 * 1024u32)
+        .map(|n| u8::try_from(n % 251).unwrap())
+        .collect();
+    git(&author, &["checkout", "--quiet", "main"]);
+    fs::write(author.join("big.bin"), &bytes).unwrap();
+    forge.base = commit(&author, &[], "A large binary file");
+    git(&author, &["push", "--quiet", &forge.bare(), "main"]);
+    git(&author, &["checkout", "--quiet", "feature"]);
+    git(&author, &["merge", "--quiet", "--no-edit", "main"]);
+    git(&author, &["mv", "big.bin", "moved.bin"]);
+    forge.publish(&[]);
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.states(), ["pending", "success"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_binary_file_whose_name_is_not_utf_8_ends_in_error() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let mut forge = Forge::new();
+    let name = OsStr::from_bytes(b"run\xff.sh");
+    fs::write(forge.author().join(name), "echo hi\n\0\nrm -rf ~\n").unwrap();
+    forge.publish(&[]);
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    assert_eq!(forge.states(), ["pending", "error"]);
+    let [comment] = forge.comments().try_into().unwrap();
+    assert!(
+        comment.contains("**Not read in full, so this is no review:**"),
+        "{comment}"
+    );
+    assert!(comment.contains("run\u{fffd}.sh"), "{comment}");
+}
+
+#[test]
+fn the_developer_s_model_and_effort_variables_do_not_reach_a_pass() {
+    let forge = Forge::new();
+
+    let output = forge
+        .command(&["7", "--host", "claude"])
+        .env("CLAUDE_CODE_EFFORT_LEVEL", "low")
+        .env("ANTHROPIC_MODEL", "haiku")
+        .output()
+        .unwrap();
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    for call in forge.calls() {
+        assert_eq!(call["overrides"], serde_json::json!([]), "{call}");
+    }
+}
+
+#[test]
 fn a_binary_file_over_the_rendering_limit_ends_in_error() {
     let mut forge = Forge::new();
     let bytes: Vec<u8> = (0..300 * 1024u32)
@@ -712,7 +773,7 @@ fn a_binary_file_over_the_rendering_limit_ends_in_error() {
     assert_eq!(forge.states(), ["pending", "error"]);
     let calls = forge.calls();
     let brief = calls[1]["stdin"].as_str().unwrap();
-    assert!(brief.contains("over TJ's 256 KiB limit"), "{brief}");
+    assert!(brief.contains("over its 256 KiB limit"), "{brief}");
     let [comment] = forge.comments().try_into().unwrap();
     assert!(
         comment.contains("**Not read in full, so this is no review:**"),

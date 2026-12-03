@@ -38,6 +38,19 @@ const TOOLS: &str = "Read,Grep,Glob";
 /// The efforts `/code-review` takes as its level and `--effort` accepts. `ultra` is a review
 /// in the cloud, which a pass confined to the checkout can't run.
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+/// The variables by which a developer or a parent session can change the model, its effort or
+/// its thinking under `--model` and `--effort`. A pass runs without them, so it runs at the
+/// lane's setting and the comment names what ran.
+const OVERRIDES: [&str; 8] = [
+    "ANTHROPIC_MODEL",
+    "ANTHROPIC_SMALL_FAST_MODEL",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "CLAUDE_CODE_SUBAGENT_MODEL",
+    "CLAUDE_CODE_EFFORT_LEVEL",
+    "MAX_THINKING_TOKENS",
+];
 
 /// An effort Claude's built-in review doesn't take.
 #[derive(Debug, Error)]
@@ -91,6 +104,9 @@ impl Claude {
             .args(["--model", &self.model, "--effort", self.effort.as_str()])
             .args(["--tools", TOOLS])
             .args(ISOLATION);
+        for variable in OVERRIDES {
+            command.env_remove(variable);
+        }
         let output = self.pass.run(command, input).map_err(Outcome::explain)?;
         let result: Outcome = serde_json::from_str(&output).map_err(unreadable("result"))?;
         if result.subtype != "success" || result.is_error {

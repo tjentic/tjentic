@@ -401,7 +401,7 @@ pub struct Change {
     paths: Vec<String>,
     binary: Vec<String>,
     renderings: Vec<Rendering>,
-    oversized: Vec<String>,
+    unrendered: Vec<String>,
 }
 
 /// A changed file Git shows as binary, and where TJ wrote it out as text for the reviewer.
@@ -425,7 +425,7 @@ impl Change {
             paths,
             binary: Vec::new(),
             renderings: Vec::new(),
-            oversized: Vec::new(),
+            unrendered: Vec::new(),
         }
     }
 
@@ -443,16 +443,20 @@ impl Change {
         &self.binary
     }
 
-    /// This change, with its binary files the head holds written out as `renderings`, and
-    /// those over [`RENDERING_LIMIT`](ports::RENDERING_LIMIT) as `oversized`. A binary file
-    /// the change deletes is in neither: the diff shows it go.
+    /// This change, with its binary files written out as `renderings`, and `unrendered` added
+    /// to those TJ couldn't write out, which count as unread. A binary file the change
+    /// deletes, or whose content the base already holds, is in neither: the diff shows it go
+    /// or move.
     #[must_use]
-    pub fn with_renderings(self, renderings: Vec<Rendering>, oversized: Vec<String>) -> Self {
-        Self {
-            renderings,
-            oversized,
-            ..self
-        }
+    pub fn with_renderings(mut self, renderings: Vec<Rendering>, unrendered: Vec<String>) -> Self {
+        self.renderings = renderings;
+        self.unrendered.extend(unrendered);
+        self
+    }
+
+    /// The binary files TJ couldn't write out for the reviewer, which count as unread.
+    pub fn unrendered(&self) -> &[String] {
+        &self.unrendered
     }
 
     /// Whether the change touches nothing, as when the base branch already holds the head.
@@ -795,13 +799,13 @@ impl fmt::Display for Brief<'_> {
                 renderings.listed()
             )?;
         }
-        if !self.change.oversized.is_empty() {
+        if !self.change.unrendered.is_empty() {
             write!(
                 f,
-                "\n\nThese changed binary files are over TJ's {} KiB limit, so TJ wrote out none \
-                 of their content and counts them as unread:\n{}",
+                "\n\nTJ couldn't write these changed binary files out, because each is over its \
+                 {} KiB limit or has a name that isn't UTF-8, so it counts them as unread:\n{}",
                 ports::RENDERING_LIMIT / 1024,
-                self.change.oversized.listed()
+                self.change.unrendered.listed()
             )?;
         }
         let conventions = self.standards.conventions.to_string();
@@ -1039,7 +1043,7 @@ mod tests {
         assert!(!text.contains("@~"));
         assert!(text.contains("binary, so the diff holds none of their content"));
         assert!(text.contains("\n- logo.png is in .git/tj-binary/0.txt"));
-        assert!(text.contains("over TJ's 256 KiB limit"));
+        assert!(text.contains("over its 256 KiB limit"));
         assert!(text.contains("\n- huge.bin"));
         assert!(text.contains(SETTLED));
         assert!(text.contains(

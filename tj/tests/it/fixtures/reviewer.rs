@@ -88,6 +88,11 @@ fn main() {
         "--batch-check=%(objectname)",
     ]);
     let identity = git(&["config", "user.name"]) + &git(&["config", "user.email"]);
+    let overrides: Vec<String> = ["ANTHROPIC_MODEL", "CLAUDE_CODE_EFFORT_LEVEL"]
+        .into_iter()
+        .filter(|variable| env::var_os(variable).is_some())
+        .map(str::to_owned)
+        .collect();
     let mut renderings: Vec<String> = fs::read_dir(".git/tj-binary")
         .map(|entries| {
             entries
@@ -109,7 +114,7 @@ fn main() {
     found.sort();
     let variable = |name: &str| env::var(name).map_or("null".to_owned(), |value| quote(&value));
     let entry = format!(
-        "{{\"client\":{},\"step\":{},\"args\":{},\"stdin\":{},\"cwd\":{},\"head\":{},\"files\":{},\"state\":{},\"session\":{},\"token\":{},\"refs\":{},\"objects\":{},\"diff\":{},\"identity\":{},\"renderings\":{}}}",
+        "{{\"client\":{},\"step\":{},\"args\":{},\"stdin\":{},\"cwd\":{},\"head\":{},\"files\":{},\"state\":{},\"session\":{},\"token\":{},\"refs\":{},\"objects\":{},\"diff\":{},\"identity\":{},\"renderings\":{},\"overrides\":{}}}",
         quote(&client),
         quote(step),
         list(args.iter().cloned()),
@@ -125,6 +130,7 @@ fn main() {
         quote(&diff),
         quote(&identity),
         list(renderings),
+        list(overrides),
     );
     let mut log = fs::OpenOptions::new()
         .create(true)

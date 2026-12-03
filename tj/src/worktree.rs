@@ -11,6 +11,7 @@ use crate::{
 use easy_ext::ext;
 use file_id::FileId;
 use std::{
+    collections::HashSet,
     fs, io,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
@@ -762,34 +763,44 @@ impl Detached {
         .and_then(Answer::printed)?;
         let mut paths = Vec::new();
         let mut binary = Vec::new();
+        let mut unnamed = Vec::new();
         // Each record is `<added>\t<deleted>\t<path>`, with `-` counts for a binary file.
         for record in listed
             .split(|&byte| byte == 0)
             .filter(|record| !record.is_empty())
         {
-            let record = String::from_utf8_lossy(record);
-            let mut fields = record.splitn(3, '\t');
+            let mut fields = record.splitn(3, |&byte| byte == b'\t');
             let (Some(added), Some(_), Some(path)) = (fields.next(), fields.next(), fields.next())
             else {
                 continue;
             };
-            if added == "-" {
-                binary.push(path.to_owned());
+            let shown = String::from_utf8_lossy(path).into_owned();
+            if added == b"-" {
+                // Git can't be asked for a file by a name TJ holds altered, so one that isn't
+                // UTF-8 goes unrendered.
+                if str::from_utf8(path).is_ok() {
+                    binary.push(shown.clone());
+                } else {
+                    unnamed.push(shown.clone());
+                }
             }
-            paths.push(path.to_owned());
+            paths.push(shown);
         }
-        Ok(Change::new(paths).with_binary(binary))
+        Ok(Change::new(paths)
+            .with_binary(binary)
+            .with_renderings(Vec::new(), unnamed))
     }
 
     /// `change`, with each of its binary files the head holds written out as escaped text
     /// under [`RENDERINGS`], so the reviewer can read what the diff can't show: a text file
-    /// with a NUL byte reads as text. One over [`RENDERING_LIMIT`] is listed as oversized.
+    /// with a NUL byte reads as text. One over [`RENDERING_LIMIT`] goes unrendered, and one
+    /// whose content `candidate`'s merge base holds, as a moved file's, needs no rendering.
     ///
     /// # Errors
     ///
     /// [`FetchError::Checkout`] when Git can't read a file, or [`FetchError::Folder`] when a
     /// rendering can't be written. Both happen before `pending`.
-    pub fn render(&self, change: Change) -> Result<Change, FetchError> {
+    pub fn render(&self, candidate: &Candidate, change: Change) -> Result<Change, FetchError> {
         let root = self.root();
         let failed = |source| FetchError::Checkout {
             head: self.head.as_str().to_owned(),
@@ -798,6 +809,26 @@ impl Detached {
         let folder = root.join(RENDERINGS);
         let mut renderings = Vec::new();
         let mut oversized = Vec::new();
+        if change.binary().is_empty() {
+            return Ok(change);
+        }
+        // Content the base already holds, as a moved file's is, was reviewed when it got there.
+        let held = Self::run(
+            root,
+            &[
+                "ls-tree",
+                "-r",
+                "-z",
+                "--format=%(objectname)",
+                candidate.merge_base().as_str(),
+            ],
+        )
+        .and_then(Answer::printed)
+        .map_err(failed)?;
+        let held: HashSet<&[u8]> = held
+            .split(|&byte| byte == 0)
+            .filter(|object| !object.is_empty())
+            .collect();
         for (index, path) in change.binary().iter().enumerate() {
             let listed = Self::run(
                 root,
@@ -822,6 +853,9 @@ impl Detached {
             let [_, "blob", object, size] = fields[..] else {
                 continue;
             };
+            if held.contains(object.as_bytes()) {
+                continue;
+            }
             if size
                 .parse::<u64>()
                 .map_or(true, |size| size > RENDERING_LIMIT)

@@ -82,7 +82,7 @@ fn run(
     let findings = passes
         .judge(&brief)
         .map_err(Unfinished::Pass)?
-        .also_unread(&change.oversized);
+        .also_unread(change.unrendered());
     checkout.require_unchanged().map_err(Unfinished::Checkout)?;
     Ok((native, findings))
 }

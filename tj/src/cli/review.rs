@@ -95,12 +95,6 @@ impl Review {
         let named = Named::parse(&self.pull_request)?;
         let pull = Pull::read(&named, clone.root(), &interrupted)?;
         let scratch = scratch()?;
-        let mut pull = pull
-            .hiding(&scratch.path().join("checkout"), "<checkout>")
-            .hiding(scratch.path(), "<review folder>");
-        if let Some(home) = std::env::home_dir() {
-            pull = pull.hiding(&home, "~");
-        }
         let (candidate, checkout) = Detached::fetch(
             &pull.clone_url(),
             pull.number(),
@@ -109,10 +103,18 @@ impl Review {
             &scratch.path().join("checkout"),
             &interrupted,
         )?;
+        // After the fetch, so the checkout's folder exists in both spellings, as written and
+        // with links resolved.
+        let mut pull = pull
+            .hiding(checkout.root(), "<checkout>")
+            .hiding(scratch.path(), "<review folder>");
+        if let Some(home) = std::env::home_dir() {
+            pull = pull.hiding(&home, "~");
+        }
         let change = checkout
             .change(&candidate)
             .context("cannot list the paths the pull request changes")?;
-        let change = checkout.render(change)?;
+        let change = checkout.render(&candidate, change)?;
         // An empty range would pass with nothing reviewed, and its status would mark a head
         // another pull request may share.
         ensure!(

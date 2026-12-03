@@ -161,7 +161,7 @@ Pass 2 returns this shape. It is TJ's, whatever the client, and every property i
 - **Which repositories.** On 2 Dec 2026, `gh repo list tjentic` showed 17 public repositories, each with one active `main` ruleset and no bypass actors in any of them. The private `tjshell` and `voice` can't have rulesets on the free plan.
 - **The change, per repository.** Add `{"context": "review"}` to `required_status_checks`. Add the bypass actor `{"actor_id": 2740, "actor_type": "Integration", "bypass_mode": "pull_request"}`. `gh api /apps/renovate` gives ID 2740 for Mend's Renovate app, which authors and merges the pin pull requests (`marketplace` #20 and #21). `pull_request` limits the bypass to merging pull requests, so Renovate still can't push to `main`. The [rulesets API](https://docs.github.com/en/rest/repos/rules?apiVersion=2022-11-28) lists `Integration` as a bypass actor type.
 - **Pin-only.** A bypass applies to an actor, not to a pull request's content, and today's preset automerges every Renovate update (`"automerge": true` in `renovate-config/default.json`). So the preset changes first: automerge stays on only for the "tjentic publisher pins" group. Renovate's other pull requests then need `tj review` like any other. `marketplace` sets `"platformAutomerge": true`, so GitHub's own auto-merge would wait for a `review` that never comes. It moves to Renovate's API merge, `false`, like the preset.
-- **The check that keeps it.** `scripts/verify_rulesets.py` ("Rulesets hold") also requires `review` and exactly that bypass in every public repository. It leaves `review` out of its rule that a required check must have run on the latest merged pull request, because a Renovate merge has no `review` status.
+- **The check that keeps it.** `scripts/verify_rulesets.py` ("Rulesets hold") also requires `review` and exactly that bypass in every public repository. It leaves `review` out of its rule that a required check must have run on the latest merged pull request, because a Renovate merge has no `review` status. GitHub shows a ruleset's bypass actors only to a token that can administer the repository, so CI's `GITHUB_TOKEN` checks the rest and prints a notice, and an administrator's run checks the bypass too. **The gap:** CI can't see a bypass someone adds, until a token that can read it is available to the job.
 
 ---
 
@@ -273,7 +273,7 @@ Rollback: `scripts/require_review.py --restore` writes back the saved rulesets, 
 | 1. `tj-listener review` and its pass-through `tj review`, the command block on statuses for Claude, the tests and `docs/workflows/README.md` | [#189](https://github.com/tjentic/tjentic/pull/189) | Merged |
 | 2. `dev:review` keeps only judgment, and a re-review covers the whole pull request | dev-standards, not opened | After step 1 is released |
 | 3. Renovate preset and `marketplace` | [renovate-config#10](https://github.com/tjentic/renovate-config/pull/10), [marketplace#24](https://github.com/tjentic/marketplace/pull/24) | Merged, 3 Dec 2026 |
-| 4. `require_review.py`, `verify_rulesets.py` and the ruleset change | Not opened | After step 3 |
+| 4. `require_review.py`, `verify_rulesets.py` and the ruleset change | [#263](https://github.com/tjentic/tjentic/pull/263) | Merged, and every public repository's ruleset requires `review`, 3 Dec 2026 |
 | 5. TJ's own GitHub App sets `review` as a check run, and each ruleset pins it by `integration_id` | Not designed | Next, after step 4 |
 
 ---

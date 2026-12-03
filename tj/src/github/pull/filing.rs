@@ -604,7 +604,7 @@ mod tests {
         review::{Kind, Location, Scope, Severity},
         tracker::Selection,
     };
-    use crate::sqlite::Store;
+    use crate::{processes::Table, sqlite::Store};
 
     /// A tracker that finds no item and records the description of each it creates.
     struct Recording {
@@ -661,7 +661,7 @@ mod tests {
         let created = Rc::new(RefCell::new(Vec::new()));
         let filing = pull.filing(
             Target::Tracker(Box::new(Recording::new(&created))),
-            Some(Store::open(state.path()).unwrap()),
+            Some(Store::open(state.path(), &Table).unwrap()),
             state.path().join("review.lock"),
             Utc::now,
             Arc::new(AtomicBool::new(false)),
@@ -840,7 +840,7 @@ mod tests {
     #[test]
     fn a_stop_ends_the_wait_for_another_item_request() {
         let state = tempfile::tempdir().unwrap();
-        let other = Store::open(state.path()).unwrap();
+        let other = Store::open(state.path(), &Table).unwrap();
         let held = other.exclusive().unwrap();
         let pull = pull("https://github.com/o/r/pull/7");
         let interrupted = Arc::new(AtomicBool::new(false));
@@ -849,7 +849,7 @@ mod tests {
                 Selection::new("github", "github.com/o/r").unwrap(),
                 "o/r",
             )))),
-            Some(Store::open(state.path()).unwrap()),
+            Some(Store::open(state.path(), &Table).unwrap()),
             state.path().join("review.lock"),
             Utc::now,
             Arc::clone(&interrupted),

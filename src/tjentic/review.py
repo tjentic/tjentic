@@ -133,11 +133,11 @@ def run(
 def _stop(listener: subprocess.Popen[bytes], number: int) -> None:
     """Hand the stop `number` to `listener`. A terminal's Ctrl-C reaches both, and the
     listener's handler only sets a flag, so a second SIGINT stops nothing twice."""
-    if sys.platform != "win32":
+    if sys.platform == "win32":
+        try:
+            listener.send_signal(signal.CTRL_BREAK_EVENT)
+        except OSError:
+            # No console to send it through: stop the listener outright, as before.
+            listener.terminate()
+    else:
         listener.send_signal(number)
-        return
-    try:
-        listener.send_signal(signal.CTRL_BREAK_EVENT)
-    except OSError:
-        # No console to send it through: stop the listener outright, as before.
-        listener.terminate()

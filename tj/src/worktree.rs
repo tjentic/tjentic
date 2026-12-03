@@ -648,6 +648,11 @@ impl Detached {
                 .and_then(Answer::printed)
                 .map_err(FetchError::Init)?;
         }
+        // A symbolic link the pull request commits is checked out as a plain file holding its
+        // target, so nothing in the checkout leads outside it.
+        Self::run(folder, &["config", "core.symlinks", "false"])
+            .and_then(Answer::printed)
+            .map_err(FetchError::Init)?;
         // Your own attributes file could mark the pull request's files binary in its diff.
         let settings = Self::settings(folder);
         Self::run(

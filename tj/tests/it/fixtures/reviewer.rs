@@ -46,7 +46,9 @@ fn files(folder: &Path, prefix: &str, found: &mut Vec<String>) {
             continue;
         }
         let relative = format!("{prefix}{name}");
-        if entry.file_type().unwrap().is_dir() {
+        if entry.file_type().unwrap().is_symlink() {
+            found.push(format!("{relative} (link)"));
+        } else if entry.file_type().unwrap().is_dir() {
             files(&entry.path(), &format!("{relative}/"), found);
         } else {
             found.push(relative);

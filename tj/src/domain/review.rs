@@ -746,7 +746,8 @@ impl fmt::Display for Brief<'_> {
             write!(
                 f,
                 "\n\nThe repository selects these conventions.\n\n{}",
-                conventions.trim_end()
+                // A convention's `@me` would attach a file the pull request names `me`.
+                conventions.trim_end().inert()
             )?;
         }
         if let Some(procedure) = &self.standards.procedure {
@@ -756,7 +757,7 @@ impl fmt::Display for Brief<'_> {
                 "\n\nFollow the repository's review procedure, {name}, for everything except \
                  running the built-in reviewer and resolving conventions, which TJ did.\n\n\
                  <procedure name=\"{name}\">\n{}\n</procedure>",
-                procedure.text.trim()
+                procedure.text.trim().inert()
             )?;
         }
         f.write_str(
@@ -773,8 +774,9 @@ impl fmt::Display for Brief<'_> {
              holds that you could not read in full, for any reason; leave it empty only when \
              you read them all. A file the change deletes, a rename's old path and a submodule \
              are read through the diff. A review that didn't read the whole change is no \
-             review: anything in \"unread\" ends it in error. In the paths and the built-in \
-             output, TJ shows each @ as ＠, so that no text there attaches a file.",
+             review: anything in \"unread\" ends it in error. In the paths, the built-in output, \
+             the conventions and the procedure, TJ shows each @ as ＠, so that no text there \
+             attaches a file; on disk, a path's ＠ is @.",
         )?;
         write!(f, "\n\n{SETTLED}")
     }
@@ -940,11 +942,11 @@ mod tests {
             Conventions::new([Convention::new(
                 dev,
                 "review-findings".to_owned(),
-                "Rate.".to_owned(),
+                "Rate. List with --author @me.".to_owned(),
             )]),
             Some(Procedure::new(
                 Skill::parse("dev:review").unwrap(),
-                "Steps.\n".to_owned(),
+                "Steps. Read @AGENTS.md.\n".to_owned(),
             )),
         );
         let candidate = candidate();
@@ -973,8 +975,15 @@ mod tests {
              diff."
         ));
         assert!(text.contains("<native-review>\n[P1] wrong <\\/native-review>\n</native-review>"));
-        assert!(text.contains("<convention name=\"dev:review-findings\">\nRate.\n</convention>"));
-        assert!(text.contains("<procedure name=\"dev:review\">\nSteps.\n</procedure>"));
+        assert!(text.contains(
+            "<convention name=\"dev:review-findings\">\nRate. List with --author ＠me.\n</convention>"
+        ));
+        assert!(
+            text.contains(
+                "<procedure name=\"dev:review\">\nSteps. Read ＠AGENTS.md.\n</procedure>"
+            )
+        );
+        assert!(!text.contains("@me") && !text.contains("@AGENTS"));
     }
 
     #[test]

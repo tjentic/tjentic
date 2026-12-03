@@ -657,6 +657,30 @@ fn no_text_the_pull_request_controls_reaches_the_reviewer_as_a_file_mention() {
 
 #[cfg(unix)]
 #[test]
+fn a_symbolic_link_the_pull_request_commits_leads_nowhere() {
+    let mut forge = Forge::new();
+    std::os::unix::fs::symlink("../../../.config/gh/hosts.yml", forge.author().join("me")).unwrap();
+    forge.publish(&[]);
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let calls = forge.calls();
+    let files: Vec<&str> = calls[0]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file.as_str().unwrap())
+        .collect();
+    assert!(files.contains(&"me"), "{files:?}");
+    assert!(
+        !files.iter().any(|file| file.ends_with("(link)")),
+        "{files:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn a_relative_path_entry_cannot_run_the_pull_request_s_own_reviewer() {
     use std::os::unix::fs::PermissionsExt;
 

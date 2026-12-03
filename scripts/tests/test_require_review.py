@@ -176,3 +176,17 @@ def test_a_restore_goes_on_past_a_changed_ruleset_and_fails_at_the_end(
     assert (folder / "a.json").exists()
     assert not (folder / "b.json").exists()
     assert "a: not restored" in capsys.readouterr().err
+
+
+def test_force_without_restore_or_without_a_save_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+
+    monkeypatch.setattr("sys.argv", ["require_review.py", "--force", "repo"])
+    with pytest.raises(SystemExit, match="2"):
+        require_review.main()
+
+    monkeypatch.setattr("sys.argv", ["require_review.py", "--restore", "--force", "x"])
+    with pytest.raises(SystemExit, match="2"):
+        require_review.main()

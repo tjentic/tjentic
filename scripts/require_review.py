@@ -130,8 +130,8 @@ def restore(saved: Path, *, dry_run: bool, force: bool) -> None:
     if writable(current) != with_review(ruleset) and not force:
         raise SystemExit(
             f"{repository}: its ruleset changed after the rollout, so restoring "
-            "would undo that change. Check it, then use --force REPOSITORY to "
-            "restore this one anyway."
+            "would undo that change. Check it, then use "
+            "--restore --force REPOSITORY to restore this one anyway."
         )
     if dry_run:
         print(f"{repository}: would restore ruleset {ruleset['id']}")
@@ -157,6 +157,11 @@ def main() -> int:
     arguments = parser.parse_args()
     cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
     folder = cache / "tjentic" / "rulesets"
+    if arguments.force and not arguments.restore:
+        parser.error("--force applies only with --restore")
+    unsaved = set(arguments.force) - {path.stem for path in folder.glob("*.json")}
+    if unsaved:
+        parser.error(f"--force names repositories with no save: {sorted(unsaved)}")
     if arguments.restore:
         # Every save, whatever became of its repository, so none is skipped unseen. A
         # refusal or a failure for one repository leaves the others to go on.

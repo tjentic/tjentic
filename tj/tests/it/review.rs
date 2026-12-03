@@ -13,7 +13,7 @@ use url::Url;
 
 const REPOSITORY: &str = "tjentic/demo";
 const PULL: &str = "https://github.com/tjentic/demo/pull/7";
-const DEFECT: &str = r#"{"file":"app.py","line":1,"kind":"defect","severity":"HIGH","impact":"merge","convention":null,"summary":"x is wrong.","consequence":"Every caller gets 2.","native":0,"scope":"change","exposes":false}"#;
+const DEFECT: &str = r#"{"file":"app.py","line":1,"kind":"defect","severity":"HIGH","convention":null,"summary":"x is wrong.","consequence":"Every caller gets 2.","native":0,"scope":"change","exposes":false}"#;
 
 fn executable(name: &str) -> String {
     format!("{name}{}", env::consts::EXE_SUFFIX)
@@ -656,13 +656,8 @@ fn rated(findings: &[(&str, &str, bool)]) -> String {
     let findings: Vec<String> = findings
         .iter()
         .map(|(severity, scope, exposes)| {
-            let impact = if matches!(*severity, "CRITICAL" | "HIGH") {
-                r#""merge""#
-            } else {
-                "null"
-            };
             format!(
-                r#"{{"file":"app.py","line":1,"kind":"defect","severity":"{severity}","impact":{impact},"convention":null,"summary":"{severity} {scope} @team #1","consequence":"It breaks.","native":null,"scope":"{scope}","exposes":{exposes}}}"#
+                r#"{{"file":"app.py","line":1,"kind":"defect","severity":"{severity}","convention":null,"summary":"{severity} {scope} @team #1","consequence":"It breaks.","native":null,"scope":"{scope}","exposes":{exposes}}}"#
             )
         })
         .collect();
@@ -929,30 +924,6 @@ fn a_refused_comment_leaves_the_filed_items_named_on_the_terminal() {
         "{}",
         stderr(&output)
     );
-}
-
-#[test]
-fn a_blocking_finding_names_its_material_impact_and_one_without_is_medium() {
-    let forge = Forge::new();
-    forge.answer(
-        "findings.json",
-        &rated(&[("HIGH", "change", false), ("HIGH", "change", false)]).replacen(
-            r#""impact":"merge""#,
-            r#""impact":null"#,
-            1,
-        ),
-    );
-
-    let output = forge.review(&[]);
-
-    assert_eq!(code(&output), 1, "{}", stderr(&output));
-    let [comment] = forge.comments().try_into().unwrap();
-    assert!(comment.contains("**1 blocking finding.**"), "{comment}");
-    assert!(
-        comment.contains("Impact: a wrong merge decision. HIGH change"),
-        "{comment}"
-    );
-    assert!(comment.contains("| MEDIUM |"), "{comment}");
 }
 
 #[test]

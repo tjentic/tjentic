@@ -15,19 +15,22 @@ use std::{
 use chrono::{DateTime, Utc};
 use display_full_error::DisplayFullErrorExt;
 use easy_ext::ext;
+use newtype_uuid::TypedUuid;
+use thiserror::Error;
 use uuid::Uuid;
 
 use super::{CHECKOUT, Pull, StrExt as _};
 use crate::domain::{
     item::{
-        Draft, Title,
-        ports::{Requests, Tracker},
+        Draft, Request, Title,
+        ports::{Requests, StoreError, Tracker},
         service::{self, Outcome, Source},
     },
     review::{
         Candidate, Filed, Finding,
         ports::{Backlog, FileError},
     },
+    tracker::Reference,
 };
 use crate::excerpt::StrExt as _;
 use crate::github::issues::Issues;
@@ -37,10 +40,15 @@ const TITLE_ROOM: usize = 80;
 /// The longest title every tracker TJ files in takes, in characters: Azure Boards' 255, one
 /// less than GitHub's.
 const TITLE_LIMIT: usize = 255;
+/// The longest description every tracker TJ files in takes, in characters: GitHub's 65,536,
+/// less than Azure Boards'.
+const DESCRIPTION_LIMIT: usize = 65_536;
 /// How often a review waiting for another's turn to file checks for a stop.
 const LOCK_POLL: Duration = Duration::from_millis(100);
 /// How each marker starts.
 const MARK: &str = "tjreview";
+/// The room a description keeps to say how many findings it left out.
+const LEFT_OUT_ROOM: usize = 200;
 
 /// Where a review files its findings outside the change.
 pub enum Target {
@@ -255,18 +263,38 @@ impl<'a, R: Requests> Filing<'a, R> {
         let earlier = earlier
             .map(|earlier| format!("TJ filed {earlier} for this before, which its search no longer finds open, so this item tracks it now.\n\n"))
             .unwrap_or_default();
-        let description = format!(
+        let lead = format!(
             "TJ's review of {} at {} found what follows outside the pull request's change: \
-             each was there before, and the change doesn't worsen it.\n\n\
-             {}\n\
-             Close it once the base branch no longer has what it describes.\n\n\
-             {earlier}\
-             TJ links a later review's finding of this pull request on the same file and rule \
-             here instead of filing another: {marker}\n",
+             each was there before, and the change doesn't worsen it.\n\n",
             self.pull.reference(),
             candidate.head().as_str(),
-            described.join("\n"),
         );
+        let close = format!(
+            "Close it once the base branch no longer has what it describes.\n\n\
+             {earlier}\
+             TJ links a later review's finding of this pull request on the same file and rule \
+             here instead of filing another: {marker}\n"
+        );
+        // The findings that fit the tracker's limit, keeping room to say how many didn't.
+        let mut room = DESCRIPTION_LIMIT
+            .saturating_sub(lead.chars().count() + close.chars().count() + LEFT_OUT_ROOM);
+        let mut shown = Vec::new();
+        for text in &described {
+            let size = text.chars().count() + 1;
+            if size > room {
+                break;
+            }
+            room -= size;
+            shown.push(text.as_str());
+        }
+        let left_out = match described.len() - shown.len() {
+            0 => String::new(),
+            more => format!(
+                "TJ left out {more} more of these findings, which the review's comment \
+                 lists, to keep within the tracker's limit.\n\n"
+            ),
+        };
+        let description = format!("{lead}{}\n{left_out}{close}", shown.join("\n"));
         Draft::new(title, &description, [], None).map_err(|error| FileError::Refused(error.into()))
     }
 
@@ -331,14 +359,14 @@ impl<'a, R: Requests> Filing<'a, R> {
                 return Err(FileError::Interrupted(None));
             }
             let draft = self.draft(candidate, findings, marker, earlier.as_deref())?;
-            let Outcome { request, source } = service::create(
-                &mut *requests.borrow_mut(),
-                tracker,
-                draft,
-                None,
-                self.clock,
-            )
-            .map_err(|error| FileError::Refused(error.into()))?;
+            let mut recorded = requests.borrow_mut();
+            let mut stoppable = Stoppable {
+                requests: &mut *recorded,
+                interrupted: &self.interrupted,
+            };
+            let Outcome { request, source } =
+                service::create(&mut stoppable, tracker, draft, None, self.clock)
+                    .map_err(|error| FileError::Refused(error.into()))?;
             let item = request
                 .progress()
                 .item()
@@ -408,6 +436,50 @@ impl<R: Requests> Backlog for Filing<'_, R> {
     }
 }
 
+/// TJ's record of item requests, as a review files: waiting while another caller works on a
+/// request, such as `tj item create`, ends at a stop.
+struct Stoppable<'r, R> {
+    requests: &'r mut R,
+    interrupted: &'r AtomicBool,
+}
+
+/// A stop came while another caller worked on an item request.
+#[derive(Debug, Error)]
+#[error("stopped while another caller worked on an item request")]
+struct Stopped;
+
+impl<R: Requests> Requests for Stoppable<'_, R> {
+    type Guard = R::Guard;
+
+    fn exclusive(&self) -> Result<Self::Guard, StoreError> {
+        loop {
+            if self.interrupted.load(Ordering::SeqCst) {
+                return Err(StoreError::new(Stopped));
+            }
+            if let Some(guard) = self.requests.try_exclusive()? {
+                return Ok(guard);
+            }
+            thread::sleep(LOCK_POLL);
+        }
+    }
+
+    fn try_exclusive(&self) -> Result<Option<Self::Guard>, StoreError> {
+        self.requests.try_exclusive()
+    }
+
+    fn request(&mut self, id: TypedUuid<Request>) -> Result<Option<Request>, StoreError> {
+        self.requests.request(id)
+    }
+
+    fn owner(&mut self, item: &Reference) -> Result<Option<TypedUuid<Request>>, StoreError> {
+        self.requests.owner(item)
+    }
+
+    fn record(&mut self, request: &Request) -> Result<(), StoreError> {
+        self.requests.record(request)
+    }
+}
+
 /// Reviewer text in a filed item.
 #[ext(StrExt)]
 impl str {
@@ -460,6 +532,11 @@ fn title(pull: &Pull, summary: &str) -> String {
 mod tests {
     use super::super::{Returned, Side};
     use super::*;
+    use crate::domain::{
+        forge::Oid,
+        review::{Kind, Location, Scope, Severity},
+    };
+    use crate::sqlite::Store;
 
     fn pull(address: &str) -> Pull {
         Pull::try_from(Returned {
@@ -507,5 +584,77 @@ mod tests {
             "see TJ-Review0a and tj-reviewtj-review, é"
         );
         assert_eq!("plain".unmarked(), "plain");
+    }
+
+    #[test]
+    fn a_large_group_is_described_within_the_tracker_s_limit() {
+        let state = tempfile::tempdir().unwrap();
+        let pull = pull("https://github.com/o/r/pull/7");
+        let filing = pull.filing::<Store>(
+            Target::unavailable("nowhere", None),
+            None,
+            state.path().join("review.lock"),
+            Utc::now,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let candidate = Candidate::new(
+            Oid::parse(&"a".repeat(40)).unwrap(),
+            Oid::parse(&"b".repeat(40)).unwrap(),
+        );
+        let findings: Vec<Finding> = (0..40)
+            .map(|index| {
+                Finding::new(
+                    Location::new("app.rs".to_owned(), Some(index)).unwrap(),
+                    Kind::Defect,
+                    Severity::Low,
+                    None,
+                    "é".repeat(3_000),
+                    "c".repeat(3_000),
+                    None,
+                )
+                .unwrap()
+                .reaching(Scope::Outside, false)
+            })
+            .collect();
+        let findings: Vec<&Finding> = findings.iter().collect();
+
+        let draft = filing
+            .draft(&candidate, &findings, "tjreview0a", None)
+            .unwrap();
+
+        let description = draft.description();
+        assert!(description.chars().count() <= DESCRIPTION_LIMIT);
+        assert!(description.contains("app.rs:0"));
+        assert!(
+            description.contains("more of these findings"),
+            "{description}"
+        );
+        assert!(description.trim_end().ends_with("tjreview0a"));
+    }
+
+    #[test]
+    fn a_stop_ends_the_wait_for_another_item_request() {
+        let state = tempfile::tempdir().unwrap();
+        let mut store = Store::open(state.path()).unwrap();
+        let interrupted = AtomicBool::new(false);
+        let held = store.exclusive().unwrap();
+        assert!(store.try_exclusive().unwrap().is_none());
+        interrupted.store(true, Ordering::SeqCst);
+
+        let waiting = Stoppable {
+            requests: &mut store,
+            interrupted: &interrupted,
+        }
+        .exclusive();
+
+        assert!(waiting.is_err());
+        drop(held);
+        interrupted.store(false, Ordering::SeqCst);
+        let free = Stoppable {
+            requests: &mut store,
+            interrupted: &interrupted,
+        }
+        .exclusive();
+        assert!(free.is_ok());
     }
 }

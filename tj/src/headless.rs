@@ -6,7 +6,7 @@
 pub mod claude;
 
 use std::{
-    env,
+    env, fmt,
     io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -28,9 +28,10 @@ use serde::{Deserialize, Deserializer};
 use crate::{
     child::Reading,
     domain::review::{
-        Blank, Dismissal, Finding, Findings, Impact, Kind, Location, Scope, Severity,
+        Blank, Dismissal, Finding, Findings, Kind, Location, Scope, Severity,
         ports::{Cause, PassError},
     },
+    domain::standards::Conventions,
     worktree::REPOSITORY_VARIABLES,
 };
 
@@ -56,9 +57,37 @@ const POLL: Duration = Duration::from_millis(100);
 /// How long a finished or stopped pass gets to release its output.
 const RELEASE: Duration = Duration::from_secs(10);
 
-/// What the second pass must return: TJ's findings, as a JSON schema the client enforces.
+/// The shape of what the second pass returns, as a JSON schema, with no convention named.
 /// Every property is required.
-pub(crate) const SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"required":["findings","dismissed","gaps","unread"],"properties":{"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["file","line","kind","severity","impact","convention","summary","consequence","native","scope","exposes"],"properties":{"file":{"type":"string","minLength":1},"line":{"type":["integer","null"],"minimum":0,"maximum":4294967295},"kind":{"type":"string","enum":["defect","standards","preference"]},"severity":{"type":"string","enum":["CRITICAL","HIGH","MEDIUM","LOW"]},"impact":{"type":["string","null"],"enum":["data","security","merge","command",null]},"convention":{"type":["string","null"]},"summary":{"type":"string","minLength":1},"consequence":{"type":"string"},"native":{"type":["integer","null"],"minimum":0,"maximum":4294967295},"scope":{"type":"string","enum":["change","outside"]},"exposes":{"type":"boolean"}}}},"dismissed":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["native","reason"],"properties":{"native":{"type":"integer","minimum":0,"maximum":4294967295},"reason":{"type":"string"}}}},"gaps":{"type":"array","items":{"type":"string"}},"unread":{"type":"array","items":{"type":"string","minLength":1}}}}"#;
+const SHAPE: &str = r#"{"type":"object","additionalProperties":false,"required":["findings","dismissed","gaps","unread"],"properties":{"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["file","line","kind","severity","convention","summary","consequence","native","scope","exposes"],"properties":{"file":{"type":"string","minLength":1},"line":{"type":["integer","null"],"minimum":0,"maximum":4294967295},"kind":{"type":"string","enum":["defect","standards","preference"]},"severity":{"type":"string","enum":["CRITICAL","HIGH","MEDIUM","LOW"]},"convention":{"type":["string","null"],"enum":[null]},"summary":{"type":"string","minLength":1},"consequence":{"type":"string"},"native":{"type":["integer","null"],"minimum":0,"maximum":4294967295},"scope":{"type":"string","enum":["change","outside"]},"exposes":{"type":"boolean"}}}},"dismissed":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["native","reason"],"properties":{"native":{"type":"integer","minimum":0,"maximum":4294967295},"reason":{"type":"string"}}}},"gaps":{"type":"array","items":{"type":"string"}},"unread":{"type":"array","items":{"type":"string","minLength":1}}}}"#;
+
+/// What the second pass must return: TJ's findings, as a JSON schema the client enforces. A
+/// finding names a convention the review applies, by its tag's name, or none, so a later
+/// review names it the same way.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Schema(serde_json::Value);
+
+impl Schema {
+    /// The schema for a review that applies `conventions`.
+    pub(crate) fn new(conventions: &Conventions) -> Self {
+        let mut schema: serde_json::Value =
+            serde_json::from_str(SHAPE).expect("the shape is valid JSON");
+        let named: Vec<serde_json::Value> = conventions
+            .names()
+            .map(serde_json::Value::from)
+            .chain([serde_json::Value::Null])
+            .collect();
+        schema["properties"]["findings"]["items"]["properties"]["convention"]["enum"] =
+            serde_json::Value::Array(named);
+        Self(schema)
+    }
+}
+
+impl fmt::Display for Schema {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
 
 /// Where and how each pass of one review runs.
 #[derive(Debug, Clone)]
@@ -219,7 +248,7 @@ impl Pass {
     }
 }
 
-/// The second pass's findings, as the client returns them in [`SCHEMA`].
+/// The second pass's findings, as the client returns them in its [`Schema`].
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Returned {
@@ -239,8 +268,6 @@ struct Reported {
     kind: Rated,
     severity: Graded,
     #[serde(deserialize_with = "present")]
-    impact: Option<Weighed>,
-    #[serde(deserialize_with = "present")]
     convention: Option<String>,
     summary: String,
     consequence: String,
@@ -250,7 +277,7 @@ struct Reported {
     exposes: bool,
 }
 
-/// Whether the change brought a finding, as [`SCHEMA`] names it.
+/// Whether the change brought a finding, as [`Schema`] names it.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Reached {
@@ -267,7 +294,7 @@ impl From<Reached> for Scope {
     }
 }
 
-/// A finding's kind, as [`SCHEMA`] names it.
+/// A finding's kind, as [`Schema`] names it.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Rated {
@@ -286,7 +313,7 @@ impl From<Rated> for Kind {
     }
 }
 
-/// A finding's severity, as [`SCHEMA`] names it.
+/// A finding's severity, as [`Schema`] names it.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
 enum Graded {
@@ -303,27 +330,6 @@ impl From<Graded> for Severity {
             Graded::High => Self::High,
             Graded::Medium => Self::Medium,
             Graded::Low => Self::Low,
-        }
-    }
-}
-
-/// A finding's material impact, as [`SCHEMA`] names it.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Weighed {
-    Data,
-    Security,
-    Merge,
-    Command,
-}
-
-impl From<Weighed> for Impact {
-    fn from(weighed: Weighed) -> Self {
-        match weighed {
-            Weighed::Data => Self::Data,
-            Weighed::Security => Self::Security,
-            Weighed::Merge => Self::Merge,
-            Weighed::Command => Self::Command,
         }
     }
 }
@@ -357,11 +363,7 @@ impl TryFrom<Reported> for Finding {
             reported.consequence,
             reported.native,
         )
-        .map(|finding| {
-            finding
-                .reaching(reported.scope.into(), reported.exposes)
-                .impacting(reported.impact.map(Into::into))
-        })
+        .map(|finding| finding.reaching(reported.scope.into(), reported.exposes))
     }
 }
 
@@ -398,15 +400,20 @@ mod tests {
     use serde::Deserialize;
 
     use super::*;
-    use crate::domain::review::Status;
+    use crate::domain::{plugin::Name, review::Status, standards::Convention};
 
     fn parse(json: &str) -> serde_json::Result<Returned> {
         serde_json::from_str(json)
     }
 
-    /// The parts of [`SCHEMA`] the wire types must agree with.
+    /// The schema of a review that applies no convention.
+    fn schema() -> Schema {
+        Schema::new(&Conventions::new([]))
+    }
+
+    /// The parts of [`Schema`] the wire types must agree with.
     #[derive(Deserialize)]
-    struct Schema {
+    struct Required {
         required: Vec<String>,
         properties: Properties,
     }
@@ -431,13 +438,13 @@ mod tests {
     /// finding's.
     fn document(finding: &str) -> String {
         format!(
-            r#"{{"findings":[{{"file":"a.rs","line":3,"kind":"defect","severity":"HIGH","impact":"merge","convention":null,"summary":"s","consequence":"c","native":0,"scope":"change","exposes":false{finding}}}],"dismissed":[{{"native":1,"reason":"r"}}],"gaps":["g"],"unread":[]}}"#
+            r#"{{"findings":[{{"file":"a.rs","line":3,"kind":"defect","severity":"HIGH","convention":null,"summary":"s","consequence":"c","native":0,"scope":"change","exposes":false{finding}}}],"dismissed":[{{"native":1,"reason":"r"}}],"gaps":["g"],"unread":[]}}"#
         )
     }
 
     #[test]
     fn the_schema_requires_exactly_the_fields_the_wire_types_read() {
-        let schema: Schema = serde_json::from_str(SCHEMA).unwrap();
+        let schema: Required = serde_json::from_str(&schema().to_string()).unwrap();
         let set = |names: &[String]| names.iter().cloned().collect::<BTreeSet<_>>();
         assert_eq!(
             set(&schema.required),
@@ -452,7 +459,7 @@ mod tests {
             let without = document("").replace(&format!(r#""{field}":"#), r#""removed":"#);
             assert!(parse(&without).is_err(), "{field}");
         }
-        assert_eq!(finding.len(), 11);
+        assert_eq!(finding.len(), 10);
         assert_eq!(
             set(&schema.properties.dismissed.items.required),
             set(&["native", "reason"].map(str::to_owned))
@@ -461,7 +468,7 @@ mod tests {
 
     #[test]
     fn the_schema_refuses_what_tj_cannot_read() {
-        let schema: serde_json::Value = serde_json::from_str(SCHEMA).unwrap();
+        let schema = schema().0;
         let finding = &schema["properties"]["findings"]["items"]["properties"];
         let dropped = &schema["properties"]["dismissed"]["items"]["properties"];
         for text in [&finding["file"], &finding["summary"]] {
@@ -474,31 +481,8 @@ mod tests {
     }
 
     #[test]
-    fn a_serious_finding_needs_a_material_impact_tj_reads() {
-        let schema: serde_json::Value = serde_json::from_str(SCHEMA).unwrap();
-        let impacts = schema["properties"]["findings"]["items"]["properties"]["impact"]["enum"]
-            .as_array()
-            .unwrap()
-            .clone();
-        assert!(impacts.contains(&serde_json::Value::Null));
-        for impact in impacts.iter().filter_map(serde_json::Value::as_str) {
-            let document = document("").replacen(r#""merge""#, &format!("{impact:?}"), 1);
-            let findings = Findings::try_from(parse(&document).unwrap()).unwrap();
-            let [shown] = findings.blocking().collect::<Vec<_>>().try_into().unwrap();
-            assert_eq!(shown.severity(), Severity::High, "{impact}");
-            assert!(shown.impact().is_some(), "{impact}");
-        }
-        // HIGH without a material impact is MEDIUM, and passes.
-        let document = document("").replacen(r#""merge""#, "null", 1);
-        let findings = Findings::try_from(parse(&document).unwrap()).unwrap();
-        assert_eq!(findings.status(), Status::Success);
-        let [shown] = findings.others().collect::<Vec<_>>().try_into().unwrap();
-        assert_eq!(shown.severity(), Severity::Medium);
-    }
-
-    #[test]
     fn every_rating_the_schema_allows_is_one_tj_reads() {
-        let schema: serde_json::Value = serde_json::from_str(SCHEMA).unwrap();
+        let schema = schema().0;
         let rating = |field: &str| {
             schema["properties"]["findings"]["items"]["properties"][field]["enum"]
                 .as_array()
@@ -546,5 +530,24 @@ mod tests {
         }
         let nulls = document("").replacen(r#""line":3"#, r#""line":null"#, 1);
         assert!(parse(&nulls).is_ok());
+    }
+
+    #[test]
+    fn a_finding_names_a_convention_the_review_applies_or_none() {
+        let conventions = Conventions::new([Convention::new(
+            Name::parse("rust").unwrap(),
+            "naming".to_owned(),
+            "N".to_owned(),
+        )]);
+        let applies = Schema::new(&conventions).0;
+        assert_eq!(
+            applies["properties"]["findings"]["items"]["properties"]["convention"]["enum"],
+            serde_json::json!(["rust:naming", null])
+        );
+        let applies_none = schema().0;
+        assert_eq!(
+            applies_none["properties"]["findings"]["items"]["properties"]["convention"]["enum"],
+            serde_json::json!([null])
+        );
     }
 }

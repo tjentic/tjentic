@@ -384,6 +384,23 @@ TJ Agents had an operation for stacking a dependent PR against its parent and a 
 
 Use two disposable repositories and the same developer profile. Give the team project a required review and sequential delivery, and let the personal project select dependent PRs. On each host, open the two repositories in turn and inspect the proposed PR base, reviewer and merge authority. A return to the first repository must restore its choices. These are example policies for the comparison. The design and defaults remain open.
 
+### One item per tab
+
+**TJ guarantees it** (Tommy, 3 December 2026, [#265](https://github.com/tjentic/tjentic/issues/265), which folds in [#260](https://github.com/tjentic/tjentic/issues/260)). A tab owns one item; a subagent does only part of it; separate work goes to a tab of its own; a full context is compacted in its tab and never moves. The [requirements](../../designs/item-ownership/requirements.md) and [design](../../designs/item-ownership/design.md) are proposed. Step 1, the Python `tj` without `--successor`, is built.
+
+**The gap until core step 3:** nothing binds a tab started with `tj claude` or `tj codex` to an item, native subagents run outside TJ, and whether work is separate is the agent's call.
+
+Acceptance cases, each waiting for the step its design names:
+
+- **No handoff in 24 hours** (3 December 2026). The session that owned #187 filed #252, #255, #257, #258 and #259 and handed none of them off, running until Claude compacted it. Case: each item a tab files as separate work shows in `tj status` with that tab and the time, and that tab's pull-request wait or merge for it is refused. Core step 3.
+- **Compacted in place.** A tab past its client's compaction limit is compacted in the same tab, and its first request afterwards carries the conventions and the tab's item once. Core steps 3, 6 and 9.
+- **Another repository is its own tab** (2 December 2026: the tab #150 had left fixed the lanes skill, the Renovate pins and the Rust standards). A delegation of a change to another repository is refused, naming the handoff, and no subagent starts. Core steps 5 and 7.
+- **A subagent stays in its item's worktree.** Its write to another worktree or repository is refused by its client, and nothing changes on disk. Core steps 5 and 6.
+- **A subagent creates no separate work.** It has none of TJ's tools for items, pull-request waits, merging or delegating, and on Claude its `gh issue create`, `gh pr create` and `tj handoff` are refused. Core steps 5 and 6.
+- **One live item per session**, held by the store whichever command binds it. Core step 3.
+- **Identity isn't read from the environment.** `env -u CLAUDECODE tj handoff <own item>` from an agent's shell is refused. Core step 8.
+- **Any repository, no text.** These cases pass in a disposable repository with no instruction files and no plugins, and no request TJ sends carries delegation policy. Every step.
+
 ### Requirements and design before code
 
 **TJ guarantees it** (Tommy, 2 December 2026, [#164](https://github.com/tjentic/tjentic/issues/164)). The rules are the `design` plugin's, published from [design-standards](https://github.com/tjentic/design-standards): [`design:levels`](https://github.com/tjentic/design-standards/blob/main/plugins/design/skills/conventions/levels/SKILL.md), [`design:requirements`](https://github.com/tjentic/design-standards/blob/main/plugins/design/skills/conventions/requirements/SKILL.md), [`design:approach`](https://github.com/tjentic/design-standards/blob/main/plugins/design/skills/conventions/approach/SKILL.md) and [`design:write`](https://github.com/tjentic/design-standards/blob/main/plugins/design/skills/tasks/write/SKILL.md). TJ requires the plugin in every session, records each item's level and stage, and refuses code, build delegations and merges until Tommy accepts the stage through TJ's own prompt. [#164](https://github.com/tjentic/tjentic/issues/164) designs how, and that design gates [core step 3](../../designs/core.md#63-step-3-codex-driver-and-relay). The [vision](../../VISION.md#5-how-work-happens) says how work happens and this repository's floors.

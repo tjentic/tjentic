@@ -3,7 +3,7 @@
 /// The comment a review posts.
 mod comment;
 
-use std::{error::Error, path::Path, sync::atomic::AtomicBool};
+use std::{error::Error, fs, path::Path, sync::atomic::AtomicBool};
 
 use easy_ext::ext;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
@@ -119,9 +119,40 @@ pub struct Pull {
     url: String,
     base_head: Oid,
     head: Oid,
+    /// Local folders, as text, and what GitHub shows in their place, in the order they're
+    /// replaced.
+    hidden: Vec<(String, &'static str)>,
 }
 
 impl Pull {
+    /// This pull request, posting `shown` in place of `folder` wherever the review's comment
+    /// or status would name it, as the reviewer or an error can. The comment and the status
+    /// are public, and a local path shows your user name and folders. Hide a folder before
+    /// one that holds it.
+    #[must_use]
+    pub fn hiding(mut self, folder: &Path, shown: &'static str) -> Self {
+        let canonical = fs::canonicalize(folder).ok();
+        for folder in [Some(folder), canonical.as_deref()].into_iter().flatten() {
+            let text = folder.display().to_string();
+            // Windows paths can reach the text with either separator.
+            for text in [text.replace('\\', "/"), text] {
+                if !text.is_empty() && !self.hidden.iter().any(|(hidden, _)| *hidden == text) {
+                    self.hidden.push((text, shown));
+                }
+            }
+        }
+        self
+    }
+
+    /// `text` with each hidden folder replaced.
+    fn public(&self, text: &str) -> String {
+        self.hidden
+            .iter()
+            .fold(text.to_owned(), |text, (folder, shown)| {
+                text.replace(folder, shown)
+            })
+    }
+
     /// Read the pull request `named` from GitHub, refusing one of another repository than
     /// the one the clone at `clone` belongs to, after any rename.
     pub fn read(named: &Named, clone: &Path, interrupted: &AtomicBool) -> Result<Self, ReadError> {
@@ -196,7 +227,7 @@ impl Pull {
         let fields = [
             format!("state={status}"),
             format!("context={CONTEXT}"),
-            format!("description={}", description.fit()),
+            format!("description={}", self.public(description).fit()),
             format!("target_url={target}"),
         ];
         let mut args = vec![format!(
@@ -217,7 +248,7 @@ impl Pull {
     /// Post `body` as a new comment, and return its address.
     fn comment(&self, body: &str) -> Result<String, RequestError> {
         let path = format!("repos/{}/issues/{}/comments", self.repository, self.number);
-        let posted: Posted = api(&[&path, "-F", "body=@-"], Some(body))
+        let posted: Posted = api(&[&path, "-F", "body=@-"], Some(&self.public(body)))
             .map_err(RequestError::Exchange)?
             .success()?;
         Ok(posted.html_url)
@@ -334,6 +365,7 @@ impl TryFrom<Returned> for Pull {
             number: address.number(),
             base_head: commit(&returned.base.sha)?,
             head: commit(&returned.head.sha)?,
+            hidden: Vec::new(),
             url: returned.html_url,
         })
     }

@@ -162,7 +162,7 @@ TJ posts one comment naming the head and the range, then sets the head's `review
 | `pending` | The passes are running | |
 | `success` | No finding is a defect or a standards violation | 0 |
 | `failure` | At least one is | 1 |
-| `error` | A pass crashed, ran past 30 minutes, was stopped, returned output TJ can't read, couldn't read all of the change, or wrote to the checkout, or GitHub refused the comment | 2 |
+| `error` | A pass crashed, ran past 30 minutes, was stopped, returned output TJ can't read, couldn't read all of the change (a binary file over 256 KiB counts as unread), or wrote to the checkout, or GitHub refused the comment | 2 |
 
 `tj review` also exits 2 when it stops before setting a status, for example when `gh` isn't signed in or the head moved, so exit 1 always means a finding blocks the merge. Ctrl-C, closing the terminal or a `SIGTERM` stops the passes and sets `error`.
 

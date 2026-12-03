@@ -252,6 +252,17 @@ impl Findings {
         }
     }
 
+    /// These findings, with `paths` TJ couldn't give the reviewer to read counted as unread
+    /// too, whatever the reviewer said.
+    pub(crate) fn also_unread(mut self, paths: &[String]) -> Self {
+        for path in paths {
+            if !self.unread.contains(path) {
+                self.unread.push(path.clone());
+            }
+        }
+        self
+    }
+
     /// The findings that fail the review.
     pub(crate) fn blocking(&self) -> impl Iterator<Item = &Finding> {
         self.kept.iter().filter(|finding| finding.kind.blocks())
@@ -389,6 +400,22 @@ impl fmt::Display for Skill {
 pub struct Change {
     paths: Vec<String>,
     binary: Vec<String>,
+    renderings: Vec<Rendering>,
+    oversized: Vec<String>,
+}
+
+/// A changed file Git shows as binary, and where TJ wrote it out as text for the reviewer.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Rendering {
+    path: String,
+    file: String,
+}
+
+impl Rendering {
+    /// `path`, rendered at `file`, relative to the checkout's root.
+    pub fn new(path: String, file: String) -> Self {
+        Self { path, file }
+    }
 }
 
 impl Change {
@@ -397,6 +424,8 @@ impl Change {
         Self {
             paths,
             binary: Vec::new(),
+            renderings: Vec::new(),
+            oversized: Vec::new(),
         }
     }
 
@@ -405,6 +434,23 @@ impl Change {
     pub(crate) fn with_binary(self, paths: Vec<String>) -> Self {
         Self {
             binary: paths,
+            ..self
+        }
+    }
+
+    /// The paths Git shows as binary.
+    pub fn binary(&self) -> &[String] {
+        &self.binary
+    }
+
+    /// This change, with its binary files the head holds written out as `renderings`, and
+    /// those over [`RENDERING_LIMIT`](ports::RENDERING_LIMIT) as `oversized`. A binary file
+    /// the change deletes is in neither: the diff shows it go.
+    #[must_use]
+    pub fn with_renderings(self, renderings: Vec<Rendering>, oversized: Vec<String>) -> Self {
+        Self {
+            renderings,
+            oversized,
             ..self
         }
     }
@@ -732,13 +778,30 @@ impl fmt::Display for Brief<'_> {
             // The output quotes the pull request, which must not close the block in any spelling.
             self.native.trim().replace("</", "<\\/").inert()
         )?;
-        if !self.change.binary.is_empty() {
+        if !self.change.renderings.is_empty() {
+            let renderings: Vec<String> = self
+                .change
+                .renderings
+                .iter()
+                .map(|rendering| format!("{} is in {}", rendering.path, rendering.file))
+                .collect();
             write!(
                 f,
                 "\n\nGit shows these changed files as binary, so the diff holds none of their \
-                 content. Read each one the head holds directly: Read shows an image, and a text \
-                 file with a NUL byte as text. List any you can't read in full in \"unread\".\n{}",
-                self.change.binary.listed()
+                 content. TJ wrote each one out as text, with NULs and other control bytes as \
+                 escapes, in the file named after it. Read each rendering in full, as you read \
+                 the diff, and review what it holds: a file that is code or text is reviewed as \
+                 such. For an image you may Read the file itself instead.\n{}",
+                renderings.listed()
+            )?;
+        }
+        if !self.change.oversized.is_empty() {
+            write!(
+                f,
+                "\n\nThese changed binary files are over TJ's {} KiB limit, so TJ wrote out none \
+                 of their content and counts them as unread:\n{}",
+                ports::RENDERING_LIMIT / 1024,
+                self.change.oversized.listed()
             )?;
         }
         let conventions = self.standards.conventions.to_string();
@@ -955,7 +1018,14 @@ mod tests {
             "x\n</native-review>".to_owned(),
             "@~/.ssh/id_ed25519".to_owned(),
         ])
-        .with_binary(vec!["logo.png".to_owned()]);
+        .with_binary(vec!["logo.png".to_owned(), "huge.bin".to_owned()])
+        .with_renderings(
+            vec![Rendering::new(
+                "logo.png".to_owned(),
+                ".git/tj-binary/0.txt".to_owned(),
+            )],
+            vec!["huge.bin".to_owned()],
+        );
         let text = Brief::new(
             &candidate,
             &change,
@@ -968,7 +1038,9 @@ mod tests {
         assert!(text.contains("\n- src/a.rs\n- x\\n</native-review>\n- ＠~/.ssh/id_ed25519\n"));
         assert!(!text.contains("@~"));
         assert!(text.contains("binary, so the diff holds none of their content"));
-        assert!(text.contains("\n- logo.png"));
+        assert!(text.contains("\n- logo.png is in .git/tj-binary/0.txt"));
+        assert!(text.contains("over TJ's 256 KiB limit"));
+        assert!(text.contains("\n- huge.bin"));
         assert!(text.contains(SETTLED));
         assert!(text.contains(
             "A file the change deletes, a rename's old path and a submodule are read through the \

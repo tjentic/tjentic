@@ -562,6 +562,24 @@ fn a_procedure_the_repository_does_not_select_or_hold_is_refused_before_any_stat
 }
 
 #[test]
+fn two_selected_plugins_of_one_name_are_refused_before_pending() {
+    let forge = Forge::new();
+    let first = forge.plugin("dev", 'a', &[("skills/conventions/x/SKILL.md", "One.")]);
+    let second = forge.plugin("dev", 'b', &[("skills/conventions/x/SKILL.md", "One.")]);
+
+    let output = forge.review(&["--plugin", &first, "--plugin", &second]);
+
+    assert_eq!(code(&output), 2);
+    assert!(
+        stderr(&output).contains("selects two plugins named dev"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(forge.statuses(), Vec::<Value>::new());
+    assert_eq!(forge.calls(), Vec::<Value>::new());
+}
+
+#[test]
 fn a_defect_or_standards_finding_fails_and_a_lone_preference_passes() {
     let forge = Forge::new();
     forge.answer(
@@ -619,7 +637,23 @@ fn your_own_attributes_cannot_hide_the_pull_request_s_changes_either() {
 }
 
 #[test]
-fn a_file_git_shows_as_binary_is_named_for_the_reviewer_to_read() {
+fn a_local_path_the_reviewer_names_reaches_github_hidden() {
+    let forge = Forge::new();
+    forge.answer("native-text", "{cwd}/feature.py looks wrong.");
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let [comment] = forge.comments().try_into().unwrap();
+    assert!(
+        comment.contains("<checkout>/feature.py looks wrong."),
+        "{comment}"
+    );
+    assert!(!comment.contains("checkout/feature.py"), "{comment}");
+}
+
+#[test]
+fn a_script_a_nul_byte_hides_from_the_diff_is_rendered_for_review_as_code() {
     let mut forge = Forge::new();
     forge.publish(&[("install.sh", "echo hi\n\0\nrm -rf ~\n")]);
 
@@ -627,13 +661,64 @@ fn a_file_git_shows_as_binary_is_named_for_the_reviewer_to_read() {
 
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     let calls = forge.calls();
+    assert!(calls[0]["diff"].as_str().unwrap().contains("Binary files"));
     let brief = calls[1]["stdin"].as_str().unwrap();
-    let binary = brief
-        .split_once("Git shows these changed files as binary")
-        .map(|(_, rest)| rest)
-        .unwrap_or_default();
-    assert!(binary.contains("\n- install.sh"), "{brief}");
-    assert!(!binary.contains("feature.py"), "{brief}");
+    assert!(
+        brief.contains("- install.sh is in .git/tj-binary/"),
+        "{brief}"
+    );
+    assert!(!brief.contains("feature.py is in"), "{brief}");
+    let [rendering] = calls[1]["renderings"].as_array().unwrap().as_slice() else {
+        panic!("one rendering: {}", calls[1]["renderings"]);
+    };
+    let rendering = rendering.as_str().unwrap();
+    assert!(
+        rendering.contains("echo hi\n\\u{0}\nrm -rf ~\n"),
+        "{rendering}"
+    );
+}
+
+#[test]
+fn a_small_real_binary_file_passes() {
+    let mut forge = Forge::new();
+    let bytes: Vec<u8> = (0..=255).collect();
+    fs::write(forge.author().join("logo.bin"), &bytes).unwrap();
+    forge.publish(&[]);
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.states(), ["pending", "success"]);
+    let calls = forge.calls();
+    let brief = calls[1]["stdin"].as_str().unwrap();
+    assert!(
+        brief.contains("- logo.bin is in .git/tj-binary/"),
+        "{brief}"
+    );
+}
+
+#[test]
+fn a_binary_file_over_the_rendering_limit_ends_in_error() {
+    let mut forge = Forge::new();
+    let bytes: Vec<u8> = (0..300 * 1024u32)
+        .map(|n| u8::try_from(n % 251).unwrap())
+        .collect();
+    fs::write(forge.author().join("big.bin"), &bytes).unwrap();
+    forge.publish(&[]);
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    assert_eq!(forge.states(), ["pending", "error"]);
+    let calls = forge.calls();
+    let brief = calls[1]["stdin"].as_str().unwrap();
+    assert!(brief.contains("over TJ's 256 KiB limit"), "{brief}");
+    let [comment] = forge.comments().try_into().unwrap();
+    assert!(
+        comment.contains("**Not read in full, so this is no review:**"),
+        "{comment}"
+    );
+    assert!(comment.contains("big.bin"), "{comment}");
 }
 
 #[test]

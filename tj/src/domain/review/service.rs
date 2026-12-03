@@ -79,7 +79,10 @@ fn run(
     let native = passes.native(candidate).map_err(Unfinished::Pass)?;
     checkout.require_unchanged().map_err(Unfinished::Checkout)?;
     let brief = Brief::new(candidate, change, &native, standards).to_string();
-    let findings = passes.judge(&brief).map_err(Unfinished::Pass)?;
+    let findings = passes
+        .judge(&brief)
+        .map_err(Unfinished::Pass)?
+        .also_unread(&change.oversized);
     checkout.require_unchanged().map_err(Unfinished::Checkout)?;
     Ok((native, findings))
 }

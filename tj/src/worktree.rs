@@ -3,11 +3,12 @@ use crate::{
     domain::{
         forge::{Oid, OidError},
         review::{
-            Candidate, Change,
-            ports::{Checkout, CheckoutError, DIFF},
+            Candidate, Change, Rendering,
+            ports::{Checkout, CheckoutError, DIFF, RENDERING_LIMIT, RENDERINGS},
         },
     },
 };
+use easy_ext::ext;
 use file_id::FileId;
 use std::{
     fs, io,
@@ -562,46 +563,6 @@ pub enum FetchError {
     Open(#[source] DiscoverError),
 }
 
-impl Worktree {
-    /// Every path `candidate` touches: a rename counts its old path and its new one.
-    pub fn change(&self, candidate: &Candidate) -> Result<Change, GitError> {
-        // Attributes come from the merge base, as for the review's diff, so the pull request
-        // can't choose which of its files read as binary.
-        let listed = self
-            .git(&[
-                "--attr-source",
-                candidate.merge_base().as_str(),
-                "diff",
-                "--numstat",
-                "--no-renames",
-                "--ignore-submodules=none",
-                "-z",
-                candidate.merge_base().as_str(),
-                candidate.head().as_str(),
-            ])
-            .and_then(Answer::printed)?;
-        let mut paths = Vec::new();
-        let mut binary = Vec::new();
-        // Each record is `<added>\t<deleted>\t<path>`, with `-` counts for a binary file.
-        for record in listed
-            .split(|&byte| byte == 0)
-            .filter(|record| !record.is_empty())
-        {
-            let record = String::from_utf8_lossy(record);
-            let mut fields = record.splitn(3, '\t');
-            let (Some(added), Some(_), Some(path)) = (fields.next(), fields.next(), fields.next())
-            else {
-                continue;
-            };
-            if added == "-" {
-                binary.push(path.to_owned());
-            }
-            paths.push(path.to_owned());
-        }
-        Ok(Change::new(paths).with_binary(binary))
-    }
-}
-
 /// The review's checkout: a new repository holding only a pull request's head and its base
 /// branch's head, fetched from GitHub and checked out at the head. A reviewer that reads it
 /// finds nothing of the developer's clone: no other branch, stash or unpushed commit.
@@ -778,6 +739,111 @@ impl Detached {
         &self.repository
     }
 
+    /// Every path `candidate` touches: a rename counts its old path and its new one.
+    /// Git runs isolated from your settings and the system's attributes, as for the diff, so
+    /// both list the same files as binary.
+    pub fn change(&self, candidate: &Candidate) -> Result<Change, GitError> {
+        // Attributes come from the merge base, as for the review's diff, so the pull request
+        // can't choose which of its files read as binary.
+        let listed = Self::run(
+            self.root(),
+            &[
+                "--attr-source",
+                candidate.merge_base().as_str(),
+                "diff",
+                "--numstat",
+                "--no-renames",
+                "--ignore-submodules=none",
+                "-z",
+                candidate.merge_base().as_str(),
+                candidate.head().as_str(),
+            ],
+        )
+        .and_then(Answer::printed)?;
+        let mut paths = Vec::new();
+        let mut binary = Vec::new();
+        // Each record is `<added>\t<deleted>\t<path>`, with `-` counts for a binary file.
+        for record in listed
+            .split(|&byte| byte == 0)
+            .filter(|record| !record.is_empty())
+        {
+            let record = String::from_utf8_lossy(record);
+            let mut fields = record.splitn(3, '\t');
+            let (Some(added), Some(_), Some(path)) = (fields.next(), fields.next(), fields.next())
+            else {
+                continue;
+            };
+            if added == "-" {
+                binary.push(path.to_owned());
+            }
+            paths.push(path.to_owned());
+        }
+        Ok(Change::new(paths).with_binary(binary))
+    }
+
+    /// `change`, with each of its binary files the head holds written out as escaped text
+    /// under [`RENDERINGS`], so the reviewer can read what the diff can't show: a text file
+    /// with a NUL byte reads as text. One over [`RENDERING_LIMIT`] is listed as oversized.
+    ///
+    /// # Errors
+    ///
+    /// [`FetchError::Checkout`] when Git can't read a file, or [`FetchError::Folder`] when a
+    /// rendering can't be written. Both happen before `pending`.
+    pub fn render(&self, change: Change) -> Result<Change, FetchError> {
+        let root = self.root();
+        let failed = |source| FetchError::Checkout {
+            head: self.head.as_str().to_owned(),
+            source,
+        };
+        let folder = root.join(RENDERINGS);
+        let mut renderings = Vec::new();
+        let mut oversized = Vec::new();
+        for (index, path) in change.binary().iter().enumerate() {
+            let listed = Self::run(
+                root,
+                &[
+                    "--literal-pathspecs",
+                    "ls-tree",
+                    "-l",
+                    "-z",
+                    self.head.as_str(),
+                    "--",
+                    path,
+                ],
+            )
+            .and_then(Answer::printed)
+            .map_err(failed)?;
+            // `<mode> <type> <object> <size>\t<path>`, or nothing for a file the change deletes.
+            let entry = String::from_utf8_lossy(&listed);
+            let Some((fields, _)) = entry.split_once('\t') else {
+                continue;
+            };
+            let fields: Vec<&str> = fields.split_whitespace().collect();
+            let [_, "blob", object, size] = fields[..] else {
+                continue;
+            };
+            if size
+                .parse::<u64>()
+                .map_or(true, |size| size > RENDERING_LIMIT)
+            {
+                oversized.push(path.clone());
+                continue;
+            }
+            let bytes = Self::run(root, &["cat-file", "blob", object])
+                .and_then(Answer::printed)
+                .map_err(failed)?;
+            let file = format!("{RENDERINGS}/{index}.txt");
+            fs::create_dir_all(&folder)
+                .and_then(|()| fs::write(root.join(&file), bytes.escaped()))
+                .map_err(|source| FetchError::Folder {
+                    folder: folder.clone(),
+                    source,
+                })?;
+            renderings.push(Rendering::new(path.clone(), file));
+        }
+        Ok(change.with_renderings(renderings, oversized))
+    }
+
     /// Git in `folder` and nowhere else, running no hook and no file monitor: the checkout
     /// holds the pull request's files, and a hook such as one that installs dependencies
     /// would run them.
@@ -873,5 +939,24 @@ impl Checkout for Detached {
             return Err(CheckoutError::Changed);
         }
         Ok(())
+    }
+}
+
+/// A binary file's bytes, as a reviewer reads them.
+#[ext(SliceExt)]
+impl [u8] {
+    /// The bytes as text: invalid UTF-8 as U+FFFD, and each control character other than a
+    /// line break or tab as an escape, so a NUL shows as `\u{0}`.
+    fn escaped(&self) -> String {
+        String::from_utf8_lossy(self)
+            .chars()
+            .map(|c| {
+                if c.is_control() && c != '\n' && c != '\t' {
+                    c.escape_default().to_string()
+                } else {
+                    c.to_string()
+                }
+            })
+            .collect()
     }
 }

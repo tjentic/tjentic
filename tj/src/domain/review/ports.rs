@@ -8,6 +8,14 @@ use super::{Candidate, Findings, Report, Reviewer};
 /// shell. It is inside `.git`, so it is never part of the checkout's status.
 pub const DIFF: &str = ".git/tj-review.diff";
 
+/// Where a checkout holds a text rendering of each changed file Git shows as binary, relative
+/// to its root. It is inside `.git`, so it is never part of the checkout's status.
+pub const RENDERINGS: &str = ".git/tj-binary";
+
+/// The largest binary file TJ renders as text, in bytes. A larger one goes unread, which ends
+/// the review in `error`.
+pub const RENDERING_LIMIT: u64 = 256 * 1024;
+
 /// How a pass reads [`DIFF`], which can be longer than one read returns.
 pub const WHOLE_DIFF: &str = "Read all of it: when one Read can't return the whole file, read \
                               it in parts with offset and limit until you reach its end.";

@@ -95,6 +95,12 @@ impl Review {
         let named = Named::parse(&self.pull_request)?;
         let pull = Pull::read(&named, clone.root(), &interrupted)?;
         let scratch = scratch()?;
+        let mut pull = pull
+            .hiding(&scratch.path().join("checkout"), "<checkout>")
+            .hiding(scratch.path(), "<review folder>");
+        if let Some(home) = std::env::home_dir() {
+            pull = pull.hiding(&home, "~");
+        }
         let (candidate, checkout) = Detached::fetch(
             &pull.clone_url(),
             pull.number(),
@@ -104,9 +110,9 @@ impl Review {
             &interrupted,
         )?;
         let change = checkout
-            .repository()
             .change(&candidate)
             .context("cannot list the paths the pull request changes")?;
+        let change = checkout.render(change)?;
         // An empty range would pass with nothing reviewed, and its status would mark a head
         // another pull request may share.
         ensure!(
@@ -161,6 +167,18 @@ impl Review {
                 .as_str()
                 .cmp(right.revision().plugin().as_str())
         });
+        // Until the core reads its own trees (step 2h), the launcher passes plugins by name
+        // alone, so two marketplaces' plugins of one name can't be told apart.
+        if let Some(pair) = trees
+            .windows(2)
+            .find(|pair| pair[0].revision().plugin() == pair[1].revision().plugin())
+        {
+            bail!(
+                "this clone selects two plugins named {}, from different marketplaces; tj \
+                 review can't tell their conventions apart yet",
+                pair[0].revision().plugin()
+            );
+        }
         let mut conventions = Vec::new();
         for tree in &trees {
             conventions.extend(tree.conventions()?);

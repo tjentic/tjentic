@@ -88,13 +88,28 @@ fn main() {
         "--batch-check=%(objectname)",
     ]);
     let identity = git(&["config", "user.name"]) + &git(&["config", "user.email"]);
+    let mut renderings: Vec<String> = fs::read_dir(".git/tj-binary")
+        .map(|entries| {
+            entries
+                .map(|entry| {
+                    let entry = entry.unwrap();
+                    format!(
+                        "{}: {}",
+                        entry.file_name().to_string_lossy(),
+                        fs::read_to_string(entry.path()).unwrap()
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    renderings.sort();
     let diff = fs::read_to_string(".git/tj-review.diff").unwrap_or_default();
     let mut found = Vec::new();
     files(&cwd, "", &mut found);
     found.sort();
     let variable = |name: &str| env::var(name).map_or("null".to_owned(), |value| quote(&value));
     let entry = format!(
-        "{{\"client\":{},\"step\":{},\"args\":{},\"stdin\":{},\"cwd\":{},\"head\":{},\"files\":{},\"state\":{},\"session\":{},\"token\":{},\"refs\":{},\"objects\":{},\"diff\":{},\"identity\":{}}}",
+        "{{\"client\":{},\"step\":{},\"args\":{},\"stdin\":{},\"cwd\":{},\"head\":{},\"files\":{},\"state\":{},\"session\":{},\"token\":{},\"refs\":{},\"objects\":{},\"diff\":{},\"identity\":{},\"renderings\":{}}}",
         quote(&client),
         quote(step),
         list(args.iter().cloned()),
@@ -109,6 +124,7 @@ fn main() {
         list(objects.lines().map(str::to_owned)),
         quote(&diff),
         quote(&identity),
+        list(renderings),
     );
     let mut log = fs::OpenOptions::new()
         .create(true)
@@ -140,7 +156,10 @@ fn main() {
     let text = if behaviour.trim() == "blank" {
         String::new()
     } else if step == "native" {
-        read("native-text").unwrap_or_else(|| "No issues found.".to_owned())
+        read("native-text").map_or_else(
+            || "No issues found.".to_owned(),
+            |text| text.replace("{cwd}", &cwd.display().to_string()),
+        )
     } else {
         findings.clone()
     };

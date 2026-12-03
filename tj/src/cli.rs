@@ -35,7 +35,7 @@ use uuid::Uuid;
 
 /// How long `tj watch` waits for another process's lock on the workflow database before it
 /// reports failure. A watch that exits leaves its session without events, so this outlasts any
-/// healthy write.
+/// healthy write. Codex's wake preflight, in Python, waits as long.
 const WATCH_LOCK_WAIT: Duration = Duration::from_mins(5);
 
 #[derive(Parser)]
@@ -126,7 +126,11 @@ enum Action {
 #[derive(Subcommand)]
 enum Workflow {
     Init,
-    Ensure,
+    Ensure {
+        /// Wait out a long lock, for the `tj watch` that watches next.
+        #[arg(long)]
+        for_watch: bool,
+    },
     Serve,
     Reconcile,
     Register {
@@ -439,15 +443,16 @@ impl Service {
 
     fn run(&self, command: Workflow) -> Result<()> {
         let mut db = match command {
-            // `tj watch` runs `ensure` and then `watch`, and stops if either fails.
-            Workflow::Ensure | Workflow::Watch { .. } => {
+            // `tj watch` runs `ensure` and then `watch`, and stops if either fails. A launch
+            // runs `ensure` too, and keeps the ordinary wait rather than stall in silence.
+            Workflow::Ensure { for_watch: true } | Workflow::Watch { .. } => {
                 Store::open_waiting(&self.state, WATCH_LOCK_WAIT)
             }
             _ => Store::open(&self.state),
         }?;
         match command {
             Workflow::Init => Ok(()),
-            Workflow::Ensure => {
+            Workflow::Ensure { .. } => {
                 if !db.waits()?.is_empty() {
                     self.start()?;
                 }

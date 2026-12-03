@@ -352,6 +352,32 @@ fn claude_watch_emits_the_existing_json_contract_and_records_the_flushed_notice(
 }
 
 #[test]
+fn a_watchs_ensure_outlasts_another_processs_write_transaction() {
+    let mut trial = Trial::new("claude");
+    // With no wait left, `ensure` starts no background listener to outlive the test.
+    trial
+        .db
+        .batch_execute("DELETE FROM pr_decisions; DELETE FROM pr_waits; BEGIN EXCLUSIVE")
+        .unwrap();
+    let mut ensure = trial
+        .command("ensure", "ok")
+        .arg("--for-watch")
+        .spawn()
+        .unwrap();
+    // Longer than the ten seconds every other command waits for a lock.
+    thread::sleep(Duration::from_secs(12));
+    let stopped = ensure.try_wait().unwrap();
+    trial.db.batch_execute("COMMIT").unwrap();
+    assert!(stopped.is_none(), "ensure exited with the database locked");
+    let output = ensure.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn claude_watch_outlasts_another_processs_write_transaction_and_delivers_the_next_event() {
     let mut trial = Trial::new("claude");
     trial.db.set_busy_timeout(Duration::from_secs(5));

@@ -3,6 +3,7 @@ import json
 import sqlite3
 import subprocess
 import sys
+import threading
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -73,6 +74,26 @@ def test_offline_check_validates_the_exact_thread_directory_and_worktree_binding
         .splitlines()
     ]
     assert requests == ["initialize", "initialized", "thread/read"] * 3
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_check_waits_for_a_lock_held_longer_than_sqlites_default(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "workflows.sqlite3"
+    with closing(sqlite3.connect(path, check_same_thread=False)) as holder:
+        holder.execute("CREATE TABLE items (id, worktree, git_dir)")
+        holder.execute("BEGIN EXCLUSIVE")
+        # Python's sqlite3 gives up after five seconds unless told otherwise.
+        release = threading.Timer(6, holder.commit)
+        release.start()
+        try:
+            with pytest.raises(TjenticError, match="Unknown workflow item"):
+                asyncio.run(
+                    verify(tmp_path, "absent", UUID(int=1), [sys.executable], {})
+                )
+        finally:
+            release.join()
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])

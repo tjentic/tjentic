@@ -20,6 +20,9 @@ from tjentic.sessions.codex import Session, connect
 from tjentic.workflows import store
 from tjentic.workflows.checks import verify_tree, worktree
 
+# As long as `tj watch` waits for a lock, because a refusal here ends a Codex watch.
+_LOCK_WAIT_SECONDS = 300
+
 
 async def verify(
     state: Path,
@@ -29,7 +32,7 @@ async def verify(
     environment: Mapping[str, str],
 ) -> None:
     database = (state / "workflows.sqlite3").as_uri() + "?mode=ro"
-    with closing(sqlite3.connect(database, uri=True)) as db:
+    with closing(sqlite3.connect(database, uri=True, timeout=_LOCK_WAIT_SECONDS)) as db:
         db.row_factory = sqlite3.Row
         root = verify_tree(db, store.item(db, item_key))
     async with connect(command, environment=environment) as server:

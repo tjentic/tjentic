@@ -391,7 +391,7 @@ def main(
                 listener_path(),
                 config,
             )
-            watch.call("ensure")
+            watch.call("ensure", *(["--for-watch"] if owner is not None else []))
             if owner is not None:
                 watch.call(
                     "watch",

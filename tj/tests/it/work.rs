@@ -1,0 +1,970 @@
+//! Step 2i's cases for a session's work, against real Git, a stand-in GitHub CLI and the
+//! installed `tj-listener`.
+
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::{Child, Command, Output, Stdio},
+    thread,
+    time::Duration,
+};
+
+use diesel::{
+    RunQueryDsl, dsl, sql_query,
+    sql_types::{BigInt, Text},
+};
+use tempfile::TempDir;
+
+const REPOSITORY: &str = "R_widget";
+const FORK: &str = "R_fork";
+const ISSUE: &str = "https://github.com/paper/widget/issues/7";
+const SECOND_ISSUE: &str = "https://github.com/paper/widget/issues/8";
+
+fn executable(name: &str) -> String {
+    format!("{name}{}", env::consts::EXE_SUFFIX)
+}
+
+fn compile(source: &str, output: &Path) {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/it/fixtures")
+        .join(source);
+    assert!(
+        Command::new("rustc")
+            .args(["--edition", "2024", "-O"])
+            .arg(source)
+            .arg("-o")
+            .arg(output)
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+/// Run `git` in `folder` and return what it printed.
+fn git(folder: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(folder)
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        .args(args)
+        .env_remove("GIT_DIR")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+/// A repository on a stand-in GitHub, its primary checkout, TJ's state and a stand-in `gh`.
+struct World {
+    root: TempDir,
+    bin: PathBuf,
+    children: Vec<Child>,
+}
+
+impl World {
+    fn new() -> Self {
+        let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("work");
+        fs::create_dir_all(&scratch).unwrap();
+        let root = tempfile::tempdir_in(scratch).unwrap();
+        let bin = root.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        compile("work_gh.rs", &bin.join(executable("gh")));
+        compile("app_server.rs", &bin.join(executable("app-server")));
+        fs::write(bin.join("repo"), format!("{REPOSITORY} paper/widget")).unwrap();
+        let github = root.path().join("github.git");
+        git(
+            root.path(),
+            &[
+                "init",
+                "--quiet",
+                "--bare",
+                "-b",
+                "main",
+                github.to_str().unwrap(),
+            ],
+        );
+        let seed = root.path().join("seed");
+        git(
+            root.path(),
+            &[
+                "clone",
+                "--quiet",
+                github.to_str().unwrap(),
+                seed.to_str().unwrap(),
+            ],
+        );
+        fs::write(seed.join("README.md"), "widget\n").unwrap();
+        fs::write(seed.join(".gitignore"), ".worktrees/\n").unwrap();
+        git(&seed, &["add", "."]);
+        git(&seed, &["commit", "--quiet", "-m", "start"]);
+        git(&seed, &["push", "--quiet", "origin", "main"]);
+        let world = Self {
+            root,
+            bin,
+            children: Vec::new(),
+        };
+        git(
+            world.root.path(),
+            &[
+                "clone",
+                "--quiet",
+                github.to_str().unwrap(),
+                world.checkout().to_str().unwrap(),
+            ],
+        );
+        world
+    }
+
+    fn checkout(&self) -> PathBuf {
+        self.root.path().join("widget")
+    }
+
+    fn github(&self) -> PathBuf {
+        self.root.path().join("github.git")
+    }
+
+    /// A new worktree `.worktrees/<name>` on a new branch from the fetched default branch.
+    fn worktree(&self, name: &str, branch: &str) -> PathBuf {
+        let path = self.checkout().join(".worktrees").join(name);
+        git(&self.checkout(), &["fetch", "--quiet", "origin"]);
+        git(
+            &self.checkout(),
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                branch,
+                path.to_str().unwrap(),
+                "origin/main",
+            ],
+        );
+        // Git reports the real path, as TJ records it.
+        PathBuf::from(git(&path, &["rev-parse", "--show-toplevel"]))
+    }
+
+    /// Commit a new file in `folder`, returning the commit.
+    fn commit(folder: &Path, file: &str) -> String {
+        fs::write(folder.join(file), format!("{file}\n")).unwrap();
+        git(folder, &["add", file]);
+        git(folder, &["commit", "--quiet", "-m", file]);
+        git(folder, &["rev-parse", "HEAD"])
+    }
+
+    /// Push `branch` of `folder` and publish it as pull request `number`'s head.
+    fn publish(folder: &Path, branch: &str, number: u32) -> String {
+        git(
+            folder,
+            &["push", "--quiet", "origin", &format!("{branch}:{branch}")],
+        );
+        git(
+            folder,
+            &[
+                "push",
+                "--quiet",
+                "--force",
+                "origin",
+                &format!("{branch}:refs/pull/{number}/head"),
+            ],
+        );
+        git(folder, &["rev-parse", branch])
+    }
+
+    /// The default branch on GitHub now.
+    fn main(&self) -> String {
+        git(&self.github(), &["rev-parse", "main"])
+    }
+
+    /// Merge `head` into GitHub's `main` as `how` does, returning the merge commit.
+    fn merge(&self, head: &str, how: &str) -> String {
+        let merger = self.root.path().join(format!("merger-{}", &head[..7]));
+        if !merger.exists() {
+            git(
+                self.root.path(),
+                &[
+                    "clone",
+                    "--quiet",
+                    self.github().to_str().unwrap(),
+                    merger.to_str().unwrap(),
+                ],
+            );
+        }
+        git(
+            &merger,
+            &[
+                "fetch",
+                "--quiet",
+                "origin",
+                "+refs/pull/*:refs/remotes/pull/*",
+                "main",
+            ],
+        );
+        git(&merger, &["reset", "--quiet", "--hard", "origin/main"]);
+        match how {
+            "squash" => {
+                git(&merger, &["merge", "--quiet", "--squash", head]);
+                git(&merger, &["commit", "--quiet", "-m", "squashed"]);
+            }
+            "merge" => {
+                git(
+                    &merger,
+                    &["merge", "--quiet", "--no-ff", "-m", "merged", head],
+                );
+            }
+            "rebase" => {
+                let base = git(&merger, &["merge-base", "HEAD", head]);
+                git(&merger, &["cherry-pick", &format!("{base}..{head}")]);
+            }
+            _ => unreachable!(),
+        }
+        git(&merger, &["push", "--quiet", "origin", "HEAD:main"]);
+        git(&merger, &["rev-parse", "HEAD"])
+    }
+
+    /// Replace what GitHub knows.
+    fn world(&self, lines: &[String]) {
+        fs::write(self.bin.join("world"), lines.join("\n")).unwrap();
+    }
+
+    fn state(&self) -> PathBuf {
+        self.root.path().join("state")
+    }
+
+    fn tj(&self, cwd: &Path, args: &[&str]) -> Output {
+        let path = env::join_paths(
+            std::iter::once(self.bin.clone())
+                .chain(env::split_paths(&env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
+        Command::new(env!("CARGO_BIN_EXE_tj-listener"))
+            .arg("--state")
+            .arg(self.state())
+            .args(args)
+            .current_dir(cwd)
+            .env("PATH", path)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .output()
+            .unwrap()
+    }
+
+    fn ok(&self, cwd: &Path, args: &[&str]) -> String {
+        let output = self.tj(cwd, args);
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    /// `tj-listener status` from the primary checkout.
+    fn status(&self) -> String {
+        self.ok(&self.checkout(), &["status"])
+    }
+
+    /// A running process standing in for a launcher.
+    fn wrapper(&mut self) -> u32 {
+        let child = Command::new(self.bin.join(executable("app-server")))
+            .arg("wait")
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        self.children.push(child);
+        pid
+    }
+
+    /// Launch session `id` (a UUID) in `folder`, with `item` linked if given. Returns the
+    /// launch's id.
+    fn launch(&mut self, id: &str, folder: &Path, item: Option<&str>) -> String {
+        let pid = self.wrapper().to_string();
+        let launch = uuid::Uuid::new_v5(
+            &uuid::Uuid::NAMESPACE_OID,
+            format!("{id}/{}", self.children.len()).as_bytes(),
+        )
+        .to_string();
+        let mut args = vec![
+            "sessions",
+            "open",
+            "--launch-id",
+            &launch,
+            "--host",
+            "claude",
+            "--wrapper-pid",
+            &pid,
+            "--session",
+            id,
+            "--cwd",
+            folder.to_str().unwrap(),
+            "--claude-profile",
+        ];
+        let profile = self.root.path().join("claude");
+        let profile = profile.to_str().unwrap().to_owned();
+        args.push(&profile);
+        if let Some(item) = item {
+            args.extend(["--item", item]);
+        }
+        self.ok(self.root.path(), &args);
+        // A HEAD log entry has whole seconds: start the session's work in a later one.
+        thread::sleep(Duration::from_millis(1100));
+        launch
+    }
+
+    /// End a launch, as its launcher does when you quit.
+    fn end(&self, launch: &str) {
+        thread::sleep(Duration::from_millis(1100));
+        self.ok(
+            self.root.path(),
+            &["sessions", "end", "--launch-id", launch, "--reason", "quit"],
+        );
+    }
+
+    fn work(&self, id: &str) -> String {
+        let mut db = super::open(&self.state().join("workflows.sqlite3"));
+        dsl::sql::<Text>("SELECT work FROM sessions WHERE native_id = ")
+            .bind::<Text, _>(id)
+            .get_result(&mut db)
+            .unwrap()
+    }
+
+    fn events(&self, id: &str) -> Vec<(String, Option<String>)> {
+        #[derive(diesel::QueryableByName)]
+        struct Row {
+            #[diesel(sql_type = Text)]
+            kind: String,
+            #[diesel(sql_type = diesel::sql_types::Nullable<Text>)]
+            session_received_at: Option<String>,
+        }
+        let mut db = super::open(&self.state().join("workflows.sqlite3"));
+        sql_query(
+            "SELECT kind, session_received_at FROM work_events JOIN sessions s ON s.id = session \
+             WHERE s.native_id = ?1 ORDER BY work_events.id",
+        )
+        .bind::<Text, _>(id)
+        .load::<Row>(&mut db)
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.kind, r.session_received_at))
+        .collect()
+    }
+
+    fn graphql_calls(&self) -> usize {
+        fs::read_to_string(self.bin.join("calls"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| *l == "api")
+            .count()
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        for child in &mut self.children {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+const ONE: &str = "019a0000-0000-7000-8000-00000000f001";
+const TWO: &str = "019a0000-0000-7000-8000-00000000f002";
+
+/// A pull request of the repository's own branch, for the stand-in GitHub.
+fn pull(
+    number: u32,
+    state: &str,
+    branch: &str,
+    head: &str,
+    base: &str,
+    merge: &str,
+    commits: &[&str],
+) -> String {
+    let commits = if commits.is_empty() {
+        "-".to_owned()
+    } else {
+        commits.join(",")
+    };
+    format!("pull {number} {state} {branch} {head} {REPOSITORY} {base} {merge} {commits}")
+}
+
+/// The same pull request from a fork's branch.
+fn forked(line: &str) -> String {
+    line.replacen(&format!(" {REPOSITORY} "), &format!(" {FORK} "), 1)
+}
+
+#[test]
+fn step_2c_today() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let base = world.main();
+    let launch = world.launch(ONE, &tree, None);
+    let commit = World::commit(&tree, "a.txt");
+    let head = World::publish(&tree, "feature/x", 5);
+    world.world(&[pull(5, "OPEN", "feature/x", &head, &base, "-", &[&commit])]);
+    let status = world.status();
+    assert!(status.contains("Unfinished"), "{status}");
+    assert!(
+        status.contains("https://github.com/paper/widget/pull/5 is open"),
+        "{status}"
+    );
+    world.end(&launch);
+    let merge = world.merge(&head, "squash");
+    world.world(&[pull(
+        5,
+        "MERGED",
+        "feature/x",
+        &head,
+        &base,
+        &merge,
+        &[&commit],
+    )]);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "finished", "{status}");
+    assert!(
+        status.contains(&format!(
+            "https://github.com/paper/widget/pull/5 linked by its commit {}",
+            &commit[..7]
+        )),
+        "{status}"
+    );
+    // Its launch had ended, so nothing will end it for this finish.
+    let events = world.events(ONE);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, "finished");
+    assert!(events[0].1.is_some(), "taken at once while no launch runs");
+}
+
+#[test]
+fn every_merge_method() {
+    for how in ["merge", "rebase", "squash"] {
+        let mut world = World::new();
+        let tree = world.worktree("x", "feature/x");
+        let base = world.main();
+        world.launch(ONE, &tree, None);
+        let first = World::commit(&tree, "a.txt");
+        let second = World::commit(&tree, "b.txt");
+        let head = World::publish(&tree, "feature/x", 5);
+        let merge = world.merge(&head, how);
+        world.world(&[pull(
+            5,
+            "MERGED",
+            "feature/x",
+            &head,
+            &base,
+            &merge,
+            &[&first, &second],
+        )]);
+        let status = world.status();
+        assert_eq!(world.work(ONE), "finished", "{how}: {status}");
+        // A running finished session that commits again is unfinished again.
+        World::commit(&tree, "c.txt");
+        let status = world.status();
+        assert_eq!(world.work(ONE), "unfinished", "{how}: {status}");
+        let kinds: Vec<String> = world.events(ONE).into_iter().map(|e| e.0).collect();
+        assert_eq!(kinds, ["finished", "reopened"], "{how}");
+    }
+}
+
+#[test]
+fn merged_before_the_session() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let base = world.main();
+    let earlier = World::commit(&tree, "a.txt");
+    let head = World::publish(&tree, "feature/x", 5);
+    let merge = world.merge(&head, "merge");
+    world.launch(ONE, &tree, None);
+    world.world(&[pull(
+        5,
+        "MERGED",
+        "feature/x",
+        &head,
+        &base,
+        &merge,
+        &[&earlier],
+    )]);
+    let status = world.status();
+    assert_eq!(
+        world.work(ONE),
+        "unfinished",
+        "the starter of a worktree has work: {status}"
+    );
+    assert!(!status.contains("pull/5"), "{status}");
+}
+
+#[test]
+fn corroboration() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let base = world.main();
+    world.launch(ONE, &tree, None);
+    let commit = World::commit(&tree, "a.txt");
+    let head = World::publish(&tree, "feature/x", 5);
+    // Another session's pull request stacked on this branch, and a fork's of the same name.
+    let stacked = world.worktree("y", "feature/y");
+    git(&stacked, &["reset", "--quiet", "--hard", &head]);
+    let stacked_head = World::commit(&stacked, "y.txt");
+    World::publish(&stacked, "feature/y", 6);
+    world.world(&[
+        pull(
+            6,
+            "MERGED",
+            "feature/y",
+            &stacked_head,
+            &base,
+            &world.merge(&stacked_head, "squash"),
+            &[&commit],
+        ),
+        forked(&pull(
+            7,
+            "MERGED",
+            "feature/x",
+            &head,
+            &base,
+            &world.main(),
+            &[&commit],
+        )),
+    ]);
+    let status = world.status();
+    assert!(
+        !status.contains("pull/6 linked") && !status.contains("pull/7 linked"),
+        "{status}"
+    );
+    // Its commit is merged by the stacked pull request, but no pull request of its own merged.
+    assert_eq!(world.work(ONE), "unfinished", "{status}");
+}
+
+#[test]
+fn a_colleagues_newer_branch() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let launch = world.launch(ONE, &tree, None);
+    let commit = World::commit(&tree, "a.txt");
+    // The session's commit reaches main by a merge commit.
+    let head = World::publish(&tree, "feature/x", 4);
+    let merged = world.merge(&head, "merge");
+    // A colleague's branch cut from main afterwards is checked out in the session's worktree.
+    git(&tree, &["fetch", "--quiet", "origin"]);
+    git(
+        &tree,
+        &["checkout", "--quiet", "-b", "colleague", "origin/main"],
+    );
+    world.end(&launch);
+    let theirs = World::commit(&tree, "theirs.txt");
+    World::publish(&tree, "colleague", 9);
+    let merge = world.merge(&theirs, "merge");
+    world.world(&[pull(
+        9,
+        "MERGED",
+        "colleague",
+        &theirs,
+        &merged,
+        &merge,
+        &[&commit, &theirs],
+    )]);
+    let status = world.status();
+    assert!(
+        !status.contains("pull/9"),
+        "its base already held the commit: {status}"
+    );
+    assert_eq!(world.work(ONE), "unfinished", "{status}");
+}
+
+#[test]
+fn recorded_link() {
+    let mut world = World::new();
+    let launch = world.launch(ONE, &world.checkout(), None);
+    world.end(&launch);
+    let mut db = super::open(&world.state().join("workflows.sqlite3"));
+    sql_query("INSERT INTO items(id,name,thread,directory,worktree,git_dir,command,phase,host) VALUES('w','w',?1,'/x','/x','/x/.git','[]','assigned','claude')")
+        .bind::<Text, _>(ONE)
+        .execute(&mut db)
+        .unwrap();
+    sql_query("INSERT INTO pr_waits(item,issue,pr,revision,host,profile,thread) VALUES('w',?1,'https://github.com/paper/widget/pull/3',?2,'claude','/p',?3)")
+        .bind::<Text, _>(ISSUE)
+        .bind::<Text, _>("a".repeat(40))
+        .bind::<Text, _>(ONE)
+        .execute(&mut db)
+        .unwrap();
+    let base = world.main();
+    world.world(&[pull(3, "MERGED", "other", &base, &base, &base, &[])]);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "finished", "{status}");
+    assert!(
+        status.contains("https://github.com/paper/widget/pull/3 recorded by TJ"),
+        "{status}"
+    );
+}
+
+#[test]
+fn outside_worktrees() {
+    let mut world = World::new();
+    let checkout = world.checkout();
+    let launch = world.launch(ONE, &checkout, Some(ISSUE));
+    let commit = World::commit(&checkout, "a.txt");
+    git(&checkout, &["checkout", "--quiet", "-b", "feature/z"]);
+    world.end(&launch);
+    let base = world.main();
+    world.world(&[
+        pull(5, "MERGED", "feature/z", &commit, &base, &base, &[&commit]),
+        "issue 7 OPEN".to_owned(),
+    ]);
+    let status = world.status();
+    assert!(
+        !status.contains("pull/5"),
+        "a merge links nothing outside .worktrees/: {status}"
+    );
+    assert_eq!(world.work(ONE), "unfinished", "its item is work");
+    // Left in your checkout, tab closed: the item closes while the commit is on no remote.
+    world.world(&["issue 7 CLOSED".to_owned()]);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "unfinished", "{status}");
+    assert!(status.contains("commits on no remote"), "{status}");
+    git(&checkout, &["push", "--quiet", "origin", "feature/z"]);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "finished", "{status}");
+}
+
+#[test]
+fn left_in_your_checkout_tab_closed() {
+    let mut world = World::new();
+    let checkout = world.checkout();
+    let launch = world.launch(ONE, &checkout, Some(ISSUE));
+    world.world(&["issue 7 OPEN".to_owned()]);
+    world.status();
+    World::commit(&checkout, "a.txt");
+    world.end(&launch);
+    world.world(&["issue 7 CLOSED".to_owned()]);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "unfinished", "{status}");
+}
+
+#[test]
+fn another_sessions_worktree() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let first = world.launch(ONE, &tree, None);
+    world.end(&first);
+    world.launch(TWO, &tree, None);
+    world.world(&[]);
+    world.status();
+    assert_eq!(world.work(ONE), "unfinished", "the starter");
+    assert_eq!(world.work(TWO), "untracked");
+}
+
+#[test]
+fn both_in_one_worktree() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let base = world.main();
+    world.launch(ONE, &tree, None);
+    world.launch(TWO, &tree, None);
+    let shared = World::commit(&tree, "a.txt");
+    let head = World::publish(&tree, "feature/x", 5);
+    world.world(&[pull(5, "OPEN", "feature/x", &head, &base, "-", &[&shared])]);
+    let status = world.status();
+    assert!(
+        !status.contains("linked by"),
+        "a shared commit links nothing: {status}"
+    );
+    assert_eq!(world.work(ONE), "unfinished");
+    assert_eq!(
+        world.work(TWO),
+        "unfinished",
+        "a shared commit is work: {status}"
+    );
+}
+
+#[test]
+fn item_closed() {
+    let mut world = World::new();
+    let launch = world.launch(ONE, &world.checkout(), Some(ISSUE));
+    world.end(&launch);
+    world.world(&["issue 7 OPEN".to_owned()]);
+    world.status();
+    assert_eq!(world.work(ONE), "unfinished");
+    world.world(&["issue 7 CLOSED".to_owned()]);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "finished", "{status}");
+    assert!(status.contains("Item closed"), "{status}");
+
+    // Linked to an item already closed: the first look sees it closed, so nothing finishes.
+    let launch = world.launch(TWO, &world.checkout(), Some(SECOND_ISSUE));
+    world.end(&launch);
+    world.world(&["issue 8 CLOSED".to_owned()]);
+    world.status();
+    world.status();
+    assert_eq!(world.work(TWO), "unfinished");
+}
+
+#[test]
+fn several_items() {
+    let mut world = World::new();
+    let launch = world.launch(ONE, &world.checkout(), Some(ISSUE));
+    world.end(&launch);
+    world.ok(
+        world.root.path(),
+        &[
+            "sessions",
+            "link",
+            "--session",
+            &format!("claude:{ONE}"),
+            "--item",
+            SECOND_ISSUE,
+            "--claude-profile",
+            "/nowhere",
+        ],
+    );
+    world.world(&["issue 7 OPEN".to_owned(), "issue 8 OPEN".to_owned()]);
+    world.status();
+    world.world(&["issue 7 CLOSED".to_owned(), "issue 8 OPEN".to_owned()]);
+    world.status();
+    assert_eq!(world.work(ONE), "unfinished");
+    world.world(&["issue 7 CLOSED".to_owned(), "issue 8 CLOSED".to_owned()]);
+    world.status();
+    assert_eq!(world.work(ONE), "finished");
+}
+
+#[test]
+fn change_after_the_merge() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let base = world.main();
+    let launch = world.launch(ONE, &tree, None);
+    let commit = World::commit(&tree, "a.txt");
+    let head = World::publish(&tree, "feature/x", 5);
+    world.end(&launch);
+    let merge = world.merge(&head, "squash");
+    world.world(&[pull(
+        5,
+        "MERGED",
+        "feature/x",
+        &head,
+        &base,
+        &merge,
+        &[&commit],
+    )]);
+    world.status();
+    assert_eq!(world.work(ONE), "finished");
+    fs::write(tree.join("a.txt"), "changed\n").unwrap();
+    let status = world.status();
+    assert_eq!(world.work(ONE), "unfinished", "{status}");
+    assert!(status.contains("1 change not committed"), "{status}");
+}
+
+#[test]
+fn another_sessions_change_after_the_merge() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let base = world.main();
+    let launch = world.launch(ONE, &tree, None);
+    let commit = World::commit(&tree, "a.txt");
+    let head = World::publish(&tree, "feature/x", 5);
+    world.end(&launch);
+    let merge = world.merge(&head, "squash");
+    world.world(&[pull(
+        5,
+        "MERGED",
+        "feature/x",
+        &head,
+        &base,
+        &merge,
+        &[&commit],
+    )]);
+    world.status();
+    world.launch(TWO, &tree, None);
+    fs::write(tree.join("a.txt"), "changed\n").unwrap();
+    world.status();
+    assert_eq!(world.work(ONE), "finished");
+}
+
+#[test]
+fn agent_tidies_up() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let base = world.main();
+    let launch = world.launch(ONE, &tree, None);
+    let commit = World::commit(&tree, "a.txt");
+    let head = World::publish(&tree, "feature/x", 5);
+    let merge = world.merge(&head, "squash");
+    git(&tree, &["fetch", "--quiet", "origin"]);
+    git(&tree, &["checkout", "--quiet", "--detach", "origin/main"]);
+    git(&tree, &["branch", "--quiet", "-D", "feature/x"]);
+    world.end(&launch);
+    world.world(&[pull(
+        5,
+        "MERGED",
+        "feature/x",
+        &head,
+        &base,
+        &merge,
+        &[&commit],
+    )]);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "finished", "{status}");
+}
+
+#[test]
+fn second_branch() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let base = world.main();
+    let launch = world.launch(ONE, &tree, None);
+    let commit = World::commit(&tree, "a.txt");
+    let head = World::publish(&tree, "feature/x", 5);
+    git(&tree, &["checkout", "--quiet", "-b", "feature/second"]);
+    World::commit(&tree, "b.txt");
+    git(&tree, &["checkout", "--quiet", "feature/x"]);
+    world.end(&launch);
+    let merge = world.merge(&head, "squash");
+    world.world(&[pull(
+        5,
+        "MERGED",
+        "feature/x",
+        &head,
+        &base,
+        &merge,
+        &[&commit],
+    )]);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "unfinished", "{status}");
+    git(&tree, &["branch", "--quiet", "-D", "feature/second"]);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "finished", "{status}");
+}
+
+#[test]
+fn tj_finish() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    world.launch(ONE, &tree, None);
+    World::commit(&tree, "a.txt");
+    world.world(&[]);
+    let said = world.ok(
+        world.root.path(),
+        &[
+            "finish",
+            &format!("claude:{ONE}"),
+            "--summary",
+            "Nothing more to do",
+        ],
+    );
+    assert!(said.contains("declared by you"), "{said}");
+    assert_eq!(world.work(ONE), "finished");
+    let status = world.status();
+    assert!(
+        status.contains("Declared by you: \"Nothing more to do\""),
+        "{status}"
+    );
+    // Its launch still runs, so its session process takes the event.
+    assert_eq!(world.events(ONE)[0].1, None);
+    let again = world.tj(world.root.path(), &["finish", &format!("claude:{ONE}")]);
+    assert!(!again.status.success());
+}
+
+#[test]
+fn untracked_and_unknown() {
+    let mut world = World::new();
+    world.launch(ONE, &world.checkout(), None);
+    world.world(&[]);
+    world.status();
+    assert_eq!(world.work(ONE), "untracked");
+    let mut db = super::open(&world.state().join("workflows.sqlite3"));
+    sql_query("UPDATE sessions SET work = 'unknown'")
+        .execute(&mut db)
+        .unwrap();
+    World::commit(&world.checkout(), "a.txt");
+    world.status();
+    assert_eq!(world.work(ONE), "unknown");
+}
+
+#[test]
+fn one_request_per_repository() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let base = world.main();
+    let mut lines = Vec::new();
+    for n in 0..10_u8 {
+        let id = format!("019a0000-0000-7000-8000-00000000e{n:03}");
+        world.launch(&id, &tree, Some(ISSUE));
+    }
+    World::commit(&tree, "a.txt");
+    let head = World::publish(&tree, "feature/x", 5);
+    lines.push(pull(5, "OPEN", "feature/x", &head, &base, "-", &[]));
+    lines.push("issue 7 OPEN".to_owned());
+    world.world(&lines);
+    world.status();
+    assert_eq!(world.graphql_calls(), 1);
+}
+
+#[test]
+fn offline_merge_and_signed_out() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let base = world.main();
+    let launch = world.launch(ONE, &tree, None);
+    let commit = World::commit(&tree, "a.txt");
+    let head = World::publish(&tree, "feature/x", 5);
+    world.end(&launch);
+    let merge = world.merge(&head, "squash");
+    world.world(&[pull(
+        5,
+        "MERGED",
+        "feature/x",
+        &head,
+        &base,
+        &merge,
+        &[&commit],
+    )]);
+    fs::write(world.bin.join("signed-out"), "").unwrap();
+    let status = world.status();
+    assert!(status.contains("Couldn't ask GitHub"), "{status}");
+    assert_eq!(world.work(ONE), "unfinished");
+    // The merge made while TJ couldn't ask is found at the next look.
+    fs::remove_file(world.bin.join("signed-out")).unwrap();
+    world.status();
+    assert_eq!(world.work(ONE), "finished");
+}
+
+#[test]
+fn item_left_open() {
+    let mut world = World::new();
+    let launch = world.launch(ONE, &world.checkout(), Some(ISSUE));
+    world.end(&launch);
+    world.world(&["issue 7 OPEN".to_owned()]);
+    world.ok(world.root.path(), &["finish", &format!("claude:{ONE}")]);
+    let status = world.status();
+    assert!(
+        status.contains(
+            "Open items whose sessions have all finished\n  github:github.com/paper/widget:7"
+        ) || status.contains(ISSUE),
+        "{status}"
+    );
+}
+
+#[test]
+fn starter_survives_an_expired_head_log() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    world.launch(ONE, &tree, None);
+    world.world(&[]);
+    world.status();
+    git(
+        &world.checkout(),
+        &["reflog", "expire", "--expire=now", "--all"],
+    );
+    world.launch(TWO, &tree, None);
+    world.status();
+    let mut db = super::open(&world.state().join("workflows.sqlite3"));
+    let starters: i64 = dsl::sql::<BigInt>(
+        "SELECT count(*) FROM worktrees w JOIN sessions s ON s.id = w.starter WHERE s.native_id = ",
+    )
+    .bind::<Text, _>(ONE)
+    .get_result(&mut db)
+    .unwrap();
+    assert_eq!(starters, 1);
+}

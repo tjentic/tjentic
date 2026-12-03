@@ -75,6 +75,23 @@ tj sessions items
 
 An item is a GitHub or Azure Boards URL, any other absolute URL, or `provider:scope:id`. A bare `42` is refused because a repository's Git remote does not decide its tracker.
 
+## See which sessions' work is finished
+
+TJ records whether each session's work is finished, apart from whether its tab is open. A session has work once it starts a worktree under `.worktrees/`, commits in one, has a linked item or has a pull request of its own. Its work finishes when:
+
+- its pull requests are all merged or closed, at least one merged, and nothing of its work is left anywhere else;
+- with no pull request, each of its linked GitHub issues closed after it was linked, and nothing is left; or
+- you declare it finished.
+
+A pull request is a session's when `watch_pull_request` recorded it, or when its head carries a commit the session made in its worktree while it was the only session there, from a branch it had checked out there, that the pull request's base didn't already hold. Nothing is left when no pull request of its is open, every commit of its that a branch still reaches is merged, the worktree it was last in has no changes and a merged `HEAD`, and, in a checkout outside `.worktrees/` such as your primary one, every commit it made there alone is on a remote and no change it made there alone is still there.
+
+```sh
+tj-listener status
+tj-listener finish claude:SESSION_UUID --summary "Answered the question; nothing to change"
+```
+
+`status` reads the current folder's repository: each checkout a session ran in, then GitHub in one request through your `gh`. It records what is new, then lists the finished sessions with how they finished, the unfinished ones with what is left, and open issues whose sessions have all finished. If GitHub can't be asked, nothing finishes and it says why. `finish` records your declaration without checking anything left. Until TJ ends finished sessions, both only record: the session keeps running, and its worktree stays.
+
 ## When the session database changes
 
 TJ keeps sessions, tracker links and managed launches in its workflow database. When a new TJ build changes that database, its first run copies the old one beside it as `workflows.sqlite3.vN.bak`, where N is the old schema version. From version 7 on, TJ then upgrades the database in place and keeps its records. Launches that were still running when it upgraded are marked as belonging to the cutover: however their old launcher ends them, they count as stopped while open, and their sessions' work is untracked. Sessions that had already ended have unknown work. Worktree claims are gone: version 8 dropped them.

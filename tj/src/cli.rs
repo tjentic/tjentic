@@ -5,6 +5,7 @@ mod report;
 mod review;
 mod selection;
 mod sessions;
+mod work;
 
 use crate::hosts::{Transport, claude::watch::Monitor, codex::watch::Queue};
 use anyhow::{Context, Result, ensure};
@@ -84,6 +85,13 @@ enum Action {
     },
     /// Find saved Claude and Codex conversations, or resolve one exactly.
     Recover(recover::Recover),
+    /// Record a session's work finished, declared by you, after looking at its repository.
+    /// Until TJ ends finished sessions, it only records the outcome.
+    Finish(work::Finish),
+    /// Look at the current folder's repository and GitHub, then print the sessions whose work
+    /// finished, those unfinished with what is left, and open items whose sessions have all
+    /// finished.
+    Status,
     /// Record and query TJ launches, native sessions and tracker links.
     #[command(subcommand)]
     Sessions(sessions::Command),
@@ -544,6 +552,10 @@ pub(crate) fn run() -> Result<ExitCode> {
         Action::Report => report::run(&state()?).map(done),
         Action::Recover(recover) => {
             recover::run(&state()?, &recover, &std::env::current_dir()?).map(done)
+        }
+        Action::Finish(finish) => finish.run(&state()?, chrono::Utc::now()).map(done),
+        Action::Status => {
+            work::status(&state()?, &std::env::current_dir()?, chrono::Utc::now()).map(done)
         }
         Action::Sessions(command) => {
             sessions::run(&state()?, command, chrono::Utc::now()).map(done)

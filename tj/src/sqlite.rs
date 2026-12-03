@@ -550,15 +550,20 @@ impl Store {
 
     /// Open the local workflow database, building this schema if it holds another.
     pub fn open(state: &Path) -> Result<Self, OpenError> {
+        Self::open_waiting(state, BUSY)
+    }
+
+    /// As [`Self::open`], retrying for up to `lock_wait` while another connection holds a lock,
+    /// before each operation on this store fails.
+    pub fn open_waiting(state: &Path, lock_wait: Duration) -> Result<Self, OpenError> {
         if !state.is_absolute() {
             return Err(OpenError::RelativePath);
         }
         fs::create_dir_all(state).map_err(OpenError::Directory)?;
         let file = DatabaseFile::new(state);
-        let mut store = Self {
-            connection: file.0.connect()?,
-            file,
-        };
+        let mut connection = file.0.connect()?;
+        connection.set_busy_timeout(lock_wait);
+        let mut store = Self { connection, file };
         let found = store.version()?;
         if found > VERSION {
             return Err(OpenError::Version(found));

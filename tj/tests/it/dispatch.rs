@@ -8,8 +8,10 @@ use diesel::{
 use serde_json::json;
 use std::{
     env, fs,
+    io::{BufRead, BufReader},
     path::Path,
     process::{Child, Command, Output, Stdio},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -347,6 +349,48 @@ fn claude_watch_emits_the_existing_json_contract_and_records_the_flushed_notice(
         json!({"id":1, "item":"widget","pr":PR,"revision":SHA,"reason":"closed without merging","profile":root,"thread":THREAD})
     );
     assert_eq!(trial.receipt(), "emitted");
+}
+
+#[test]
+fn claude_watch_outlasts_another_processs_write_transaction_and_delivers_the_next_event() {
+    let mut trial = Trial::new("claude");
+    trial.db.set_busy_timeout(Duration::from_secs(5));
+    let mut watch = trial
+        .command("watch", "ok")
+        .args(["--host", "claude", "--thread", THREAD, "--profile"])
+        .arg(trial.root.path())
+        .spawn()
+        .unwrap();
+    let mut events = BufReader::new(watch.stdout.take().unwrap()).lines();
+    assert!(events.next().unwrap().unwrap().contains(r#""id":1,"#));
+
+    // Exclusive, as a writer is while it commits, so the watch can neither read nor write.
+    trial.db.batch_execute("BEGIN EXCLUSIVE;
+        INSERT INTO items SELECT 'second','other',thread,directory,worktree,git_dir,command,phase,hold,last_error,host FROM items;
+        INSERT INTO pr_waits(item,issue,pr,revision,host,profile,thread)
+            SELECT 'second',issue,pr,revision,host,profile,thread FROM pr_waits;
+        INSERT INTO pr_decisions(item,pr,revision,host,profile,thread,generation,kind,reason,delivery)
+            SELECT 'second',pr,revision,host,profile,thread,generation,kind,reason,'pending' FROM pr_decisions;").unwrap();
+    // Longer than the ten seconds every other command waits for a lock.
+    thread::sleep(Duration::from_secs(12));
+    let stopped = watch.try_wait().unwrap();
+    trial.db.batch_execute("COMMIT").unwrap();
+    assert!(
+        stopped.is_none(),
+        "the watch exited with the database locked"
+    );
+
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || sender.send(events.next()));
+    let next = receiver.recv_timeout(Duration::from_secs(10));
+    watch.kill().unwrap();
+    watch.wait().unwrap();
+    assert!(
+        next.unwrap()
+            .unwrap()
+            .unwrap()
+            .contains(r#""item":"other""#)
+    );
 }
 
 #[test]

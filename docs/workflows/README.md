@@ -133,6 +133,8 @@ Before sending a review event, the listener rechecks the item’s owner, hold, a
 
 Claude’s session plugin runs `tj watch` to receive events. On versions without plugin monitors the tool can arm a native background Bash subscription. Codex uses its native queue addressed to the recorded thread. Routine merges and unchanged CI use zero model requests.
 
+When another process holds the workflow database locked, `tj watch` waits and carries on once the lock is released. It exits with an error only when it has waited five minutes for one lock.
+
 ## Review a pull request
 
 Run `tj review` from any folder of a clone of the pull request's repository. Name the pull request as a number, `#N`, `OWNER/REPO#N` or its URL. Inside a session it reviews with that session's client; from a shell, add `--host claude`. TJ refuses to review with Codex: its read-only sandbox can read every file your account can, your credentials included.

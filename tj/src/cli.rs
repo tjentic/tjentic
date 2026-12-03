@@ -33,6 +33,11 @@ use tj_listener::{
 };
 use uuid::Uuid;
 
+/// How long `tj watch` waits for another process's lock on the workflow database before it
+/// reports failure. A watch that exits leaves its session without events, so this outlasts any
+/// healthy write.
+const WATCH_LOCK_WAIT: Duration = Duration::from_mins(5);
+
 #[derive(Parser)]
 struct Cli {
     #[arg(long)]
@@ -433,7 +438,13 @@ impl Service {
     }
 
     fn run(&self, command: Workflow) -> Result<()> {
-        let mut db = Store::open(&self.state)?;
+        let mut db = match command {
+            // `tj watch` runs `ensure` and then `watch`, and stops if either fails.
+            Workflow::Ensure | Workflow::Watch { .. } => {
+                Store::open_waiting(&self.state, WATCH_LOCK_WAIT)
+            }
+            _ => Store::open(&self.state),
+        }?;
         match command {
             Workflow::Init => Ok(()),
             Workflow::Ensure => {

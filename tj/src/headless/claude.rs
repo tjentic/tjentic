@@ -1,15 +1,18 @@
+mod brief;
+
 use serde::Deserialize;
 use thiserror::Error;
 
+pub use self::brief::DIFF;
+use self::brief::{Brief, WHOLE_DIFF};
 use super::{Pass, Returned, Schema, unreadable};
 use crate::domain::{
     client::{Client, Effort},
     lane::Lane,
     review::{
-        Candidate, Findings, Reviewer,
-        ports::{DIFF, PassError, Passes, WHOLE_DIFF},
+        Candidate, Change, Findings, Reviewer, Standards,
+        ports::{PassError, Passes},
     },
-    standards::Conventions,
 };
 
 const PROGRAM: &str = "claude";
@@ -158,15 +161,26 @@ impl Passes for Claude {
             .ok_or_else(|| unreadable("review")("the built-in review returned nothing"))
     }
 
-    fn judge(&self, brief: &str, conventions: &Conventions) -> Result<Findings, PassError> {
-        let schema = Schema::new(conventions);
-        let output = self.ask(&["--json-schema", &schema.to_string()], Some(brief))?;
+    fn judge(
+        &self,
+        candidate: &Candidate,
+        change: &Change,
+        native: &str,
+        standards: &Standards,
+    ) -> Result<Findings, PassError> {
+        let brief = Brief::new(candidate, change, native, standards);
+        let schema = Schema::new(standards.conventions());
+        let output = self.ask(
+            &["--json-schema", &schema.to_string()],
+            Some(&brief.to_string()),
+        )?;
         let structured: Structured =
             serde_json::from_str(&output).map_err(unreadable("findings"))?;
         let findings =
             Findings::try_from(structured.structured_output).map_err(unreadable("findings"))?;
         schema.check(&findings).map_err(unreadable("findings"))?;
-        Ok(findings)
+        // A reviewer can name a path as the brief spells it.
+        Ok(findings.unread_as(|entry| brief.path(entry)))
     }
 }
 

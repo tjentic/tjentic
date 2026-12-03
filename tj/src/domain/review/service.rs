@@ -2,7 +2,7 @@ use display_full_error::DisplayFullErrorExt;
 use thiserror::Error;
 
 use super::{
-    Brief, Candidate, Change, Outcome, Report, Standards, Status,
+    Candidate, Change, Held, Outcome, Report, Standards, Status,
     ports::{Backlog, Checkout, Forge, ForgeError, Passes, Unfinished},
 };
 
@@ -27,6 +27,8 @@ pub struct Concluded {
     pub verdict: String,
     /// Where the comment is on GitHub.
     pub comment: String,
+    /// Why the review didn't finish, with every error behind it, for the terminal only.
+    pub cause: Option<String>,
 }
 
 /// Review `candidate`: set `pending`, run the built-in pass and the second pass in the
@@ -61,6 +63,7 @@ pub fn review(
             status: report.status(),
             verdict: report.to_string(),
             comment,
+            cause: passed.as_ref().err().map(DisplayFullErrorExt::to_string_full),
         }),
         Err(error) => {
             // The second attempt fails too if GitHub is down; the first error explains why.
@@ -82,11 +85,10 @@ fn run(
 ) -> Result<(String, super::Findings), Unfinished> {
     let native = passes.native(candidate).map_err(Unfinished::Pass)?;
     checkout.require_unchanged().map_err(Unfinished::Checkout)?;
-    let brief = Brief::new(candidate, change, &native, standards).to_string();
     let mut findings = passes
-        .judge(&brief, &standards.conventions)
+        .judge(candidate, change, &native, standards)
         .map_err(Unfinished::Pass)?
-        .read_in_full(change.held())
+        .read_in_full(change.held().iter().map(Held::path))
         .also_unread(change.unrendered());
     checkout.require_unchanged().map_err(Unfinished::Checkout)?;
     // A review that didn't read the whole change ends in error, so it files nothing.
@@ -175,8 +177,14 @@ mod tests {
             }
         }
 
-        fn judge(&self, brief: &str, _: &Conventions) -> Result<Findings, PassError> {
-            assert!(brief.contains("<native-review>"));
+        fn judge(
+            &self,
+            _: &Candidate,
+            _: &Change,
+            native: &str,
+            _: &Standards,
+        ) -> Result<Findings, PassError> {
+            assert_eq!(native, "[P1] wrong");
             Ok(Findings::new(self.findings.clone(), Vec::new(), Vec::new()))
         }
     }

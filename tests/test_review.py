@@ -82,9 +82,9 @@ def test_review_passes_the_client_and_each_checked_plugin_to_the_listener(
         "--config",
         str(tmp_path / "config"),
         "--plugin",
-        f"dev={'a' * 40}={tmp_path / 'dev'}",
+        f"dev@tjentic={'a' * 40}={tmp_path / 'dev'}",
         "--plugin",
-        f"python={'b' * 40}={tmp_path / 'python'}",
+        f"python@tjentic={'b' * 40}={tmp_path / 'python'}",
     ]
     assert call["cwd"] == str(tmp_path)
     assert call["ignored"], "Ctrl-C reaches the listener, not the launcher"

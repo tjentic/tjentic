@@ -1,7 +1,5 @@
 use std::fmt;
 
-use display_full_error::DisplayFullErrorExt;
-
 use super::{CUT, Hidden, StrExt as _};
 use crate::domain::review::{Counted, Filed, Finding, Findings, Outcome, Report};
 
@@ -31,7 +29,7 @@ impl<'a> Comment<'a> {
         self.1.apply(text).inline()
     }
 
-    fn header(&self) -> Vec<String> {
+    fn heading(&self) -> Vec<String> {
         let report = &self.0;
         let reviewer = report.reviewer();
         vec![
@@ -72,7 +70,7 @@ impl<'a> Comment<'a> {
                 finding.kind(),
                 finding.severity(),
                 cell(finding.convention().unwrap_or_default()),
-                cell(&finding_text(finding))
+                cell(&finding.to_string())
             );
             let Some(all) = all else {
                 return row;
@@ -90,9 +88,11 @@ impl<'a> Comment<'a> {
         rows
     }
 
-    fn reviewed(&self, findings: &Findings, native: &str) -> Vec<String> {
+    /// The header, then the procedure and the plugins the review ran with, which every run's
+    /// comment names.
+    fn header(&self) -> Vec<String> {
         let standards = self.0.standards();
-        let mut lines = self.header();
+        let mut lines = self.heading();
         let procedure = standards
             .procedure()
             .map_or_else(|| "TJ's default".to_owned(), |p| p.skill().to_string());
@@ -113,6 +113,22 @@ impl<'a> Comment<'a> {
         } else {
             format!("Conventions: {}.", plugins.join(", "))
         });
+        if !standards.skipped().is_empty() {
+            let skipped: Vec<String> = standards
+                .skipped()
+                .iter()
+                .map(|identity| self.inline(identity))
+                .collect();
+            lines.push(format!(
+                "Not reviewed against, being from another marketplace: {}.",
+                skipped.join(", ")
+            ));
+        }
+        lines
+    }
+
+    fn reviewed(&self, findings: &Findings, native: &str) -> Vec<String> {
+        let mut lines = self.header();
         lines.push(String::new());
         let blocking: Vec<&Finding> = findings.blocking().collect();
         // Before the tables, which a long comment cuts, so the reason always stays.
@@ -219,13 +235,16 @@ impl<'a> Comment<'a> {
                     .map(|gap| format!("- {}", self.inline(gap))),
             );
         }
-        let mut lines = within(lines, LIMIT - NATIVE_ROOM);
+        let mut lines = Body(lines).within(LIMIT - NATIVE_ROOM);
         let used: usize = lines.iter().map(|line| line.len() + 1).sum();
-        lines.extend(details(
-            "The built-in reviewer's output",
-            &self.1.apply(native),
-            LIMIT.saturating_sub(used),
-        ));
+        let native = self.1.apply(native);
+        lines.extend(
+            Details {
+                summary: "The built-in reviewer's output",
+                text: &native,
+            }
+            .lines(LIMIT.saturating_sub(used)),
+        );
         lines
     }
 }
@@ -240,7 +259,7 @@ impl fmt::Display for Comment<'_> {
                     String::new(),
                     format!(
                         "**The review did not finish:** {}",
-                        self.inline(&reason.to_string_full())
+                        self.inline(&reason.to_string())
                     ),
                     String::new(),
                     "The `review` status is `error`, which blocks the merge. Run `tj review` \
@@ -257,80 +276,81 @@ impl fmt::Display for Comment<'_> {
     }
 }
 
-/// A finding's summary and consequence, and the built-in finding it keeps. First, so a long
-/// finding's cut keeps it, whether it could expose something, which makes it block whatever
-/// its severity.
-fn finding_text(finding: &Finding) -> String {
-    let exposes = if finding.exposes() {
-        "Could expose a secret, credential or private file: "
-    } else {
-        ""
-    };
-    let text = format!("{exposes}{} {}", finding.summary(), finding.consequence());
-    match finding.native() {
-        Some(native) => format!("{text} (built-in finding {native})"),
-        None => text,
-    }
+/// Text shown collapsed under its summary, in a fence longer than any run of backticks it
+/// holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Details<'a> {
+    summary: &'a str,
+    text: &'a str,
 }
 
-/// `text` in a collapsed block, in a fence longer than any run of backticks it holds, the
-/// whole block within `limit` bytes.
-fn details(summary: &str, text: &str, limit: usize) -> Vec<String> {
-    // A long run of backticks becomes a note, so the fence stays short.
-    let mut text = text
-        .trim()
-        .backtick_runs()
-        .map(|(run, is_ticks)| {
-            if is_ticks && run.len() >= 10 {
-                format!("[{} backticks]", run.len())
-            } else {
-                run.to_owned()
-            }
-        })
-        .collect::<String>();
-    // The block's own lines: the summary, two fences of at most ten backticks, the cut note.
-    let room = limit.saturating_sub(summary.len() + CUT.len() + 100);
-    if text.len() > room {
-        let end = text.floor_char_boundary(room);
-        text.truncate(end);
-        text = format!("{text}\n{CUT}");
-    }
-    let longest = text
-        .backtick_runs()
-        .filter(|(_, is_ticks)| *is_ticks)
-        .map(|(run, _)| run.len())
-        .max()
-        .unwrap_or(0);
-    let fence = "`".repeat((longest + 1).max(3));
-    vec![
-        String::new(),
-        format!("<details><summary>{summary}</summary>"),
-        String::new(),
-        format!("{fence}text"),
-        text,
-        fence,
-        String::new(),
-        "</details>".to_owned(),
-    ]
-}
-
-/// The lines that fit in `limit` bytes, and a note of how many didn't.
-fn within(lines: Vec<String>, limit: usize) -> Vec<String> {
-    let mut used = CUT.len() + 40;
-    let total = lines.len();
-    let mut kept = Vec::with_capacity(total);
-    for (index, line) in lines.into_iter().enumerate() {
-        used += line.len() + 1;
-        if used > limit {
-            kept.extend([
-                String::new(),
-                format!("{CUT} {} more lines.", total - index),
-            ]);
-            return kept;
+impl Details<'_> {
+    /// The block's lines, the whole block within `limit` bytes.
+    fn lines(&self, limit: usize) -> Vec<String> {
+        let summary = self.summary;
+        // A long run of backticks becomes a note, so the fence stays short.
+        let mut text = self
+            .text
+            .trim()
+            .backtick_runs()
+            .map(|(run, is_ticks)| {
+                if is_ticks && run.len() >= 10 {
+                    format!("[{} backticks]", run.len())
+                } else {
+                    run.to_owned()
+                }
+            })
+            .collect::<String>();
+        // The block's own lines: the summary, two fences of at most ten backticks, the cut note.
+        let room = limit.saturating_sub(summary.len() + CUT.len() + 100);
+        if text.len() > room {
+            let end = text.floor_char_boundary(room);
+            text.truncate(end);
+            text = format!("{text}\n{CUT}");
         }
-        kept.push(line);
+        let longest = text
+            .backtick_runs()
+            .filter(|(_, is_ticks)| *is_ticks)
+            .map(|(run, _)| run.len())
+            .max()
+            .unwrap_or(0);
+        let fence = "`".repeat((longest + 1).max(3));
+        vec![
+            String::new(),
+            format!("<details><summary>{summary}</summary>"),
+            String::new(),
+            format!("{fence}text"),
+            text,
+            fence,
+            String::new(),
+            "</details>".to_owned(),
+        ]
     }
-    kept
+}
+
+/// A comment's lines before the built-in reviewer's output.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Body(Vec<String>);
+
+impl Body {
+    /// The lines that fit in `limit` bytes, and a note of how many didn't.
+    fn within(self, limit: usize) -> Vec<String> {
+        let mut used = CUT.len() + 40;
+        let total = self.0.len();
+        let mut kept = Vec::with_capacity(total);
+        for (index, line) in self.0.into_iter().enumerate() {
+            used += line.len() + 1;
+            if used > limit {
+                kept.extend([
+                    String::new(),
+                    format!("{CUT} {} more lines.", total - index),
+                ]);
+                return kept;
+            }
+            kept.push(line);
+        }
+        kept
+    }
 }
 
 #[cfg(test)]
@@ -621,17 +641,45 @@ mod tests {
             text.contains("**The review did not finish:** ` the reviewer changed the checkout")
         );
         assert!(text.contains("The `review` status is `error`"));
+        assert!(text.contains("\nProcedure: dev:review.\n"), "{text}");
+        assert!(
+            text.contains("\nConventions: `dev` at `cccccccccccc`."),
+            "{text}"
+        );
+
+        // Only what failed: the error behind it can hold Git's output and local paths.
+        let error = Unfinished::Checkout(CheckoutError::Unreadable(
+            "git status failed: fatal: /home/someone/checkout".into(),
+        ));
+        let text = fixture.comment(Outcome::Incomplete(&error));
+        assert!(text.contains("could not check the checkout"), "{text}");
+        assert!(!text.contains("someone"), "{text}");
     }
 
     #[test]
     fn native_output_cannot_close_its_fence() {
-        let lines = details("s", "a ```` b ``````````` c", 1000);
+        let lines = Details {
+            summary: "s",
+            text: "a ```` b ``````````` c",
+        }
+        .lines(1000);
         assert_eq!(lines[3], "`````text");
         assert_eq!(lines[4], "a ```` b [11 backticks] c");
         assert_eq!(lines[5], "`````");
-        let cut = details("s", &"é".repeat(200), 51 + 1 + CUT.len() + 100);
+        let cut = Details {
+            summary: "s",
+            text: &"é".repeat(200),
+        }
+        .lines(51 + 1 + CUT.len() + 100);
         assert!(cut[4].ends_with(CUT));
-        assert_eq!(details("s", "plain", 100)[3], "```text");
+        assert_eq!(
+            Details {
+                summary: "s",
+                text: "plain"
+            }
+            .lines(100)[3],
+            "```text"
+        );
     }
 
     #[test]

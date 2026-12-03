@@ -58,3 +58,6 @@ too_many_lines = "allow"
 unwrap_used = "deny"
 mod_module_files = "warn"
 module_name_repetitions = "warn"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nix = { version = "0.32", default-features = false, features = ["process"] }

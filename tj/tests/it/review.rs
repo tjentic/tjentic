@@ -207,16 +207,22 @@ impl Forge {
         self.write_pull();
     }
 
-    /// A plugin tree with `files`, as `--plugin` passes it.
+    /// A plugin tree with `files`, as `--plugin` passes it. `name` is the plugin's identity,
+    /// in the `tjentic` marketplace unless it names another.
     fn plugin(&self, name: &str, commit: char, files: &[(&str, &str)]) -> String {
-        let folder = self.path().join("plugins").join(name);
+        let identity = if name.contains('@') {
+            name.to_owned()
+        } else {
+            format!("{name}@tjentic")
+        };
+        let folder = self.path().join("plugins").join(name.replace('@', "-"));
         for (file, text) in files {
             let path = folder.join(file);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
         }
         format!(
-            "{name}={}={}",
+            "{identity}={}={}",
             commit.to_string().repeat(40),
             folder.display()
         )
@@ -577,21 +583,29 @@ fn a_procedure_the_repository_does_not_select_or_hold_is_refused_before_any_stat
 }
 
 #[test]
-fn two_selected_plugins_of_one_name_are_refused_before_pending() {
+fn a_plugin_of_another_marketplace_is_named_and_not_applied() {
     let forge = Forge::new();
-    let first = forge.plugin("dev", 'a', &[("skills/conventions/x/SKILL.md", "One.")]);
-    let second = forge.plugin("dev", 'b', &[("skills/conventions/x/SKILL.md", "One.")]);
-
-    let output = forge.review(&["--plugin", &first, "--plugin", &second]);
-
-    assert_eq!(code(&output), 2);
-    assert!(
-        stderr(&output).contains("selects two plugins named dev"),
-        "{}",
-        stderr(&output)
+    let ours = forge.plugin("dev", 'a', &[("skills/conventions/x/SKILL.md", "One.")]);
+    let theirs = forge.plugin(
+        "my_tool@team",
+        'b',
+        &[("skills/conventions/y/SKILL.md", "Two.")],
     );
-    assert_eq!(forge.statuses(), Vec::<Value>::new());
-    assert_eq!(forge.calls(), Vec::<Value>::new());
+
+    let output = forge.review(&["--plugin", &ours, "--plugin", &theirs]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let brief = forge.calls()[1]["stdin"].as_str().unwrap().to_owned();
+    assert!(brief.contains("One.") && !brief.contains("Two."), "{brief}");
+    let comment = &forge.comments()[0];
+    assert!(
+        comment.contains("Conventions: `dev` at `aaaaaaaaaaaa`."),
+        "{comment}"
+    );
+    assert!(
+        comment.contains("Not reviewed against, being from another marketplace: ` my_tool@team `."),
+        "{comment}"
+    );
 }
 
 #[test]

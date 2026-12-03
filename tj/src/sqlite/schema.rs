@@ -112,6 +112,7 @@ diesel::table! {
         wrapper_start_ticks -> Nullable<BigInt>,
         cutover -> Bool,
         branch -> Nullable<Text>,
+        client_started_at -> Nullable<Text>,
     }
 }
 

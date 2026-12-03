@@ -1,0 +1,475 @@
+use std::{
+    collections::BTreeMap,
+    fmt,
+    path::{Path, PathBuf},
+    thread,
+    time::{Duration, Instant},
+};
+
+use newtype_uuid::TypedUuid;
+use thiserror::Error;
+
+use super::{
+    Handle, Launch, LaunchState, Recovery, Session, Stop, Tab,
+    ports::{
+        Folder, Opening, ProcessTableError, Processes, RecordError, Records, Recreation, TabError,
+        Tabs, WorktreeError, Worktrees,
+    },
+};
+
+/// How long to wait for the tabs just opened to start their clients, and how often to look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Patience {
+    /// The longest to wait for every tab.
+    pub timeout: Duration,
+    /// The time between looks.
+    pub poll: Duration,
+}
+
+/// `tj recover` could not go on, so nothing more was opened.
+#[derive(Debug, Error)]
+pub enum ReopenError {
+    /// The terminal can't be driven.
+    #[error(transparent)]
+    Tab(#[from] TabError),
+    /// The recorded sessions could not be read.
+    #[error(transparent)]
+    Records(#[from] RecordError),
+    /// Whether a session still runs could not be told.
+    #[error(transparent)]
+    Processes(#[from] ProcessTableError),
+}
+
+/// What TJ saw of a tab that never picked its session up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Saw {
+    /// The tab opened, and no launch recorded the session in time.
+    NothingBound,
+    /// A launch recorded the session, but the client hadn't started in time.
+    BoundNotStarted,
+    /// A launch recorded the session and ended without its client having started.
+    NeverStarted,
+}
+
+impl fmt::Display for Saw {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NothingBound => "the tab opened, but no launch recorded the session in time",
+            Self::BoundNotStarted => {
+                "its launch recorded the session, but the client had not started in time"
+            }
+            Self::NeverStarted => "its launch recorded the session, but the client never started",
+        })
+    }
+}
+
+/// A session that was not reopened, and why.
+#[derive(Debug, Error)]
+pub enum NotOpened {
+    /// Its worktree is gone, and no branch was recorded to make it again from.
+    #[error("its worktree is gone, and no branch was recorded to recreate it from")]
+    NoBranch,
+    /// Its worktree is gone and could not be recreated.
+    #[error("its worktree is gone and cannot be recreated")]
+    Recreate(#[source] WorktreeError),
+    /// Git could not say what is in its folder.
+    #[error("cannot tell what its folder holds")]
+    Unreadable(#[source] WorktreeError),
+    /// Its folder under `.worktrees/` is no worktree of the repository now.
+    #[error("its folder is no worktree of this repository now")]
+    NotAWorktree,
+    /// Its worktree under `.worktrees/` holds a branch it never had there.
+    #[error("its worktree holds {}, not {}", .found.as_deref().unwrap_or("a detached HEAD"), .expected.join(" or "))]
+    OtherBranch {
+        /// The branch there now, or `None` for a detached `HEAD`.
+        found: Option<String>,
+        /// The branches the session had there.
+        expected: Vec<String>,
+    },
+    /// The terminal refused the tab.
+    #[error("Kitty could not open its tab")]
+    Tab(#[source] TabError),
+    /// The tab opened and the session was not picked up.
+    #[error("it was not picked up: {0}")]
+    NotPickedUp(Saw),
+}
+
+/// A branch that differs from the one a session's worktree held.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Switched {
+    /// The branch the session had there.
+    pub recorded: String,
+    /// The branch there now, or `None` for a detached `HEAD`.
+    pub now: Option<String>,
+}
+
+/// A session whose tab was opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Opened {
+    /// How its worktree was made again, when it had to be.
+    pub recreated: Option<Recreation>,
+    /// The branch its folder outside `.worktrees/` holds now, when it isn't the one recorded.
+    pub switched: Option<Switched>,
+}
+
+/// What became of one session `tj recover` chose.
+#[derive(Debug)]
+pub struct Outcome {
+    /// The session.
+    pub session: Handle,
+    /// The folder its tab starts in.
+    pub folder: PathBuf,
+    /// Why its tab counted as stopped while open.
+    pub stop: Stop,
+    /// Whether it was reopened.
+    pub result: Result<Opened, NotOpened>,
+}
+
+/// Sessions of another repository that the same form would reopen there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Elsewhere {
+    /// A checkout of that repository.
+    pub repository: PathBuf,
+    /// How many sessions.
+    pub sessions: usize,
+}
+
+/// A session whose launch runs, so it is not opened a second time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Running {
+    /// The session.
+    pub session: Handle,
+    /// The folder it runs in.
+    pub folder: PathBuf,
+}
+
+/// What `tj recover` did.
+#[derive(Debug)]
+pub struct Report {
+    /// The repository's sessions the form chose, oldest first.
+    pub outcomes: Vec<Outcome>,
+    /// The repository's sessions the form would have reopened, but which run already.
+    pub running: Vec<Running>,
+    /// The other repositories with sessions to reopen.
+    pub elsewhere: Vec<Elsewhere>,
+}
+
+/// A session the form reopens, with what its choice rests on.
+struct Candidate {
+    session: Session,
+    /// The launches that bound it, newest first.
+    launches: Vec<Launch>,
+    /// The branches TJ saw it check out in its worktree, newest first.
+    seen: Vec<String>,
+    stop: Stop,
+}
+
+impl Candidate {
+    /// The worktree the session ran in: its root, or its directory outside Git.
+    fn root(&self) -> &Path {
+        self.session
+            .worktree()
+            .unwrap_or_else(|| self.session.cwd())
+    }
+
+    /// Whether the worktree is one TJ places sessions in: a folder directly under `.worktrees/`.
+    fn is_placed(&self) -> bool {
+        self.root()
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|name| name == ".worktrees")
+    }
+
+    /// The branch its last launch recorded when it bound.
+    fn recorded_branch(&self) -> Option<&str> {
+        self.launches.iter().find_map(Launch::branch)
+    }
+
+    /// The branches the session had in its worktree: those TJ saw it check out, newest first, and
+    /// then the one its last launch recorded.
+    fn branches(&self) -> Vec<String> {
+        let mut branches = self.seen.clone();
+        branches.extend(self.recorded_branch().map(str::to_owned));
+        branches
+    }
+
+    /// The newest launch, which a new tab must replace.
+    fn latest(&self) -> Option<TypedUuid<Launch>> {
+        self.launches.first().map(Launch::id)
+    }
+
+    /// The tab that reopens the session, running `launcher`'s `recover --resume`.
+    fn opening(&self, launcher: &str) -> Opening {
+        let handle = self.session.id();
+        Opening {
+            folder: self.session.cwd().to_path_buf(),
+            title: self
+                .session
+                .title()
+                .map_or_else(|| handle.to_string(), |title| title.as_str().to_owned()),
+            session: handle,
+            command: [
+                launcher,
+                "recover",
+                "--resume",
+                &handle.native_id().to_string(),
+                "--pause-on-error",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+        }
+    }
+}
+
+/// What a form of `tj recover` chose.
+struct Chosen {
+    /// The repository's sessions to reopen.
+    candidates: Vec<Candidate>,
+    /// Its sessions that would be reopened, but run already.
+    running: Vec<Running>,
+    /// Other repositories' sessions, which are only named.
+    elsewhere: Vec<Elsewhere>,
+}
+
+/// A tab opened for a session, until its launch's client starts.
+struct Waiting {
+    outcome: usize,
+    session: Handle,
+    replaces: Option<TypedUuid<Launch>>,
+    /// Whether a new launch has recorded the session.
+    bound: bool,
+}
+
+/// Reopens the sessions a form of `tj recover` chooses, each in a tab of the terminal's window.
+pub struct Reopener<'a, R, W, T, P> {
+    records: &'a mut R,
+    worktrees: &'a W,
+    tabs: &'a T,
+    processes: &'a P,
+}
+
+impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes> Reopener<'a, R, W, T, P> {
+    /// Reopen from what `records` holds, checking folders with `worktrees`, opening tabs with
+    /// `tabs` and telling what still runs with `processes`.
+    pub fn new(records: &'a mut R, worktrees: &'a W, tabs: &'a T, processes: &'a P) -> Self {
+        Self {
+            records,
+            worktrees,
+            tabs,
+            processes,
+        }
+    }
+
+    /// Reopen every session of the repository that `form` chooses, all tabs at once, running
+    /// `launcher`'s `recover --resume`. A session is reopened once its launch records that the client
+    /// started, within `patience`. Nothing is opened, and no worktree recreated, unless the terminal's window can
+    /// be driven.
+    pub fn reopen(
+        &mut self,
+        form: Recovery,
+        launcher: &str,
+        patience: Patience,
+    ) -> Result<Report, ReopenError> {
+        let Chosen {
+            candidates,
+            running,
+            elsewhere,
+        } = self.choose(form)?;
+        if candidates.is_empty() {
+            return Ok(Report {
+                outcomes: Vec::new(),
+                running,
+                elsewhere,
+            });
+        }
+        self.tabs.check()?;
+        let mut outcomes = Vec::with_capacity(candidates.len());
+        let mut waiting = Vec::new();
+        for candidate in &candidates {
+            let result = self
+                .prepare(candidate)
+                .and_then(|opened| {
+                    self.tabs
+                        .open(&candidate.opening(launcher))
+                        .map(|()| opened)
+                        .map_err(NotOpened::Tab)
+                })
+                .inspect(|_| {
+                    waiting.push(Waiting {
+                        outcome: outcomes.len(),
+                        session: candidate.session.id(),
+                        replaces: candidate.latest(),
+                        bound: false,
+                    });
+                });
+            outcomes.push(Outcome {
+                session: candidate.session.id(),
+                folder: candidate.session.cwd().to_path_buf(),
+                stop: candidate.stop,
+                result,
+            });
+        }
+        self.await_starts(&mut outcomes, waiting, patience)?;
+        Ok(Report {
+            outcomes,
+            running,
+            elsewhere,
+        })
+    }
+
+    /// The repository's sessions `form` reopens, those it would reopen but which run, and the
+    /// sessions of other repositories it would reopen there.
+    fn choose(&mut self, form: Recovery) -> Result<Chosen, ReopenError> {
+        let mut candidates = Vec::new();
+        let mut running = Vec::new();
+        let mut elsewhere: BTreeMap<PathBuf, usize> = BTreeMap::new();
+        for session in self.records.sessions()? {
+            if !form.admits(&session) {
+                continue;
+            }
+            let launches = self.records.launches(session.id())?;
+            let here = self.worktrees.contains(session.cwd());
+            let stop = match session.tab(&launches, self.processes)? {
+                Some(Tab::Stopped(stop)) => stop,
+                Some(Tab::Open) if here => {
+                    running.push(Running {
+                        session: session.id(),
+                        folder: session.cwd().to_path_buf(),
+                    });
+                    continue;
+                }
+                _ => continue,
+            };
+            let mut candidate = Candidate {
+                session,
+                launches,
+                seen: Vec::new(),
+                stop,
+            };
+            if here {
+                candidate.seen = self
+                    .records
+                    .branches(candidate.session.id(), candidate.root())?;
+                candidates.push(candidate);
+            } else if let Some(repository) = self.worktrees.repository_of(candidate.root()) {
+                *elsewhere.entry(repository).or_default() += 1;
+            }
+        }
+        let elsewhere = elsewhere
+            .into_iter()
+            .map(|(repository, sessions)| Elsewhere {
+                repository,
+                sessions,
+            })
+            .collect();
+        Ok(Chosen {
+            candidates,
+            running,
+            elsewhere,
+        })
+    }
+
+    /// Check the session's worktree, and recreate it when it is gone, so it can be opened. A
+    /// session is never opened in a folder that isn't its own.
+    fn prepare(&mut self, candidate: &Candidate) -> Result<Opened, NotOpened> {
+        let root = candidate.root();
+        let branches = candidate.branches();
+        let found = self
+            .worktrees
+            .inspect(root)
+            .map_err(NotOpened::Unreadable)?;
+        let mut opened = Opened {
+            recreated: None,
+            switched: None,
+        };
+        match found {
+            Folder::Missing => {
+                opened.recreated = Some(self.recreate(root, &branches)?);
+            }
+            Folder::Other if candidate.is_placed() => return Err(NotOpened::NotAWorktree),
+            Folder::Other => {}
+            Folder::Worktree(held) => {
+                let holds_one_of_its = held.as_ref().is_some_and(|b| branches.contains(b));
+                if branches.is_empty() || holds_one_of_its {
+                    return Ok(opened);
+                }
+                if candidate.is_placed() {
+                    return Err(NotOpened::OtherBranch {
+                        found: held,
+                        expected: branches,
+                    });
+                }
+                // A folder outside `.worktrees/` is yours too, and switching branch there is
+                // normal: it opens as recorded, and the change is reported.
+                opened.switched = candidate.recorded_branch().map(|recorded| Switched {
+                    recorded: recorded.to_owned(),
+                    now: held,
+                });
+            }
+        }
+        Ok(opened)
+    }
+
+    /// Make the worktree at `root` again from the first of `branches` that exists.
+    fn recreate(&self, root: &Path, branches: &[String]) -> Result<Recreation, NotOpened> {
+        let mut last = None;
+        for branch in branches {
+            match self.worktrees.recreate(root, branch) {
+                Ok(recreation) => return Ok(recreation),
+                Err(error @ WorktreeError::NoBranch(_)) => last = Some(error),
+                Err(error) => return Err(NotOpened::Recreate(error)),
+            }
+        }
+        Err(last.map_or(NotOpened::NoBranch, NotOpened::Recreate))
+    }
+
+    /// Wait until each opened tab's launch has recorded that its client started, or `patience`
+    /// runs out, and record what happened to each. Binding is not enough: a launch that binds
+    /// and then fails, as Codex does when it already holds the session, is not a session picked
+    /// up.
+    fn await_starts(
+        &mut self,
+        outcomes: &mut [Outcome],
+        mut waiting: Vec<Waiting>,
+        patience: Patience,
+    ) -> Result<(), ReopenError> {
+        let deadline = Instant::now() + patience.timeout;
+        loop {
+            let mut pending = Vec::new();
+            for mut tab in waiting {
+                let launches = self.records.launches(tab.session)?;
+                match launches.first() {
+                    Some(launch) if Some(launch.id()) != tab.replaces => {
+                        if launch.client_started_at().is_some() {
+                            continue;
+                        }
+                        if matches!(launch.state(), LaunchState::Ended { .. }) {
+                            outcomes[tab.outcome].result =
+                                Err(NotOpened::NotPickedUp(Saw::NeverStarted));
+                            continue;
+                        }
+                        tab.bound = true;
+                        pending.push(tab);
+                    }
+                    _ => pending.push(tab),
+                }
+            }
+            waiting = pending;
+            if waiting.is_empty() {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                for tab in waiting {
+                    let saw = if tab.bound {
+                        Saw::BoundNotStarted
+                    } else {
+                        Saw::NothingBound
+                    };
+                    outcomes[tab.outcome].result = Err(NotOpened::NotPickedUp(saw));
+                }
+                return Ok(());
+            }
+            thread::sleep(patience.poll);
+        }
+    }
+}

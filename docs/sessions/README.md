@@ -18,7 +18,7 @@ To resume a **known session ID**, run `tj claude --resume SESSION_UUID` or `tj c
 
 ## Keep TJentic current
 
-Before a command that starts a session or writes plugin settings, `tj` compares the commit it was built from with the commit its branch names now, using `git ls-remote` at the URL it was installed from. The commands are `tj claude`, `tj codex`, `tj recover --resume`, `tj handoff` with a task, `--retry` or `--to`, `tj workflow` apart from `status`, and `tj plugins update` apart from `--dry-run`. Other commands never check.
+Before a command that starts a session or writes plugin settings, `tj` compares the commit it was built from with the commit its branch names now, using `git ls-remote` at the URL it was installed from. The commands are `tj claude`, `tj codex`, `tj recover --resume`, `tj recover --open`, `tj handoff` with a task, `--retry` or `--to`, `tj workflow` apart from `status`, and `tj plugins update` apart from `--dry-run`. Other commands never check.
 
 If the build is behind, `tj` copies the workflow database, has uv rebuild it from the branch, and replaces itself with the new build, which starts the session in the same terminal. A build takes about 30 seconds when only TJ's code changed and up to 3 minutes the first time. uv's build folders live under `~/.cache/tjentic` (`$XDG_CACHE_HOME/tjentic`), and clearing them costs one cold build. Press Ctrl-C to stop an update; nothing starts, and the next command tries again. A PR listener still running the old build hands over to the new one.
 
@@ -42,12 +42,13 @@ Use `tj recover` to list Claude Code and Codex conversations or search their tex
 
 ```sh
 tj recover
+tj recover --list
 tj recover "the phrase you remember"
 tj recover --all "the phrase you remember"
 tj recover --resume SESSION_UUID
 ```
 
-From a Git checkout, the default listing includes conversations from its registered worktrees and their subdirectories, but not from a repository nested inside them. Outside Git it uses the current directory. Use `--all` to search other projects, `--limit N` for more results, and `--json` for scripts. Each result shows its provider, session ID and recorded directory. `[directory missing]` marks a deleted worktree. `[interrupted]` marks a session whose TJ terminal stopped without exiting, for example when the computer shut down. A conversation linked to a tracker item shows that item.
+`tj recover --list` lists as plain `tj recover` does, and `--limit`, `--all` and `--json` list too: none of them reopens a session. From a Git checkout, the default listing includes conversations from its registered worktrees and their subdirectories, but not from a repository nested inside them. Outside Git it uses the current directory. Use `--all` to search other projects, `--limit N` for more results, and `--json` for scripts. Each result shows its provider, session ID and recorded directory. `[directory missing]` marks a deleted worktree. `[interrupted]` marks a session whose TJ terminal stopped without exiting, for example when the computer shut down. A conversation linked to a tracker item shows that item.
 
 Claude conversations are read from your Claude profile (`CLAUDE_CONFIG_DIR`, normally `~/.claude`). Codex conversations come from Codex's own history service for the current account, so archived sessions are not listed. [Codex thread listing and search](https://github.com/openai/codex/blob/3d86e43b075adeba2193ec5c22ac92f55afd82e6/codex-rs/app-server/README.md#local-history-by-account)
 
@@ -59,6 +60,26 @@ Claude conversations are read from your Claude profile (`CLAUDE_CONFIG_DIR`, nor
 - Codex reports an active writer. Close any terminal using the session and retry. Codex's app-server daemon can retain a thread after its last terminal closes. If that happens, finish other Codex work, run `codex app-server daemon stop`, then retry the same session ID. An ordinary reboot also releases the writer.
 
 TJ does not change your hosts' trust settings. Each host applies its own decision when the session opens: Claude Code 2.1.332 resumed without asking in a directory whose trust had been revoked, and Codex 0.172.0's own `codex resume` re-trusted the directory, with or without TJ.
+
+## Reopen what was open
+
+After a shutdown, a crash or a terminal that quit, run `tj recover --open` in any checkout of the repository, from inside a Kitty window.
+
+```sh
+tj recover --open
+```
+
+It reopens, all at once in new tabs of that window, every session of the repository whose last tab stopped while it was open: its terminal hung up, TJ's process was terminated, the client crashed, or the process is gone with nothing recorded. A tab you closed or quit, a session TJ ended, a subagent, a session whose work is finished or unknown, and a session already open stay as they are. The command lists the sessions it found already open, and names other repositories that have sessions to reopen.
+
+Each tab opens in the session's recorded folder and runs `tj recover --resume SESSION_UUID`, with the same state and client folders as the `tj recover --open` that opened it (`PATH`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `LOCALAPPDATA` and `APPDATA`). Before it opens any tab, `tj recover --open` runs the same update check as `tj recover --resume`, so no tab waits for a build. A session counts as reopened only once its launcher has recorded that the client started, after the standards check and, for Codex, after it took the session, and within 30 seconds. A launch that binds the session and then fails, as Codex does when it already holds the session, is reported as not opened with what TJ saw, and the command exits with an error. If a launch fails to start, its tab keeps the error on screen until you press a key.
+
+TJ checks each session's worktree first:
+
+- A worktree that is gone is made again at its recorded path from the branch the session had there: the local branch, otherwise the one remote branch of that name (`origin` first). TJ says so, and changes that were never committed are gone. It never moves an existing branch, and refuses a branch another worktree holds.
+- A folder under `.worktrees/` that is no worktree of the repository now, or holds a branch the session never had there, is reported and not opened. A session that created or switched to its own branch there reopens on it once TJ has seen it do so.
+- A folder elsewhere, such as the primary checkout, opens as recorded, and a changed branch is reported.
+
+Outside Kitty, or when `KITTY_WINDOW_ID` names a window Kitty doesn't list, it opens nothing and says what it found. tmux and Windows Terminal are not supported yet.
 
 Recovery was verified on Arch Linux with Codex 0.172.0 and Claude Code 2.1.332 from an installed wheel, after stopping every TJ, Claude and Codex process. Native recovery on Windows remains unverified; its automated tests run in CI.
 

@@ -18,13 +18,17 @@ use thiserror::Error;
 
 use super::{
     DateTimeExt, ReadError, SqliteConnectionExt, StorageError, Store,
-    schema::{launches, session_links, session_resumes, sessions, tracker_references},
+    schema::{
+        launches, session_branches, session_links, session_resumes, sessions, tracker_references,
+        worktrees,
+    },
     stored::Stored,
 };
 use crate::domain::{
     session::{
         self, AdoptError, Ending, Handle, Launch, LaunchEnded, Link, Resume, Role, Session,
-        TakeOverError, Wrapper, ports::Processes,
+        TakeOverError, Wrapper,
+        ports::{Processes, RecordError, Records},
     },
     tracker::Reference,
 };
@@ -96,6 +100,23 @@ pub enum EndError {
     /// The end could not be recorded.
     #[error("cannot record the launch's end")]
     Write(#[source] WriteError),
+}
+
+/// A launch's client could not be marked started.
+#[derive(Debug, Error)]
+pub enum StartError {
+    /// No launch has this id.
+    #[error("launch {0} is not recorded")]
+    Unknown(TypedUuid<Launch>),
+    /// The launch already ended.
+    #[error(transparent)]
+    Ended(#[from] LaunchEnded),
+    /// The recorded launch could not be read.
+    #[error("cannot read the recorded launch")]
+    Read(#[source] ReadError),
+    /// The mark could not be recorded.
+    #[error("cannot record that the client started")]
+    Write(#[source] StorageError),
 }
 
 /// A session could not be linked to a tracker item.
@@ -241,6 +262,41 @@ impl Tables<'_> {
         found.pop().map(Launch::try_from).transpose()
     }
 
+    /// The launches that bound a session, newest first.
+    fn launches_of(&mut self, handle: Handle) -> Result<Vec<Launch>, ReadError> {
+        let found: Vec<rows::Launch> = launches::table
+            .left_join(tracker_references::table)
+            .left_join(sessions::table)
+            .filter(sessions::host.eq(handle.host().as_str()))
+            .filter(sessions::native_id.eq(handle.native_id().to_string()))
+            .order_by((launches::created_at.desc(), launches::id.desc()))
+            .select(rows::Launch::as_select())
+            .load(self.0)?;
+        for row in &found {
+            row.check()?;
+        }
+        found.into_iter().map(Launch::try_from).collect()
+    }
+
+    /// The branches TJ saw a session check out in the checkout at `folder`, newest first.
+    fn branches_seen(&mut self, handle: Handle, folder: &Path) -> Result<Vec<String>, ReadError> {
+        let (host, native_id) = Some(handle).columns();
+        let Ok(folder) = folder.text() else {
+            return Ok(Vec::new());
+        };
+        Ok(session_branches::table
+            .inner_join(worktrees::table)
+            .filter(
+                session_branches::session
+                    .nullable()
+                    .eq(session_row(host, native_id)),
+            )
+            .filter(worktrees::path.eq(folder))
+            .order_by(session_branches::first_seen_at.desc())
+            .select(session_branches::branch)
+            .load(self.0)?)
+    }
+
     /// Record a session and its links, replacing its stored values.
     pub(super) fn save_session(&mut self, session: &Session) -> Result<(), WriteError> {
         self.write_session(session, true).map(|_| ())
@@ -345,6 +401,7 @@ impl Tables<'_> {
                 launches::end_reason.eq(state.lifecycle.end_reason),
                 launches::open.eq(state.open),
                 launches::branch.eq(launch.branch()),
+                launches::client_started_at.eq(launch.client_started_at().map(|t| t.stamp())),
             ))
             .execute(self.0)?;
         Ok(())
@@ -564,6 +621,28 @@ impl Store {
         )
     }
 
+    /// Record that a launch's client started, once its launcher's standards check and the client's
+    /// own start have passed. A second mark keeps the first.
+    pub fn start_client(
+        &mut self,
+        id: TypedUuid<Launch>,
+        now: DateTime<Utc>,
+    ) -> Result<Launch, StartError> {
+        self.connection.write(
+            |e| StartError::Write(StorageError::from(e)),
+            |tx| {
+                let mut tables = Tables(tx);
+                let mut launch = tables
+                    .launch(id)
+                    .map_err(StartError::Read)?
+                    .ok_or(StartError::Unknown(id))?;
+                launch.mark_client_started(now)?;
+                tables.save_launch(&launch).map_err(StartError::Write)?;
+                Ok(launch)
+            },
+        )
+    }
+
     /// Record how a launch's terminal finished, ending the session it still owns.
     pub fn end_launch(
         &mut self,
@@ -672,5 +751,38 @@ impl Store {
     /// One recorded launch.
     pub fn launch(&mut self, id: TypedUuid<Launch>) -> Result<Option<Launch>, ReadError> {
         Tables(&mut self.connection).launch(id)
+    }
+
+    /// The launches that bound a session, newest first.
+    pub fn launches_of(&mut self, handle: Handle) -> Result<Vec<Launch>, ReadError> {
+        self.connection
+            .read(ReadError::from, |tx| Tables(tx).launches_of(handle))
+    }
+
+    /// The branches TJ saw a session check out in the checkout at `folder`, newest first.
+    pub fn branches_seen(
+        &mut self,
+        handle: Handle,
+        folder: &Path,
+    ) -> Result<Vec<String>, ReadError> {
+        self.connection.read(ReadError::from, |tx| {
+            Tables(tx).branches_seen(handle, folder)
+        })
+    }
+}
+
+impl Records for Store {
+    fn sessions(&mut self) -> Result<Vec<Session>, RecordError> {
+        Store::sessions(self).map_err(|e| RecordError(Box::new(e)))
+    }
+
+    fn launches(&mut self, session: Handle) -> Result<Vec<Launch>, RecordError> {
+        self.launches_of(session)
+            .map_err(|e| RecordError(Box::new(e)))
+    }
+
+    fn branches(&mut self, session: Handle, folder: &Path) -> Result<Vec<String>, RecordError> {
+        self.branches_seen(session, folder)
+            .map_err(|e| RecordError(Box::new(e)))
     }
 }

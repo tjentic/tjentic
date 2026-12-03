@@ -1,40 +1,70 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use anyhow::{Result, bail};
 use chrono::DateTime;
 use clap::Args;
+use display_full_error::DisplayFullErrorExt;
 use easy_ext::ext;
 use serde::Serialize;
 use serde_json::json;
 use tj_listener::{
-    domain::session::{Handle, Session},
+    domain::session::{
+        Handle, Recovery, Session,
+        ports::Recreation,
+        service::{Outcome, Patience, Reopener, Report},
+    },
+    escape::StrExt as _,
     history::{Conversation, Query},
     processes::Table,
     sqlite::Store,
+    terminal::Kitty,
     workspace::Workspace,
+    worktree::repository::{DiscoverError, Repository},
 };
 use uuid::Uuid;
 
 use super::sessions::Profiles;
 
+/// The options that list conversations. None of them reopens a session.
+#[derive(Args)]
+struct Listing {
+    /// Search every project instead of the current one.
+    #[arg(long)]
+    all: bool,
+    /// Print structured results.
+    #[arg(long)]
+    json: bool,
+    /// List this project's conversations, which is also what the command does with no option
+    /// that reopens sessions.
+    #[arg(long, conflicts_with_all = ["open", "resolve"])]
+    list: bool,
+}
+
 #[derive(Args)]
 pub(crate) struct Recover {
     /// Text from the conversation.
     query: Option<String>,
-    /// Search every project instead of the current one.
-    #[arg(long)]
-    all: bool,
     #[arg(long, default_value_t = 20)]
     limit: usize,
-    /// Print structured results.
-    #[arg(long)]
-    json: bool,
+    #[command(flatten)]
+    listing: Listing,
     /// Print the saved conversation with this exact id as JSON.
-    #[arg(long, conflicts_with_all = ["query", "all", "json"])]
+    #[arg(long, conflicts_with_all = ["query", "all", "json", "open"])]
     resolve: Option<Uuid>,
+    /// Reopen every session of this repository whose tab stopped while open, as at a shutdown,
+    /// a crash or a terminal that quit, each in a tab of the current Kitty window.
+    #[arg(long, conflicts_with_all = ["query", "all", "json", "list"])]
+    open: bool,
+    /// The installed `tj`, which each reopened tab runs to resume its session.
+    #[arg(long, requires = "open", required_if_eq("open", "true"))]
+    launcher: Option<String>,
+    /// Seconds to wait for each reopened tab's client to start.
+    #[arg(long, requires = "open", default_value_t = 30, hide = true)]
+    start_timeout: u64,
     #[command(flatten)]
     profiles: Profiles,
 }
@@ -127,7 +157,128 @@ impl Candidate {
     }
 }
 
+/// How often to look for a reopened tab's launch.
+const POLL: Duration = Duration::from_millis(200);
+
+/// What `tj recover --open` prints about one session.
+#[ext(OutcomeExt)]
+impl Outcome {
+    /// The lines this outcome prints.
+    fn lines(&self) -> Vec<String> {
+        let who = format!("{}  {}", self.session, self.folder.display());
+        match &self.result {
+            Ok(opened) => {
+                let mut lines = Vec::new();
+                match &opened.recreated {
+                    Some(recreation) => {
+                        let from = match recreation {
+                            Recreation::Local(branch) => format!("the local branch {branch}"),
+                            Recreation::Remote(branch) => branch.clone(),
+                        };
+                        lines.push(format!("Recreated      {who}"));
+                        lines.push(format!(
+                            "               from {from}; changes not committed before it was deleted are gone"
+                        ));
+                    }
+                    None => lines.push(format!(
+                        "Reopened       {who}  stopped while open: {}",
+                        self.stop
+                    )),
+                }
+                if let Some(switched) = &opened.switched {
+                    lines.push(format!(
+                        "               its branch was {}; it holds {} now",
+                        switched.recorded,
+                        switched.now.as_deref().unwrap_or("a detached HEAD")
+                    ));
+                }
+                lines
+            }
+            Err(error) => vec![format!("Not opened     {who}  {}", error.to_string_full())],
+        }
+    }
+}
+
+/// What `tj recover --open` prints in all.
+#[ext(ReportExt)]
+impl Report {
+    /// What to print, and how many sessions were not opened.
+    fn lines(&self) -> (Vec<String>, usize) {
+        let mut lines: Vec<String> = self.outcomes.iter().flat_map(OutcomeExt::lines).collect();
+        for running in &self.running {
+            lines.push(format!(
+                "Already open   {}  {}",
+                running.session,
+                running.folder.display()
+            ));
+        }
+        if self.outcomes.is_empty() {
+            lines.push("No session of this repository stopped while open.".to_owned());
+        }
+        for other in &self.elsewhere {
+            lines.push(format!(
+                "{} {} in {} would also reopen: run `tj recover --open` there.",
+                other.sessions,
+                if other.sessions == 1 {
+                    "session"
+                } else {
+                    "sessions"
+                },
+                other.repository.display()
+            ));
+        }
+        let failed = self.outcomes.iter().filter(|o| o.result.is_err()).count();
+        (lines, failed)
+    }
+}
+
+/// `tj recover --open`: reopen the repository's sessions whose tab stopped while open.
+fn reopen(state: &Path, launcher: &str, wait: Duration, directory: &Path) -> Result<()> {
+    let repository = match Repository::discover(directory) {
+        Ok(repository) => repository,
+        Err(DiscoverError::Outside(_)) => bail!(
+            "{} is not in a Git repository; `tj recover` lists this project's conversations",
+            directory.display()
+        ),
+        Err(error) => return Err(error.into()),
+    };
+    let mut store = Store::open(state, &Table)?;
+    let kitty = Kitty::from_environment();
+    let patience = Patience {
+        timeout: wait,
+        poll: POLL,
+    };
+    let report = Reopener::new(&mut store, &repository, &kitty, &Table).reopen(
+        Recovery::Open,
+        launcher,
+        patience,
+    )?;
+    let (lines, failed) = report.lines();
+    for line in lines {
+        println!("{}", line.for_terminal());
+    }
+    if failed > 0 {
+        bail!(
+            "{failed} of {} sessions were not opened",
+            report.outcomes.len()
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn run(state: &Path, args: &Recover, directory: &Path) -> Result<()> {
+    if args.open {
+        let launcher = args
+            .launcher
+            .as_deref()
+            .expect("clap requires --launcher with --open");
+        return reopen(
+            state,
+            launcher,
+            Duration::from_secs(args.start_timeout),
+            directory,
+        );
+    }
     if let Some(id) = args.resolve {
         let conversation = args.profiles.resolve(id)?;
         println!("{}", json!(Candidate::new(&conversation, None, false)));
@@ -141,7 +292,7 @@ pub(crate) fn run(state: &Path, args: &Recover, directory: &Path) -> Result<()> 
         .query
         .as_deref()
         .and_then(|text| Query::parse(text).ok());
-    let scope = if args.all {
+    let scope = if args.listing.all {
         None
     } else {
         Some(Workspace::discover(directory)?)
@@ -195,7 +346,7 @@ pub(crate) fn run(state: &Path, args: &Recover, directory: &Path) -> Result<()> 
         };
         candidates.push(Candidate::new(conversation, session, interrupted));
     }
-    if args.json {
+    if args.listing.json {
         println!("{}", json!(candidates));
     } else if candidates.is_empty() {
         println!("No matching Claude or Codex sessions.");

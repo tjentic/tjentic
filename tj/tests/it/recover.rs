@@ -1,0 +1,839 @@
+//! `tj-listener recover --open`, against real SQLite, Git and processes and a stand-in `kitten`.
+
+#![cfg(unix)]
+
+use std::{
+    collections::BTreeSet,
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+    time::{Duration, Instant},
+};
+
+use diesel::{RunQueryDsl, sql_query, sql_types::Text};
+
+use super::sessions::Bench;
+
+const KITTEN: &str = include_str!("fixtures/kitten.sh");
+const LAUNCHER: &str = "/installed/bin/tj";
+
+/// How a session's last launch stands when `tj recover --open` runs.
+#[derive(Clone, Copy)]
+enum Launch {
+    /// Ended as its launcher recorded.
+    Ended(&'static str),
+    /// Never ended, and its process is gone: lost.
+    Lost,
+    /// Still running.
+    Running,
+}
+
+/// A repository with sessions recorded in it, and a stand-in `kitten` that records the tabs
+/// `tj recover --open` asks for.
+struct Rig {
+    bench: Bench,
+    repo: PathBuf,
+    kitten: PathBuf,
+    sessions: u32,
+    /// Seconds `tj recover` waits for a reopened tab's client to start.
+    timeout: u32,
+}
+
+/// `git` in `directory`, which must succeed.
+fn git(directory: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+        ])
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "init.defaultBranch=main",
+        ])
+        .args(args)
+        .current_dir(directory)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+/// A repository at `path` with one commit.
+fn init(path: &Path) -> PathBuf {
+    fs::create_dir_all(path).unwrap();
+    git(path, &["init", "--quiet"]);
+    git(path, &["commit", "--quiet", "--allow-empty", "-m", "start"]);
+    path.canonicalize().unwrap()
+}
+
+impl Rig {
+    fn new() -> Self {
+        let bench = Bench::new();
+        let repo = init(&bench.path("repo"));
+        let kitten = bench.path("bin");
+        fs::create_dir_all(&kitten).unwrap();
+        let script = kitten.join("kitten");
+        fs::write(&script, KITTEN).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        Self {
+            bench,
+            repo,
+            kitten,
+            sessions: 0,
+            timeout: 10,
+        }
+    }
+
+    /// A worktree of the repository at `.worktrees/<name>` on a new branch of that name.
+    fn worktree(&self, name: &str) -> PathBuf {
+        let folder = self.repo.join(".worktrees").join(name);
+        git(
+            &self.repo,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                name,
+                folder.to_str().unwrap(),
+            ],
+        );
+        folder.canonicalize().unwrap()
+    }
+
+    /// Record a session that ran in `folder`, with `parent` as the session that started it, and
+    /// leave its launch as `launch` says. Returns the session's native ID.
+    fn session(&mut self, folder: &Path, launch: Launch, parent: Option<&str>) -> String {
+        self.sessions += 1;
+        let id = format!("019a0000-0000-7000-8000-{:012}", self.sessions);
+        let launch_id = format!("019a0000-0000-7000-8000-{:012}", 1000 + self.sessions);
+        self.bench.transcript(&id, folder, "Work on the widget");
+        let wrapper = self.bench.process();
+        let wrapper_text = wrapper.to_string();
+        let mut open = vec![
+            "sessions",
+            "open",
+            "--launch-id",
+            &launch_id,
+            "--host",
+            "claude",
+            "--wrapper-pid",
+            &wrapper_text,
+            "--session",
+            &id,
+        ];
+        let parent = parent.map(|parent| format!("claude:{parent}"));
+        if let Some(parent) = &parent {
+            open.extend(["--parent", parent]);
+        }
+        let profiles = self.bench.profiles();
+        open.extend(profiles.iter().map(String::as_str));
+        self.bench.ok(&open);
+        match launch {
+            Launch::Ended(reason) => {
+                self.bench.ok(&[
+                    "sessions",
+                    "end",
+                    "--launch-id",
+                    &launch_id,
+                    "--reason",
+                    reason,
+                ]);
+            }
+            Launch::Lost => self.bench.stop(wrapper),
+            Launch::Running => {}
+        }
+        id
+    }
+
+    /// A new worktree `.worktrees/<name>`, and a session recorded in it as `session` records one.
+    fn in_worktree(
+        &mut self,
+        name: &str,
+        launch: Launch,
+        parent: Option<&str>,
+    ) -> (PathBuf, String) {
+        let folder = self.worktree(name);
+        let session = self.session(&folder, launch, parent);
+        (folder, session)
+    }
+
+    /// Set what is recorded of a session's work, as the work module will.
+    fn work(&self, session: &str, work: &str) {
+        let outcome = if work == "finished" {
+            ", outcome='declared', declarer='you', summary='done', finished_at='2026-12-03T00:00:00Z'"
+        } else {
+            ""
+        };
+        sql_query(format!(
+            "UPDATE sessions SET work='{work}'{outcome} WHERE native_id=?"
+        ))
+        .bind::<Text, _>(session)
+        .execute(&mut self.bench.db())
+        .unwrap();
+    }
+
+    /// `tj-listener recover --open` in `directory`, as it runs in a Kitty window 7 that Kitty lists
+    /// unless `lists` says otherwise, with scratch state and client folders.
+    fn recover_in(&self, directory: &Path, lists: &str, extra: &[(&str, &str)]) -> Output {
+        let timeout = self.timeout.to_string();
+        let options = [
+            "--open",
+            "--launcher",
+            LAUNCHER,
+            "--start-timeout",
+            &timeout,
+        ];
+        self.run_in(directory, lists, &options, extra)
+    }
+
+    /// `tj-listener recover` with `options` in `directory`, as it runs in a Kitty window 7 that
+    /// Kitty lists unless `lists` says otherwise, with scratch state and client folders.
+    fn run_in(
+        &self,
+        directory: &Path,
+        lists: &str,
+        options: &[&str],
+        extra: &[(&str, &str)],
+    ) -> Output {
+        let bench = &self.bench;
+        let scratch = |name: &str| {
+            let folder = bench.path(name);
+            fs::create_dir_all(&folder).unwrap();
+            folder
+        };
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tj-listener"));
+        command
+            .arg("--state")
+            .arg(bench.state())
+            .arg("recover")
+            .args(options)
+            .args(bench.profiles())
+            .current_dir(directory)
+            .env_remove("LOCALAPPDATA")
+            .env_remove("APPDATA")
+            .env_remove("XDG_CONFIG_HOME")
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    self.kitten.display(),
+                    std::env::var("PATH").unwrap()
+                ),
+            )
+            .env("XDG_STATE_HOME", scratch("scratch-state"))
+            .env("CLAUDE_CONFIG_DIR", scratch("scratch-claude"))
+            .env("CODEX_HOME", scratch("scratch-codex"))
+            .env("KITTY_LISTEN_ON", "unix:/nowhere/kitty.sock")
+            .env("KITTY_WINDOW_ID", "7")
+            .env("FAKE_KITTEN_DIR", &self.kitten)
+            .env("FAKE_KITTEN_WINDOWS", lists)
+            .env("FAKE_KITTEN_BIND", "1")
+            .env("FAKE_KITTEN_START", "1")
+            .env("FAKE_TJ_LISTENER", env!("CARGO_BIN_EXE_tj-listener"))
+            .env("FAKE_TJ_STATE", bench.state())
+            .env("FAKE_CLAUDE_PROFILE", bench.path("claude"));
+        for (name, value) in extra {
+            command.env(name, value);
+        }
+        command.output().unwrap()
+    }
+
+    fn recover(&self) -> Output {
+        self.recover_in(&self.repo, r#"{"id":7}"#, &[])
+    }
+
+    /// Every `kitten` call so far, each as its arguments.
+    fn calls(&self) -> Vec<Vec<String>> {
+        let Ok(text) = fs::read_to_string(self.kitten.join("calls")) else {
+            return Vec::new();
+        };
+        let mut calls: Vec<Vec<String>> = Vec::new();
+        for line in text.lines() {
+            if line == "CALL" {
+                calls.push(Vec::new());
+            } else {
+                calls.last_mut().unwrap().push(line.to_owned());
+            }
+        }
+        calls
+    }
+
+    /// The tabs opened, each as its `launch` arguments.
+    fn tabs(&self) -> Vec<Vec<String>> {
+        self.calls()
+            .into_iter()
+            .filter(|call| call.get(3).is_some_and(|command| command == "launch"))
+            .collect()
+    }
+
+    /// The native IDs of the sessions whose tabs were opened.
+    fn opened(&self) -> BTreeSet<String> {
+        self.tabs()
+            .iter()
+            .map(|tab| {
+                value(tab, "--var")
+                    .trim_start_matches("tj_session=claude:")
+                    .to_owned()
+            })
+            .collect()
+    }
+}
+
+/// The argument after `flag`.
+fn value<'a>(call: &'a [String], flag: &str) -> &'a str {
+    let at = call.iter().position(|argument| argument == flag).unwrap();
+    &call[at + 1]
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn succeeded(output: &Output) -> String {
+    assert!(output.status.success(), "{}", stderr(output));
+    stdout(output)
+}
+
+/// What a command printed when it opened every tab it could and reported the rest.
+fn reported(output: &Output) -> String {
+    assert!(!output.status.success(), "{}", stdout(output));
+    stdout(output)
+}
+
+fn set(ids: &[&String]) -> BTreeSet<String> {
+    ids.iter().map(|id| (*id).clone()).collect()
+}
+
+#[test]
+fn open_reopens_exactly_the_sessions_whose_tab_stopped_while_open() {
+    let mut rig = Rig::new();
+    let (hung_up_in, hung_up) = rig.in_worktree("hung-up", Launch::Ended("hangup"), None);
+    let primary = rig.repo.clone();
+    let terminated_in_primary = rig.session(&primary, Launch::Ended("terminated"), None);
+    let (_, quit) = rig.in_worktree("quit", Launch::Ended("quit"), None);
+    let (_, closed_tab) = rig.in_worktree("closed", Launch::Ended("tab-closed"), None);
+    let (_, finished_by_tj) = rig.in_worktree("finished", Launch::Ended("finished"), None);
+    let (_, running) = rig.in_worktree("running", Launch::Running, None);
+    let (_, subagent) = rig.in_worktree("subagent", Launch::Ended("hangup"), Some(&hung_up));
+    let (_, finished_work) = rig.in_worktree("done", Launch::Ended("hangup"), None);
+    let (_, unknown_work) = rig.in_worktree("unknown", Launch::Ended("crashed"), None);
+    let (lost_in, lost) = rig.in_worktree("lost", Launch::Lost, None);
+    let (_, before_endings) = rig.in_worktree("old", Launch::Ended("closed"), None);
+    rig.work(&finished_work, "finished");
+    rig.work(&unknown_work, "unknown");
+    // Another repository's stopped sessions are named, never opened.
+    let other = init(&rig.bench.path("other"));
+    let elsewhere = rig.session(&other, Launch::Ended("hangup"), None);
+
+    let printed = succeeded(&rig.recover());
+
+    assert_eq!(
+        rig.opened(),
+        set(&[&hung_up, &terminated_in_primary, &lost]),
+        "{printed}"
+    );
+    for stays in [
+        &quit,
+        &closed_tab,
+        &finished_by_tj,
+        &subagent,
+        &finished_work,
+        &unknown_work,
+        &before_endings,
+        &elsewhere,
+    ] {
+        assert!(!rig.opened().contains(stays.as_str()), "{stays}: {printed}");
+    }
+    assert_eq!(printed.matches("Reopened ").count(), 3, "{printed}");
+    assert!(printed.contains("its terminal hung up"), "{printed}");
+    assert!(printed.contains("it was terminated"), "{printed}");
+    assert!(printed.contains("its process is gone"), "{printed}");
+    assert!(
+        printed.contains(&format!("Already open   claude:{running}")),
+        "{printed}"
+    );
+    assert!(
+        printed.contains(&format!(
+            "1 session in {} would also reopen",
+            other.display()
+        )),
+        "{printed}"
+    );
+    // Each tab is opened in the recorded folder of its session, with Kitty's window and no hold.
+    let tabs = rig.tabs();
+    assert_eq!(tabs.len(), 3);
+    for tab in &tabs {
+        let session = value(tab, "--var").trim_start_matches("tj_session=claude:");
+        let folder = if session == hung_up {
+            &hung_up_in
+        } else if session == terminated_in_primary {
+            &primary
+        } else {
+            &lost_in
+        };
+        assert_eq!(value(tab, "--cwd"), folder.to_str().unwrap());
+        assert_eq!(value(tab, "--match"), "window_id:7");
+        assert_eq!(
+            &tab[..5],
+            [
+                "@",
+                "--to",
+                "unix:/nowhere/kitty.sock",
+                "launch",
+                "--type=tab"
+            ]
+        );
+        assert!(tab.contains(&"--keep-focus".to_owned()));
+        assert!(!tab.contains(&"--hold".to_owned()));
+        let command = &tab[tab.iter().position(|argument| argument == "--").unwrap() + 1..];
+        assert_eq!(
+            command,
+            [LAUNCHER, "recover", "--resume", session, "--pause-on-error"]
+        );
+    }
+    // Every reopened session is picked up: its launch is recorded.
+    for session in [&hung_up, &terminated_in_primary, &lost] {
+        assert_eq!(
+            rig.bench.count(&format!(
+                "SELECT count(*) FROM launches l JOIN sessions s ON l.session = s.id \
+                 WHERE s.native_id = '{session}'"
+            )),
+            2
+        );
+    }
+}
+
+#[test]
+fn a_reopened_tab_forwards_the_scratch_state_it_was_opened_with() {
+    let mut rig = Rig::new();
+    let a = rig.worktree("a");
+    rig.session(&a, Launch::Ended("hangup"), None);
+    succeeded(&rig.recover());
+    let tab = &rig.tabs()[0];
+    let forwarded: BTreeSet<&str> = tab
+        .iter()
+        .enumerate()
+        .filter(|(_, argument)| *argument == "--env")
+        .map(|(at, _)| tab[at + 1].as_str())
+        .collect();
+    let scratch = |name: &str| rig.bench.path(name).display().to_string();
+    for (variable, folder) in [
+        ("XDG_STATE_HOME", "scratch-state"),
+        ("CLAUDE_CONFIG_DIR", "scratch-claude"),
+        ("CODEX_HOME", "scratch-codex"),
+    ] {
+        assert!(
+            forwarded.contains(format!("{variable}={}", scratch(folder)).as_str()),
+            "{forwarded:?}"
+        );
+    }
+    assert!(forwarded.iter().any(|entry| entry.starts_with("PATH=")));
+    // Variables the recovering TJ doesn't have are not made up.
+    for unset in ["LOCALAPPDATA", "APPDATA", "XDG_CONFIG_HOME"] {
+        assert!(
+            !forwarded.iter().any(|entry| entry.starts_with(unset)),
+            "{forwarded:?}"
+        );
+    }
+}
+
+#[test]
+fn a_session_that_checked_out_its_own_branch_reopens_on_it() {
+    let mut rig = Rig::new();
+    let folder = rig.worktree("topic");
+    let session = rig.session(&folder, Launch::Ended("hangup"), None);
+    git(&folder, &["switch", "--quiet", "-c", "own-branch"]);
+    // TJ has not seen the new branch: the folder holds a branch the session never had.
+    let refused = reported(&rig.recover());
+    assert_eq!(rig.opened(), BTreeSet::new());
+    assert!(refused.contains("holds own-branch, not topic"), "{refused}");
+    // Seen checking it out, it reopens there.
+    sql_query(
+        "INSERT INTO worktrees(path, git_dir, git_dir_created_at, branch, seen_at) \
+         VALUES (?, '/git/dir', '2026-12-03T00:00:00Z', 'own-branch', '2026-12-03T00:00:00Z')",
+    )
+    .bind::<Text, _>(folder.to_str().unwrap())
+    .execute(&mut rig.bench.db())
+    .unwrap();
+    sql_query(
+        "INSERT INTO session_branches(session, checkout, branch, first_seen_at) \
+         SELECT s.id, w.id, 'own-branch', '2026-12-03T00:00:00Z' FROM sessions s, worktrees w \
+         WHERE s.native_id = ?",
+    )
+    .bind::<Text, _>(&session)
+    .execute(&mut rig.bench.db())
+    .unwrap();
+    let printed = succeeded(&rig.recover());
+    assert_eq!(rig.opened(), set(&[&session]), "{printed}");
+}
+
+#[test]
+fn a_missing_worktree_is_recreated_from_its_branch_and_never_opened_elsewhere() {
+    let mut rig = Rig::new();
+    let local = rig.worktree("local");
+    git(
+        &local,
+        &["commit", "--quiet", "--allow-empty", "-m", "work"],
+    );
+    let tip = git(&rig.repo, &["rev-parse", "local"]);
+    let on_local = rig.session(&local, Launch::Ended("hangup"), None);
+    let lost = rig.worktree("lost");
+    let on_lost = rig.session(&lost, Launch::Ended("hangup"), None);
+    fs::remove_dir_all(&local).unwrap();
+    fs::remove_dir_all(&lost).unwrap();
+    // Git still lists both folders. The branch is deleted behind its back.
+    git(&rig.repo, &["update-ref", "-d", "refs/heads/lost"]);
+
+    let printed = reported(&rig.recover());
+
+    // The one with a branch is recreated there and opened; the one without is reported.
+    assert_eq!(rig.opened(), set(&[&on_local]), "{printed}");
+    assert_eq!(git(&local, &["branch", "--show-current"]), "local");
+    assert_eq!(git(&rig.repo, &["rev-parse", "local"]), tip);
+    assert!(printed.contains("Recreated"), "{printed}");
+    assert!(printed.contains("from the local branch local"), "{printed}");
+    assert!(!lost.exists());
+    assert!(
+        printed.contains(&format!("Not opened     claude:{on_lost}")),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("neither the local nor a remote branch `lost` exists"),
+        "{printed}"
+    );
+}
+
+#[test]
+fn a_missing_worktree_in_an_old_sibling_folder_comes_back_at_its_path_from_the_remote() {
+    let mut rig = Rig::new();
+    let clone = rig.bench.path("clone");
+    git(&rig.repo, &["branch", "fix/42"]);
+    git(
+        rig.bench.root.path(),
+        &[
+            "clone",
+            "--quiet",
+            rig.repo.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    let clone = clone.canonicalize().unwrap();
+    // The folder is beside the checkout, not under `.worktrees/`.
+    let sibling = rig.bench.path("clone.worktrees/fix-42");
+    git(
+        &clone,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "--track",
+            "-b",
+            "fix/42",
+            sibling.to_str().unwrap(),
+            "origin/fix/42",
+        ],
+    );
+    let sibling = sibling.canonicalize().unwrap();
+    let session = rig.session(&sibling, Launch::Ended("terminated"), None);
+    fs::remove_dir_all(&sibling).unwrap();
+    // Git has forgotten the folder, and only the remote still has the branch.
+    git(&clone, &["worktree", "prune"]);
+    git(&clone, &["branch", "--quiet", "-D", "fix/42"]);
+
+    let printed = succeeded(&rig.recover_in(&clone, r#"{"id":7}"#, &[]));
+
+    assert_eq!(rig.opened(), set(&[&session]), "{printed}");
+    assert!(printed.contains("from origin/fix/42"), "{printed}");
+    assert_eq!(git(&sibling, &["branch", "--show-current"]), "fix/42");
+    assert_eq!(git(&clone, &["worktree", "list"]).lines().count(), 2);
+}
+
+#[test]
+fn a_folder_that_is_not_the_sessions_is_reported_and_nothing_is_opened_there() {
+    let mut rig = Rig::new();
+    let other_branch = rig.worktree("topic");
+    let replaced = rig.worktree("replaced");
+    let first = rig.session(&other_branch, Launch::Ended("hangup"), None);
+    let second = rig.session(&replaced, Launch::Ended("hangup"), None);
+    git(&other_branch, &["switch", "--quiet", "-c", "elsewhere"]);
+    git(
+        &rig.repo,
+        &["worktree", "remove", "--force", replaced.to_str().unwrap()],
+    );
+    fs::create_dir_all(&replaced).unwrap();
+
+    let printed = reported(&rig.recover());
+
+    assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
+    assert!(printed.contains(&format!("Not opened     claude:{first}")));
+    assert!(printed.contains("holds elsewhere, not topic"), "{printed}");
+    assert!(printed.contains(&format!("Not opened     claude:{second}")));
+    assert!(
+        printed.contains("no worktree of this repository now"),
+        "{printed}"
+    );
+    assert!(!rig.repo.join(".worktrees/replaced/.git").exists());
+}
+
+#[test]
+fn a_primary_checkout_that_switched_branch_opens_as_recorded_and_says_so() {
+    let mut rig = Rig::new();
+    let repo = rig.repo.clone();
+    let session = rig.session(&repo, Launch::Ended("hangup"), None);
+    git(&repo, &["switch", "--quiet", "-c", "later"]);
+    let printed = succeeded(&rig.recover());
+    assert_eq!(rig.opened(), set(&[&session]), "{printed}");
+    assert!(
+        printed.contains("its branch was main; it holds later now"),
+        "{printed}"
+    );
+}
+
+#[test]
+fn two_sessions_recorded_in_one_worktree_both_reopen_there() {
+    let mut rig = Rig::new();
+    let folder = rig.worktree("shared");
+    let first = rig.session(&folder, Launch::Ended("hangup"), None);
+    let second = rig.session(&folder, Launch::Lost, None);
+    let printed = succeeded(&rig.recover());
+    assert_eq!(rig.opened(), set(&[&first, &second]), "{printed}");
+    for tab in rig.tabs() {
+        assert_eq!(value(&tab, "--cwd"), folder.to_str().unwrap());
+    }
+}
+
+#[test]
+fn a_session_whose_last_launch_never_started_is_decided_by_the_one_before() {
+    let mut rig = Rig::new();
+    let folder = rig.worktree("topic");
+    let session = rig.session(&folder, Launch::Ended("hangup"), None);
+    // A reopened tab whose client never started ends `not-started`: the hangup still decides.
+    let wrapper = rig.bench.process().to_string();
+    let profiles = rig.bench.profiles();
+    let mut open = vec![
+        "sessions",
+        "open",
+        "--launch-id",
+        "019a0000-0000-7000-8000-000000009999",
+        "--host",
+        "claude",
+        "--wrapper-pid",
+        &wrapper,
+        "--session",
+        &session,
+    ];
+    open.extend(profiles.iter().map(String::as_str));
+    rig.bench.ok(&open);
+    rig.bench.ok(&[
+        "sessions",
+        "end",
+        "--launch-id",
+        "019a0000-0000-7000-8000-000000009999",
+        "--reason",
+        "not-started",
+    ]);
+    let printed = succeeded(&rig.recover());
+    assert_eq!(rig.opened(), set(&[&session]), "{printed}");
+}
+
+#[test]
+fn a_tab_that_never_binds_its_session_is_reported_with_what_tj_saw() {
+    let mut rig = Rig::new();
+    let (a, b) = (rig.worktree("a"), rig.worktree("b"));
+    let never = rig.session(&a, Launch::Ended("hangup"), None);
+    let also = rig.session(&b, Launch::Ended("hangup"), None);
+    // The tabs open, but no launcher records a launch.
+    rig.timeout = 1;
+    let output = rig.recover_in(&rig.repo, r#"{"id":7}"#, &[("FAKE_KITTEN_BIND", "")]);
+    let printed = stdout(&output);
+    assert!(!output.status.success(), "{printed}");
+    assert!(
+        printed.contains(&format!("Not opened     claude:{never}")),
+        "{printed}"
+    );
+    assert!(
+        printed.contains(&format!("Not opened     claude:{also}")),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("no launch recorded the session in time"),
+        "{printed}"
+    );
+    assert!(
+        stderr(&output).contains("2 of 2 sessions were not opened"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!printed.contains("Reopened "), "{printed}");
+}
+
+#[test]
+fn a_launch_whose_client_never_started_is_not_reported_reopened() {
+    let mut rig = Rig::new();
+    let (_, bound_only) = rig.in_worktree("bound-only", Launch::Ended("hangup"), None);
+    // The launch binds the session and then ends, as one does when its client refuses to start.
+    let output = rig.recover_in(
+        &rig.repo,
+        r#"{"id":7}"#,
+        &[
+            ("FAKE_KITTEN_START", ""),
+            ("FAKE_KITTEN_END", "not-started"),
+        ],
+    );
+    let printed = reported(&output);
+    assert!(
+        printed.contains(&format!("Not opened     claude:{bound_only}")),
+        "{printed}"
+    );
+    assert!(printed.contains("the client never started"), "{printed}");
+    assert!(!printed.contains("Reopened "), "{printed}");
+}
+
+#[test]
+fn a_launch_that_binds_but_never_starts_its_client_is_reported_after_the_wait() {
+    let mut rig = Rig::new();
+    let (_, started) = rig.in_worktree("started", Launch::Ended("hangup"), None);
+    rig.timeout = 1;
+    let output = rig.recover_in(&rig.repo, r#"{"id":7}"#, &[("FAKE_KITTEN_START", "")]);
+    let printed = reported(&output);
+    assert!(
+        printed.contains(&format!("Not opened     claude:{started}")),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("the client had not started in time"),
+        "{printed}"
+    );
+}
+
+#[test]
+fn nothing_opens_unless_kitty_lists_the_window_and_the_refusal_says_what_it_found() {
+    let mut rig = Rig::new();
+    let a = rig.worktree("a");
+    rig.session(&a, Launch::Ended("hangup"), None);
+    // A window Kitty doesn't list.
+    let output = rig.recover_in(&rig.repo, r#"{"id":3}"#, &[]);
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("Kitty lists no window 7"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(rig.opened(), BTreeSet::new());
+    // Outside Kitty, and a window that isn't a number.
+    for (variable, value, said) in [
+        ("KITTY_LISTEN_ON", "", "KITTY_LISTEN_ON is not set"),
+        (
+            "KITTY_WINDOW_ID",
+            "seven",
+            "KITTY_WINDOW_ID is `seven`, not a window number",
+        ),
+    ] {
+        let output = rig.recover_in(&rig.repo, r#"{"id":7}"#, &[(variable, value)]);
+        assert!(!output.status.success());
+        assert!(stderr(&output).contains(said), "{}", stderr(&output));
+    }
+    assert_eq!(rig.opened(), BTreeSet::new());
+    // With nothing to reopen there is nothing to refuse.
+    let quiet = Rig::new();
+    let output = quiet.recover_in(&quiet.repo, r#"{"id":3}"#, &[("KITTY_LISTEN_ON", "")]);
+    assert!(stdout(&output).contains("No session of this repository stopped while open"));
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
+fn outside_a_repository_it_refuses_and_points_at_the_listing() {
+    let rig = Rig::new();
+    let plain = rig.bench.path("plain");
+    fs::create_dir_all(&plain).unwrap();
+    let output = rig.recover_in(&plain, r#"{"id":7}"#, &[]);
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("is not in a Git repository"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(
+        stderr(&output).contains("tj recover"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn any_checkout_of_the_repository_finds_its_sessions() {
+    let mut rig = Rig::new();
+    let (a, b) = (rig.worktree("a"), rig.worktree("b"));
+    let session = rig.session(&a, Launch::Ended("hangup"), None);
+    let printed = succeeded(&rig.recover_in(&b, r#"{"id":7}"#, &[]));
+    assert_eq!(rig.opened(), set(&[&session]), "{printed}");
+}
+
+#[test]
+fn five_sessions_reopen_in_about_the_time_of_one() {
+    let mut rig = Rig::new();
+    for name in ["one", "two", "three", "four", "five"] {
+        let folder = rig.worktree(name);
+        rig.session(&folder, Launch::Ended("hangup"), None);
+    }
+    let started = Instant::now();
+    // Each launcher takes two seconds to start, as a client does.
+    let printed =
+        succeeded(&rig.recover_in(&rig.repo, r#"{"id":7}"#, &[("FAKE_KITTEN_DELAY", "2")]));
+    let took = started.elapsed();
+    assert_eq!(printed.matches("Reopened ").count(), 5, "{printed}");
+    assert!(took >= Duration::from_secs(2), "{took:?}");
+    assert!(
+        took < Duration::from_secs(8),
+        "five sequential starts take 10 seconds: {took:?}"
+    );
+}
+
+#[test]
+fn listing_options_still_list_and_reopen_nothing() {
+    let mut rig = Rig::new();
+    let (_, stopped) = rig.in_worktree("stopped", Launch::Ended("hangup"), None);
+    for options in [
+        &["--list"][..],
+        &["--limit", "5"],
+        &["--all", "--json"],
+        &[],
+    ] {
+        let output = rig.run_in(&rig.repo, r#"{"id":7}"#, options, &[]);
+        let printed = succeeded(&output);
+        assert!(printed.contains(&stopped), "{options:?}: {printed}");
+        assert!(!printed.contains("Reopened"), "{options:?}: {printed}");
+    }
+    assert_eq!(rig.calls().len(), 0);
+}
+
+#[test]
+fn open_cannot_be_combined_with_listing_options() {
+    let rig = Rig::new();
+    let output = rig.run_in(
+        &rig.repo,
+        r#"{"id":7}"#,
+        &["--open", "--launcher", LAUNCHER, "--list"],
+        &[],
+    );
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("cannot be used with"),
+        "{}",
+        stderr(&output)
+    );
+}

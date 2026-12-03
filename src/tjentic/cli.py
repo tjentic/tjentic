@@ -17,9 +17,10 @@ from tjentic.errors import TjenticError
 from tjentic.git_environment import forget_git_location
 from tjentic.hosts.host import Host
 from tjentic.hosts.terminal import NATIVE
-from tjentic.listener import listener_path
+from tjentic.listener import launcher_path, listener_path
 from tjentic.references import is_reference
 from tjentic.sessions.lease import profiles
+from tjentic.terminal import wait_for_key
 from tjentic.title import Title
 from tjentic.update import Installation, require_current
 from tjentic.update.check import refusal
@@ -56,10 +57,15 @@ def recover(
     state: Path,
     environment: Mapping[str, str],
 ) -> int:
-    """Search saved conversations, or resume one exactly in its managed launcher."""
+    """Search conversations, reopen those that stopped open, or resume one exactly."""
     codex = _codex_command(codex_command)
     native = [str(listener_path()), "--state", str(state), "recover"]
     native.extend(profiles(environment, codex))
+    if args.open:
+        native.extend(["--open", "--launcher", str(launcher_path())])
+        return subprocess.run(native, env=environment, check=False).returncode
+    if args.list:
+        native.append("--list")
     if args.resume is None:
         native.extend(["--limit", str(args.limit or 20)])
         native.extend(
@@ -150,7 +156,7 @@ def _checks_first(args: argparse.Namespace) -> bool:
         case "claude" | "codex":
             return True
         case "recover":
-            return args.resume is not None
+            return args.resume is not None or args.open
         case "handoff":
             return (
                 args.item is not None or args.retry is not None or args.to is not None
@@ -195,6 +201,22 @@ def main(
         type=UUID,
         metavar="SESSION_ID",
         help="resume in the recorded directory",
+    )
+    recovery.add_argument(
+        "--list",
+        action="store_true",
+        help="list this project's conversations, which is also what plain "
+        "`tj recover` does",
+    )
+    recovery.add_argument(
+        "--open",
+        action="store_true",
+        help="reopen this repository's sessions whose tab stopped while open, as at "
+        "a shutdown or a crash, each in a tab of the current Kitty window",
+    )
+    # TJ puts this on each tab's command, so a failed start stays on screen.
+    recovery.add_argument(
+        "--pause-on-error", action="store_true", help=argparse.SUPPRESS
     )
     for name, description in (
         ("codex", "open a TJ-enabled Codex terminal"),
@@ -341,11 +363,29 @@ def main(
         if args.limit is not None and args.limit < 1:
             recovery.error("--limit must be positive")
         if args.resume and (
-            args.query is not None or args.all or args.json or args.limit is not None
+            args.query is not None
+            or args.all
+            or args.json
+            or args.limit is not None
+            or args.list
         ):
             recovery.error(
                 "--resume takes an exact session ID and cannot be combined with search"
             )
+        if args.open and (
+            args.query is not None
+            or args.all
+            or args.json
+            or args.limit is not None
+            or args.resume
+            or args.list
+        ):
+            recovery.error(
+                "--open reopens sessions and cannot be combined with listing, "
+                "search or --resume"
+            )
+        if args.pause_on_error and not args.resume:
+            recovery.error("--pause-on-error needs --resume")
     try:
         config = folders.config(os.environ)
         workflow_state = _product_file(
@@ -492,6 +532,8 @@ def main(
         return recover(args, codex_command, workflow_state, os.environ)
     except (OSError, TjenticError) as error:
         print(f"tj: {_display(str(error))}", file=sys.stderr)
+        if args.command == "recover" and args.pause_on_error:
+            wait_for_key()
         # `tj review` keeps 1 for a finding that blocks the merge.
         return 2 if args.command == "review" else 1
     except KeyboardInterrupt:

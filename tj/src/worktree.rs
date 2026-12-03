@@ -1,3 +1,6 @@
+/// A repository's worktrees, where sessions ran and which `tj recover` recreates.
+pub mod repository;
+
 use crate::{
     child::ChildExt,
     domain::{

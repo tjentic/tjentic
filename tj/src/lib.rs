@@ -28,6 +28,8 @@ pub mod project;
 pub mod revisions;
 /// The SQLite repository shared with managed terminal sessions.
 pub mod sqlite;
+/// The terminal window TJ opens tabs in.
+pub mod terminal;
 /// A project's registered Git worktrees.
 pub mod workspace;
 /// Registered Git worktrees, their filesystem identities and their default branch's files.

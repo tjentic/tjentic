@@ -27,6 +27,7 @@ ALTER TABLE launches ADD COLUMN wrapper_start_ticks INTEGER
         CHECK((wrapper_boot_id IS NULL) = (wrapper_start_ticks IS NULL));
 ALTER TABLE launches ADD COLUMN cutover INTEGER NOT NULL DEFAULT 0 CHECK(cutover IN (0,1));
 ALTER TABLE launches ADD COLUMN branch TEXT;
+ALTER TABLE launches ADD COLUMN client_started_at TEXT;
 
 -- A launch still unended belongs to the cutover: its old launcher records `closed` however it
 -- ends. A session ended before now is unknown work, and one still running is untracked.

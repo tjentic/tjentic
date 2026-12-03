@@ -2,6 +2,8 @@
 mod ending;
 /// The operating-system boundary the session area needs.
 pub mod ports;
+/// Reopening the sessions a form of `tj recover` chooses.
+pub mod service;
 
 use std::{
     fmt,
@@ -372,6 +374,20 @@ pub struct Launch {
     state: LaunchState,
     cutover: bool,
     branch: Option<String>,
+    client_started_at: Option<DateTime<Utc>>,
+}
+
+/// A launch's saved values, unchecked until [`Launch::restore`] rebuilds the launch from them.
+pub(crate) struct SavedLaunch {
+    pub(crate) id: TypedUuid<Launch>,
+    pub(crate) placement: Placement,
+    pub(crate) wrapper: Wrapper,
+    pub(crate) created_at: DateTime<Utc>,
+    /// The session the launch bound, and the branch its folder held then.
+    pub(crate) bound: Option<(Handle, Option<String>)>,
+    pub(crate) state: LaunchState,
+    pub(crate) cutover: bool,
+    pub(crate) client_started_at: Option<DateTime<Utc>>,
 }
 
 /// The launch has already ended.
@@ -427,32 +443,26 @@ impl Launch {
             state: LaunchState::Open,
             cutover: false,
             branch: None,
+            client_started_at: None,
         }
     }
 
     /// Rebuild a saved launch, binding its session and the branch recorded with it with the same
     /// checks as [`Launch::bind`]. A `cutover` launch was still unended when TJ began recording
     /// endings.
-    pub(crate) fn restore(
-        id: TypedUuid<Launch>,
-        placement: Placement,
-        wrapper: Wrapper,
-        created_at: DateTime<Utc>,
-        bound: Option<(Handle, Option<String>)>,
-        state: LaunchState,
-        cutover: bool,
-    ) -> Result<Self, BindError> {
+    pub(crate) fn restore(saved: SavedLaunch) -> Result<Self, BindError> {
         let mut launch = Self {
-            id,
-            placement,
-            wrapper,
-            created_at,
+            id: saved.id,
+            placement: saved.placement,
+            wrapper: saved.wrapper,
+            created_at: saved.created_at,
             session: None,
-            state,
-            cutover,
+            state: saved.state,
+            cutover: saved.cutover,
             branch: None,
+            client_started_at: saved.client_started_at,
         };
-        if let Some((session, branch)) = bound {
+        if let Some((session, branch)) = saved.bound {
             launch.bind(session, branch)?;
         }
         Ok(launch)
@@ -489,6 +499,16 @@ impl Launch {
             return Err(LaunchEnded(self.id));
         }
         self.state = LaunchState::Ended { at: now, ending };
+        Ok(())
+    }
+
+    /// Record that the launcher started the client, after its standards check and the client's
+    /// own start. Marking it again keeps the first time.
+    pub fn mark_client_started(&mut self, now: DateTime<Utc>) -> Result<(), LaunchEnded> {
+        if let LaunchState::Ended { .. } = self.state {
+            return Err(LaunchEnded(self.id));
+        }
+        self.client_started_at.get_or_insert(now);
         Ok(())
     }
 
@@ -542,6 +562,12 @@ impl Launch {
     /// checkout or its `HEAD` was detached.
     pub fn branch(&self) -> Option<&str> {
         self.branch.as_deref()
+    }
+
+    /// When the launcher marked the client started: `None` until its standards check and the
+    /// client's own start have passed, and for a launch from before the mark was recorded.
+    pub fn client_started_at(&self) -> Option<DateTime<Utc>> {
+        self.client_started_at
     }
 
     /// Whether the launch was still unended when TJ began recording endings, so its old launcher
@@ -629,6 +655,51 @@ pub enum AdoptError {
 #[error("tracker item {0} is linked more than once")]
 pub struct LinkedTwice(pub Reference);
 
+/// Whether a session's work is finished, as the store records it. The work module of step 2i's
+/// second part replaces this with the state that carries each outcome and its evidence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Work {
+    /// Recorded before TJ recorded work, and ended before then: never reopened by itself.
+    Unknown,
+    /// Recorded since, with no work of its own.
+    Untracked,
+    /// It has work of its own, and no outcome holds.
+    Unfinished,
+    /// An outcome holds.
+    Finished,
+}
+
+impl Work {
+    /// A recorded name, or `None` for a name this build doesn't know.
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        Some(match name {
+            "unknown" => Self::Unknown,
+            "untracked" => Self::Untracked,
+            "unfinished" => Self::Unfinished,
+            "finished" => Self::Finished,
+            _ => return None,
+        })
+    }
+}
+
+/// Which sessions a form of `tj recover` reopens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Recovery {
+    /// Every session whose tab stopped while open, whatever its work, except finished work.
+    /// `tj recover` without `--open`, which reopens unfinished work whatever its tab, adds its
+    /// own variant once the work states exist.
+    Open,
+}
+
+impl Recovery {
+    /// Whether this form can reopen `session` at all, by what doesn't depend on its launches: a
+    /// top-level session whose work is neither finished nor unknown.
+    pub fn admits(self, session: &Session) -> bool {
+        let Self::Open = self;
+        session.parent.is_none() && matches!(session.work, Work::Untracked | Work::Unfinished)
+    }
+}
+
 /// A session's saved values, unchecked until [`Session::restore`] rebuilds the session from them.
 pub(crate) struct Saved {
     pub(crate) handle: Handle,
@@ -641,6 +712,7 @@ pub(crate) struct Saved {
     pub(crate) launch: Option<TypedUuid<Launch>>,
     pub(crate) started_at: DateTime<Utc>,
     pub(crate) state: State,
+    pub(crate) work: Work,
     pub(crate) links: Vec<Link>,
 }
 
@@ -657,6 +729,7 @@ pub struct Session {
     launch: Option<TypedUuid<Launch>>,
     started_at: DateTime<Utc>,
     state: State,
+    work: Work,
     links: Vec<Link>,
 }
 
@@ -674,6 +747,7 @@ impl Session {
             launch: Some(launch.id),
             started_at: now,
             state: State::Active,
+            work: Work::Untracked,
             links: Vec::new(),
         };
         if let Some(item) = &launch.placement.item {
@@ -695,6 +769,7 @@ impl Session {
             launch: None,
             started_at: now,
             state: State::Active,
+            work: Work::Untracked,
             links: Vec::new(),
         }
     }
@@ -720,6 +795,7 @@ impl Session {
             launch: saved.launch,
             started_at: saved.started_at,
             state: saved.state,
+            work: saved.work,
             links: Vec::with_capacity(saved.links.len()),
         };
         for link in saved.links {
@@ -933,6 +1009,27 @@ impl Session {
     pub fn links(&self) -> &[Link] {
         &self.links
     }
+
+    /// Whether the session's work is finished.
+    pub fn work(&self) -> Work {
+        self.work
+    }
+
+    /// The session's tab, from `launches`, the launches that bound it, newest first: the first
+    /// launch that started decides, because a launch whose client never started leaves the tab
+    /// to the one before it. `None` when no launch started.
+    pub fn tab(
+        &self,
+        launches: &[Launch],
+        processes: &impl Processes,
+    ) -> Result<Option<Tab>, ProcessTableError> {
+        for launch in launches {
+            if let Some(tab) = launch.tab(processes)? {
+                return Ok(Some(tab));
+            }
+        }
+        Ok(None)
+    }
 }
 
 #[cfg(test)]
@@ -995,6 +1092,65 @@ mod tests {
         assert!(Handle::parse("claude").is_err());
         assert!(Handle::parse("claude:abc").is_err());
         assert!(Handle::parse("gemini:019a0000-0000-7000-8000-000000000001").is_err());
+    }
+
+    #[test]
+    fn a_tab_is_decided_by_the_newest_launch_that_started() {
+        let session = Session::begin(handle(), &launch("a", 1, None), at(0));
+        let mut hung_up = launch("a", 1, None);
+        hung_up.end(Ending::HungUp, at(1)).unwrap();
+        let mut never_started = launch("b", 2, None);
+        never_started.end(Ending::NotStarted, at(2)).unwrap();
+        let none = Table(HashMap::new());
+        assert_eq!(
+            session
+                .tab(&[never_started.clone(), hung_up], &none)
+                .unwrap(),
+            Some(Tab::Stopped(Stop::HungUp))
+        );
+        assert_eq!(session.tab(&[never_started], &none).unwrap(), None);
+        assert_eq!(session.tab(&[], &none).unwrap(), None);
+    }
+
+    #[test]
+    fn a_running_launch_is_open_and_one_whose_process_is_gone_is_lost() {
+        let session = Session::begin(handle(), &launch("a", 7, None), at(0));
+        let running = Table(HashMap::from([(7, at(0))]));
+        let gone = Table(HashMap::new());
+        let launches = [launch("a", 7, None)];
+        assert_eq!(session.tab(&launches, &running).unwrap(), Some(Tab::Open));
+        assert_eq!(
+            session.tab(&launches, &gone).unwrap(),
+            Some(Tab::Stopped(Stop::Lost))
+        );
+    }
+
+    #[test]
+    fn open_admits_top_level_sessions_whose_work_is_neither_finished_nor_unknown() {
+        let saved = |work, parent| Saved {
+            handle: handle(),
+            cwd: "/work".into(),
+            worktree: None,
+            terminal: None,
+            wrapper: None,
+            title: None,
+            parent,
+            launch: None,
+            started_at: at(0),
+            state: State::Active,
+            work,
+            links: Vec::new(),
+        };
+        let admitted =
+            |work, parent| Recovery::Open.admits(&Session::restore(saved(work, parent)).unwrap());
+        assert!(admitted(Work::Untracked, None));
+        assert!(admitted(Work::Unfinished, None));
+        assert!(!admitted(Work::Finished, None));
+        assert!(!admitted(Work::Unknown, None));
+        let parent = Handle::parse("claude:019a0000-0000-7000-8000-000000000002").unwrap();
+        assert!(!admitted(Work::Untracked, Some(parent)));
+        assert_eq!(Work::named("unfinished"), Some(Work::Unfinished));
+        assert_eq!(Work::named("done"), None);
     }
 
     #[test]
@@ -1125,20 +1281,36 @@ mod tests {
     }
 
     #[test]
+    fn a_launch_keeps_the_first_time_its_client_started_and_refuses_one_after_its_end() {
+        let mut started = launch("a", 7, None);
+        assert_eq!(started.client_started_at(), None);
+        started.mark_client_started(at(1)).unwrap();
+        started.mark_client_started(at(5)).unwrap();
+        assert_eq!(started.client_started_at(), Some(at(1)));
+        started.end(Ending::Quit, at(6)).unwrap();
+        assert_eq!(
+            started.mark_client_started(at(7)),
+            Err(LaunchEnded(launch_id("a")))
+        );
+        assert_eq!(started.client_started_at(), Some(at(1)));
+    }
+
+    #[test]
     fn detaching_a_closing_launch_clears_only_its_open_marker() {
         let base = launch("a", 7, None);
-        let mut closing = Launch::restore(
-            base.id(),
-            base.placement().clone(),
-            base.wrapper(),
-            base.created_at(),
-            None,
-            LaunchState::Closing {
+        let mut closing = Launch::restore(SavedLaunch {
+            id: base.id(),
+            placement: base.placement().clone(),
+            wrapper: base.wrapper(),
+            created_at: base.created_at(),
+            bound: None,
+            state: LaunchState::Closing {
                 requested_at: at(1),
                 open: true,
             },
-            false,
-        )
+            cutover: false,
+            client_started_at: None,
+        })
         .unwrap();
         assert!(closing.state().is_open());
         closing.detach();
@@ -1316,18 +1488,19 @@ mod tests {
     fn a_cutover_launch_ended_closed_stopped_while_open() {
         let base = launch("a", 7, None);
         let restore = |cutover| {
-            Launch::restore(
-                base.id(),
-                base.placement().clone(),
-                base.wrapper(),
-                base.created_at(),
-                None,
-                LaunchState::Ended {
+            Launch::restore(SavedLaunch {
+                id: base.id(),
+                placement: base.placement().clone(),
+                wrapper: base.wrapper(),
+                created_at: base.created_at(),
+                bound: None,
+                state: LaunchState::Ended {
                     at: at(1),
                     ending: Ending::read("closed"),
                 },
                 cutover,
-            )
+                client_started_at: None,
+            })
             .unwrap()
         };
         let none = Table(HashMap::new());

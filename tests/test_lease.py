@@ -25,11 +25,14 @@ TERMINAL = Path(__file__).parent / "fixtures" / "terminal.py"
 # Long enough for the stand-in terminal to show it runs on, short enough for a test.
 SETTLE = "0.5"
 
-# A listener that answers `sessions open` and writes the ending `sessions end` records.
+# A listener that answers `sessions open`, writes the ending `sessions end` records and
+# keeps the name of each command it runs.
 LISTENER = """#!{python}
 import json, os, sys
 from pathlib import Path
 arguments = sys.argv[sys.argv.index("sessions") + 1 :]
+with Path({calls!r}).open("a") as calls:
+    calls.write(arguments[0] + "\\n")
 if arguments[0] == "open":
     print(json.dumps({{"directory": os.getcwd()}}))
 elif arguments[0] == "end":
@@ -81,6 +84,11 @@ class Launch:
     terminal: subprocess.Popen[bytes]
     marker: Path
     ending: Path
+    calls: Path
+
+    def commands(self) -> list[str]:
+        """The commands the listener ran so far."""
+        return self.calls.read_text(encoding="utf-8").split()
 
     @property
     def launcher(self) -> int:
@@ -120,10 +128,13 @@ def launch(tmp_path: Path) -> Iterator[Start]:
         missing: tuple[str, ...] = (),
     ) -> Launch:
         marker, ending = tmp_path / "started", tmp_path / "ending"
+        calls = tmp_path / "calls"
         tools = tmp_path / "bin"
         tools.mkdir()
         listener = tools / "tj-listener"
-        listener.write_text(LISTENER.format(python=sys.executable, ending=str(ending)))
+        listener.write_text(
+            LISTENER.format(python=sys.executable, ending=str(ending), calls=str(calls))
+        )
         for name in ("busctl", "systemctl"):
             if name not in missing:
                 (tools / name).write_text(
@@ -153,7 +164,7 @@ def launch(tmp_path: Path) -> Iterator[Start]:
             env=environment,
         )
         started.append(terminal)
-        running = Launch(terminal, marker, ending)
+        running = Launch(terminal, marker, ending, calls)
         wait_for(marker)
         return running
 
@@ -170,6 +181,14 @@ def launch(tmp_path: Path) -> Iterator[Start]:
 
 def test_quit_ends_with_quit(launch: Start) -> None:
     assert launch(QUITS).recorded() == "quit"
+
+
+def test_the_launch_marks_its_client_started_after_it_starts_and_before_it_ends(
+    launch: Start,
+) -> None:
+    running = launch(QUITS)
+    running.recorded()
+    assert running.commands() == ["open", "started", "end"]
 
 
 def test_hangup_with_the_terminal_running_ends_tab_closed(launch: Start) -> None:

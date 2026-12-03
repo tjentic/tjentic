@@ -14,8 +14,8 @@ use crate::{
     domain::{
         owner::Host,
         session::{
-            self, Boot, Ending, Handle, LaunchState, Placement, Role, Saved, State, Terminal,
-            Title, Wrapper,
+            self, Boot, Ending, Handle, LaunchState, Placement, Role, Saved, SavedLaunch, State,
+            Terminal, Title, Work, Wrapper,
         },
         tracker::Reference,
     },
@@ -36,6 +36,11 @@ struct LifecycleError;
 #[derive(Debug, Error)]
 #[error("a wrapper's PID and start time must be stored together, and its boot only with them")]
 struct WrapperError;
+
+/// A session's work is stored with a name TJ doesn't know.
+#[derive(Debug, Error)]
+#[error("a session's work must be unknown, untracked, unfinished or finished")]
+struct WorkError;
 
 /// A native session handle stored as host and UUID columns, which are NULL together when an
 /// outer join finds no session. Selected from a joined `sessions`.
@@ -348,6 +353,7 @@ pub(in crate::sqlite) struct Session {
     end_reason: Stored<Option<String>>,
     wrapper_boot_id: Stored<Option<String>>,
     wrapper_start_ticks: Stored<Option<i64>>,
+    work: Stored<String>,
 }
 
 impl Session {
@@ -390,7 +396,12 @@ impl Session {
         self.launch_id.checked("launch_id")?;
         self.started_at.time("started_at")?;
         self.state()?;
+        self.work()?;
         Ok(())
+    }
+
+    fn work(&self) -> Result<Work, ReadError> {
+        Work::named(self.work.checked("work")?).ok_or_else(|| ReadError::invalid("work", WorkError))
     }
 }
 
@@ -424,6 +435,7 @@ impl TryFrom<(Session, Vec<Link>)> for session::Session {
                 .map_err(|e| ReadError::invalid("launch_id", e))?,
             started_at: row.started_at.time("started_at")?,
             state: State::try_from(row.state()?)?,
+            work: row.work()?,
             links: links
                 .into_iter()
                 .map(session::Link::try_from)
@@ -500,6 +512,7 @@ pub(in crate::sqlite) struct Launch {
     wrapper_start_ticks: Stored<Option<i64>>,
     cutover: Stored<bool>,
     branch: Stored<Option<String>>,
+    client_started_at: Stored<Option<String>>,
 }
 
 impl Launch {
@@ -548,6 +561,7 @@ impl Launch {
         self.state()?;
         self.cutover.checked("cutover")?;
         self.branch.checked("branch")?;
+        self.client_started_at.optional_time("client_started_at")?;
         Ok(())
     }
 }
@@ -584,16 +598,17 @@ impl TryFrom<Launch> for session::Launch {
         };
         let wrapper = Option::<Wrapper>::try_from(wrapper)?
             .ok_or_else(|| ReadError::invalid("wrapper", WrapperError))?;
-        session::Launch::restore(
-            TypedUuid::from_str(&row.id.read("launch_id")?)
+        session::Launch::restore(SavedLaunch {
+            id: TypedUuid::from_str(&row.id.read("launch_id")?)
                 .map_err(|e| ReadError::invalid("launch_id", e))?,
             placement,
             wrapper,
             created_at,
-            session.map(|handle| (handle, branch)),
-            LaunchState::try_from(state)?,
-            row.cutover.read("cutover")?,
-        )
+            bound: session.map(|handle| (handle, branch)),
+            state: LaunchState::try_from(state)?,
+            cutover: row.cutover.read("cutover")?,
+            client_started_at: row.client_started_at.optional_time("client_started_at")?,
+        })
         .map_err(|e| ReadError::invalid("session", e))
     }
 }

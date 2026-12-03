@@ -138,6 +138,9 @@ CREATE TABLE launches(
     -- The branch its folder held when it bound, never changed after. NULL before it bound, or when
     -- the folder was no checkout or its `HEAD` was detached.
     branch TEXT,
+    -- When the launcher marked the client started: after its standards check and its own start,
+    -- Codex's `acquire` included, never at bind. NULL until then.
+    client_started_at TEXT,
     CHECK((ended_at IS NULL) = (end_reason IS NULL)),
     CHECK(closing_requested_at IS NULL OR ended_at IS NULL)
 );

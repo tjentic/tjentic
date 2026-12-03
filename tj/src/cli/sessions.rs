@@ -169,6 +169,12 @@ pub(crate) enum Command {
         #[arg(long)]
         session: Uuid,
     },
+    /// Record that a launch's client started, after the launcher's standards check and the
+    /// client's own start, so `tj recover` can tell a session picked up from one only bound.
+    Started {
+        #[arg(long)]
+        launch_id: Uuid,
+    },
     /// Record how a launch's terminal finished: `quit`, `tab-closed`, `hangup`, `terminated`,
     /// `crashed` or `finished` after its host ran, or `not-started` when it was refused first.
     /// `closed`, which launchers from before these names send, records no cause.
@@ -258,6 +264,10 @@ pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<
                 &Table,
             )?;
             json!({"session": json::Session::from(&bound)})
+        }
+        Command::Started { launch_id } => {
+            let started = store.start_client(TypedUuid::from_untyped_uuid(launch_id), now)?;
+            json!({"launch": json::Launch::from(&started)})
         }
         Command::End { launch_id, ending } => {
             let ended = store.end_launch(TypedUuid::from_untyped_uuid(launch_id), &ending, now)?;

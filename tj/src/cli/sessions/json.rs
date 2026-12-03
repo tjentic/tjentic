@@ -184,6 +184,8 @@ pub(super) struct Launch<'a> {
     session: Option<String>,
     /// The branch its folder held when it bound.
     branch: Option<&'a str>,
+    /// When the launcher marked the client started.
+    client_started_at: Option<DateTime<Utc>>,
     #[serde(flatten)]
     lifecycle: Lifecycle<'a>,
     open: bool,
@@ -205,6 +207,7 @@ impl<'a> From<&'a session::Launch> for Launch<'a> {
             created_at: launch.created_at(),
             session: launch.session().map(|s| s.to_string()),
             branch: launch.branch(),
+            client_started_at: launch.client_started_at(),
             lifecycle: Lifecycle::from(launch.state()),
             open: launch.state().is_open(),
         }

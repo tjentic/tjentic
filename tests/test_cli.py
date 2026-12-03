@@ -15,6 +15,7 @@ from fake_install import Rig, posix
 from tjentic import standards
 from tjentic.cli import main
 from tjentic.hosts.codex.plugins import launch_options
+from tjentic.listener import launcher_path
 from tjentic.workflows import runner
 from tjentic.workflows.runner import bind_worktree
 from tjentic.workflows.store import database
@@ -439,6 +440,106 @@ def test_failed_recovery_never_launches_a_session(tmp_path: Path, case: str) -> 
     assert "argv" not in messages(scenario)[-1]
 
 
+def fake_listener(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A `tj-listener` that records its arguments in the returned file and exits 3."""
+    arguments = tmp_path / "arguments"
+    listener = tmp_path / "tj-listener"
+    listener.write_text(
+        f'#!/bin/sh\nprintf "%s\\n" "$@" > "{arguments}"\nexit 3\n', encoding="utf-8"
+    )
+    listener.chmod(0o755)
+    monkeypatch.setattr("tjentic.cli.listener_path", lambda: listener)
+    monkeypatch.chdir(tmp_path)
+    return arguments
+
+
+@posix
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_recover_open_hands_over_to_the_listener(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    arguments = fake_listener(tmp_path, monkeypatch)
+    status = main(
+        ["recover", "--open"], codex_command=[sys.executable, str(FAKE), "unused"]
+    )
+    # The listener's exit status is the command's.
+    assert status == 3
+    handed = arguments.read_text(encoding="utf-8").splitlines()
+    assert handed[2] == "recover"
+    assert handed[-3:] == ["--open", "--launcher", str(launcher_path())]
+    assert "--limit" not in handed
+    assert "--resume" not in handed
+    assert "--list" not in handed
+
+
+@posix
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.parametrize(
+    "options",
+    [[], ["--list"], ["--limit", "5"], ["--all"], ["--json"], ["--list", "phrase"]],
+    ids=" ".join,
+)
+def test_listing_options_hand_over_a_listing_and_never_a_reopening(
+    options: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    arguments = fake_listener(tmp_path, monkeypatch)
+    status = main(
+        ["recover", *options], codex_command=[sys.executable, str(FAKE), "unused"]
+    )
+    assert status == 3
+    handed = arguments.read_text(encoding="utf-8").splitlines()
+    assert "--open" not in handed
+    assert "--launcher" not in handed
+    assert ("--list" in handed) == ("--list" in options)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--open", "--all"],
+        ["--open", "--json"],
+        ["--open", "--limit", "5"],
+        ["--open", "assistant phrase"],
+        ["--open", "--resume", FIRST],
+        ["--open", "--list"],
+        ["--resume", FIRST, "--list"],
+        ["--pause-on-error"],
+        ["assistant phrase", "--pause-on-error"],
+    ],
+    ids=" ".join,
+)
+def test_recover_open_and_pause_on_error_refuse_what_they_cannot_combine_with(
+    options: list[str],
+) -> None:
+    with pytest.raises(SystemExit, match="2"):
+        main(["recover", *options])
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.parametrize(
+    ("options", "waits"), [(["--pause-on-error"], 1), ([], 0)], ids=["tab", "typed"]
+)
+def test_failed_start_in_a_tj_tab_waits_for_a_key(
+    options: list[str],
+    waits: int,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    scenario = tmp_path / "unknown.json"
+    scenario.write_text(json.dumps({"pages": [[]]}), encoding="utf-8")
+    wait = MagicMock()
+    monkeypatch.setattr("tjentic.cli.wait_for_key", wait)
+    monkeypatch.chdir(tmp_path)
+    status = main(
+        ["recover", "--resume", FIRST, *options],
+        codex_command=[sys.executable, str(FAKE), str(scenario)],
+    )
+    assert status == 1
+    assert capsys.readouterr().err.startswith("tj: ")
+    assert wait.call_count == waits
+
+
 @pytest.mark.parametrize(
     "variable", ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"]
 )
@@ -713,6 +814,7 @@ CHECKING = [
     ["claude"],
     ["codex"],
     ["recover", "--resume", FIRST],
+    ["recover", "--open"],
     ["handoff", "inspect", "--title", "Inspect", *LANE],
     ["handoff", "--retry", FIRST],
     [

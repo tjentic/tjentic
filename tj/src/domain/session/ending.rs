@@ -142,6 +142,18 @@ pub enum Stop {
     Cutover,
 }
 
+impl fmt::Display for Stop {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::HungUp => "its terminal hung up",
+            Self::Terminated => "it was terminated",
+            Self::Crashed => "the client crashed",
+            Self::Lost => "its process is gone",
+            Self::Cutover => "it was open when TJ began recording endings",
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

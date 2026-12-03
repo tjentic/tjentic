@@ -1,0 +1,46 @@
+import os
+import subprocess
+import sys
+
+from fake_install import posix
+
+HOLD = "from tjentic.terminal import wait_for_key; wait_for_key(); print('closed')"
+
+
+@posix
+def test_a_tab_keeps_its_error_on_screen_until_a_key_is_pressed() -> None:
+    import pty
+
+    # The tab's program has a pseudo-terminal for its terminal, as Kitty gives it.
+    terminal, tab = pty.openpty()
+    try:
+        with subprocess.Popen(
+            [sys.executable, "-c", HOLD],
+            stdin=tab,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        ) as program:
+            assert program.stderr is not None
+            assert program.stdout is not None
+            assert "Press any key" in program.stderr.readline()
+            assert program.poll() is None
+            os.write(terminal, b"x")
+            assert program.wait(timeout=10) == 0
+            assert program.stdout.read().strip() == "closed"
+    finally:
+        os.close(terminal)
+        os.close(tab)
+
+
+def test_nothing_waits_when_there_is_no_terminal_to_press_a_key_on() -> None:
+    done = subprocess.run(
+        [sys.executable, "-c", HOLD],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=True,
+    )
+    assert done.stdout.strip() == "closed"
+    assert done.stderr == ""

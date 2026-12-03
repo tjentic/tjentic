@@ -17,6 +17,8 @@ mod messages;
 #[cfg(test)]
 mod migrations;
 #[cfg(test)]
+mod recover;
+#[cfg(test)]
 mod reports;
 #[cfg(test)]
 mod review;

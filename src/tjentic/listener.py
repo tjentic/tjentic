@@ -23,6 +23,12 @@ def listener_path() -> Path:
     return Path(sysconfig.get_path("scripts")) / name
 
 
+def launcher_path() -> Path:
+    """The installed `tj`, which each tab that `tj recover --open` opens runs."""
+    name = "tj.exe" if os.name == "nt" else "tj"
+    return Path(sysconfig.get_path("scripts")) / name
+
+
 @dataclass(frozen=True, slots=True)
 class Worktree:
     root: Path

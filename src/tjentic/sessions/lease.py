@@ -215,12 +215,14 @@ class _Signals:
 class Lease:
     """A recorded TJ terminal: where its host starts and what TJ last saw of it.
 
-    The terminal marks `started` once its native process exists, and keeps `status`, the
-    host's exit status, when the host exited on its own.
+    The terminal marks `started` once its native process exists, and records that in the
+    store too, which is what `tj recover` waits for. It keeps `status`, the host's exit
+    status, when the host exited on its own.
     """
 
     launch: str
     directory: Path
+    watch: Watch
     started: bool = False
     status: int | None = None
 
@@ -232,6 +234,11 @@ class Lease:
         with subprocess.Popen(command, cwd=self.directory, env=environment) as process:
             self.started = True
             try:
+                # The launch has passed its standards check, and Codex's `acquire` where
+                # it has one: only the client's own start is left to fail.
+                self.watch.call(
+                    "sessions", "started", "--launch-id", self.launch, capture=True
+                )
                 yield process
             finally:
                 if process.poll() is None:
@@ -347,7 +354,7 @@ def lease(
     if directory is not None:
         arguments.extend(["--cwd", str(directory)])
     opened = json.loads(watch.call(*arguments, capture=True))
-    held = Lease(launch, Path(opened["directory"]))
+    held = Lease(launch, Path(opened["directory"]), watch)
     with _terminal() as terminal, _orderly_exit() as signals:
         try:
             yield held

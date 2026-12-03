@@ -21,6 +21,7 @@ from verify_rulesets import (
     RENOVATE_BYPASS,
     REVIEW,
     active_rulesets,
+    api,
     public_repositories,
 )
 
@@ -122,9 +123,15 @@ def require(repository: str, branch: str, folder: Path, *, dry_run: bool) -> Non
     print(f"{repository}: requires {REVIEW}; was saved in {saved}")
 
 
-def restore(saved: Path, *, dry_run: bool) -> None:
+def restore(saved: Path, *, dry_run: bool, force: bool) -> None:
     repository = saved.stem
     ruleset = json.loads(saved.read_text(encoding="utf-8"))
+    current = api(f"repos/{ORGANIZATION}/{repository}/rulesets/{ruleset['id']}")
+    if writable(current) != with_review(ruleset) and not force:
+        raise SystemExit(
+            f"{repository}: its ruleset changed after the rollout, so restoring "
+            "would undo that change. Check it, then use --force to restore anyway."
+        )
     if dry_run:
         print(f"{repository}: would restore ruleset {ruleset['id']}")
         return
@@ -139,13 +146,18 @@ def main() -> int:
         "--restore", action="store_true", help="write back the saved rulesets"
     )
     parser.add_argument("--dry-run", action="store_true", help="write nothing")
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="restore a ruleset changed since the rollout",
+    )
     arguments = parser.parse_args()
     cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
     folder = cache / "tjentic" / "rulesets"
     if arguments.restore:
         # Every save, whatever became of its repository, so none is skipped unseen.
         for saved in sorted(folder.glob("*.json")):
-            restore(saved, dry_run=arguments.dry_run)
+            restore(saved, dry_run=arguments.dry_run, force=arguments.force)
         return 0
     for repository in public_repositories():
         require(

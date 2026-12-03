@@ -58,24 +58,30 @@ def puts(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
 
 def test_requiring_saves_the_old_ruleset_and_restoring_writes_it_back(
-    puts: list[dict[str, Any]], tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, puts: list[dict[str, Any]], tmp_path: Path
 ) -> None:
+    current = [ruleset(["Renovate automerge"], [])]
+    monkeypatch.setattr(require_review, "api", lambda _path: current[0])
     require_review.require("repo", "main", tmp_path, dry_run=False)
+    current[0] = require_review.with_review(current[0]) | {"id": 7}
 
     saved = tmp_path / "repo.json"
     assert json.loads(saved.read_text(encoding="utf-8"))["bypass_actors"] == []
     assert puts[0]["bypass_actors"] == [RENOVATE]
 
-    require_review.restore(saved, dry_run=False)
+    require_review.restore(saved, dry_run=False, force=False)
 
     assert puts[1]["bypass_actors"] == []
     assert not saved.exists()
 
 
-def test_a_dry_run_writes_nothing(puts: list[dict[str, Any]], tmp_path: Path) -> None:
+def test_a_dry_run_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch, puts: list[dict[str, Any]], tmp_path: Path
+) -> None:
+    monkeypatch.setattr(require_review, "api", lambda _path: ruleset([], []))
     require_review.require("repo", "main", tmp_path, dry_run=True)
     (tmp_path / "other.json").write_text(json.dumps(ruleset([], [])), encoding="utf-8")
-    require_review.restore(tmp_path / "other.json", dry_run=True)
+    require_review.restore(tmp_path / "other.json", dry_run=True, force=True)
 
     assert puts == []
     assert [path.name for path in tmp_path.iterdir()] == ["other.json"]
@@ -123,3 +129,21 @@ def test_an_update_whose_reply_was_lost_after_it_applied_keeps_its_save(
         require_review.require("repo", "main", tmp_path, dry_run=False)
     saved = json.loads((tmp_path / "repo.json").read_text(encoding="utf-8"))
     assert saved["bypass_actors"] == []
+
+
+def test_a_ruleset_changed_since_the_rollout_is_restored_only_when_forced(
+    monkeypatch: pytest.MonkeyPatch, puts: list[dict[str, Any]], tmp_path: Path
+) -> None:
+    saved = tmp_path / "repo.json"
+    saved.write_text(json.dumps(ruleset(["Renovate automerge"], [])), encoding="utf-8")
+    later = require_review.with_review(ruleset(["Renovate automerge"], []))
+    later["rules"][1]["parameters"]["required_status_checks"].append({"context": "x"})
+    monkeypatch.setattr(require_review, "api", lambda _path: later | {"id": 7})
+
+    with pytest.raises(SystemExit, match="changed after the rollout"):
+        require_review.restore(saved, dry_run=False, force=False)
+    assert puts == []
+
+    require_review.restore(saved, dry_run=False, force=True)
+
+    assert len(puts) == 1

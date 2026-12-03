@@ -156,6 +156,37 @@ def leave(terminal: pexpect.spawn[str]) -> None:
     terminal.close(force=True)
 
 
+def hang_up(terminal: pexpect.spawn[str], timeout: float = 30) -> None:
+    """Close a tab as a terminal emulator does: hang up its pseudo-terminal, sending no
+    signal of its own, and wait for the launcher to record its ending and exit.
+
+    pexpect's `close` follows the hangup with `SIGINT` and gives up within a second,
+    while TJ's launcher waits 3 seconds after a hangup to tell a closed tab from a stop.
+    """
+    terminal.ptyproc.fileobj.close()
+    deadline = time.monotonic() + timeout
+    while terminal.isalive():
+        if time.monotonic() > deadline:
+            raise AssertionError("the launcher did not exit after its tab closed")
+        time.sleep(0.1)
+    terminal.ptyproc.closed = True
+    terminal.closed = True
+
+
+def ending(cwd: Path, env: dict[str, str], session: str, timeout: float = 30) -> str:
+    """The ending TJ recorded for `session`'s launch, once it has recorded one."""
+    deadline = time.monotonic() + timeout
+    while True:
+        shown = tj(cwd, env, "sessions", "show", session)
+        if not shown.returncode:
+            recorded = json.loads(shown.stdout)["session"]["end_reason"]
+            if recorded is not None:
+                return str(recorded)
+        if time.monotonic() > deadline:
+            raise AssertionError(f"no ending recorded for {session}: {shown}")
+        time.sleep(0.5)
+
+
 def shutdown(terminals: list[pexpect.spawn[str]], env: dict[str, str]) -> None:
     """Kill every process without letting TJ or the hosts record an orderly exit."""
     for terminal in terminals:
@@ -493,10 +524,13 @@ def verify(
         "tj", ["recover", "--resume", managed_session.id], elsewhere, env
     )
     ask(tab, codex, server, "Orders: before closing the tab.")
-    tab.close(force=False)
-    shown = tj(elsewhere, env, "sessions", "show", f"codex:{managed_session.id}")
-    if json.loads(shown.stdout)["session"]["end_reason"] != "closed":
-        raise AssertionError(f"closing the tab left the launch open: {shown.stdout}")
+    hang_up(tab)
+    # Without a logind session to confirm nothing is stopping, as on a CI runner, a
+    # closed tab is recorded as a hangup.
+    closed = ending(elsewhere, env, f"codex:{managed_session.id}")
+    if closed not in {"tab-closed", "hangup"}:
+        raise AssertionError(f"closing the tab recorded {closed}")
+    print(f"closing the tab recorded {closed}")
     again = open_terminal(
         "tj", ["recover", "--resume", managed_session.id], elsewhere, env
     )
@@ -579,12 +613,9 @@ def verify(
     ask(fresh, codex, server, "Inventory: this terminal owns its new session.")
     leave(fresh)
     owned = new_id(listing(elsewhere, env, "--all"), before | {held}, "codex")
-    recorded = tj(elsewhere, env, "sessions", "show", f"codex:{owned}")
-    if (
-        recorded.returncode
-        or json.loads(recorded.stdout)["session"]["end_reason"] != "closed"
-    ):
-        raise AssertionError(f"TJ did not bind its own Codex thread: {recorded}")
+    recorded = ending(elsewhere, env, f"codex:{owned}")
+    if recorded != "quit":
+        raise AssertionError(f"TJ's own Codex thread ended {recorded}, not quit")
     print("fresh TJ Codex terminals bound only their own native threads")
 
     # Claude open natively outside TJ: TJ refuses instead of forking the transcript.

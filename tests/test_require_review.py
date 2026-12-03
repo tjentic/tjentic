@@ -1,0 +1,105 @@
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+import require_review
+
+RENOVATE = {
+    "actor_id": 2740,
+    "actor_type": "Integration",
+    "bypass_mode": "pull_request",
+}
+
+
+def ruleset(checks: list[str], bypass: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "id": 7,
+        "name": "main",
+        "target": "branch",
+        "enforcement": "active",
+        "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+        "rules": [
+            {"type": "deletion"},
+            {
+                "type": "required_status_checks",
+                "parameters": {
+                    "required_status_checks": [{"context": check} for check in checks]
+                },
+            },
+        ],
+        "bypass_actors": bypass,
+        "created_at": "x",
+    }
+
+
+def test_requiring_review_adds_it_and_the_renovate_bypass_once() -> None:
+    changed = require_review.with_review(ruleset(["Renovate automerge"], []))
+
+    checks = changed["rules"][1]["parameters"]["required_status_checks"]
+    assert checks == [{"context": "Renovate automerge"}, {"context": "review"}]
+    assert changed["bypass_actors"] == [RENOVATE]
+    assert "created_at" not in changed
+    assert require_review.with_review(changed) == changed
+
+
+@pytest.fixture
+def puts(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    sent: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        require_review, "put", lambda _repository, _id, body: sent.append(body)
+    )
+    monkeypatch.setattr(
+        require_review,
+        "active_rulesets",
+        lambda _repository, _branch: [ruleset(["Renovate automerge"], [])],
+    )
+    return sent
+
+
+def test_requiring_saves_the_old_ruleset_and_restoring_writes_it_back(
+    puts: list[dict[str, Any]], tmp_path: Path
+) -> None:
+    require_review.require("repo", "main", tmp_path, dry_run=False)
+
+    saved = tmp_path / "repo.json"
+    assert json.loads(saved.read_text(encoding="utf-8"))["bypass_actors"] == []
+    assert puts[0]["bypass_actors"] == [RENOVATE]
+
+    require_review.restore(saved, dry_run=False)
+
+    assert puts[1]["bypass_actors"] == []
+    assert not saved.exists()
+
+
+def test_a_dry_run_writes_nothing(puts: list[dict[str, Any]], tmp_path: Path) -> None:
+    require_review.require("repo", "main", tmp_path, dry_run=True)
+    (tmp_path / "other.json").write_text(json.dumps(ruleset([], [])), encoding="utf-8")
+    require_review.restore(tmp_path / "other.json", dry_run=True)
+
+    assert puts == []
+    assert [path.name for path in tmp_path.iterdir()] == ["other.json"]
+
+
+def test_an_unrestored_save_is_never_overwritten(
+    puts: list[dict[str, Any]], tmp_path: Path
+) -> None:
+    require_review.require("repo", "main", tmp_path, dry_run=False)
+
+    with pytest.raises(SystemExit, match="never restored"):
+        require_review.require("repo", "main", tmp_path, dry_run=False)
+    assert len(puts) == 1
+
+
+def test_a_refused_update_leaves_no_save_so_a_rerun_can_try_again(
+    monkeypatch: pytest.MonkeyPatch, puts: list[dict[str, Any]], tmp_path: Path
+) -> None:
+    def refuse(repository: str, _id: int, _body: dict[str, Any]) -> None:
+        raise SystemExit(f"{repository}: GitHub refused the update")
+
+    monkeypatch.setattr(require_review, "put", refuse)
+
+    with pytest.raises(SystemExit, match="refused"):
+        require_review.require("repo", "main", tmp_path, dry_run=False)
+    assert list(tmp_path.iterdir()) == []
+    assert puts == []

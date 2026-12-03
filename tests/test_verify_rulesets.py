@@ -1,9 +1,6 @@
-import json
-from pathlib import Path
 from typing import Any
 
 import pytest
-import require_review
 import verify_rulesets
 
 RENOVATE = {
@@ -129,60 +126,3 @@ def test_review_need_not_have_run_on_the_latest_merged_pull_request(
         "main requires 'Renovate automerge', which did not run on its latest "
         "merged pull request"
     ]
-
-
-def test_requiring_review_adds_it_and_the_renovate_bypass_once() -> None:
-    changed = require_review.with_review(ruleset(["Renovate automerge"], []))
-
-    checks = changed["rules"][3]["parameters"]["required_status_checks"]
-    assert checks == [{"context": "Renovate automerge"}, {"context": "review"}]
-    assert changed["bypass_actors"] == [RENOVATE]
-    assert "created_at" not in changed
-    assert require_review.with_review(changed) == changed
-
-
-@pytest.fixture
-def puts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[dict[str, Any]]:
-    sent: list[dict[str, Any]] = []
-    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
-    monkeypatch.setattr(
-        require_review, "put", lambda _repository, _id, body: sent.append(body)
-    )
-    monkeypatch.setattr(
-        require_review,
-        "active_rulesets",
-        lambda _repository, _branch: [ruleset(["Renovate automerge"], [])],
-    )
-    return sent
-
-
-def test_requiring_saves_the_old_ruleset_and_restoring_writes_it_back(
-    puts: list[dict[str, Any]], tmp_path: Path
-) -> None:
-    require_review.require("repo", "main", dry_run=False)
-
-    saved = tmp_path / "tjentic" / "rulesets" / "repo.json"
-    assert json.loads(saved.read_text(encoding="utf-8"))["bypass_actors"] == []
-    assert puts[0]["bypass_actors"] == [RENOVATE]
-
-    require_review.restore("repo")
-
-    assert puts[1]["bypass_actors"] == []
-    assert not saved.exists()
-
-
-def test_a_dry_run_writes_nothing(puts: list[dict[str, Any]], tmp_path: Path) -> None:
-    require_review.require("repo", "main", dry_run=True)
-
-    assert puts == []
-    assert not (tmp_path / "tjentic").exists()
-
-
-def test_an_unrestored_save_is_never_overwritten(
-    puts: list[dict[str, Any]],
-) -> None:
-    require_review.require("repo", "main", dry_run=False)
-
-    with pytest.raises(SystemExit, match="never restored"):
-        require_review.require("repo", "main", dry_run=False)
-    assert len(puts) == 1

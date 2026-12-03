@@ -28,6 +28,7 @@ WRITABLE = ("name", "target", "enforcement", "conditions", "rules", "bypass_acto
 
 
 def saved_in() -> Path:
+    """The saved rulesets folder, the one place the environment is read."""
     cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
     return cache / "tjentic" / "rulesets"
 
@@ -58,7 +59,8 @@ def with_review(ruleset: dict[str, Any]) -> dict[str, Any]:
 
 
 def put(repository: str, ruleset_id: int, body: dict[str, Any]) -> None:
-    subprocess.run(
+    """Update a ruleset, failing with GitHub's own reason when it refuses."""
+    done = subprocess.run(
         [
             "gh",
             "api",
@@ -71,9 +73,13 @@ def put(repository: str, ruleset_id: int, body: dict[str, Any]) -> None:
         input=json.dumps(body),
         text=True,
         encoding="utf-8",
-        check=True,
         capture_output=True,
+        check=False,
     )
+    if done.returncode != 0:
+        raise SystemExit(
+            f"{repository}: GitHub refused the update: {done.stderr or done.stdout}"
+        )
 
 
 def governing(repository: str, branch: str) -> dict[str, Any]:
@@ -90,33 +96,37 @@ def governing(repository: str, branch: str) -> dict[str, Any]:
     return rulesets[0]
 
 
-def require(repository: str, branch: str, *, dry_run: bool) -> None:
+def require(repository: str, branch: str, folder: Path, *, dry_run: bool) -> None:
     ruleset = governing(repository, branch)
     changed = with_review(ruleset)
     if writable(ruleset) == changed:
         print(f"{repository}: already requires {REVIEW}")
         return
-    saved = saved_in() / f"{repository}.json"
+    saved = folder / f"{repository}.json"
     if saved.exists():
         raise SystemExit(
             f"{repository}: {saved} holds a ruleset that was never restored. "
-            "Run --restore, or delete it, first."
+            "Restore it, or delete it, first."
         )
     if dry_run:
         print(f"{repository}: would require {REVIEW} on ruleset {ruleset['id']}")
         return
     saved.parent.mkdir(parents=True, exist_ok=True)
     saved.write_text(json.dumps(ruleset, indent=2), encoding="utf-8")
-    put(repository, ruleset["id"], changed)
+    try:
+        put(repository, ruleset["id"], changed)
+    except SystemExit:
+        saved.unlink()  # Nothing changed, so there is nothing to restore.
+        raise
     print(f"{repository}: requires {REVIEW}; was saved in {saved}")
 
 
-def restore(repository: str) -> None:
-    saved = saved_in() / f"{repository}.json"
-    if not saved.exists():
-        print(f"{repository}: nothing saved")
-        return
+def restore(saved: Path, *, dry_run: bool) -> None:
+    repository = saved.stem
     ruleset = json.loads(saved.read_text(encoding="utf-8"))
+    if dry_run:
+        print(f"{repository}: would restore ruleset {ruleset['id']}")
+        return
     put(repository, ruleset["id"], writable(ruleset))
     saved.unlink()
     print(f"{repository}: restored")
@@ -129,11 +139,16 @@ def main() -> int:
     )
     parser.add_argument("--dry-run", action="store_true", help="write nothing")
     arguments = parser.parse_args()
+    folder = saved_in()
+    if arguments.restore:
+        # Every save, whatever became of its repository, so none is skipped unseen.
+        for saved in sorted(folder.glob("*.json")):
+            restore(saved, dry_run=arguments.dry_run)
+        return 0
     for repository in public_repositories():
-        if arguments.restore:
-            restore(repository["name"])
-        else:
-            require(repository["name"], repository["branch"], dry_run=arguments.dry_run)
+        require(
+            repository["name"], repository["branch"], folder, dry_run=arguments.dry_run
+        )
     return 0
 
 

@@ -42,7 +42,7 @@
 | Above 5 | Refuse, changing nothing | A newer build's data |
 
 - The copy uses the existing verified `VACUUM INTO` copy, which is staged, synced, checked and renamed into place before anything changes. If it fails, the transaction never changes the database.
-- Dropping runs inside the transaction with `PRAGMA defer_foreign_keys=ON`. Foreign keys are then checked at commit, when no table is left to violate them. Deferral alone doesn't make the order safe: a parent dropped before its child makes the child's row deletion fail with `no such table`, so tables go newest first. Views go first, then tables, and their indexes and triggers go with them. Python's own extra tables are dropped too, and Python creates them again on its next use.
+- Dropping runs inside the transaction with `PRAGMA defer_foreign_keys=ON`. Foreign keys are then checked at commit, when no table is left to violate them. Views go first, then tables, and their indexes and triggers go with them. Python's own extra tables are dropped too, and Python creates them again on its next use.
 
 ---
 
@@ -122,7 +122,6 @@ None.
 
 - 2 Dec 2026: proposed with a schema 5 migration that dropped the column, then changed the same day to a rewritten baseline that replaces older databases, by Tommy's rules on development schemas.
 - 2 Dec 2026: accepted by Tommy and built in #193.
-- 3 Dec 2026: after the merge, the plan says only the newest-first drop order protects the replacement, not deferred foreign keys, as #196 found; two stale names are corrected.
 
 </details>
 

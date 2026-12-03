@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed 29 Nov 2026, revised 30 Nov 2026 and approved by Tommy that day in [PR #30](https://github.com/tjentic/tjentic/pull/30). He settled the seven [decisions before building](#decisions-before-building) on 30 Nov 2026. Step 1 merged in [PR #37](https://github.com/tjentic/tjentic/pull/37). Step 2a merged in [PR #38](https://github.com/tjentic/tjentic/pull/38), and its standards fixes in [PR #39](https://github.com/tjentic/tjentic/pull/39). Step 2b is delivered by [PR #136](https://github.com/tjentic/tjentic/pull/136), and step 2c by [PR #143](https://github.com/tjentic/tjentic/pull/143). Tommy accepted step 2d's design answers on 2 Dec 2026, and [PR #197](https://github.com/tjentic/tjentic/pull/197) builds it. Step 2e's design answers were written while building it on 3 Dec 2026, for Tommy to accept with [PR #238](https://github.com/tjentic/tjentic/pull/238). |
+| Status | Proposed 29 Nov 2026, revised 30 Nov 2026 and approved by Tommy that day in [PR #30](https://github.com/tjentic/tjentic/pull/30). He settled the seven [decisions before building](#decisions-before-building) on 30 Nov 2026. Step 1 merged in [PR #37](https://github.com/tjentic/tjentic/pull/37). Step 2a merged in [PR #38](https://github.com/tjentic/tjentic/pull/38), and its standards fixes in [PR #39](https://github.com/tjentic/tjentic/pull/39). Step 2b is delivered by [PR #136](https://github.com/tjentic/tjentic/pull/136), and step 2c by [PR #143](https://github.com/tjentic/tjentic/pull/143). Tommy accepted step 2d's design answers on 2 Dec 2026, and [PR #197](https://github.com/tjentic/tjentic/pull/197) builds it. Step 2e's design answers were written while building it on 3 Dec 2026, for Tommy to accept with [PR #238](https://github.com/tjentic/tjentic/pull/238), which merged before he accepted them. |
 | Owner | Tommy (maintainer) |
 | Scope | The core: the `tj` program, the Codex and Claude drivers, and the harness behind them |
 | Decided before this page | [Full control of Claude and Codex](../plans/migration/PLAN.md#full-control-of-claude-and-codex) and [Core rebuild](../plans/migration/PLAN.md#core-rebuild) |
@@ -726,7 +726,7 @@ Accepted by Tommy on 2 Dec 2026, after they were written while building [#47](ht
 
 **Step 2e: messages**
 
-Written on 3 Dec 2026 while building [#48](https://github.com/tjentic/tjentic/issues/48), for Tommy to accept with [PR #238](https://github.com/tjentic/tjentic/pull/238). The parts above already decide the module, `TypedUuid<Message>`, the port's three operations, their errors and how sending again is detected; these answer what they leave open.
+Written on 3 Dec 2026 while building [#48](https://github.com/tjentic/tjentic/issues/48), for Tommy to accept with [PR #238](https://github.com/tjentic/tjentic/pull/238), which merged before he accepted them. The parts above already decide the module, `TypedUuid<Message>`, the port's three operations, their errors and how sending again is detected; these answer what they leave open.
 
 | Decision | Answer |
 | --- | --- |

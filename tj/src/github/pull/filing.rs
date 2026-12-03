@@ -24,7 +24,7 @@ use crate::domain::{
     item::{
         Draft, Request, Title,
         ports::{Requests, StoreError, Tracker},
-        service::{self, Outcome, Source},
+        service::{self, CreateError, Outcome, Source},
     },
     review::{
         Candidate, Filed, Finding,
@@ -179,7 +179,7 @@ impl<'a, R: Requests> Filing<'a, R> {
             return;
         };
         let refusal: Option<Box<dyn std::error::Error + Send + Sync>> =
-            match Title::parse(&title(self.pull, &"x".repeat(TITLE_ROOM + 1))) {
+            match Title::parse(&self.pull.title(&"x".repeat(TITLE_ROOM + 1))) {
                 Ok(title) => match Draft::new(title, "", [], None) {
                     Ok(draft) => tracker.check(&draft).err().map(Into::into),
                     Err(error) => Some(error.into()),
@@ -238,7 +238,7 @@ impl<'a, R: Requests> Filing<'a, R> {
         let first = findings
             .first()
             .ok_or_else(|| FileError::Refused("a review asked to file no finding".into()))?;
-        let title = Title::parse(&title(self.pull, first.summary()))
+        let title = Title::parse(&self.pull.title(first.summary()))
             .map_err(|error| FileError::Refused(error.into()))?;
         let earlier = earlier
             .map(|earlier| format!("TJ filed {earlier} for this before, which its search no longer finds open, so this item tracks it now.\n\n"))
@@ -261,7 +261,8 @@ impl<'a, R: Requests> Filing<'a, R> {
         Draft::new(title, &description, [], None).map_err(|error| FileError::Refused(error.into()))
     }
 
-    /// `findings` described within `room` characters: each cut short only as far as that
+    /// `findings` described within `room` characters, each summary and consequence on one
+    /// line of at most 2,000 characters, as in the comment: cut further only as far as `room`
     /// needs, the longest first, and only when even their places don't fit, as many as fit and
     /// how many more there are.
     fn described(&self, findings: &[&Finding], room: usize) -> String {
@@ -416,12 +417,13 @@ impl<'a, R: Requests> Filing<'a, R> {
             };
             let Outcome { request, source } =
                 service::create(&mut stoppable, tracker, draft, None, self.clock).map_err(
-                    |error| {
-                        if self.interrupted.load(Ordering::SeqCst) {
+                    |error| match error {
+                        // Only the wait for another request stops for Ctrl-C; any other
+                        // failure keeps its cause for the terminal.
+                        CreateError::Lock(_) if self.interrupted.load(Ordering::SeqCst) => {
                             FileError::Interrupted(None)
-                        } else {
-                            FileError::Refused(error.into())
                         }
+                        error => FileError::Refused(error.into()),
                     },
                 )?;
             let item = request
@@ -557,38 +559,40 @@ impl str {
     }
 }
 
-/// The title of `pull`'s item for a finding summarised as `summary`: on one line, without the
-/// local folders TJ hides, control characters or mentions, and cut short to fit
-/// [`TITLE_LIMIT`] after the pull request's address.
-fn title(pull: &Pull, summary: &str) -> String {
-    let summary: String = pull
-        .hidden
-        .apply(summary)
-        .one_line()
-        .chars()
-        .filter(|character| !character.is_control())
-        .map(|character| {
-            if character == '@' {
-                '\u{ff20}'
-            } else {
-                character
-            }
-        })
-        .collect();
-    let lead = format!("Review finding outside {}: ", pull.reference());
-    // One character is kept for the ellipsis.
-    let room = TITLE_ROOM.min(TITLE_LIMIT.saturating_sub(lead.chars().count() + 1));
-    let mut short: String = summary.chars().take(room).collect();
-    if short.len() < summary.len() {
-        short.push('…');
+impl Pull {
+    /// The title of this pull request's item for a finding summarised as `summary`: on one
+    /// line, without the local folders TJ hides, control characters or mentions, and cut short
+    /// to fit [`TITLE_LIMIT`] after the pull request's address.
+    fn title(&self, summary: &str) -> String {
+        let summary: String = self
+            .hidden
+            .apply(summary)
+            .one_line()
+            .chars()
+            .filter(|character| !character.is_control())
+            .map(|character| {
+                if character == '@' {
+                    '\u{ff20}'
+                } else {
+                    character
+                }
+            })
+            .collect();
+        let lead = format!("Review finding outside {}: ", self.reference());
+        // One character is kept for the ellipsis.
+        let room = TITLE_ROOM.min(TITLE_LIMIT.saturating_sub(lead.chars().count() + 1));
+        let mut short: String = summary.chars().take(room).collect();
+        if short.len() < summary.len() {
+            short.push('…');
+        }
+        format!("{lead}{short}")
     }
-    format!("{lead}{short}")
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::{Returned, Side};
-    use std::time::Instant;
+    use std::{fs, rc::Rc, time::Instant};
 
     use super::*;
     use crate::domain::{
@@ -601,6 +605,78 @@ mod tests {
         tracker::Selection,
     };
     use crate::sqlite::Store;
+
+    /// A tracker that finds no item and records the description of each it creates.
+    struct Recording {
+        destination: Destination,
+        created: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl Recording {
+        fn new(created: &Rc<RefCell<Vec<String>>>) -> Self {
+            Self {
+                destination: Destination::new(
+                    Selection::new("github", "github.com/o/r").unwrap(),
+                    "o/r",
+                ),
+                created: Rc::clone(created),
+            }
+        }
+    }
+
+    impl Tracker for Recording {
+        fn destination(&self) -> &Destination {
+            &self.destination
+        }
+
+        fn check(&self, _: &Draft) -> Result<(), CheckError> {
+            Ok(())
+        }
+
+        fn create(&self, draft: &Draft) -> Result<Created, SendError> {
+            let mut created = self.created.borrow_mut();
+            created.push(draft.description().to_owned());
+            Ok(Created::new(
+                Reference::new("github", "github.com/o/r", &created.len().to_string()).unwrap(),
+                None,
+            ))
+        }
+
+        fn find(&self, _: &Draft, _: DateTime<Utc>) -> Result<Vec<Created>, FindError> {
+            Ok(Vec::new())
+        }
+
+        fn open_marked(&self, _: &str) -> Result<Vec<Created>, MarkedError> {
+            Ok(Vec::new())
+        }
+
+        fn link_parent(&self, _: &Reference, _: &Reference) -> Result<(), LinkError> {
+            Ok(())
+        }
+    }
+
+    /// What `pull`'s filing of `findings` describes, through the tracker.
+    fn filed(pull: &Pull, findings: &[Finding]) -> String {
+        let state = tempfile::tempdir().unwrap();
+        let created = Rc::new(RefCell::new(Vec::new()));
+        let filing = pull.filing(
+            Target::Tracker(Box::new(Recording::new(&created))),
+            Some(Store::open(state.path()).unwrap()),
+            state.path().join("review.lock"),
+            Utc::now,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let findings: Vec<&Finding> = findings.iter().collect();
+        filing.file(&candidate(), &findings).unwrap();
+        created.borrow_mut().pop().unwrap()
+    }
+
+    fn candidate() -> Candidate {
+        Candidate::new(
+            Oid::parse(&"a".repeat(40)).unwrap(),
+            Oid::parse(&"b".repeat(40)).unwrap(),
+        )
+    }
 
     /// A tracker that finds no item and must never be asked to create one.
     struct Untouched(Destination);
@@ -648,7 +724,7 @@ mod tests {
 
     #[test]
     fn a_title_names_the_pull_request_by_address_and_fits_every_tracker() {
-        let short = title(&pull("https://github.com/o/r/pull/7"), "Short");
+        let short = pull("https://github.com/o/r/pull/7").title("Short");
         assert_eq!(
             short,
             "Review finding outside https://github.com/o/r/pull/7: Short"
@@ -661,7 +737,7 @@ mod tests {
             "r".repeat(100),
             u32::MAX
         );
-        let long = title(&pull(&address), &"é".repeat(TITLE_ROOM + 1));
+        let long = pull(&address).title(&"é".repeat(TITLE_ROOM + 1));
         assert!(long.chars().count() <= TITLE_LIMIT, "{long}");
         assert!(
             long.starts_with(&format!("Review finding outside {address}: é")),
@@ -681,19 +757,7 @@ mod tests {
 
     #[test]
     fn a_large_group_is_described_within_the_tracker_s_limit() {
-        let state = tempfile::tempdir().unwrap();
         let pull = pull("https://github.com/o/r/pull/7");
-        let filing = pull.filing::<Store>(
-            Target::unavailable("nowhere", None),
-            None,
-            state.path().join("review.lock"),
-            Utc::now,
-            Arc::new(AtomicBool::new(false)),
-        );
-        let candidate = Candidate::new(
-            Oid::parse(&"a".repeat(40)).unwrap(),
-            Oid::parse(&"b".repeat(40)).unwrap(),
-        );
         let findings = |count: u32, short: u32| -> Vec<Finding> {
             (0..count)
                 .map(|index| {
@@ -714,16 +778,11 @@ mod tests {
         };
 
         for (count, short) in [(40, 0), (40, 20), (2_000, 0)] {
-            let group = findings(count, short);
-            let group: Vec<&Finding> = group.iter().collect();
-            let draft = filing
-                .draft(&candidate, &group, "tjreview0a", None)
-                .unwrap();
+            let description = filed(&pull, &findings(count, short));
 
-            let description = draft.description();
             let size = description.chars().count();
             assert!(size <= DESCRIPTION_LIMIT, "{count}");
-            assert!(description.trim_end().ends_with("tjreview0a"), "{count}");
+            assert!(description.trim_end().contains("tjreview"), "{count}");
             // Every code span the cut leaves is closed by its own fence.
             for line in description.lines() {
                 let Some(text) = line
@@ -748,30 +807,34 @@ mod tests {
     #[test]
     fn a_cut_keeps_local_folders_hidden() {
         let state = tempfile::tempdir().unwrap();
-        let home = state.path().join("someone");
+        // Longer than the share each of many findings gets, so a cut can land inside it.
+        let home = state.path().join("a-long-folder-name-".repeat(6));
+        fs::create_dir_all(&home).unwrap();
         let pull = pull("https://github.com/o/r/pull/7").hiding(&home, "~");
-        let filing = pull.filing::<Store>(
-            Target::unavailable("nowhere", None),
-            None,
-            state.path().join("review.lock"),
-            Utc::now,
-            Arc::new(AtomicBool::new(false)),
+        let findings: Vec<Finding> = (0..300)
+            .map(|index| {
+                Finding::new(
+                    Location::new("app.rs".to_owned(), Some(index)).unwrap(),
+                    Kind::Defect,
+                    Severity::Low,
+                    None,
+                    format!("{}/file {}", home.display(), "y".repeat(3_000)),
+                    "c".to_owned(),
+                    None,
+                )
+                .unwrap()
+                .reaching(Scope::Outside, false)
+            })
+            .collect();
+
+        let description = filed(&pull, &findings);
+
+        assert!(
+            description.contains("- Finding: ` ~/file y"),
+            "{description}"
         );
-        let finding = Finding::new(
-            Location::new("app.rs".to_owned(), None).unwrap(),
-            Kind::Defect,
-            Severity::Low,
-            None,
-            format!("see {}/file", home.display()),
-            "c".to_owned(),
-            None,
-        )
-        .unwrap();
-
-        let described = filing.describe(&finding, 8);
-
-        assert!(described.contains("see ~/fi…"), "{described}");
-        assert!(!described.contains("see /"), "{described}");
+        assert!(description.contains('…'), "{description}");
+        assert!(!description.contains("a-long-folder"), "{description}");
     }
 
     #[test]
@@ -782,20 +845,16 @@ mod tests {
         let pull = pull("https://github.com/o/r/pull/7");
         let interrupted = Arc::new(AtomicBool::new(false));
         let filing = pull.filing(
-            Target::unavailable("nowhere", None),
+            Target::Tracker(Box::new(Untouched(Destination::new(
+                Selection::new("github", "github.com/o/r").unwrap(),
+                "o/r",
+            )))),
             Some(Store::open(state.path()).unwrap()),
             state.path().join("review.lock"),
             Utc::now,
             Arc::clone(&interrupted),
         );
-        let tracker = Untouched(Destination::new(
-            Selection::new("github", "github.com/o/r").unwrap(),
-            "o/r",
-        ));
-        let candidate = Candidate::new(
-            Oid::parse(&"a".repeat(40)).unwrap(),
-            Oid::parse(&"b".repeat(40)).unwrap(),
-        );
+        let candidate = candidate();
         let finding = Finding::new(
             Location::new("app.rs".to_owned(), None).unwrap(),
             Kind::Defect,
@@ -818,7 +877,7 @@ mod tests {
                 thread::sleep(Duration::from_secs(5));
                 drop(held);
             });
-            let filed = filing.search_or_file(&tracker, &candidate, &[&finding], "tjreview0a");
+            let filed = filing.file(&candidate, &[&finding]);
             (filed, started.elapsed())
         });
 

@@ -34,6 +34,9 @@ use crate::github::issues::Issues;
 
 /// The most of a finding's summary an item's title holds, in characters.
 const TITLE_ROOM: usize = 80;
+/// The longest title every tracker TJ files in takes, in characters: Azure Boards' 255, one
+/// less than GitHub's.
+const TITLE_LIMIT: usize = 255;
 /// How often a review waiting for another's turn to file checks for a stop.
 const LOCK_POLL: Duration = Duration::from_millis(100);
 /// How each marker starts.
@@ -168,7 +171,7 @@ impl<'a, R: Requests> Filing<'a, R> {
             return;
         };
         let refusal: Option<Box<dyn std::error::Error + Send + Sync>> =
-            match Title::parse(&self.title(&"x".repeat(TITLE_ROOM + 1))) {
+            match Title::parse(&title(self.pull, &"x".repeat(TITLE_ROOM + 1))) {
                 Ok(title) => match Draft::new(title, "", [], None) {
                     Ok(draft) => tracker.check(&draft).err().map(Into::into),
                     Err(error) => Some(error.into()),
@@ -181,11 +184,6 @@ impl<'a, R: Requests> Filing<'a, R> {
                 Some(refusal.as_ref()),
             );
         }
-    }
-
-    /// The pull request, as `owner/repo#N`.
-    fn name(&self) -> String {
-        format!("{}#{}", self.pull.repository, self.pull.number)
     }
 
     /// The word TJ writes into the item for `finding`, the same for each finding of this pull
@@ -205,36 +203,17 @@ impl<'a, R: Requests> Filing<'a, R> {
             .and_then(|path| path.strip_prefix('/'))
             .unwrap_or(&file);
         let file = file.trim_start_matches("./");
-        let subject = format!("{}\n{file}\n{rule}", self.name());
+        // The pull request as `owner/repo#N`: no reader sees the key, and it matches the items
+        // TJ has already filed.
+        let subject = format!(
+            "{}#{}\n{file}\n{rule}",
+            self.pull.repository(),
+            self.pull.reference().number()
+        );
         format!(
             "{MARK}{}",
             Uuid::new_v5(&Uuid::NAMESPACE_URL, subject.as_bytes()).simple()
         )
-    }
-
-    /// The title of the item for a finding summarised as `summary`: on one line, without the
-    /// local folders TJ hides, control characters or mentions, and cut short.
-    fn title(&self, summary: &str) -> String {
-        let summary: String = self
-            .pull
-            .hidden
-            .apply(summary)
-            .one_line()
-            .chars()
-            .filter(|character| !character.is_control())
-            .map(|character| {
-                if character == '@' {
-                    '\u{ff20}'
-                } else {
-                    character
-                }
-            })
-            .collect();
-        let mut short: String = summary.chars().take(TITLE_ROOM).collect();
-        if short.len() < summary.len() {
-            short.push('…');
-        }
-        format!("Review finding outside {}: {short}", self.name())
     }
 
     /// The item for `findings`, which share a file and rule, naming the `earlier` item TJ filed
@@ -250,7 +229,7 @@ impl<'a, R: Requests> Filing<'a, R> {
         let first = findings
             .first()
             .ok_or_else(|| FileError::Refused("a review asked to file no finding".into()))?;
-        let title = Title::parse(&self.title(first.summary()))
+        let title = Title::parse(&title(self.pull, first.summary()))
             .map_err(|error| FileError::Refused(error.into()))?;
         let shown = |text: &str| self.pull.hidden.apply(text).unmarked().inline();
         let described: Vec<String> = findings
@@ -284,7 +263,7 @@ impl<'a, R: Requests> Filing<'a, R> {
              {earlier}\
              TJ links a later review's finding of this pull request on the same file and rule \
              here instead of filing another: {marker}\n",
-            self.name(),
+            self.pull.reference(),
             candidate.head().as_str(),
             described.join("\n"),
         );
@@ -449,9 +428,77 @@ impl str {
     }
 }
 
+/// The title of `pull`'s item for a finding summarised as `summary`: on one line, without the
+/// local folders TJ hides, control characters or mentions, and cut short to fit
+/// [`TITLE_LIMIT`] after the pull request's address.
+fn title(pull: &Pull, summary: &str) -> String {
+    let summary: String = pull
+        .hidden
+        .apply(summary)
+        .one_line()
+        .chars()
+        .filter(|character| !character.is_control())
+        .map(|character| {
+            if character == '@' {
+                '\u{ff20}'
+            } else {
+                character
+            }
+        })
+        .collect();
+    let lead = format!("Review finding outside {}: ", pull.reference());
+    // One character is kept for the ellipsis.
+    let room = TITLE_ROOM.min(TITLE_LIMIT.saturating_sub(lead.chars().count() + 1));
+    let mut short: String = summary.chars().take(room).collect();
+    if short.len() < summary.len() {
+        short.push('…');
+    }
+    format!("{lead}{short}")
+}
+
 #[cfg(test)]
 mod tests {
+    use super::super::{Returned, Side};
     use super::*;
+
+    fn pull(address: &str) -> Pull {
+        Pull::try_from(Returned {
+            html_url: address.to_owned(),
+            base: Side {
+                branch: "main".to_owned(),
+                sha: "a".repeat(40),
+            },
+            head: Side {
+                branch: "feature".to_owned(),
+                sha: "b".repeat(40),
+            },
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_title_names_the_pull_request_by_address_and_fits_every_tracker() {
+        let short = title(&pull("https://github.com/o/r/pull/7"), "Short");
+        assert_eq!(
+            short,
+            "Review finding outside https://github.com/o/r/pull/7: Short"
+        );
+
+        // GitHub's longest owner and repository names, and the largest pull request number.
+        let address = format!(
+            "https://github.com/{}/{}/pull/{}",
+            "o".repeat(39),
+            "r".repeat(100),
+            u32::MAX
+        );
+        let long = title(&pull(&address), &"é".repeat(TITLE_ROOM + 1));
+        assert!(long.chars().count() <= TITLE_LIMIT, "{long}");
+        assert!(
+            long.starts_with(&format!("Review finding outside {address}: é")),
+            "{long}"
+        );
+        assert!(long.ends_with('…'), "{long}");
+    }
 
     #[test]
     fn reviewer_text_carries_no_marker() {

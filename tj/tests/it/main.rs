@@ -13,6 +13,8 @@ mod items;
 #[cfg(test)]
 mod lanes;
 #[cfg(test)]
+mod messages;
+#[cfg(test)]
 mod migrations;
 #[cfg(test)]
 mod reports;

@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Accepted by Tommy, 2 Dec 2026, with the four questions in [section 9](#9-decided-by-tommy) decided; amendments accepted 3 Dec 2026. The changes made after that during the build, in the change log, are listed in [#189](https://github.com/tjentic/tjentic/pull/189) for Tommy to accept with it, as the design standards' rule of 3 Dec 2026 has it. Requirement 4's change of 3 Dec 2026 was Tommy's own; the decisions that build it, D16 to D19, and the change log's rows from it on, are listed in [#256](https://github.com/tjentic/tjentic/pull/256) for Tommy to accept, except the newest, which [#270](https://github.com/tjentic/tjentic/pull/270) lists. |
+| Status | Accepted by Tommy, 2 Dec 2026, with the four questions in [section 9](#9-decided-by-tommy) decided; amendments accepted 3 Dec 2026. The changes made after that during the build, in the change log, are listed in [#189](https://github.com/tjentic/tjentic/pull/189) for Tommy to accept with it, as the design standards' rule of 3 Dec 2026 has it. Requirement 4's change of 3 Dec 2026 was Tommy's own; the decisions that build it, D16 to D19, and the change log's rows from it on, are listed in [#256](https://github.com/tjentic/tjentic/pull/256) for Tommy to accept, except the two newest, which [#270](https://github.com/tjentic/tjentic/pull/270) and [#281](https://github.com/tjentic/tjentic/pull/281) list. |
 | Level | Full: it changes what every agent may merge in every tjentic repository (B5) |
 | Requirements | [The requirements](requirements.md), which mirror [#187](https://github.com/tjentic/tjentic/issues/187), accepted by Tommy on 2 Dec 2026. This page links them and doesn't repeat them. |
 | Item | [#187](https://github.com/tjentic/tjentic/issues/187) |

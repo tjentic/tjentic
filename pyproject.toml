@@ -50,12 +50,13 @@ raises-require-match-for = ["*"]
 strict = true
 warn_unreachable = true
 enable_error_code = ["ignore-without-code", "exhaustive-match"]
-files = ["src", "tests"]
+files = ["src", "tests", "scripts/verify_rulesets.py", "scripts/require_review.py", "scripts/tests"]
+mypy_path = "scripts"
 
 [tool.pytest]
-pythonpath = ["tests"]
+pythonpath = ["tests", "scripts"]
 strict = true
-testpaths = ["tests"]
+testpaths = ["tests", "scripts/tests"]
 addopts = ["--import-mode=importlib", "--disable-socket", "-ra"]
 filterwarnings = ["error"]
 

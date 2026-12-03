@@ -6,6 +6,10 @@ mod api;
 pub mod issues;
 /// Pull requests, as `tj review` reads them and reports on them.
 pub mod pull;
+/// Pull requests, issues and commits as a look over a repository asks about them.
+mod pulls;
+
+pub use pulls::Forge;
 
 use std::{io, process::Command};
 

@@ -1,3 +1,8 @@
+/// Git as a look reads checkouts and commits.
+mod git;
+
+pub use git::Git;
+
 use crate::{
     child::ChildExt,
     domain::{

@@ -68,9 +68,10 @@ tj handoff "Review the parser change" --lane L4 --reason "Ordinary review of an 
 Choose the lane with the `agent:lanes` skill. TJ refuses a handoff without
 `--lane` and `--reason`, and it sets the model and effort from the lane.
 
-A handoff is for separate work: a different item or goal. Each item has one
-owning session, and its work stays in that tab, with subagents for parts that
-need a fresh context. TJ refuses a session's handoff in these cases:
+A handoff opens separate work in a tab of its own. Each item has one owning
+session, and its work stays in that tab: TJ never moves an item to another tab.
+When the session's context fills, the client compacts it in the same tab. TJ
+refuses a session's handoff in these cases:
 
 - The item, or the task's text, names an item the session owns that is still
   live, in any worktree. It matches the item's exact name in this worktree. It
@@ -92,14 +93,11 @@ need a fresh context. TJ refuses a session's handoff in these cases:
 - The command runs inside a Claude session but its session ID is missing, as
   with `env -u CLAUDE_CODE_SESSION_ID tj handoff`.
 
-When that session's context is spent, pass `--successor` with the item's exact
-name: TJ tells the sender at once that it must stop working on the item when
-the recipient accepts it. `--successor` does not allow a task that only
-mentions the item, or another spelling of it. An item stays owned until its
-merged pull request's closeout, so one finished without a watched pull request is
-still owned. TJ does not check that the
-sender's context is spent, or that a new task is genuinely separate work. The
-same refusals apply to `tj workflow run`, which has no `--successor`.
+A session may rerun its own unanswered offer of a new task after a failed
+launch. An item stays owned until its merged pull request's closeout, so one
+finished without a watched pull request is still owned. TJ does not yet check
+that a new task is genuinely separate work. The same refusals apply to
+`tj workflow run`.
 
 The receiving Claude Code or Codex conversation opens in another tab in the
 same window, in the item's worktree. TJ sends the assignment as the first prompt
@@ -112,8 +110,8 @@ For an existing item, use
 and effort, so it takes a lane too. TJ refuses `--to` the thread that already
 owns the item.
 From a plain shell, supply `--host claude` or `--host codex` when starting a handoff.
-A shell can't move an item that a session owns unless it passes `--successor`
-with the item's exact name; TJ's refusal names the owning session. For a shell
+A shell can't move an item that a session owns. TJ's refusal names the owning
+session and the `tj recover --resume SESSION_ID` that reopens it. For a shell
 only the ITEM argument counts, in the same spellings. A task's text may mention
 an owned item, so `tj handoff "Review the PR for #150"` runs from a shell. See the recipient and
 lane with `tj workflow status ITEM` in the item's worktree. If the recipient

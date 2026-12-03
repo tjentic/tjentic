@@ -80,7 +80,6 @@ def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
         to=None,
         lane=Lane.L3,
         reason="Inspect parser.",
-        successor=False,
         title="Parser review",
     )
 
@@ -380,7 +379,6 @@ def test_retry_after_a_failed_first_launch_uses_the_lane_recorded_with_the_offer
         to=None,
         lane=Lane.L4,
         reason="Agreed design.",
-        successor=False,
         title="Parser change",
     )
 
@@ -477,9 +475,7 @@ def test_a_delivery_that_is_gone_is_a_tj_error(tmp_path: Path) -> None:
         asyncio.run(deliver(db, ["codex"], "gone", environment={}))
 
 
-def _arguments(
-    name: str, title: str | None, *, successor: bool = False
-) -> argparse.Namespace:
+def _arguments(name: str, title: str | None) -> argparse.Namespace:
     return argparse.Namespace(
         item=name,
         next="Do the work",
@@ -489,7 +485,6 @@ def _arguments(
         to=None,
         lane=Lane.L3,
         reason="Specific scope.",
-        successor=successor,
         title=title,
     )
 
@@ -540,12 +535,9 @@ def _run(
     )
 
 
-@pytest.mark.parametrize("successor", [False, True])
 @pytest.mark.allow_hosts(["127.0.0.1"])
 def test_an_existing_named_item_is_handed_on_without_a_title(
-    tmp_path: Path,
-    codex_handoff: tuple[Path, Path, MagicMock],
-    successor: bool,
+    tmp_path: Path, codex_handoff: tuple[Path, Path, MagicMock]
 ) -> None:
     repo, config, terminal = codex_handoff
     state = tmp_path / "state"
@@ -554,7 +546,7 @@ def test_an_existing_named_item_is_handed_on_without_a_title(
 
     assert (
         _run(
-            _arguments("parser-work", None, successor=successor),
+            _arguments("parser-work", None),
             state,
             config,
             terminal,

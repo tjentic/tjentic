@@ -13,13 +13,10 @@ from tjentic.sessions.lease import lease
 from tjentic.watch.native import Watch
 
 HANDOFF_HINT = (
-    "A handoff is for separate work: a different item or goal. An item this session "
-    "owns stays here, with subagents; hand it on with --successor only if this "
-    "context is spent. When the user asks to hand off separate work, run "
-    "tj handoff 'TASK' --title 'TAB NAME' --lane LANE --reason 'WHY', or for a "
-    "tracked item tj handoff ITEM --next ACTION --lane LANE --reason 'WHY'. LANE is "
-    "the agent:lanes skill's choice, L1 to L6: run it first. TJ sets the model and "
-    "effort. Continue the user's other work here."
+    "tj handoff opens work in a tab of its own: tj handoff 'TASK' --title 'TAB NAME' "
+    "--lane LANE --reason 'WHY', or for a tracked item tj handoff ITEM --next ACTION "
+    "--lane LANE --reason 'WHY'. LANE is the agent:lanes skill's choice, L1 to L6: "
+    "run it first. TJ sets the model and effort. Continue the user's other work here."
 )
 
 # The `=` form keeps this variadic flag from swallowing the next argument.

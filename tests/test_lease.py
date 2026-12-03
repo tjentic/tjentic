@@ -36,7 +36,9 @@ with Path({calls!r}).open("a") as calls:
 if arguments[0] == "open":
     print(json.dumps({{"directory": os.getcwd()}}))
 elif arguments[0] == "end":
-    Path({ending!r}).write_text(arguments[arguments.index("--reason") + 1])
+    Path({ending!r}).write_text(
+        arguments[arguments.index("--reason") + 1], encoding="utf-8"
+    )
 """
 
 # logind's and systemd's answers when nothing is stopping.
@@ -69,8 +71,8 @@ EXITS_ON_HANGUP = (
 
 
 def wait_for(path: Path) -> str:
-    deadline = time.monotonic() + 20
-    while time.monotonic() < deadline:
+    """The text written to `path`, waiting up to about 20 seconds for it."""
+    for _ in range(400):
         if path.exists() and (text := path.read_text(encoding="utf-8")):
             return text
         time.sleep(0.05)
@@ -133,16 +135,19 @@ def launch(tmp_path: Path) -> Iterator[Start]:
         tools.mkdir()
         listener = tools / "tj-listener"
         listener.write_text(
-            LISTENER.format(python=sys.executable, ending=str(ending), calls=str(calls))
+            LISTENER.format(python=sys.executable, ending=str(ending), calls=str(calls)),
+            encoding="utf-8",
         )
         for name in ("busctl", "systemctl"):
             if name not in missing:
                 (tools / name).write_text(
-                    ANSWER.format(python=sys.executable, answers=answers or CALM)
+                    ANSWER.format(python=sys.executable, answers=answers or CALM),
+                    encoding="utf-8",
                 )
         for tool in tools.iterdir():
             tool.chmod(0o755)
-        environment = {**os.environ, "PATH": str(tools)}
+        # Only the stand-in tools are on `PATH`; everything else runs by full path.
+        environment = {"PATH": str(tools)}
         terminal = subprocess.Popen(
             [
                 sys.executable,

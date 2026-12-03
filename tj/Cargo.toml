@@ -42,6 +42,10 @@ url = "2.5.8"
 uuid = { version = "1", features = ["serde", "v5"] }
 wait-timeout = "0.2"
 
+# Each process's start in clock ticks after boot, and the boot's ID.
+[target.'cfg(target_os = "linux")'.dependencies]
+procfs = { version = "0.18", default-features = false }
+
 [lints.rust]
 unsafe_code = "forbid"
 unreachable_pub = "warn"

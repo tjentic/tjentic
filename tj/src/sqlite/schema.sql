@@ -104,8 +104,6 @@ CREATE TABLE sessions(
               AND (declarer IS NULL OR declarer IN ('you','agent'))),
     summary TEXT CHECK(summary IS NULL OR outcome IS 'declared'),
     finished_at TEXT CHECK((finished_at IS NULL) = (outcome IS NULL)),
-    -- Whether its item was open at TJ's first look after the link, until then NULL.
-    item_was_open INTEGER CHECK(item_was_open IN (0,1)),
     UNIQUE(host, native_id),
     CHECK((wrapper_pid IS NULL) = (wrapper_started_at IS NULL)),
     CHECK((ended_at IS NULL) = (end_reason IS NULL)),
@@ -116,6 +114,8 @@ CREATE TABLE session_links(
     session INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     reference INTEGER NOT NULL REFERENCES tracker_references(id),
     role TEXT NOT NULL, linked_at TEXT NOT NULL,
+    -- Whether the item was open at TJ's first look after the link, until then NULL.
+    item_was_open INTEGER CHECK(item_was_open IN (0,1)),
     PRIMARY KEY(session, reference)
 );
 CREATE INDEX session_links_reference ON session_links(reference);

@@ -218,18 +218,20 @@ impl Answer {
     }
 }
 
-/// The branch checked out in the checkout holding `directory`, by its short name, or `None` when
-/// its `HEAD` is detached.
+/// The branch checked out in the checkout holding `directory`, by its name under `refs/heads/`,
+/// or `None` when its `HEAD` is detached. The full ref is read because `--short` answers
+/// `heads/<name>` when a tag shares the branch's name.
 pub fn checked_out_branch(directory: &Path) -> Result<Option<String>, GitError> {
     let mut git = Command::new("git");
     git.arg("-C").arg(directory);
-    let Some(printed) =
-        Answer::ask(git, &["symbolic-ref", "--quiet", "--short", "HEAD"])?.found()?
-    else {
+    let Some(printed) = Answer::ask(git, &["symbolic-ref", "--quiet", "HEAD"])?.found()? else {
         return Ok(None);
     };
-    let name = String::from_utf8(printed).map_err(GitError::Encoding)?;
-    Ok(Some(name.trim_end().to_owned()))
+    let reference = String::from_utf8(printed).map_err(GitError::Encoding)?;
+    Ok(reference
+        .trim_end()
+        .strip_prefix("refs/heads/")
+        .map(str::to_owned))
 }
 
 fn rev_parse(directory: &Path, option: &'static str) -> Result<String, GitError> {

@@ -96,6 +96,29 @@ tj sessions items
 
 An item is a GitHub or Azure Boards URL, any other absolute URL, or `provider:scope:id`. A bare `42` is refused because a repository's Git remote does not decide its tracker.
 
+## How a TJ terminal's ending is recorded
+
+When a `tj claude`, `tj codex` or `tj recover --resume` terminal ends, TJ records how, and `tj sessions show` reports it as the session's `end_reason`:
+
+| Ending | When |
+| --- | --- |
+| `quit` | The client exited with status 0 and its terminal didn't hang up. |
+| `tab-closed` | The terminal hung up, and TJ confirmed that only the tab closed (below). |
+| `hangup` | The terminal hung up, and TJ couldn't confirm that only the tab closed. |
+| `terminated` | TJ's launcher received a terminate signal, such as `SIGTERM`, first. |
+| `crashed` | The client exited with a non-zero status or was killed by a signal, and the terminal didn't hang up. |
+| `not-started` | TJ refused the launch, or the client couldn't start. |
+
+A hang-up counts as a closed tab only on Linux, and only when all of these hold:
+
+- the terminal program, such as Kitty, still runs 3 seconds after the hang-up. TJ waits those 3 seconds before recording the ending, writing nothing to the terminal;
+- logind says the system isn't preparing to shut down and your login session isn't closing;
+- `systemctl is-system-running` doesn't say the system is stopping.
+
+TJ asks logind through `busctl` and systemd through `systemctl`, allowing each one second. When either command is missing, fails or takes longer, TJ can't confirm, and the ending is `hangup`. Quitting the terminal program, logging out and shutting down therefore record `hangup` or `terminated`, never `tab-closed`. On Windows and macOS every hang-up is `hangup`.
+
+A tab is closed when you quit the client or closed its tab, and **stopped while open** when it ended any other way: a hang-up TJ couldn't confirm, a terminate signal, a crash, or a launcher that disappeared without recording anything, as at a power cut. A stopped tab still held your work when it stopped. Launches started by a TJ build from before these endings recorded `closed` for every ending; their tab's ending is unknown.
+
 ## When the session database changes
 
 TJ keeps sessions, tracker links and managed launches in its workflow database. When a new TJ build changes that database, its first run copies the old one beside it as `workflows.sqlite3.vN.bak`, where N is the old schema version. From version 7 on, TJ then upgrades the database in place and keeps its records. Launches that were still running when it upgraded are marked as belonging to the cutover: however their old launcher ends them, they count as stopped while open, and their sessions' work is untracked. Sessions that had already ended have unknown work. Worktree claims are gone: version 8 dropped them.

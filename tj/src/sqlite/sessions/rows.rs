@@ -14,8 +14,9 @@ use crate::{
     domain::{
         owner::Host,
         session::{
-            self, Boot, Ending, Handle, LaunchState, Placement, Role, Saved, SavedLaunch, State,
-            Terminal, Title, Work, Wrapper,
+            self, Boot, Handle, LaunchState, Placement, Role, Saved, SavedLaunch, State, Terminal,
+            Title, Work, Wrapper,
+            ending::Ending,
         },
         tracker::Reference,
     },

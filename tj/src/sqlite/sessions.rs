@@ -26,8 +26,9 @@ use super::{
 };
 use crate::domain::{
     session::{
-        self, AdoptError, Ending, Handle, Launch, LaunchEnded, Link, Resume, Role, Session,
-        TakeOverError, Wrapper,
+        self, AdoptError, Handle, Launch, LaunchEnded, Link, Resume, Role, Session, TakeOverError,
+        Wrapper,
+        ending::Ending,
         ports::{Processes, RecordError, Records},
     },
     tracker::Reference,

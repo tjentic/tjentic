@@ -215,6 +215,7 @@ diesel::table! {
         reference -> BigInt,
         role -> Text,
         linked_at -> Text,
+        item_was_open -> Nullable<Bool>,
     }
 }
 
@@ -264,7 +265,6 @@ diesel::table! {
         declarer -> Nullable<Text>,
         summary -> Nullable<Text>,
         finished_at -> Nullable<Text>,
-        item_was_open -> Nullable<Bool>,
     }
 }
 

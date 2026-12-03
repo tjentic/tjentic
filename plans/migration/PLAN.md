@@ -420,7 +420,9 @@ Acceptance cases, for #164's design and the steps it names:
 Keep these three views in one product repo. Add a board or TUI when the underlying commands can complete the workflow. Tommy asked for that TUI on 2 Dec 2026 as later work, after the [session lifecycle](../../designs/session-lifecycle.md#41-tommys-review-2-december-2026). It will:
 - list work items and their status, and the agents and sessions on each;
 - list an item's agents when you select it;
-- close a session from the TUI, or by a command that does the same. Inspect the existing Workboard picker before designing a new one. [Workboard picker](https://github.com/tomjseery/agent-workboard/blob/main/crates/cli/src/board.rs)
+- close a session from the TUI, or by a command that does the same.
+
+Inspect the existing Workboard picker before designing a new one. [Workboard picker](https://github.com/tomjseery/agent-workboard/blob/main/crates/cli/src/board.rs)
 
 ## Existing code and where it belongs
 

@@ -13,6 +13,7 @@ pub mod lane;
 /// The native session responsible for an item.
 pub mod owner;
 pub mod plugin;
+pub mod report;
 /// Native sessions, TJ launches, tracker links and worktree claims.
 pub mod session;
 /// Short lowercase names shared by providers, roles and reasons.

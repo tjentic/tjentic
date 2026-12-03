@@ -114,6 +114,8 @@ pub struct Look<'a, G, F, P> {
 struct Read {
     checkout: Checkout,
     visits: Vec<Visit>,
+    /// The session that started it, if it is one of TJ's worktrees and TJ knows.
+    starter: Option<Handle>,
 }
 
 /// What GitHub and the fetched remote said, once both answered.
@@ -261,7 +263,11 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
                 },
             };
             store.record(&reading)?;
-            reads.push(Read { checkout, visits });
+            reads.push(Read {
+                checkout,
+                visits,
+                starter: reading.worktree.starter(),
+            });
         }
         Ok((reads, unreadable))
     }
@@ -390,10 +396,7 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
             self.link(store, repository, session, &made, online, now)?;
         }
         session.track_if_work();
-        let starts = reads.iter().any(|r| {
-            Worktree::is_under_worktrees(&r.checkout.root)
-                && r.visits.iter().any(|v| v.session() == Some(session.id()))
-        });
+        let starts = reads.iter().any(|r| r.starter == Some(session.id()));
         if starts || made.iter().any(|m| Worktree::is_under_worktrees(&m.path)) {
             session.track();
         }
@@ -576,7 +579,9 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
                     Ok(_) => {}
                     Err(e) => left.unknown(e.to_string()),
                 }
-                if let Some(head) = &read.checkout.head {
+                // A finished session running again leaves only what is new: its HEAD moves
+                // only by commits, which are counted above.
+                if let Some(head) = read.checkout.head.as_ref().filter(|_| since.is_none()) {
                     match merged(head) {
                         Ok(true) => {}
                         Ok(false) => left.worktree(root.clone(), Leftover::Head(head.clone())),
@@ -584,7 +589,12 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
                     }
                 }
             } else {
-                self.left_in_checkout(store, repository, session, made, read, &merged, left)?;
+                let new: Vec<Made> = made
+                    .iter()
+                    .filter(|m| after(m.commit.committed_at()))
+                    .cloned()
+                    .collect();
+                self.left_in_checkout(store, repository, session, &new, read, &merged, left)?;
             }
         }
         Ok(())

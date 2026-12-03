@@ -193,7 +193,7 @@ PR #143 also shipped code no caller needs, against personal's proportionate-impl
 
 [Design, decisions and acceptance cases](../../designs/core.md#step-2e-messages).
 
-The step 2e pull request closes [#48](https://github.com/tjentic/tjentic/issues/48). `domain::message` holds `Body` and `Message`, `message::ports::Messages` sends them, reads a session's pending ones and records their receipts, and the `messages` and `receipts` tables join the schema baseline at version 7. `forge::PullRef` and `forge::IssueRef` write themselves as their full URL, and the listener's review notice text is built from them. The building agent wrote the parts the design left open into its [step 2e answers](../../designs/core.md#26-design-checklist-for-steps-2-and-3) before writing code, and the design's change log lists what changed, for Tommy to accept with the pull request.
+[PR #238](https://github.com/tjentic/tjentic/pull/238) closes [#48](https://github.com/tjentic/tjentic/issues/48). `domain::message` holds `Body` and `Message`, `message::ports::Messages` sends them, reads a session's pending ones and records their receipts, and the `messages` and `receipts` tables join the schema baseline at version 7. `forge::PullRef` and `forge::IssueRef` write themselves as their full URL, and the listener's review notice text is built from them. The building agent wrote the parts the design left open into its [step 2e answers](../../designs/core.md#26-design-checklist-for-steps-2-and-3) before writing code, and the design's change log lists what changed, for Tommy to accept with the pull request.
 
 | Evidence, 3 December 2026 | Result |
 | --- | --- |
@@ -207,6 +207,7 @@ The step 2e pull request closes [#48](https://github.com/tjentic/tjentic/issues/
 | Nothing sends a message or records a receipt outside the tests | Step 2f's runtime and step 3's driver |
 | Review notices still use the listener's own outbox, `pr_decisions`, not `messages` | When the runtime routes them as messages |
 | Nothing deletes a message or a receipt | When the runtime forgets an ended session's rows |
+| One unreadable stored message fails every later `pending` for its session ([#239](https://github.com/tjentic/tjentic/issues/239)) | Step 2f or 3, whichever first reads `pending` |
 | `tj status` and TJ's tool results name pull requests only once they are built in Rust, so the full-link case covers them there | Steps 3 and 8 |
 
 ### Full control of Claude and Codex

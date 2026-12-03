@@ -146,20 +146,32 @@ fn a_damaged_message_is_an_error_naming_its_column_not_a_panic() {
     let root = tmp.path();
     let mut store = Store::open(root).unwrap();
     store.send(&message(1, session(), "first")).unwrap();
-    for (column, value) in [("body", " "), ("id", "not-a-uuid")] {
+    for (column, value) in [("id", "not-a-uuid"), ("body", " ")] {
         sql_query(format!("UPDATE messages SET {column}=?"))
             .bind::<diesel::sql_types::Text, _>(value)
             .execute(&mut sql(root))
             .unwrap();
 
         let PendingError::Unavailable(source) = store.pending(session()).unwrap_err();
-        assert!(source.to_string().contains(column), "{source}");
+        assert!(
+            source
+                .to_string()
+                .starts_with(&format!("invalid stored {column}:")),
+            "{source}"
+        );
         assert!(source.source().is_some());
+        // Only this column is damaged when the next one is.
+        sql_query(format!("UPDATE messages SET {column}=?"))
+            .bind::<diesel::sql_types::Text, _>(match column {
+                "id" => id(1).to_string(),
+                _ => "first".to_owned(),
+            })
+            .execute(&mut sql(root))
+            .unwrap();
     }
 
     // Sending under a damaged row's ID can't tell whether it is the same message.
-    sql_query("UPDATE messages SET id=?")
-        .bind::<diesel::sql_types::Text, _>(id(1).to_string())
+    sql_query("UPDATE messages SET body=' '")
         .execute(&mut sql(root))
         .unwrap();
     let error = store.send(&message(1, session(), "first")).unwrap_err();

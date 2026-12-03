@@ -12,9 +12,9 @@ use super::session::Handle;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Body(String);
 
-/// A body has no visible text, so delivering it would start an empty turn.
+/// A body is empty or only whitespace.
 #[derive(Debug, Error, PartialEq, Eq)]
-#[error("a message must have visible text")]
+#[error("a message must have text other than whitespace")]
 pub struct EmptyBody;
 
 impl Body {
@@ -112,7 +112,7 @@ mod tests {
     }
 
     #[test]
-    fn a_body_needs_visible_text() {
+    fn a_body_needs_text_other_than_whitespace() {
         assert_eq!(Body::new(String::new()), Err(EmptyBody));
         assert_eq!(Body::new(" \n\t".to_owned()), Err(EmptyBody));
         assert_eq!(Body::new(" done\n".to_owned()).unwrap().as_str(), " done\n");

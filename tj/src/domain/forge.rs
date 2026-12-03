@@ -75,6 +75,11 @@ struct Reference {
 }
 
 impl Reference {
+    /// Its canonical URL, `kind` being `issues` or `pull`, whatever spelling of the number was parsed.
+    fn write(&self, f: &mut fmt::Formatter<'_>, kind: &str) -> fmt::Result {
+        write!(f, "{GITHUB}{}/{kind}/{}", self.repository, self.number)
+    }
+
     fn parse(url: &str, kind: &'static str) -> Result<Self, ReferenceError> {
         let mut parts = url
             .strip_prefix(GITHUB)
@@ -136,7 +141,7 @@ impl IssueRef {
 /// Its full URL, the one way TJ names an issue in text, never a bare `#14`.
 impl fmt::Display for IssueRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
+        self.0.write(f, "issues")
     }
 }
 
@@ -158,7 +163,7 @@ impl PullRef {
 /// Its full URL, the one way TJ names a pull request in text, never a bare `#14`.
 impl fmt::Display for PullRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
+        self.0.write(f, "pull")
     }
 }
 
@@ -277,6 +282,11 @@ mod tests {
             "https://github.com/tools/engine/pull/14 closes https://github.com/tools/engine/issues/14"
         );
         assert!(!text.contains('#'), "{text}");
+        let preview = IssueRef::parse("https://github.com/tools/engine/issues/+0014").unwrap();
+        assert_eq!(
+            preview.to_string(),
+            "https://github.com/tools/engine/issues/14"
+        );
     }
 
     #[test]

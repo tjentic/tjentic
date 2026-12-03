@@ -39,7 +39,7 @@ When the migration ends, the present-tense parts of [STORE.md](STORE.md) and [IT
 Gaps this leaves, with the step that owes each:
 
 - Claude still loads an installed plugin that an old checkout's settings enable after the selection drops it. Step 6: a headless session loads only the selection.
-- `codex queue --resume` resumes a thread in the shared daemon, which gets no selection, so a pull-request wake is held for a folder whose settings differ, with the reason only in `pr-listener.log`. Step 3: the relay loads the selection on each thread, and `tj status` shows a held wake.
+- `codex queue --resume` resumes a thread in the shared daemon, which gets no selection, so a pull-request wake is held for a folder whose settings differ, with the reason only in `runtime.log`. Step 3: the relay loads the selection on each thread, and `tj status` shows a held wake.
 - A `-c` setting skips Codex's project trust, so TJ reads the trust records in Codex's user settings itself. Step 3: keep that check wherever the Codex driver enables a plugin.
 - Codex shows a plugin's hooks for review only where a folder's own settings enable it. The `tjentic` plugins ship none, and the core design removes publisher hooks.
 
@@ -222,11 +222,37 @@ PR #143 also shipped code no caller needs, against personal's proportionate-impl
 
 | Gap left by step 2e | Closes in |
 | --- | --- |
-| Nothing sends a message or records a receipt outside the tests | Step 2f's runtime and step 3's driver |
+| Nothing sends a message or records a receipt outside the tests | Step 2f's runtime records receipts for what it delivers on connecting; step 3's driver sends |
 | Review notices still use the listener's own outbox, `pr_decisions`, not `messages` | When the runtime routes them as messages |
 | Nothing deletes a message or a receipt | When the runtime forgets an ended session's rows |
 | One unreadable stored message fails every later `pending` for its session ([#239](https://github.com/tjentic/tjentic/issues/239)) | Step 2f or 3, whichever first reads `pending` |
 | `tj status` and TJ's tool results name pull requests only once they are built in Rust, so the full-link case covers them there | Steps 3 and 8 |
+
+### Step 2f: tokio and the runtime
+
+[Design, decisions and acceptance cases](../../designs/core.md#step-2f-tokio-and-the-runtime).
+
+PR_LINK closes [#49](https://github.com/tjentic/tjentic/issues/49). The listener's `serve` becomes the hidden `tj-listener runtime`, one per state folder, on tokio's single-threaded runtime. Sessions reach it through the new `ipc` adapter on `interprocess`: a Unix socket in `$XDG_RUNTIME_DIR/tjentic/`, or in a private `tjentic-<uid>` folder in the temporary folder, or a named pipe on Windows. `ensure`, which the Python launcher already runs before every session and resume, now connects and starts the runtime when nothing answers, and `register` does the same, so the Python launcher reaches the new command unchanged. A runtime retires when a session finds its program replaced, which replaces self-update's hand-over request. `sqlite::Worker` is the store's thread, and the `Messages` and `Reports` ports are `async` on it. The building agent wrote the parts the design left open into its [step 2f answers](../../designs/core.md#26-design-checklist-for-steps-2-and-3), and the design's change log lists what changed, for Tommy to accept with the pull request.
+
+| Evidence, 3 December 2026 | Result |
+| --- | --- |
+| `cargo fmt --check`, `cargo clippy --all-targets --all-features -D warnings` and `cargo test --all-features`, on this machine | Passed: 227 library, 3 binary and 226 integration tests, under a load average above 30 from other sessions |
+| The acceptance cases in `tests/it/runtime.rs`: one runtime, stale socket, no runtime folder, upgrade, another protocol, idle exit and delivered once across a restart; `dispatch::the_runtime_stays_past_its_grace_while_a_wait_remains`; and the unit tests beside `SocketPath`, the state folder's key and the folder check | Passed, against real runtime processes and real SQLite |
+| Detached, by hand: `ensure` in a `tmux` session with a scratch state folder, then the `tmux` server killed | The runtime ran in a session of its own with no terminal, outlived the tab, and the next `ensure` connected to it without starting another |
+| Windows detach | Not run: no Windows machine. Windows CI runs the cross-platform case. |
+| Python: `ruff`, `mypy` and `pytest` | PYTHON_RESULT |
+
+| Gap left by step 2f | Closes in |
+| --- | --- |
+| Windows detach is unchecked: whether a Windows Terminal tab's job allows `CREATE_BREAKAWAY_FROM_JOB`. A job that forbids it refuses that start, and the runtime then starts inside the job, where closing the tab may end it. | By hand on Windows, recorded here |
+| The Python launcher's `ensure` connects and leaves, so the runtime counts no Python session: it stays only while waits remain, plus its 30-second grace | Step 3's session process, which stays connected |
+| A session whose protocol differs is refused with "restart for updates" by `ensure`; `tj status` doesn't show it | Step 3, with `tj status` |
+| The runtime delivers a session's pending messages when it connects, but nothing routes a message sent while it is connected | Step 3, which sends messages |
+| One unreadable stored message fails `pending` for its session ([#239](https://github.com/tjentic/tjentic/issues/239)): the runtime logs it and delivers that session nothing | Step 3, with `Driver::deliver` |
+| The poll of pull-request waits and the Codex notices still block, on a thread with a store connection of its own, and start `gh` and `codex` from threads | Step 2h, with `reqwest`; step 2g decides where children start |
+| A runtime a long-lived session process started stays its child, so it is a zombie once it exits until that session reaps it | Step 3's session process |
+| `SIGTERM` ends the runtime at once, leaving its socket file for the next runtime to replace | Step 2g, with signals |
+| Windows named pipes keep their default security, which lets other users on the machine open them | No step yet: a follow-up |
 
 ### Full control of Claude and Codex
 

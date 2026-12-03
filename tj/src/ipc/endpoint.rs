@@ -1,0 +1,256 @@
+//! Where the runtime listens and where the lock that lets only one run is.
+//!
+//! There is one runtime for each state folder, so each socket and lock name carries a key made
+//! from the state folder's path: a scratch state folder gets a runtime of its own, never yours.
+
+#[cfg(windows)]
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+
+use thiserror::Error;
+use uuid::Uuid;
+
+/// The longest socket path the platform takes, in bytes, counting the closing zero byte on Unix.
+#[cfg(target_os = "linux")]
+const LIMIT: usize = 108;
+#[cfg(all(unix, not(target_os = "linux")))]
+const LIMIT: usize = 104;
+#[cfg(windows)]
+const LIMIT: usize = 256;
+
+/// The namespace of the key a state folder's runtime is named by.
+const KEYS: Uuid = Uuid::from_u128(0x6f7c_2a4e_8b1d_4f3a_9c5e_7d2b_1a0f_3e64);
+
+/// A socket's path, short enough for the platform to bind: a file on Unix, `\\.\pipe\…` on
+/// Windows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SocketPath(PathBuf);
+
+/// The path is longer than the platform lets a socket have.
+#[derive(Debug, Error)]
+#[error("the socket path {} is longer than the {limit} bytes this platform allows", path.display())]
+pub struct PathTooLong {
+    /// The path refused.
+    pub path: PathBuf,
+    /// The platform's limit.
+    pub limit: usize,
+}
+
+impl SocketPath {
+    /// Check that the platform can bind `path`. Codex silently remaps a socket path that is too
+    /// long, so TJ refuses one rather than hand it on.
+    pub fn new(path: PathBuf) -> Result<Self, PathTooLong> {
+        #[cfg(unix)]
+        let length = path.as_os_str().len() + 1;
+        #[cfg(windows)]
+        let length = path.as_os_str().encode_wide().count();
+        if length > LIMIT {
+            return Err(PathTooLong { path, limit: LIMIT });
+        }
+        Ok(Self(path))
+    }
+
+    /// The path.
+    pub fn as_path(&self) -> &Path {
+        &self.0
+    }
+}
+
+/// The runtime's socket and its lock, for one state folder.
+#[derive(Debug, Clone)]
+pub struct Endpoint {
+    socket: SocketPath,
+    lock: PathBuf,
+}
+
+/// The runtime's folder can't be used, or its socket path is too long.
+#[derive(Debug, Error)]
+pub enum LocateError {
+    /// The socket path is longer than the platform allows.
+    #[error(transparent)]
+    PathTooLong(PathTooLong),
+    /// The folder couldn't be created or read.
+    #[error("cannot create the runtime's folder {}", path.display())]
+    Create {
+        /// The folder.
+        path: PathBuf,
+        /// Why.
+        source: std::io::Error,
+    },
+    /// Something other than a folder, such as a symbolic link, is where the folder goes.
+    #[error("{} is not a folder; remove it and run tj again", path.display())]
+    NotFolder {
+        /// What is there.
+        path: PathBuf,
+    },
+    /// The folder belongs to another user, who could put a socket of their own in it.
+    #[error("the runtime's folder {} belongs to user {owner}, not you; remove it and run tj again", path.display())]
+    Owner {
+        /// The folder.
+        path: PathBuf,
+        /// Its owner's user number.
+        owner: u32,
+    },
+    /// Others can open the folder, so they could reach the socket.
+    #[error("others can open the runtime's folder {} (mode {mode:o}); run chmod 700 on it", path.display())]
+    Open {
+        /// The folder.
+        path: PathBuf,
+        /// Its permission bits.
+        mode: u32,
+    },
+}
+
+impl Endpoint {
+    /// The endpoint of the runtime for `state`, for the user numbered `user`. The folder is
+    /// `$XDG_RUNTIME_DIR/tjentic`, or `tjentic-<user>` in the temporary folder where that variable
+    /// is unset, as `tmux` does. Either is created for the user alone, and one that someone else
+    /// owns or others can open is refused, because anyone can create a folder in `/tmp` first.
+    #[cfg(unix)]
+    pub fn locate(
+        runtime: Option<&Path>,
+        temp: &Path,
+        user: u32,
+        state: &Path,
+    ) -> Result<Self, LocateError> {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+
+        let folder = match runtime {
+            Some(runtime) if runtime.is_absolute() => runtime.join("tjentic"),
+            _ => temp.join(format!("tjentic-{user}")),
+        };
+        let key = key(state);
+        let socket = SocketPath::new(folder.join(format!("runtime-{key}.sock")))
+            .map_err(LocateError::PathTooLong)?;
+        match std::fs::DirBuilder::new().mode(0o700).create(&folder) {
+            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
+                return Err(LocateError::Create {
+                    path: folder,
+                    source: error,
+                });
+            }
+            _ => {}
+        }
+        let found = std::fs::symlink_metadata(&folder).map_err(|source| LocateError::Create {
+            path: folder.clone(),
+            source,
+        })?;
+        if !found.is_dir() {
+            return Err(LocateError::NotFolder { path: folder });
+        }
+        check(&folder, found.uid(), found.mode(), user)?;
+        Ok(Self {
+            socket,
+            lock: folder.join(format!("runtime-{key}.lock")),
+        })
+    }
+
+    /// The endpoint of the runtime for `state`, for the user whose security identifier is
+    /// `user`: the named pipe `\\.\pipe\tjentic-<user>-runtime-<key>`, with its lock in `state`.
+    #[cfg(windows)]
+    pub fn locate(user: &str, state: &Path) -> Result<Self, LocateError> {
+        let key = key(state);
+        let socket = SocketPath::new(PathBuf::from(format!(
+            r"\\.\pipe\tjentic-{user}-runtime-{key}"
+        )))
+        .map_err(LocateError::PathTooLong)?;
+        Ok(Self {
+            socket,
+            lock: state.join("runtime.lock"),
+        })
+    }
+
+    /// Where the runtime listens.
+    pub fn socket(&self) -> &SocketPath {
+        &self.socket
+    }
+
+    /// The file whose exclusive lock the one runtime holds.
+    pub fn lock(&self) -> &Path {
+        &self.lock
+    }
+}
+
+/// The key naming the runtime for `state`: stable across builds, so every build of `tj` finds the
+/// same runtime.
+fn key(state: &Path) -> String {
+    let id = Uuid::new_v5(&KEYS, state.to_string_lossy().as_bytes());
+    id.simple().to_string()[..16].to_owned()
+}
+
+/// Refuse a folder that `user` doesn't own, or that others can open.
+#[cfg(unix)]
+fn check(folder: &Path, owner: u32, mode: u32, user: u32) -> Result<(), LocateError> {
+    if owner != user {
+        return Err(LocateError::Owner {
+            path: folder.to_owned(),
+            owner,
+        });
+    }
+    if mode & 0o077 != 0 {
+        return Err(LocateError::Open {
+            path: folder.to_owned(),
+            mode: mode & 0o7777,
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_at_the_limit_is_refused_and_one_under_it_is_kept() {
+        #[cfg(unix)]
+        let (fits, long) = ("/".repeat(LIMIT - 1), "/".repeat(LIMIT));
+        #[cfg(windows)]
+        let (fits, long) = ("p".repeat(LIMIT), "p".repeat(LIMIT + 1));
+
+        assert!(SocketPath::new(PathBuf::from(fits)).is_ok());
+        let refused = SocketPath::new(PathBuf::from(&long)).unwrap_err();
+        assert_eq!(refused.path, PathBuf::from(long));
+        assert_eq!(refused.limit, LIMIT);
+    }
+
+    #[test]
+    fn each_state_folder_has_its_own_key_and_keeps_it() {
+        let first = key(Path::new("/home/someone/.local/state/tjentic"));
+        let scratch = key(Path::new("/tmp/scratch/tjentic"));
+
+        assert_ne!(first, scratch);
+        assert_eq!(first.len(), 16);
+        // Another build must find the same runtime, so the key never changes.
+        assert_eq!(first, "5b0a9c6b20ed532c");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_another_user_owns_is_refused_naming_it() {
+        let refused = check(Path::new("/tmp/tjentic-1000"), 0, 0o40700, 1000).unwrap_err();
+
+        assert!(matches!(refused, LocateError::Owner { owner: 0, .. }));
+        assert!(refused.to_string().contains("/tmp/tjentic-1000"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_others_can_open_is_refused_and_a_private_one_kept() {
+        let refused = check(Path::new("/tmp/tjentic-1000"), 1000, 0o40755, 1000).unwrap_err();
+
+        assert!(matches!(refused, LocateError::Open { mode: 0o755, .. }));
+        assert!(check(Path::new("/tmp/tjentic-1000"), 1000, 0o40700, 1000).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_runtime_folder_too_deep_for_a_socket_is_refused_before_anything_is_created() {
+        let root = tempfile::tempdir().unwrap();
+        let deep = root.path().join("d".repeat(LIMIT));
+
+        let refused = Endpoint::locate(Some(&deep), root.path(), 1000, Path::new("/state"));
+
+        assert!(matches!(refused, Err(LocateError::PathTooLong(_))));
+        assert!(!deep.exists());
+    }
+}

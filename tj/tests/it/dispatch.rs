@@ -127,7 +127,12 @@ impl Trial {
     }
 
     fn pause(&self, action: &str, mode: &str, signal: &str) -> Child {
-        let mut child = self.command(action, mode).spawn().unwrap();
+        self.pause_with(self.command(action, mode), signal)
+    }
+
+    /// Start `command` and wait until it writes `signal`.
+    fn pause_with(&self, mut command: Command, signal: &str) -> Child {
+        let mut child = command.spawn().unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         while !self.root.path().join(signal).exists() {
             assert!(
@@ -215,7 +220,10 @@ fn the_background_service_closes_another_item_while_a_queue_is_blocked() {
         INSERT INTO items SELECT 'second','other',thread,directory,worktree,git_dir,command,phase,NULL,NULL,'claude' FROM items;
         INSERT INTO pr_waits(item,issue,pr,revision,host,profile,thread)
             SELECT 'second',issue,pr,revision,'claude',profile,thread FROM pr_waits;").unwrap();
-    let mut service = trial.pause("serve", "pause-queue", "submitted");
+    // A short grace, so the runtime exits soon after the waits end.
+    let mut runtime = trial.command("runtime", "pause-queue");
+    runtime.arg("--grace").arg("1");
+    let mut service = trial.pause_with(runtime, "submitted");
     let forge = json!({"data":{"repository":{"issue":{"closedByPullRequestsReferences":{
         "totalCount":1,"nodes":[{"url":PR,"headRefOid":SHA,"state":"MERGED","mergeCommit":{"oid":MERGE}}]
     }}}}});
@@ -397,152 +405,17 @@ fn finishing_a_superseded_claim_cannot_acknowledge_a_different_submission() {
     assert_eq!(trial.receipt(), "dispatching");
 }
 
-/// A copy of the listener that a test can replace the way an update replaces the installed one.
-#[cfg(unix)]
-fn installed_copy(trial: &Trial) -> std::path::PathBuf {
-    let folder = trial.root.path().join("installed");
-    fs::create_dir(&folder).unwrap();
-    let program = folder.join("tj-listener");
-    fs::copy(env!("CARGO_BIN_EXE_tj-listener"), &program).unwrap();
-    program
-}
-
-/// Replace `program` with a new file, as uv does, while a process runs from it.
-#[cfg(unix)]
-fn replace(program: &Path) {
-    let next = program.with_extension("next");
-    fs::copy(env!("CARGO_BIN_EXE_tj-listener"), &next).unwrap();
-    fs::rename(next, program).unwrap();
-}
-
-/// Wait until `serve` has delivered the pending notice, so it is asleep between rounds.
-#[cfg(unix)]
-fn wait_until_asleep(trial: &mut Trial) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    // The running `serve` can hold the database's write lock when this reads.
-    while dsl::sql::<Text>("SELECT delivery FROM pr_decisions")
-        .get_result::<String>(&mut trial.db)
-        .ok()
-        .as_deref()
-        != Some("queued")
-    {
-        assert!(Instant::now() < deadline, "serve never finished its round");
-        thread::sleep(Duration::from_millis(20));
-    }
-}
-
-/// A `serve` that dies with the test, whether or not an assertion fails, together with any
-/// successor it started: those run detached, in a process group of their own.
-#[cfg(unix)]
-struct Serving {
-    child: Child,
-    state: std::path::PathBuf,
-}
-
-#[cfg(unix)]
-impl Serving {
-    fn start(trial: &Trial, program: &Path) -> Self {
-        Self {
-            child: trial.command_from(program, "serve", "ok").spawn().unwrap(),
-            state: trial.root.path().join("state"),
-        }
-    }
-
-    fn exits_within(&mut self, limit: Duration) -> bool {
-        let deadline = Instant::now() + limit;
-        while Instant::now() < deadline {
-            if self.child.try_wait().unwrap().is_some() {
-                return true;
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
-        false
-    }
-
-    fn holds_the_lock(&self) -> bool {
-        let lock = fs::File::open(self.state.join("pr-listener.lock")).unwrap();
-        matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock))
-    }
-}
-
-#[cfg(unix)]
-impl Drop for Serving {
-    fn drop(&mut self) {
-        // Neither can fail in a way that matters: the process may already be gone.
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        let _ = Command::new("pkill").arg("-f").arg(&self.state).status();
-    }
-}
-
-#[cfg(unix)]
 #[test]
-fn serve_hands_over_when_asked() {
-    let mut trial = Trial::new("codex");
-    let program = installed_copy(&trial);
-    let state = trial.root.path().join("state");
-    let mut first = Serving::start(&trial, &program);
-    wait_until_asleep(&mut trial);
-    let rounds_before = trial
-        .calls()
-        .lines()
-        .filter(|call| call.starts_with("api"))
-        .count();
+fn the_runtime_stays_past_its_grace_while_a_wait_remains() {
+    let trial = Trial::new("codex");
+    let mut runtime = trial.command("runtime", "ok");
+    runtime.arg("--grace").arg("1");
+    let mut runtime = runtime.spawn().unwrap();
 
-    replace(&program);
-    fs::write(state.join("pr-listener.handover"), "").unwrap();
+    thread::sleep(Duration::from_secs(4));
+    let stayed = runtime.try_wait().unwrap().is_none();
+    runtime.kill().unwrap();
+    let exit = runtime.wait_with_output().unwrap();
 
-    assert!(first.exits_within(Duration::from_secs(5)));
-    assert!(first.child.wait().unwrap().success());
-    assert!(!state.join("pr-listener.handover").exists());
-    // The new serve reads the forge in its first round, then holds the lock while it sleeps.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while trial
-        .calls()
-        .lines()
-        .filter(|call| call.starts_with("api"))
-        .count()
-        == rounds_before
-    {
-        assert!(Instant::now() < deadline, "no new serve started");
-        thread::sleep(Duration::from_millis(20));
-    }
-    assert!(first.holds_the_lock());
-}
-
-#[cfg(unix)]
-#[test]
-fn serve_keeps_serving_when_the_hand_over_fails() {
-    let mut trial = Trial::new("codex");
-    let program = installed_copy(&trial);
-    let mut serve = Serving::start(&trial, &program);
-    wait_until_asleep(&mut trial);
-
-    // No program is left to start, so the successor can't spawn.
-    fs::remove_file(&program).unwrap();
-    fs::write(trial.root.path().join("state/pr-listener.handover"), "").unwrap();
-
-    assert!(!serve.exits_within(Duration::from_millis(3500)));
-    assert!(serve.holds_the_lock());
-}
-
-#[cfg(unix)]
-#[test]
-fn serve_stays_without_a_request() {
-    let mut trial = Trial::new("codex");
-    let program = installed_copy(&trial);
-    let request = trial.root.path().join("state/pr-listener.handover");
-    // A request left from before this serve started, such as when no listener ran.
-    fs::write(&request, "").unwrap();
-    thread::sleep(Duration::from_millis(100));
-    let mut serve = Serving::start(&trial, &program);
-    wait_until_asleep(&mut trial);
-
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while request.exists() {
-        assert!(Instant::now() < deadline, "the old request was kept");
-        thread::sleep(Duration::from_millis(20));
-    }
-    replace(&program);
-    assert!(!serve.exits_within(Duration::from_millis(2500)));
+    assert!(stayed, "{}", String::from_utf8_lossy(&exit.stderr));
 }

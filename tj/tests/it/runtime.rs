@@ -1,0 +1,407 @@
+//! The background runtime, its socket, lock and lifecycle, against real runtime processes.
+
+use std::{
+    ffi::OsString,
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+    thread,
+    time::{Duration, Instant},
+};
+
+use tempfile::TempDir;
+
+/// Run `tj-listener` with `arguments` against `state`, with `environment` added.
+fn listener(state: &Path, arguments: &[&str], environment: &[(&str, &Path)]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tj-listener"));
+    command.arg("--state").arg(state).args(arguments);
+    for (name, value) in environment {
+        command.env(name, value);
+    }
+    command
+}
+
+fn succeeded(output: &Output) -> bool {
+    if !output.status.success() {
+        eprintln!("{}", String::from_utf8_lossy(&output.stderr));
+    }
+    output.status.success()
+}
+
+/// The runtimes that logged a start in `state`.
+fn starts(state: &Path) -> usize {
+    fs::read_to_string(state.join("runtime.log"))
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| line.contains(" started on "))
+        .count()
+}
+
+#[test]
+fn two_sessions_starting_at_once_share_one_runtime() {
+    let root = TempDir::new().unwrap();
+    let state = root.path().join("state");
+    let runtime = root.path().join("run");
+    fs::create_dir(&runtime).unwrap();
+
+    let sessions: Vec<_> = (0..2)
+        .map(|_| {
+            listener(&state, &["ensure"], &[("XDG_RUNTIME_DIR", &runtime)])
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for session in sessions {
+        assert!(succeeded(&session.wait_with_output().unwrap()));
+    }
+
+    // Each start that lost the lock exited before logging one.
+    assert_eq!(starts(&state), 1);
+}
+
+#[cfg(unix)]
+mod unix {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    use newtype_uuid::{GenericUuid, TypedUuid};
+    use tj_listener::{
+        domain::{
+            message::{Body, Message, ports::Messages},
+            session::Handle,
+        },
+        ipc::{
+            endpoint::Endpoint,
+            link::{ConnectError, Connector, Link},
+        },
+        sqlite::{Store, worker::Worker},
+    };
+    use tokio::time::timeout;
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::THREAD;
+
+    /// A state folder and connectors to its runtime.
+    struct Rig {
+        root: TempDir,
+        endpoint: Endpoint,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let root = TempDir::new().unwrap();
+            fs::create_dir(root.path().join("state")).unwrap();
+            let user = fs::metadata(root.path()).unwrap().uid();
+            let state = fs::canonicalize(root.path().join("state")).unwrap();
+            // Where the runtimes this test starts will look, since they inherit its environment;
+            // the state folder's key keeps them apart from any other runtime there.
+            let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+                .filter(|folder| !folder.is_empty())
+                .map(PathBuf::from);
+            let endpoint =
+                Endpoint::locate(runtime.as_deref(), &std::env::temp_dir(), user, &state).unwrap();
+            Self { root, endpoint }
+        }
+
+        fn state(&self) -> PathBuf {
+            fs::canonicalize(self.root.path().join("state")).unwrap()
+        }
+
+        /// Starts runtimes from `program` that exit after `grace` seconds without a session.
+        fn connector_from(&self, program: &Path, grace: u64) -> Connector {
+            let state = self.state();
+            let arguments: Vec<OsString> = vec![
+                "--state".into(),
+                state.clone().into(),
+                "runtime".into(),
+                "--grace".into(),
+                grace.to_string().into(),
+            ];
+            Connector::new(self.endpoint.clone(), program.to_owned(), arguments, state)
+        }
+
+        fn connector(&self) -> Connector {
+            self.connector_from(Path::new(env!("CARGO_BIN_EXE_tj-listener")), 30)
+        }
+
+        fn worker(&self) -> Worker {
+            Worker::spawn(Store::open(&self.state()).unwrap()).unwrap()
+        }
+
+        /// A copy of `tj-listener` that the test can replace as an update does.
+        fn installed(&self) -> PathBuf {
+            let folder = self.root.path().join("installed");
+            fs::create_dir_all(&folder).unwrap();
+            let program = folder.join("tj-listener");
+            fs::copy(env!("CARGO_BIN_EXE_tj-listener"), &program).unwrap();
+            program
+        }
+    }
+
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            // The runtimes are detached, so end each one this test started.
+            let _ = Command::new("pkill")
+                .arg("-f")
+                .arg(self.root.path())
+                .status();
+        }
+    }
+
+    fn tokio() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    fn session() -> Handle {
+        Handle::parse(&format!("codex:{THREAD}")).unwrap()
+    }
+
+    fn message(n: u128, body: &str) -> Message {
+        Message::new(
+            TypedUuid::from_untyped_uuid(Uuid::from_u128(n)),
+            session(),
+            Body::new(body.to_owned()).unwrap(),
+        )
+    }
+
+    fn kill(process: u32) {
+        assert!(
+            Command::new("kill")
+                .arg("-9")
+                .arg(process.to_string())
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    /// Whether `process` runs. A runtime this test started and killed stays a zombie, its child,
+    /// until the test exits, so a zombie counts as gone.
+    fn alive(process: u32) -> bool {
+        let state = Command::new("ps")
+            .args(["-o", "stat=", "-p"])
+            .arg(process.to_string())
+            .output()
+            .unwrap();
+        let state = String::from_utf8_lossy(&state.stdout);
+        !state.trim().is_empty() && !state.trim_start().starts_with('Z')
+    }
+
+    fn gone_within(process: u32, limit: Duration) -> bool {
+        let deadline = Instant::now() + limit;
+        while Instant::now() < deadline {
+            if !alive(process) {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+
+    /// The bodies the runtime delivers before it falls quiet, each acknowledged.
+    async fn delivered(link: &mut Link) -> Vec<String> {
+        let mut bodies = Vec::new();
+        while let Ok(Some(message)) = timeout(Duration::from_millis(500), link.message()).await {
+            let message = message.unwrap();
+            link.acknowledge(message.id()).await.unwrap();
+            bodies.push(message.body().as_str().to_owned());
+        }
+        bodies
+    }
+
+    #[test]
+    fn a_killed_runtime_leaves_its_socket_and_the_next_session_replaces_it() {
+        let rig = Rig::new();
+        let tokio = tokio();
+        let first = tokio.block_on(rig.connector().connect(None)).unwrap();
+        let killed = first.process();
+
+        kill(killed);
+        assert!(gone_within(killed, Duration::from_secs(5)));
+        assert!(rig.endpoint.socket().as_path().exists());
+        let second = tokio.block_on(rig.connector().connect(None)).unwrap();
+        // A third session joins the live runtime rather than replacing its socket.
+        let third = tokio.block_on(rig.connector().connect(None)).unwrap();
+
+        assert_ne!(second.process(), killed);
+        assert_eq!(third.process(), second.process());
+        assert!(alive(second.process()));
+    }
+
+    #[test]
+    fn without_a_runtime_folder_the_runtime_listens_in_a_private_temporary_one() {
+        let root = TempDir::new().unwrap();
+        let temp = root.path().join("tmp");
+        fs::create_dir(&temp).unwrap();
+        let state = root.path().join("state");
+        let user = fs::metadata(root.path()).unwrap().uid();
+
+        let ensured = listener(&state, &["ensure"], &[("TMPDIR", &temp)])
+            .env_remove("XDG_RUNTIME_DIR")
+            .output()
+            .unwrap();
+
+        let folder = temp.join(format!("tjentic-{user}"));
+        assert!(succeeded(&ensured));
+        assert_eq!(fs::metadata(&folder).unwrap().mode() & 0o777, 0o700);
+        let sockets = fs::read_dir(&folder)
+            .unwrap()
+            .filter(|entry| {
+                let name = entry.as_ref().unwrap().file_name();
+                name.to_string_lossy().ends_with(".sock")
+            })
+            .count();
+        assert_eq!(sockets, 1);
+        let _ = Command::new("pkill").arg("-f").arg(root.path()).status();
+    }
+
+    #[test]
+    fn a_temporary_runtime_folder_others_can_open_is_refused_naming_it() {
+        let root = TempDir::new().unwrap();
+        let temp = root.path().join("tmp");
+        let user = fs::metadata(root.path()).unwrap().uid();
+        let folder = temp.join(format!("tjentic-{user}"));
+        fs::create_dir_all(&folder).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let refused = listener(
+            &root.path().join("state"),
+            &["ensure"],
+            &[("TMPDIR", &temp)],
+        )
+        .env_remove("XDG_RUNTIME_DIR")
+        .output()
+        .unwrap();
+
+        assert!(!refused.status.success());
+        let error = String::from_utf8_lossy(&refused.stderr);
+        assert!(error.contains(&folder.display().to_string()), "{error}");
+        assert!(error.contains("chmod 700"), "{error}");
+    }
+
+    #[test]
+    fn replacing_the_program_retires_the_runtime_for_the_next_session() {
+        let rig = Rig::new();
+        let program = rig.installed();
+        let tokio = tokio();
+        let mut first = tokio
+            .block_on(rig.connector_from(&program, 30).connect(None))
+            .unwrap();
+        let old = first.process();
+        // The same file carries on.
+        let same = tokio
+            .block_on(rig.connector_from(&program, 30).connect(None))
+            .unwrap();
+        assert_eq!(same.process(), old);
+
+        let next = program.with_extension("next");
+        fs::copy(env!("CARGO_BIN_EXE_tj-listener"), &next).unwrap();
+        fs::rename(&next, &program).unwrap();
+        let upgraded = tokio
+            .block_on(rig.connector_from(&program, 30).connect(None))
+            .unwrap();
+
+        assert_ne!(upgraded.process(), old);
+        assert!(gone_within(old, Duration::from_secs(5)));
+        // The session already connected hears that the old runtime left.
+        assert!(tokio.block_on(first.message()).is_none());
+    }
+
+    #[test]
+    fn a_session_of_another_protocol_is_refused_and_starts_nothing() {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            os::unix::net::UnixListener,
+        };
+
+        let rig = Rig::new();
+        let socket = UnixListener::bind(rig.endpoint.socket().as_path()).unwrap();
+        let fake = thread::spawn(move || {
+            let (stream, _) = socket.accept().unwrap();
+            let mut hello = String::new();
+            BufReader::new(&stream).read_line(&mut hello).unwrap();
+            writeln!(
+                &stream,
+                r#"{{"hello":{{"protocol":99,"build":"9.9.9","process":1}}}}"#
+            )
+            .unwrap();
+        });
+
+        let Err(refused) = tokio().block_on(rig.connector().connect(None)) else {
+            panic!("connected to a runtime of protocol 99");
+        };
+
+        fake.join().unwrap();
+        assert!(matches!(
+            refused,
+            ConnectError::Protocol {
+                ours: 1,
+                theirs: 99
+            }
+        ));
+        assert!(refused.to_string().contains("restart for updates"));
+        assert_eq!(starts(&rig.state()), 0);
+    }
+
+    #[test]
+    fn with_no_session_and_no_wait_the_runtime_exits_after_its_grace() {
+        let rig = Rig::new();
+        let tokio = tokio();
+        let link = tokio
+            .block_on(
+                rig.connector_from(Path::new(env!("CARGO_BIN_EXE_tj-listener")), 1)
+                    .connect(None),
+            )
+            .unwrap();
+        let process = link.process();
+        thread::sleep(Duration::from_secs(2));
+        assert!(alive(process), "it left while a session was connected");
+
+        drop(link);
+
+        assert!(gone_within(process, Duration::from_secs(5)));
+        assert!(!rig.endpoint.socket().as_path().exists());
+        let lock = fs::File::open(rig.endpoint.lock()).unwrap();
+        assert!(lock.try_lock().is_ok());
+    }
+
+    #[test]
+    fn a_session_reconnecting_after_a_restart_gets_each_undelivered_message_once() {
+        let rig = Rig::new();
+        let tokio = tokio();
+        let worker = rig.worker();
+        tokio.block_on(async {
+            worker.send(&message(1, "first")).await.unwrap();
+            worker.send(&message(2, "second")).await.unwrap();
+        });
+
+        let mut link = tokio
+            .block_on(rig.connector().connect(Some(session())))
+            .unwrap();
+        assert_eq!(tokio.block_on(delivered(&mut link)), ["first", "second"]);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !tokio
+            .block_on(worker.pending(session()))
+            .unwrap()
+            .is_empty()
+        {
+            assert!(
+                Instant::now() < deadline,
+                "the receipts were never recorded"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        kill(link.process());
+        tokio.block_on(worker.send(&message(3, "third"))).unwrap();
+
+        let mut again = tokio
+            .block_on(rig.connector().connect(Some(session())))
+            .unwrap();
+
+        assert_ne!(again.process(), link.process());
+        assert_eq!(tokio.block_on(delivered(&mut again)), ["third"]);
+    }
+}

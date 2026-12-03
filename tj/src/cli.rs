@@ -3,6 +3,7 @@ mod lanes;
 mod recover;
 mod report;
 mod review;
+mod runtime;
 mod selection;
 mod sessions;
 
@@ -13,13 +14,14 @@ use comfy_table::{Table, presets};
 use easy_ext::ext;
 use std::{
     collections::{HashMap, hash_map::Entry},
-    fs::{self, File, OpenOptions, TryLockError},
+    fs::{File, OpenOptions, TryLockError},
     hash::{DefaultHasher, Hash, Hasher},
     io,
     path::{Path, PathBuf},
-    process::{Command, ExitCode, Stdio},
+    process::ExitCode,
+    sync::mpsc,
     thread,
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 use tj_listener::{
     domain::{
@@ -32,6 +34,10 @@ use tj_listener::{
     worktree::Worktree,
 };
 use uuid::Uuid;
+
+/// How long the poller waits between rounds at first, and at most.
+const FIRST_INTERVAL: Duration = Duration::from_secs(15);
+const LAST_INTERVAL: Duration = Duration::from_mins(2);
 
 #[derive(Parser)]
 struct Cli {
@@ -121,8 +127,15 @@ enum Action {
 #[derive(Subcommand)]
 enum Workflow {
     Init,
+    /// Connect to the runtime for the state folder, starting it when none answers.
     Ensure,
-    Serve,
+    /// Run as the background runtime: the one process every session connects to.
+    #[command(hide = true)]
+    Runtime {
+        /// Seconds to stay with no session and no wait before exiting.
+        #[arg(long, default_value_t = 30)]
+        grace: u64,
+    },
     Reconcile,
     Register {
         #[command(flatten)]
@@ -195,44 +208,12 @@ fn deliver<T: Transport>(
     Ok(delivered)
 }
 
-/// What a running `serve` needs to start the build an update installed in its place.
-struct HandOver {
-    request: PathBuf,
-    program: PathBuf,
-    started: SystemTime,
-}
-
-impl HandOver {
-    /// Record the program `serve` was started from, and the time, where the update's request is
-    /// looked for in `state`.
-    ///
-    /// The path is read now because once an update replaces the file, `current_exe` on Linux
-    /// names it with " (deleted)".
-    fn new(state: &Path) -> io::Result<Self> {
-        Ok(Self {
-            request: state.join("pr-listener.handover"),
-            program: std::env::current_exe()?,
-            started: SystemTime::now(),
-        })
-    }
-
-    /// Delete any request, and say whether it was written after `serve` started.
-    ///
-    /// A request that can't be read or deleted is logged, and looked for again on the next call.
-    fn take_request(&self) -> bool {
-        let taken = fs::metadata(&self.request)
-            .and_then(|file| file.modified())
-            .and_then(|written| fs::remove_file(&self.request).map(|()| written));
-        match taken {
-            Ok(written) => written > self.started,
-            Err(error) => {
-                if error.kind() != io::ErrorKind::NotFound {
-                    eprintln!("hand-over request {}: {error}", self.request.display());
-                }
-                false
-            }
-        }
-    }
+/// What the runtime tells its poller thread.
+enum Signal {
+    /// Read the waits now: a session connected, and may have registered one.
+    Poll,
+    /// Finish the round and any delivery in progress, then return.
+    Stop,
 }
 
 struct Service {
@@ -273,119 +254,55 @@ impl Service {
             .open(self.state.join(name))
     }
 
-    fn start(&self) -> Result<()> {
-        self.start_from(&std::env::current_exe()?)
-    }
-
-    /// Take the lock that makes one process the poller, or `None` if another holds it.
-    fn take_lock(&self) -> Result<Option<File>> {
-        let lock = self.lock_file("pr-listener.lock")?;
-        match lock.try_lock() {
-            Ok(()) => Ok(Some(lock)),
-            Err(TryLockError::WouldBlock) => Ok(None),
-            Err(TryLockError::Error(error)) => Err(error.into()),
-        }
-    }
-
-    fn start_from(&self, program: &Path) -> Result<()> {
-        let Some(lock) = self.take_lock()? else {
-            return Ok(());
-        };
-        let log = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.state.join("pr-listener.log"))?;
-        let mut child = Command::new(program);
-        child
-            .arg("--state")
-            .arg(&self.state)
-            .arg("--python")
-            .arg(&self.python)
-            .arg("serve")
-            .current_dir(&self.state)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(log);
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            child.process_group(0);
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            child.creation_flags(0x0800_0200);
-        }
-        drop(lock);
-        child.spawn()?;
-        Ok(())
-    }
-
-    fn serve(&self, db: &mut Store) -> Result<()> {
-        let Some(held) = self.take_lock()? else {
-            return Ok(());
-        };
-        // `None` only between a failed hand-over and the next poll that retakes the lock.
-        let mut lock = Some(held);
-        let hand_over = HandOver::new(&self.state)?;
+    /// Poll the waits and deliver review notices to Codex sessions, every 15 seconds while
+    /// waits remain and doubling to two minutes, until told to stop.
+    fn poll(&self, signals: &mpsc::Receiver<Signal>) -> Result<()> {
+        let mut db = Store::open(&self.state)?;
         thread::scope(|scope| {
             let mut sending: HashMap<Owner, thread::ScopedJoinHandle<'_, ()>> = HashMap::new();
-            let mut interval = Duration::from_secs(15);
+            let mut interval = FIRST_INTERVAL;
             loop {
-                if let Err(error) = self.observe(db) {
+                if let Err(error) = self.observe(&mut db) {
                     eprintln!("{error:#}");
                 }
                 sending.retain(|_, worker| !worker.is_finished());
-                for notice in db.notices(Host::Codex, None)? {
-                    if let Entry::Vacant(slot) = sending.entry(notice.owner().clone()) {
-                        let owner = slot.key().clone();
-                        let worker = thread::Builder::new().spawn_scoped(scope, move || {
-                            if let Err(error) = self.deliver_to(&owner) {
-                                eprintln!("{error:#}");
+                match db.notices(Host::Codex, None) {
+                    Ok(notices) => {
+                        for notice in notices {
+                            if let Entry::Vacant(slot) = sending.entry(notice.owner().clone()) {
+                                let owner = slot.key().clone();
+                                let worker =
+                                    thread::Builder::new().spawn_scoped(scope, move || {
+                                        if let Err(error) = self.deliver_to(&owner) {
+                                            eprintln!("{error:#}");
+                                        }
+                                    })?;
+                                slot.insert(worker);
                             }
-                        })?;
-                        slot.insert(worker);
-                    }
-                }
-                if db.waits()?.is_empty() {
-                    // Release the poller before waiting for outstanding native receipts.
-                    drop(lock);
-                    if !db.waits()?.is_empty() {
-                        self.start()?;
-                    }
-                    return Ok(());
-                }
-                for _ in 0..interval.as_secs() {
-                    if lock.is_none() {
-                        match self.take_lock() {
-                            Ok(Some(retaken)) => lock = Some(retaken),
-                            // Another process started a listener meanwhile.
-                            Ok(None) => return Ok(()),
-                            Err(error) => eprintln!("retaking the poller lock: {error:#}"),
                         }
                     }
-                    if hand_over.take_request() {
-                        // The deliveries in progress finish first, while this serve still
-                        // holds the lock.
+                    Err(error) => eprintln!("reading the review notices: {error:#}"),
+                }
+                // A store that can't be read counts as waiting, so the interval still grows.
+                let waiting = !db.waits().is_ok_and(|waits| waits.is_empty());
+                match signals.recv_timeout(interval) {
+                    Ok(Signal::Poll) => interval = FIRST_INTERVAL,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if waiting {
+                            interval = (interval * 2).min(LAST_INTERVAL);
+                        } else {
+                            interval = FIRST_INTERVAL;
+                        }
+                    }
+                    Ok(Signal::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                         for (_, worker) in sending.drain() {
                             if worker.join().is_err() {
                                 eprintln!("a delivery to a native session panicked");
                             }
                         }
-                        drop(lock.take());
-                        match self.start_from(&hand_over.program) {
-                            Ok(()) => return Ok(()),
-                            // Keep serving rather than leave no listener: the lock is
-                            // retaken on the next poll.
-                            Err(error) => {
-                                let program = hand_over.program.display();
-                                eprintln!("hand-over to {program}: {error:#}");
-                            }
-                        }
+                        return Ok(());
                     }
-                    thread::sleep(Duration::from_secs(1));
                 }
-                interval = (interval * 2).min(Duration::from_mins(2));
             }
         })
     }
@@ -432,17 +349,15 @@ impl Service {
         }
     }
 
-    fn run(&self, command: Workflow) -> Result<()> {
+    fn run(self, command: Workflow) -> Result<()> {
         let mut db = Store::open(&self.state)?;
         match command {
             Workflow::Init => Ok(()),
-            Workflow::Ensure => {
-                if !db.waits()?.is_empty() {
-                    self.start()?;
-                }
-                Ok(())
+            Workflow::Ensure => self.ensure(),
+            Workflow::Runtime { grace } => {
+                drop(db);
+                self.runtime(Duration::from_secs(grace))
             }
-            Workflow::Serve => self.serve(&mut db),
             Workflow::Reconcile => {
                 self.observe(&mut db)?;
                 deliver(&mut db, &self.queue(), None, false)?;
@@ -484,7 +399,7 @@ impl Service {
                     );
                     return Ok(());
                 }
-                self.start()?;
+                self.ensure()?;
                 if owner.host() == Host::Claude && !self.subscribed(&owner)? {
                     println!(
                         "For this session, start native Bash with run_in_background=true and command `tj watch --once` to receive an event if the PR needs attention."
@@ -506,6 +421,14 @@ impl Service {
             }
         }
     }
+}
+
+/// A single-threaded tokio runtime for one command.
+pub(crate) fn tokio() -> Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("cannot start tokio")
 }
 
 fn describe(directory: &Path) -> Result<()> {

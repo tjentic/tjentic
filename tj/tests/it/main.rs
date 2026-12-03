@@ -21,6 +21,8 @@ mod reports;
 #[cfg(test)]
 mod review;
 #[cfg(test)]
+mod runtime;
+#[cfg(test)]
 mod selection;
 #[cfg(test)]
 mod sessions;
@@ -39,6 +41,14 @@ const ISSUE: &str = "https://github.com/paper/widget/issues/7";
 const PR: &str = "https://github.com/paper/widget/pull/17";
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const MERGE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+/// A single-threaded tokio runtime, to await the store's thread from a synchronous test.
+fn tokio() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("start tokio")
+}
 
 fn sql(path: &Path) -> SqliteConnection {
     open(&path.join("workflows.sqlite3"))

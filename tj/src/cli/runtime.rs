@@ -1,0 +1,301 @@
+//! The hidden `runtime` command: the one background process every session of a state folder
+//! connects to, and the `ensure` that connects to it, starting it when none answers.
+
+use std::{
+    cell::Cell,
+    ffi::OsString,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::mpsc,
+    thread,
+    time::Duration,
+};
+
+use anyhow::{Context, Result, anyhow};
+use file_id::FileId;
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+use tj_listener::{
+    domain::message::ports::Messages,
+    ipc::{
+        PROTOCOL,
+        endpoint::Endpoint,
+        link::{Connector, Link},
+        listener::{ListenError, Listener, Peer, ReceiveError},
+    },
+    sqlite::{Store, worker::Worker},
+};
+use tokio::{
+    sync::watch,
+    task::{JoinSet, LocalSet},
+    time::{Instant, interval, timeout},
+};
+
+use super::{Service, Signal, tokio};
+
+/// How long a session has to send its greeting before the runtime drops it.
+const GREETING: Duration = Duration::from_secs(5);
+
+/// How long open connections get to hear that the runtime is leaving.
+const FAREWELL: Duration = Duration::from_secs(1);
+
+/// The endpoint of the runtime for `state`, from this process's environment: `XDG_RUNTIME_DIR`,
+/// the temporary folder and the user it runs as.
+fn endpoint(state: &Path) -> Result<Endpoint> {
+    let user = current_user().context("cannot tell which user tj runs as")?;
+    #[cfg(unix)]
+    let endpoint = {
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+            .filter(|folder| !folder.is_empty())
+            .map(PathBuf::from);
+        Endpoint::locate(runtime.as_deref(), &std::env::temp_dir(), *user, state)?
+    };
+    #[cfg(windows)]
+    let endpoint = Endpoint::locate(&user.to_string(), state)?;
+    Ok(endpoint)
+}
+
+/// The user this process runs as: a user number on Unix, a security identifier on Windows.
+fn current_user() -> Option<sysinfo::Uid> {
+    let pid = sysinfo::get_current_pid().ok()?;
+    let mut system = System::new().ok()?;
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        false,
+        ProcessRefreshKind::nothing().with_user(UpdateKind::Always),
+    );
+    system.process(pid)?.user_id().cloned()
+}
+
+/// The state folder as every process names it, so the same folder always keys the same runtime.
+fn canonical(state: &Path) -> Result<PathBuf> {
+    std::fs::canonicalize(state)
+        .with_context(|| format!("cannot resolve the state folder {}", state.display()))
+}
+
+impl Service {
+    /// Connect to this state folder's runtime, starting one when none answers, and check that it
+    /// speaks this build's protocol. A runtime whose program was replaced retires first.
+    pub(super) fn ensure(&self) -> Result<()> {
+        let state = canonical(&self.state)?;
+        let program = std::env::current_exe().context("cannot find tj-listener's own program")?;
+        let arguments: Vec<OsString> = vec![
+            "--state".into(),
+            state.clone().into(),
+            "--python".into(),
+            self.python.clone().into(),
+            "runtime".into(),
+        ];
+        let connector = Connector::new(endpoint(&state)?, program, arguments, state);
+        let link: Link = tokio()?.block_on(connector.connect(None))?;
+        drop(link);
+        Ok(())
+    }
+
+    /// Run as the runtime until no session is connected and no wait remains for `grace`, or until
+    /// a session of a newer build finds this program replaced. Exits at once, successfully, when
+    /// another runtime holds the lock.
+    pub(super) fn runtime(self, grace: Duration) -> Result<()> {
+        let local = LocalSet::new();
+        tokio()?.block_on(local.run_until(self.serve(grace)))
+    }
+
+    async fn serve(self, grace: Duration) -> Result<()> {
+        let state = canonical(&self.state)?;
+        let endpoint = endpoint(&state)?;
+        let listener = match Listener::bind(&endpoint) {
+            Err(ListenError::Locked) => return Ok(()),
+            bound => bound?,
+        };
+        // Read now: once an update replaces the file, Linux names it with " (deleted)".
+        let program = std::env::current_exe().context("cannot find tj-listener's own program")?;
+        let started_as = file_id::get_file_id(&program).ok();
+        let worker = Rc::new(Worker::spawn(Store::open(&state)?)?);
+        eprintln!(
+            "runtime {} started on {}",
+            std::process::id(),
+            endpoint.socket().as_path().display()
+        );
+
+        let (signals, inbox) = mpsc::channel();
+        let poller = thread::Builder::new()
+            .name("poller".to_owned())
+            .spawn(move || self.poll(&inbox))?;
+
+        let (retire, mut retired) = watch::channel(false);
+        let retire = Rc::new(retire);
+        let open = Rc::new(Cell::new(0_usize));
+        let upgrade = Rc::new(Upgrade {
+            program,
+            started_as,
+        });
+        // Accepting runs in a task of its own that hands each session over a channel, so the loop's
+        // `select!` never drops an accept half done.
+        let listener = Rc::new(listener);
+        let (arrivals, mut arrived) = tokio::sync::mpsc::unbounded_channel();
+        let accepting = tokio::task::spawn_local({
+            let listener = Rc::clone(&listener);
+            async move {
+                loop {
+                    let accepted = listener.accept().await;
+                    // A failing accept, such as one out of file handles, would otherwise spin.
+                    let failed = accepted.is_err();
+                    if arrivals.send(accepted).is_err() {
+                        return;
+                    }
+                    if failed {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                }
+            }
+        });
+        let mut sessions = JoinSet::new();
+        let mut tick = interval(Duration::from_secs(1));
+        let mut idle_since = Instant::now();
+        loop {
+            tokio::select! {
+                Some(accepted) = arrived.recv() => match accepted {
+                    Ok(peer) => {
+                        // A new session may have registered a wait: read it now.
+                        let _ = signals.send(Signal::Poll);
+                        let attendant = Attendant {
+                            worker: Rc::clone(&worker),
+                            upgrade: Rc::clone(&upgrade),
+                            retire: Rc::clone(&retire),
+                            open: Rc::clone(&open),
+                        };
+                        sessions.spawn_local(attendant.attend(peer));
+                    }
+                    Err(error) => eprintln!("accepting a session: {error}"),
+                },
+                _ = retired.changed() => break,
+                _ = tick.tick() => {
+                    while sessions.try_join_next().is_some() {}
+                    if open.get() > 0 {
+                        idle_since = Instant::now();
+                    } else if idle_since.elapsed() >= grace {
+                        match worker.run(|store| store.waits().map(|waits| waits.is_empty())).await {
+                            Ok(Ok(true)) => break,
+                            Ok(Ok(false)) => {}
+                            Ok(Err(error)) => eprintln!("reading the waits: {error:#}"),
+                            Err(error) => eprintln!("reading the waits: {error}"),
+                        }
+                        idle_since = Instant::now();
+                    }
+                }
+            }
+        }
+
+        // Every open connection hears that this runtime is leaving, the poller finishes its round
+        // and any delivery in progress, the store finishes its last write, and only then do the
+        // socket file and the lock go, in that order.
+        let _ = retire.send(true);
+        let _ = timeout(FAREWELL, async {
+            while sessions.join_next().await.is_some() {}
+        })
+        .await;
+        sessions.abort_all();
+        while sessions.join_next().await.is_some() {}
+        accepting.abort();
+        let _ = accepting.await;
+        let _ = signals.send(Signal::Stop);
+        match poller.join() {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => eprintln!("the poller stopped: {error:#}"),
+            Err(_) => eprintln!("the poller panicked"),
+        }
+        // Every task that shared these has ended, so each is the last copy.
+        drop(worker);
+        drop(listener);
+        eprintln!("runtime {} exited", std::process::id());
+        Ok(())
+    }
+}
+
+/// Whether `tj` was upgraded under this runtime: the file it started from has been replaced.
+struct Upgrade {
+    program: PathBuf,
+    started_as: Option<FileId>,
+}
+
+impl Upgrade {
+    /// A file is still at the path and isn't the one this runtime started from. A missing file
+    /// isn't an upgrade: no runtime could be started from it.
+    fn happened(&self) -> bool {
+        match (&self.started_as, file_id::get_file_id(&self.program)) {
+            (Some(started), Ok(now)) => *started != now,
+            _ => false,
+        }
+    }
+}
+
+/// What a task serving one session shares with the runtime.
+struct Attendant {
+    worker: Rc<Worker>,
+    upgrade: Rc<Upgrade>,
+    retire: Rc<watch::Sender<bool>>,
+    open: Rc<Cell<usize>>,
+}
+
+impl Attendant {
+    /// Serve one session: answer its greeting, deliver its pending messages and record each
+    /// receipt, until it leaves or the runtime does.
+    async fn attend(self, mut peer: Peer) {
+        let mut leaving = self.retire.subscribe();
+        let greeting = match timeout(GREETING, peer.greeting()).await {
+            Ok(Ok(greeting)) => greeting,
+            Ok(Err(ReceiveError::Closed)) | Err(_) => return,
+            Ok(Err(error)) => return eprintln!("a session's greeting: {error:#}"),
+        };
+        if *leaving.borrow() || self.upgrade.happened() {
+            if !*leaving.borrow() {
+                eprintln!(
+                    "{} was replaced; retiring for a session of build {}",
+                    self.upgrade.program.display(),
+                    greeting.build
+                );
+                let _ = self.retire.send(true);
+            }
+            let _ = peer.retire().await;
+            return;
+        }
+        if peer.welcome(std::process::id()).await.is_err() || greeting.protocol != PROTOCOL {
+            // A session of another protocol runs without a runtime; this one stays.
+            return;
+        }
+        self.open.set(self.open.get() + 1);
+        if let Err(error) = self.serve(&mut peer, greeting.session, &mut leaving).await {
+            eprintln!("serving a session: {error:#}");
+        }
+        self.open.set(self.open.get() - 1);
+    }
+
+    async fn serve(
+        &self,
+        peer: &mut Peer,
+        session: Option<tj_listener::domain::session::Handle>,
+        leaving: &mut watch::Receiver<bool>,
+    ) -> Result<()> {
+        if let Some(session) = session {
+            for message in self.worker.pending(session).await? {
+                peer.deliver(&message).await?;
+            }
+        }
+        loop {
+            tokio::select! {
+                receipt = peer.receipt() => match receipt {
+                    Ok(id) => {
+                        let session = session
+                            .ok_or_else(|| anyhow!("a session that named no conversation sent a receipt"))?;
+                        self.worker.record_receipt(session, id).await?;
+                    }
+                    Err(ReceiveError::Closed) => return Ok(()),
+                    Err(error) => return Err(error.into()),
+                },
+                _ = leaving.changed() => {
+                    peer.retire().await?;
+                    return Ok(());
+                }
+            }
+        }
+    }
+}

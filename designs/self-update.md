@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Built in [#175](https://github.com/tjentic/tjentic/pull/175), 2 Dec 2026. Accepted by Tommy the same day, with [D4](#4-decisions) decided: refuse while the source can't be reached. |
+| Status | Built in [#175](https://github.com/tjentic/tjentic/pull/175), 2 Dec 2026. Accepted by Tommy the same day, with [D4](#4-decisions) decided: refuse while the source can't be reached. On 3 Dec 2026 [core step 2f](core.md#step-2f-tokio-and-the-runtime) replaced the hand-over ([D12](#4-decisions)): `serve` became `tj-listener runtime`, which retires when a session finds its program replaced, so the update writes no `pr-listener.handover` and the sections below that describe it are history. |
 | Item | [#61](https://github.com/tjentic/tjentic/issues/61) |
 | Behaviour approved | Tommy, 1 Dec 2026: an installed `tj` that is behind updates itself first, and refuses to start, saying why, when it can't ([plan](../plans/migration/PLAN.md#core-rebuild)) |
 | Scope | The Python launcher in `src/tjentic`, which starts every session until [step 8](core.md#68-step-8-cutover-to-one-tj) of the core, and the PR listener's `serve` loop |
@@ -394,7 +394,8 @@ Given up on rollback: anything written to the database after the copy, such as n
 | The check, the copy, the hand-over, the scripts' refusal, the install guide and the tests in [section 7](#7-the-tests) | [#175](https://github.com/tjentic/tjentic/pull/175), `Closes #61` | Built |
 | Narrow step 2h's "Offline start" case in the [core design](core.md#step-2h-http-on-tokio-the-marketplace-at-launch-and-plugin-revisions) | [#175](https://github.com/tjentic/tjentic/pull/175) | Done |
 | The first install of a build with the check | None: step 2 of [running it](#8-running-it) | Waits for #42 |
-| Retry a failed hand-over, and never poll without the lock | [#178](https://github.com/tjentic/tjentic/issues/178) | Not started |
+| Retry a failed hand-over, and never poll without the lock | [#178](https://github.com/tjentic/tjentic/issues/178) | Superseded by core step 2f: no hand-over is left, and the poller runs only inside the runtime that holds the lock |
+| Replace the hand-over with the runtime's upgrade handshake | Core step 2f, [#49](https://github.com/tjentic/tjentic/issues/49) | Built |
 
 ---
 

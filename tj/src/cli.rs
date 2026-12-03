@@ -438,7 +438,8 @@ impl Service {
                     );
                     return Ok(());
                 }
-                self.ensure()?;
+                self.ensure()
+                    .context("the wait is saved, but the runtime that polls it can't be reached")?;
                 if owner.host() == Host::Claude && !self.subscribed(&owner)? {
                     println!(
                         "For this session, start native Bash with run_in_background=true and command `tj watch --once` to receive an event if the PR needs attention."

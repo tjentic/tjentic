@@ -25,7 +25,7 @@ use tj_listener::{
     sqlite::{Store, worker::Worker},
 };
 use tokio::{
-    sync::watch,
+    sync::{oneshot, watch},
     task::{JoinSet, LocalSet},
     time::{Instant, interval, timeout},
 };
@@ -117,9 +117,14 @@ impl Service {
         );
 
         let (signals, inbox) = mpsc::channel();
+        let (ended, mut poller_ended) = oneshot::channel();
         let poller = thread::Builder::new()
             .name("poller".to_owned())
-            .spawn(move || self.poll(&inbox))?;
+            .spawn(move || {
+                let polled = self.poll(&inbox);
+                let _ = ended.send(());
+                polled
+            })?;
 
         let (retire, mut retired) = watch::channel(false);
         let retire = Rc::new(retire);
@@ -150,6 +155,7 @@ impl Service {
         });
         let mut sessions = JoinSet::new();
         let mut tick = interval(Duration::from_secs(1));
+        let mut forsaken = false;
         loop {
             tokio::select! {
                 Some(accepted) = arrived.recv() => match accepted {
@@ -166,12 +172,26 @@ impl Service {
                     Err(error) => eprintln!("accepting a session: {error}"),
                 },
                 _ = retired.changed() => break,
+                // A runtime that no longer polls leaves, so the next session starts one that does.
+                _ = &mut poller_ended => break,
                 _ = tick.tick() => {
                     while sessions.try_join_next().is_some() {}
+                    if !listener.reachable() {
+                        eprintln!(
+                            "{} is gone; leaving it to the next runtime",
+                            endpoint.socket().as_path().display()
+                        );
+                        forsaken = true;
+                        break;
+                    }
                     if presence.idle_for().is_some_and(|idle| idle >= grace) {
-                        match worker.run(|store| store.waits().map(|waits| waits.is_empty())).await {
-                            Ok(Ok(true)) => break,
-                            Ok(Ok(false)) => {}
+                        let none_waiting =
+                            worker.run(|store| store.waits().map(|waits| waits.is_empty())).await;
+                        // A session may have arrived while the store answered.
+                        let still_idle = presence.idle_for().is_some_and(|idle| idle >= grace);
+                        match none_waiting {
+                            Ok(Ok(true)) if still_idle => break,
+                            Ok(Ok(_)) => {}
                             Ok(Err(error)) => eprintln!("reading the waits: {error:#}"),
                             Err(error) => eprintln!("reading the waits: {error}"),
                         }
@@ -181,9 +201,10 @@ impl Service {
             }
         }
 
-        // Every open connection hears that this runtime is leaving, the poller finishes its round
-        // and any delivery in progress, the store finishes its last write, and only then do the
-        // socket file and the lock go, in that order.
+        // Every open connection hears that this runtime is leaving, and the socket file and the
+        // runtime's lock go, in that order, so a session arriving now starts the next runtime at
+        // once. Its poller waits on `pr-listener.lock` while this one finishes its round and any
+        // delivery in progress, and the store finishes its last write.
         let _ = retire.send(true);
         let _ = timeout(FAREWELL, async {
             while sessions.join_next().await.is_some() {}
@@ -193,15 +214,21 @@ impl Service {
         while sessions.join_next().await.is_some() {}
         accepting.abort();
         let _ = accepting.await;
+        // The accepting task has ended, so this is the last copy.
+        if let Ok(mut listener) = Rc::try_unwrap(listener) {
+            if forsaken {
+                listener.forsake();
+            }
+            drop(listener);
+        }
         let _ = signals.send(Signal::Stop);
         match poller.join() {
             Ok(Ok(())) => {}
             Ok(Err(error)) => eprintln!("the poller stopped: {error:#}"),
             Err(_) => eprintln!("the poller panicked"),
         }
-        // Every task that shared these has ended, so each is the last copy.
+        // Every task that shared it has ended, so this is the last copy.
         drop(worker);
-        drop(listener);
         eprintln!("runtime {} exited", std::process::id());
         Ok(())
     }

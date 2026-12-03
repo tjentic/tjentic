@@ -184,7 +184,40 @@ impl Connector {
 
     /// Start a runtime in a session of its own, with no terminal, so closing the tab that started
     /// it doesn't end it.
+    #[cfg(unix)]
     fn start(&self) -> io::Result<Box<dyn ChildWrapper>> {
+        let mut wrapped = CommandWrap::from(self.command()?);
+        wrapped.wrap(process_wrap::std::ProcessSession);
+        wrapped.spawn()
+    }
+
+    /// Start a runtime with a console of its own that has no window, so closing the tab that
+    /// started it doesn't end it and the programs it runs open no window either, in a process
+    /// group of its own, and out of the tab's job where the job allows that. A job that forbids
+    /// breaking away refuses the start, so it starts inside the job instead.
+    #[cfg(windows)]
+    fn start(&self) -> io::Result<Box<dyn ChildWrapper>> {
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
+        let mut wrapped = CommandWrap::from(self.command()?);
+        wrapped.wrap(process_wrap::std::CreationFlags(
+            flags | CREATE_BREAKAWAY_FROM_JOB,
+        ));
+        match wrapped.spawn() {
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                // A command keeps one set of flags, so the retry is a new command.
+                let mut wrapped = CommandWrap::from(self.command()?);
+                wrapped.wrap(process_wrap::std::CreationFlags(flags));
+                wrapped.spawn()
+            }
+            spawned => spawned,
+        }
+    }
+
+    /// The runtime's command, writing to `runtime.log` in its folder.
+    fn command(&self) -> io::Result<Command> {
         std::fs::create_dir_all(&self.folder)?;
         let log = OpenOptions::new()
             .create(true)
@@ -197,35 +230,7 @@ impl Connector {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(log);
-        detached(command)
-    }
-}
-
-#[cfg(unix)]
-fn detached(command: Command) -> io::Result<Box<dyn ChildWrapper>> {
-    let mut wrapped = CommandWrap::from(command);
-    wrapped.wrap(process_wrap::std::ProcessSession);
-    wrapped.spawn()
-}
-
-/// Windows: no console, a process group of its own, and out of the tab's job where the job allows
-/// that. A job that forbids breaking away refuses the start, so it starts inside the job instead.
-#[cfg(windows)]
-fn detached(command: Command) -> io::Result<Box<dyn ChildWrapper>> {
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
-    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-    let flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
-    let mut wrapped = CommandWrap::from(command);
-    wrapped.wrap(process_wrap::std::CreationFlags(
-        flags | CREATE_BREAKAWAY_FROM_JOB,
-    ));
-    match wrapped.spawn() {
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            wrapped.wrap(process_wrap::std::CreationFlags(flags));
-            wrapped.spawn()
-        }
-        spawned => spawned,
+        Ok(command)
     }
 }
 
@@ -252,6 +257,8 @@ pub enum MessageError {
     Id {
         /// What it sent.
         id: String,
+        /// Why it isn't one.
+        source: newtype_uuid::ParseError,
     },
     /// The message is blank.
     #[error("the runtime delivered a blank message")]
@@ -274,7 +281,7 @@ impl Link {
         Some(match (frame, self.session) {
             (Down::Retiring, _) => return None,
             (Down::Deliver { id, body }, Some(session)) => match id.parse::<TypedUuid<Message>>() {
-                Err(_) => Err(MessageError::Id { id }),
+                Err(source) => Err(MessageError::Id { id, source }),
                 Ok(id) => Body::new(body)
                     .map(|body| Message::new(id, session, body))
                     .map_err(MessageError::Body),

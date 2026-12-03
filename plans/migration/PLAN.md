@@ -237,11 +237,11 @@ PR #143 also shipped code no caller needs, against personal's proportionate-impl
 
 | Evidence, 3 December 2026 | Result |
 | --- | --- |
-| `cargo fmt --check`, `cargo clippy --all-targets --all-features -D warnings` and `cargo test --all-features`, on this machine | Passed: 227 library, 5 binary and 228 integration tests, under a load average above 30 from other sessions |
+| `cargo fmt --check`, `cargo clippy --all-targets --all-features -D warnings` and `cargo test --all-features`, on this machine | Passed: 231 library, 5 binary and 229 integration tests, under a load average above 20 from other sessions. In one full run `dispatch::an_ambiguous_exit_or_crash_after_queue_submission_never_replays_the_message`, whose paused `reconcile` this change doesn't touch, failed under that load; it passed three runs on its own. |
 | The acceptance cases in `tests/it/runtime.rs`: one runtime, stale socket, no runtime folder, upgrade, another protocol, idle exit and delivered once across a restart; `dispatch::the_runtime_stays_past_its_grace_while_a_wait_remains`; and the unit tests beside `SocketPath`, the state folder's key and the folder check | Passed, against real runtime processes and real SQLite |
 | Detached, by hand: `ensure` in a `tmux` session with a scratch state folder, then the `tmux` server killed | The runtime ran in a session of its own with no terminal, outlived the tab, and the next `ensure` connected to it without starting another |
 | Windows detach | Not run: no Windows machine. Windows CI runs the cross-platform case. |
-| `ruff format --check`, `ruff check`, `mypy` and `pytest`; `check-rust-standards` at CI's pin; the documentation check | Passed: 448 Python tests, one skipped on Linux by design |
+| `ruff format --check`, `ruff check`, `mypy` and `pytest`; `check-rust-standards` at CI's pin; the documentation check | Passed: 464 Python tests, one skipped on Linux by design |
 | The installed entry point: `uv build`, the wheel installed in a scratch environment, and its `tj-listener ensure` run with scratch `XDG_STATE_HOME`, `XDG_RUNTIME_DIR`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME` | Started one runtime on its keyed socket, which exited after its 30-second grace and removed the socket |
 
 | Gap left by step 2f | Closes in |
@@ -256,6 +256,7 @@ PR #143 also shipped code no caller needs, against personal's proportionate-impl
 | `SIGTERM` ends the runtime at once, leaving its socket file for the next runtime to replace | Step 2g, with signals |
 | Windows named pipes keep their default security, and a session doesn't check who owns the pipe it reaches | [#282](https://github.com/tjentic/tjentic/issues/282) |
 | On Windows a runtime inherits every inheritable handle of the process that starts it. The Python launcher now hands `ensure` and `register` files, not pipes, so it doesn't wait on the runtime; a Rust caller with pipes would | Step 3's session process, which starts the runtime itself |
+| After an update run by a command that starts no session, such as `tj review`, the old runtime polls with the old build until a session connects and retires it | Not planned: the next session retires it, and the update itself starts no runtime |
 | The runtime answers to `serve` too, which a build before it starts when an update asks it to hand over, and its poller waits for that build's `serve` to end | Removed once no installed build has the hand-over |
 
 ### Full control of Claude and Codex

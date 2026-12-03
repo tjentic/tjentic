@@ -15,7 +15,7 @@ use tokio::io::{ReadHalf, WriteHalf};
 
 use super::{
     BUILD, FrameError, PROTOCOL,
-    endpoint::Endpoint,
+    endpoint::{Endpoint, SocketPath},
     wire::{Down, Frames, Up, send},
 };
 use crate::domain::{
@@ -28,6 +28,7 @@ use crate::domain::{
 pub struct Listener {
     // Declared first so it drops first: the socket file goes while the lock is still held.
     socket: Socket,
+    path: SocketPath,
     _lock: File,
 }
 
@@ -74,8 +75,22 @@ impl Listener {
             .map_err(ListenError::Bind)?;
         Ok(Self {
             socket,
+            path: endpoint.socket().clone(),
             _lock: lock,
         })
+    }
+
+    /// Whether sessions can still reach this listener: on Unix, whether its socket file is still
+    /// there, which the end of a login session can remove with the runtime's folder. A named pipe
+    /// has no file, so on Windows it always is.
+    pub fn reachable(&self) -> bool {
+        cfg!(windows) || self.path.as_path().exists()
+    }
+
+    /// Leave the socket's path alone when this listener drops: once its file is gone, another
+    /// runtime may have bound a socket there.
+    pub fn forsake(&mut self) {
+        self.socket.do_not_reclaim_name_on_drop();
     }
 
     /// The next session to connect. Cancel-safe.
@@ -131,6 +146,8 @@ pub enum ReceiveError {
     Id {
         /// What it sent.
         id: String,
+        /// Why it isn't one.
+        source: newtype_uuid::ParseError,
     },
 }
 
@@ -192,7 +209,9 @@ impl Peer {
         match self.frames.next::<Up>().await {
             None => Err(ReceiveError::Closed),
             Some(Err(error)) => Err(ReceiveError::Frame(error)),
-            Some(Ok(Up::Received { id })) => id.parse().map_err(|_| ReceiveError::Id { id }),
+            Some(Ok(Up::Received { id })) => {
+                id.parse().map_err(|source| ReceiveError::Id { id, source })
+            }
             Some(Ok(Up::Hello { .. })) => Err(ReceiveError::OutOfOrder),
         }
     }

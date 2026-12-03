@@ -1,12 +1,9 @@
 //! The background runtime, its socket, lock and lifecycle, against real runtime processes.
 
 use std::{
-    ffi::OsString,
     fs,
-    path::{Path, PathBuf},
+    path::Path,
     process::{Command, Output},
-    thread,
-    time::{Duration, Instant},
 };
 
 use tempfile::TempDir;
@@ -61,7 +58,13 @@ fn two_sessions_starting_at_once_share_one_runtime() {
 
 #[cfg(unix)]
 mod unix {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::{
+        ffi::OsString,
+        os::unix::fs::{MetadataExt, PermissionsExt},
+        path::PathBuf,
+        thread,
+        time::{Duration, Instant},
+    };
 
     use newtype_uuid::{GenericUuid, TypedUuid};
     use tj_listener::{
@@ -371,6 +374,21 @@ mod unix {
         assert!(!rig.endpoint.socket().as_path().exists());
         let lock = fs::File::open(rig.endpoint.lock()).unwrap();
         assert!(lock.try_lock().is_ok());
+    }
+
+    #[test]
+    fn a_runtime_whose_socket_file_is_removed_leaves_and_the_next_session_starts_another() {
+        let rig = Rig::new();
+        let tokio = tokio();
+        let connector = rig.connector();
+        let first = tokio.block_on(connector.connect(None)).unwrap().process();
+
+        fs::remove_file(rig.endpoint.socket().as_path()).unwrap();
+
+        assert!(gone_within(first, Duration::from_secs(5)));
+        let next = tokio.block_on(connector.connect(None)).unwrap();
+        assert_ne!(next.process(), first);
+        kill(next.process());
     }
 
     #[test]

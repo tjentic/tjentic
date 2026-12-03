@@ -163,5 +163,7 @@ def test_a_call_returns_while_a_runtime_it_started_keeps_the_listener_output(
             with pytest.raises(TjenticError, match="it went wrong"):
                 failed.result(timeout=30)
     finally:
-        for pid in stays.read_text().split():
-            os.kill(int(pid), signal.SIGKILL)
+        # Repeats the skip for mypy, which doesn't read it.
+        if sys.platform != "win32":
+            for pid in stays.read_text().split():
+                os.kill(int(pid), signal.SIGKILL)

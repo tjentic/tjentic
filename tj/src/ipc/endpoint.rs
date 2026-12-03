@@ -104,7 +104,7 @@ pub enum LocateError {
 impl Endpoint {
     /// The endpoint of the runtime for `state`, for the user numbered `user`. The folder is
     /// `$XDG_RUNTIME_DIR/tjentic`, or `tjentic-<user>` in the temporary folder where that variable
-    /// is unset, as `tmux` does. Either is created for the user alone, and one that someone else
+    /// is unset, as `tmux` does, or names no folder. Either is created for the user alone, and one that someone else
     /// owns or others can open is refused, because anyone can create a folder in `/tmp` first.
     #[cfg(unix)]
     pub fn locate(
@@ -116,7 +116,7 @@ impl Endpoint {
         use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 
         let folder = match runtime {
-            Some(runtime) if runtime.is_absolute() => runtime.join("tjentic"),
+            Some(runtime) if runtime.is_absolute() && runtime.is_dir() => runtime.join("tjentic"),
             _ => temp.join(format!("tjentic-{user}")),
         };
         let key = key(state);
@@ -244,13 +244,33 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_runtime_folder_that_does_not_exist_counts_as_unset() {
+        let root = tempfile::tempdir().unwrap();
+        let user = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(root.path()).unwrap());
+
+        let endpoint = Endpoint::locate(
+            Some(&root.path().join("gone")),
+            root.path(),
+            user,
+            Path::new("/state"),
+        )
+        .unwrap();
+
+        let folder = root.path().join(format!("tjentic-{user}"));
+        assert_eq!(endpoint.socket().as_path().parent(), Some(folder.as_path()));
+        assert!(!root.path().join("gone").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_runtime_folder_too_deep_for_a_socket_is_refused_before_anything_is_created() {
         let root = tempfile::tempdir().unwrap();
         let deep = root.path().join("d".repeat(LIMIT));
+        std::fs::create_dir(&deep).unwrap();
 
         let refused = Endpoint::locate(Some(&deep), root.path(), 1000, Path::new("/state"));
 
         assert!(matches!(refused, Err(LocateError::PathTooLong(_))));
-        assert!(!deep.exists());
+        assert!(!deep.join("tjentic").exists());
     }
 }

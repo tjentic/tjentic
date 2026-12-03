@@ -149,12 +149,30 @@ pub struct ForgeError {
     action: &'static str,
     #[source]
     source: Cause,
+    /// The report as it would have been posted, when GitHub never got it.
+    unposted: Option<String>,
 }
 
 impl ForgeError {
     /// GitHub could not do `action`, such as `set the review status`, because of `source`.
     pub(crate) fn new(action: &'static str, source: Cause) -> Self {
-        Self { action, source }
+        Self {
+            action,
+            source,
+            unposted: None,
+        }
+    }
+
+    /// The error, keeping `report`, the text GitHub never got, for the terminal.
+    #[must_use]
+    pub(crate) fn unposted(mut self, report: String) -> Self {
+        self.unposted = Some(report);
+        self
+    }
+
+    /// The report GitHub never got, as it would have been posted.
+    pub fn report(&self) -> Option<&str> {
+        self.unposted.as_deref()
     }
 }
 
@@ -165,7 +183,8 @@ pub trait Forge {
 
     /// Post the report as one comment, then set its status on the head, linked to the
     /// comment, so a verdict is never set without its findings: if either call fails,
-    /// `pending` stays until [`Forge::abandon`] replaces it. Returns the comment's address.
+    /// `pending` stays until [`Forge::abandon`] replaces it. Returns the comment's address. An
+    /// error for a comment that wasn't posted keeps its text, as [`ForgeError::report`].
     fn finish(&self, report: &Report<'_>) -> Result<String, ForgeError>;
 
     /// Set `error` on the head without a comment, saying `reason`, after a failure that

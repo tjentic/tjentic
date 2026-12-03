@@ -26,13 +26,12 @@ pytestmark = pytest.mark.skipif(
 
 
 def _listener(tmp_path: Path, code: int) -> Path:
-    """A `tj-listener` that records its arguments and SIGINT's handling, then exits."""
+    """A `tj-listener` that records its arguments and folder, then exits."""
     script = tmp_path / "tj-listener"
     script.write_text(
         f"#!{sys.executable}\n"
-        "import json, os, signal, sys\n"
-        "record = {'args': sys.argv[1:], 'cwd': os.getcwd(),\n"
-        "          'ignored': signal.getsignal(signal.SIGINT) == signal.SIG_IGN}\n"
+        "import json, os, sys\n"
+        "record = {'args': sys.argv[1:], 'cwd': os.getcwd()}\n"
         f"open({str(tmp_path / 'call.json')!r}, 'w').write(json.dumps(record))\n"
         f"sys.exit({code})\n",
         encoding="utf-8",
@@ -60,7 +59,7 @@ def test_review_passes_the_client_and_each_checked_plugin_to_the_listener(
         return _installs(tmp_path)
 
     code = run(
-        argparse.Namespace(pull_request="o/r#7", host=Host.CODEX),
+        argparse.Namespace(pull_request="o/r#7", host=Host.CLAUDE),
         tmp_path,
         {},
         listener=_listener(tmp_path, 1),
@@ -70,7 +69,7 @@ def test_review_passes_the_client_and_each_checked_plugin_to_the_listener(
     )
 
     assert code == 1
-    assert checked == [(Host.CODEX, tmp_path)]
+    assert checked == [(Host.CLAUDE, tmp_path)]
     call = json.loads((tmp_path / "call.json").read_text(encoding="utf-8"))
     assert call["args"] == [
         "--state",
@@ -78,7 +77,7 @@ def test_review_passes_the_client_and_each_checked_plugin_to_the_listener(
         "review",
         "o/r#7",
         "--host",
-        "codex",
+        "claude",
         "--config",
         str(tmp_path / "config"),
         "--plugin",
@@ -87,8 +86,31 @@ def test_review_passes_the_client_and_each_checked_plugin_to_the_listener(
         f"python={'b' * 40}={tmp_path / 'python'}",
     ]
     assert call["cwd"] == str(tmp_path)
-    assert call["ignored"], "Ctrl-C reaches the listener, not the launcher"
-    assert signal.getsignal(signal.SIGINT) is not signal.SIG_IGN
+    assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+
+
+def test_review_refuses_codex_before_checking_its_plugins(tmp_path: Path) -> None:
+    checked = []
+
+    def verified(
+        host: Host, directory: Path, environment: Mapping[str, str]
+    ) -> Mapping[str, Installation]:
+        checked.append(host)
+        return {}
+
+    with pytest.raises(TjenticError, match="can't review with Codex yet"):
+        run(
+            argparse.Namespace(pull_request="7", host=Host.CODEX),
+            tmp_path,
+            {},
+            listener=_listener(tmp_path, 0),
+            verified=verified,
+            state=tmp_path,
+            config=tmp_path,
+        )
+
+    assert checked == []
+    assert not (tmp_path / "call.json").exists()
 
 
 def test_review_takes_the_session_s_client_and_needs_one_outside_a_session(
@@ -134,7 +156,8 @@ def test_review_takes_the_session_s_client_and_needs_one_outside_a_session(
 
 
 def _stoppable(tmp_path: Path) -> tuple[Path, Path, Path]:
-    """A `tj-listener` that says it's ready, then records a SIGTERM and dies of it."""
+    """A `tj-listener` that says it's ready, then records a SIGINT or SIGTERM and dies
+    of it."""
     script = tmp_path / "tj-listener"
     ready = tmp_path / "ready"
     stopped = tmp_path / "stopped"
@@ -144,6 +167,7 @@ def _stoppable(tmp_path: Path) -> tuple[Path, Path, Path]:
         "def stop(number, frame):\n"
         f"    open({str(stopped)!r}, 'w').close()\n"
         "    os.kill(os.getpid(), signal.SIGKILL)\n"
+        "signal.signal(signal.SIGINT, stop)\n"
         "signal.signal(signal.SIGTERM, stop)\n"
         f"open({str(ready)!r}, 'w').close()\n"
         "time.sleep(60)\n",
@@ -154,18 +178,34 @@ def _stoppable(tmp_path: Path) -> tuple[Path, Path, Path]:
 
 
 def _wait_for(path: Path) -> None:
+    """Wait for the stand-in listener to write `path`, failing the test after 30
+    seconds. The stand-in's own output is in the test's captured output."""
+    deadline = time.monotonic() + 30
     while not path.exists():
+        if time.monotonic() > deadline:
+            pytest.fail(f"the stand-in listener never wrote {path.name}")
         time.sleep(0.05)
 
 
+def test_wait_for_fails_once_its_deadline_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = iter([0.0, 31.0])
+    monkeypatch.setattr(time, "monotonic", lambda: next(clock))
+
+    with pytest.raises(pytest.fail.Exception, match="never wrote ready"):
+        _wait_for(tmp_path / "ready")
+
+
+@pytest.mark.parametrize("stop", [signal.SIGINT, signal.SIGTERM])
 def test_review_hands_a_stop_to_the_listener_and_exits_2_when_it_is_killed(
-    tmp_path: Path,
+    tmp_path: Path, stop: signal.Signals
 ) -> None:
     script, ready, stopped = _stoppable(tmp_path)
 
     def terminate() -> None:
         _wait_for(ready)
-        os.kill(os.getpid(), signal.SIGTERM)
+        os.kill(os.getpid(), stop)
 
     threading.Thread(target=terminate, daemon=True).start()
     code = run(
@@ -181,6 +221,7 @@ def test_review_hands_a_stop_to_the_listener_and_exits_2_when_it_is_killed(
     assert code == 2
     assert stopped.exists()
     assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
+    assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
 
 
 def test_a_stop_while_the_listener_starts_still_reaches_it(
@@ -190,9 +231,9 @@ def test_a_stop_while_the_listener_starts_still_reaches_it(
     start = subprocess.Popen
 
     def stopped_while_starting(
-        command: list[str], cwd: Path, env: Mapping[str, str]
+        command: list[str], cwd: Path, env: Mapping[str, str], creationflags: int
     ) -> subprocess.Popen[bytes]:
-        child = start(command, cwd=cwd, env=env)
+        child = start(command, cwd=cwd, env=env, creationflags=creationflags)
         _wait_for(ready)
         os.kill(os.getpid(), signal.SIGTERM)
         return child

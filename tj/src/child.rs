@@ -1,6 +1,6 @@
 use std::{
-    io::{self, Read},
-    process::{Child, Output},
+    io::{self, Read, Write},
+    process::{Child, ChildStdin, Command, Output},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver},
@@ -10,10 +10,22 @@ use std::{
 };
 
 use easy_ext::ext;
+#[cfg(unix)]
+use process_wrap::std::ProcessGroup;
+use process_wrap::std::{ChildWrapper, CommandWrap, KillOnDrop};
+#[cfg(windows)]
+use process_wrap::std::{CreationFlags, JobObject};
 use wait_timeout::ChildExt as _;
 
 /// How often a wait checks whether it should stop.
 const POLL: Duration = Duration::from_millis(100);
+/// How long a wait on a [`Running`] child first pauses, doubling to [`POLL`], so a quick child
+/// is seen quickly.
+const FIRST_PAUSE: Duration = Duration::from_millis(1);
+/// Windows' `CREATE_NEW_PROCESS_GROUP`: the console's Ctrl-C and Ctrl-Break for TJ's group miss
+/// the child.
+#[cfg(windows)]
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
 /// Reading a child process's piped output to completion.
 #[ext(ChildExt)]
@@ -69,6 +81,110 @@ pub(crate) impl Child {
     }
 }
 
+/// A command in its own process group on Unix, or its own job and console process group on
+/// Windows, so the terminal's Ctrl-C reaches TJ and not it, and killing it kills everything it
+/// started.
+pub(crate) struct Group(CommandWrap);
+
+impl Group {
+    pub(crate) fn new(command: Command) -> Self {
+        let mut wrapped = CommandWrap::from(command);
+        #[cfg(unix)]
+        wrapped.wrap(ProcessGroup::leader());
+        #[cfg(windows)]
+        wrapped
+            .wrap(JobObject)
+            .wrap(CreationFlags(CREATE_NEW_PROCESS_GROUP));
+        wrapped.wrap(KillOnDrop);
+        Self(wrapped)
+    }
+
+    /// Start the command. It is killed, with everything it started, when dropped.
+    pub(crate) fn spawn(mut self) -> io::Result<Running> {
+        self.0.spawn().map(Running)
+    }
+}
+
+/// A command started in a [`Group`].
+pub(crate) struct Running(Box<dyn ChildWrapper>);
+
+impl Running {
+    /// Its piped stdin, once.
+    pub(crate) fn stdin(&mut self) -> Option<ChildStdin> {
+        self.0.stdin().take()
+    }
+
+    /// As [`ChildExt::output_until`], killing everything the command started at the deadline
+    /// or once `stop` is set.
+    pub(crate) fn output_until(
+        &mut self,
+        timeout: Duration,
+        stop: &AtomicBool,
+    ) -> io::Result<Option<Output>> {
+        let deadline = Instant::now() + timeout;
+        let stdout = self.0.stdout().take().map(Reading::start);
+        let stderr = self.0.stderr().take().map(Reading::start);
+        let mut pause = FIRST_PAUSE;
+        let status = loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.0.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if stop.load(Ordering::SeqCst) => {
+                    let _ = self.0.start_kill();
+                    self.0.wait()?;
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                Ok(None) if !left.is_zero() => {
+                    thread::sleep(pause.min(left));
+                    pause = (pause * 2).min(POLL);
+                }
+                outcome => {
+                    let _ = self.0.start_kill();
+                    self.0.wait()?;
+                    outcome?;
+                    return Ok(None);
+                }
+            }
+        };
+        let stdout = match stdout.map(|reading| reading.finish_by(deadline)) {
+            Some(Some(bytes)) => bytes,
+            Some(None) => return Ok(None),
+            None => Vec::new(),
+        };
+        let stderr = stderr
+            .and_then(|reading| reading.finish_by(deadline))
+            .unwrap_or_default();
+        Ok(Some(Output {
+            status,
+            stdout,
+            stderr,
+        }))
+    }
+}
+
+/// Bytes written to a stream on their own thread, so a reader that never reads can't hold the
+/// writer past its deadline.
+pub(crate) struct Writing(Receiver<io::Result<()>>);
+
+impl Writing {
+    /// Write `bytes` to `stream`, then close it.
+    pub(crate) fn start(mut stream: impl Write + Send + 'static, bytes: Vec<u8>) -> Self {
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = sender.send(stream.write_all(&bytes));
+        });
+        Self(receiver)
+    }
+
+    /// Whether every byte was written: an error when the write failed, or hadn't ended by
+    /// `deadline`.
+    pub(crate) fn finish_by(self, deadline: Instant) -> io::Result<()> {
+        self.0
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
+    }
+}
+
 /// A stream read to its end on its own thread, so a deadline can stop the wait.
 pub(crate) struct Reading(Receiver<Vec<u8>>);
 
@@ -94,7 +210,7 @@ impl Reading {
 
 #[cfg(test)]
 mod tests {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     use super::*;
 
@@ -178,5 +294,80 @@ mod tests {
         assert!(output.status.success());
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "token");
         assert_eq!(output.stderr, b"");
+    }
+
+    /// Whether process `pid` still runs, or is a zombie no one has reaped yet.
+    #[cfg(unix)]
+    fn running(pid: &str) -> bool {
+        Command::new("kill")
+            .args(["-0", pid])
+            .stderr(Stdio::null())
+            .status()
+            .expect("kill runs")
+            .success()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stopping_a_command_in_a_group_stops_what_it_started() {
+        let folder = tempfile::tempdir().expect("a scratch folder");
+        let started = folder.path().join("started");
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "sleep 30 & echo $! > \"$1\"; wait", "sh"])
+            .arg(&started)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = Group::new(command).spawn().expect("sh runs");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let helper = loop {
+            match std::fs::read_to_string(&started) {
+                Ok(pid) if pid.ends_with('\n') => break pid.trim().to_owned(),
+                _ => {
+                    assert!(Instant::now() < deadline, "the helper never started");
+                    thread::sleep(Duration::from_millis(20));
+                }
+            }
+        };
+
+        let error = child
+            .output_until(Duration::from_mins(1), &AtomicBool::new(true))
+            .expect_err("the wait was stopped");
+
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        // The killed helper is reaped by whoever adopted it, soon after.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while running(&helper) {
+            assert!(Instant::now() < deadline, "the helper outlived the stop");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_in_a_group_is_outside_the_terminal_s_process_group() {
+        let group = |pid: &str| {
+            let output = Command::new("ps")
+                .args(["-o", "pgid=", "-p", pid])
+                .output()
+                .expect("ps runs");
+            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        };
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "ps -o pgid= -p $$"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let output = Group::new(command)
+            .spawn()
+            .expect("sh runs")
+            .output_until(Duration::from_secs(30), &AtomicBool::new(false))
+            .expect("the child is waited for")
+            .expect("the child finished in time");
+
+        let own = group(&std::process::id().to_string());
+        assert_ne!(own, "");
+        assert_ne!(String::from_utf8_lossy(&output.stdout).trim(), own);
     }
 }

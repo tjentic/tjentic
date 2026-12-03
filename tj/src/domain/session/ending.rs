@@ -30,7 +30,7 @@ pub enum Ending {
     "`{0}` is not a launch ending: expected quit, tab-closed, hangup, terminated, crashed, \
      finished or not-started"
 )]
-pub struct EndingError(pub String);
+pub struct UnknownName(pub String);
 
 impl Ending {
     /// The name every launcher recorded before endings were recorded.
@@ -52,11 +52,11 @@ impl Ending {
 
     /// Accept the name a launcher gives. `closed`, which launchers started before endings were
     /// recorded still send, is [`Ending::Unrecorded`]; any other unknown name is refused.
-    pub fn parse(name: &str) -> Result<Self, EndingError> {
+    pub fn parse(name: &str) -> Result<Self, UnknownName> {
         match Self::named(name) {
             Some(ending) => Ok(ending),
             None if name == Self::CLOSED => Ok(Self::Unrecorded(name.to_owned())),
-            None => Err(EndingError(name.to_owned())),
+            None => Err(UnknownName(name.to_owned())),
         }
     }
 
@@ -112,7 +112,8 @@ pub enum Tab {
     Open,
     /// Closed on purpose.
     Closed(Closer),
-    /// Stopped while it was open, so `tj recover --open` reopens it.
+    /// Stopped while it was open: nobody closed it, so step 2k's `tj recover --open` is to
+    /// reopen it.
     Stopped(Stop),
     /// Ended before TJ recorded how.
     Unknown,
@@ -164,7 +165,7 @@ mod tests {
             Ending::Unrecorded("closed".to_owned())
         );
         for refused in ["lost", "cutover", "Quit", "", "hung-up"] {
-            assert_eq!(Ending::parse(refused), Err(EndingError(refused.to_owned())));
+            assert_eq!(Ending::parse(refused), Err(UnknownName(refused.to_owned())));
         }
     }
 

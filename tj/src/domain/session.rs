@@ -1,5 +1,5 @@
 /// How a launch ended, and what that makes its tab.
-mod ending;
+pub mod ending;
 /// The operating-system boundary the session area needs.
 pub mod ports;
 
@@ -18,7 +18,7 @@ use super::{
     slug::{self, Slug},
     tracker::Reference,
 };
-pub use ending::{Closer, Ending, EndingError, Stop, Tab};
+use ending::{Ending, Stop, Tab};
 use ports::{ProcessTableError, Processes};
 
 /// A native conversation: `host:uuid`, where the host assigned the UUID.
@@ -459,7 +459,7 @@ impl Launch {
     }
 
     /// Record the native session this launch started, and `branch`, the branch its folder holds
-    /// now, which `tj recover` compares with the folder's branch later. Recording the same
+    /// now, for step 2k's `tj recover` to compare with the folder's branch. Recording the same
     /// session again is a retry and succeeds, keeping the branch recorded first.
     pub fn bind(&mut self, session: Handle, branch: Option<String>) -> Result<(), BindError> {
         if session.host() != self.placement.host {
@@ -939,6 +939,7 @@ impl Session {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+    use ending::Closer;
     use newtype_uuid::GenericUuid;
     use std::collections::HashMap;
 

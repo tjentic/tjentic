@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{fmt, num::NonZeroU32};
 
 use thiserror::Error;
 
@@ -164,6 +164,14 @@ impl PullRef {
     pub fn parse(url: &str) -> Result<Self, ReferenceError> {
         Reference::parse(url, PULL).map(Self)
     }
+    /// Pull request `number` of `repository`, at its canonical URL.
+    pub fn new(repository: Repository, number: NonZeroU32) -> Self {
+        Self(Reference {
+            url: format!("{GITHUB}{repository}/{PULL}/{number}"),
+            repository,
+            number: number.get(),
+        })
+    }
     /// Borrow the original URL used to persist this link.
     pub fn as_str(&self) -> &str {
         &self.0.url
@@ -303,6 +311,12 @@ mod tests {
             preview.to_string(),
             "https://github.com/tools/engine/issues/14"
         );
+        let numbered = PullRef::new(
+            Repository::parse("tools/engine").unwrap(),
+            NonZeroU32::new(14).unwrap(),
+        );
+        assert_eq!(numbered, pull);
+        assert_eq!(numbered.to_string(), pull.to_string());
     }
 
     #[test]

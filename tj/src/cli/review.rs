@@ -109,7 +109,7 @@ impl Review {
         let scratch = scratch()?;
         let (candidate, checkout) = Detached::fetch(
             &pull.clone_url(),
-            pull.number(),
+            pull.reference(),
             pull.base_head(),
             pull.head(),
             &scratch.path().join("checkout"),
@@ -133,7 +133,7 @@ impl Review {
             !change.is_empty(),
             "pull request {} changes nothing against its base branch's tip {}: there is \
              nothing to review",
-            pull.number(),
+            pull.reference(),
             pull.base_head().as_str()
         );
         let procedures = project::review::procedures(checkout.repository(), pull.base_head())?;

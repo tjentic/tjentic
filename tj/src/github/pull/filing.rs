@@ -183,11 +183,6 @@ impl<'a, R: Requests> Filing<'a, R> {
         }
     }
 
-    /// The pull request, as `owner/repo#N`.
-    fn name(&self) -> String {
-        format!("{}#{}", self.pull.repository, self.pull.number)
-    }
-
     /// The word TJ writes into the item for `finding`, the same for each finding of this pull
     /// request with the same subject, so a later review finds the item and files no other.
     fn marker(&self, finding: &Finding) -> String {
@@ -205,7 +200,13 @@ impl<'a, R: Requests> Filing<'a, R> {
             .and_then(|path| path.strip_prefix('/'))
             .unwrap_or(&file);
         let file = file.trim_start_matches("./");
-        let subject = format!("{}\n{file}\n{rule}", self.name());
+        // The pull request as `owner/repo#N`: no reader sees the key, and it matches the items
+        // TJ has already filed.
+        let subject = format!(
+            "{}#{}\n{file}\n{rule}",
+            self.pull.repository(),
+            self.pull.reference().number()
+        );
         format!(
             "{MARK}{}",
             Uuid::new_v5(&Uuid::NAMESPACE_URL, subject.as_bytes()).simple()
@@ -234,7 +235,7 @@ impl<'a, R: Requests> Filing<'a, R> {
         if short.len() < summary.len() {
             short.push('…');
         }
-        format!("Review finding outside {}: {short}", self.name())
+        format!("Review finding outside {}: {short}", self.pull.reference())
     }
 
     /// The item for `findings`, which share a file and rule, naming the `earlier` item TJ filed
@@ -284,7 +285,7 @@ impl<'a, R: Requests> Filing<'a, R> {
              {earlier}\
              TJ links a later review's finding of this pull request on the same file and rule \
              here instead of filing another: {marker}\n",
-            self.name(),
+            self.pull.reference(),
             candidate.head().as_str(),
             described.join("\n"),
         );

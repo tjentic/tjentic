@@ -707,13 +707,19 @@ fn a_medium_finding_in_the_change_passes_and_one_outside_is_filed() {
     let title = issue["title"].as_str().unwrap();
     assert!(
         title.starts_with(&format!(
-            "Review finding outside {REPOSITORY}#7: LOW outside"
+            "Review finding outside https://github.com/{REPOSITORY}/pull/7: LOW outside"
         )),
         "{title}"
     );
     assert!(!title.contains('@'), "{title}");
     let body = issue["body"].as_str().unwrap();
     assert!(body.contains(&forge.head), "{body}");
+    assert!(
+        body.contains(&format!(
+            "TJ's review of https://github.com/{REPOSITORY}/pull/7 at"
+        )),
+        "{body}"
+    );
     assert!(
         body.contains("- Finding: ` LOW outside @team #1 `"),
         "{body}"
@@ -1449,7 +1455,9 @@ fn a_pull_request_its_base_branch_already_holds_is_refused_before_pending() {
 
     assert_eq!(code(&output), 2, "{}", stderr(&output));
     assert!(
-        stderr(&output).contains("there is nothing to review"),
+        stderr(&output).contains(&format!(
+            "pull request https://github.com/{REPOSITORY}/pull/7 changes nothing"
+        )),
         "{}",
         stderr(&output)
     );
@@ -1808,7 +1816,9 @@ fn a_head_that_moved_is_refused_before_any_status() {
 
     assert_eq!(code(&output), 2);
     assert!(
-        stderr(&output).contains("moved while TJ fetched it"),
+        stderr(&output).contains(&format!(
+            "pull request https://github.com/{REPOSITORY}/pull/7 moved while TJ fetched it"
+        )),
         "{}",
         stderr(&output)
     );

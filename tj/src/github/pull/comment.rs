@@ -3,7 +3,7 @@ use std::fmt;
 use display_full_error::DisplayFullErrorExt;
 
 use super::{CUT, Hidden, StrExt as _};
-use crate::domain::review::{Counted, Filed, Finding, Outcome, Report};
+use crate::domain::review::{Counted, Filed, Finding, Findings, Outcome, Report};
 
 /// GitHub refuses a comment over 65,536 characters. Lengths here count bytes, which are never
 /// fewer, so the comment fits whatever it holds.
@@ -52,10 +52,11 @@ impl<'a> Comment<'a> {
         ]
     }
 
-    /// `findings` as a table, a row each, saying what happens to each when `next`.
-    fn table(&self, findings: &[&Finding], next: bool) -> Vec<String> {
+    /// `findings` as a table, a row each, saying what happens to each when given `all` the
+    /// review's findings, which say why one wasn't filed.
+    fn table(&self, findings: &[&Finding], all: Option<&Findings>) -> Vec<String> {
         let cell = |text: &str| self.1.apply(text).cell();
-        let (head, rule) = if next {
+        let (head, rule) = if all.is_some() {
             (" Next |", " --- |")
         } else {
             ("", "")
@@ -73,20 +74,23 @@ impl<'a> Comment<'a> {
                 cell(finding.convention().unwrap_or_default()),
                 cell(&finding_text(finding))
             );
-            if !next {
+            let Some(all) = all else {
                 return row;
-            }
+            };
             // TJ's own text, so a filed item's address may link.
             match finding.filed() {
                 Some(filed) => format!("{row} outside this change, filed as {} |", filed.place()),
                 None if finding.in_change() => format!("{row} fix in this PR |"),
-                None => format!("{row} outside this change, not filed |"),
+                None => format!(
+                    "{row} outside this change, not filed: {} |",
+                    cell(all.not_filed_because().unwrap_or("TJ didn't reach it"))
+                ),
             }
         }));
         rows
     }
 
-    fn reviewed(&self, findings: &crate::domain::review::Findings, native: &str) -> Vec<String> {
+    fn reviewed(&self, findings: &Findings, native: &str) -> Vec<String> {
         let standards = self.0.standards();
         let mut lines = self.header();
         let procedure = standards
@@ -111,27 +115,19 @@ impl<'a> Comment<'a> {
         });
         lines.push(String::new());
         let blocking: Vec<&Finding> = findings.blocking().collect();
+        // Before the tables, which a long comment cuts, so the reason always stays.
         if let Some(reason) = findings.unfiled() {
-            lines.extend(if findings.stopped() {
-                [
-                    format!("**The review did not finish:** {}", self.inline(reason)),
-                    String::new(),
-                    "Its findings follow, with what TJ filed before it stopped. An item being \
-                     filed as it stopped may exist too; the next review links it."
-                        .to_owned(),
-                    String::new(),
-                ]
-            } else {
-                [
-                    format!(
-                        "TJ filed no more of the findings outside this change: {}",
-                        self.inline(reason)
-                    ),
-                    String::new(),
-                    "That doesn't block the merge. The next review files them.".to_owned(),
-                    String::new(),
-                ]
-            });
+            lines.extend([
+                format!(
+                    "TJ filed no more of the findings outside this change: {}",
+                    self.inline(reason)
+                ),
+                String::new(),
+                "That doesn't change the status. The next review files them, and links any \
+                 filed already."
+                    .to_owned(),
+                String::new(),
+            ]);
         }
         if !findings.unread().is_empty() {
             lines.push(
@@ -184,7 +180,7 @@ impl<'a> Comment<'a> {
                 Counted(blocking.len(), "blocking finding")
             ));
             lines.push(String::new());
-            lines.extend(self.table(&blocking, false));
+            lines.extend(self.table(&blocking, None));
         }
         let others: Vec<&Finding> = findings.others().collect();
         if !others.is_empty() {
@@ -199,7 +195,7 @@ impl<'a> Comment<'a> {
                 format!("{} not blocking.{advice}", others.len()),
                 String::new(),
             ]);
-            lines.extend(self.table(&others, true));
+            lines.extend(self.table(&others, Some(findings)));
         }
         if !findings.dismissed().is_empty() {
             lines.extend([
@@ -498,34 +494,37 @@ mod tests {
         });
         for expected in [
             "TJ filed no more of the findings outside this change: ` could not file a finding outside the change: HTTP 410 `",
-            "That doesn't block the merge. The next review files them.",
+            "That doesn't change the status. The next review files them, and links any filed already.",
             "**1 blocking finding.**",
             "` Old leak. It breaks. ` | outside this change, filed as #9 |",
-            "` Old race. It breaks. ` | outside this change, not filed |",
+            "` Old race. It breaks. ` | outside this change, not filed: ` could not file a finding outside the change: HTTP 410 ` |",
         ] {
             assert!(text.contains(expected), "{expected}\n{text}");
         }
     }
 
     #[test]
-    fn a_cut_comment_still_names_what_tj_filed_and_asks_no_fix_of_none() {
+    fn a_cut_comment_still_names_what_tj_filed_or_why_not_and_asks_no_fix_of_none() {
         let fixture = Fixture::new();
         let long = "y".repeat(crate::github::pull::ITEM_LIMIT);
-        let mut kept: Vec<Finding> = (0..40).map(|_| finding(Kind::Defect, &long)).collect();
-        kept.push(
-            Finding::new(
-                Location::new("src/b.rs".to_owned(), None).unwrap(),
-                Kind::Defect,
-                Severity::Low,
-                None,
-                "Old leak.".to_owned(),
-                "It breaks.".to_owned(),
-                None,
-            )
-            .unwrap()
-            .reaching(Scope::Outside, false),
-        );
-        let mut findings = Findings::new(kept, Vec::new(), Vec::new());
+        let kept = || {
+            let mut kept: Vec<Finding> = (0..40).map(|_| finding(Kind::Defect, &long)).collect();
+            kept.push(
+                Finding::new(
+                    Location::new("src/b.rs".to_owned(), None).unwrap(),
+                    Kind::Defect,
+                    Severity::Low,
+                    None,
+                    "Old leak.".to_owned(),
+                    "It breaks.".to_owned(),
+                    None,
+                )
+                .unwrap()
+                .reaching(Scope::Outside, false),
+            );
+            kept
+        };
+        let mut findings = Findings::new(kept(), Vec::new(), Vec::new());
         findings.file(|_| Ok(Filed::new("#9".to_owned(), None)));
         let text = fixture.comment(Outcome::Reviewed {
             findings: &findings,
@@ -535,6 +534,14 @@ mod tests {
         assert!(!text.contains("Old leak."));
         assert!(text.contains("Filed outside this change: #9."));
         assert!(!text.contains("Fix each marked"));
+        let mut refused = Findings::new(kept(), Vec::new(), Vec::new());
+        refused.file(|_| Err(FileError::Refused("HTTP 410".into())));
+        let text = fixture.comment(Outcome::Reviewed {
+            findings: &refused,
+            native: "",
+        });
+        assert!(text.contains(CUT), "{text}");
+        assert!(text.contains("TJ filed no more of the findings outside this change: ` could not file a finding outside the change: HTTP 410 `"));
     }
 
     #[test]

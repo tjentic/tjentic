@@ -229,7 +229,7 @@ impl<R: Requests> Backlog for Filing<'_, R> {
             return Ok(filed.clone());
         }
         let filed = self.item(tracker, candidate, finding, &marker);
-        // A stop during the request ends the review as stopped, keeping what the request filed.
+        // A stop during the request stops the filing, keeping what the request filed.
         if self.interrupted.load(Ordering::SeqCst) {
             return Err(FileError::Interrupted(filed.ok()));
         }

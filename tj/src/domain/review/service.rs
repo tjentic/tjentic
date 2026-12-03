@@ -366,7 +366,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stop_while_filing_ends_in_error() {
+    fn a_stop_while_filing_leaves_the_status_to_the_findings() {
         let backlog = Numbered {
             refuse_after: Some(0),
             refusal: Some(|| FileError::Interrupted(None)),
@@ -375,9 +375,9 @@ mod tests {
         let forge = Recorded::default();
         let passes = Told::new(false, vec![finding(Severity::Low, Scope::Outside, false)]);
         let concluded = filed_in(&backlog, &forge, &passes, 2).unwrap();
-        assert_eq!(concluded.status, Status::Error);
+        assert_eq!(concluded.status, Status::Success);
         assert!(
-            concluded.verdict.contains("interrupted"),
+            concluded.verdict.ends_with("0 filed, 1 not filed"),
             "{}",
             concluded.verdict
         );
@@ -399,7 +399,7 @@ mod tests {
                 None,
             ))))
         });
-        assert_eq!(findings.status(), Status::Error);
+        assert_eq!(findings.status(), Status::Success);
         let filed: Vec<Option<&Filed>> = findings.others().map(Finding::filed).collect();
         assert_eq!(filed, [Some(&Filed::new("#4".to_owned(), None)), None]);
     }

@@ -308,8 +308,6 @@ pub struct Findings {
     unread: Vec<String>,
     /// Why TJ filed no more of the findings outside the change.
     unfiled: Option<String>,
-    /// Whether that was a stop, which ends the review in `error`.
-    stopped: bool,
 }
 
 impl Findings {
@@ -325,7 +323,6 @@ impl Findings {
             gaps,
             unread: Vec::new(),
             unfiled: None,
-            stopped: false,
         }
     }
 
@@ -367,10 +364,9 @@ impl Findings {
     }
 
     /// File each finding outside the change that doesn't block with `file`, until the first it
-    /// can't. That doesn't change the review's status, so a finding that doesn't block never
-    /// blocks the merge: the comment says why, and the next review files the rest. A stop is
-    /// the exception, ending the review in `error` and keeping the item a request filed as it
-    /// came.
+    /// can't or a stop. Filing never changes the review's status, so a finding that doesn't
+    /// block never blocks the merge: the comment says why the rest weren't filed, and the next
+    /// review files them. An item a request filed as the stop came stays named.
     pub(crate) fn file(&mut self, mut file: impl FnMut(&Finding) -> Result<Filed, FileError>) {
         for finding in self.kept.iter_mut().filter(|finding| finding.to_file()) {
             if finding.filed.is_some() {
@@ -380,7 +376,6 @@ impl Findings {
                 Ok(filed) => finding.filed = Some(filed),
                 Err(FileError::Interrupted(filed)) => {
                     finding.filed = filed;
-                    self.stopped = true;
                     self.unfiled = Some(FileError::Interrupted(None).to_string_full());
                     return;
                 }
@@ -397,9 +392,14 @@ impl Findings {
         self.unfiled.as_deref()
     }
 
-    /// Whether a stop ended the filing.
-    pub(crate) fn stopped(&self) -> bool {
-        self.stopped
+    /// Why a finding outside the change has no item: TJ files nothing from a review that
+    /// didn't read all of the change, and otherwise filing stopped.
+    pub(crate) fn not_filed_because(&self) -> Option<&str> {
+        if self.unread.is_empty() {
+            self.unfiled()
+        } else {
+            Some("the review didn't read all of the change, so TJ filed nothing")
+        }
     }
 
     /// How many findings that don't block are the author's to fix, how many items TJ filed or
@@ -436,11 +436,11 @@ impl Findings {
         &self.unread
     }
 
-    /// `error` when the reviewer didn't read the whole change, since that is no review of it,
-    /// or TJ couldn't file every finding outside it; otherwise `failure` when any finding
-    /// blocks, and `success` when none does.
+    /// `error` when the reviewer didn't read the whole change, since that is no review of it;
+    /// otherwise `failure` when any finding blocks, and `success` when none does. Filing never
+    /// decides it.
     pub(crate) fn status(&self) -> Status {
-        if !self.unread.is_empty() || self.stopped {
+        if !self.unread.is_empty() {
             Status::Error
         } else if self.blocking().next().is_some() {
             Status::Failure
@@ -844,12 +844,6 @@ impl fmt::Display for Report<'_> {
                 "Review did not finish: the reviewer could not read all of {range}: {} unread",
                 Counted(findings.unread().len(), "path")
             ),
-            Outcome::Reviewed { findings, .. }
-                if findings.stopped()
-                    && let Some(reason) = findings.unfiled() =>
-            {
-                write!(f, "Review did not finish: {reason}")
-            }
             Outcome::Reviewed { findings, .. } => {
                 let blocking = findings.blocking().count();
                 if blocking == 0 {

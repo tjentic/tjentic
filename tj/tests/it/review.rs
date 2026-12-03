@@ -791,7 +791,7 @@ fn a_finding_the_tracker_refuses_is_not_filed_and_leaves_the_status_alone() {
         "TJ filed no more of the findings outside this change: ` could not file a finding outside the change",
         "**1 blocking finding.**",
         "HIGH change",
-        "outside this change, not filed |",
+        "outside this change, not filed: `",
     ] {
         assert!(comment.contains(expected), "{expected}\n{comment}");
     }
@@ -920,7 +920,7 @@ fn a_tracker_selection_tj_cannot_use_files_nothing_and_does_not_block() {
     let [comment] = forge.comments().try_into().unwrap();
     for expected in [
         "TJ filed no more of the findings outside this change: ` .tjentic/tracker.toml on the base branch lists several trackers (a, b) and no default: name one as its default",
-        "outside this change, not filed |",
+        "outside this change, not filed: `",
     ] {
         assert!(comment.contains(expected), "{expected}\n{comment}");
     }

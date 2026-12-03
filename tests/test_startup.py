@@ -22,7 +22,7 @@ from tjentic.plugins.publisher import published_head, published_tree
 from tjentic.plugins.startup import StartupError, read_object
 from tjentic.plugins.tree import TreeError
 from tjentic.plugins.worktree import ReadSettings, session_selection
-from tjentic.standards import verify
+from tjentic.standards import verified, verify
 
 IDENTITY = "team@project"
 
@@ -266,6 +266,18 @@ def test_check_startup_accepts_complete_trusted_codex_hooks(
     verify(Host.CODEX, checkout, environment(checkout))
 
 
+def test_verified_returns_the_checked_codex_install_of_each_plugin(
+    checkout: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    codex_fixture(checkout, monkeypatch, "trusted")
+
+    installs = verified(Host.CODEX, checkout, environment(checkout))
+
+    assert list(installs) == ["team@project"]
+    assert installs["team@project"].root.is_dir()
+
+
 def selected_catalog(checkout: Path, read: ReadSettings) -> Catalog:
     catalog = session_selection(checkout, read, environment(checkout)).catalog
     assert catalog is not None
@@ -411,6 +423,9 @@ def test_check_startup_accepts_a_claude_install_recorded_for_a_sibling_worktree(
     stale, sibling = worktrees(checkout)
     claude_fixture(stale, monkeypatch, [sibling], current=sibling)
     verify(Host.CLAUDE, stale, environment(stale))
+
+    installs = verified(Host.CLAUDE, stale, environment(stale))
+    assert list(installs) == ["team@project"]
 
 
 @pytest.mark.parametrize("current", ["first", "own"])

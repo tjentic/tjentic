@@ -14,6 +14,8 @@ pub mod escape;
 mod excerpt;
 /// GitHub's closing pull-request links.
 pub mod github;
+/// The clients' headless modes, as a review runs them.
+pub mod headless;
 /// Saved native conversations.
 pub mod history;
 /// The plugin marketplace's manifest.

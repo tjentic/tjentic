@@ -1,0 +1,45 @@
+# Requirements: no pull request merges without a TJ review of its exact head
+
+| Fact | Value |
+| --- | --- |
+| Status | Accepted by Tommy, 2 Dec 2026 |
+| Level | Full: it changes what every agent may merge in every tjentic repository |
+| Item | [#187](https://github.com/tjentic/tjentic/issues/187), which these mirror |
+| Design | [The review gate design](design.md) |
+
+### In 30 seconds
+
+- Reviews were only an instruction. On 2 Dec 2026, [#184](https://github.com/tjentic/tjentic/pull/184) merged after its delegated review ran in the wrong worktree, and a regression got through. Tommy: "this can never happen again".
+- `tj review <PR>` reviews the whole pull request at its exact head. It posts one comment and sets a `review` commit status on that head.
+- Every tjentic repository's `main` ruleset requires that status. The only exemption is Renovate's pin-only pull requests.
+- This is the interim gate until core step 3's "Reviewed before ready" moves it inside TJ ([#40](https://github.com/tjentic/tjentic/issues/40)).
+
+---
+
+## 1. Requirements
+
+| # | Requirement |
+| --- | --- |
+| 1 | `tj review <PR>` reviews the whole pull request: the diff from its merge base with the base branch to its current head. It reviews in a fresh, detached checkout of that exact head, which it creates and removes itself, never in the caller's working folder. A review can't be incremental and can't see another checkout. |
+| 2 | It runs the client's built-in reviewer, Claude Code's `code-review` or `codex review`, whichever the session uses, and that works with no standards selected. It then applies the conventions the repository selects, resolved at that head. A repository that selects `dev` gets `dev:review`'s procedure and the `dev:review-findings` rating. A documentation-only change gets `documentation:review` when the repository selects documentation. |
+| 3 | It posts the findings on the pull request as one comment, naming the head commit and the range reviewed. |
+| 4 | It sets a commit status with context `review` on that exact head: `success` when no finding rated a defect or a standards violation remains, `failure` otherwise. A new push leaves the new head with no `review` status. |
+| 5 | Every tjentic repository's `main` ruleset requires `review`, so GitHub refuses a merge of an unreviewed head, whoever tries it. Renovate's pin-only pull requests are exempt, through a bypass for the Renovate app, so pins still move unattended. |
+| 6 | The ruleset change lands only after `tj review` is released, so merging is never blocked with no way to pass. |
+| 7 | Deterministic steps live in TJ's code: the checkout, the range, the convention resolution, the comment and the status. The standards keep only judgment: how to review and how to rate. |
+
+Requirement 2's Codex case isn't met yet. Codex's read-only sandbox reads every file, so `tj review` refuses Codex until Codex can be confined; [the design's reviewer section](design.md#22-the-reviewer) records why.
+
+---
+
+## 2. Acceptance
+
+| Case | Shown by |
+| --- | --- |
+| A review run from a different worktree still reviews the pull request's own files | [The design's tests](design.md#5-the-tests) |
+| A push after a passing review blocks the merge until `tj review` passes again | The same |
+| A repository selecting no standards gets a native review and a status | The same |
+| A pull request in a repository selecting `dev` and `python` is checked against both | The same |
+| A Renovate pin pull request merges without a review | The same, and [the rollout](design.md#6-running-it) |
+
+Sources: [#187](https://github.com/tjentic/tjentic/issues/187), read 2 Dec 2026.

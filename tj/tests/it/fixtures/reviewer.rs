@@ -1,0 +1,182 @@
+//! A Claude and Codex stand-in for `tj-listener review`'s two passes, named `claude` or `codex`.
+//!
+//! It records where and how each pass ran, then answers as the folder `FAKE_REVIEWER` names
+//! says: `native` and `judge` hold how that pass behaves (`answer`, `blank`, `crash`, `error`,
+//! `hang`, `refuse`, `silent` or `write`), `native-text` the built-in review's text and
+//! `findings.json` the second pass's findings. Each call is appended to `log` there as one JSON
+//! line. Named `codex`, it only records that it ran.
+
+use std::{
+    env, fs,
+    io::{self, Read, Write},
+    path::Path,
+    process::{self, Command},
+    thread,
+    time::Duration,
+};
+
+fn quote(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn list(items: impl IntoIterator<Item = String>) -> String {
+    let items: Vec<String> = items.into_iter().map(|item| quote(&item)).collect();
+    format!("[{}]", items.join(","))
+}
+
+/// Every file under `folder` outside `.git`, relative to it, with `/` between parts.
+fn files(folder: &Path, prefix: &str, found: &mut Vec<String>) {
+    for entry in fs::read_dir(folder).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == ".git" {
+            continue;
+        }
+        let relative = format!("{prefix}{name}");
+        if entry.file_type().unwrap().is_symlink() {
+            found.push(format!("{relative} (link)"));
+        } else if entry.file_type().unwrap().is_dir() {
+            files(&entry.path(), &format!("{relative}/"), found);
+        } else {
+            found.push(relative);
+        }
+    }
+}
+
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let folder = env::var_os("FAKE_REVIEWER").expect("FAKE_REVIEWER names the scenario");
+    let folder = Path::new(&folder);
+    let client = Path::new(&env::args().next().unwrap())
+        .file_stem()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let step = if args.iter().any(|arg| arg == "--json-schema") {
+        "judge"
+    } else {
+        "native"
+    };
+    let mut stdin = String::new();
+    let _ = io::stdin().read_to_string(&mut stdin);
+    let cwd = env::current_dir().unwrap();
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .args(args)
+            .output()
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+            .unwrap_or_default()
+    };
+    let head = git(&["rev-parse", "HEAD"]);
+    let refs = git(&["for-each-ref", "--format=%(refname)"]);
+    let objects = git(&[
+        "cat-file",
+        "--batch-all-objects",
+        "--batch-check=%(objectname)",
+    ]);
+    let identity = git(&["config", "user.name"]) + &git(&["config", "user.email"]);
+    let overrides: Vec<String> = ["ANTHROPIC_MODEL", "CLAUDE_CODE_EFFORT_LEVEL"]
+        .into_iter()
+        .filter(|variable| env::var_os(variable).is_some())
+        .map(str::to_owned)
+        .collect();
+    let mut renderings: Vec<String> = fs::read_dir(".git/tj-binary")
+        .map(|entries| {
+            entries
+                .map(|entry| {
+                    let entry = entry.unwrap();
+                    format!(
+                        "{}: {}",
+                        entry.file_name().to_string_lossy(),
+                        fs::read_to_string(entry.path()).unwrap()
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    renderings.sort();
+    let diff = fs::read_to_string(".git/tj-review.diff").unwrap_or_default();
+    let mut found = Vec::new();
+    files(&cwd, "", &mut found);
+    found.sort();
+    let variable = |name: &str| env::var(name).map_or("null".to_owned(), |value| quote(&value));
+    let entry = format!(
+        "{{\"client\":{},\"step\":{},\"args\":{},\"stdin\":{},\"cwd\":{},\"head\":{},\"files\":{},\"state\":{},\"session\":{},\"token\":{},\"refs\":{},\"objects\":{},\"diff\":{},\"identity\":{},\"renderings\":{},\"overrides\":{}}}",
+        quote(&client),
+        quote(step),
+        list(args.iter().cloned()),
+        quote(&stdin),
+        quote(&cwd.to_string_lossy()),
+        quote(&head),
+        list(found),
+        variable(if cfg!(windows) { "LOCALAPPDATA" } else { "XDG_STATE_HOME" }),
+        variable("CLAUDE_CODE_SESSION_ID"),
+        variable("GH_TOKEN"),
+        list(refs.lines().map(str::to_owned)),
+        list(objects.lines().map(str::to_owned)),
+        quote(&diff),
+        quote(&identity),
+        list(renderings),
+        list(overrides),
+    );
+    let mut log = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(folder.join("log"))
+        .unwrap();
+    writeln!(log, "{entry}").unwrap();
+    drop(log);
+    let read = |name: &str| fs::read_to_string(folder.join(name)).ok();
+    let behaviour = read(step).unwrap_or_else(|| "answer".to_owned());
+    match behaviour.trim() {
+        "crash" => {
+            eprintln!("the reviewer crashed");
+            process::exit(1);
+        }
+        "hang" => thread::sleep(Duration::from_mins(2)),
+        "write" => fs::write("stray.txt", "written by the reviewer\n").unwrap(),
+        "silent" => return,
+        "refuse" => {
+            println!(
+                "{{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true,\"result\":\"Credit balance is too low\"}}"
+            );
+            process::exit(1);
+        }
+        _ => {}
+    }
+    let findings = read("findings.json")
+        .unwrap_or_else(|| "{\"findings\":[],\"dismissed\":[],\"gaps\":[],\"unread\":[]}".to_owned());
+    let text = if behaviour.trim() == "blank" {
+        String::new()
+    } else if step == "native" {
+        read("native-text").map_or_else(
+            || "No issues found.".to_owned(),
+            |text| text.replace("{cwd}", &cwd.display().to_string()),
+        )
+    } else {
+        findings.clone()
+    };
+    let structured = if step == "judge" {
+        format!(",\"structured_output\":{findings}")
+    } else {
+        String::new()
+    };
+    println!(
+        "{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":{},\"result\":{}{structured}}}",
+        behaviour.trim() == "error",
+        quote(&text)
+    );
+}

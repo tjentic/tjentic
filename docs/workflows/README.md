@@ -132,3 +132,40 @@ The Rust listener follows the PR after the terminal closes. Starting either mana
 Before sending a review event, the listener rechecks the item’s owner, hold, accepted revision and latest local check. It records the claim and releases SQLite before contacting the host. A hold or handoff can take effect while that send is in flight. In `tj workflow status ITEM`, a `queued` receipt means Codex accepted the message and an `emitted` receipt means TJ flushed the event to Claude’s monitor stream. The background listener keeps polling other waits while Codex acknowledges a send. TJ retries a definite failure to start the send. If the host’s acknowledgement is lost, the receipt is `uncertain`. A listener interrupted during submission can leave a `dispatching` receipt. Inspect the recorded session before resending either one.
 
 Claude’s session plugin runs `tj watch` to receive events. On versions without plugin monitors the tool can arm a native background Bash subscription. Codex uses its native queue addressed to the recorded thread. Routine merges and unchanged CI use zero model requests.
+
+## Review a pull request
+
+Run `tj review` from any folder of a clone of the pull request's repository. Name the pull request as a number, `#N`, `OWNER/REPO#N` or its URL. Inside a session it reviews with that session's client; from a shell, add `--host claude`. TJ refuses to review with Codex: its read-only sandbox can read every file your account can, your credentials included.
+
+```sh
+tj review 190
+tj review tjentic/tjentic#190 --host claude
+```
+
+`tj review` needs Git 2.41 or newer. TJ fetches the pull request's head and the base branch from the repository's GitHub URL, not from a remote, so for a private repository git needs an HTTPS credential for github.com (`gh auth setup-git` gives it yours). It fetches only those two commits and their history into a new, empty repository under `tjentic/reviews/` in your cache folder (`~/.cache` on Linux), checks the head out there, detached, and removes it afterwards. None of your branches, stashes or work in progress is in it, and no git hook or filter of yours runs there. It reviews the whole pull request, from its merge base with the base branch to its head, never only what changed since an earlier review. Your own folder and your other worktrees are never touched.
+
+The review runs two headless passes of the client on lane L4, with the model and effort the `[lanes]` table of your `config.toml` gives it: by default Claude Sonnet at `high`. The first is Claude Code's built-in reviewer, `/code-review`. The second checks the change against the conventions of the plugins a session in your clone loads, each checked against its marketplace pin, and returns the findings in TJ's own JSON shape. A plugin install that is missing or behind its pin stops the review before anything is posted; run `tj plugins update` for that client. Neither pass keeps a transcript or loads your client settings or the pull request's, or starts an MCP server. A pass sees the pull request's base and head and nothing else: Claude has only its Read, Grep and Glob tools, reads only the review's repository, and gets the diff from TJ. Neither pass gets a GitHub token from your environment (`GH_TOKEN` and the like).
+
+A repository names the procedure the second pass follows in its committed `.tjentic/config.toml`, which TJ reads at the base branch, so a pull request can't change its own review:
+
+```toml
+review = "dev:review"
+review-documents = "documentation:review"
+```
+
+`review-documents` applies when every changed path ends in `.md`, and falls back to `review`. With neither line, the second pass applies the conventions with TJ's own instructions.
+
+TJ posts one comment naming the head and the range, then sets the head's `review` commit status, linked to that comment. Reviewer text in the comment is shown as code, so nothing in it can mention anyone, link or embed:
+
+| Status | When | `tj review` exits |
+| --- | --- | --- |
+| `pending` | The passes are running | |
+| `success` | No finding is a defect or a standards violation | 0 |
+| `failure` | At least one is | 1 |
+| `error` | A pass crashed, ran past 30 minutes, was stopped, returned output TJ can't read, couldn't read all of the change (a binary file over 256 KiB counts as unread), or wrote to the checkout, or GitHub refused the comment | 2 |
+
+`tj review` also exits 2 when it stops before setting a status, for example when `gh` isn't signed in or the head moved, so exit 1 always means a finding blocks the merge. Ctrl-C, closing the terminal or a `SIGTERM` stops the passes and sets `error`.
+
+A status belongs to one commit, so a new push needs a new review. A repository's ruleset can require the `review` status.
+
+The status is set with your own `gh` login. A Claude session that `tj claude` starts refuses `gh api` calls on commit statuses, reads included, so agents read the result with `gh pr checks`. That refusal is a guardrail, so the gate stops mistakes, not an agent that forges the status on purpose; the [plan](../../plans/migration/PLAN.md) records that gap.

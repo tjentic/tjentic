@@ -593,8 +593,10 @@ def check_startup(
     directory: Path,
     plugins: Sequence[str],
     environment: Mapping[str, str],
-) -> None:
+) -> dict[str, Installation]:
+    """Check each plugin's install against its pin, and return the installs."""
     catalog = _with_published_trees(catalog, plugins, environment, acquire=False)
+    installs = {}
     options = launch_options(directory, environment)
     with codex_server(directory, environment, options) as client:
         result = client.request("config/read", {"cwd": str(directory)})
@@ -636,6 +638,8 @@ def check_startup(
             _check_aliases(
                 install, identity, selected, hooks, client, directory, catalog.trees
             )
+            installs[identity] = install
+    return installs
 
 
 def _check_trust(identity: str, selected: list[dict[str, object]]) -> None:

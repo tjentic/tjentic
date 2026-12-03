@@ -2,6 +2,7 @@ mod items;
 mod lanes;
 mod recover;
 mod report;
+mod review;
 mod selection;
 mod sessions;
 
@@ -16,7 +17,7 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     io,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Command, ExitCode, Stdio},
     thread,
     time::{Duration, SystemTime},
 };
@@ -106,6 +107,13 @@ enum Action {
     /// Print every error TJ recorded, by number, with its session, the tj and client versions,
     /// the command and its output.
     Report,
+    /// Review a pull request's head and set its review status.
+    ///
+    /// Review the whole pull request, from its merge base to its head, in a new detached
+    /// checkout, post the findings as a comment and set the head's `review` status. Run it from
+    /// a clone of the pull request's repository. Exits 0 when nothing blocks, 1 when a finding
+    /// does, and 2 when the review didn't finish.
+    Review(review::Review),
     #[command(flatten)]
     Workflow(Workflow),
 }
@@ -510,28 +518,36 @@ fn describe(directory: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn run() -> Result<()> {
+pub(crate) fn run() -> Result<ExitCode> {
     let args = Cli::parse();
     let state = || {
         args.state
             .clone()
             .context("--state is required for workflow commands")
     };
+    let done = |()| ExitCode::SUCCESS;
     match args.command {
-        Action::Worktree { directory } => describe(&directory),
-        Action::Lanes => lanes::run(),
-        Action::Selection(selection) => selection.run(),
-        Action::Report => report::run(&state()?),
-        Action::Recover(recover) => recover::run(&state()?, &recover, &std::env::current_dir()?),
-        Action::Sessions(command) => sessions::run(&state()?, command, chrono::Utc::now()),
-        Action::Items(command) => command.run(
-            &state()?,
-            match std::env::var("AZURE_DEVOPS_EXT_PAT") {
-                Ok(pat) if !pat.is_empty() => tj_listener::azure::Credential::Pat(pat),
-                _ => tj_listener::azure::Credential::AzureCli,
-            },
-            chrono::Utc::now,
-        ),
+        Action::Review(review) => Ok(review.run()),
+        Action::Worktree { directory } => describe(&directory).map(done),
+        Action::Lanes => lanes::run().map(done),
+        Action::Selection(selection) => selection.run().map(done),
+        Action::Report => report::run(&state()?).map(done),
+        Action::Recover(recover) => {
+            recover::run(&state()?, &recover, &std::env::current_dir()?).map(done)
+        }
+        Action::Sessions(command) => {
+            sessions::run(&state()?, command, chrono::Utc::now()).map(done)
+        }
+        Action::Items(command) => command
+            .run(
+                &state()?,
+                match std::env::var("AZURE_DEVOPS_EXT_PAT") {
+                    Ok(pat) if !pat.is_empty() => tj_listener::azure::Credential::Pat(pat),
+                    _ => tj_listener::azure::Credential::AzureCli,
+                },
+                chrono::Utc::now,
+            )
+            .map(done),
         Action::Workflow(command) => {
             let state = state()?;
             let python = match args.python {
@@ -549,6 +565,7 @@ pub(crate) fn run() -> Result<()> {
                 github: Client,
             }
             .run(command)
+            .map(done)
         }
     }
 }

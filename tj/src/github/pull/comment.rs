@@ -1,0 +1,502 @@
+use std::fmt;
+
+use display_full_error::DisplayFullErrorExt;
+
+use easy_ext::ext;
+
+use super::Hidden;
+use crate::{
+    domain::review::{Counted, Finding, Outcome, Report},
+    excerpt::StrExt as _,
+};
+
+/// GitHub refuses a comment over 65,536 characters. Lengths here count bytes, which are never
+/// fewer, so the comment fits whatever it holds.
+const LIMIT: usize = 60_000;
+/// What the built-in reviewer's output keeps however long the findings are.
+const NATIVE_ROOM: usize = 5_000;
+/// The most of one finding, reason or gap the comment shows.
+const ITEM_LIMIT: usize = 2_000;
+const CUT: &str = "[TJ cut the rest: it is too long for a comment.]";
+
+/// A review's report as one Markdown comment.
+///
+/// The pull request can steer what the reviewer writes, and the comment is posted as the
+/// developer, so the reviewer's text is shown inert: no mention, image, link, HTML or line
+/// break, and its output in a fence it can't close.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Comment<'a>(Report<'a>, &'a Hidden);
+
+impl<'a> Comment<'a> {
+    /// The comment for `report`, with each of the `hidden` folders shown as its placeholder.
+    pub(super) fn new(report: Report<'a>, hidden: &'a Hidden) -> Self {
+        Self(report, hidden)
+    }
+
+    /// `text`, which the reviewer or an error wrote, as the comment shows it, inert and on
+    /// one line.
+    fn inline(&self, text: &str) -> String {
+        self.1.apply(text).inline()
+    }
+
+    fn header(&self) -> Vec<String> {
+        let report = &self.0;
+        let reviewer = report.reviewer();
+        vec![
+            format!("## TJ review of `{}`", report.candidate().head().as_str()),
+            String::new(),
+            format!(
+                "Range `{}`: the whole pull request, from its merge base with the base branch \
+                 to this head.",
+                report.candidate().range()
+            ),
+            format!(
+                "Reviewer: {}, `{}` at `{}` (lane {}).",
+                reviewer.client(),
+                reviewer.model(),
+                reviewer.effort().as_str(),
+                reviewer.lane()
+            ),
+        ]
+    }
+
+    /// `findings` as a table, a row each.
+    fn table(&self, findings: &[&Finding]) -> Vec<String> {
+        let cell = |text: &str| self.1.apply(text).cell();
+        let mut rows = vec![
+            "| Where | Kind | Severity | Convention | Finding |".to_owned(),
+            "| --- | --- | --- | --- | --- |".to_owned(),
+        ];
+        rows.extend(findings.iter().map(|finding| {
+            format!(
+                "| {} | {} | {} | {} | {} |",
+                cell(&finding.location().to_string()),
+                finding.kind(),
+                finding.severity(),
+                cell(finding.convention().unwrap_or_default()),
+                cell(&finding_text(finding))
+            )
+        }));
+        rows
+    }
+
+    fn reviewed(&self, findings: &crate::domain::review::Findings, native: &str) -> Vec<String> {
+        let standards = self.0.standards();
+        let mut lines = self.header();
+        let procedure = standards
+            .procedure()
+            .map_or_else(|| "TJ's default".to_owned(), |p| p.skill().to_string());
+        lines.push(format!("Procedure: {procedure}."));
+        let plugins: Vec<String> = standards
+            .revisions()
+            .iter()
+            .map(|revision| {
+                format!(
+                    "`{}` at `{}`",
+                    revision.plugin(),
+                    &revision.pin().commit().as_str()[..12]
+                )
+            })
+            .collect();
+        lines.push(if plugins.is_empty() {
+            "Conventions: none selected.".to_owned()
+        } else {
+            format!("Conventions: {}.", plugins.join(", "))
+        });
+        lines.push(String::new());
+        let blocking: Vec<&Finding> = findings.blocking().collect();
+        if !findings.unread().is_empty() {
+            lines.push(
+                "**The review did not finish: the reviewer could not read all of the change.**"
+                    .to_owned(),
+            );
+            lines.extend([
+                String::new(),
+                "**Not read in full, so this is no review:**".to_owned(),
+                String::new(),
+            ]);
+            lines.extend(
+                findings
+                    .unread()
+                    .iter()
+                    .map(|path| format!("- {}", self.inline(path))),
+            );
+            lines.extend([
+                String::new(),
+                "What it found in the rest:".to_owned(),
+                String::new(),
+            ]);
+        }
+        if blocking.is_empty() {
+            lines.push(if findings.unread().is_empty() {
+                "**No blocking findings.**".to_owned()
+            } else {
+                "No blocking findings.".to_owned()
+            });
+        } else {
+            lines.push(format!(
+                "**{}.**",
+                Counted(blocking.len(), "blocking finding")
+            ));
+            lines.push(String::new());
+            lines.extend(self.table(&blocking));
+        }
+        let others: Vec<&Finding> = findings.others().collect();
+        if !others.is_empty() {
+            lines.extend([
+                String::new(),
+                format!("{} not blocking:", others.len()),
+                String::new(),
+            ]);
+            lines.extend(self.table(&others));
+        }
+        if !findings.dismissed().is_empty() {
+            lines.extend([
+                String::new(),
+                "Built-in findings the second pass dropped:".to_owned(),
+                String::new(),
+            ]);
+            lines.extend(
+                findings
+                    .dismissed()
+                    .iter()
+                    .map(|item| format!("- {}: {}", item.native(), self.inline(item.reason()))),
+            );
+        }
+        if !findings.gaps().is_empty() {
+            lines.extend([String::new(), "Not checked:".to_owned(), String::new()]);
+            lines.extend(
+                findings
+                    .gaps()
+                    .iter()
+                    .map(|gap| format!("- {}", self.inline(gap))),
+            );
+        }
+        let mut lines = within(lines, LIMIT - NATIVE_ROOM);
+        let used: usize = lines.iter().map(|line| line.len() + 1).sum();
+        lines.extend(details(
+            "The built-in reviewer's output",
+            &self.1.apply(native),
+            LIMIT.saturating_sub(used),
+        ));
+        lines
+    }
+}
+
+impl fmt::Display for Comment<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let lines = match self.0.outcome() {
+            Outcome::Reviewed { findings, native } => self.reviewed(findings, native),
+            Outcome::Incomplete(reason) => {
+                let mut lines = self.header();
+                lines.extend([
+                    String::new(),
+                    format!(
+                        "**The review did not finish:** {}",
+                        self.inline(&reason.to_string_full())
+                    ),
+                    String::new(),
+                    "The `review` status is `error`, which blocks the merge. Run `tj review` \
+                     again."
+                        .to_owned(),
+                ]);
+                lines
+            }
+        };
+        for line in lines {
+            writeln!(f, "{line}")?;
+        }
+        Ok(())
+    }
+}
+
+/// Reviewer text as the comment shows it.
+#[ext(StrExt)]
+impl str {
+    /// The text as one inert line: a code span, in which nothing links, mentions, embeds or
+    /// renders as HTML, whatever the reviewer wrote.
+    fn inline(&self) -> String {
+        let mut line = self.one_line();
+        if line.is_empty() {
+            return line;
+        }
+        if let Some((end, _)) = line.char_indices().nth(ITEM_LIMIT) {
+            line.truncate(end);
+            line = format!("{line} {CUT}");
+        }
+        let longest = line
+            .backtick_runs()
+            .filter(|(_, is_ticks)| *is_ticks)
+            .map(|(run, _)| run.len())
+            .max()
+            .unwrap_or(0);
+        let fence = "`".repeat(longest + 1);
+        // The spaces let the text start or end with a backtick; Markdown strips one each side.
+        format!("{fence} {line} {fence}")
+    }
+
+    /// The text in a table cell.
+    fn cell(&self) -> String {
+        self.inline().replace('|', "\\|")
+    }
+
+    /// The text split into runs of backticks and runs of anything else, each marked whether it
+    /// is backticks.
+    fn backtick_runs(&self) -> impl Iterator<Item = (&str, bool)> {
+        let mut rest = self;
+        std::iter::from_fn(move || {
+            let first = rest.chars().next()?;
+            let ticks = first == '`';
+            let end = rest
+                .find(|c: char| (c == '`') != ticks)
+                .unwrap_or(rest.len());
+            let (run, after) = rest.split_at(end);
+            rest = after;
+            Some((run, ticks))
+        })
+    }
+}
+
+/// A finding's summary and consequence, and the built-in finding it keeps.
+fn finding_text(finding: &Finding) -> String {
+    let text = format!("{} {}", finding.summary(), finding.consequence());
+    match finding.native() {
+        Some(native) => format!("{text} (built-in finding {native})"),
+        None => text,
+    }
+}
+
+/// `text` in a collapsed block, in a fence longer than any run of backticks it holds, the
+/// whole block within `limit` bytes.
+fn details(summary: &str, text: &str, limit: usize) -> Vec<String> {
+    // A long run of backticks becomes a note, so the fence stays short.
+    let mut text = text
+        .trim()
+        .backtick_runs()
+        .map(|(run, is_ticks)| {
+            if is_ticks && run.len() >= 10 {
+                format!("[{} backticks]", run.len())
+            } else {
+                run.to_owned()
+            }
+        })
+        .collect::<String>();
+    // The block's own lines: the summary, two fences of at most ten backticks, the cut note.
+    let room = limit.saturating_sub(summary.len() + CUT.len() + 100);
+    if text.len() > room {
+        let end = text.floor_char_boundary(room);
+        text.truncate(end);
+        text = format!("{text}\n{CUT}");
+    }
+    let longest = text
+        .backtick_runs()
+        .filter(|(_, is_ticks)| *is_ticks)
+        .map(|(run, _)| run.len())
+        .max()
+        .unwrap_or(0);
+    let fence = "`".repeat((longest + 1).max(3));
+    vec![
+        String::new(),
+        format!("<details><summary>{summary}</summary>"),
+        String::new(),
+        format!("{fence}text"),
+        text,
+        fence,
+        String::new(),
+        "</details>".to_owned(),
+    ]
+}
+
+/// The lines that fit in `limit` bytes, and a note of how many didn't.
+fn within(lines: Vec<String>, limit: usize) -> Vec<String> {
+    let mut used = CUT.len() + 40;
+    let total = lines.len();
+    let mut kept = Vec::with_capacity(total);
+    for (index, line) in lines.into_iter().enumerate() {
+        used += line.len() + 1;
+        if used > limit {
+            kept.extend([
+                String::new(),
+                format!("{CUT} {} more lines.", total - index),
+            ]);
+            return kept;
+        }
+        kept.push(line);
+    }
+    kept
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{
+        client::{Client, Effort},
+        forge::Oid,
+        lane::Lane,
+        plugin::{Name, Pin, Revision},
+        review::{
+            Candidate, Dismissal, Findings, Kind, Location, Procedure, Reviewer, Severity, Skill,
+            Standards,
+            ports::{CheckoutError, Unfinished},
+        },
+        standards::Conventions,
+    };
+
+    fn finding(kind: Kind, summary: &str) -> Finding {
+        Finding::new(
+            Location::new("src/a.rs".to_owned(), Some(7)).unwrap(),
+            kind,
+            Severity::High,
+            (kind == Kind::Standards).then(|| "dev:comments".to_owned()),
+            summary.to_owned(),
+            "It breaks.".to_owned(),
+            None,
+        )
+        .unwrap()
+    }
+
+    struct Fixture {
+        candidate: Candidate,
+        reviewer: Reviewer,
+        standards: Standards,
+        hidden: Hidden,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let oid = |c: char| Oid::parse(&c.to_string().repeat(40)).unwrap();
+            Self {
+                candidate: Candidate::new(oid('a'), oid('b')),
+                reviewer: Reviewer::new(
+                    Client::Claude,
+                    Lane::L4,
+                    "sonnet".to_owned(),
+                    Effort::new("high".to_owned()).unwrap(),
+                ),
+                standards: Standards::new(
+                    vec![Revision::new(
+                        Name::parse("dev").unwrap(),
+                        Pin::parse(&"c".repeat(40)).unwrap(),
+                    )],
+                    Conventions::new([]),
+                    Some(Procedure::new(
+                        Skill::parse("dev:review").unwrap(),
+                        String::new(),
+                    )),
+                ),
+                hidden: Hidden(vec![("/home/alice".to_owned(), "~")]),
+            }
+        }
+
+        fn comment(&self, outcome: Outcome<'_>) -> String {
+            Comment::new(
+                Report::new(&self.candidate, &self.reviewer, &self.standards, outcome),
+                &self.hidden,
+            )
+            .to_string()
+        }
+    }
+
+    #[test]
+    fn the_comment_names_the_head_range_reviewer_procedure_and_conventions() {
+        let fixture = Fixture::new();
+        let findings = Findings::new(
+            vec![
+                finding(Kind::Defect, "Off by one."),
+                finding(Kind::Preference, "Rename."),
+            ],
+            vec![Dismissal::new(1, "Not reachable.".to_owned())],
+            vec!["Windows".to_owned()],
+        );
+        let text = fixture.comment(Outcome::Reviewed {
+            findings: &findings,
+            native: "[P1] Off by one",
+        });
+        for expected in [
+            &format!("## TJ review of `{}`", "b".repeat(40)),
+            &format!("Range `{}..{}`", "a".repeat(40), "b".repeat(40)),
+            "Reviewer: claude, `sonnet` at `high` (lane L4).",
+            "Procedure: dev:review.",
+            "Conventions: `dev` at `cccccccccccc`.",
+            "**1 blocking finding.**",
+            "| ` src/a.rs:7 ` | defect | HIGH |  | ` Off by one. It breaks. ` |",
+            "1 not blocking:",
+            "- 1: ` Not reachable. `",
+            "Not checked:",
+            "```text\n[P1] Off by one\n```",
+        ] {
+            assert!(text.contains(expected), "{expected}\n{text}");
+        }
+    }
+
+    #[test]
+    fn a_local_folder_is_hidden_before_long_text_is_cut() {
+        let fixture = Fixture::new();
+        let long = format!("{}/home/alice/a.rs", "y".repeat(ITEM_LIMIT - 8));
+        let findings = Findings::new(
+            vec![finding(Kind::Defect, &long)],
+            Vec::new(),
+            vec![long.clone()],
+        );
+        let text = fixture.comment(Outcome::Reviewed {
+            findings: &findings,
+            native: "/home/alice/b.rs",
+        });
+        assert!(!text.contains("/home/al"), "{text}");
+        assert!(text.contains("~/a.rs"), "{text}");
+        assert!(text.contains("~/b.rs"), "{text}");
+    }
+
+    #[test]
+    fn an_incomplete_review_says_why_and_that_the_status_blocks() {
+        let fixture = Fixture::new();
+        let error = Unfinished::Checkout(CheckoutError::Changed);
+        let text = fixture.comment(Outcome::Incomplete(&error));
+        assert!(
+            text.contains("**The review did not finish:** ` the reviewer changed the checkout")
+        );
+        assert!(text.contains("The `review` status is `error`"));
+    }
+
+    #[test]
+    fn reviewer_text_cannot_mention_link_or_embed() {
+        assert_eq!(
+            "@team see ![x](https://e/a.png) <img src=x> GH-1 #2\nnext".inline(),
+            "` @team see ![x](https://e/a.png) <img src=x> GH-1 #2 next `"
+        );
+        assert_eq!("a `b` c``".inline(), "``` a `b` c`` ```");
+        assert_eq!("".inline(), "");
+        assert_eq!("a|b".cell(), "` a\\|b `");
+        let long = "x".repeat(ITEM_LIMIT + 5).inline();
+        assert!(long.ends_with(&format!("{CUT} `")));
+        assert!(long.starts_with(&format!("` {}", "x".repeat(ITEM_LIMIT))));
+    }
+
+    #[test]
+    fn native_output_cannot_close_its_fence() {
+        let lines = details("s", "a ```` b ``````````` c", 1000);
+        assert_eq!(lines[3], "`````text");
+        assert_eq!(lines[4], "a ```` b [11 backticks] c");
+        assert_eq!(lines[5], "`````");
+        let cut = details("s", &"é".repeat(200), 51 + 1 + CUT.len() + 100);
+        assert!(cut[4].ends_with(CUT));
+        assert_eq!(details("s", "plain", 100)[3], "```text");
+    }
+
+    #[test]
+    fn a_long_comment_keeps_within_the_limit_and_says_what_it_cut() {
+        let fixture = Fixture::new();
+        let many: Vec<Finding> = (0..200)
+            .map(|index| finding(Kind::Defect, &format!("{index} {}", "y".repeat(1_000))))
+            .collect();
+        let findings = Findings::new(many, Vec::new(), Vec::new());
+        let native = "z".repeat(100_000);
+        let text = fixture.comment(Outcome::Reviewed {
+            findings: &findings,
+            native: &native,
+        });
+        assert!(text.len() <= LIMIT, "{}", text.len());
+        assert!(text.contains("more lines."));
+        assert!(text.contains(&format!("zzz\n{CUT}")));
+    }
+}

@@ -1,0 +1,469 @@
+//! A pull request as `tj review` reads it, and its `review` status and comment.
+
+/// The comment a review posts.
+mod comment;
+
+use std::{error::Error, fs, path::Path, sync::atomic::AtomicBool};
+
+use easy_ext::ext;
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+use serde::Deserialize;
+use thiserror::Error;
+
+use self::comment::Comment;
+use super::api::{RequestError, api, read_in};
+use crate::{
+    domain::{
+        forge::{Oid, PullRef, Repository},
+        review::{
+            Candidate, Report, Reviewer,
+            ports::{Forge, ForgeError},
+        },
+    },
+    excerpt::StrExt as _,
+};
+
+/// The status context a review sets, which rulesets require.
+const CONTEXT: &str = "review";
+/// GitHub's limit for a commit status's description, in characters.
+const DESCRIPTION_LIMIT: usize = 140;
+
+/// How the command line names a pull request.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Named {
+    /// A number or `#N`: a pull request of the clone's repository.
+    Number(u32),
+    /// `owner/repo#N`.
+    In(Repository, u32),
+    /// Its address on GitHub.
+    Address(PullRef),
+}
+
+/// The text names no pull request.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("{text:?} names no pull request: give a number, #N, OWNER/REPO#N or its address")]
+pub struct NamedError {
+    text: String,
+}
+
+impl Named {
+    /// Accept a number, `#N`, `owner/repo#N` or a pull request's address.
+    pub fn parse(text: &str) -> Result<Self, NamedError> {
+        let refused = || NamedError {
+            text: text.to_owned(),
+        };
+        let number = |digits: &str| {
+            Some(digits)
+                .filter(|digits| !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit()))
+                .and_then(|digits| digits.parse().ok())
+                .filter(|&number: &u32| number > 0)
+        };
+        if text.starts_with("https://") {
+            return PullRef::parse(text)
+                .map(Self::Address)
+                .map_err(|_| refused());
+        }
+        match text.rsplit_once('#') {
+            None => number(text).map(Self::Number),
+            Some(("", digits)) => number(digits).map(Self::Number),
+            Some((repository, digits)) => Repository::parse(repository)
+                .ok()
+                .zip(number(digits))
+                .map(|(repository, number)| Self::In(repository, number)),
+        }
+        .ok_or_else(refused)
+    }
+}
+
+/// The pull request could not be read, or isn't one this clone can review.
+#[derive(Debug, Error)]
+pub enum ReadError {
+    /// GitHub could not say which repository the clone belongs to.
+    #[error("could not find the GitHub repository of {clone}")]
+    Clone {
+        /// The clone.
+        clone: String,
+        /// Why.
+        #[source]
+        source: Box<dyn Error + Send + Sync>,
+    },
+    /// GitHub could not return the pull request.
+    #[error("could not read pull request {repository}#{number}")]
+    Request {
+        /// The repository asked.
+        repository: Repository,
+        /// The number asked.
+        number: u32,
+        /// Why.
+        #[source]
+        source: Box<dyn Error + Send + Sync>,
+    },
+    /// GitHub returned something other than a pull request with commits.
+    #[error("GitHub returned an unusable pull request: {0}")]
+    Unusable(&'static str),
+    /// The pull request belongs to another repository than the clone.
+    #[error("run tj review from a clone of {pull}; this is a clone of {clone}")]
+    Elsewhere {
+        /// The pull request's repository.
+        pull: Repository,
+        /// The clone's.
+        clone: Repository,
+    },
+}
+
+/// A pull request: where it is, and the commits its base branch and head are at.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Pull {
+    repository: Repository,
+    number: u32,
+    url: String,
+    base_head: Oid,
+    head: Oid,
+    hidden: Hidden,
+}
+
+/// Local folders, as text, and what GitHub shows in their place, in the order they're
+/// replaced.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+struct Hidden(Vec<(String, &'static str)>);
+
+impl Hidden {
+    /// `text` with each hidden folder replaced. Text is hidden before it's cut to fit, since a
+    /// cut can split a folder's name so it no longer matches.
+    fn apply(&self, text: &str) -> String {
+        self.0
+            .iter()
+            .fold(text.to_owned(), |text, (folder, shown)| {
+                text.replace(folder, shown)
+            })
+    }
+}
+
+impl Pull {
+    /// This pull request, posting `shown` in place of `folder` wherever the review's comment
+    /// or status would name it, as the reviewer or an error can. The comment and the status
+    /// are public, and a local path shows your user name and folders. Hide a folder before
+    /// one that holds it.
+    #[must_use]
+    pub fn hiding(mut self, folder: &Path, shown: &'static str) -> Self {
+        let canonical = fs::canonicalize(folder).ok();
+        for folder in [Some(folder), canonical.as_deref()].into_iter().flatten() {
+            let text = folder.display().to_string();
+            // Windows paths can reach the text with either separator, and with each backslash
+            // doubled inside JSON, as the built-in reviewer's output is.
+            for text in [text.replace('\\', "\\\\"), text.replace('\\', "/"), text] {
+                if !text.is_empty() && !self.hidden.0.iter().any(|(hidden, _)| *hidden == text) {
+                    self.hidden.0.push((text, shown));
+                }
+            }
+        }
+        self
+    }
+
+    /// Read the pull request `named` from GitHub, refusing one of another repository than
+    /// the one the clone at `clone` belongs to, after any rename.
+    pub fn read(named: &Named, clone: &Path, interrupted: &AtomicBool) -> Result<Self, ReadError> {
+        let own: Hosted =
+            read_in(clone, &["repos/{owner}/{repo}"], interrupted).map_err(|source| {
+                ReadError::Clone {
+                    clone: clone.display().to_string(),
+                    source: source.into(),
+                }
+            })?;
+        let own = Repository::parse(&own.full_name)
+            .map_err(|_| ReadError::Unusable("the clone's repository has no owner/name"))?;
+        let (repository, number) = match named {
+            Named::Number(number) => (own.clone(), *number),
+            Named::In(repository, number) => (repository.clone(), *number),
+            Named::Address(address) => (address.repository().clone(), address.number()),
+        };
+        let request = |source: RequestError| ReadError::Request {
+            repository: repository.clone(),
+            number,
+            source: source.into(),
+        };
+        let path = format!("repos/{repository}/pulls/{number}");
+        let mut returned: Returned = read_in(clone, &[&path], interrupted).map_err(request)?;
+        // A pull request's own `base.sha` can stay where its base branch was long after the
+        // branch moves, even across pushes to the head (seen on #189). The review would then
+        // cover base commits the head has merged since, so it takes the branch's tip.
+        let path = format!(
+            "repos/{repository}/git/ref/heads/{}",
+            utf8_percent_encode(&returned.base.branch, BRANCH)
+        );
+        let branch: Branch = read_in(clone, &[&path], interrupted).map_err(request)?;
+        returned.base.sha = branch.object.sha;
+        let pull = Self::try_from(returned)?;
+        if !pull.repository.is(&own) {
+            return Err(ReadError::Elsewhere {
+                pull: pull.repository,
+                clone: own,
+            });
+        }
+        Ok(pull)
+    }
+
+    /// The commit its base branch is at.
+    pub fn base_head(&self) -> &Oid {
+        &self.base_head
+    }
+
+    /// The commit its head is at.
+    pub fn head(&self) -> &Oid {
+        &self.head
+    }
+
+    /// Its number in its repository, as `#N` shows it.
+    pub fn number(&self) -> u32 {
+        self.number
+    }
+
+    /// The address to fetch its commits from.
+    pub fn clone_url(&self) -> String {
+        format!("https://github.com/{}.git", self.repository)
+    }
+
+    /// Set the head's `review` status.
+    fn set(
+        &self,
+        head: &Oid,
+        status: &str,
+        description: &str,
+        target: &str,
+    ) -> Result<(), RequestError> {
+        let fields = [
+            format!("state={status}"),
+            format!("context={CONTEXT}"),
+            format!("description={}", self.hidden.apply(description).fit()),
+            format!("target_url={target}"),
+        ];
+        let mut args = vec![format!(
+            "repos/{}/statuses/{}",
+            self.repository,
+            head.as_str()
+        )];
+        for field in fields {
+            args.extend(["-f".to_owned(), field]);
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        api(&args, None)
+            .map_err(RequestError::Exchange)?
+            .success::<serde::de::IgnoredAny>()
+            .map(drop)
+    }
+
+    /// Post `body` as a new comment, and return its address.
+    fn comment(&self, body: &str) -> Result<String, RequestError> {
+        let path = format!("repos/{}/issues/{}/comments", self.repository, self.number);
+        let posted: Posted = api(&[&path, "-F", "body=@-"], Some(body))
+            .map_err(RequestError::Exchange)?
+            .success()?;
+        Ok(posted.html_url)
+    }
+}
+
+impl Forge for Pull {
+    fn start(&self, candidate: &Candidate, reviewer: &Reviewer) -> Result<(), ForgeError> {
+        let description = format!(
+            "TJ is reviewing {} with {}",
+            candidate.short_range(),
+            reviewer.client()
+        );
+        self.set(candidate.head(), "pending", &description, &self.url)
+            .map_err(|source| ForgeError::new("set the review status", source.into()))
+    }
+
+    fn finish(&self, report: &Report<'_>) -> Result<String, ForgeError> {
+        let comment = self
+            .comment(&Comment::new(*report, &self.hidden).to_string())
+            .map_err(|source| ForgeError::new("post the review comment", source.into()))?;
+        self.set(
+            report.candidate().head(),
+            &report.status().to_string(),
+            &report.to_string(),
+            &comment,
+        )
+        .map_err(|source| ForgeError::new("set the review status", source.into()))?;
+        Ok(comment)
+    }
+
+    fn abandon(&self, candidate: &Candidate, reason: &str) -> Result<(), ForgeError> {
+        let description = format!("Review did not finish: {reason}");
+        self.set(candidate.head(), "error", &description, &self.url)
+            .map_err(|source| ForgeError::new("set the review status", source.into()))
+    }
+}
+
+/// Text as a status shows it.
+#[ext(StrExt)]
+impl str {
+    /// The text on one line, cut to fit a status's description.
+    fn fit(&self) -> String {
+        let line = self.one_line();
+        if line.chars().count() <= DESCRIPTION_LIMIT {
+            return line;
+        }
+        let mut cut: String = line.chars().take(DESCRIPTION_LIMIT - 1).collect();
+        cut.push('…');
+        cut
+    }
+}
+
+/// A repository as GitHub returns it.
+#[derive(Deserialize)]
+struct Hosted {
+    full_name: String,
+}
+
+/// What a branch name keeps percent-encoded in an API path. Git allows `#`, `%`, `?` and
+/// braces in a branch name; unencoded, GitHub would read them as part of the address and `gh`
+/// would expand `{branch}`, so another branch's tip could become the base.
+const BRANCH: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'/')
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.');
+
+/// A pull request as GitHub returns it.
+#[derive(Deserialize)]
+struct Returned {
+    html_url: String,
+    base: Side,
+    head: Side,
+}
+
+/// One side of a pull request.
+#[derive(Deserialize)]
+struct Side {
+    #[serde(rename = "ref")]
+    branch: String,
+    sha: String,
+}
+
+/// A branch's reference as GitHub returns it.
+#[derive(Deserialize)]
+struct Branch {
+    object: Target,
+}
+
+/// The commit a reference points to.
+#[derive(Deserialize)]
+struct Target {
+    sha: String,
+}
+
+/// A comment as GitHub returns it.
+#[derive(Deserialize)]
+struct Posted {
+    html_url: String,
+}
+
+impl TryFrom<Returned> for Pull {
+    type Error = ReadError;
+
+    fn try_from(returned: Returned) -> Result<Self, ReadError> {
+        let address = PullRef::parse(&returned.html_url)
+            .map_err(|_| ReadError::Unusable("its address isn't a pull request's"))?;
+        let commit = |sha: &str| {
+            Oid::parse(sha).map_err(|_| ReadError::Unusable("a commit isn't a full object ID"))
+        };
+        Ok(Self {
+            repository: address.repository().clone(),
+            number: address.number(),
+            base_head: commit(&returned.base.sha)?,
+            head: commit(&returned.head.sha)?,
+            hidden: Hidden::default(),
+            url: returned.html_url,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pull_request_is_named_by_number_reference_or_address() {
+        assert_eq!(Named::parse("12").unwrap(), Named::Number(12));
+        assert_eq!(Named::parse("#12").unwrap(), Named::Number(12));
+        assert_eq!(
+            Named::parse("o/r#12").unwrap(),
+            Named::In(Repository::parse("o/r").unwrap(), 12)
+        );
+        assert!(matches!(
+            Named::parse("https://github.com/o/r/pull/12").unwrap(),
+            Named::Address(_)
+        ));
+        for text in [
+            "",
+            "#",
+            "0",
+            "-1",
+            "+1",
+            "o/r#",
+            "o#1",
+            "https://github.com/o/r/issues/1",
+            "x",
+        ] {
+            assert!(Named::parse(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_windows_folder_is_hidden_in_each_spelling_it_reaches_text_in() {
+        let returned = Returned {
+            html_url: "https://github.com/O/R/pull/3".to_owned(),
+            base: Side {
+                branch: "main".to_owned(),
+                sha: "a".repeat(40),
+            },
+            head: Side {
+                branch: "feature".to_owned(),
+                sha: "b".repeat(40),
+            },
+        };
+        let pull = Pull::try_from(returned)
+            .unwrap()
+            .hiding(Path::new(r"C:\Users\alice\checkout"), "<checkout>");
+
+        let text = pull.hidden.apply(
+            r#"C:\Users\alice\checkout\a.rs, C:/Users/alice/checkout/b.rs and {"file":"C:\\Users\\alice\\checkout\\c.rs"}"#,
+        );
+
+        assert!(!text.contains("alice"), "{text}");
+        assert_eq!(text.matches("<checkout>").count(), 3, "{text}");
+    }
+
+    #[test]
+    fn a_returned_pull_request_needs_its_address_and_full_commits() {
+        let returned = |url: &str, sha: &str| Returned {
+            html_url: url.to_owned(),
+            base: Side {
+                branch: "main".to_owned(),
+                sha: "a".repeat(40),
+            },
+            head: Side {
+                branch: "feature".to_owned(),
+                sha: sha.to_owned(),
+            },
+        };
+        let pull =
+            Pull::try_from(returned("https://github.com/O/R/pull/3", &"B".repeat(40))).unwrap();
+        assert_eq!(pull.number(), 3);
+        assert_eq!(pull.head().as_str(), "b".repeat(40));
+        assert_eq!(pull.clone_url(), "https://github.com/O/R.git");
+        assert!(Pull::try_from(returned("https://github.com/O/R/pull/3", "abc")).is_err());
+        assert!(
+            Pull::try_from(returned("https://github.com/O/R/issues/3", &"b".repeat(40))).is_err()
+        );
+    }
+
+    #[test]
+    fn a_description_is_one_line_within_the_limit() {
+        assert_eq!(" a \n b ".fit(), "a b");
+        let long = "é".repeat(200);
+        let cut = long.fit();
+        assert_eq!(cut.chars().count(), DESCRIPTION_LIMIT);
+        assert!(cut.ends_with('…'));
+    }
+}

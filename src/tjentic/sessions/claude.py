@@ -24,6 +24,9 @@ HANDOFF_HINT = (
 
 # The `=` form keeps this variadic flag from swallowing the next argument.
 DISALLOW_VENDOR_FEEDBACK = "--disallowedTools=SendFeedback"
+# Only `tj review` sets a pull request's `review` status. A guardrail, not a lock: the
+# shell holds your gh login, and only TJ's own GitHub App will close that.
+DISALLOW_STATUS = "--disallowedTools=Bash(gh api *statuses*)"
 
 
 class Model(StrEnum):
@@ -45,6 +48,7 @@ def arguments(session: UUID, *, resume: bool) -> list[str]:
         "--system-prompt-snapshot",
         "off",
         DISALLOW_VENDOR_FEEDBACK,
+        DISALLOW_STATUS,
         "--append-system-prompt",
         HANDOFF_HINT,
     ]

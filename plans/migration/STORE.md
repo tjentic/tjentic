@@ -48,7 +48,7 @@ The Rust `tj-listener` binary now owns the session store and conversation discov
 | Record a launch, bind or take over its session, refuse a live duplicate | `Store::open_launch` (`tj-listener sessions open`), used by `tj claude`, `tj codex` and `tj recover --resume` |
 | Bind a new Codex thread once it exists; end a launch | `Store::bind_launch`, `Store::end_launch` |
 | Link a session to a tracker item; list links | `Store::link`, `Store::linked`, `Store::items` (`tj sessions …`) |
-| Claim, release and list worktrees | `Store::claim`, `Store::release`, `Store::claims` |
+| Claim, release and list worktrees | `Store::claim`, `Store::release`, `Store::claims`, until step 2i retires them |
 | List, search and resolve saved conversations | `tj/src/history/{claude,codex}.rs` and `tj-listener recover` |
 | Start the native host in the recorded directory | `tjentic.sessions.lease.lease`, then the host's launcher in `sessions/claude.py` and `sessions/codex.py` |
 

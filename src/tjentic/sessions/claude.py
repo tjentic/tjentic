@@ -16,7 +16,7 @@ HANDOFF_HINT = (
     "tj handoff opens work in a tab of its own: tj handoff 'TASK' --title 'TAB NAME' "
     "--lane LANE --reason 'WHY', or for a tracked item tj handoff ITEM --next ACTION "
     "--lane LANE --reason 'WHY'. LANE is the agent:lanes skill's choice, L1 to L6: "
-    "run it first. TJ sets the model and effort. Continue the user's other work here."
+    "run it first. TJ sets the model and effort."
 )
 
 # The `=` form keeps this variadic flag from swallowing the next argument.

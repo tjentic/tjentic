@@ -15,9 +15,9 @@ from tjentic.references import (
 from tjentic.tracker import github_repositories
 
 OWN_ITEM = (
-    "This session already owns {name}, so its work stays in this tab: a part that "
-    "needs a fresh context goes to a subagent, and a full context is compacted here. "
-    "TJ never moves an item to another tab."
+    "This session already owns {name}, so its work stays in this tab: investigation "
+    "it needs goes to a subagent, and a full context is compacted here. TJ never "
+    "moves an item to another tab."
 )
 MISSING_SESSION = "Run {command} from the session itself; its session ID is missing."
 

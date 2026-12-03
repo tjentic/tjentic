@@ -91,6 +91,28 @@ def test_a_session_reruns_its_handoff_of_a_new_task_after_a_failed_launch(
 
 # asyncio uses a local socket pair to wake its event loop.
 @pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_session_may_not_rerun_an_older_offer_of_an_item_it_owns(
+    session_handoff: SessionHandoff,
+) -> None:
+    # An older build let a session offer its own item to a successor tab. A rerun of
+    # that offer would still move the item, so only a new task's offer is rerun.
+    _own(session_handoff, ISSUE_150)
+    with database(session_handoff.state) as db, db:
+        owned = find_item(db, session_handoff.repo, ISSUE_150)
+        assert owned is not None
+        db.execute(
+            "INSERT INTO transfers(id,item,sender,next_action) VALUES(?,?,?,?)",
+            ("older-offer", owned["id"], str(session_handoff.sender), "Continue."),
+        )
+
+    with pytest.raises(TjenticError, match=r"already owns "):
+        session_handoff.run(session_handoff.arguments(ISSUE_150))
+
+    assert _transfers(session_handoff.state) == 1
+
+
+# asyncio uses a local socket pair to wake its event loop.
+@pytest.mark.allow_hosts(["127.0.0.1"])
 def test_a_session_reruns_its_handoff_of_a_task_that_names_an_issue(
     session_handoff: SessionHandoff,
 ) -> None:

@@ -450,13 +450,12 @@ async def connect(
 
 
 _HANDOFF_HINT = (
-    "This TJ-enabled terminal supports task handoff: tj handoff opens work in a tab "
-    "of its own. Run tj handoff 'TASK' --title 'TAB NAME' --lane LANE --reason "
-    "'WHY', or for an existing tracked item tj handoff ITEM --next 'ACTION' --lane "
-    "LANE --reason 'WHY'. LANE is the agent:lanes skill's choice, L1 to L6: run it "
+    "This TJ-enabled terminal supports task handoff: tj handoff 'TASK' --title "
+    "'TAB NAME' --lane LANE --reason 'WHY' opens work in a tab of its own, as does "
+    "tj handoff ITEM --next 'ACTION' --lane LANE --reason 'WHY' for an existing "
+    "tracked item. LANE is the agent:lanes skill's choice, L1 to L6: run it "
     "first. TJ sets the model and effort. An accepted receipt transfers only ITEM. "
-    "Continue the user's other work here. For an interrupted offer use tj handoff "
-    "--retry TRANSFER_ID."
+    "For an interrupted offer use tj handoff --retry TRANSFER_ID."
 )
 
 

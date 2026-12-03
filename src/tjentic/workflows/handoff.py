@@ -95,9 +95,14 @@ def transfer(db: sqlite3.Connection, identity: str) -> sqlite3.Row:
 
 
 def offered_by(db: sqlite3.Connection, row: sqlite3.Row, caller: str) -> bool:
-    """Whether `caller` has an unanswered offer of the item, which a rerun repeats."""
+    """Whether `caller` has an unanswered offer of a new task, which a rerun repeats.
+
+    Only a new task's item qualifies: an older build's offer of an item the caller
+    already owned would move that item to another tab.
+    """
     last: sqlite3.Row | None = db.execute(
-        "SELECT sender,state FROM transfers WHERE item=? ORDER BY rowid DESC LIMIT 1",
+        "SELECT sender,state FROM transfers WHERE item=? "
+        "AND item IN (SELECT item FROM offer_items) ORDER BY rowid DESC LIMIT 1",
         (row["id"],),
     ).fetchone()
     return last is not None and last["state"] == "offered" and last["sender"] == caller

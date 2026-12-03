@@ -3,6 +3,10 @@ use std::fmt;
 use thiserror::Error;
 
 const GITHUB: &str = "https://github.com/";
+/// The path segment of an issue's URL.
+const ISSUES: &str = "issues";
+/// The path segment of a pull request's URL.
+const PULL: &str = "pull";
 
 /// A GitHub repository: `owner/name`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -75,8 +79,9 @@ struct Reference {
 }
 
 impl Reference {
-    /// Its canonical URL, `kind` being `issues` or `pull`, whatever spelling of the number was parsed.
-    fn write(&self, f: &mut fmt::Formatter<'_>, kind: &str) -> fmt::Result {
+    /// Its canonical URL, `kind` being [`ISSUES`] or [`PULL`], whatever spelling of the number was
+    /// parsed.
+    fn write(&self, f: &mut fmt::Formatter<'_>, kind: &'static str) -> fmt::Result {
         write!(f, "{GITHUB}{}/{kind}/{}", self.repository, self.number)
     }
 
@@ -101,7 +106,7 @@ impl Reference {
             Repository::parse(&format!("{owner}/{repo}")).map_err(ReferenceError::Repository)?;
         // Preview issue URLs retained the spelling accepted by u32::from_str.
         // Pull request links come from GitHub and retain their unsigned URL syntax.
-        if kind == "pull" && !number.bytes().all(|c| c.is_ascii_digit()) {
+        if kind == PULL && !number.bytes().all(|c| c.is_ascii_digit()) {
             return Err(ReferenceError::Number);
         }
         let number = number
@@ -124,7 +129,7 @@ pub struct IssueRef(Reference);
 impl IssueRef {
     /// Validate the HTTPS URL of a GitHub issue.
     pub fn parse(url: &str) -> Result<Self, ReferenceError> {
-        Reference::parse(url, "issues").map(Self)
+        Reference::parse(url, ISSUES).map(Self)
     }
     /// Borrow the original URL used to persist this link.
     pub fn as_str(&self) -> &str {
@@ -138,10 +143,10 @@ impl IssueRef {
     }
 }
 
-/// Its full URL, the one way TJ names an issue in text, never a bare `#14`.
+/// Its canonical full URL, for naming it in text instead of a bare `#14`.
 impl fmt::Display for IssueRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.write(f, "issues")
+        self.0.write(f, ISSUES)
     }
 }
 
@@ -152,7 +157,7 @@ pub struct PullRef(Reference);
 impl PullRef {
     /// Validate the HTTPS URL of a GitHub pull request.
     pub fn parse(url: &str) -> Result<Self, ReferenceError> {
-        Reference::parse(url, "pull").map(Self)
+        Reference::parse(url, PULL).map(Self)
     }
     /// Borrow the original URL used to persist this link.
     pub fn as_str(&self) -> &str {
@@ -160,10 +165,10 @@ impl PullRef {
     }
 }
 
-/// Its full URL, the one way TJ names a pull request in text, never a bare `#14`.
+/// Its canonical full URL, for naming it in text instead of a bare `#14`.
 impl fmt::Display for PullRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.write(f, "pull")
+        self.0.write(f, PULL)
     }
 }
 

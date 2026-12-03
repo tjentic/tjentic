@@ -170,8 +170,7 @@ CREATE TABLE messages(
     body TEXT NOT NULL
 );
 CREATE INDEX messages_recipient ON messages(host, native_id);
--- The messages a session's driver has delivered. A message is for one session, so its receipt is
--- that session's.
+-- The messages their session's driver has delivered.
 CREATE TABLE receipts(
     message TEXT NOT NULL PRIMARY KEY REFERENCES messages(id)
 );

@@ -485,7 +485,7 @@ impl Service {
                 println!(
                     "Registered {item} at {} for {}.",
                     candidate.revision().as_str(),
-                    candidate.pr().as_str()
+                    candidate.pr()
                 );
                 Ok(())
             }

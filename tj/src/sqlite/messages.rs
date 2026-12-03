@@ -7,6 +7,7 @@ use diesel::{
     sqlite::Sqlite,
 };
 use newtype_uuid::TypedUuid;
+use thiserror::Error;
 use uuid::Uuid;
 
 use super::{
@@ -23,7 +24,12 @@ use crate::domain::{
     session::Handle,
 };
 
-/// A row of `messages`, read as `Stored` like the store's other rows.
+/// A stored message ID that isn't the hyphenated lowercase spelling `tj` writes.
+#[derive(Debug, Error)]
+#[error("`{0}` is not spelled as tj writes a message ID")]
+struct NotCanonical(String);
+
+/// A row of `messages`.
 #[derive(Queryable, Selectable)]
 #[diesel(table_name = messages, check_for_backend(Sqlite))]
 struct MessageRow {
@@ -42,12 +48,15 @@ impl TryFrom<MessageRow> for Message {
             Uuid::parse_str(&row.native_id.read("native_id")?)
                 .map_err(|e| ReadError::invalid("native_id", e))?,
         );
-        Message::restore(
-            TypedUuid::from_str(&row.id.read("id")?).map_err(|e| ReadError::invalid("id", e))?,
-            recipient,
-            row.body.read("body")?,
-        )
-        .map_err(|e| ReadError::invalid("body", e))
+        let text = row.id.read("id")?;
+        let id = TypedUuid::from_str(&text).map_err(|e| ReadError::invalid("id", e))?;
+        // Sending and receipts find a row by the ID's hyphenated lowercase text, so a row
+        // spelled otherwise could be read but never found again.
+        if id.to_string() != text {
+            return Err(ReadError::invalid("id", NotCanonical(text)));
+        }
+        Message::restore(id, recipient, row.body.read("body")?)
+            .map_err(|e| ReadError::invalid("body", e))
     }
 }
 
@@ -116,7 +125,11 @@ impl Messages for Store {
             .collect()
     }
 
-    fn receipt(&mut self, session: Handle, id: TypedUuid<Message>) -> Result<(), ReceiptError> {
+    fn record_receipt(
+        &mut self,
+        session: Handle,
+        id: TypedUuid<Message>,
+    ) -> Result<(), ReceiptError> {
         let key = id.to_string();
         self.connection.write(
             |e| ReceiptError::Unavailable(Box::new(e)),

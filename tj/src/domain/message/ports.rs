@@ -52,5 +52,9 @@ pub trait Messages {
 
     /// Record that the session's driver delivered the message, so it is not pending again.
     /// Recording it again changes nothing.
-    fn receipt(&mut self, session: Handle, id: TypedUuid<Message>) -> Result<(), ReceiptError>;
+    fn record_receipt(
+        &mut self,
+        session: Handle,
+        id: TypedUuid<Message>,
+    ) -> Result<(), ReceiptError>;
 }

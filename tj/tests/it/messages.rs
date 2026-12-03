@@ -1,4 +1,6 @@
-use diesel::{RunQueryDsl, sql_query};
+use std::path::Path;
+
+use diesel::{RunQueryDsl, sql_query, sql_types::Text};
 use newtype_uuid::{GenericUuid, TypedUuid};
 use tj_listener::{
     domain::{
@@ -18,8 +20,13 @@ fn session() -> Handle {
     Handle::parse(&format!("codex:{THREAD}")).unwrap()
 }
 
-fn other_session() -> Handle {
-    Handle::parse(&format!("claude:{NEXT}")).unwrap()
+/// Sessions whose handle shares one part with [`session`]'s, so a recipient check that compares
+/// only the host or only the native ID lets their messages through.
+fn neighbours() -> [Handle; 2] {
+    [
+        Handle::parse(&format!("claude:{THREAD}")).unwrap(),
+        Handle::parse(&format!("codex:{NEXT}")).unwrap(),
+    ]
 }
 
 fn id(n: u128) -> TypedUuid<Message> {
@@ -31,7 +38,7 @@ fn message(n: u128, recipient: Handle, body: &str) -> Message {
 }
 
 /// The IDs and bodies of a session's pending messages, read through a new connection.
-fn pending(root: &std::path::Path, session: Handle) -> Vec<(TypedUuid<Message>, String)> {
+fn pending(root: &Path, session: Handle) -> Vec<(TypedUuid<Message>, String)> {
     Store::open(root)
         .unwrap()
         .pending(session)
@@ -44,8 +51,14 @@ fn pending(root: &std::path::Path, session: Handle) -> Vec<(TypedUuid<Message>, 
         .collect()
 }
 
-fn count(root: &std::path::Path, table: &str) -> i64 {
-    diesel::dsl::sql::<diesel::sql_types::BigInt>(&format!("SELECT count(*) FROM {table}"))
+fn messages(root: &Path) -> i64 {
+    diesel::dsl::sql::<diesel::sql_types::BigInt>("SELECT count(*) FROM messages")
+        .get_result(&mut sql(root))
+        .unwrap()
+}
+
+fn receipts(root: &Path) -> i64 {
+    diesel::dsl::sql::<diesel::sql_types::BigInt>("SELECT count(*) FROM receipts")
         .get_result(&mut sql(root))
         .unwrap()
 }
@@ -55,10 +68,12 @@ fn a_session_is_given_each_message_until_its_receipt_and_never_after() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let mut store = Store::open(root).unwrap();
+    let [other_host, other_thread] = neighbours();
     // Sent out of ID order, so the order returned is the order sent.
     store.send(&message(3, session(), "first")).unwrap();
+    store.send(&message(1, other_host, "other host")).unwrap();
     store
-        .send(&message(1, other_session(), "elsewhere"))
+        .send(&message(4, other_thread, "other thread"))
         .unwrap();
     store.send(&message(2, session(), "second")).unwrap();
 
@@ -67,25 +82,27 @@ fn a_session_is_given_each_message_until_its_receipt_and_never_after() {
     // Reading pending messages delivers nothing: a reconnecting session gets them again.
     assert_eq!(pending(root, session()), both);
     assert_eq!(
-        pending(root, other_session()),
-        vec![(id(1), "elsewhere".to_owned())]
+        pending(root, other_host),
+        vec![(id(1), "other host".to_owned())]
+    );
+    assert_eq!(
+        pending(root, other_thread),
+        vec![(id(4), "other thread".to_owned())]
     );
 
-    store.receipt(session(), id(3)).unwrap();
+    store.record_receipt(session(), id(3)).unwrap();
     assert_eq!(pending(root, session()), vec![(id(2), "second".to_owned())]);
     // A receipt recorded again, as after a crash before the driver heard back, changes nothing.
-    store.receipt(session(), id(3)).unwrap();
-    store.receipt(session(), id(2)).unwrap();
+    store.record_receipt(session(), id(3)).unwrap();
+    store.record_receipt(session(), id(2)).unwrap();
     assert_eq!(pending(root, session()), vec![]);
-    assert_eq!(count(root, "receipts"), 2);
+    assert_eq!(receipts(root), 2);
 
     // Sending a delivered message again doesn't make it pending again.
     store.send(&message(3, session(), "first")).unwrap();
     assert_eq!(pending(root, session()), vec![]);
-    assert_eq!(
-        pending(root, other_session()),
-        vec![(id(1), "elsewhere".to_owned())]
-    );
+    assert_eq!(pending(root, other_host).len(), 1);
+    assert_eq!(pending(root, other_thread).len(), 1);
 }
 
 #[test]
@@ -93,19 +110,22 @@ fn a_receipt_names_a_message_sent_to_that_session() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let mut store = Store::open(root).unwrap();
+    let [other_host, other_thread] = neighbours();
+    store.send(&message(1, other_host, "other host")).unwrap();
     store
-        .send(&message(1, other_session(), "elsewhere"))
+        .send(&message(2, other_thread, "other thread"))
         .unwrap();
 
-    for unknown in [id(1), id(9)] {
-        let error = store.receipt(session(), unknown).unwrap_err();
+    for unknown in [id(1), id(2), id(9)] {
+        let error = store.record_receipt(session(), unknown).unwrap_err();
         assert!(
             matches!(error, ReceiptError::UnknownMessage { id } if id == unknown),
             "{error:?}"
         );
     }
-    assert_eq!(count(root, "receipts"), 0);
-    assert_eq!(pending(root, other_session()).len(), 1);
+    assert_eq!(receipts(root), 0);
+    assert_eq!(pending(root, other_host).len(), 1);
+    assert_eq!(pending(root, other_thread).len(), 1);
 }
 
 #[test]
@@ -113,14 +133,16 @@ fn a_message_sent_twice_is_stored_once_and_other_content_under_its_id_is_a_confl
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let mut store = Store::open(root).unwrap();
+    let [other_host, other_thread] = neighbours();
     let sent = message(1, session(), "Subagent finished.");
     store.send(&sent).unwrap();
     Store::open(root).unwrap().send(&sent).unwrap();
-    assert_eq!(count(root, "messages"), 1);
+    assert_eq!(messages(root), 1);
 
     for other in [
         message(1, session(), "Subagent failed."),
-        message(1, other_session(), "Subagent finished."),
+        message(1, other_host, "Subagent finished."),
+        message(1, other_thread, "Subagent finished."),
     ] {
         let error = store.send(&other).unwrap_err();
         assert!(
@@ -132,12 +154,13 @@ fn a_message_sent_twice_is_stored_once_and_other_content_under_its_id_is_a_confl
             "{error}"
         );
     }
-    assert_eq!(count(root, "messages"), 1);
+    assert_eq!(messages(root), 1);
     assert_eq!(
         pending(root, session()),
         vec![(id(1), "Subagent finished.".to_owned())]
     );
-    assert_eq!(pending(root, other_session()), vec![]);
+    assert_eq!(pending(root, other_host), vec![]);
+    assert_eq!(pending(root, other_thread), vec![]);
 }
 
 #[test]
@@ -145,35 +168,33 @@ fn a_damaged_message_is_an_error_naming_its_column_not_a_panic() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let mut store = Store::open(root).unwrap();
-    store.send(&message(1, session(), "first")).unwrap();
-    for (column, value) in [("id", "not-a-uuid"), ("body", " ")] {
-        sql_query(format!("UPDATE messages SET {column}=?"))
-            .bind::<diesel::sql_types::Text, _>(value)
+    store.send(&message(0xbad, session(), "first")).unwrap();
+    let canonical = id(0xbad).to_string();
+    let damaged_ids = ["not-a-uuid".to_owned(), canonical.to_uppercase()];
+    for damaged in &damaged_ids {
+        sql_query("UPDATE messages SET id=?")
+            .bind::<Text, _>(damaged)
             .execute(&mut sql(root))
             .unwrap();
-
         let PendingError::Unavailable(source) = store.pending(session()).unwrap_err();
         assert!(
-            source
-                .to_string()
-                .starts_with(&format!("invalid stored {column}:")),
+            source.to_string().starts_with("invalid stored id:"),
             "{source}"
         );
         assert!(source.source().is_some());
-        // Only this column is damaged when the next one is.
-        sql_query(format!("UPDATE messages SET {column}=?"))
-            .bind::<diesel::sql_types::Text, _>(match column {
-                "id" => id(1).to_string(),
-                _ => "first".to_owned(),
-            })
-            .execute(&mut sql(root))
-            .unwrap();
     }
 
-    // Sending under a damaged row's ID can't tell whether it is the same message.
-    sql_query("UPDATE messages SET body=' '")
+    sql_query("UPDATE messages SET id=?, body=' '")
+        .bind::<Text, _>(&canonical)
         .execute(&mut sql(root))
         .unwrap();
-    let error = store.send(&message(1, session(), "first")).unwrap_err();
+    let PendingError::Unavailable(source) = store.pending(session()).unwrap_err();
+    assert!(
+        source.to_string().starts_with("invalid stored body:"),
+        "{source}"
+    );
+
+    // Sending under a damaged row's ID can't tell whether it is the same message.
+    let error = store.send(&message(0xbad, session(), "first")).unwrap_err();
     assert!(matches!(error, SendError::Unavailable(_)), "{error:?}");
 }

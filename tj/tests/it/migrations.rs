@@ -166,15 +166,14 @@ fn a_new_database_is_built_at_this_schema_without_a_backup() {
     let tmp = tempfile::tempdir().unwrap();
     assert!(init(tmp.path()).status.success());
     assert_eq!(version(&mut sql(tmp.path())), CURRENT);
-    for table in ["reports", "messages", "receipts"] {
-        assert_eq!(
-            count(
-                &mut sql(tmp.path()),
-                &format!("SELECT count(*) FROM {table}")
-            ),
-            0
-        );
-    }
+    assert_eq!(
+        count(
+            &mut sql(tmp.path()),
+            "SELECT (SELECT count(*) FROM reports) + (SELECT count(*) FROM messages)
+                    + (SELECT count(*) FROM receipts)"
+        ),
+        0
+    );
     assert!(!tmp.path().join("workflows.sqlite3.v0.bak").exists());
     // Opening it again changes nothing.
     assert!(init(tmp.path()).status.success());
@@ -259,9 +258,14 @@ fn a_version_6_database_opened_by_two_processes_at_once_is_copied_and_rebuilt_wi
     });
     let mut db = sql(root);
     assert_eq!(version(&mut db), CURRENT);
-    for table in ["sessions", "reports", "messages", "receipts"] {
-        assert_eq!(count(&mut db, &format!("SELECT count(*) FROM {table}")), 0);
-    }
+    assert_eq!(
+        count(
+            &mut db,
+            "SELECT (SELECT count(*) FROM sessions) + (SELECT count(*) FROM reports)
+                    + (SELECT count(*) FROM messages) + (SELECT count(*) FROM receipts)"
+        ),
+        0
+    );
     let mut copy = read_only(&root.join("workflows.sqlite3.v6.bak"));
     assert_eq!(version(&mut copy), 6);
     assert_eq!(count(&mut copy, "SELECT count(*) FROM reports"), 1);

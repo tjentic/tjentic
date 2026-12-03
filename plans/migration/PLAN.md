@@ -2,6 +2,20 @@
 
 ## Current checkpoint
 
+**3 December 2026: reviewed before ready, and no compatibility.**
+
+| Change | State |
+| --- | --- |
+| TJ Agents importer removed; the listener rebuilds an older database instead of upgrading it | Merged: [#193](https://github.com/tjentic/tjentic/pull/193), [#196](https://github.com/tjentic/tjentic/pull/196) |
+| [Step 2d](#step-2d-reports), reports | Merged: [#197](https://github.com/tjentic/tjentic/pull/197) |
+| Design changes made during a build are listed in the pull request and accepted with it | Merged: [#228](https://github.com/tjentic/tjentic/pull/228), [design-standards#5](https://github.com/tjentic/design-standards/pull/5) |
+| Standards that pushed agents to preserve old code and re-review only a delta | Merged: [personal-standards#18](https://github.com/tjentic/personal-standards/pull/18), [#19](https://github.com/tjentic/personal-standards/pull/19), [#20](https://github.com/tjentic/personal-standards/pull/20), [dev-standards#28](https://github.com/tjentic/dev-standards/pull/28), and skill naming and writing rules in [plugin-template#22](https://github.com/tjentic/plugin-template/pull/22) |
+| `tj review` in Rust ([#187](https://github.com/tjentic/tjentic/issues/187)) | [#189](https://github.com/tjentic/tjentic/pull/189) in its final round. A pass sees only the pull request's base and head with Read, Grep and Glob; Codex is refused until it can be confined. |
+
+What failed: [#184](https://github.com/tjentic/tjentic/pull/184) merged with an unreviewed head, which is why #187 exists; fixes reviewed only on their own range let a bug through to [#196](https://github.com/tjentic/tjentic/pull/196). Removed: the Agent Store importer and every TJ Agents data remnant on Tommy's machine.
+
+**Next action:** merge #189, then finish #187's later stages (dev-standards, the Renovate exemption, the ruleset scripts and rulesets) so no pull request merges without `tj review`. Then [step 2e](https://github.com/tjentic/tjentic/issues/48), messages.
+
 **2 December 2026: requirements and design before code ([#169](https://github.com/tjentic/tjentic/issues/169)).** Tommy accepted the [standards investigation](https://github.com/tjentic/tjentic/issues/164#issuecomment-7333920712), with the rules in a new publisher, design-standards, whose `design` plugin has `design:levels`, `design:requirements`, `design:approach` and `design:write`. TJ's guarantee is designed separately in [#164](https://github.com/tjentic/tjentic/issues/164) ([acceptance cases](#requirements-and-design-before-code)).
 
 | Rollout step | State |
@@ -15,7 +29,7 @@
 
 When the migration ends, the present-tense parts of [STORE.md](STORE.md) and [ITEMS.md](ITEMS.md) move to `docs/` and the rest is deleted, since a plan holds no decisions or docs.
 
-**Next action:** the rollout is finished and [#169](https://github.com/tjentic/tjentic/issues/169) is closed. Tommy accepts #164's design before core step 3 starts. Agreed with Tommy on 2 Dec 2026, to do: the `design` plugin stops being a plugin TJ requires and becomes TJ's default design procedure, which a repository may replace with a `design = "..."` line in `.tjentic/config.toml`, as review is chosen ([#187](https://github.com/tjentic/tjentic/issues/187)). The vision's `design` exception changes when #164's gate is designed around it; nothing in design-standards moves. The core rebuild's own next action is below.
+**Then:** the rollout is finished and [#169](https://github.com/tjentic/tjentic/issues/169) is closed. Tommy accepts #164's design before core step 3 starts. Agreed with Tommy on 2 Dec 2026, to do: the `design` plugin stops being a plugin TJ requires and becomes TJ's default design procedure, which a repository may replace with a `design = "..."` line in `.tjentic/config.toml`, as review is chosen ([#187](https://github.com/tjentic/tjentic/issues/187)). The vision's `design` exception changes when #164's gate is designed around it; nothing in design-standards moves. The core rebuild's own next action is below.
 
 **1 December 2026.** The current work is the [core rebuild](#core-rebuild): TJentic's core is rebuilt in Rust around a driver per client before any feature is added. Tommy approved the [core design](../../designs/core.md) in [PR #30](https://github.com/tjentic/tjentic/pull/30) on 30 November 2026, after settling its seven [decisions before building](../../designs/core.md#decisions-before-building). [Step 1](../../designs/core.md#61-step-1-package-rulesets-merge-policy-and-ci) merged in [PR #37](https://github.com/tjentic/tjentic/pull/37) with its checks passing: `listener/` is now `tj/`, `clients.toml` pins the clients CI installs, `.tjentic/config.toml` holds `merge = "agents"`, `plugin-tools` and `renovate-config` have the `main` ruleset, and a "Rulesets hold" check runs on every pull request and daily. [Step 2a](#step-2a-lanes-and-clients), lanes and clients, merged in [PR #38](https://github.com/tjentic/tjentic/pull/38), and [PR #39](https://github.com/tjentic/tjentic/pull/39) brought it to the Rust standards, merged once reviewed and green as Tommy asked on 1 December 2026. [Step 2b](#step-2b-plugin-selections-and-the-marketplace), plugin selections and the marketplace, is delivered by [PR #136](https://github.com/tjentic/tjentic/pull/136), and [step 2c](#step-2c-conventions), conventions from a revision's tree, by [PR #143](https://github.com/tjentic/tjentic/pull/143). TJentic tracks its work in this repository's GitHub Issues ([tracker selection](../../.tjentic/tracker.toml)). Items for the remaining TJ Agents capabilities are filed only after the maintainer has reviewed the move-over list, one line per capability. Recovery merged in [PR #12](https://github.com/tjentic/tjentic/pull/12). Agent messaging, status subscriptions and dependency waits remain later workflow work. [Legacy sources and authoring evidence](SOURCES.md) · [Managed workflow roadmap](#managed-workflow-roadmap)
 

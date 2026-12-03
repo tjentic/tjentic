@@ -1569,11 +1569,36 @@ fn a_failed_claude_pass_says_its_result_not_its_json() {
     assert_eq!(code(&output), 2, "{}", stderr(&output));
     let last = forge.statuses().pop().unwrap();
     let description = last["description"].as_str().unwrap();
+    // What the client said can name its account or settings, so only the terminal shows it,
+    // and its own result wins over a warning on standard error.
     assert!(
         description.starts_with("Review did not finish: claude failed (exit ")
-            && description.ends_with(" 1): Credit balance is too low"),
+            && description.ends_with(" 1)"),
         "{description}"
     );
+    let [comment] = forge.comments().try_into().unwrap();
+    assert!(!comment.contains("Credit balance"), "{comment}");
+    assert!(
+        stderr(&output).contains(" 1): Credit balance is too low"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+/// A pass that exits while something it left keeps its output open is lost, not read as an
+/// empty answer.
+#[cfg(unix)]
+#[test]
+fn a_pass_whose_output_stays_open_is_lost() {
+    let forge = Forge::new();
+    forge.answer("native", "linger");
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    let last = forge.statuses().pop().unwrap();
+    let description = last["description"].as_str().unwrap();
+    assert_eq!(description, "Review did not finish: lost track of claude");
 }
 
 #[test]

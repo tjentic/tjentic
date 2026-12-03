@@ -10,7 +10,7 @@ use crate::domain::{
     lane::Lane,
     review::{
         Candidate, Change, Findings, Reviewer, Standards,
-        ports::{PassError, Passes},
+        ports::{PassError, Passes, Said},
     },
 };
 
@@ -132,7 +132,7 @@ impl Claude {
             return Err(PassError::Failed {
                 program: PROGRAM.to_owned(),
                 status,
-                said: result.result.unwrap_or_default(),
+                said: Said::new(result.result.unwrap_or_default()),
             });
         }
         Ok(output)
@@ -210,11 +210,13 @@ impl Outcome {
         else {
             return error;
         };
-        let said = match serde_json::from_str::<Self>(&said) {
-            Ok(outcome) => outcome
-                .result
-                .filter(|text| !text.trim().is_empty())
-                .unwrap_or(outcome.subtype),
+        let said = match serde_json::from_str::<Self>(said.as_str()) {
+            Ok(outcome) => Said::new(
+                outcome
+                    .result
+                    .filter(|text| !text.trim().is_empty())
+                    .unwrap_or(outcome.subtype),
+            ),
             Err(_) => said,
         };
         PassError::Failed {

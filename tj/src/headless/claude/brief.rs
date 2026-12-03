@@ -49,12 +49,16 @@ impl<'a> Brief<'a> {
         }
     }
 
-    /// The changed path that the brief spells `spelled`, when that differs from the path.
+    /// The changed path that the brief spells `spelled`, when that differs from the path and
+    /// no changed path is `spelled` itself.
     pub(super) fn path(&self, spelled: &str) -> Option<String> {
-        self.change
-            .paths()
+        let paths = self.change.paths();
+        if paths.iter().any(|path| path == spelled) {
+            return None;
+        }
+        paths
             .iter()
-            .find(|path| path.as_str() != spelled && Spelling(path).to_string() == spelled)
+            .find(|path| Spelling(path).to_string() == spelled)
             .cloned()
     }
 }
@@ -72,7 +76,9 @@ impl fmt::Display for Quote<'_> {
 }
 
 /// A path the pull request controls, as a brief names it: a [`Quote`] on one line, with only
-/// control characters escaped, so the reviewer can use it as it is except for `＠`.
+/// the characters that could break or hide text escaped, so the reviewer can use it as it is
+/// except for `＠`: control characters, line and paragraph separators, and the invisible
+/// format characters that reorder or hide text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Spelling<'a>(&'a str);
 
@@ -82,7 +88,18 @@ impl fmt::Display for Spelling<'_> {
             .0
             .chars()
             .map(|c| {
-                if c.is_control() {
+                if c.is_control()
+                    || matches!(
+                        c,
+                        '\u{2028}'
+                            | '\u{2029}'
+                            | '\u{200b}'..='\u{200f}'
+                            | '\u{202a}'..='\u{202e}'
+                            | '\u{2060}'..='\u{2064}'
+                            | '\u{2066}'..='\u{2069}'
+                            | '\u{feff}'
+                    )
+                {
                     c.escape_default().to_string()
                 } else {
                     c.to_string()
@@ -93,20 +110,25 @@ impl fmt::Display for Spelling<'_> {
     }
 }
 
-/// Lines a brief lists, one to a line, at most [`LISTED`] of them.
+/// Lines a brief lists, one to a line: at most [`LISTED`] of them when `capped`, for a list
+/// whose every entry the diff names too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct Listing<'a>(&'a [String]);
+struct Listing<'a> {
+    lines: &'a [String],
+    capped: bool,
+}
 
 impl fmt::Display for Listing<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let shown = if self.capped { LISTED } else { usize::MAX };
         let lines: Vec<String> = self
-            .0
+            .lines
             .iter()
-            .take(LISTED)
+            .take(shown)
             .map(|line| format!("- {line}"))
             .collect();
         f.write_str(&lines.join("\n"))?;
-        match self.0.len().saturating_sub(LISTED) {
+        match self.lines.len().saturating_sub(shown) {
             0 => Ok(()),
             more => write!(f, "\n- and {more} more, which the diff names"),
         }
@@ -131,7 +153,10 @@ impl fmt::Display for Brief<'_> {
              reviewer's output follows, and its findings count from 0 in the order given.\n\n\
              <native-review>\n{}\n</native-review>",
             self.candidate.range(),
-            Listing(&paths),
+            Listing {
+                lines: &paths,
+                capped: true,
+            },
             // The output quotes the pull request, which must not close the block in any spelling.
             Quote(&self.native.trim().replace("</", "<\\/"))
         )?;
@@ -157,7 +182,11 @@ impl fmt::Display for Brief<'_> {
                  it. Read each rendering in full, as you read \
                  the diff, and review what it holds: a file that is code or text is reviewed as \
                  such. For an image you may Read the file itself instead.\n{}",
-                Listing(&renderings)
+                // Every rendering, since the diff names none of them.
+                Listing {
+                    lines: &renderings,
+                    capped: false,
+                }
             )?;
         }
         if !self.change.held().is_empty() {
@@ -178,7 +207,10 @@ impl fmt::Display for Brief<'_> {
                 "\n\nThese changed binary files hold exactly what a file of the base holds, as a \
                  moved or copied file does, so the diff's line for each is all there is to read: \
                  they are not unread. Review only where each one now is.\n{}",
-                Listing(&held)
+                Listing {
+                    lines: &held,
+                    capped: true,
+                }
             )?;
         }
         if !self.change.unrendered().is_empty() {
@@ -193,7 +225,10 @@ impl fmt::Display for Brief<'_> {
                 "\n\nTJ didn't write these changed binary files out, because each is over its {} \
                  KiB limit, so it counts them as unread:\n{}",
                 RENDERING_LIMIT / 1024,
-                Listing(&unrendered)
+                Listing {
+                    lines: &unrendered,
+                    capped: true,
+                }
             )?;
         }
         let conventions = self.standards.conventions().to_string();
@@ -363,6 +398,13 @@ mod tests {
         assert_eq!(brief.path("it's＠2x.bin"), Some("it's@2x.bin".to_owned()));
         assert_eq!(brief.path("a\\tb"), Some("a\tb".to_owned()));
         assert_eq!(brief.path("it's@2x.bin"), None);
+        // A changed path spelled as another path is, is that path.
+        let both = Change::new(vec!["x@.bin".to_owned(), "x＠.bin".to_owned()]);
+        let brief = Brief::new(&candidate, &both, "No issues.", &standards);
+        assert_eq!(brief.path("x＠.bin"), None);
+        let hidden = Change::new(vec!["a\u{202e}b\u{2028}c".to_owned()]);
+        let text = Brief::new(&candidate, &hidden, "No issues.", &standards).to_string();
+        assert!(text.contains("- a\\u{202e}b\\u{2028}c\n"), "{text}");
         assert_eq!(brief.path("other.bin"), None);
     }
 }

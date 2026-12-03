@@ -49,7 +49,7 @@ pub fn review(
     let reviewer = passes.reviewer();
     if let Err(error) = forge.start(candidate, reviewer) {
         // `pending` may have reached GitHub before the reply was lost.
-        let _ = forge.abandon(candidate, &error.to_string_full());
+        let _ = forge.abandon(candidate, &error.to_string());
         return Err(ReviewError::Start(error));
     }
     let passed = run(passes, checkout, backlog, candidate, change, standards);
@@ -70,7 +70,7 @@ pub fn review(
         }),
         Err(error) => {
             // The second attempt fails too if GitHub is down; the first error explains why.
-            let _ = forge.abandon(candidate, &error.to_string_full());
+            let _ = forge.abandon(candidate, &error.to_string());
             Err(ReviewError::Finish(error))
         }
     }

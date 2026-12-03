@@ -35,7 +35,7 @@ use crate::{
     child::Reading,
     domain::review::{
         Blank, Dismissal, Finding, Findings, Kind, Location, Scope, Severity,
-        ports::{Cause, PassError},
+        ports::{Cause, PassError, Said},
     },
     domain::standards::Conventions,
     worktree::REPOSITORY_VARIABLES,
@@ -319,7 +319,7 @@ impl Pass {
         Err(PassError::Failed {
             program,
             status: status.to_string(),
-            said,
+            said: Said::new(said),
         })
     }
 }

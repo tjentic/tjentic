@@ -1048,7 +1048,8 @@ impl [u8] {
                 c.to_string()
             };
             let size = piece.chars().count();
-            if width > 0 && width + size > RENDERED_WIDTH {
+            // Room is kept for the `⏎` that ends a broken line.
+            if width > 0 && width + size >= RENDERED_WIDTH {
                 rendered.push_str("⏎\n");
                 width = 0;
             }
@@ -1074,7 +1075,12 @@ mod tests {
         let rendered = "x".repeat(RENDERED_WIDTH * 2 + 5).as_bytes().escaped();
         let lines: Vec<&str> = rendered.lines().collect();
         assert_eq!(lines.len(), 3);
-        assert_eq!(lines[0], format!("{}⏎", "x".repeat(RENDERED_WIDTH)));
-        assert_eq!(lines[2], "xxxxx");
+        assert_eq!(lines[0], format!("{}⏎", "x".repeat(RENDERED_WIDTH - 1)));
+        assert!(
+            lines
+                .iter()
+                .all(|line| line.chars().count() <= RENDERED_WIDTH)
+        );
+        assert_eq!(lines[2], "x".repeat(7));
     }
 }

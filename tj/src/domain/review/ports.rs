@@ -27,15 +27,17 @@ pub enum PassError {
         #[source]
         source: Cause,
     },
-    /// The client failed, saying `said`.
-    #[error("{program} failed ({status}): {said}")]
+    /// The client failed, saying `said`, which only the terminal shows: it can hold the
+    /// client's account or settings.
+    #[error("{program} failed ({status})")]
     Failed {
         /// The program TJ ran.
         program: String,
         /// How it ended, such as `exit status: 1`.
         status: String,
         /// The last line it printed about the failure.
-        said: String,
+        #[source]
+        said: Said,
     },
     /// The pass ran past its deadline and was stopped, with everything it started.
     #[error("{program} did not finish within {} seconds", .limit.as_secs())]
@@ -77,6 +79,23 @@ pub enum CheckoutError {
     /// Git could not say.
     #[error("could not check the checkout")]
     Unreadable(#[source] Cause),
+}
+
+/// What a failed client printed about its failure.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Error)]
+#[error("{0}")]
+pub struct Said(String);
+
+impl Said {
+    /// The client's own words.
+    pub fn new(text: String) -> Self {
+        Self(text)
+    }
+
+    /// The words.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 /// Why a review ended without a result TJ can trust.

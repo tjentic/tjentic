@@ -28,7 +28,7 @@ use serde::{Deserialize, Deserializer};
 use crate::{
     child::Reading,
     domain::review::{
-        Blank, Dismissal, Finding, Findings, Kind, Location, Scope, Severity,
+        Blank, Dismissal, Finding, Findings, Impact, Kind, Location, Scope, Severity,
         ports::{Cause, PassError},
     },
     worktree::REPOSITORY_VARIABLES,
@@ -58,7 +58,7 @@ const RELEASE: Duration = Duration::from_secs(10);
 
 /// What the second pass must return: TJ's findings, as a JSON schema the client enforces.
 /// Every property is required.
-pub(crate) const SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"required":["findings","dismissed","gaps","unread"],"properties":{"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["file","line","kind","severity","convention","summary","consequence","native","scope","exposes"],"properties":{"file":{"type":"string","minLength":1},"line":{"type":["integer","null"],"minimum":0,"maximum":4294967295},"kind":{"type":"string","enum":["defect","standards","preference"]},"severity":{"type":"string","enum":["CRITICAL","HIGH","MEDIUM","LOW"]},"convention":{"type":["string","null"]},"summary":{"type":"string","minLength":1},"consequence":{"type":"string"},"native":{"type":["integer","null"],"minimum":0,"maximum":4294967295},"scope":{"type":"string","enum":["change","outside"]},"exposes":{"type":"boolean"}}}},"dismissed":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["native","reason"],"properties":{"native":{"type":"integer","minimum":0,"maximum":4294967295},"reason":{"type":"string"}}}},"gaps":{"type":"array","items":{"type":"string"}},"unread":{"type":"array","items":{"type":"string","minLength":1}}}}"#;
+pub(crate) const SCHEMA: &str = r#"{"type":"object","additionalProperties":false,"required":["findings","dismissed","gaps","unread"],"properties":{"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["file","line","kind","severity","impact","convention","summary","consequence","native","scope","exposes"],"properties":{"file":{"type":"string","minLength":1},"line":{"type":["integer","null"],"minimum":0,"maximum":4294967295},"kind":{"type":"string","enum":["defect","standards","preference"]},"severity":{"type":"string","enum":["CRITICAL","HIGH","MEDIUM","LOW"]},"impact":{"type":["string","null"],"enum":["data","security","merge","command",null]},"convention":{"type":["string","null"]},"summary":{"type":"string","minLength":1},"consequence":{"type":"string"},"native":{"type":["integer","null"],"minimum":0,"maximum":4294967295},"scope":{"type":"string","enum":["change","outside"]},"exposes":{"type":"boolean"}}}},"dismissed":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["native","reason"],"properties":{"native":{"type":"integer","minimum":0,"maximum":4294967295},"reason":{"type":"string"}}}},"gaps":{"type":"array","items":{"type":"string"}},"unread":{"type":"array","items":{"type":"string","minLength":1}}}}"#;
 
 /// Where and how each pass of one review runs.
 #[derive(Debug, Clone)]
@@ -239,6 +239,8 @@ struct Reported {
     kind: Rated,
     severity: Graded,
     #[serde(deserialize_with = "present")]
+    impact: Option<Weighed>,
+    #[serde(deserialize_with = "present")]
     convention: Option<String>,
     summary: String,
     consequence: String,
@@ -305,6 +307,27 @@ impl From<Graded> for Severity {
     }
 }
 
+/// A finding's material impact, as [`SCHEMA`] names it.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Weighed {
+    Data,
+    Security,
+    Merge,
+    Command,
+}
+
+impl From<Weighed> for Impact {
+    fn from(weighed: Weighed) -> Self {
+        match weighed {
+            Weighed::Data => Self::Data,
+            Weighed::Security => Self::Security,
+            Weighed::Merge => Self::Merge,
+            Weighed::Command => Self::Command,
+        }
+    }
+}
+
 /// One built-in finding the client dropped.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -334,7 +357,11 @@ impl TryFrom<Reported> for Finding {
             reported.consequence,
             reported.native,
         )
-        .map(|finding| finding.reaching(reported.scope.into(), reported.exposes))
+        .map(|finding| {
+            finding
+                .reaching(reported.scope.into(), reported.exposes)
+                .impacting(reported.impact.map(Into::into))
+        })
     }
 }
 
@@ -404,7 +431,7 @@ mod tests {
     /// finding's.
     fn document(finding: &str) -> String {
         format!(
-            r#"{{"findings":[{{"file":"a.rs","line":3,"kind":"defect","severity":"HIGH","convention":null,"summary":"s","consequence":"c","native":0,"scope":"change","exposes":false{finding}}}],"dismissed":[{{"native":1,"reason":"r"}}],"gaps":["g"],"unread":[]}}"#
+            r#"{{"findings":[{{"file":"a.rs","line":3,"kind":"defect","severity":"HIGH","impact":"merge","convention":null,"summary":"s","consequence":"c","native":0,"scope":"change","exposes":false{finding}}}],"dismissed":[{{"native":1,"reason":"r"}}],"gaps":["g"],"unread":[]}}"#
         )
     }
 
@@ -425,7 +452,7 @@ mod tests {
             let without = document("").replace(&format!(r#""{field}":"#), r#""removed":"#);
             assert!(parse(&without).is_err(), "{field}");
         }
-        assert_eq!(finding.len(), 10);
+        assert_eq!(finding.len(), 11);
         assert_eq!(
             set(&schema.properties.dismissed.items.required),
             set(&["native", "reason"].map(str::to_owned))
@@ -444,6 +471,29 @@ mod tests {
             assert_eq!(number["minimum"], 0);
             assert_eq!(number["maximum"], u64::from(u32::MAX));
         }
+    }
+
+    #[test]
+    fn a_serious_finding_needs_a_material_impact_tj_reads() {
+        let schema: serde_json::Value = serde_json::from_str(SCHEMA).unwrap();
+        let impacts = schema["properties"]["findings"]["items"]["properties"]["impact"]["enum"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert!(impacts.contains(&serde_json::Value::Null));
+        for impact in impacts.iter().filter_map(serde_json::Value::as_str) {
+            let document = document("").replacen(r#""merge""#, &format!("{impact:?}"), 1);
+            let findings = Findings::try_from(parse(&document).unwrap()).unwrap();
+            let [shown] = findings.blocking().collect::<Vec<_>>().try_into().unwrap();
+            assert_eq!(shown.severity(), Severity::High, "{impact}");
+            assert!(shown.impact().is_some(), "{impact}");
+        }
+        // HIGH without a material impact is MEDIUM, and passes.
+        let document = document("").replacen(r#""merge""#, "null", 1);
+        let findings = Findings::try_from(parse(&document).unwrap()).unwrap();
+        assert_eq!(findings.status(), Status::Success);
+        let [shown] = findings.others().collect::<Vec<_>>().try_into().unwrap();
+        assert_eq!(shown.severity(), Severity::Medium);
     }
 
     #[test]

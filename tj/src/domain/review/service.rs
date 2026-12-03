@@ -91,7 +91,10 @@ fn run(
     checkout.require_unchanged().map_err(Unfinished::Checkout)?;
     // A review that didn't read the whole change ends in error, so it files nothing.
     if findings.unread().is_empty() {
-        findings.file(|subject| backlog.file(candidate, subject));
+        findings.file(
+            |finding| backlog.subject(finding),
+            |subject| backlog.file(candidate, subject),
+        );
     }
     Ok((native, findings))
 }
@@ -207,6 +210,10 @@ mod tests {
     }
 
     impl Backlog for Numbered {
+        fn subject(&self, finding: &Finding) -> String {
+            format!("{:?}", finding.subject())
+        }
+
         fn file(&self, _: &Candidate, findings: &[&Finding]) -> Result<Filed, FileError> {
             if self.refuse_after == Some(self.filed.borrow().len()) {
                 return Err(self.refusal.map_or_else(
@@ -400,12 +407,15 @@ mod tests {
             Vec::new(),
             Vec::new(),
         );
-        findings.file(|_| {
-            Err(FileError::Interrupted(Some(Filed::new(
-                "#4".to_owned(),
-                None,
-            ))))
-        });
+        findings.file(
+            |finding| finding.location().to_string(),
+            |_| {
+                Err(FileError::Interrupted(Some(Filed::new(
+                    "#4".to_owned(),
+                    None,
+                ))))
+            },
+        );
         assert_eq!(findings.status(), Status::Success);
         let filed: Vec<Option<&Filed>> = findings.others().map(Finding::filed).collect();
         assert_eq!(filed, [Some(&Filed::new("#4".to_owned(), None)), None]);

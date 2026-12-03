@@ -2,7 +2,6 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -80,8 +79,6 @@ pub struct Filing<'a, R> {
     /// TJ's record of each item request, without which it files nothing.
     requests: Option<RefCell<R>>,
     interrupted: Arc<AtomicBool>,
-    /// What this review filed, by marker.
-    filed: RefCell<HashMap<String, Filed>>,
     /// The error that stopped the filing, in full, for you alone.
     detail: RefCell<Option<String>>,
 }
@@ -99,7 +96,6 @@ impl<'a, R: Requests> Filing<'a, R> {
             checked: Cell::new(false),
             requests: requests.map(RefCell::new),
             interrupted,
-            filed: RefCell::new(HashMap::new()),
             detail: RefCell::new(None),
         }
     }
@@ -255,6 +251,7 @@ impl<'a, R: Requests> Filing<'a, R> {
             "TJ's review of {} at {} found what follows outside the pull request's change: \
              each was there before, and the change doesn't worsen it.\n\n\
              {}\n\
+             Close it once the base branch no longer has what it describes.\n\n\
              {earlier}\
              TJ links a later review's finding of this pull request on the same file and rule \
              here instead of filing another: {marker}\n",
@@ -314,6 +311,10 @@ impl<'a, R: Requests> Filing<'a, R> {
 }
 
 impl<R: Requests> Backlog for Filing<'_, R> {
+    fn subject(&self, finding: &Finding) -> String {
+        self.marker(finding)
+    }
+
     fn file(&self, candidate: &Candidate, findings: &[&Finding]) -> Result<Filed, FileError> {
         self.check();
         if self.interrupted.load(Ordering::SeqCst) {
@@ -336,19 +337,14 @@ impl<R: Requests> Backlog for Filing<'_, R> {
             .first()
             .ok_or_else(|| FileError::Refused("a review asked to file no finding".into()))?;
         let marker = self.marker(first);
-        if let Some(filed) = self.filed.borrow().get(&marker) {
-            return Ok(filed.clone());
-        }
         let filed = self.item(tracker, candidate, findings, &marker);
         // A stop during the request stops the filing, keeping what the request filed.
         if self.interrupted.load(Ordering::SeqCst) {
             return Err(FileError::Interrupted(filed.ok()));
         }
-        let filed = filed.inspect_err(|error| {
+        filed.inspect_err(|error| {
             *self.detail.borrow_mut() = Some(error.to_string_full());
-        })?;
-        self.filed.borrow_mut().insert(marker, filed.clone());
-        Ok(filed)
+        })
     }
 }
 

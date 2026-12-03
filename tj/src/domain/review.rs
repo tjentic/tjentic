@@ -369,26 +369,28 @@ impl Findings {
         self.kept.iter().filter(|finding| !finding.blocks())
     }
 
-    /// File the findings outside the change that don't block with `file`, those on one file
-    /// and rule as one item, until the first it can't or a stop. Filing never changes the
+    /// File the findings outside the change that don't block with `file`, those with one
+    /// `subject` as one item, until the first it can't or a stop. Filing never changes the
     /// review's status, so a finding that doesn't block never blocks the merge: the comment says
     /// why the rest weren't filed, and the next review files them. An item a request filed as
     /// the stop came stays named.
-    pub(crate) fn file(&mut self, mut file: impl FnMut(&[&Finding]) -> Result<Filed, FileError>) {
-        let mut subjects: Vec<Vec<usize>> = Vec::new();
+    pub(crate) fn file(
+        &mut self,
+        subject: impl Fn(&Finding) -> String,
+        mut file: impl FnMut(&[&Finding]) -> Result<Filed, FileError>,
+    ) {
+        let mut subjects: Vec<(String, Vec<usize>)> = Vec::new();
         for (at, finding) in self.kept.iter().enumerate() {
             if !finding.to_file() || finding.filed.is_some() {
                 continue;
             }
-            match subjects
-                .iter_mut()
-                .find(|subject| self.kept[subject[0]].subject() == finding.subject())
-            {
-                Some(subject) => subject.push(at),
-                None => subjects.push(vec![at]),
+            let key = subject(finding);
+            match subjects.iter_mut().find(|(known, _)| *known == key) {
+                Some((_, members)) => members.push(at),
+                None => subjects.push((key, vec![at])),
             }
         }
-        for subject in subjects {
+        for (_, subject) in subjects {
             let findings: Vec<&Finding> = subject.iter().map(|&at| &self.kept[at]).collect();
             let (filed, stopped) = match file(&findings) {
                 Ok(filed) => (Some(filed), None),
@@ -1210,16 +1212,19 @@ mod tests {
             Vec::new(),
         );
         let mut asked = Vec::new();
-        findings.file(|subject| {
-            asked.push(
-                subject
-                    .iter()
-                    .map(|f| f.summary())
-                    .collect::<Vec<_>>()
-                    .join("+"),
-            );
-            Ok(Filed::new(format!("#{}", asked.len()), None))
-        });
+        findings.file(
+            |finding| finding.location().to_string(),
+            |subject| {
+                asked.push(
+                    subject
+                        .iter()
+                        .map(|f| f.summary())
+                        .collect::<Vec<_>>()
+                        .join("+"),
+                );
+                Ok(Filed::new(format!("#{}", asked.len()), None))
+            },
+        );
 
         assert_eq!(asked, ["one+three", "two"]);
         let filed: Vec<_> = findings
@@ -1234,12 +1239,15 @@ mod tests {
     #[test]
     fn a_stop_once_everything_is_filed_leaves_nothing_unfiled() {
         let mut findings = Findings::new(vec![outside("a.rs", "one")], Vec::new(), Vec::new());
-        findings.file(|_| {
-            Err(FileError::Interrupted(Some(Filed::new(
-                "#1".to_owned(),
-                None,
-            ))))
-        });
+        findings.file(
+            |finding| finding.location().to_string(),
+            |_| {
+                Err(FileError::Interrupted(Some(Filed::new(
+                    "#1".to_owned(),
+                    None,
+                ))))
+            },
+        );
         assert_eq!(findings.unfiled(), None);
 
         let mut findings = Findings::new(
@@ -1247,12 +1255,15 @@ mod tests {
             Vec::new(),
             Vec::new(),
         );
-        findings.file(|_| {
-            Err(FileError::Interrupted(Some(Filed::new(
-                "#1".to_owned(),
-                None,
-            ))))
-        });
+        findings.file(
+            |finding| finding.location().to_string(),
+            |_| {
+                Err(FileError::Interrupted(Some(Filed::new(
+                    "#1".to_owned(),
+                    None,
+                ))))
+            },
+        );
         assert!(findings.unfiled().is_some());
     }
 

@@ -436,7 +436,10 @@ mod tests {
             vec!["Windows".to_owned()],
         );
         let issue = "https://github.com/o/r/issues/9";
-        findings.file(|_| Ok(Filed::new("#9".to_owned(), Some(issue.to_owned()))));
+        findings.file(
+            |finding| finding.location().to_string(),
+            |_| Ok(Filed::new("#9".to_owned(), Some(issue.to_owned()))),
+        );
         let text = fixture.comment(Outcome::Reviewed {
             findings: &findings,
             native: "[P1] Off by one",
@@ -488,14 +491,17 @@ mod tests {
             Vec::new(),
         );
         let mut filed = 0;
-        findings.file(|_| {
-            filed += 1;
-            if filed == 1 {
-                Ok(Filed::new("#9".to_owned(), None))
-            } else {
-                Err(FileError::Refused("HTTP 410".into()))
-            }
-        });
+        findings.file(
+            |finding| finding.location().to_string(),
+            |_| {
+                filed += 1;
+                if filed == 1 {
+                    Ok(Filed::new("#9".to_owned(), None))
+                } else {
+                    Err(FileError::Refused("HTTP 410".into()))
+                }
+            },
+        );
         let text = fixture.comment(Outcome::Reviewed {
             findings: &findings,
             native: "",
@@ -533,7 +539,10 @@ mod tests {
             kept
         };
         let mut findings = Findings::new(kept(), Vec::new(), Vec::new());
-        findings.file(|_| Ok(Filed::new("#9".to_owned(), None)));
+        findings.file(
+            |finding| finding.location().to_string(),
+            |_| Ok(Filed::new("#9".to_owned(), None)),
+        );
         let text = fixture.comment(Outcome::Reviewed {
             findings: &findings,
             native: "",
@@ -543,7 +552,10 @@ mod tests {
         assert!(text.contains("Filed outside this change: #9."));
         assert!(!text.contains("Fix each marked"));
         let mut refused = Findings::new(kept(), Vec::new(), Vec::new());
-        refused.file(|_| Err(FileError::Refused("HTTP 410".into())));
+        refused.file(
+            |finding| finding.location().to_string(),
+            |_| Err(FileError::Refused("HTTP 410".into())),
+        );
         let text = fixture.comment(Outcome::Reviewed {
             findings: &refused,
             native: "",

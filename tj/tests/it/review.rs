@@ -861,6 +861,27 @@ fn findings_on_one_file_and_rule_are_filed_once() {
 }
 
 #[test]
+fn a_file_named_two_ways_in_one_review_is_one_item_describing_both() {
+    let forge = Forge::new();
+    forge.answer(
+        "findings.json",
+        &rated(&[("LOW", "outside", false), ("MEDIUM", "outside", false)])
+            .replacen(r#""file":"app.py""#, r#""file":"{cwd}/app.py""#, 1)
+            .replacen(r#""file":"app.py""#, r#""file":"./app.py""#, 1),
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let [issue] = forge.issues().try_into().unwrap();
+    let body = issue["body"].as_str().unwrap();
+    assert!(
+        body.contains("LOW outside") && body.contains("MEDIUM outside"),
+        "{issue}"
+    );
+}
+
+#[test]
 fn a_finding_whose_recorded_item_was_closed_is_filed_again() {
     let forge = Forge::new();
     forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));

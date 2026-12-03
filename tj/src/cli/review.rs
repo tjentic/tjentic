@@ -173,7 +173,8 @@ impl Review {
         )?;
         let concluded = service::review(
             &pull, &passes, &checkout, &backlog, &candidate, &change, &standards,
-        )?;
+        );
+        // Even when posting failed, since only the terminal says why filing stopped.
         if let Some(detail) = backlog.detail() {
             let _ = writeln!(
                 std::io::stderr().lock(),
@@ -181,6 +182,7 @@ impl Review {
                 detail.for_terminal()
             );
         }
+        let concluded = concluded?;
         // The checkout goes before its folder.
         drop(checkout);
         drop(scratch);

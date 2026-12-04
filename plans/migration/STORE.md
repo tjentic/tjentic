@@ -44,7 +44,7 @@ The Rust `tj-listener` binary now owns the session store and conversation discov
 
 | Operation | Single implementation |
 | --- | --- |
-| Schema, and the replacement of an older one after a verified copy, one opener at a time | `tj/src/sqlite.rs` (`Store::open`, with the listener's baseline in `sqlite/schema.sql`) |
+| Schema, the in-place upgrade of version 7 and later (from step 2i) and the replacement of an older one, each after a verified copy, one opener at a time | `tj/src/sqlite.rs` (`Store::open`, with the listener's baseline in `sqlite/schema.sql`) |
 | Record a launch, bind or take over its session, refuse a live duplicate | `Store::open_launch` (`tj-listener sessions open`), used by `tj claude`, `tj codex` and `tj recover --resume` |
 | Bind a new Codex thread once it exists; end a launch | `Store::bind_launch`, `Store::end_launch` |
 | Link a session to a tracker item; list links | `Store::link`, `Store::linked`, `Store::items` (`tj sessions …`) |

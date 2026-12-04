@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Built in [#175](https://github.com/tjentic/tjentic/pull/175), 2 Dec 2026. Accepted by Tommy the same day, with [D4](#4-decisions) decided: refuse while the source can't be reached. |
+| Status | Built in [#175](https://github.com/tjentic/tjentic/pull/175), 2 Dec 2026. Accepted by Tommy the same day, with [D4](#4-decisions) decided: refuse while the source can't be reached. Its listener hand-over, the `serve` it restarts, their tests and the rollback's `serve` command are Superseded by [core step 2f](core.md#step-2f-tokio-and-the-runtime), whose runtime retires when a session finds its program replaced. |
 | Item | [#61](https://github.com/tjentic/tjentic/issues/61) |
 | Behaviour approved | Tommy, 1 Dec 2026: an installed `tj` that is behind updates itself first, and refuses to start, saying why, when it can't ([plan](../plans/migration/PLAN.md#core-rebuild)) |
 | Scope | The Python launcher in `src/tjentic`, which starts every session until [step 8](core.md#68-step-8-cutover-to-one-tj) of the core, and the PR listener's `serve` loop |

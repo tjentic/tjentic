@@ -9,7 +9,6 @@ import json
 import os
 import shutil
 import subprocess
-import tempfile
 import threading
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -18,7 +17,7 @@ from uuid import uuid4
 
 from compression import zstd
 from native_hosts.installation import refuse_tracking_tj
-from native_hosts.process import run
+from native_hosts.process import run, scratch
 from native_hosts.registry import Client, Fixture
 from native_project_switches import verify_project_switches
 from native_terminal import expect_refusal, submit
@@ -250,13 +249,13 @@ def main() -> None:
     root = Path(__file__).resolve().parents[1]
     refuse_tracking_tj(os.environ["PATH"])
     with (
-        tempfile.TemporaryDirectory(prefix="tj-startup-") as directory,
+        scratch("tj-startup-") as directory,
         Capture() as server,
     ):
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            verify(root, Path(directory), server, os.environ["PATH"])
+            verify(root, directory, server, os.environ["PATH"])
         finally:
             server.shutdown()
             worker.join()

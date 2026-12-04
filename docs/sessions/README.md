@@ -20,7 +20,7 @@ To resume a **known session ID**, run `tj claude --resume SESSION_UUID` or `tj c
 
 Before a command that starts a session or writes plugin settings, `tj` compares the commit it was built from with the commit its branch names now, using `git ls-remote` at the URL it was installed from. The commands are `tj claude`, `tj codex`, `tj recover --resume`, `tj handoff` with a task, `--retry` or `--to`, `tj workflow` apart from `status`, and `tj plugins update` apart from `--dry-run`. Other commands never check.
 
-If the build is behind, `tj` copies the workflow database, has uv rebuild it from the branch, and replaces itself with the new build, which starts the session in the same terminal. A build takes about 30 seconds when only TJ's code changed and up to 3 minutes the first time. uv's build folders live under `~/.cache/tjentic` (`$XDG_CACHE_HOME/tjentic`), and clearing them costs one cold build. Press Ctrl-C to stop an update; nothing starts, and the next command tries again. A PR listener still running the old build hands over to the new one.
+If the build is behind, `tj` copies the workflow database, has uv rebuild it from the branch, and replaces itself with the new build, which starts the session in the same terminal. A build takes about 30 seconds when only TJ's code changed and up to 3 minutes the first time. uv's build folders live under `~/.cache/tjentic` (`$XDG_CACHE_HOME/tjentic`), and clearing them costs one cold build. Press Ctrl-C to stop an update; nothing starts, and the next command tries again. A background runtime still running the old build retires when the next session connects and finds its program replaced, and that session starts the new build's runtime; until a session connects, the old one keeps polling.
 
 The copy is `workflows.sqlite3.<time>.<commit>.bak` beside the database, named for the build that wrote the data. `tj` keeps the three newest. A copy that fails stops the update.
 
@@ -28,7 +28,7 @@ The copy is `workflows.sqlite3.<time>.<commit>.bak` beside the database, named f
 
 Some builds start with a one-line notice, because none follows a branch: an install from a folder or wheel, one with no install record, and one pinned to a commit. A checkout run in place, such as `uv run tj`, starts as it is.
 
-To roll back, close every `tj` tab, stop the PR listener with `pkill -f 'tj-liste[n]er.*serve'`, and install the earlier build pinned to its commit:
+To roll back, close every `tj` tab, stop the background runtime with `pkill -f 'tj-liste[n]er.*(runtime|serve)'`, or on Windows, once no `tj review` is running, `taskkill /IM tj-listener.exe /F`, which stops every `tj-listener` since Windows can't replace a running one, and install the earlier build pinned to its commit:
 
 ```sh
 uv tool install --force 'git+https://github.com/tjentic/tjentic.git@COMMIT'

@@ -12,12 +12,6 @@ from typing import Self
 from tjentic.errors import TjenticError
 
 
-def request_handover(state: Path) -> None:
-    """Ask a running `serve` to start the build that an update just installed."""
-    state.mkdir(mode=0o700, parents=True, exist_ok=True)
-    (state / "pr-listener.handover").write_text("", encoding="utf-8")
-
-
 def listener_path() -> Path:
     name = "tj-listener.exe" if os.name == "nt" else "tj-listener"
     return Path(sysconfig.get_path("scripts")) / name

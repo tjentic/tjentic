@@ -18,6 +18,7 @@ pub mod github;
 pub mod headless;
 /// Saved native conversations.
 pub mod history;
+pub mod ipc;
 /// The plugin marketplace's manifest.
 pub mod marketplace;
 /// The operating system's process table.

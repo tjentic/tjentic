@@ -8,26 +8,7 @@ use std::{
 
 use tempfile::TempDir;
 
-/// Ends, when a test ends however it ends, every runtime it started under `root`: they are
-/// detached, so nothing else would.
-struct Reaper<'a>(&'a Path);
-
-impl Drop for Reaper<'_> {
-    fn drop(&mut self) {
-        #[cfg(unix)]
-        let _ = Command::new("pkill").arg("-f").arg(self.0).status();
-        // Windows has no `pkill`; this PowerShell leaves itself out, since its own command line
-        // names the folder too.
-        #[cfg(windows)]
-        let _ = Command::new("powershell")
-            .args(["-NoProfile", "-Command"])
-            .arg(format!(
-                "Get-CimInstance Win32_Process | Where-Object {{ $_.ProcessId -ne $PID -and $_.CommandLine -like '*{}*' }} | Invoke-CimMethod -MethodName Terminate | Out-Null",
-                self.0.display()
-            ))
-            .status();
-    }
-}
+use super::Reaper;
 
 /// Run `tj-listener` with `arguments` against `state`, with `environment` added.
 fn listener(state: &Path, arguments: &[&str], environment: &[(&str, &Path)]) -> Command {

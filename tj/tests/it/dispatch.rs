@@ -15,13 +15,19 @@ use std::{
 };
 use tempfile::TempDir;
 
-use super::{ISSUE, MERGE, PR, SHA, THREAD};
+use super::{ISSUE, MERGE, PR, Reaper, SHA, THREAD};
 
 const ITEM: &str = "39b094709f9b4fc697299dc049d8a390";
 
 struct Trial {
     root: TempDir,
     db: SqliteConnection,
+}
+
+impl Drop for Trial {
+    fn drop(&mut self) {
+        drop(Reaper(self.root.path()));
+    }
 }
 
 impl Trial {
@@ -99,6 +105,14 @@ impl Trial {
         let forge =
             json!({"data":{"repository":{"issue":{"closedByPullRequestsReferences":links}}}});
         fs::write(root.path().join("forge.json"), forge.to_string()).unwrap();
+        // A runtime folder of the trial's own, so a runtime it starts never binds in yours.
+        let run = root.path().join("run");
+        fs::create_dir(&run).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&run, fs::Permissions::from_mode(0o700)).unwrap();
+        }
         Self { root, db }
     }
 
@@ -110,6 +124,7 @@ impl Trial {
         let root = self.root.path();
         let mut cmd = Command::new(program);
         cmd.env("PATH", root)
+            .env("XDG_RUNTIME_DIR", root.join("run"))
             .env("TJ_FIXTURE_DIR", root)
             .env("TJ_FIXTURE_MODE", mode)
             .arg("--state")
@@ -417,10 +432,7 @@ fn the_runtime_holds_back_a_delivery_while_another_runtime_sends_to_that_session
     // A leaving runtime's poller still sending to that session holds this.
     let sending = fs::File::create(folder.join(format!("codex-{conversation}.lock"))).unwrap();
     sending.lock().unwrap();
-    let mut runtime = trial.command("runtime", "ok");
-    let socket = trial.root.path().join("run");
-    fs::create_dir(&socket).unwrap();
-    let mut runtime = runtime.env("XDG_RUNTIME_DIR", &socket).spawn().unwrap();
+    let mut runtime = trial.command("runtime", "ok").spawn().unwrap();
 
     thread::sleep(Duration::from_secs(3));
     let held_back = trial.queue_calls();
@@ -442,13 +454,7 @@ fn the_runtime_holds_back_a_delivery_while_another_runtime_sends_to_that_session
 fn the_runtime_stays_past_its_grace_while_a_wait_remains() {
     let trial = Trial::new("codex");
     let mut runtime = trial.command("runtime", "ok");
-    // Its socket goes in the trial's folder, since the test kills it outright.
-    let folder = trial.root.path().join("run");
-    fs::create_dir(&folder).unwrap();
-    runtime
-        .arg("--grace")
-        .arg("1")
-        .env("XDG_RUNTIME_DIR", &folder);
+    runtime.arg("--grace").arg("1");
     let mut runtime = runtime.spawn().unwrap();
 
     thread::sleep(Duration::from_secs(4));

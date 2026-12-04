@@ -32,8 +32,29 @@ mod waits;
 mod write_outcomes;
 
 use diesel::{Connection, sqlite::SqliteConnection};
-use std::{path::Path, time::Duration};
+use std::{path::Path, process::Command, time::Duration};
 use url::Url;
+
+/// Ends, when a test ends however it ends, every runtime it started under `root`: they are
+/// detached, so nothing else would.
+struct Reaper<'a>(&'a Path);
+
+impl Drop for Reaper<'_> {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        let _ = Command::new("pkill").arg("-f").arg(self.0).status();
+        // Windows has no `pkill`; this PowerShell leaves itself out, since its own command line
+        // names the folder too.
+        #[cfg(windows)]
+        let _ = Command::new("powershell")
+            .args(["-NoProfile", "-Command"])
+            .arg(format!(
+                "Get-CimInstance Win32_Process | Where-Object {{ $_.ProcessId -ne $PID -and $_.CommandLine -like '*{}*' }} | Invoke-CimMethod -MethodName Terminate | Out-Null",
+                self.0.display()
+            ))
+            .status();
+    }
+}
 
 const THREAD: &str = "019a0000-0000-7000-8000-000000000001";
 const NEXT: &str = "019a0000-0000-7000-8000-000000000002";

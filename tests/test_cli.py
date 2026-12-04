@@ -491,7 +491,7 @@ def test_a_retry_that_never_recorded_the_thread_is_still_warned_of(
     )
     run_new_codex(scenario, project, monkeypatch, interval=0.05)
     assert launches(private_state) == [(None, "quit")]
-    assert "will try again" in caplog.text
+    assert "couldn't look for the new Codex thread" in caplog.text
     assert "could not record the new Codex thread" in caplog.text
 
 
@@ -514,7 +514,41 @@ def test_a_working_listing_clears_a_queued_retry_even_when_nothing_was_recorded(
     )
     run_new_codex(scenario, project, monkeypatch, interval=0.05)
     assert launches(private_state) == [(None, "quit")]
-    assert "will try again" not in caplog.text
+    assert "couldn't look for the new Codex thread" not in caplog.text
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_bind_that_fails_in_the_last_look_still_names_the_other_threads(
+    session_id: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    private_state: Path,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    later, last = str(uuid4()), str(uuid4())
+    project = project_folder(tmp_path)
+    # Codex writes all three threads and exits before any look can bind.
+    scenario = running_codex_scenario(
+        tmp_path, project, session_id, later, last, delay=0
+    )
+    call = Watch.call
+
+    def busy(self: Watch, *args: str, **options: bool) -> str:
+        if args[:2] == ("sessions", "bind"):
+            raise TjenticError("the store is busy")
+        return call(self, *args, **options)
+
+    monkeypatch.setattr(Watch, "call", busy)
+    monkeypatch.setattr(codex, "_BIND_INTERVAL", 60)
+    monkeypatch.chdir(project)
+    code = main(["codex"], codex_command=[sys.executable, str(FAKE), str(scenario)])
+    assert code == 0
+    assert launches(private_state) == [(None, "quit")]
+    assert "could not record the new Codex thread" in caplog.text
+    error = capsys.readouterr().err
+    assert f"{later}, {last}" in error
+    assert session_id not in error
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
@@ -769,8 +803,11 @@ def test_a_server_slow_to_exit_after_its_listing_loses_neither_bind_nor_warning(
 def test_a_bind_slower_than_the_deadline_does_not_hold_the_ending(
     session_id: str, tmp_path: Path, private_state: Path
 ) -> None:
+    later, last = str(uuid4()), str(uuid4())
     project = project_folder(tmp_path)
-    scenario = running_codex_scenario(tmp_path, project, session_id, delay=0)
+    scenario = running_codex_scenario(
+        tmp_path, project, session_id, later, last, delay=0
+    )
     binding = tmp_path / "binding"
     with start_launcher(
         scenario, project, interval=60, bind_marker=binding, bind_delay=30
@@ -792,6 +829,9 @@ def test_a_bind_slower_than_the_deadline_does_not_hold_the_ending(
             process.kill()
         _, error = process.communicate()
     assert "couldn't confirm whether the new Codex thread was recorded" in error
+    # The bind that was cut off still leaves the other threads named.
+    assert f"{later}, {last}" in error
+    assert session_id not in error
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])

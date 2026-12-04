@@ -191,7 +191,7 @@ def _stopping() -> bool:
 
 
 @dataclass(slots=True)
-class _Signals:
+class Signals:
     """The hangup and terminate signals that reached this process, in the order they
     came.
 
@@ -249,7 +249,7 @@ class _Exit:
     """
 
     status: int
-    signals: _Signals
+    signals: Signals
     hung_up: bool
 
 
@@ -266,7 +266,7 @@ class Lease:
 
     launch: str
     directory: Path
-    signals: _Signals = field(repr=False)
+    signals: Signals = field(repr=False)
     tty: _Terminal | None = field(repr=False)
     started: bool = False
     exit: _Exit | None = None
@@ -281,7 +281,11 @@ class Lease:
     def terminal(
         self, command: Sequence[str], environment: Mapping[str, str]
     ) -> Iterator[subprocess.Popen[bytes]]:
-        """Start the host under this lease and reap it before releasing the session."""
+        """Start the host under this lease and reap it before releasing the session. A
+        signal already received stops the launch first, as one that arrives later does
+        once the host runs, and it ends as not started.
+        """
+        self.signals.leave()
         with subprocess.Popen(command, cwd=self.directory, env=environment) as process:
             self.started = True
             try:
@@ -296,7 +300,7 @@ class Lease:
                 else:
                     self.exit = _Exit(
                         process.returncode,
-                        _Signals(list(self.signals.received)),
+                        Signals(list(self.signals.received)),
                         self.tty is not None and self.tty.hung_up(),
                     )
 
@@ -360,14 +364,14 @@ type _Handler = Callable[[int, FrameType | None], object] | int | signal.Handler
 
 
 @contextmanager
-def _orderly_exit() -> Iterator[_Signals]:
+def _orderly_exit() -> Iterator[Signals]:
     """Turn a closed tab or a terminate request into an exit that still ends the launch,
     and remember which signals arrived until the ending is recorded.
 
     Otherwise the launch would look still open, and a later resume could not tell that
     this terminal was what last held the session.
     """
-    signals = _Signals()
+    signals = Signals()
     previous: dict[int, _Handler] = {}
     if threading.current_thread() is threading.main_thread():
         for name in ("SIGHUP", "SIGTERM", "SIGBREAK"):

@@ -598,24 +598,21 @@ async def terminal(
         )
         argv = [*command, *interactive_options(watch, directory), *selection, *args]
         child_environment = Host.CODEX.child_environment(environment)
-        # A signal that came while this was set up stops the launch before Codex
-        # starts, which ends as not started.
-        held.signals.leave()
         looking: asyncio.Task[None] | None = None
         with held.terminal(argv, child_environment) as process:
             if lookup is not None:
-                looking = asyncio.create_task(_bind_while_running(lookup))
+                looking = asyncio.create_task(lookup.bind_while_running())
             try:
                 result = await _exit_or_signal(process, signalled)
                 if result is None and lookup is not None and looking is not None:
                     # A signal came first: look before Codex is stopped.
-                    await _finish_looking(looking, lookup)
+                    await lookup.finish_looking(looking)
                     looking = None
             finally:
                 if looking is not None:
                     looking.cancel()
         if lookup is not None and looking is not None:
-            await _finish_looking(looking, lookup)
+            await lookup.finish_looking(looking)
         if lookup is not None:
             # Codex has stopped, so what the looks found no longer lands on its screen.
             lookup.report()
@@ -832,98 +829,93 @@ class _Lookup:
                     file=sys.stderr,
                 )
 
-
-async def _within_deadline(
-    task: asyncio.Task[None], held: Lease, signalled: asyncio.Event
-) -> bool:
-    """Wait for `task`, but only until `_SIGNAL_LOOK` seconds after a signal. At that
-    time cancel it, which kills an app server it holds, and say whether it finished.
-    """
-    hung = asyncio.create_task(signalled.wait())
-    try:
-        await asyncio.wait({task, hung}, return_when=asyncio.FIRST_COMPLETED)
-        if not task.done():
-            await asyncio.wait({task}, timeout=held.signals.time_left(_SIGNAL_LOOK))
-        if not task.done():
-            task.cancel()
-            await asyncio.wait({task})
-        return not task.cancelled()
-    finally:
-        hung.cancel()
-
-
-async def _finish_looking(looking: asyncio.Task[None], lookup: _Lookup) -> None:
-    """Stop the look that ran while Codex did, then look once more for the thread and
-    name the others. Once a signal arrives all of that, with each look's app server,
-    ends within `_SIGNAL_LOOK` seconds of it, and anything unfinished is cancelled.
-    A bind already under way isn't waited for, so a locked database can't hold the
-    deadline.
-    """
-    held, signalled = lookup.held, lookup.signalled
-    looking.cancel()
-    if await _within_deadline(looking, held, signalled):
-        lookup.retrieve(looking)
-    last = asyncio.create_task(_bind_new_thread(lookup))
-    if await _within_deadline(last, held, signalled):
-        lookup.retrieve(last)
-    else:
-        lookup.could_not_look(
-            f"it took more than {_SIGNAL_LOOK:g} seconds after a signal"
-        )
-
-
-async def _bind_while_running(lookup: _Lookup) -> None:
-    """Bind the launch's first thread once Codex has written it.
-
-    The caller cancels this when Codex exits. A look, a bind or an app server that
-    fails is replaced after the next wait. Codex owns the terminal, so the first
-    failure is only queued in `lookup.retrying`, for `report` to say after Codex has
-    stopped unless a later look recorded the thread; later failures are logged at
-    debug. The look after Codex exits is the fallback.
-    """
-    interval = _BIND_INTERVAL
-    warned = False
-    # A Codex that exits within one interval never starts a second server.
-    await asyncio.sleep(interval)
-    while True:
+    async def within_deadline(self, task: asyncio.Task[None]) -> bool:
+        """Wait for `task`, but only until `_SIGNAL_LOOK` seconds after a signal. At
+        that time cancel it, which kills an app server it holds, and say whether it
+        finished.
+        """
+        hung = asyncio.create_task(self.signalled.wait())
         try:
-            async with lookup.connect() as codex:
-                while True:
-                    threads = await lookup.threads(codex)
-                    if threads:
-                        await lookup.record(threads[0])
-                        return
-                    interval = min(interval * 2, _BIND_LIMIT)
-                    await asyncio.sleep(interval)
-        except (OSError, TjenticError) as error:
-            if warned:
-                _log.debug("could not look for the new Codex thread: %s", error)
-            else:
-                lookup.retrying = (
-                    f"could not look for the new Codex thread, will try again: {error}"
+            await asyncio.wait({task, hung}, return_when=asyncio.FIRST_COMPLETED)
+            if not task.done():
+                await asyncio.wait(
+                    {task}, timeout=self.held.signals.time_left(_SIGNAL_LOOK)
                 )
-            warned = True
-        interval = min(interval * 2, _BIND_LIMIT)
+            if not task.done():
+                task.cancel()
+                await asyncio.wait({task})
+            return not task.cancelled()
+        finally:
+            hung.cancel()
+
+    async def finish_looking(self, looking: asyncio.Task[None]) -> None:
+        """Stop the look that ran while Codex did, then look once more for the thread
+        and name the others. Once a signal arrives all of that, with each look's app
+        server, ends within `_SIGNAL_LOOK` seconds of it, and anything unfinished is
+        cancelled. A bind already under way isn't waited for, so a locked database
+        can't hold the deadline.
+        """
+        looking.cancel()
+        if await self.within_deadline(looking):
+            self.retrieve(looking)
+        last = asyncio.create_task(self.bind_new_thread())
+        if await self.within_deadline(last):
+            self.retrieve(last)
+        else:
+            self.could_not_look(
+                f"it took more than {_SIGNAL_LOOK:g} seconds after a signal"
+            )
+
+    async def bind_while_running(self) -> None:
+        """Bind the launch's first thread once Codex has written it.
+
+        The caller cancels this when Codex exits. A look, a bind or an app server that
+        fails is replaced after the next wait. Codex owns the terminal, so the first
+        failure is only queued in `retrying`, for `report` to say after Codex has
+        stopped unless a later look recorded the thread; later failures are logged at
+        debug. The look after Codex exits is the fallback.
+        """
+        interval = _BIND_INTERVAL
+        warned = False
+        # A Codex that exits within one interval never starts a second server.
         await asyncio.sleep(interval)
+        while True:
+            try:
+                async with self.connect() as codex:
+                    while True:
+                        threads = await self.threads(codex)
+                        if threads:
+                            await self.record(threads[0])
+                            return
+                        interval = min(interval * 2, _BIND_LIMIT)
+                        await asyncio.sleep(interval)
+            except (OSError, TjenticError) as error:
+                if warned:
+                    _log.debug("could not look for the new Codex thread: %s", error)
+                else:
+                    self.retrying = f"couldn't look for the new Codex thread: {error}"
+                warned = True
+            interval = min(interval * 2, _BIND_LIMIT)
+            await asyncio.sleep(interval)
 
-
-async def _bind_new_thread(lookup: _Lookup) -> None:
-    """Bind the launch's first thread if the look while Codex ran didn't, and note the
-    other threads it started, which stay untracked. Both come before the app server's
-    teardown, which a deadline can cut short.
-    """
-    held = lookup.held
-    finished = False
-    try:
-        async with lookup.connect() as codex:
-            threads = await lookup.threads(codex)
-            if threads and held.session is None:
-                await lookup.record(threads[0])
-            lookup.untracked = [thread for thread in threads if thread != held.session]
-            finished = True
-    except asyncio.CancelledError:
-        # A deadline that fell in the teardown found the work done.
-        if not finished:
-            raise
-    except (OSError, TjenticError) as error:
-        lookup.could_not_look(error)
+    async def bind_new_thread(self) -> None:
+        """Bind the launch's first thread if the look while Codex ran didn't. The other
+        threads it started stay untracked, and are noted before the bind, so a bind that
+        fails or that a deadline cuts off still leaves them named. Both come before the
+        app server's teardown, which a deadline can cut short.
+        """
+        finished = False
+        try:
+            async with self.connect() as codex:
+                threads = await self.threads(codex)
+                bound = self.held.session or (threads[0] if threads else None)
+                self.untracked = [thread for thread in threads if thread != bound]
+                if threads and self.held.session is None:
+                    await self.record(threads[0])
+                finished = True
+        except asyncio.CancelledError:
+            # A deadline that fell in the teardown found the work done.
+            if not finished:
+                raise
+        except (OSError, TjenticError) as error:
+            self.could_not_look(error)

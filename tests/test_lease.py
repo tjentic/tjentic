@@ -17,6 +17,8 @@ from typing import Protocol
 
 import pytest
 
+from tjentic.sessions.lease import Lease, Signals
+
 pytestmark = pytest.mark.skipif(
     sys.platform != "linux", reason="hangups and logind are Linux's"
 )
@@ -318,3 +320,18 @@ def test_terminate_as_the_lease_starts_ends_not_started(launch: Start) -> None:
 @pytest.mark.parametrize("client", [FAILS, KILLED])
 def test_crash_ends_crashed(launch: Start, client: str) -> None:
     assert launch(client).recorded() == "crashed"
+
+
+def test_a_signal_already_received_stops_the_host_before_it_starts(
+    tmp_path: Path,
+) -> None:
+    marker = tmp_path / "started"
+    held = Lease("launch", tmp_path, Signals([signal.SIGTERM]), None)
+    command = [sys.executable, "-c", f"open({str(marker)!r}, 'w')"]
+    with (
+        pytest.raises(SystemExit, match=str(128 + signal.SIGTERM)),
+        held.terminal(command, {}),
+    ):
+        pass
+    assert not marker.exists()
+    assert not held.started

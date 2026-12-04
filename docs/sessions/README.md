@@ -81,7 +81,7 @@ An item is a GitHub or Azure Boards URL, any other absolute URL, or `provider:sc
 
 ## How a TJ terminal's ending is recorded
 
-When a `tj claude`, `tj codex` or `tj recover --resume` terminal ends, TJ records how, and `tj sessions show` reports it as the session's `end_reason`. One case gets no session record yet: a new `tj codex` conversation whose tab closed, hung up or was terminated before TJ bound it, because TJ finds a new Codex conversation only after Codex exits ([#286](https://github.com/tjentic/tjentic/issues/286)). Its launch keeps the ending, but no session shows it.
+When a `tj claude`, `tj codex` or `tj recover --resume` terminal ends, TJ records how, and `tj sessions show` reports it as the session's `end_reason`. A new `tj codex` launch gets its session record once TJ has bound it to the conversation Codex started. TJ binds while Codex runs and looks again when the tab closes, hangs up or is terminated, so only a conversation that Codex hadn't written yet, or that TJ's last look didn't reach in time, stays unbound ([how `tj codex` tracks the thread it starts](codex-threads.md)). That launch keeps the ending, but no session shows it.
 
 | Ending | When |
 | --- | --- |

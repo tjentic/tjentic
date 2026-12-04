@@ -13,6 +13,12 @@ pub trait Processes {
     /// When the process with this PID started, or `None` when no such process runs.
     fn started_at(&self, pid: u32) -> Result<Option<DateTime<Utc>>, ProcessTableError>;
 
+    /// The PID of the parent of the process with this PID, or `None` when no such process runs,
+    /// it has none, or the table doesn't tell.
+    fn parent(&self, _pid: u32) -> Result<Option<u32>, ProcessTableError> {
+        Ok(None)
+    }
+
     /// The boot the process with this PID started in, and when after it: `None` when no such
     /// process runs, or on a system that doesn't report them. Only Linux does.
     fn boot(&self, _pid: u32) -> Result<Option<Boot>, ProcessTableError> {

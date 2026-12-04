@@ -1519,6 +1519,178 @@ fn a_pull_request_whose_merge_commit_cant_be_fetched_holds_its_session() {
     );
 }
 
+#[test]
+fn a_checkout_where_an_unbound_launch_runs_is_read_once_it_binds() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    // A new Codex session's launch has no session until its terminal exits.
+    let launch = world.open(None, &tree, None);
+    let commit = World::commit(&tree, "a.txt");
+    world.world(&[]);
+    // Whose the commit is can't be told yet, so the look records nothing of the worktree.
+    let status = world.status();
+    assert_eq!(commit_rows(&world, &commit), [], "{status}");
+    world.bind(&launch, ONE);
+    world.end(&launch);
+    let status = world.status();
+    assert_eq!(
+        commit_rows(&world, &commit),
+        [(ONE.to_owned(), false)],
+        "{status}"
+    );
+}
+
+/// A repository inside `tree`, with a commit, staged in `tree` as a gitlink and committed.
+fn embedded(tree: &Path) -> PathBuf {
+    let inner = tree.join("inner");
+    git(tree, &["init", "--quiet", "inner"]);
+    World::commit(&inner, "one.txt");
+    git(tree, &["add", "inner"]);
+    git(tree, &["commit", "--quiet", "-m", "inner"]);
+    inner
+}
+
+#[cfg(unix)]
+#[test]
+fn git_never_runs_in_a_repository_staged_inside_a_worktree() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let inner = embedded(&tree);
+    let launch = world.launch(ONE, &tree, None);
+    World::commit(&inner, "two.txt");
+    fs::write(inner.join("notes.txt"), "edited\n").unwrap();
+    world.end(&launch);
+    world.world(&[]);
+    // Its configuration is anyone's: Git would run this on `git status` there.
+    let marker = world.root.path().join("ran");
+    git(
+        &inner,
+        &[
+            "config",
+            "core.fsmonitor",
+            &format!("touch '{}'; false", marker.display()),
+        ],
+    );
+    let status = world.status();
+    assert!(!marker.exists(), "{status}");
+    assert_eq!(world.work(ONE), "unfinished", "{status}");
+}
+
+#[test]
+fn a_commit_inside_a_changed_submodule_after_a_finish_is_new_work() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let inner = embedded(&tree);
+    let first = world.launch(ONE, &tree, None);
+    World::commit(&inner, "two.txt");
+    world.end(&first);
+    world.world(&[]);
+    assert!(world.finish(ONE, None).status.success());
+    // It is already at another commit than the worktree records; another commit is new.
+    let again = world.launch(ONE, &tree, None);
+    World::commit(&inner, "three.txt");
+    world.end(&again);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "unfinished", "{status}");
+}
+
+#[test]
+fn finishing_a_subagents_session_names_its_main_session_and_writes_nothing() {
+    let mut world = World::new();
+    let checkout = world.checkout();
+    let main = world.launch(ONE, &checkout, None);
+    let helper = subagent(&mut world, &checkout, None);
+    world.end(&helper);
+    world.end(&main);
+    let before = (world.work(ONE), world.work(TWO));
+    let output = world.finish(TWO, Some("Done"));
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{said}");
+    assert!(
+        said.contains(&format!(
+            "claude:{TWO} is a subagent of claude:{ONE}: finish claude:{ONE}"
+        )),
+        "{said}"
+    );
+    assert_eq!((world.work(ONE), world.work(TWO)), before, "{said}");
+    assert!(world.events(TWO).is_empty(), "{said}");
+}
+
+#[test]
+fn finish_with_no_session_finishes_the_one_whose_launcher_runs_it() {
+    let mut world = World::new();
+    let checkout = world.checkout();
+    // This test's process stands in for the launcher whose session runs `tj finish`.
+    let pid = std::process::id().to_string();
+    let profile = world.root.path().join("claude");
+    world.ok(
+        world.root.path(),
+        &[
+            "sessions",
+            "open",
+            "--launch-id",
+            "019a0000-0000-7000-8000-0000000000c1",
+            "--host",
+            "claude",
+            "--wrapper-pid",
+            &pid,
+            "--cwd",
+            checkout.to_str().unwrap(),
+            "--claude-profile",
+            profile.to_str().unwrap(),
+            "--session",
+            ONE,
+        ],
+    );
+    let other = world.launch(TWO, &checkout, None);
+    world.end(&other);
+    world.world(&[]);
+    let before = world.work(TWO);
+    let output = world.tj(&checkout, &["finish", "--summary", "Done"]);
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{said}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        said.contains(&format!("Finished claude:{ONE}: declared by you")),
+        "{said}"
+    );
+    assert_eq!(world.work(TWO), before, "{said}");
+    // A named session is finished instead, wherever it runs.
+    assert!(world.finish(TWO, None).status.success());
+    assert_eq!(world.work(TWO), "finished");
+}
+
+#[test]
+fn finish_with_no_session_outside_a_tj_launch_refuses() {
+    let mut world = World::new();
+    let checkout = world.checkout();
+    let launch = world.launch(ONE, &checkout, None);
+    world.end(&launch);
+    world.world(&[]);
+    let output = world.tj(&checkout, &["finish"]);
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{said}");
+    assert!(said.contains("this runs in no TJ session"), "{said}");
+    assert_ne!(world.work(ONE), "finished", "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_path_status_shows_cant_drive_the_terminal() {
+    let mut world = World::new();
+    let tree = world.worktree("x\u{1b}[2J", "feature/x");
+    let launch = world.launch(ONE, &tree, None);
+    fs::write(tree.join("a.txt"), "unsaved\n").unwrap();
+    world.end(&launch);
+    world.world(&[]);
+    let status = world.status();
+    assert!(!status.contains('\u{1b}'), "{status:?}");
+    assert!(status.contains("x\\u{1b}[2J"), "{status}");
+}
+
 #[cfg(unix)]
 #[test]
 fn git_never_runs_in_a_repository_inside_a_worktree() {

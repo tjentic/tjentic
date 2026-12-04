@@ -90,9 +90,6 @@ struct Listed {
     stored: String,
     /// The path byte for byte, relative to the checkout.
     path: PathBuf,
-    /// For a submodule, what `git status` says of it: its state and the commit the index
-    /// records for it.
-    submodule: Option<String>,
 }
 
 /// Folders Git reads.
@@ -110,6 +107,8 @@ impl Path {
         let mut command = Command::new("git");
         command
             .arg("--no-optional-locks")
+            // A repository's `core.fsmonitor` never runs a command for TJ.
+            .args(["-c", "core.fsmonitor=false"])
             .arg("-C")
             .arg(self)
             .env("GIT_TERMINAL_PROMPT", "0");
@@ -254,6 +253,64 @@ impl Path {
         Ok(listing)
     }
 
+    /// The commit the `HEAD` of the repository in this folder names, read from its Git folder's
+    /// files as gitrepository-layout describes them, without running Git there: a loose ref,
+    /// in its own Git folder or the common one, or one `packed-refs` lists. `None` when it
+    /// names none, as before its first commit.
+    fn head_commit(&self) -> Option<String> {
+        let dot = self.join(".git");
+        let git_dir = if dot.is_dir() {
+            dot
+        } else {
+            let named = fs::read_to_string(&dot).ok()?;
+            self.join(named.trim().strip_prefix("gitdir:")?.trim())
+        };
+        let head = fs::read_to_string(git_dir.join("HEAD")).ok()?;
+        let Some(name) = head.trim().strip_prefix("ref:") else {
+            return Some(head.trim().to_owned());
+        };
+        let name = name.trim();
+        let common = fs::read_to_string(git_dir.join("commondir"))
+            .map_or_else(|_| git_dir.clone(), |c| git_dir.join(c.trim()));
+        let loose = [&git_dir, &common]
+            .into_iter()
+            .find_map(|dir| fs::read_to_string(dir.join(name)).ok())
+            .map(|oid| oid.trim().to_owned());
+        loose.or_else(|| {
+            fs::read_to_string(common.join("packed-refs"))
+                .ok()?
+                .lines()
+                .filter(|line| !line.starts_with(['#', '^']))
+                .find_map(|line| {
+                    let (oid, packed) = line.split_once(' ')?;
+                    (packed == name).then(|| oid.to_owned())
+                })
+        })
+    }
+
+    /// The gitlinks of the checkout in this folder: each path its index records as a commit,
+    /// a submodule or a repository staged inside it, with that commit.
+    fn gitlinks(&self, until: Until<'_>) -> Result<Vec<(Listed, String)>, CheckoutError> {
+        let printed = self.git_by(&["ls-files", "-s", "-z"], until)?.printed()?;
+        Ok(printed
+            .split(|&b| b == 0)
+            .filter_map(|entry| {
+                // `<mode> <object> <stage>\t<path>`, where a gitlink's mode is 160000.
+                let tab = entry.iter().position(|&b| b == b'\t')?;
+                let (fields, path) = (&entry[..tab], &entry[tab + 1..]);
+                let mut fields = fields.split(|&b| b == b' ');
+                (fields.next()? == b"160000")
+                    .then(|| {
+                        Some((
+                            path.listed(),
+                            String::from_utf8_lossy(fields.next()?).into_owned(),
+                        ))
+                    })
+                    .flatten()
+            })
+            .collect())
+    }
+
     /// The Git object name of `bytes`, hashed by Git in this checkout.
     fn hash_bytes(&self, bytes: Vec<u8>, until: Until<'_>) -> Result<String, CheckoutError> {
         let mut command = self.git_command();
@@ -369,11 +426,7 @@ impl [u8] {
         let path = PathBuf::from(std::ffi::OsStr::from_bytes(self));
         #[cfg(not(unix))]
         let path = PathBuf::from(String::from_utf8_lossy(self).into_owned());
-        Listed {
-            stored,
-            path,
-            submodule: None,
-        }
+        Listed { stored, path }
     }
 
     /// The paths `git status --porcelain=v2 -z` lists.
@@ -388,22 +441,8 @@ impl [u8] {
                 Some(b'?' | b'!') => 2,
                 _ => continue,
             };
-            let parts: Vec<&[u8]> = record.splitn(fields, |&b| b == b' ').collect();
-            if let Some(path) = parts.get(fields - 1) {
-                let mut listed = path.listed();
-                // An ordinary or renamed entry: `<kind> <XY> <sub> <modes> <hH> <hI> …`, where
-                // `<sub>` starts with `S` for a submodule.
-                if matches!(record.first(), Some(b'1' | b'2'))
-                    && let (Some(sub), Some(index)) = (parts.get(2), parts.get(7))
-                    && sub.first() == Some(&b'S')
-                {
-                    listed.submodule = Some(format!(
-                        "submodule:{}:{}",
-                        String::from_utf8_lossy(sub),
-                        String::from_utf8_lossy(index)
-                    ));
-                }
-                paths.push(listed);
+            if let Some(path) = record.splitn(fields, |&b| b == b' ').nth(fields - 1) {
+                paths.push(path.listed());
             }
             if record.first() == Some(&b'2') {
                 // A rename's original path follows as its own record.
@@ -723,7 +762,9 @@ impl Worktrees for Git {
                     "--porcelain=v2",
                     "-z",
                     "--untracked-files=all",
-                    "--ignore-submodules=none",
+                    // Git would run its own status in each gitlink, under that repository's
+                    // configuration, so TJ reads them itself.
+                    "--ignore-submodules=all",
                 ],
                 until,
             )?
@@ -764,20 +805,37 @@ impl Worktrees for Git {
                         .map_err(|e| CheckoutError::File(entry.clone(), e.into()))?;
                     format!("link:{}", target.to_string_lossy())
                 }
-                (None, Some(_)) => match &listed.submodule {
-                    // A submodule, by what `git status` says of it.
-                    Some(state) => state.clone(),
-                    // A repository inside it, by its files, read without running Git there.
-                    None if entry.join(".git").exists() => format!(
-                        "repository:{}",
-                        checkout.hash_bytes(entry.files_now(until)?, until)?
-                    ),
-                    None => "folder".to_owned(),
-                },
+                // A repository inside it, by its files, read without running Git there.
+                (None, Some(_)) if entry.join(".git").exists() => format!(
+                    "repository:{}",
+                    checkout.hash_bytes(entry.files_now(until)?, until)?
+                ),
+                (None, Some(_)) => "folder".to_owned(),
             };
             changes.push(Change {
                 path: listed.stored.clone(),
                 content,
+            });
+        }
+        // A gitlink whose repository is at another commit than the index records, a
+        // submodule or a repository staged inside it, by that commit and its files, so a
+        // commit or an edit there changes its key. Git never runs in it.
+        for (listed, recorded) in checkout.gitlinks(until)? {
+            let entry = checkout.join(&listed.path);
+            if paths.iter().any(|p| p.path == listed.path) || !entry.join(".git").exists() {
+                continue;
+            }
+            let head = entry.head_commit();
+            if head.as_deref() == Some(recorded.as_str()) {
+                continue;
+            }
+            changes.push(Change {
+                path: listed.stored,
+                content: format!(
+                    "gitlink:{}:{}",
+                    head.as_deref().unwrap_or("none"),
+                    checkout.hash_bytes(entry.files_now(until)?, until)?
+                ),
             });
         }
         let git_dir = read.folder.git_dir();
@@ -827,6 +885,7 @@ impl Worktrees for Git {
         // Bounded, so a stalled remote stops the look rather than holding it.
         let mut command = Command::new("git");
         command
+            .args(["-c", "core.fsmonitor=false"])
             .arg("-C")
             .arg(&repository.root)
             .env("GIT_TERMINAL_PROMPT", "0");
@@ -951,30 +1010,6 @@ impl Worktrees for Git {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_submodule_is_known_by_its_state_and_the_commit_its_index_records() {
-        let index = "b".repeat(40);
-        let printed = format!(
-            "1 .M SC.. 160000 160000 160000 {} {index} lib\01 .M N... 100644 100644 100644 {} {index} a.txt\0? new.txt\0",
-            "a".repeat(40),
-            "a".repeat(40),
-        );
-        let listed = printed.as_bytes().status_paths();
-        let shown: Vec<(&str, Option<&str>)> = listed
-            .iter()
-            .map(|l| (l.stored.as_str(), l.submodule.as_deref()))
-            .collect();
-        let state = format!("submodule:SC..:{index}");
-        assert_eq!(
-            shown,
-            [
-                ("lib", Some(state.as_str())),
-                ("a.txt", None),
-                ("new.txt", None)
-            ]
-        );
-    }
 
     #[test]
     fn a_path_goes_to_git_c_quoted() {

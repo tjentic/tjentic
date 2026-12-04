@@ -29,6 +29,7 @@ use tj_listener::{
         owner::{Host, Owner},
         wait::{Candidate, ItemName},
     },
+    escape::StrExt as _,
     github::Client,
     processes,
     sqlite::{Binding, Store},
@@ -43,7 +44,8 @@ const LOG_FILE: &str = "pr-listener.log";
 /// Say `message` on standard error and add it to TJ's log in `state`, dated `now`, for a problem
 /// that doesn't stop the command.
 fn log(state: &Path, now: DateTime<Utc>, message: &str) {
-    let line = format!("{} {message}", now.to_rfc3339());
+    // A message may quote a path or another program's error.
+    let line = format!("{} {}", now.to_rfc3339(), message.for_terminal());
     eprintln!("{line}");
     let logged = OpenOptions::new()
         .create(true)

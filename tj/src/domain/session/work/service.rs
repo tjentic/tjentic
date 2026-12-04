@@ -25,7 +25,10 @@ use crate::domain::{
         self, Oid, PullRef,
         ports::{Answer, Hosted, Observed, Pulls, PullsError, Question},
     },
-    session::{Handle, Launch, Session, SystemBoot, ports::Processes},
+    session::{
+        Handle, Launch, LaunchState, Session, SystemBoot,
+        ports::{ProcessTableError, Processes},
+    },
     tracker::Reference,
 };
 
@@ -156,6 +159,17 @@ pub enum DeclareError {
     /// No session has this handle.
     #[error("session {0} is not recorded")]
     NotRecorded(Handle),
+    /// No session was named, and no TJ launch with a session runs this command.
+    #[error(
+        "this runs in no TJ session, so name the session to finish: `tj finish <host:session-id>`"
+    )]
+    Outside,
+    /// The process table couldn't be read to find the session this command runs in.
+    #[error("cannot read the process table to find the session this runs in")]
+    Processes(#[source] ProcessTableError),
+    /// It is a subagent's session, whose work is its main session's.
+    #[error("{0} is a subagent of {1}: finish {1}")]
+    Subagent(Handle, Handle),
     /// Its work can't be finished.
     #[error(transparent)]
     Finish(#[from] FinishError),
@@ -192,6 +206,10 @@ pub enum SnapshotError {
     /// TJ doesn't follow it, so nothing of it is recorded.
     #[error("the worktree TJ read at {} moved here, so TJ doesn't read it", .0.display())]
     Moved(PathBuf),
+    /// Another launch in the checkout runs with no session yet, so nothing of it is recorded
+    /// until that launch binds.
+    #[error("a launch in {} hasn't bound its session yet, so TJ doesn't read it", .0.display())]
+    Unbound(PathBuf),
     /// What the snapshot was read from changed before it could be recorded. The next snapshot
     /// or look reads the checkout again.
     #[error("cannot record what the snapshot read")]
@@ -204,6 +222,39 @@ const DECLARE_ATTEMPTS: usize = 3;
 /// How long Git has to read one checkout, after which it is stopped and the checkout is unknown
 /// for the sessions that were in it.
 const READING_TIME: Duration = Duration::from_secs(10);
+
+/// The session the process `pid` runs in: that of the latest running launch, with a session,
+/// whose launcher is `pid` or one of its ancestors, as `tj finish` with no session finishes.
+pub fn running_in(
+    store: &mut impl Store,
+    processes: &impl Processes,
+    pid: u32,
+) -> Result<Handle, DeclareError> {
+    let launches = store.records().map_err(DeclareError::Records)?.launches;
+    let mut seen = HashSet::new();
+    let mut at = Some(pid);
+    while let Some(pid) = at.filter(|pid| seen.insert(*pid)) {
+        let mut here = Vec::new();
+        for launch in launches
+            .iter()
+            .filter(|l| l.wrapper().pid() == pid && !matches!(l.state(), LaunchState::Ended { .. }))
+        {
+            if launch
+                .wrapper()
+                .is_running(processes)
+                .map_err(DeclareError::Processes)?
+                && let Some(session) = launch.session()
+            {
+                here.push((launch.created_at(), session));
+            }
+        }
+        if let Some((_, session)) = here.into_iter().max_by_key(|(at, _)| *at) {
+            return Ok(session);
+        }
+        at = processes.parent(pid).map_err(DeclareError::Processes)?;
+    }
+    Err(DeclareError::Outside)
+}
 
 /// Record `session`'s work finished, declared by you: unchecked, because you decide yours.
 pub fn declare(
@@ -220,6 +271,10 @@ pub fn declare(
             .session(session)
             .map_err(|e| DeclareError::Session(session, e))?
             .ok_or(DeclareError::NotRecorded(session))?;
+        let main = Lineage::of(&records.sessions).main(session);
+        if main != session {
+            return Err(DeclareError::Subagent(session, main));
+        }
         let everyone: Vec<&Session> = records.sessions.iter().collect();
         let crew = found.crew(&everyone);
         let read = Basis::of(&found, &crew, &launches);
@@ -297,7 +352,11 @@ pub fn opening(
         }
     }
     records.launches.push(opened);
-    let (mut reading, inspection) = Reader::new(git, processes)
+    let reader = Reader::new(git, processes);
+    if reader.unbound(&records, &checkout, Some(launch.id())) {
+        return Err(SnapshotError::Unbound(checkout.root));
+    }
+    let (mut reading, inspection) = reader
         .prepare(
             &records,
             &records.first_launches(),
@@ -342,6 +401,7 @@ pub fn snapshot(
         Ok(inspection) => Ok(inspection.unrecorded),
         Err(Unread::Git(_, error)) => Err(SnapshotError::Changes(error)),
         Err(Unread::Moved(from, _)) => Err(SnapshotError::Moved(from)),
+        Err(Unread::Unbound(path)) => Err(SnapshotError::Unbound(path)),
         Err(_) => Err(SnapshotError::Stale(StaleReading)),
     }
 }
@@ -417,6 +477,10 @@ enum Unread {
     /// look reads it again.
     #[error("launches came to or left {} while the look read it", .0.display())]
     Changed(PathBuf),
+    /// A launch there runs with no session yet, as a new Codex session's does until it binds,
+    /// so whose its work is can't be told. The first look after it binds reads it.
+    #[error("a launch in {} hasn't bound its session yet", .0.display())]
+    Unbound(PathBuf),
 }
 
 /// A checkout the look has no reading of.
@@ -985,6 +1049,9 @@ impl<'a, G: Worktrees, P: Processes> Reader<'a, G, P> {
         if let Some(recorded) = records.moved(&checkout) {
             return Ok(Err(Unread::Moved(recorded.path().to_path_buf(), path)));
         }
+        if self.unbound(records, &checkout, None) {
+            return Ok(Err(Unread::Unbound(path)));
+        }
         let (reading, inspection) = match self.prepare(records, first, None, checkout, now) {
             Ok(prepared) => prepared,
             Err(error) => return Ok(Err(Unread::Git(path, error))),
@@ -997,6 +1064,32 @@ impl<'a, G: Worktrees, P: Processes> Reader<'a, G, P> {
 
     /// What reading `checkout` finds new, to record, and how this look read it. The launch
     /// `opening`, if any, is there but hasn't started its client.
+    /// Whether a launch in `checkout` other than `opening`, one that started its client, runs,
+    /// or may, with no session yet: whose work is there can't be told until it binds, so
+    /// nothing of the checkout is recorded.
+    fn unbound(
+        &self,
+        records: &Records,
+        checkout: &Checkout,
+        opening: Option<TypedUuid<Launch>>,
+    ) -> bool {
+        let lineage = Lineage::of(&records.sessions);
+        records
+            .launches
+            .iter()
+            .filter(|l| {
+                l.was_in(&checkout.root, &checkout.folder)
+                    && Some(l.id()) != opening
+                    && lineage.credits(l).is_none()
+            })
+            .any(|l| {
+                !matches!(
+                    l.stay(&records.launches, self.processes, self.boot),
+                    Stay::Until(_)
+                )
+            })
+    }
+
     fn prepare(
         &self,
         records: &Records,

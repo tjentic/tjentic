@@ -23,12 +23,13 @@ use tj_listener::{
     domain::session::{
         Handle, Session,
         work::{
-            FinishError, Left, Link, Outcome, Pull, State, Summary,
+            FinishError, Left, Lineage, Link, Outcome, Pull, State, Summary,
             ports::Store as _,
-            service::{DeclareError, Look, LookError, Report, Waiting, declare},
+            service::{DeclareError, Look, LookError, Report, Waiting, declare, running_in},
         },
     },
     domain::tracker::Reference,
+    escape::StrExt as _,
     github::pulls::Forge,
     processes::Table,
     sqlite::Store,
@@ -38,8 +39,8 @@ use tj_listener::{
 /// Record a session's work finished, declared by you.
 #[derive(Args)]
 pub(crate) struct Finish {
-    /// The session, as `host:session-id`.
-    session: String,
+    /// The session, as `host:session-id`: by default, the one this runs in.
+    session: Option<String>,
     /// One line saying what was done.
     #[arg(long)]
     summary: Option<String>,
@@ -85,12 +86,22 @@ impl Adapters {
 
 impl Finish {
     pub(crate) fn run(&self, state: &Path, now: DateTime<Utc>) -> Result<()> {
-        let handle = Handle::parse(&self.session)?;
         let summary = self.summary.as_deref().map(Summary::parse).transpose()?;
         let mut store = Store::open(state, &Table)?;
+        // With none named, the session whose TJ launcher this runs under, as `! tj finish`
+        // in its tab does.
+        let handle = match &self.session {
+            Some(session) => Handle::parse(session)?,
+            None => running_in(&mut store, &Table, std::process::id())?,
+        };
         let session = store
             .session(handle)?
             .with_context(|| format!("session {handle} is not recorded"))?;
+        // A subagent's work is its main session's: nothing is looked at or written for it.
+        let main = Lineage::of(&store.records()?.sessions).main(handle);
+        if main != handle {
+            bail!(DeclareError::Subagent(handle, main));
+        }
         let finished_before = matches!(session.work(), State::Finished { .. });
         // Record what is new in its checkouts first, so its commits are its own before it
         // finishes. A look that can't run doesn't stop your declaration; a stop does.
@@ -116,9 +127,13 @@ impl Finish {
                 if let State::Finished { outcome, .. } = found.work() {
                     let shown = Shown(report.as_ref().and_then(|r| r.repository.as_ref()));
                     println!(
-                        "Finished {}: {}",
-                        found.id(),
-                        shown.outcome(outcome, found.pulls())
+                        "{}",
+                        format!(
+                            "Finished {}: {}",
+                            found.id(),
+                            shown.outcome(outcome, found.pulls())
+                        )
+                        .for_terminal()
                     );
                 }
                 if self.summary.is_some() {
@@ -138,7 +153,7 @@ impl Finish {
         if !items.is_empty() {
             println!("Open items whose sessions have all finished");
             for item in items {
-                println!("  {item}");
+                println!("{}", format!("  {item}").for_terminal());
             }
         }
         Ok(())
@@ -169,8 +184,12 @@ fn look_first(
             .map(|tree| tree.folder().common_dir().to_path_buf());
         let Some(common_dir) = common_dir else {
             eprintln!(
-                "No look ran first: {} is gone and TJ never read a checkout there.",
-                folder.display()
+                "{}",
+                format!(
+                    "No look ran first: {} is gone and TJ never read a checkout there.",
+                    folder.display()
+                )
+                .for_terminal()
             );
             return Ok(None);
         };
@@ -182,16 +201,24 @@ fn look_first(
     }) = &looked
     {
         eprintln!(
-            "Couldn't ask GitHub first, so the look finished nothing: {}",
-            reason.to_string_full()
+            "{}",
+            format!(
+                "Couldn't ask GitHub first, so the look finished nothing: {}",
+                reason.to_string_full()
+            )
+            .for_terminal()
         );
     }
     Ok(looked
         .inspect_err(|error| {
             eprintln!(
-                "No look ran first at {}: {}",
-                folder.display(),
-                error.to_string_full()
+                "{}",
+                format!(
+                    "No look ran first at {}: {}",
+                    folder.display(),
+                    error.to_string_full()
+                )
+                .for_terminal()
             );
         })
         .ok())
@@ -204,7 +231,8 @@ pub(crate) fn status(state: &Path, folder: &Path, now: DateTime<Utc>) -> Result<
     let adapters = Adapters::stoppable()?;
     let report = adapters.look().run(&mut store, folder, None, now)?;
     log_unrecorded(state, now, &report.unrecorded);
-    print!("{}", report.render());
+    // Paths, Git's errors and GitHub's reasons are quoted in it: none may drive the terminal.
+    print!("{}", report.render().for_terminal());
     Ok(())
 }
 

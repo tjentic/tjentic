@@ -101,12 +101,15 @@ A tab is closed when you quit the client or closed its tab, and **stopped while 
 
 ## See which sessions' work is finished
 
-TJ records whether each session's work is finished, apart from whether its tab is open. To see which sessions of the current folder's repository have finished, and what is left of the others, run `status`. To declare a session's work finished yourself, run `finish` with its handle and, optionally, a summary.
+TJ records whether each session's work is finished, apart from whether its tab is open. To see which sessions of the current folder's repository have finished, and what is left of the others, run `status`. To declare a session's work finished yourself, run `finish` in its tab, as `! tj finish` in Claude Code, or from anywhere with its handle, and optionally a summary.
 
 ```sh
 tj status
-tj finish claude:SESSION_UUID --summary "Answered the question; nothing to change"
+tj finish --summary "Answered the question; nothing to change"
+tj finish claude:SESSION_UUID
 ```
+
+With no handle, `finish` finishes the session whose TJ launcher it runs under: the latest running launch with a session whose recorded launcher process is one of its ancestors. Outside a TJ launch it refuses and asks for a handle. On a subagent's session it refuses and names its main session.
 
 `tj` hands both to `tj-listener status` and `tj-listener finish` with your TJ state.
 

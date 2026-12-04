@@ -68,6 +68,21 @@ impl Processes for Table {
         }
     }
 
+    fn parent(&self, pid: u32) -> Result<Option<u32>, ProcessTableError> {
+        let mut system = System::new().map_err(|e| ProcessTableError(Box::new(e)))?;
+        let pid = Pid::from_u32(pid);
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[pid]),
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        Ok(system
+            .process(pid)
+            .filter(|process| !process.has_exited())
+            .and_then(sysinfo::Process::parent)
+            .map(Pid::as_u32))
+    }
+
     #[cfg(target_os = "linux")]
     fn boot(&self, pid: u32) -> Result<Option<Boot>, ProcessTableError> {
         linux::boot(pid)

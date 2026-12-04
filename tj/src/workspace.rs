@@ -31,6 +31,7 @@ pub enum DiscoverError {
 
 fn git(directory: &Path, args: &[&str]) -> Result<Option<Vec<u8>>, io::Error> {
     let output = Command::new("git")
+        .args(["-c", "core.fsmonitor=false"])
         .arg("-C")
         .arg(directory)
         .args(args)

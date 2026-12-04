@@ -309,7 +309,7 @@ pub trait PathExt: sealed::Sealed {
 impl PathExt for Path {
     fn checked_out_branch(&self) -> Result<Option<String>, GitError> {
         let mut git = Command::new("git");
-        git.arg("-C").arg(self);
+        git.args(["-c", "core.fsmonitor=false"]).arg("-C").arg(self);
         let Some(printed) = Answer::ask(git, &["symbolic-ref", "--quiet", "HEAD"])?.found()? else {
             return Ok(None);
         };
@@ -327,7 +327,9 @@ fn rev_parse(
     stop: Option<&AtomicBool>,
 ) -> Result<String, GitError> {
     let mut git = Command::new("git");
-    git.arg("-C").arg(directory);
+    git.args(["-c", "core.fsmonitor=false"])
+        .arg("-C")
+        .arg(directory);
     let arguments = ["rev-parse", option];
     match stop {
         Some(stop) => Answer::ask_until(git, &arguments, LOCAL_TIMEOUT, stop),
@@ -564,6 +566,7 @@ impl Worktree {
     fn git(&self, arguments: &[&str]) -> Result<Answer, GitError> {
         let mut git = Command::new("git");
         git.arg("--no-replace-objects")
+            .args(["-c", "core.fsmonitor=false"])
             .arg("-C")
             .arg(&self.root)
             .env("GIT_NO_LAZY_FETCH", "1")

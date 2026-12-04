@@ -89,3 +89,15 @@ def test_installed_status_and_finish_reach_the_listener_with_tjs_state(
     )
     assert finish.returncode == 1
     assert f"session {session} is not recorded" in finish.stderr
+
+    # With none named, outside a TJ launch, it refuses.
+    outside = subprocess.run(
+        [tj, "finish"],
+        cwd=repository,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert outside.returncode == 1
+    assert "this runs in no TJ session" in outside.stderr

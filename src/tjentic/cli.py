@@ -109,7 +109,9 @@ def work(args: argparse.Namespace, state: Path, environment: Mapping[str, str]) 
     """Hand `tj status` or `tj finish` to the listener, which looks at this folder."""
     native = [str(listener_path()), "--state", str(state), args.command]
     if args.command == "finish":
-        native.append(args.session)
+        # With none named, the listener finds the session whose TJ launcher runs this.
+        if args.session is not None:
+            native.append(args.session)
         if args.summary is not None:
             # One argument, so a summary starting with `-` isn't read as an option.
             native.append(f"--summary={args.summary}")
@@ -266,7 +268,12 @@ def main(
     finish = commands.add_parser(
         "finish", help="declare a session's work finished, after a look"
     )
-    finish.add_argument("session", metavar="HOST:SESSION_ID")
+    finish.add_argument(
+        "session",
+        metavar="HOST:SESSION_ID",
+        nargs="?",
+        help="the session to finish (default: the one this runs in)",
+    )
     finish.add_argument("--summary", help="one line saying what was done")
     tracked = commands.add_parser(
         "item",

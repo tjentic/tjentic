@@ -271,7 +271,7 @@ PR #143 also shipped code no caller needs, against personal's proportionate-impl
 | Gap left | Closes in |
 | --- | --- |
 | A tab TJ doesn't open (`tj claude`, `tj codex`) has no TJ title, so its client names the session itself, such as the folder name with a suffix, which the user can't find among Kitty's tabs | [#310](https://github.com/tjentic/tjentic/issues/310), which stays open: how TJ titles such a tab is not yet designed |
-| Only a GitHub item's tab leads with its number; an Azure Boards item's is the caller's words alone | [#310](https://github.com/tjentic/tjentic/issues/310) |
+| Only a GitHub item's tab leads with `repo#N`; another name shaped like a reference, such as `AB#123`, leads as typed, and an Azure Boards item named by its bare ID or URL has no number | [#310](https://github.com/tjentic/tjentic/issues/310) |
 | An item's first title can't be changed, even after its offer is cancelled | [#310](https://github.com/tjentic/tjentic/issues/310) |
 | TJ can't focus a session's tab when an agent needs the user there | [#310](https://github.com/tjentic/tjentic/issues/310) |
 | A tab an older build opened recorded no title, so resuming its session names nothing | Nothing; it passes as those sessions end |

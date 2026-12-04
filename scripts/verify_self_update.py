@@ -80,6 +80,8 @@ def scratch_environment(root: Path, inherited: Mapping[str, str]) -> dict[str, s
         "CODEX_HOME": "codex",
         "UV_TOOL_DIR": "tools",
         "UV_TOOL_BIN_DIR": "bin",
+        # The runtime's socket, so it stays in the scratch folder too.
+        "XDG_RUNTIME_DIR": "run",
     }
     environment = {name: str(root / folder) for name, folder in folders.items()}
     for folder in environment.values():

@@ -279,11 +279,18 @@ impl Service {
         // One poller polls a state folder's waits: a leaving runtime's poller finishes its round
         // under this lock while the next runtime's waits for it. A `serve` from a build before
         // the runtime took the same lock, so the poller waits for one of those to end too.
+        let mut waiting = false;
         let polling = loop {
             let lock = self.lock_file("pr-listener.lock")?;
             match lock.try_lock() {
                 Ok(()) => break lock,
                 Err(TryLockError::WouldBlock) => {
+                    if !waiting {
+                        waiting = true;
+                        eprintln!(
+                            "another process holds pr-listener.lock, so waits are polled once it ends"
+                        );
+                    }
                     match signals.recv_timeout(Duration::from_secs(1)) {
                         Ok(Signal::Poll) | Err(mpsc::RecvTimeoutError::Timeout) => {}
                         Ok(Signal::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => {

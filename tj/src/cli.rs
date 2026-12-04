@@ -279,7 +279,7 @@ impl Service {
         // One poller polls a state folder's waits: a leaving runtime's poller finishes its round
         // under this lock while the next runtime's waits for it. A `serve` from a build before
         // the runtime took the same lock, so the poller waits for one of those to end too.
-        let _legacy = loop {
+        let polling = loop {
             let lock = self.lock_file("pr-listener.lock")?;
             match lock.try_lock() {
                 Ok(()) => break lock,
@@ -344,6 +344,10 @@ impl Service {
                         }
                     }
                     Ok(Signal::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        // A delivery can wait on a Codex session without end, so the next
+                        // runtime's poller starts now; each notice's claim keeps it from sending
+                        // one this poller is still sending.
+                        drop(polling);
                         for (_, worker) in sending.drain() {
                             if worker.join().is_err() {
                                 eprintln!("a delivery to a native session panicked");

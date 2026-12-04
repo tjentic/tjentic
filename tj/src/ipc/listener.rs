@@ -28,6 +28,7 @@ use crate::domain::{
 pub struct Listener {
     // Declared first so it drops first: the socket file goes while the lock is still held.
     socket: Socket,
+    #[cfg(unix)]
     path: SocketPath,
     lock: File,
     #[cfg(unix)]
@@ -103,6 +104,7 @@ impl Listener {
         }
         Ok(Self {
             socket,
+            #[cfg(unix)]
             path: endpoint.socket().clone(),
             lock,
             #[cfg(unix)]

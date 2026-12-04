@@ -214,14 +214,22 @@ impl Endpoint {
             return None;
         }
         let recorded = SocketPath::new(PathBuf::from(text)).ok()?;
-        (recorded != self.socket && self.trusts(&recorded)).then_some(recorded)
+        // Its name carries the state folder's key, so a lock file copied from another state
+        // folder, which names that folder's runtime, is ignored.
+        let same_key = recorded.as_path().file_name() == self.socket.as_path().file_name();
+        // Named pipes have no folder to check; a session checks who runs whatever answers.
+        #[cfg(unix)]
+        let private = self.in_private_folder(&recorded);
+        #[cfg(windows)]
+        let private = true;
+        (recorded != self.socket && same_key && private).then_some(recorded)
     }
 
     /// Whether a recorded socket is in a runtime folder that passes the check this endpoint's
     /// own folder passed: a folder in the temporary folder can be removed and remade by someone
     /// else after the runtime that recorded it has gone.
     #[cfg(unix)]
-    fn trusts(&self, socket: &SocketPath) -> bool {
+    fn in_private_folder(&self, socket: &SocketPath) -> bool {
         use std::os::unix::fs::MetadataExt;
 
         socket.as_path().parent().is_some_and(|folder| {
@@ -229,13 +237,6 @@ impl Endpoint {
                 found.is_dir() && Self::check(folder, found.uid(), found.mode(), self.user).is_ok()
             })
         })
-    }
-
-    /// Named pipes have no folder to check, so any recorded pipe is tried: a session checks
-    /// who runs whatever answers, as it does on its own pipe.
-    #[cfg(windows)]
-    fn trusts(&self, _socket: &SocketPath) -> bool {
-        true
     }
 
     /// Whether `peer`, the process at the other end of a socket, runs as this endpoint's user:
@@ -375,7 +376,8 @@ mod tests {
             std::fs::create_dir(folder).unwrap();
         }
         let endpoint = Endpoint::locate(Some(&own), root.path(), user, &state).unwrap();
-        let recorded = other.join("tjentic").join("runtime-0.sock");
+        let name = endpoint.socket().as_path().file_name().unwrap();
+        let recorded = other.join("tjentic").join(name);
         std::fs::create_dir(recorded.parent().unwrap()).unwrap();
         std::fs::write(endpoint.lock(), recorded.to_str().unwrap()).unwrap();
 
@@ -384,6 +386,30 @@ mod tests {
         assert_eq!(endpoint.recorded(), None);
         std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(endpoint.recorded().unwrap().as_path(), recorded);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_recorded_socket_of_another_state_folder_is_ignored() {
+        use std::os::unix::fs::MetadataExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let user = std::fs::metadata(root.path()).unwrap().uid();
+        let (state, copied) = (root.path().join("state"), root.path().join("copied"));
+        let own = root.path().join("own");
+        for folder in [&state, &copied, &own] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        let original = Endpoint::locate(Some(&own), root.path(), user, &state).unwrap();
+        let scratch = Endpoint::locate(None, root.path(), user, &copied).unwrap();
+        // A state folder copied while its runtime ran carries that runtime's record.
+        std::fs::write(
+            scratch.lock(),
+            original.socket().as_path().to_str().unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(scratch.recorded(), None);
     }
 
     #[cfg(unix)]
@@ -431,7 +457,9 @@ mod tests {
         let deep = root.path().join("d".repeat(LIMIT));
         std::fs::create_dir(&deep).unwrap();
 
-        let refused = Endpoint::locate(Some(&deep), root.path(), 1000, Path::new("/state"));
+        let user = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(root.path()).unwrap());
+
+        let refused = Endpoint::locate(Some(&deep), root.path(), user, Path::new("/state"));
 
         assert!(matches!(refused, Err(LocateError::PathTooLong(_))));
         assert!(!deep.join("tjentic").exists());

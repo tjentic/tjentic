@@ -53,7 +53,7 @@ A tab is the terminal that shows a session. Ownership follows the tab's main thr
 
 The rules:
 
-- **One item per session, in its life** ([O18](#3-decisions)). A session binds once. A session whose item has closed binds no other, so new work after a merge goes to a tab of its own, as Tommy's test for separate work says.
+- **One item per session, in its life** ([O18](#3-decisions)). A session binds once. A session whose item has closed binds no other, so new work after a merge goes to a tab of its own, as Tommy's test for separate work says. A session whose binding moved with its tab to a new thread still counts it, so resumed in another tab it binds nothing new.
   - The Rust binding call checks this in its own transaction, counting the session's live and closed items. An item the session has offered, and not yet seen accepted, doesn't count. SQLite runs one writer at a time, so the check needs no index.
   - Until step 8 the Python handoff gives a new task's item to its sender while the offer is open, and Python's `tj workflow run`, `tj workflow start --thread` and `tj handoff --to` bind with no check. The plan records the gap. From step 8 those routes are gone, so the check holds for every caller. A session they left with two live items keeps both and binds no third, which is why there is no unique index: it would reject that session at the cutover.
 - **Bound at the first of:**
@@ -73,6 +73,7 @@ The rules:
   - Why: without this, a tab that files its own item, as this design's tab filed #265, would make its own work separate.
 - **Ownership ends at closeout or release.**
   - A merged pull request's closeout closes the item, as today. The session still counts it as its one item.
+  - Other tabs' gates and bindings read only live items. When a pull request closes an item by mistake and its issue is reopened, a new tab binds a new item for that issue, and the closed row blocks neither.
   - Release sets the owner to none, clears a reference an untracked item took and ends the item's wait on that issue, so a wrong reference can be undone without its pull request later closing the item. The store's `pr_owner_changed` trigger ✔ parks the item's waits until a tab binds it.
   - Only a person releases, and TJ releases only once it can tell a person from an agent: the answer to how `tj approve` knows its caller is a person ([O7](#3-decisions)). The plan records the gap until then.
 
@@ -108,12 +109,12 @@ A pull-request wait or merge is refused on evidence that the pull request is oth
 - Each refusal applies to the tabs its row names.
 - A refusal names the route of every row that matches, since each is its own reason and clearing one leaves the others. Each route it names works when run, by that tab or, where the route is Tommy's, by him.
 - The rows apply to the item a call would bind and to every issue it would attach.
-- Until a tab has `message_tab`, a refusal that would name it names the owning tab and its item instead, as `tj status` shows them: Claude's screen sends from step 7, and tabs the Python `tj` opens from step 8.
+- Until a tab has `message_tab`, or the owning tab can receive one, a refusal that would name it names the owning tab and its item instead, as `tj status` shows them. Claude's screen sends from step 7, and tabs the Python `tj` opens send and receive from step 8.
 - An allowed wait or merge from an untracked tab gives ITEM the issue's reference ([O17](#3-decisions)), as the second table says.
 
 | Evidence | Refused for | The refusal names | Why |
 | --- | --- | --- | --- |
-| The pull request closes, or the wait names, an issue whose item another tab owns | Every tab | `message_tab` | That item's work is its own tab's ([requirement 1](requirements.md#3-requirements)) |
+| The pull request closes, or the wait names, an issue whose live item another tab owns | Every tab | `message_tab` | That item's work is its own tab's ([requirement 1](requirements.md#3-requirements)) |
 | It closes, or the wait names, an issue whose item an open handoff offers to another tab | Every tab | The open offer, which `tj status` shows with its recipient | The offer gives the item to its recipient ([2.1](#21-ownership)) |
 | It closes, or the wait names, an issue this tab filed as separate | Every tab | `tj handoff REFERENCE` | Filing it as separate said it isn't this tab's work, and doing it here is the #260 failure |
 | It closes, or the wait names, an issue another tab filed as separate | A tab whose item is untracked | `tj handoff REFERENCE` | Taking its reference would fold separate work into ITEM. A tab that owns nothing may take it, as a tab of its own. |
@@ -148,13 +149,13 @@ Every gate applies to tabs the Rust core starts, in the steps [delivery](#7-deli
 **A Codex main thread**, from step 3 ([O3](#3-decisions)):
 - Writes go to ITEM's worktree, or to the launch worktree while the tab owns nothing, and to what the work needs: the worktree's Git directories, the temporary folders and the toolchain caches. A commit, a build from a cold cache and a test run work without asking. The repository's other worktrees hold other items, so they aren't writable.
 - A write elsewhere fails, or asks as the person's own approval settings say. TJ keeps those settings, as on Tommy's Claude tab ([O15](#3-decisions)). Under his `never` the write fails, and a one-off, such as an edit to his own `~/AGENTS.md`, is his to make. That failure is the separate-work test TJ can observe.
-- Nothing the thread runs can loosen these settings: it can't write the client's own settings or reach TJ's sockets.
+- Nothing the thread runs can loosen these settings: it can't write the client's own settings or reach TJ's sockets. A command it starts through TJ's `process` tool runs under the same sandbox and command rules.
 - Network access stays on, so pushing, `gh` and `tj handoff` work. Separate work is handed off from this thread, and pushing is the item's own work.
 - Claude's own screen gets this confinement from step 9.
 
 **A subagent**, started by `delegate` on Codex in step 5 and on Claude in step 7:
-- It runs in ITEM's worktree and may read anywhere. It writes as a main thread does, to ITEM's worktree and what its work needs, never to TJ's state. A write outside fails, or waits for a person as the core's [permission prompts](../core.md#38-permission-prompts-in-subagents) say. TJ never answers it. The person refuses separate work there and hands it off. On Claude, TJ's subagents start in `acceptEdits` with Claude's sandbox confining their writes ([O10](#3-decisions)).
-- It gets no tool or command that creates separate work or reaches another tab: none that files a tracker item, opens a pull request, registers or merges a pull-request wait, delegates, hands off, starts a session or messages another tab. Each is withheld alone and inside a compound command.
+- It runs in ITEM's worktree and may read anywhere. It writes as a main thread does, to ITEM's worktree and what its work needs, never to TJ's state. A write outside fails, or waits for a person as the core's [permission prompts](../core.md#38-permission-prompts-in-subagents) say. TJ never answers it. The person refuses separate work there and hands it off. On Claude, TJ's subagents start in `acceptEdits` with Claude's sandbox confining their writes ([O10](#3-decisions)). Where that sandbox isn't running, TJ leaves out the `Bash` allow rule, so every command waits for a person.
+- It gets no tool or command that creates separate work or reaches another tab: none that files a tracker item, opens a pull request, registers or merges a pull-request wait, delegates, hands off, starts a session or messages another tab. Each is withheld alone, inside a compound command and through TJ's `process` tool.
 - Its `report` returns the problem to its parent in its result, rather than offering an issue.
 - Every delegate result, `list_agents` row, `tj status` row and `tj open` title reads "part of ITEM", beside the lane.
 
@@ -244,7 +245,7 @@ There is no O16: where an agent learns its lane without standards is an open que
 | A tab does separate work without a new item, or with one filed by `gh issue create` or `tj item create` | TJ can't see it. A tracked tab's wait and merge for that work are refused once it has an issue. An untracked tab's wait or merge gives ITEM that issue's reference (O17). Only `create_item`'s `"separate"` makes it refused there. The receipts and `tj status` show it. |
 | A tab that owns nothing, or an untracked one, takes another tab's unlinked work by a wait or merge. A wait needs only the pull request's head checked out in the tab's own worktree, and a merge needs nothing. | No evidence refuses it while the other tab's worktree is shared or no longer has the branch checked out. `tj status` shows each reference with its tab, and the other tab's later wait or merge is refused, naming the holder. Release (O7) undoes it. The plan records the gap until #179 lets the branch be required. |
 | A pull request that closes nothing, from a branch that no single item's worktree has checked out, can be merged by any tab | TJ has no evidence whose it is. Each item getting its own worktree ([#179](https://github.com/tjentic/tjentic/issues/179)) narrows it, and the plan records the gap. |
-| An early pull request closes the item by mistake, and the rest of the work can't continue in the tab (O18) | The refusal of a second binding names a new tab, and the closed item's record shows what merged |
+| An early pull request closes the item by mistake, and the rest of the work can't continue in the tab (O18) | The refusal of a second binding names a new tab. Its wait for the reopened issue binds a new item, which the closed row doesn't block ([2.1](#21-ownership)). |
 | `gh api` gets past a rule on `gh` commands | The same gap as merging, which the plan already records |
 | Reference matching misses a prose mention such as "issue 150" | Unchanged from #173, recorded in the plan |
 
@@ -345,6 +346,7 @@ Accepted 4 Dec 2026.
 | 4 Dec 2026 | Tommy accepted O7, O10, O11, O13, O14 and O18. A tab binds once in its life. |
 | 4 Dec 2026 | Cut to the rules, at Tommy's request. Each later step's mechanism, evidence and cases moved to that step's section of the core design, and the Rust checklist answers to its checklist. TJ's L4 review at `0c64d59` found six blocking defects, which became cases there or plan gaps: a refusal's route that works, a declined offer of a separate item, ownership through step 8's schema change, the full list of withheld commands, compound commands at step 5, and Git hooks and config in the sandbox. |
 | 4 Dec 2026 | The binding's check, which counts closed items, holds for every caller from step 8, and step 8 adds no unique index, which would reject a session the Python routes left with two live items. Until step 8, a refusal for an item row the Python handoff can't offer names a step for Tommy: a tab in that row's worktree, whose wait binds it. |
+| 4 Dec 2026 | From TJ's last review: a session whose binding moved to a new thread still counts it; other tabs' gates read only live items, so a reopened issue gets a new item; commands through TJ's `process` tool get the caller's sandbox and withheld commands; and a Claude subagent gets no `Bash` allow rule where Claude's sandbox isn't running. |
 | 4 Dec 2026 | Tommy rejected O15's override: TJ's threads keep the person's own approval settings, and the main thread's sandbox makes a write outside its roots fail under his `never`. He accepted the requirements and design. |
 </details>
 

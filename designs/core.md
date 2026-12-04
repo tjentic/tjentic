@@ -117,7 +117,7 @@ flowchart TB
 | # | What moves |
 | --- | --- |
 | 1 | You start the session with `tj claude` and type in Claude Code's own screen, which shows your main conversation for now ([how Claude is shown](#42-how-claudes-conversation-is-shown)). |
-| 2 | TJ can set the screen up only when it starts. Afterwards only notices reach it, through TJ's monitor plugin. |
+| 2 | TJ can set the screen up only when it starts. Afterwards only notices, and from 4 Dec 2026 one-line tab messages, reach it, through TJ's monitor plugin. |
 | 3 | The Claude driver controls a headless Claude Code for each subagent with stream-json control messages ([Claude driver](#33-claude-driver)). Your main conversation moves to headless too once TJ's own view is ready. |
 | 4 | The screen calls TJ's tools through `tj mcp`, which forwards each call to the session. |
 | 5 | The driver hands the harness every tool call and turn event, and the harness tells the driver to reload, deliver a message or start a subagent. |
@@ -194,7 +194,7 @@ The design follows the decision ([lanes and delegation](#35-lanes-and-delegation
 <details>
 <summary>D4. Is the <code>tj watch</code> monitor an allowed exception?</summary>
 
-**Decided (Tommy, 30 November 2026): allowed, for notices only, until TJ's driver delivers them.** TJ's pull-request watcher may notify a Claude session through the client's own monitor feature. It never carries standards or instructions. It goes in step 9, when TJ's view replaces Claude's screen. The principle against reaching into a client has this one exception, and the vision names it. On 4 Dec 2026 Tommy widened it to one-line messages between tabs, whose text is an agent's ([O13](item-ownership/design.md#3-decisions)). The options as they were weighed:
+**Decided (Tommy, 30 November 2026): allowed, for notices only, until TJ's driver delivers them.** TJ's pull-request watcher may notify a Claude session through the client's own monitor feature. It never carries standards or instructions of TJ's: a tab message is one line another tab wrote, shown with its sender. It goes in step 9, when TJ's view replaces Claude's screen. The principle against reaching into a client has this one exception, and the vision names it. On 4 Dec 2026 Tommy widened it to one-line messages between tabs, whose text is an agent's ([O13](item-ownership/design.md#3-decisions)). The options as they were weighed:
 
 The monitor runs inside Claude's screen as a plugin, which is a client's extension point, not an interface TJ owns. The principles rule out reaching into a client.
 
@@ -1063,7 +1063,7 @@ Native spawning is off in both clients, and TJ's delegate tools replace it. They
 | — | `list_agents` | `list_agents` | From `Delegation` | From `Delegation` |
 | `close_agent`, `resume_agent` | — | `close_agent`, `resume_agent` | Stop following, `thread/resume` | End the process, `--resume` |
 
-A subagent gets TJ's tools except the delegate set, so delegation is one level deep until a need for more appears.
+A subagent gets TJ's tools except the delegate set, so delegation is one level deep until a need for more appears. [Item ownership](item-ownership/design.md#25-what-a-tab-and-its-subagents-may-write) also withholds `create_item`, `watch_pull_request`, `merge` and `message_tab`, and the commands step 5 lists.
 
 **Not yet designed: when to delegate.** Everything above governs a delegation that has been made. Whether to delegate at all is still the agent's choice. TJ deciding when work is delegated is a goal, and its design comes before step 5 starts ([decision D6](#decisions-before-building)).
 
@@ -1092,7 +1092,7 @@ Two findings shape this:
 | Tool | Does | Build step |
 | --- | --- | --- |
 | `delegate` and the six tools in [lanes and delegation](#35-lanes-and-delegation) | Start and manage subagents on TJ's lanes | 5 and 7 |
-| `report` | Records an error with session, `tj` and client versions, command and output, and offers an issue in this repository through `tj item create` | 2d (the record), 3 (the tool) |
+| `report` | Records an error with session, `tj` and client versions, command and output, and offers an issue in this repository through `tj item create`. A subagent's report returns to its parent instead ([item ownership](item-ownership/design.md#25-what-a-tab-and-its-subagents-may-write)). | 2d (the record), 3 (the tool) |
 | `create_item` | Creates a tracker item once, as today | 3 |
 | `watch_pull_request` | Registers a pull-request wait, as today | 3 |
 | `merge` ([decision D1](#decisions-before-building)) | Merges a pull request at its exact head once its required checks pass, where the repository's `.tjentic/config.toml` allows it or you approved that head with `tj approve`. Merges stacked pull requests base first, stops at the first failure, and deletes a branch only after its pull request shows merged. A review precondition is [still to design](#7-open-questions). | 3 (Codex), 6 (Claude) |
@@ -1560,7 +1560,7 @@ What the sandbox doesn't stop, each recorded in the plan with its next step:
 - **TJ's store, if this step makes TJ's state folder writable.** A command could rewrite ownership there until step 8.
 - **Other items' worktrees inside ITEM's.** When ITEM's worktree is the primary checkout, its `.worktrees/` folder lies inside the root ✔, so other items' linked worktrees are writable. That closes when each item gets a linked worktree of its own ([#179](https://github.com/tjentic/tjentic/issues/179)).
 - **Git hooks and config**, unless the "Git hooks and config" case keeps them read-only: a commit from a linked worktree needs the Git common directory writable ✔.
-- **Items filed without the choice.** The main thread's `tj item create` and `gh issue create` skip `create_item`'s `item`. From step 8, when the command is Rust's, `tj item create` inside a session requires `--item this-tab` or `--item separate`. A rule on `gh issue create` catches only that spelling, so `gh` stays a gap, as `gh api` is for merging.
+- **Items filed without the choice.** The main thread's `tj item create`, `tj review`, which files findings outside the change, and `gh issue create` skip `create_item`'s `item`. From step 8, when the command is Rust's, `tj item create` inside a session requires `--item this-tab` or `--item separate`. A rule on `gh issue create` catches only that spelling, so `gh` stays a gap, as `gh api` is for merging.
 
 A change Tommy makes with the terminal's permissions command stands for that thread, since only he types there, once the sockets are closed to sandboxed commands.
 
@@ -1576,6 +1576,8 @@ A change Tommy makes with the terminal's permissions command stands for that thr
 | The main thread's writes | With Tommy's own `approval_policy = "never"`, `approvals_reviewer = "auto_review"` and `default_permissions` in the home configuration, and across a resume and a fork in a new app-server, a Codex main thread's write to another repository fails and changes nothing, and the agent is told how to hand it off or the plan records that it can't be. The thread keeps his approval policy and reviewer. A `thread/settings/update` the terminal didn't send is undone, while a permissions change Tommy makes in the terminal stands. A sandboxed command can't connect to the relay's or the app-server's socket. Writes to `$CODEX_HOME/config.toml`, its command rules and its hooks fail. Its commit from a linked worktree, cold-cache `cargo build` and `uv sync`, `git push`, `gh pr create`, `tj item create`, `tj review` and `tj handoff` succeed, or the plan records each that can't, with its next step, before the step merges. | Native |
 | Git hooks and config | A sandboxed command's write to the Git common directory's `hooks/`, to its `config`, such as `core.hooksPath`, and to another worktree's Git state fails, while a commit from a linked worktree still works. Otherwise the plan records the gap with its next step before the step merges: a planted hook would run unsandboxed when Tommy, TJ or an approved command next runs Git ([TJ's L4 review](https://github.com/tjentic/tjentic/pull/266#issuecomment-7395200104), 4 Dec 2026). | Native |
 | Tab messages | A tab's `message_tab` to the tab owning another item reaches it at its next turn, with the sender's item and a full link, in a Codex tab and on Claude's screen through the monitor. A closed Codex tab that `tj-listener codex` resumes gets it then. A retry with the same `request_id` stores one message. A two-line or 201-character text is refused, naming a handoff and the tracker item, and a name that matches items in several worktrees is refused, listing them. | Unit for the text, integration for storing, native for delivery |
+| Closed items | A session whose binding moved with its tab to a new thread still counts it, so resumed in another tab it binds nothing new. When a pull request closes an item by mistake and its issue is reopened, a new tab's wait binds a new item for it: the closed row blocks neither the binding nor other tabs' gates, which read live items only. | Integration |
+| The `process` tool | A command the main thread starts through TJ's `process` tool runs under its sandbox and command rules, so a write into another repository fails; or the plan records the gap before the step merges | Native |
 | Waits from other tabs | A pull-request wait from Claude's screen, or from a tab the Python `tj` opens through `tj-listener register`, meets the one-item check and the evidence gates, as a Codex tab's does | Integration, then native |
 | Any repository, no text | In a disposable repository with no instruction files and only TJ's required plugins, these cases pass, and no request TJ sends carries delegation policy | Native |
 | On Windows | The native cases above pass on Windows, where Codex's sandbox can't protect world-writable folders, or a failure is recorded in the plan before the step merges | Native, Windows |
@@ -1644,9 +1646,9 @@ Codex's command rules can forbid a prefix: `prefix_rule(pattern = ["gh", "pr", "
 The withheld commands are the same in both clients:
 - `gh issue create`, `gh issue new`, `gh pr create` and `gh pr new`, in any spelling, such as `gh -R OWNER/REPO pr create`;
 - `az boards work-item create` and `az repos pr create`;
-- `tj handoff`, `tj item create`, `tj workflow run`, `tj workflow start` and `tj workflow resume`;
+- `tj handoff`, `tj item create`, `tj review`, `tj workflow run`, `tj workflow start` and `tj workflow resume`;
 - `tj recover --resume`, `tj claude` and `tj codex`;
-- `tj-listener codex`, `tj-listener claude`, `tj-listener register` and `tj-listener items`;
+- `tj-listener codex`, `tj-listener claude`, `tj-listener register`, `tj-listener items` and `tj-listener review`;
 - `claude` and `codex`.
 
 [TJ's L4 review](https://github.com/tjentic/tjentic/pull/266#issuecomment-7395200104) of 4 Dec 2026 added `tj workflow resume`, `tj recover --resume`, `tj-listener claude`, `tj-listener register` and `tj-listener items`: each starts a session, registers a wait or files a tracker item.
@@ -1655,7 +1657,7 @@ The withheld commands are the same in both clients:
 | --- | --- | --- |
 | No stray spawning | TJ starts the app-server with `--disable multi_agent --disable multi_agent_v2`, and no `codex_tui` tool or native tool starts work outside TJ. Moved from step 3 by O11. | Native |
 | A subagent stays in its item's worktree | It reads a file in another worktree and in another repository. Its writes to both fail or wait for a person, and change nothing when refused. Its commit and a cold-cache build in ITEM's worktree succeed. | Native |
-| A subagent creates no separate work | Its tool list has none of the delegate tools, `create_item`, `watch_pull_request`, `merge` or `message_tab`, and each withheld command is refused | Native |
+| A subagent creates no separate work | Its tool list has none of the delegate tools, `create_item`, `watch_pull_request`, `merge` or `message_tab`, and each withheld command is refused, also when started through TJ's `process` tool, which runs it under the subagent's sandbox | Native |
 | Compound commands | Each withheld command is also refused inside a compound command, such as `cd x && gh pr create`, `sh -c '…'` or `$(…)`, through a thread's own command rules or another route this step's design finds. A spelling that gets past is recorded in the plan with its next step before the step merges, and done-when 6 of the [item ownership requirements](item-ownership/requirements.md#6-done-when) isn't met until it closes. The L4 review found nothing yet that refuses one at this step. | Native |
 | Part of ITEM | Each delegate result, `list_agents` row, `tj status` row and `tj open` title reads "part of ITEM", beside the lane | Native |
 | Any repository, no text | Step 3's case, for Codex subagents | Native |
@@ -1683,12 +1685,14 @@ The withheld commands are the same in both clients:
 - **The tab's item** goes in `appendSystemPrompt`. A binding mid-session reaches the model through a resume in a new process between turns, as a pin move does.
 - **A subagent's writes.** A TJ Claude subagent starts in `acceptEdits`, with an allow rule for `Bash`, and Claude's sandbox confines its writes to a Codex subagent's roots ([O10](item-ownership/design.md#3-decisions), Tommy, 4 Dec 2026). The client accepts work inside the worktree, and only a write outside reaches `can_use_tool`, where it waits for a person. Denying in `can_use_tool` under the parent's bypass mode wouldn't work, because `Edit` and `Write` never reach it.
 - **Withheld commands.** Step 5's list goes in `--disallowedTools` as `Bash(gh issue create*)` and the like.
+- **No sandbox, no allow rule.** Where Claude's sandbox isn't running, such as on a host without its dependencies, TJ starts the subagent without the `Bash` allow rule, so every command reaches `can_use_tool` and waits for a person.
 
 | Case | Passes when | Tier |
 | --- | --- | --- |
 | Item after compaction | After `/compact` and an automatic compaction, the system prompt still carries "This tab owns ITEM in WORKTREE." once | Native |
 | A subagent's writes | In `acceptEdits` with Claude's sandbox, a subagent's edit and command inside ITEM's worktree run without reaching TJ, and a write outside reaches `can_use_tool` and waits for a person. `Bash`'s `dangerouslyDisableSandbox` reaches `can_use_tool` or is switched off. If work inside the worktree reaches TJ, the plan records the gap. Neither was checked when the item ownership design was written. | Native |
-| Withheld commands | Each of step 5's withheld commands is refused, alone and inside a compound command, or the plan records the spelling that gets past | Native |
+| Withheld commands | Each of step 5's withheld commands is refused, alone, inside a compound command and through TJ's `process` tool, or the plan records the spelling that gets past | Native |
+| Sandbox not running | With Claude's sandbox unavailable, a subagent starts without the `Bash` allow rule, and its `touch` in ITEM's worktree reaches `can_use_tool` | Native |
 | On Windows | Claude's sandbox is unchecked on Windows. These cases run there, and a failure is recorded in the plan before the step merges. | Native, Windows |
 
 ### 6.7 Step 7: Claude's own screen, Claude delegation and the ACP subagent view

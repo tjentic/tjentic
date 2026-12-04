@@ -8,7 +8,7 @@
 
 ### In 30 seconds
 
-- The runtime removes only in a repository its store has claimed, one repository at a time under a lock in Git's common directory, and only under `.worktrees/`, or a merged one in an old sibling folder, timed by [the evidence](#2-evidence-that-permits-removal), or one `tj recover` recreated there, and only when Git and GitHub prove that everything in it is merged or in the default branch.
+- The runtime removes only in a repository whose removal owner Tommy made its store, one repository at a time under a lock in Git's common directory, and only under `.worktrees/`, or a merged one in an old sibling folder, timed by [the evidence](#2-evidence-that-permits-removal), or one `tj recover` recreated there, and only when Git and GitHub prove that everything in it is merged or in the default branch.
 - Eleven gates must hold, and are checked again just before Git runs. Any doubt keeps the worktree, and `tj status` says why.
 - Commits only Git's history reaches are saved as refs first, and the store row is a journal, so a removal cut off halfway resumes rather than repeats.
 
@@ -19,14 +19,15 @@
 From [step 2j](../core.md#step-2j-worktree-removal), in the runtime.
 
 - **One removal at a time per repository.** A sweep holds a lock in the repository's Git common directory, `<git-common-dir>/tjentic-removal.lock`, so no two runtimes ever remove in one repository at once, whatever their state folders.
-- **A store claims the repositories it removes in.** The first time a store sweeps a repository, holding that lock, it writes its store ID and its state folder to `<git-common-dir>/tjentic-store`, unless another store has claimed the repository.
-- **It removes only where it has claimed.** In a repository it has claimed, merged or unused evidence applies to every worktree, recorded or not, so the old sibling folders' merged worktrees go, as Tommy accepted ([open question](design.md#8-open-questions)).
-- **Never in another store's repository.** A store never removes in a repository another store claims, whatever its sessions used there, so a runtime with scratch state on a real repository the live `tj` has swept removes nothing ([gate 11](#3-gates)).
-- **A claim may be taken over** when the state folder it names no longer exists.
+- **Tommy gives a store a repository's removals; no store takes them.** A store removes in a repository only after Tommy has seen that repository's removal preview and confirmed it. Confirming makes this store the repository's removal owner, recorded in `<git-common-dir>/tjentic-removal-owner`, with the store's ID and its state folder, and in the store's `removal_owners`. This is 2j's first guarantee, applied per repository.
+- **Nothing becomes the owner automatically,** so a scratch or development store never removes in a real clone unless Tommy confirms there. Tests confirm in their scratch repositories the same way.
+- **Confirming moves ownership,** from another store, or from a new database in the same state folder. The preview names the current owner and its folder.
+- **In a repository it owns,** the evidence applies to every worktree, recorded or not, as [gate 1](#3-gates) and [L3](decisions.md#3-l3-which-worktrees-does-tj-remove-and-how) allow: merged, unused or recreated evidence under `.worktrees/`, and only merged or recreated evidence in an old sibling folder. So the old sibling folders' merged worktrees go, as Tommy accepted ([open question](design.md#8-open-questions)).
+- How the preview and the confirmation work is designed with 2j's own build ([running it](design.md#7-running-it)).
 
-After a session finishes and its processes are gone; for every other worktree under `.worktrees/`, or in an old sibling folder, of a repository this store has claimed or may claim, at each look; and every minute while a removal waits for a process to leave.
+After a session finishes and its processes are gone; for every other worktree under `.worktrees/`, or in an old sibling folder, of a repository this store owns, at each look; and every minute while a removal waits for a process to leave.
 
-**Installing 2j** guarantees that nothing is removed until Tommy has seen what will be, and that a bad build can be rolled back without losing a worktree. How, is designed and reviewed with 2j's own build ([running it](design.md#7-running-it)).
+**Installing 2j** guarantees that nothing is removed in a repository until Tommy has seen its preview and confirmed it, as above, and that a bad build can be rolled back without losing a worktree ([running it](design.md#7-running-it)).
 
 ---
 
@@ -72,7 +73,7 @@ Every one must hold. All are checked again right before Git runs. The sweep and 
 | 8 | Ignored | It holds an ignored entry that is neither a cache, meaning a folder with a [`CACHEDIR.TAG`](https://bford.info/cachedir/), nor matches the `disposable` patterns the project declares in its `.tjentic/config.toml` ([L11](decisions.md#11-l11-ignored-files-in-a-worktree)). TJ has no built-in list: this repository's own patterns, `dist/`, `build/`, `*.egg-info/` and `__pycache__/`, are declared in its `.tjentic/config.toml` like any project's | A local `.env` or notes in an ignored folder can be someone's only copy. Cargo's `target/`, uv's `.venv/`, and pytest's, mypy's and Ruff's caches mark themselves ✔. |
 | 9 | Evidence | Merged, unused, quiet or recreated, as above, doesn't hold. A detached `HEAD` has no branch, so it has no merge evidence. | [How TJ learns the work is finished](tabs-and-work.md#2-how-tj-learns-the-work-is-finished) |
 | 10 | Open pull request | An open pull request of the repository has the worktree's branch as its head branch, or its head commit is the worktree's `HEAD`, whoever opened it (`cleanup::Reason::OpenPull`) | Work under review is ended by its merge, never by a removal. Merged evidence from an earlier pull request could otherwise hold for a branch with a second one still open. |
-| 11 | Known and claimed | Any fact above couldn't be read, or another store claims the repository in `<git-common-dir>/tjentic-store` | Unknown is not gone, and another store's repository isn't this one's to sweep |
+| 11 | Known and owned | Any fact above couldn't be read, or this store isn't the repository's removal owner in `<git-common-dir>/tjentic-removal-owner` | Unknown is not gone, and only Tommy gives a store a repository's removals |
 
 ---
 
@@ -95,7 +96,8 @@ If a process TJ can name works inside, the removal stays `Removing` and is retri
 
 A half-deleted worktree fails Git's own check, because its tracked files are missing.
 
-- **While its `.git` file is still there,** TJ first redoes [step 2](#4-removing), saving commits only Git's history reaches, then finishes it with `git worktree remove --force`, the only use of `--force`. It does so only when every gate holds again, with deletions of tracked files allowed, and when the ignored entries present are among those the journal listed. So nothing written since the removal began is deleted, whoever restored the folder, except inside caches the journal listed, which their tools rebuild.
+- **While its `.git` file is still there,** TJ first redoes [step 2](#4-removing), saving commits only Git's history reaches, then runs plain `git worktree remove`, so Git checks once more, unless tracked files are already missing, which means the earlier run had started deleting.
+- **Only then does it use `--force`,** the only use of `--force`, after every gate holds again, with deletions of tracked files allowed, and when the ignored entries present are among those the journal listed. So nothing written since the removal began is deleted, whoever restored the folder, except inside caches the journal listed, which their tools rebuild.
 - **Once Git has deleted the `.git` file,** `git status` there reads the enclosing checkout instead ✔ by the reviewer, so nothing can be checked: the removal is kept as stuck, with what remains.
 - **Never by hand:** TJ never deletes files itself, and never runs `git worktree prune`, which acts on every worktree of the repository ✔ by the reviewer.
 - **While removing,** a worktree in `Removing` isn't read for work, and no launch may begin there, nor in one kept as stuck. A worktree kept for any other reason, such as changed files, takes a launch.

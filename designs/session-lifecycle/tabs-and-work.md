@@ -49,7 +49,7 @@ The launcher decides the ending from how the client exited. A signal decides it 
 | After a hangup the launcher waits those 3 seconds, writing nothing to the terminal, then records the ending and exits | The process that saw the ending records it. Killed meanwhile, as at a shutdown, it records nothing, which reads as `lost`. |
 | `lost` is derived, never stored | A stored `lost` is permanent: a check that went wrong once would end a running launch for good, its real ending would then be refused, and `--open` could open it a second time. Derived, it is right again at the next read. |
 | A launch from #330's baseline, with no boot ID or start ticks, counts as running while its process ID exists and the boot is unchanged, the current boot having begun before the launch started, and as lost otherwise | The baseline didn't record them. While it is unknown, nothing is removed. |
-| A launch from #330's baseline keeps its ending: `not-started` reads `NotStarted`, and `closed`, which the baseline wrote however a started launch ended, or any other text, reads `Recorded` with its text, stopped while open ([storage](checklists.md#1-rust)) | Restoring a row never fails, and an ending that says nothing more is never taken as a close |
+| A launch from #330's baseline keeps its ending: `not-started` reads `NotStarted`, and `closed`, which the baseline wrote however a started launch ended, or any other text, reads `Recorded` with its text, and the tab is Unknown, as [L10](design.md#4-decisions) treats a session recorded before 2i, so `tj recover --open` doesn't reopen it ([storage](checklists.md#1-rust)) | Restoring a row never fails, and an ending that says nothing more is never taken as a close or a stop |
 
 Where TJ can't see all four facts:
 

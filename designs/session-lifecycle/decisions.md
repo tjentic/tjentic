@@ -79,7 +79,8 @@ Given up: a tab closed by quitting Kitty, including by closing the last tab Kitt
 | --- | --- | --- |
 | `.worktrees/`, and merged or recreated worktrees in the old sibling `<checkout>.worktrees/` folders; eleven gates; history-only commits saved as refs; Git's own check; `--force` only to finish a journalled removal that can hold nothing new | Yes | |
 | Only worktrees TJ created | | None exist until step 3b, so every worktree piling up until then would stay. The gates make the location rule enough. |
-| **A store removes only in repositories it has claimed** in `<git-common-dir>/tjentic-store`, and there on evidence for every worktree | Yes | |
+| **A store removes in a repository only once Tommy has confirmed its preview there**, making it the removal owner, and there on evidence for every worktree | Yes | |
+| The first store to sweep a repository claims it | | A scratch or development store could become the owner of a real clone without Tommy seeing anything |
 | Only worktrees the runtime's own store recorded | | The old sibling folders' merged worktrees, which no session of the store used, would never go, against Tommy's acceptance of 2 Dec 2026 |
 | Any merged worktree, anywhere | | Would remove `~/projects/tjentic/tjentic`, a linked worktree whose pull request merged, and with it the `.worktrees/` inside it |
 | Keep a worktree whose history holds commits reachable nowhere else | | Every amend and rebase leaves such commits, so most worktrees would stay. A saved ref costs nothing and keeps them. |

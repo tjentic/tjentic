@@ -19,21 +19,38 @@ class Watch:
     listener: Path
     config: Path
 
-    def call(self, *args: str, capture: bool = False, detached: bool = False) -> str:
+    def call(
+        self,
+        *args: str,
+        capture: bool = False,
+        detached: bool = False,
+        timeout: float | None = None,
+    ) -> str:
         """Run the listener. `detached` starts it outside this process's terminal
         session and group, so a hangup or terminate signal sent to them doesn't kill it
-        midway.
+        midway. It is killed if it takes more than `timeout` seconds.
         """
-        result = subprocess.run(
-            [self.listener, "--state", self.state, "--python", sys.executable, *args],
-            stdout=subprocess.PIPE if capture else None,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            check=False,
-            start_new_session=detached,
-            creationflags=NEW_PROCESS_GROUP if detached else 0,
-        )
+        try:
+            result = subprocess.run(
+                [
+                    self.listener,
+                    "--state",
+                    self.state,
+                    "--python",
+                    sys.executable,
+                    *args,
+                ],
+                stdout=subprocess.PIPE if capture else None,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                check=False,
+                start_new_session=detached,
+                creationflags=NEW_PROCESS_GROUP if detached else 0,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise TjenticError("TJ listener did not answer in time.") from error
         if result.returncode:
             raise TjenticError(result.stderr.strip() or "TJ listener exited.")
         return result.stdout or ""

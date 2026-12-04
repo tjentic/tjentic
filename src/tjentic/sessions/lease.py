@@ -316,8 +316,12 @@ class Lease:
             return Ending.TAB_CLOSED if closed else Ending.HANGUP
         return Ending.QUIT if self.status == 0 else Ending.CRASHED
 
-    def bind(self, watch: Watch, session: UUID) -> None:
-        """Record the native session this terminal started, once its host named it."""
+    def bind(
+        self, watch: Watch, session: UUID, *, timeout: float | None = None
+    ) -> None:
+        """Record the native session this terminal started, once its host named it. The
+        listener gets `timeout` seconds to answer.
+        """
         watch.call(
             "sessions",
             "bind",
@@ -327,6 +331,7 @@ class Lease:
             str(session),
             capture=True,
             detached=True,
+            timeout=timeout,
         )
         self.session = session
 

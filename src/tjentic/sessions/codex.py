@@ -1,12 +1,14 @@
 import asyncio
 import json
 import logging
+import os
 import re
+import signal
 import subprocess
 import sys
 import time
 from collections.abc import AsyncIterator, Mapping, Sequence
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -14,6 +16,8 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import Self
 from uuid import UUID
+
+import psutil
 
 from tjentic import standards
 from tjentic.errors import TjenticError
@@ -411,10 +415,15 @@ async def connect(
     *,
     directory: Path | None = None,
     environment: Mapping[str, str],
+    detach: bool = False,
 ) -> AsyncIterator[Codex]:
     """Start an app server whose threads load the selection for `directory`.
 
     Omit it only for a server that reads saved threads and starts or resumes none.
+    A `detach`ed server leads a session or process group of its own, so a hangup or
+    terminate signal sent to the caller's terminal doesn't kill it. Only a caller that
+    ends the server itself on those signals should detach it. A cancel then kills the
+    server and what it started at once, as does a teardown that outlasts 2 seconds.
     """
     selection = (
         await asyncio.to_thread(launch_options, directory, environment)
@@ -432,10 +441,8 @@ async def connect(
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         limit=32 * 1024 * 1024,
-        # A hangup or terminate signal sent to the launcher's terminal session or
-        # process group must not kill the server. The launcher ends it itself.
-        start_new_session=True,
-        creationflags=NEW_PROCESS_GROUP,
+        start_new_session=detach,
+        creationflags=NEW_PROCESS_GROUP if detach else 0,
     )
     assert process.stdout is not None and process.stdin is not None
     client = Codex(process.stdout, process.stdin, environment)
@@ -455,8 +462,8 @@ async def connect(
         yield client
     except asyncio.CancelledError:
         # A cancel is a caller's deadline passing: don't wait for the server.
-        if process.returncode is None:
-            process.kill()
+        if detach and process.returncode is None:
+            _kill_server(process, detached=True)
         raise
     finally:
         process.stdin.close()
@@ -467,8 +474,25 @@ async def connect(
         finally:
             # A cancel during the wait must not leave the server running.
             if process.returncode is None:
-                process.kill()
+                _kill_server(process, detached=detach)
                 await process.wait()
+
+
+def _kill_server(process: asyncio.subprocess.Process, *, detached: bool) -> None:
+    """Kill an app server. A detached one leads its own session or process group, so
+    what it started, such as the native binary behind an npm launcher, dies with it.
+    """
+    if detached and sys.platform != "win32":
+        with suppress(ProcessLookupError, PermissionError):
+            os.killpg(process.pid, signal.SIGKILL)
+    elif detached:
+        # Windows has no process group to kill: end the children, then the server.
+        with suppress(psutil.Error):
+            for child in psutil.Process(process.pid).children(recursive=True):
+                with suppress(psutil.Error):
+                    child.kill()
+    with suppress(ProcessLookupError):
+        process.kill()
 
 
 _HANDOFF_HINT = (
@@ -545,39 +569,36 @@ async def terminal(
         if identity is not None:
             args.append(str(identity))
         selection = await asyncio.to_thread(launch_options, directory, environment)
-        looking: asyncio.Task[None] | None = None
         # From here a signal only wakes the loop: the launcher finishes binding, then
         # `held.signals.leave()` exits as the signal asks.
         loop = asyncio.get_running_loop()
         signalled = asyncio.Event()
         held.signals.wake = lambda: loop.call_soon_threadsafe(signalled.set)
+        lookup = (
+            _Lookup(command, environment, watch, held, started, instructions, signalled)
+            if identity is None
+            else None
+        )
+        looking = (
+            asyncio.create_task(_bind_while_running(lookup))
+            if lookup is not None
+            else None
+        )
         with held.terminal(
             [*command, *interactive_options(watch, directory), *selection, *args],
             Host.CODEX.child_environment(environment),
         ) as process:
-            if identity is None:
-                looking = asyncio.create_task(
-                    _bind_while_running(
-                        command, environment, watch, held, started, instructions
-                    )
-                )
             try:
                 result = await _exit_or_signal(process, signalled)
-                if result is None and looking is not None:
+                if result is None and lookup is not None and looking is not None:
                     # A signal came first: look before Codex is stopped.
-                    await _finish_looking(
-                        looking, command, environment, watch, held, started,
-                        instructions, signalled,
-                    )  # fmt: skip
+                    await _finish_looking(looking, lookup)
                     looking = None
             finally:
                 if looking is not None:
                     looking.cancel()
-        if looking is not None:
-            await _finish_looking(
-                looking, command, environment, watch, held, started, instructions,
-                signalled,
-            )  # fmt: skip
+        if lookup is not None and looking is not None:
+            await _finish_looking(looking, lookup)
         held.signals.leave()
     assert result is not None
     return result if result >= 0 else 128 - result
@@ -668,7 +689,9 @@ async def _attested_threads(
             if session.directory != directory or not isinstance(path, str):
                 continue
             rollout = Path(path)
-            if rollout.is_absolute() and _has_launch_receipt(rollout, instructions):
+            if rollout.is_absolute() and await asyncio.to_thread(
+                _has_launch_receipt, rollout, instructions
+            ):
                 matches.append(session.id)
         cursor = page.get("nextCursor")
         if cursor is None:
@@ -677,6 +700,41 @@ async def _attested_threads(
             raise TjenticError("Invalid Codex thread list cursor.")
         cursors.add(cursor)
         params["cursor"] = cursor
+
+
+@dataclass(frozen=True, slots=True)
+class _Lookup:
+    """What a new launch needs to look for the thread Codex started."""
+
+    command: Sequence[str]
+    environment: Mapping[str, str]
+    watch: Watch
+    held: Lease
+    started: int
+    instructions: str
+    signalled: asyncio.Event
+
+    def connect(self) -> AbstractAsyncContextManager[Codex]:
+        """An app server the launcher ends itself, so a signal to its terminal's group
+        doesn't kill it.
+        """
+        return connect(self.command, environment=self.environment, detach=True)
+
+    async def threads(self, codex: Codex) -> list[UUID]:
+        return await _attested_threads(
+            codex, self.held.directory, self.started, self.instructions
+        )
+
+    async def record(self, thread: UUID) -> None:
+        """Bind off the event loop, with the time a signal's deadline leaves. A cancel
+        stops waiting for the bind but not the bind, and binding again is a retry.
+        """
+        await asyncio.to_thread(
+            self.held.bind,
+            self.watch,
+            thread,
+            timeout=self.held.signals.time_left(_SIGNAL_LOOK),
+        )
 
 
 def _retrieve(task: asyncio.Task[None]) -> None:
@@ -708,35 +766,26 @@ async def _within_deadline(
         await asyncio.wait({task, hung}, return_when=asyncio.FIRST_COMPLETED)
         if not task.done():
             await asyncio.wait({task}, timeout=held.signals.time_left(_SIGNAL_LOOK))
-        if task.done():
-            return True
-        task.cancel()
-        await asyncio.wait({task})
-        return False
+        if not task.done():
+            task.cancel()
+            await asyncio.wait({task})
+        return not task.cancelled()
     finally:
         hung.cancel()
 
 
-async def _finish_looking(
-    looking: asyncio.Task[None],
-    command: Sequence[str],
-    environment: Mapping[str, str],
-    watch: Watch,
-    held: Lease,
-    started: int,
-    instructions: str,
-    signalled: asyncio.Event,
-) -> None:
+async def _finish_looking(looking: asyncio.Task[None], lookup: _Lookup) -> None:
     """Stop the look that ran while Codex did, then look once more for the thread and
     name the others. Once a signal arrives all of that, with each look's app server,
     ends within `_SIGNAL_LOOK` seconds of it, and anything unfinished is cancelled.
+    A bind already under way isn't waited for, so a locked database can't hold the
+    deadline.
     """
+    held, signalled = lookup.held, lookup.signalled
     looking.cancel()
     if await _within_deadline(looking, held, signalled):
         _retrieve(looking)
-    last = asyncio.create_task(
-        _bind_new_thread(command, environment, watch, held, started, instructions)
-    )
+    last = asyncio.create_task(_bind_new_thread(lookup))
     if await _within_deadline(last, held, signalled):
         _retrieve(last)
     else:
@@ -745,14 +794,7 @@ async def _finish_looking(
         )
 
 
-async def _bind_while_running(
-    command: Sequence[str],
-    environment: Mapping[str, str],
-    watch: Watch,
-    held: Lease,
-    started: int,
-    instructions: str,
-) -> None:
+async def _bind_while_running(lookup: _Lookup) -> None:
     """Bind the launch's first thread once Codex has written it.
 
     The caller cancels this when Codex exits. A look, a bind or an app server that
@@ -766,13 +808,11 @@ async def _bind_while_running(
     await asyncio.sleep(interval)
     while True:
         try:
-            async with connect(command, environment=environment) as codex:
+            async with lookup.connect() as codex:
                 while True:
-                    threads = await _attested_threads(
-                        codex, held.directory, started, instructions
-                    )
+                    threads = await lookup.threads(codex)
                     if threads:
-                        held.bind(watch, threads[0])
+                        await lookup.record(threads[0])
                         return
                     interval = min(interval * 2, _BIND_LIMIT)
                     await asyncio.sleep(interval)
@@ -787,33 +827,38 @@ async def _bind_while_running(
         await asyncio.sleep(interval)
 
 
-async def _bind_new_thread(
-    command: Sequence[str],
-    environment: Mapping[str, str],
-    watch: Watch,
-    held: Lease,
-    started: int,
-    instructions: str,
-) -> None:
+async def _bind_new_thread(lookup: _Lookup) -> None:
     """Bind the launch's first thread if the look while Codex ran didn't, and name the
-    other threads it started, which stay untracked. It binds before the app server's
+    other threads it started, which stay untracked. Both come before the app server's
     teardown, which a deadline can cut short.
     """
+    held = lookup.held
+    finished = False
     try:
-        async with connect(command, environment=environment) as codex:
-            threads = await _attested_threads(
-                codex, held.directory, started, instructions
-            )
+        async with lookup.connect() as codex:
+            threads = await lookup.threads(codex)
             if threads and held.session is None:
-                held.bind(watch, threads[0])
+                await lookup.record(threads[0])
+            _name_untracked(held, threads)
+            finished = True
+    except asyncio.CancelledError:
+        # A deadline that fell in the teardown found the work done.
+        if not finished:
+            raise
     except (OSError, TjenticError) as error:
         _could_not_look(held, error)
-        return
+
+
+def _name_untracked(held: Lease, threads: Sequence[UUID]) -> None:
+    """Tell the user which threads the launch started that TJ doesn't track. A closed
+    tab can't show it.
+    """
     untracked = [str(thread) for thread in threads if thread != held.session]
     if untracked:
-        print(
-            "tj: this launch started more threads than the one TJ tracks. "
-            f"Untracked: {', '.join(untracked)}. "
-            "tj recover --resume <id> finds them.",
-            file=sys.stderr,
-        )
+        with suppress(OSError):
+            print(
+                "tj: this launch started more threads than the one TJ tracks. "
+                f"Untracked: {', '.join(untracked)}. "
+                "tj recover --resume <id> finds them.",
+                file=sys.stderr,
+            )

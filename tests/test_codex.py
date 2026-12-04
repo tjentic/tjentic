@@ -1,8 +1,10 @@
 import asyncio
 import json
+import os
 import sqlite3
 import subprocess
 import sys
+import time
 import tomllib
 from contextlib import suppress
 from datetime import UTC, datetime
@@ -218,6 +220,96 @@ def test_a_cancel_while_a_server_shuts_down_still_stops_it(tmp_path: Path) -> No
     finally:
         with suppress(psutil.NoSuchProcess):
             psutil.Process(pid).kill()
+
+
+def gone(pid: int) -> bool:
+    """Whether `pid` is dead, or a zombie that only its parent's reaping removes."""
+    try:
+        return psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return True
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.parametrize("cancel", [True, False], ids=["cancelled", "timed-out"])
+def test_a_detached_server_is_killed_with_the_children_it_started(
+    cancel: bool, tmp_path: Path
+) -> None:
+    pids = tmp_path / "pids"
+    # A wrapper, as an npm launcher is, with a child that never ends. It answers
+    # `initialize`, then ignores the closing of its input.
+    server = (
+        "import os, subprocess, sys, time\n"
+        "sleeper = [sys.executable, '-c', 'import time; time.sleep(60)']\n"
+        "child = subprocess.Popen(sleeper)\n"
+        f"open({str(pids)!r}, 'w').write(f'{{os.getpid()}} {{child.pid}}')\n"
+        "sys.stdin.readline()\n"
+        'print(\'{"id": 1, "result": {}}\', flush=True)\n'
+        "time.sleep(60)\n"
+    )
+
+    async def use() -> None:
+        async def connected() -> None:
+            async with codex.connect(
+                [sys.executable, "-c", server],
+                environment=profile(tmp_path / "project"),
+                detach=True,
+            ):
+                pass
+
+        task = asyncio.create_task(connected())
+        while not (pids.exists() and pids.read_text()):
+            await asyncio.sleep(0.05)
+        if cancel:
+            # The close is waiting for a server that won't exit.
+            await asyncio.sleep(0.5)
+            task.cancel()
+        await asyncio.wait([task])
+        assert task.cancelled() is cancel
+
+    asyncio.run(use())
+    server_pid, child_pid = (int(pid) for pid in pids.read_text().split())
+    try:
+        for _ in range(100):
+            if gone(server_pid) and gone(child_pid):
+                break
+            time.sleep(0.05)
+        assert gone(server_pid)
+        assert gone(child_pid)
+    finally:
+        for pid in (server_pid, child_pid):
+            with suppress(psutil.NoSuchProcess):
+                psutil.Process(pid).kill()
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no sessions")
+@pytest.mark.parametrize("detach", [False, True])
+def test_only_a_detached_server_leaves_the_callers_session(
+    detach: bool, tmp_path: Path
+) -> None:
+    pidfile = tmp_path / "server.pid"
+    server = (
+        "import os, sys\n"
+        f"open({str(pidfile)!r}, 'w').write(str(os.getpid()))\n"
+        "sys.stdin.readline()\n"
+        'print(\'{"id": 1, "result": {}}\', flush=True)\n'
+        "sys.stdin.read()\n"
+    )
+
+    async def leaves_session() -> bool:
+        async with codex.connect(
+            [sys.executable, "-c", server],
+            environment=profile(tmp_path / "project"),
+            detach=detach,
+        ):
+            # Windows has no sessions to compare.
+            leaves = detach
+            if sys.platform != "win32":
+                leaves = os.getsid(int(pidfile.read_text())) != os.getsid(0)
+            return leaves
+
+    assert asyncio.run(leaves_session()) is detach
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])

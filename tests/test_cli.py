@@ -512,17 +512,19 @@ def start_launcher(
     *,
     interval: float,
     bind_marker: Path | None = None,
+    bind_delay: float = 1.5,
     group: bool = False,
 ) -> subprocess.Popen[str]:
-    """A `tj codex` launcher in its own process; `bind_marker` slows its bind, and
-    `group` puts it in a session of its own, so a signal to its group misses the test.
+    """A `tj codex` launcher in its own process; `bind_marker` slows its bind by
+    `bind_delay` seconds, and `group` puts it in a session of its own, so a signal to
+    its group misses the test.
     """
     slow = (
         "from pathlib import Path; from tjentic.watch.native import Watch; "
         "call = Watch.call\n"
         "def hold(self, *args, **options):\n"
         "    if args[:2] == ('sessions', 'bind'):\n"
-        f"        Path({str(bind_marker)!r}).touch(); time.sleep(1.5)\n"
+        f"        Path({str(bind_marker)!r}).touch(); time.sleep({bind_delay})\n"
         "    return call(self, *args, **options)\n"
         "Watch.call = hold\n"
         if bind_marker
@@ -653,16 +655,18 @@ def test_a_listing_that_stalls_past_the_deadline_is_cut_off_and_the_ending_recor
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
 @pytest.mark.skipif(sys.platform == "win32", reason="SIGHUP is POSIX's")
-def test_a_server_slow_to_exit_after_its_listing_does_not_lose_the_bind(
+def test_a_server_slow_to_exit_after_its_listing_loses_neither_bind_nor_warning(
     session_id: str, tmp_path: Path, private_state: Path
 ) -> None:
+    later = str(uuid4())
     project = project_folder(tmp_path)
     # The hangup comes while the server thinks, and its teardown then outlasts the
-    # time the signal leaves, so the bind must come before the teardown.
+    # time the signal leaves, so the bind and the warning must come before it.
     scenario = running_codex_scenario(
         tmp_path,
         project,
         session_id,
+        later,
         delay=0,
         list_failures=["slow"],
         server_exit_delay=60,
@@ -671,11 +675,42 @@ def test_a_server_slow_to_exit_after_its_listing_does_not_lose_the_bind(
         try:
             wait_for_file(scenario.with_suffix(".lists"), empty=True)
             process.send_signal(SIGHUP)
-            process.communicate(timeout=codex._SIGNAL_LOOK + 5)
+            _, error = process.communicate(timeout=codex._SIGNAL_LOOK + 5)
         finally:
             process.kill()
     assert process.returncode == 128 + SIGHUP
     assert launches(private_state) == [(session_id, "quit")]
+    assert later in error
+    assert session_id not in error
+    assert "could not" not in error
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGHUP is POSIX's")
+def test_a_bind_slower_than_the_deadline_does_not_hold_the_ending(
+    session_id: str, tmp_path: Path, private_state: Path
+) -> None:
+    project = project_folder(tmp_path)
+    scenario = running_codex_scenario(tmp_path, project, session_id, delay=0)
+    binding = tmp_path / "binding"
+    with start_launcher(
+        scenario, project, interval=60, bind_marker=binding, bind_delay=30
+    ) as process:
+        try:
+            wait_for_file(binding, empty=True)
+            process.send_signal(SIGHUP)
+            # A bind that waits on the store is not waited for: a few seconds after
+            # the deadline the launch has its ending, though the bind still runs.
+            for _ in range(int((codex._SIGNAL_LOOK + 5) / 0.1)):
+                try:
+                    if launches(private_state)[0][1] is not None:
+                        break
+                except sqlite3.OperationalError:
+                    pass
+                time.sleep(0.1)
+            assert launches(private_state) == [(None, "quit")]
+        finally:
+            process.kill()
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])

@@ -669,7 +669,8 @@ impl Worktrees for Git {
         Ok(listed
             .lines()
             .filter_map(|line| line.strip_prefix("worktree "))
-            .map(PathBuf::from)
+            // Git writes `/` on Windows too; a path TJ compares uses the platform's separator.
+            .map(|line| PathBuf::from(line).components().collect())
             .collect())
     }
 

@@ -536,10 +536,12 @@ def start_launcher(
     )
 
 
-def wait_for_file(path: Path) -> None:
-    """Wait up to about 20 seconds for `path` to hold something."""
+def wait_for_file(path: Path, *, empty: bool = False) -> None:
+    """Wait up to about 20 seconds for `path` to exist, and to hold something unless
+    `empty` allows a marker.
+    """
     for _ in range(400):
-        if path.exists() and path.stat().st_size:
+        if path.exists() and (empty or path.stat().st_size):
             return
         time.sleep(0.05)
     raise AssertionError(f"{path.name} never appeared")
@@ -586,10 +588,7 @@ def test_a_hangup_during_a_bind_does_not_cut_the_bind_off(
     ) as process:
         try:
             wait_for_file(tmp_path / session_id)
-            for _ in range(400):
-                if binding.exists():
-                    break
-                time.sleep(0.05)
+            wait_for_file(binding, empty=True)
             process.send_signal(SIGHUP)
             _, error = process.communicate(timeout=30)
         finally:
@@ -597,6 +596,26 @@ def test_a_hangup_during_a_bind_does_not_cut_the_bind_off(
     assert process.returncode == 128 + SIGHUP
     assert launches(private_state) == [(session_id, "hangup")]
     assert "Task exception was never retrieved" not in error
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGHUP is POSIX's")
+def test_a_hangup_during_the_last_look_after_codex_quit_keeps_the_ending_quit(
+    session_id: str, tmp_path: Path, private_state: Path
+) -> None:
+    project = project_folder(tmp_path)
+    # Codex writes its thread and exits at once, so only the last look can bind it.
+    scenario = running_codex_scenario(tmp_path, project, session_id, delay=0)
+    binding = tmp_path / "binding"
+    with start_launcher(scenario, project, interval=60, bind_marker=binding) as process:
+        try:
+            wait_for_file(binding, empty=True)
+            process.send_signal(SIGHUP)
+            process.communicate(timeout=30)
+        finally:
+            process.kill()
+    assert process.returncode == 128 + SIGHUP
+    assert launches(private_state) == [(session_id, "quit")]
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])

@@ -1,8 +1,10 @@
-import os
 import subprocess
+import sys
 import sysconfig
 from pathlib import Path
 from uuid import uuid4
+
+import pytest
 
 from tjentic.listener import Worktree
 
@@ -50,24 +52,22 @@ def test_linked_worktree_matches_existing_python_bindings(tmp_path: Path) -> Non
 
 
 def test_installed_status_and_finish_reach_the_listener_with_tjs_state(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repository = tmp_path / "repository"
     subprocess.run(["git", "init", "-q", repository], check=True)
     state = tmp_path / "state"
-    environment = {
-        **os.environ,
-        "XDG_STATE_HOME": str(state),
-        "LOCALAPPDATA": str(state),
-    }
-    environment.pop("GH_REPO", None)
-    tj = Path(sysconfig.get_path("scripts")) / ("tj.exe" if os.name == "nt" else "tj")
+    monkeypatch.setenv("XDG_STATE_HOME", str(state))
+    monkeypatch.setenv("LOCALAPPDATA", str(state))
+    monkeypatch.delenv("GH_REPO", raising=False)
+    tj = Path(sysconfig.get_path("scripts")) / (
+        "tj.exe" if sys.platform == "win32" else "tj"
+    )
 
     # No remote, so `gh` can't name a repository and the look says so.
     status = subprocess.run(
         [tj, "status"],
         cwd=repository,
-        env=environment,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -81,7 +81,6 @@ def test_installed_status_and_finish_reach_the_listener_with_tjs_state(
     finish = subprocess.run(
         [tj, "finish", session, "--summary", "Done"],
         cwd=repository,
-        env=environment,
         capture_output=True,
         text=True,
         encoding="utf-8",

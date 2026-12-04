@@ -8,7 +8,7 @@
 
 ### In 30 seconds
 
-- The runtime removes a worktree only under `.worktrees/`, or a merged one in an old sibling folder after the quiet hour, and only when Git and GitHub prove that everything in it is merged or in the default branch.
+- The runtime removes a worktree only under `.worktrees/`, or a merged one in an old sibling folder after the quiet hour, or one `tj recover` recreated there, and only when Git and GitHub prove that everything in it is merged or in the default branch.
 - Ten gates must hold, and are checked again just before Git runs. Any doubt keeps the worktree, and `tj status` says why.
 - Commits only Git's history reaches are saved as refs first, and the store row is a journal, so a removal cut off halfway resumes rather than repeats.
 
@@ -19,6 +19,8 @@
 From [step 2j](../core.md#step-2j-worktree-removal), in the runtime. Only one runtime runs, so only one process ever removes.
 
 After a session finishes and its processes are gone; for every other worktree under `.worktrees/`, or in an old sibling folder, of a repository TJ has run a session in, at each look; and every minute while a removal waits for a process to leave.
+
+**The first hour after 2j installs removes nothing.** The sweep records each verdict, which `tj status` shows, and removes nothing until an hour after the first runtime of the new build started, recorded in the store. Then the normal rules apply, including the waiver of the quiet hour for a worktree whose session finished by its merge. A wrong verdict can be seen, and the runtime stopped, before anything goes.
 
 ---
 

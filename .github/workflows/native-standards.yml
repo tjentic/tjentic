@@ -23,7 +23,7 @@ jobs:
       - name: Install the wheel and the clients pinned in clients.toml
         run: |
           uv build
-          uv venv --python 3.15 "$RUNNER_TEMP/tj"
+          uv venv --python 3.12 "$RUNNER_TEMP/tj"
           uv pip install --python "$RUNNER_TEMP/tj/bin/python" dist/*.whl
           python3 scripts/install_clients.py "$RUNNER_TEMP/clients"
           echo "$RUNNER_TEMP/clients/node_modules/.bin" >> "$GITHUB_PATH"
@@ -53,7 +53,7 @@ jobs:
       - name: Install the wheel and the clients pinned in clients.toml
         run: |
           uv build
-          uv venv --python 3.15 "$RUNNER_TEMP/tj"
+          uv venv --python 3.12 "$RUNNER_TEMP/tj"
           uv pip install --python "$RUNNER_TEMP/tj/bin/python" dist/*.whl
           python3 scripts/install_clients.py "$RUNNER_TEMP/clients"
           echo "$RUNNER_TEMP/clients/node_modules/.bin" >> "$GITHUB_PATH"

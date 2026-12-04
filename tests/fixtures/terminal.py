@@ -23,8 +23,10 @@ once the host's block of the lease is done, and stays in the lease that long, as
 - `early-terminate`, a terminate signal arrives as the lease starts, before the host;
 - `thread-terminate`, a terminate signal arrives as the thread that confirms the host's
   start is made, which is after the host started.
+- `asyncio`, the lease runs inside `asyncio.run`, as `tj codex`'s does.
 """
 
+import asyncio
 import contextlib
 import fcntl
 import os
@@ -109,18 +111,29 @@ def launch(
     client: str,
 ) -> int:
     watch = Watch(Host.CLAUDE, here, here, Path(listener), here)
-    with (
-        under(condition),
-        lease(watch, None, environment, directory=here, settle=float(settle)) as held,
-    ):
-        with held.terminal([sys.executable, "-c", client], environment) as process:
-            status = process.wait()
+
+    def leased() -> int:
+        with (
+            under(condition),
+            lease(
+                watch, None, environment, directory=here, settle=float(settle)
+            ) as held,
+        ):
+            with held.terminal([sys.executable, "-c", client], environment) as process:
+                status = process.wait()
+                if float(linger) > 0:
+                    (here / "reaped").write_text(str(status), encoding="utf-8")
             if float(linger) > 0:
-                (here / "reaped").write_text(str(status), encoding="utf-8")
-        if float(linger) > 0:
-            (here / "exited").write_text(str(status), encoding="utf-8")
-            time.sleep(float(linger))
-        return status
+                (here / "exited").write_text(str(status), encoding="utf-8")
+                time.sleep(float(linger))
+            return status
+
+    async def in_loop() -> int:
+        # Without awaiting, so only the client's exit ends the wait, not the loop
+        # cancelling this task on a Ctrl+C.
+        return leased()
+
+    return asyncio.run(in_loop()) if condition == "asyncio" else leased()
 
 
 def main() -> int:

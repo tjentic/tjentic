@@ -22,6 +22,7 @@ flowchart TB
     Market[Plugin marketplace<br>tjentic/marketplace]:::outside
     Forge[GitHub and Azure Boards]:::outside
     Kitty[Kitty window]:::outside
+    System[logind and systemd]:::outside
 
     You -->|1 tj claude, tj codex,<br>tj handoff, tj item, tj review| Tj
     Tj -->|2 launches it with TJ's<br>tools and instructions| Client
@@ -35,8 +36,9 @@ flowchart TB
     Watcher -->|10 notices| Client
     Client -->|11 installs the pinned plugins,<br>when tj plugins update asks| Market
     Listener -->|12 runs a review's two<br>headless passes| Client
-    Listener -->|13 tj recover --open opens<br>a tab for each session| Kitty
-    Kitty -->|14 each tab runs<br>tj recover --resume| Tj
+    Tj -->|13 asks whether the system or<br>login session is stopping| System
+    Listener -->|14 tj recover --open opens<br>a tab for each session| Kitty
+    Kitty -->|15 each tab runs<br>tj recover --resume| Tj
 
     classDef inside fill:#1F6FEB,stroke:#0B3D91,color:#FFFFFF
     classDef outside fill:#F2CC60,stroke:#9A6700,color:#1F2328
@@ -56,8 +58,9 @@ flowchart TB
 | 10 | For Claude, the monitor plugin runs `tj watch`, which prints each notice as a line of JSON into the conversation. For Codex, the runtime runs `codex queue` to add the notice to the thread. |
 | 11 | `tj plugins update` installs the plugins the checkout selects, at the marketplace's pins, with each client's own plugin commands. `tj claude` and `tj codex` refuse to launch when an installed copy doesn't match its pin. |
 | 12 | `tj-listener review` runs Claude's `claude -p` twice in a new repository holding only the pull request's commits: `/code-review`, then TJ's brief with the selected conventions. Claude gets only Read, Grep and Glob, and loads no settings, hooks or MCP servers. Codex is refused until it can be confined the same way. |
-| 13 | `tj-listener recover --open` asks Kitty, with `kitten @ ls` and `kitten @ launch` over the socket in `KITTY_LISTEN_ON`, to open one tab for each session in the window `KITTY_WINDOW_ID` names. It first brings back a deleted worktree where Git still registers it: its folder is written again in place from its own index with `git checkout-index`, keeping the registration, and a worktree moved by hand is reported instead. A folder Git has forgotten is reported, not made again. A lock file in the repository's Git folder allows one `--open` at a time. |
-| 14 | Each tab runs the installed `tj recover --resume SESSION_UUID --pause-on-error`, in the session's recorded folder with the state and client folders of the `tj` that opened it. The launcher records the launch and, once its client has run for a few seconds, that it started, which `tj-listener recover --open` waits for. |
+| 13 | When a session's terminal hangs up on Linux, the launcher in `tj claude` or `tj codex` asks logind whether the system is preparing to shut down or the login session is closing, through `busctl`, and systemd whether the system is stopping, through `systemctl is-system-running`, allowing each one second, to tell a closed tab from a logout or shutdown ([how a terminal's ending is recorded](../sessions/README.md#how-a-tj-terminals-ending-is-recorded)). |
+| 14 | `tj-listener recover --open` asks Kitty, with `kitten @ ls` and `kitten @ launch` over the socket in `KITTY_LISTEN_ON`, to open one tab for each session in the window `KITTY_WINDOW_ID` names. It first brings back a deleted worktree where Git still registers it: its folder is written again in place from its own index with `git checkout-index`, keeping the registration, and a worktree moved by hand is reported instead. A folder Git has forgotten is reported, not made again. A lock file in the repository's Git folder allows one `--open` at a time. |
+| 15 | Each tab runs the installed `tj recover --resume SESSION_UUID --pause-on-error`, in the session's recorded folder with the state and client folders of the `tj` that opened it. The launcher records the launch and, once its client has run for a few seconds, that it started, which `tj-listener recover --open` waits for. |
 
 ---
 

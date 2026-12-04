@@ -35,14 +35,22 @@ const BOX_HEIGHT: u16 = 8;
 const NOTICE: Duration = Duration::from_secs(6);
 
 /// A state's word, mark and colour.
+// Muted tones rather than the terminal's bright defaults, so nothing shouts but what needs Tommy.
+const RED: Color = Color::Rgb(224, 108, 108);
+const AMBER: Color = Color::Rgb(229, 192, 123);
+const GREEN: Color = Color::Rgb(128, 190, 128);
+const CYAN: Color = Color::Rgb(110, 182, 196);
+const GREY: Color = Color::Rgb(140, 140, 140);
+const BLUE: Color = Color::Rgb(130, 165, 230);
+
 fn look(state: State) -> (&'static str, &'static str, Color) {
     match state {
-        State::Waiting => ("WAITING FOR YOU", "●", Color::Red),
-        State::Running => ("RUNNING", "●", Color::Green),
-        State::Idle => ("IDLE", "◌", Color::Yellow),
-        State::Stopped => ("STOPPED", "■", Color::DarkGray),
-        State::Unknown => ("STATE UNKNOWN", "?", Color::DarkGray),
-        State::Finished => ("FINISHED · safe to close", "○", Color::Blue),
+        State::Waiting => ("WAITING FOR YOU", "●", RED),
+        State::Running => ("RUNNING", "●", GREEN),
+        State::Idle => ("IDLE", "◌", CYAN),
+        State::Stopped => ("STOPPED", "■", GREY),
+        State::Unknown => ("STATE UNKNOWN", "?", GREY),
+        State::Finished => ("FINISHED · safe to close", "○", BLUE),
     }
 }
 
@@ -269,8 +277,8 @@ impl App {
         if !lines.is_empty() {
             let block = Block::bordered()
                 .border_type(BorderType::Thick)
-                .border_style(Style::new().fg(Color::Red))
-                .title(Line::from(" Needs you ").red().bold());
+                .border_style(Style::new().fg(RED))
+                .title(Line::from(" Needs you ").fg(RED).bold());
             let inner = block.inner(needs);
             frame.render_widget(block, needs);
             for (row, (line, target)) in (inner.y..inner.bottom()).zip(lines) {
@@ -293,36 +301,37 @@ impl App {
             " tj dashboard ".black().on_white().bold(),
             Span::raw(format!("  {}   ", self.scope)),
             if waiting == 0 {
-                "nothing needs you".green()
+                "nothing needs you".fg(GREEN)
             } else {
-                format!("{waiting} need you").red().bold()
+                format!("{waiting} need you").fg(RED).bold()
             },
             Span::raw(format!(
-                " · {} tabs · {projects} projects",
-                self.tabs().len()
+                " · {} tabs · {projects} project{}",
+                self.tabs().len(),
+                if projects == 1 { "" } else { "s" }
             )),
         ];
         if let Some(project) = &self.project {
-            left.push(format!("   showing {project}").cyan());
+            left.push(format!("   showing {project}").fg(CYAN));
         }
         if let Some(state) = self.state {
-            left.push(format!("   showing {}", label(state)).cyan());
+            left.push(format!("   showing {}", label(state)).fg(CYAN));
         }
         let left = Line::from(left);
         let right = match (&self.notice, &self.snapshot) {
             (Some((text, bad, _)), _) => {
                 let line = Line::from(format!("{text} "));
-                if *bad { line.red() } else { line.green() }
+                if *bad { line.fg(RED) } else { line.fg(GREEN) }
             }
             (None, None) => Line::from("reading tabs… ").dim(),
             (None, Some(snapshot)) => {
                 if let Some(error) = &snapshot.local_error {
-                    Line::from(format!("{error} ")).red()
+                    Line::from(format!("{error} ")).fg(RED)
                 } else if let Some(error) = &snapshot.github_error {
                     let since = snapshot
                         .github_at
                         .map_or("never".to_owned(), |at| format!("{} ago", age(at, now)));
-                    Line::from(format!("{error}; GitHub last read {since} ")).red()
+                    Line::from(format!("{error}; GitHub last read {since} ")).fg(RED)
                 } else {
                     let github = snapshot
                         .github_at
@@ -346,7 +355,7 @@ impl App {
 
     fn strip_line(tab: &Tab, width: u16, now: DateTime<Utc>) -> Line<'static> {
         let mut spans = vec![
-            format!(" {:>8}  ", age(tab.moved_at, now)).red().bold(),
+            format!(" {:>8}  ", age(tab.moved_at, now)).fg(RED).bold(),
             Span::raw(format!("{:<34} ", clip(&tab.title, 34))).bold(),
         ];
         if width >= 120 {
@@ -508,16 +517,24 @@ fn clip(text: &str, width: usize) -> String {
 fn draw_box(frame: &mut Frame, area: Rect, tab: &Tab, chosen: bool, now: DateTime<Utc>) {
     let state = tab.state();
     let (word, mark, colour) = look(state);
-    let mut border = Style::new().fg(colour);
-    if state == State::Waiting || chosen {
+    // The border says what the tab needs from Tommy before what it's doing: red for a prompt,
+    // amber for points to decide.
+    let needs_you = tab.needs().is_some();
+    let edge = match (state, needs_you) {
+        (State::Waiting, _) => RED,
+        (_, true) => AMBER,
+        _ => colour,
+    };
+    let mut border = Style::new().fg(edge);
+    if needs_you || chosen {
         border = border.add_modifier(Modifier::BOLD);
     }
-    let mut title = Span::from(format!(" {} ", tab.title)).bold();
+    let mut title = Span::from(format!(" {} ", tab.title)).bold().fg(edge);
     if chosen {
         title = title.reversed();
     }
     let block = Block::bordered()
-        .border_type(if state == State::Waiting || chosen {
+        .border_type(if needs_you || chosen {
             BorderType::Thick
         } else {
             BorderType::Rounded
@@ -530,7 +547,7 @@ fn draw_box(frame: &mut Frame, area: Rect, tab: &Tab, chosen: bool, now: DateTim
     let status = Line::from(format!("{mark} {word}")).fg(colour).bold();
     let moved = Line::from(age(tab.moved_at, now)).dim().right_aligned();
     let needs = match tab.needs() {
-        Some(text) => Line::from(vec!["needs ".red().bold(), Span::raw(text)]),
+        Some(text) => Line::from(vec!["needs ".fg(edge).bold(), Span::raw(text)]),
         None => Line::from("needs nothing").dim(),
     };
     let item = match &tab.item {
@@ -553,29 +570,29 @@ fn draw_box(frame: &mut Frame, area: Rect, tab: &Tab, chosen: bool, now: DateTim
             }
             let mut spans = vec![Span::raw("      ")];
             spans.push(match pull.stage {
-                Stage::Draft => "draft".yellow(),
-                Stage::Ready => "ready".green(),
-                Stage::Merged => "merged".blue(),
+                Stage::Draft => "draft".fg(AMBER),
+                Stage::Ready => "ready".fg(GREEN),
+                Stage::Merged => "merged".fg(BLUE),
             });
             if pull.stage != Stage::Merged {
                 spans.push(Span::raw(" · CI "));
                 spans.push(match pull.checks {
-                    Checks::Passed => "✓".green(),
-                    Checks::Failed => "✗".red(),
-                    Checks::Running => "…".yellow(),
+                    Checks::Passed => "✓".fg(GREEN),
+                    Checks::Failed => "✗".fg(RED),
+                    Checks::Running => "…".fg(AMBER),
                     Checks::None => "–".dim(),
                 });
                 spans.push(Span::raw(" · review "));
                 spans.push(match &pull.review {
-                    Review::Passed(verdict) => format!("✓ {verdict}").green(),
-                    Review::Blocked(verdict) => format!("✗ {verdict}").red(),
-                    Review::Running => "…".yellow(),
-                    Review::Failed(_) => "didn't finish".red(),
+                    Review::Passed(verdict) => format!("✓ {verdict}").fg(GREEN),
+                    Review::Blocked(verdict) => format!("✗ {verdict}").fg(RED),
+                    Review::Running => "…".fg(AMBER),
+                    Review::Failed(_) => "didn't finish".fg(RED),
                     Review::Missing => "–".dim(),
                 });
                 if pull.decisions > 0 {
                     spans.push(Span::raw(" · "));
-                    spans.push(format!("{} for you", pull.decisions).red().bold());
+                    spans.push(format!("{} for you", pull.decisions).fg(AMBER).bold());
                 }
             }
             (Line::from(url), Line::from(spans))
@@ -586,7 +603,7 @@ fn draw_box(frame: &mut Frame, area: Rect, tab: &Tab, chosen: bool, now: DateTim
     let go = if chosen {
         Line::from(" ⏎ Enter or click: go to this tab ")
             .fg(Color::Black)
-            .bg(Color::Cyan)
+            .bg(CYAN)
             .bold()
     } else {
         Line::from("click to go to this tab").dim()

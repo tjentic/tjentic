@@ -18,9 +18,7 @@ To resume a **known session ID**, run `tj claude --resume SESSION_UUID` or `tj c
 
 ## Which Codex thread a launch tracks
 
-A new `tj codex` launch tracks one Codex thread: the oldest one it starts, which TJ records as soon as Codex has written it. TJ looks about 3 seconds in and then less often, up to every 30 seconds, and looks once more when Codex exits or when the terminal hangs up or TJ receives a terminate signal. After a signal TJ spends about 3 seconds in all on looking, then kills the app server it started for looking, with anything that server started, if it is still running, and records how the launch ended, so a thread Codex wrote just before you closed the tab is normally kept. A bind that is waiting on a locked session database isn't waited for during those 3 seconds, though recording the ending still needs that database. A launch that ends before Codex has written any thread tracks none. If Codex wrote one that TJ's last look missed, `tj recover` still finds it in Codex's history.
-
-Threads you start inside the same launch, such as with `/new`, are not tracked. When the launch ends, TJ warns on stderr that it started more threads than the one it tracks and names the others. If you closed the tab, there is no terminal to show the warning, so the names are lost: `tj recover` lists the conversations. Resume one with `tj recover --resume THREAD_UUID`. If TJ couldn't make that last look in time, it warns that it couldn't record the new thread, that it couldn't confirm whether it was recorded when the 3 seconds ended a bind that was still running, or, when it had already recorded it, that it couldn't check for other threads, and the untracked ones aren't named. TJ says all of this after Codex has stopped, never on its screen.
+A new `tj codex` launch tracks the oldest Codex thread it starts. Threads you start inside it, such as with `/new`, are not tracked: TJ names them in a warning when the launch ends, and `tj recover --resume THREAD_UUID` opens one. [How `tj codex` tracks the thread it starts](codex-threads.md) says when TJ looks, what a closed tab can lose and what each warning means.
 
 ## Keep TJentic current
 
@@ -92,7 +90,7 @@ When a `tj claude`, `tj codex` or `tj recover --resume` terminal ends, TJ record
 | `hangup` | TJ's launcher received a hang-up signal, or its terminal hung up, and TJ couldn't confirm that only the tab closed. |
 | `terminated` | TJ's launcher received a terminate signal, such as `SIGTERM`, first. |
 | `crashed` | The client exited with a non-zero status or was killed by a signal, and the terminal didn't hang up. |
-| `not-started` | TJ refused the launch, the client couldn't start, or, for `tj codex`, a hangup or terminate signal arrived before the client started. |
+| `not-started` | TJ refused the launch, the client couldn't start, or a hangup or terminate signal arrived before the client started. This holds for `tj claude`, `tj codex` and `tj recover --resume`. |
 
 A hang-up counts as a closed tab only on Linux, and only when all of these hold:
 

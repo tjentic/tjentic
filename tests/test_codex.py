@@ -283,6 +283,45 @@ def test_a_detached_server_is_killed_with_the_children_it_started(
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no process groups")
+def test_a_detached_servers_group_is_killed_after_its_leader_exits(
+    tmp_path: Path,
+) -> None:
+    pids = tmp_path / "pids"
+    # A wrapper that exits once its input closes, and leaves a child that never ends.
+    server = (
+        "import os, subprocess, sys\n"
+        "sleeper = [sys.executable, '-c', 'import time; time.sleep(60)']\n"
+        "child = subprocess.Popen(sleeper)\n"
+        f"open({str(pids)!r}, 'w').write(f'{{os.getpid()}} {{child.pid}}')\n"
+        "sys.stdin.readline()\n"
+        'print(\'{"id": 1, "result": {}}\', flush=True)\n'
+        "sys.stdin.read()\n"
+    )
+
+    async def use() -> None:
+        async with codex.connect(
+            [sys.executable, "-c", server],
+            environment=profile(tmp_path / "project"),
+            detach=True,
+        ):
+            pass
+
+    asyncio.run(use())
+    server_pid, child_pid = (int(pid) for pid in pids.read_text().split())
+    try:
+        for _ in range(100):
+            if gone(child_pid):
+                break
+            time.sleep(0.05)
+        assert gone(server_pid)
+        assert gone(child_pid)
+    finally:
+        with suppress(psutil.NoSuchProcess):
+            psutil.Process(child_pid).kill()
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no sessions")
 @pytest.mark.parametrize("detach", [False, True])
 def test_only_a_detached_server_leaves_the_callers_session(

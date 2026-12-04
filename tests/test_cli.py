@@ -496,6 +496,28 @@ def test_a_retry_that_never_recorded_the_thread_is_still_warned_of(
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_working_listing_clears_a_queued_retry_even_when_nothing_was_recorded(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    private_state: Path,
+    session_id: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    project = project_folder(tmp_path)
+    # The first listing fails and the rest work, but Codex never writes its thread.
+    scenario = running_codex_scenario(
+        tmp_path, project, session_id, linger=1, list_failures=["error"]
+    )
+    scenario.write_text(
+        json.dumps({**json.loads(scenario.read_text()), "rollouts": {}}),
+        encoding="utf-8",
+    )
+    run_new_codex(scenario, project, monkeypatch, interval=0.05)
+    assert launches(private_state) == [(None, "quit")]
+    assert "will try again" not in caplog.text
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
 def test_a_bind_the_listener_timed_out_on_is_reported_as_unconfirmed(
     session_id: str,
     tmp_path: Path,

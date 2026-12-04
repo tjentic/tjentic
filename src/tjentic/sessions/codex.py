@@ -423,7 +423,9 @@ async def connect(
     A `detach`ed server leads a session or process group of its own, so a hangup or
     terminate signal sent to the caller's terminal doesn't kill it. Only a caller that
     ends the server itself on those signals should detach it. A cancel then kills the
-    server and what it started at once, as does a teardown that outlasts 2 seconds.
+    server and what it started at once, as does a teardown that outlasts 2 seconds, and
+    a server's group is swept when the server ends, for a wrapper can exit and leave
+    its child.
     """
     selection = (
         await asyncio.to_thread(launch_options, directory, environment)
@@ -462,7 +464,7 @@ async def connect(
         yield client
     except asyncio.CancelledError:
         # A cancel is a caller's deadline passing: don't wait for the server.
-        if detach and process.returncode is None:
+        if detach:
             _kill_server(process, detached=True)
         raise
     finally:
@@ -476,11 +478,26 @@ async def connect(
             if process.returncode is None:
                 _kill_server(process, detached=detach)
                 await process.wait()
+            elif detach:
+                # A wrapper that exited can have left what it started.
+                _kill_server(process, detached=True)
+            if detach:
+                await _drain(process)
+
+
+async def _drain(process: asyncio.subprocess.Process) -> None:
+    """Read a killed server's output to its end. That comes once nothing holds its pipe
+    open, and closes the pipe's transport before the event loop does.
+    """
+    assert process.stdout is not None
+    with suppress(TimeoutError, OSError, ValueError):
+        await asyncio.wait_for(process.stdout.read(), timeout=0.5)
 
 
 def _kill_server(process: asyncio.subprocess.Process, *, detached: bool) -> None:
     """Kill an app server. A detached one leads its own session or process group, so
-    what it started, such as the native binary behind an npm launcher, dies with it.
+    what it started, such as the native binary behind an npm launcher, dies with it,
+    though on POSIX even if the server itself has exited.
     """
     if detached and sys.platform != "win32":
         with suppress(ProcessLookupError, PermissionError):
@@ -731,9 +748,14 @@ class _Lookup:
         return connect(self.command, environment=self.environment, detach=True)
 
     async def threads(self, codex: Codex) -> list[UUID]:
-        return await _attested_threads(
+        """The threads this launch started. A listing that works means the looking no
+        longer has trouble, so a queued retry has nothing left to say.
+        """
+        threads = await _attested_threads(
             codex, self.held.directory, self.started, self.instructions
         )
+        self.retrying = None
+        return threads
 
     async def record(self, thread: UUID) -> None:
         """Bind off the event loop, with the time a signal's deadline leaves. A cancel

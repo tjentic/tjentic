@@ -79,7 +79,7 @@ def broken_link(path: Path) -> Path | None:
         (
             part
             for part in (path, *path.parents)
-            if part.is_symlink() and not part.exists()
+            if (part.is_symlink() or part.is_junction()) and not part.exists()
         ),
         None,
     )

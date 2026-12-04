@@ -108,8 +108,10 @@ impl<'a> Comment<'a> {
                 )
             })
             .collect();
-        lines.push(if plugins.is_empty() {
+        lines.push(if plugins.is_empty() && standards.skipped().is_empty() {
             "Conventions: none selected.".to_owned()
+        } else if plugins.is_empty() {
+            "Conventions: none applied.".to_owned()
         } else {
             format!("Conventions: {}.", plugins.join(", "))
         });

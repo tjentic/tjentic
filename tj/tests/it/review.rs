@@ -656,6 +656,11 @@ fn a_plugin_of_another_marketplace_is_named_and_not_applied() {
         comment.contains("Not reviewed against, being from another marketplace: ` my_tool@team `."),
         "{comment}"
     );
+
+    let output = forge.review(&["--plugin", &theirs]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let comment = forge.comments().pop().unwrap();
+    assert!(comment.contains("Conventions: none applied."), "{comment}");
 }
 
 #[test]

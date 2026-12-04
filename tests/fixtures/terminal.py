@@ -11,12 +11,14 @@ session and the kernel sends it the hangup. `shell COMMAND...` takes the termina
 runs `COMMAND` as a shell would, but passes no hangup on, so `COMMAND` sees only its
 terminal hang up.
 
-`launch LISTENER SETTLE LINGER CLIENT` holds a lease as `tj claude` does, through the
-stand-in `LISTENER`, running `CLIENT`, Python source, as its host. With a `LINGER` above
-0 seconds it then writes `exited` and stays in the lease that long, as `tj codex` does
-while it binds a new thread.
+`launch LISTENER SETTLE LINGER OWNER CLIENT` holds a lease as `tj claude` does, through
+the stand-in `LISTENER`, running `CLIENT`, Python source, as its host. With a `LINGER`
+above 0 seconds it then writes `exited` and stays in the lease that long, as `tj codex`
+does while it binds a new thread. With an `OWNER` of `unavailable`, TJ can't look up the
+process that owns the terminal, as off Linux.
 """
 
+import contextlib
 import fcntl
 import os
 import signal
@@ -26,6 +28,7 @@ import termios
 import time
 from collections.abc import Mapping
 from pathlib import Path
+from unittest import mock
 
 from tjentic.hosts.host import Host
 from tjentic.sessions.lease import lease
@@ -61,10 +64,19 @@ def launch(
     listener: str,
     settle: str,
     linger: str,
+    owner: str,
     client: str,
 ) -> int:
     watch = Watch(Host.CLAUDE, here, here, Path(listener), here)
-    with lease(watch, None, environment, directory=here, settle=float(settle)) as held:
+    lookup = (
+        mock.patch("tjentic.sessions.lease._owner", return_value=None)
+        if owner == "unavailable"
+        else contextlib.nullcontext()
+    )
+    with (
+        lookup,
+        lease(watch, None, environment, directory=here, settle=float(settle)) as held,
+    ):
         with held.terminal([sys.executable, "-c", client], environment) as process:
             status = process.wait()
         if float(linger) > 0:
@@ -78,8 +90,8 @@ def main() -> int:
     if role == "terminal":
         return terminal(arguments[0], arguments[1], arguments[2:])
     if role == "launch":
-        listener, settle, linger, client = arguments
-        return launch(Path.cwd(), os.environ, listener, settle, linger, client)
+        listener, settle, linger, owner, client = arguments
+        return launch(Path.cwd(), os.environ, listener, settle, linger, owner, client)
     take_terminal()
     if role == "leader":
         os.execv(arguments[0], arguments)

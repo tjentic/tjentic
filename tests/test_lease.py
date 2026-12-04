@@ -6,6 +6,7 @@ with a stand-in client and stand-in `busctl` and `systemctl` on an otherwise emp
 """
 
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -17,13 +18,15 @@ from typing import Protocol
 
 import pytest
 
+from tjentic.sessions import lease
+
 pytestmark = pytest.mark.skipif(
     sys.platform != "linux", reason="hangups and logind are Linux's"
 )
 
 TERMINAL = Path(__file__).parent / "fixtures" / "terminal.py"
 # Long enough for the stand-in terminal to show it runs on, short enough for a test.
-SETTLE = "0.5"
+SETTLE = 0.5
 
 # A listener that answers `sessions open` and writes the ending `sessions end` records.
 LISTENER = """#!{python}
@@ -105,6 +108,8 @@ class Start(Protocol):
         mode: str = ...,
         name: str = ...,
         linger: float = ...,
+        settle: float = ...,
+        owner: bool = ...,
         role: str = ...,
         answers: dict[str, str] | None = ...,
         missing: tuple[str, ...] = ...,
@@ -121,6 +126,8 @@ def launch(tmp_path: Path) -> Iterator[Start]:
         mode: str = "close",
         name: str = "kitty",
         linger: float = 0,
+        settle: float = SETTLE,
+        owner: bool = True,
         role: str = "leader",
         answers: dict[str, str] | None = None,
         missing: tuple[str, ...] = (),
@@ -156,8 +163,9 @@ def launch(tmp_path: Path) -> Iterator[Start]:
                 TERMINAL,
                 "launch",
                 str(listener),
-                SETTLE,
+                str(settle),
                 str(linger),
+                "found" if owner else "unavailable",
                 client.format(marker=str(marker)),
             ],
             stdin=subprocess.PIPE,
@@ -178,6 +186,26 @@ def launch(tmp_path: Path) -> Iterator[Start]:
         except subprocess.TimeoutExpired:
             terminal.kill()
             terminal.wait()
+
+
+def test_a_hung_up_terminal_says_so_when_asked_without_polling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # As on macOS, where `poll` reports nothing for a terminal.
+    if sys.platform != "win32":  # Always, as the module skips others; mypy needs it.
+        master, device = os.openpty()
+        terminal = lease._Terminal(device, None)
+        try:
+            assert not terminal.hung_up()
+            os.close(master)
+
+            def refuse() -> None:
+                raise AssertionError("polled the terminal")
+
+            monkeypatch.setattr(select, "poll", refuse)
+            assert terminal.hung_up()
+        finally:
+            os.close(device)
 
 
 def test_quit_ends_with_quit(launch: Start) -> None:
@@ -234,6 +262,32 @@ def test_hangup_in_a_terminal_other_than_kitty_ends_hangup(
     running = launch(client, name="systemd", role=role)
     running.hang_up()
     assert running.recorded() == "hangup"
+
+
+@pytest.mark.parametrize(
+    ("client", "role"),
+    [(RUNS, "leader"), (EXITS_ON_HANGUP, "shell")],
+    ids=["signalled", "client-exits-zero"],
+)
+def test_hangup_without_the_owner_lookup_ends_hangup(
+    launch: Start, client: str, role: str
+) -> None:
+    # As on macOS: TJ polls the terminal but can't look up the Kitty that owns it.
+    running = launch(client, role=role, owner=False)
+    running.hang_up()
+    assert running.recorded() == "hangup"
+
+
+def test_a_terminate_during_the_wait_after_a_hangup_ends_terminated(
+    launch: Start,
+) -> None:
+    # As when a shutdown hangs up first and terminates next.
+    running = launch(RUNS, settle=10)
+    launcher = running.launcher
+    running.hang_up()
+    time.sleep(1)  # The launcher has the hangup and waits on the terminal.
+    os.kill(launcher, signal.SIGTERM)
+    assert running.recorded() == "terminated"
 
 
 @pytest.mark.parametrize(

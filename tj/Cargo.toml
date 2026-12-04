@@ -20,6 +20,7 @@ enum-map = "3.1"
 file-id = "0.2.3"
 html-escape = "0.3"
 http = "1"
+interprocess = { version = "2", features = ["tokio"] }
 json-patch = { version = "5", default-features = false }
 # Diesel has no bundling feature: this compiles SQLite in, at a version Diesel 2.4 accepts
 # (>=0.17.2, <0.41), so the listener has one SQLite library.
@@ -35,6 +36,7 @@ strum = { version = "0.28", features = ["derive"] }
 sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
 tempfile = "3"
 thiserror = "2"
+tokio = { version = "1.54", default-features = false, features = ["rt", "macros", "net", "io-util", "time", "sync"] }
 toml = { version = "0.9", default-features = false, features = ["display", "parse", "serde", "std"] }
 unicode-properties = { version = "0.1.5", default-features = false, features = ["general-category"] }
 unicode-truncate = "3"
@@ -42,6 +44,10 @@ ureq = { version = "3.1", default-features = false, features = ["rustls", "platf
 url = "2.5.8"
 uuid = { version = "1", features = ["serde", "v5"] }
 wait-timeout = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# What `interprocess` takes a security descriptor's string in.
+widestring = "1"
 
 [lints.rust]
 unsafe_code = "forbid"

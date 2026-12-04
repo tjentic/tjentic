@@ -216,7 +216,12 @@ def test_a_cancel_while_a_server_shuts_down_still_stops_it(tmp_path: Path) -> No
     asyncio.run(cancelled())
     pid = int(pidfile.read_text())
     try:
-        assert not psutil.pid_exists(pid)
+        # Windows takes a moment to end a process it was told to kill.
+        for _ in range(100):
+            if gone(pid):
+                break
+            time.sleep(0.05)
+        assert gone(pid)
     finally:
         with suppress(psutil.NoSuchProcess):
             psutil.Process(pid).kill()

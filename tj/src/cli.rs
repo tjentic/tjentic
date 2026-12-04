@@ -372,7 +372,14 @@ impl Service {
         ))?;
         match sending.try_lock() {
             Ok(()) => {}
-            Err(TryLockError::WouldBlock) => return Ok(()),
+            Err(TryLockError::WouldBlock) => {
+                eprintln!(
+                    "holding back review notices for {} session {}: another runtime is still sending to it",
+                    owner.host().as_str(),
+                    owner.thread()
+                );
+                return Ok(());
+            }
             Err(TryLockError::Error(error)) => return Err(error.into()),
         }
         let mut db = Store::open(&self.state)?;

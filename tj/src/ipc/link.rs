@@ -40,6 +40,8 @@ const FIRST_WAIT: Duration = Duration::from_millis(50);
 
 /// The longest wait between tries, so a runtime ready late in the five seconds is still found.
 const LAST_WAIT: Duration = Duration::from_millis(400);
+/// How long the last try, at the deadline, has to connect and read the runtime's greeting.
+const LAST_TRY: Duration = Duration::from_millis(500);
 
 /// Connects a session to the runtime for its state folder, starting one when none answers.
 #[derive(Debug, Clone)]
@@ -101,15 +103,19 @@ impl Connector {
     }
 
     /// Connect as `session`, or as no conversation yet. When nothing answers, start a runtime and
-    /// try again, waiting 50 ms and doubling up to 400 ms, for up to five seconds. Two sessions starting at
-    /// once both start one; one wins the lock, the other exits, and both connect to the winner.
+    /// try again, waiting 50 ms and doubling up to 400 ms, for up to five seconds, the last try
+    /// given half a second to answer. Two sessions starting at once both start one; one wins the
+    /// lock, the other exits, and both connect to the winner.
     /// A runtime that is retiring for a newer build is waited out the same way.
     pub async fn connect(&self, session: Option<Handle>) -> Result<Link, ConnectError> {
         let deadline = Instant::now() + PATIENCE;
         let mut wait = FIRST_WAIT;
         let mut started: Option<Box<dyn ChildWrapper>> = None;
         loop {
-            let left = deadline.saturating_duration_since(Instant::now());
+            // Even a try at the deadline gets time to connect and read the greeting.
+            let left = deadline
+                .saturating_duration_since(Instant::now())
+                .max(LAST_TRY);
             match timeout(left, self.answer(session)).await {
                 Ok(Answer::Connected(link)) => return Ok(link),
                 Ok(Answer::Protocol(theirs)) => {

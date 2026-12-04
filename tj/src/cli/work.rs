@@ -25,7 +25,9 @@ use tj_listener::{
         work::{
             FinishError, Left, Lineage, Link, Outcome, Pull, State, Summary,
             ports::Store as _,
-            service::{DeclareError, Look, LookError, Report, Waiting, declare, running_in},
+            service::{
+                Declaration, DeclareError, Look, LookError, Report, Waiting, declare, running_in,
+            },
         },
     },
     domain::tracker::Reference,
@@ -36,7 +38,7 @@ use tj_listener::{
     worktree::git::Git,
 };
 
-/// Record a session's work finished, declared by you.
+/// Record a session's work finished, declared by you, once a look finds nothing left.
 #[derive(Args)]
 pub(crate) struct Finish {
     /// The session, as `host:session-id`: by default, the one this runs in.
@@ -44,6 +46,27 @@ pub(crate) struct Finish {
     /// One line saying what was done.
     #[arg(long)]
     summary: Option<String>,
+    /// Finish the named session with whatever is left: only from a shell outside every TJ
+    /// session.
+    #[arg(long, requires = "session")]
+    abandon: bool,
+}
+
+/// `error`, with how to finish the session anyway.
+fn abandon_hint(error: DeclareError) -> anyhow::Error {
+    let handle = match &error {
+        DeclareError::Finish(FinishError::Left(handle, _))
+        | DeclareError::Unchecked(handle)
+        | DeclareError::SubagentRuns(handle, _) => Some(*handle),
+        _ => None,
+    };
+    match handle {
+        Some(handle) => anyhow::Error::from(error).context(format!(
+            "session {handle}'s work isn't finished; to finish it with work left, run \
+             `tj finish {handle} --abandon` from a shell outside every TJ session"
+        )),
+        None => error.into(),
+    }
 }
 
 /// The installed adapters for a look, each stopped, with the look, by Ctrl-C, `SIGTERM` or
@@ -104,7 +127,7 @@ impl Finish {
         }
         let finished_before = matches!(session.work(), State::Finished { .. });
         // Record what is new in its checkouts first, so its commits are its own before it
-        // finishes. A look that can't run doesn't stop your declaration; a stop does.
+        // finishes. What the look finds left holds a checked finish; with none, it can't run.
         let adapters = Adapters::stoppable()?;
         let folder = session.worktree().unwrap_or(session.cwd()).to_path_buf();
         let report = look_first(&adapters, &mut store, &folder, handle, now)?;
@@ -114,10 +137,44 @@ impl Finish {
         if let Some(report) = &report {
             log_unrecorded(state, now, &report.unrecorded);
         }
-        let finished = match declare(&mut store, &Table, handle, summary.as_ref(), now) {
+        let shown = Shown(report.as_ref().and_then(|r| r.repository.as_ref()));
+        let left = report
+            .as_ref()
+            .and_then(|r| r.sessions.iter().find(|v| v.session.id() == handle))
+            .and_then(|v| v.left.as_ref());
+        let declaration = if self.abandon {
+            Declaration::Abandoned {
+                caller: std::process::id(),
+            }
+        } else {
+            Declaration::Checked(left)
+        };
+        let finished = match declare(
+            &mut store,
+            &Table,
+            handle,
+            declaration,
+            summary.as_ref(),
+            now,
+        ) {
             Ok(finished) => {
-                println!("Finished {}: declared by you", finished.id());
+                let how = if self.abandon { ", abandoned" } else { "" };
+                println!("Finished {}: declared by you{how}", finished.id());
+                // What it leaves that doesn't hold a declaration, such as changes in a checkout
+                // outside `.worktrees/`, or all that is left of abandoned work.
+                let lines = left.map(|left| shown.left(left)).unwrap_or_default();
+                if !lines.is_empty() {
+                    println!("Left of it");
+                    for line in lines {
+                        println!("{}", format!("  {line}").for_terminal());
+                    }
+                }
                 finished
+            }
+            // Ending a finished session held open comes with step 3b: until then, nothing to do.
+            Err(DeclareError::Finish(FinishError::AlreadyFinished(_))) if finished_before => {
+                println!("{handle} is already finished, so nothing was recorded.");
+                return Ok(());
             }
             // The look just made finished it, by its merge or its item: what you asked for.
             Err(DeclareError::Finish(FinishError::AlreadyFinished(_))) if !finished_before => {
@@ -125,7 +182,6 @@ impl Finish {
                     .session(handle)?
                     .with_context(|| format!("session {handle} is not recorded"))?;
                 if let State::Finished { outcome, .. } = found.work() {
-                    let shown = Shown(report.as_ref().and_then(|r| r.repository.as_ref()));
                     println!(
                         "{}",
                         format!(
@@ -140,6 +196,18 @@ impl Finish {
                     println!("It had already finished, so the summary wasn't recorded.");
                 }
                 found
+            }
+            Err(DeclareError::Finish(FinishError::Left(_, left))) => {
+                eprintln!("What is left of {handle}");
+                for line in shown.left(&left) {
+                    eprintln!("{}", format!("  {line}").for_terminal());
+                }
+                return Err(abandon_hint(DeclareError::Finish(FinishError::Left(
+                    handle, left,
+                ))));
+            }
+            Err(error @ (DeclareError::Unchecked(_) | DeclareError::SubagentRuns(..))) => {
+                return Err(abandon_hint(error));
             }
             Err(error) => return Err(error.into()),
         };

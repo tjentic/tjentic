@@ -170,6 +170,18 @@ pub enum DeclareError {
     /// It is a subagent's session, whose work is its main session's.
     #[error("{0} is a subagent of {1}: finish {1}")]
     Subagent(Handle, Handle),
+    /// A subagent of it still runs, and may leave more work.
+    #[error("{1}, a subagent of {0}, still runs")]
+    SubagentRuns(Handle, Handle),
+    /// No look could tell what is left of its work.
+    #[error("TJ couldn't check what is left of session {0}'s work")]
+    Unchecked(Handle),
+    /// Abandoning was asked for under a running TJ launcher, from a session's own shell.
+    #[error(
+        "a TJ session runs this, so it can't abandon work: only you can, from a shell outside \
+         every TJ session"
+    )]
+    AbandonInSession,
     /// Its work can't be finished.
     #[error(transparent)]
     Finish(#[from] FinishError),
@@ -231,36 +243,62 @@ pub fn running_in(
     pid: u32,
 ) -> Result<Handle, DeclareError> {
     let launches = store.records().map_err(DeclareError::Records)?.launches;
+    nearest_launch(&launches, processes, pid, |l| l.session().is_some())?
+        .and_then(Launch::session)
+        .ok_or(DeclareError::Outside)
+}
+
+/// The latest of `launches` that `wanted` accepts, not ended, whose launcher still runs as the
+/// process `pid` or its nearest ancestor that is one.
+fn nearest_launch<'l>(
+    launches: &'l [Launch],
+    processes: &impl Processes,
+    pid: u32,
+    wanted: impl Fn(&Launch) -> bool,
+) -> Result<Option<&'l Launch>, DeclareError> {
     let mut seen = HashSet::new();
     let mut at = Some(pid);
     while let Some(pid) = at.filter(|pid| seen.insert(*pid)) {
         let mut here = Vec::new();
-        for launch in launches
-            .iter()
-            .filter(|l| l.wrapper().pid() == pid && !matches!(l.state(), LaunchState::Ended { .. }))
-        {
+        for launch in launches.iter().filter(|l| {
+            l.wrapper().pid() == pid && !matches!(l.state(), LaunchState::Ended { .. }) && wanted(l)
+        }) {
             if launch
                 .wrapper()
                 .is_running(processes)
                 .map_err(DeclareError::Processes)?
-                && let Some(session) = launch.session()
             {
-                here.push((launch.created_at(), session));
+                here.push(launch);
             }
         }
-        if let Some((_, session)) = here.into_iter().max_by_key(|(at, _)| *at) {
-            return Ok(session);
+        if let Some(launch) = here.into_iter().max_by_key(|l| l.created_at()) {
+            return Ok(Some(launch));
         }
         at = processes.parent(pid).map_err(DeclareError::Processes)?;
     }
-    Err(DeclareError::Outside)
+    Ok(None)
 }
 
-/// Record `session`'s work finished, declared by you: unchecked, because you decide yours.
+/// How `tj finish` declares a session's work finished.
+#[derive(Debug, Clone, Copy)]
+pub enum Declaration<'l> {
+    /// Checked: once a look found what is left of it, `None` when it couldn't tell, it finishes
+    /// only when nothing left holds it and no subagent of it runs.
+    Checked(Option<&'l Left>),
+    /// With whatever is left, unchecked, asked for by the process `caller`, which no running TJ
+    /// launcher may be above: only you, outside every session, abandon work.
+    Abandoned {
+        /// The PID of the process asking.
+        caller: u32,
+    },
+}
+
+/// Record `session`'s work finished, declared by you, as `declaration` allows.
 pub fn declare(
     store: &mut impl Store,
     processes: &impl Processes,
     session: Handle,
+    declaration: Declaration<'_>,
     summary: Option<&Summary>,
     now: DateTime<Utc>,
 ) -> Result<Session, DeclareError> {
@@ -279,14 +317,33 @@ pub fn declare(
         let crew = found.crew(&everyone);
         let read = Basis::of(&found, &crew, &launches);
         let running = found.runs(&launches, processes);
-        found.finish(
-            Outcome::Declared {
-                by: Declarer::You,
-                summary: summary.cloned(),
-            },
-            &Left::default(),
-            now,
-        )?;
+        match declaration {
+            Declaration::Abandoned { caller } => {
+                if nearest_launch(&launches, processes, caller, |_| true)?.is_some() {
+                    return Err(DeclareError::AbandonInSession);
+                }
+                found.abandon(summary.cloned(), now)?;
+            }
+            Declaration::Checked(left) => {
+                if let State::Finished { .. } = found.work() {
+                    return Err(FinishError::AlreadyFinished(session).into());
+                }
+                if let Some(subagent) = crew
+                    .iter()
+                    .find(|s| s.id() != session && s.runs(&launches, processes))
+                {
+                    return Err(DeclareError::SubagentRuns(session, subagent.id()));
+                }
+                found.finish(
+                    Outcome::Declared {
+                        by: Declarer::You,
+                        summary: summary.cloned(),
+                    },
+                    left.ok_or(DeclareError::Unchecked(session))?,
+                    now,
+                )?;
+            }
+        }
         if store
             .save_work(&mut found, &crew, &read, running, now)
             .map_err(|e| DeclareError::Save(session, e))?
@@ -1595,9 +1652,7 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
         if starts || made.iter().any(|m| Worktree::is_under_worktrees(&m.path)) {
             session.track();
         }
-        if *session.work() == State::Untracked {
-            return Ok((None, None));
-        }
+        let untracked = *session.work() == State::Untracked;
         let since = check.since();
         let mut left = Left::default();
         for fact in unlinked {
@@ -1626,6 +1681,11 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
                 }
                 Err(offline) => left.unknown(offline.to_string_full()),
             }
+        }
+        if untracked {
+            // No work of its own: what it left is for `tj finish` to check and list, and
+            // nothing finishes it.
+            return Ok((Some(left), None));
         }
         if let State::Finished { .. } = session.work() {
             // Its items' states, as for every session GitHub answered about.
@@ -2029,12 +2089,13 @@ impl Facts<'_> {
             if under && read.last() != Some(session) {
                 continue;
             }
-            let changes = store
+            let changes: Vec<String> = store
                 .changes(&read.checkout.folder)?
                 .into_iter()
                 .filter(|seen| (under || seen.by == Some(session)) && after(seen.seen_at))
-                .count();
-            if changes == 0 {
+                .map(|seen| seen.change.path)
+                .collect();
+            if changes.is_empty() {
                 continue;
             }
             if under {

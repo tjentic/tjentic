@@ -101,15 +101,20 @@ A tab is closed when you quit the client or closed its tab, and **stopped while 
 
 ## See which sessions' work is finished
 
-TJ records whether each session's work is finished, apart from whether its tab is open. To see which sessions of the current folder's repository have finished, and what is left of the others, run `status`. To declare a session's work finished yourself, run `finish` in its tab, as `! tj finish` in Claude Code, or from anywhere with its handle, and optionally a summary.
+TJ records whether each session's work is finished, apart from whether its tab is open. To see which sessions of the current folder's repository have finished, and what is left of the others, run `status`. To declare a session's work finished, run `finish` in its tab, as `! tj finish` in Claude Code, or from anywhere with its handle, and optionally a summary. To finish a named session with work left, add `--abandon`.
 
 ```sh
 tj status
 tj finish --summary "Answered the question; nothing to change"
 tj finish claude:SESSION_UUID
+tj finish claude:SESSION_UUID --abandon
 ```
 
 With no handle, `finish` finishes the session whose TJ launcher it runs under: the latest running launch with a session whose recorded launcher process is one of its ancestors. Outside a TJ launch it refuses and asks for a handle. On a subagent's session it refuses and names its main session.
+
+`finish` looks at the session's repository first, whoever runs it, and refuses while something left holds the session: an open pull request, a commit not merged or a change in a worktree under `.worktrees/`, a fact TJ couldn't read, or a subagent of it that still runs. It lists what is left, and refuses too when no look could check the work. What is left in a checkout outside `.worktrees/`, such as a changed file in the primary checkout, doesn't hold it: `finish` finishes it and lists those. On a session already finished, it says so and records nothing.
+
+`--abandon` finishes the named session with whatever is left, and lists it. It needs the session's handle, and refuses when a running TJ launcher is among its parent processes, from any session, so an agent can't abandon work from its own shell: run it from a shell of your own. TJ records an abandoned session as declared by you, as it records a checked one.
 
 `tj` hands both to `tj-listener status` and `tj-listener finish` with your TJ state.
 

@@ -14,6 +14,7 @@ use std::{
 };
 
 use chrono::{DateTime, TimeDelta, Utc};
+use itertools::Itertools as _;
 use thiserror::Error;
 
 use super::{Handle, Launch, LaunchState, Session, SystemBoot, ports::Processes};
@@ -24,6 +25,9 @@ use crate::domain::{
 
 /// The folder every worktree TJ may own lives in, inside a checkout.
 const WORKTREES: &str = ".worktrees";
+
+/// How many changed paths a leftover names before it counts the rest.
+const SHOWN_CHANGES: usize = 5;
 
 /// Whether a session's work is finished.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,7 +95,7 @@ impl Outcome {
 /// Who declared a session's work finished.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Declarer {
-    /// You, with `tj finish`. Unchecked.
+    /// You, with `tj finish` once nothing is left, or with `tj finish --abandon`.
     You,
     /// Its agent, with TJ's `finish` tool, once nothing is left.
     Agent,
@@ -976,8 +980,8 @@ impl Worktree {
 /// What a checkout still holds of a session's.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Leftover {
-    /// Changes not committed, or a merge, rebase or similar in progress.
-    Changes(usize),
+    /// Changes not committed, or a merge, rebase or similar in progress, by path or operation.
+    Changes(Vec<String>),
     /// Its `HEAD`, which no merged pull request and not the default branch holds.
     Head(Oid),
     /// Commits made there while the session was alone, on no remote and not merged.
@@ -987,8 +991,16 @@ pub enum Leftover {
 impl fmt::Display for Leftover {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Changes(1) => write!(f, "1 change not committed"),
-            Self::Changes(count) => write!(f, "{count} changes not committed"),
+            Self::Changes(paths) => {
+                let count = paths.len();
+                let noun = if count == 1 { "change" } else { "changes" };
+                write!(f, "{count} {noun} not committed: ")?;
+                write!(f, "{}", paths.iter().take(SHOWN_CHANGES).join(", "))?;
+                if count > SHOWN_CHANGES {
+                    write!(f, " and {} more", count - SHOWN_CHANGES)?;
+                }
+                Ok(())
+            }
             Self::Head(head) => write!(f, "HEAD {} is not merged", head.short()),
             Self::Commits(commits) if commits.len() == 1 => {
                 write!(f, "1 commit on no remote and not merged")
@@ -1042,6 +1054,16 @@ impl Left {
     /// Whether nothing is left.
     pub fn is_nothing(&self) -> bool {
         !self.has_work() && self.unknown.is_empty()
+    }
+
+    /// Whether something left holds a declaration, yours or its agent's: an open pull request,
+    /// a commit not merged or a change in a worktree under `.worktrees/`, or a fact that
+    /// couldn't be read. What is left in a checkout outside `.worktrees/` is listed, not held.
+    pub fn holds_declaration(&self) -> bool {
+        !(self.open.is_empty()
+            && self.commits.is_empty()
+            && self.worktrees.is_empty()
+            && self.unknown.is_empty())
     }
 
     /// Whether work is left, apart from facts that couldn't be read. Only work reopens

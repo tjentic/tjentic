@@ -1082,8 +1082,9 @@ impl Session {
     }
 
     /// Record its work finished by `outcome` at `now`. A merge or its item finishes it only when
-    /// nothing is `left`; a declaration doesn't check, because you decide yours and the `finish`
-    /// tool makes its own checks.
+    /// nothing is `left`; a declaration only when nothing left holds one, as
+    /// [`work::Left::holds_declaration`] says. Only [`Session::abandon`] finishes work with
+    /// something left that holds it.
     pub fn finish(
         &mut self,
         outcome: work::Outcome,
@@ -1093,10 +1094,35 @@ impl Session {
         if let work::State::Finished { .. } = self.work {
             return Err(work::FinishError::AlreadyFinished(self.handle));
         }
-        if !matches!(outcome, work::Outcome::Declared { .. }) && !left.is_nothing() {
+        let held = match outcome {
+            work::Outcome::Declared { .. } => left.holds_declaration(),
+            work::Outcome::Merged { .. } | work::Outcome::ItemClosed { .. } => !left.is_nothing(),
+        };
+        if held {
             return Err(work::FinishError::Left(self.handle, Box::new(left.clone())));
         }
         self.work = work::State::Finished { at: now, outcome };
+        self.events.push(work::Event::Finished);
+        Ok(())
+    }
+
+    /// Record its work finished at `now`, declared by you with whatever is left, unchecked:
+    /// what `tj finish <session> --abandon` records, run from outside every TJ session.
+    pub fn abandon(
+        &mut self,
+        summary: Option<work::Summary>,
+        now: DateTime<Utc>,
+    ) -> Result<(), work::FinishError> {
+        if let work::State::Finished { .. } = self.work {
+            return Err(work::FinishError::AlreadyFinished(self.handle));
+        }
+        self.work = work::State::Finished {
+            at: now,
+            outcome: work::Outcome::Declared {
+                by: work::Declarer::You,
+                summary,
+            },
+        };
         self.events.push(work::Event::Finished);
         Ok(())
     }

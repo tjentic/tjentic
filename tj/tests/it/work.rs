@@ -293,6 +293,32 @@ impl World {
 
     /// Launch session `id` (a UUID) in `folder`, with `item` linked if given. Returns the
     /// launch's id.
+    /// A launch of `id` in `folder` whose launcher is this test's process, as if `tj finish`
+    /// ran in its tab.
+    fn launch_here(&self, id: &str, folder: &Path) {
+        let pid = std::process::id().to_string();
+        let profile = self.root.path().join("claude");
+        self.ok(
+            self.root.path(),
+            &[
+                "sessions",
+                "open",
+                "--launch-id",
+                "019a0000-0000-7000-8000-0000000000c1",
+                "--host",
+                "claude",
+                "--wrapper-pid",
+                &pid,
+                "--cwd",
+                folder.to_str().unwrap(),
+                "--claude-profile",
+                profile.to_str().unwrap(),
+                "--session",
+                id,
+            ],
+        );
+    }
+
     fn launch(&mut self, id: &str, folder: &Path, item: Option<&str>) -> String {
         self.open(Some(id), folder, item)
     }
@@ -401,6 +427,16 @@ impl World {
     }
 
     /// `tj-listener finish` for session `id`.
+    /// `finish` with `--abandon`, from this test, which no TJ launcher runs.
+    fn abandon(&self, id: &str, summary: Option<&str>) -> Output {
+        let handle = format!("claude:{id}");
+        let mut args = vec!["finish", handle.as_str(), "--abandon"];
+        if let Some(summary) = summary {
+            args.extend(["--summary", summary]);
+        }
+        self.tj(self.root.path(), &args)
+    }
+
     fn finish(&self, id: &str, summary: Option<&str>) -> Output {
         let handle = format!("claude:{id}");
         let mut args = vec!["finish", handle.as_str()];
@@ -944,9 +980,8 @@ fn an_unmerged_second_branch_holds_the_session() {
 #[test]
 fn you_declare_work_finished_with_a_summary() {
     let mut world = World::new();
-    let tree = world.worktree("x", "feature/x");
-    world.launch(ONE, &tree, None);
-    World::commit(&tree, "a.txt");
+    let checkout = world.checkout();
+    world.launch(ONE, &checkout, None);
     world.world(&[]);
     let said = world.ok(
         world.root.path(),
@@ -966,7 +1001,10 @@ fn you_declare_work_finished_with_a_summary() {
     );
     // Its launch still runs, so its session process takes the event.
     assert_eq!(world.events(ONE)[0].1, None);
-    assert!(!world.finish(ONE, None).status.success());
+    let again = world.finish(ONE, None);
+    assert!(again.status.success());
+    assert!(String::from_utf8_lossy(&again.stdout).contains("is already finished"));
+    assert_eq!(world.events(ONE).len(), 1);
 }
 
 #[test]
@@ -1172,7 +1210,7 @@ fn work_declared_finished_with_a_change_it_already_had_stays_finished() {
     World::commit(&tree, "a.txt");
     fs::write(tree.join("draft.txt"), "draft\n").unwrap();
     world.world(&[]);
-    assert!(world.finish(ONE, None).status.success());
+    assert!(world.abandon(ONE, None).status.success());
     let status = world.status();
     assert_eq!(world.work(ONE), "finished", "{status}");
     // A change made after the declaration is new work.
@@ -1257,7 +1295,7 @@ fn a_finish_recorded_while_a_look_ran_wins_over_the_look() {
         .find(|s| s.id().native_id().to_string() == ONE)
         .unwrap();
     let read = Basis::of(&looked, &[], &records.launches);
-    assert!(world.finish(ONE, Some("Done")).status.success());
+    assert!(world.abandon(ONE, Some("Done")).status.success());
     // The look finishes it too, from what it read, and its write is dropped.
     let now = chrono::Utc::now();
     looked
@@ -1429,7 +1467,7 @@ fn a_link_retargeted_after_a_finish_is_new_work() {
     std::os::unix::fs::symlink("a", tree.join("current")).unwrap();
     world.end(&first);
     world.world(&[]);
-    assert!(world.finish(ONE, None).status.success());
+    assert!(world.abandon(ONE, None).status.success());
     let again = world.launch(ONE, &tree, None);
     fs::remove_file(tree.join("current")).unwrap();
     std::os::unix::fs::symlink("b", tree.join("current")).unwrap();
@@ -1448,7 +1486,7 @@ fn a_repository_inside_a_worktree_changed_after_a_finish_is_new_work() {
     fs::write(inner.join("notes.txt"), "one\n").unwrap();
     world.end(&first);
     world.world(&[]);
-    assert!(world.finish(ONE, None).status.success());
+    assert!(world.abandon(ONE, None).status.success());
     let again = world.launch(ONE, &tree, None);
     fs::write(inner.join("notes.txt"), "one\ntwo\n").unwrap();
     world.end(&again);
@@ -1585,7 +1623,7 @@ fn a_commit_inside_a_changed_submodule_after_a_finish_is_new_work() {
     World::commit(&inner, "two.txt");
     world.end(&first);
     world.world(&[]);
-    assert!(world.finish(ONE, None).status.success());
+    assert!(world.abandon(ONE, None).status.success());
     // It is already at another commit than the worktree records; another commit is new.
     let again = world.launch(ONE, &tree, None);
     World::commit(&inner, "three.txt");
@@ -1620,28 +1658,7 @@ fn finishing_a_subagents_session_names_its_main_session_and_writes_nothing() {
 fn finish_with_no_session_finishes_the_one_whose_launcher_runs_it() {
     let mut world = World::new();
     let checkout = world.checkout();
-    // This test's process stands in for the launcher whose session runs `tj finish`.
-    let pid = std::process::id().to_string();
-    let profile = world.root.path().join("claude");
-    world.ok(
-        world.root.path(),
-        &[
-            "sessions",
-            "open",
-            "--launch-id",
-            "019a0000-0000-7000-8000-0000000000c1",
-            "--host",
-            "claude",
-            "--wrapper-pid",
-            &pid,
-            "--cwd",
-            checkout.to_str().unwrap(),
-            "--claude-profile",
-            profile.to_str().unwrap(),
-            "--session",
-            ONE,
-        ],
-    );
+    world.launch_here(ONE, &checkout);
     let other = world.launch(TWO, &checkout, None);
     world.end(&other);
     world.world(&[]);
@@ -1661,6 +1678,112 @@ fn finish_with_no_session_finishes_the_one_whose_launcher_runs_it() {
     // A named session is finished instead, wherever it runs.
     assert!(world.finish(TWO, None).status.success());
     assert_eq!(world.work(TWO), "finished");
+}
+
+#[test]
+fn a_bare_finish_with_unpushed_commits_is_refused_and_lists_them() {
+    let world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    world.launch_here(ONE, &tree);
+    let commit = World::commit(&tree, "a.txt");
+    world.world(&[]);
+    let output = world.tj(&tree, &["finish"]);
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{said}");
+    assert!(
+        said.contains(&format!("commit {} is not merged", &commit[..7])),
+        "{said}"
+    );
+    assert!(
+        said.contains(&format!("tj finish claude:{ONE} --abandon")),
+        "{said}"
+    );
+    assert_eq!(world.work(ONE), "unfinished", "{said}");
+}
+
+#[test]
+fn abandoning_under_a_tj_launcher_is_refused() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let launch = world.launch(ONE, &tree, None);
+    World::commit(&tree, "a.txt");
+    world.end(&launch);
+    // Another session's launcher runs this, as an agent's shell would.
+    world.launch_here(TWO, &world.checkout());
+    world.world(&[]);
+    let handle = format!("claude:{ONE}");
+    let output = world.tj(world.root.path(), &["finish", &handle, "--abandon"]);
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{said}");
+    assert!(said.contains("a TJ session runs this"), "{said}");
+    assert_eq!(world.work(ONE), "unfinished", "{said}");
+}
+
+#[test]
+fn abandoning_a_named_session_from_outside_tj_finishes_it_with_its_work_left() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let launch = world.launch(ONE, &tree, None);
+    let commit = World::commit(&tree, "a.txt");
+    world.end(&launch);
+    world.world(&[]);
+    let handle = format!("claude:{ONE}");
+    let said = world.ok(world.root.path(), &["finish", &handle, "--abandon"]);
+    assert!(
+        said.contains(&format!("Finished {handle}: declared by you, abandoned")),
+        "{said}"
+    );
+    assert!(
+        said.contains(&format!("commit {} is not merged", &commit[..7])),
+        "{said}"
+    );
+    assert_eq!(world.work(ONE), "finished", "{said}");
+}
+
+#[test]
+fn abandoning_needs_a_named_session() {
+    let world = World::new();
+    world.launch_here(ONE, &world.checkout());
+    let output = world.tj(&world.checkout(), &["finish", "--abandon"]);
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{said}");
+    assert_ne!(world.work(ONE), "finished", "{said}");
+}
+
+#[test]
+fn finishing_a_primary_checkout_session_with_a_changed_file_lists_it() {
+    let mut world = World::new();
+    let checkout = world.checkout();
+    let launch = world.launch(ONE, &checkout, None);
+    fs::write(checkout.join("notes.txt"), "notes\n").unwrap();
+    world.end(&launch);
+    world.world(&[]);
+    let output = world.finish(ONE, None);
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{said}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(said.contains("1 change not committed: notes.txt"), "{said}");
+    assert_eq!(world.work(ONE), "finished", "{said}");
+}
+
+#[test]
+fn finishing_a_finished_session_says_so_and_records_nothing() {
+    let mut world = World::new();
+    let checkout = world.checkout();
+    let launch = world.launch(ONE, &checkout, None);
+    world.end(&launch);
+    world.world(&[]);
+    assert!(world.finish(ONE, Some("First")).status.success());
+    let output = world.finish(ONE, Some("Second"));
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{said}");
+    assert!(
+        said.contains(&format!("claude:{ONE} is already finished")),
+        "{said}"
+    );
 }
 
 #[test]
@@ -2315,12 +2438,17 @@ fn finish_looks_through_the_recorded_repository_when_the_worktree_is_gone() {
     let launch = world.launch(TWO, &other, Some(SECOND_ISSUE));
     world.end(&launch);
     fs::remove_dir_all(&other).unwrap();
+    // Unchecked, it doesn't finish; abandoned, it does.
     let output = world.finish(TWO, None);
+    let warned = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success(), "{warned}");
+    assert!(warned.contains("No look ran first"), "{warned}");
+    assert!(warned.contains("TJ couldn't check"), "{warned}");
+    let output = world.abandon(TWO, None);
     let said = String::from_utf8(output.stdout).unwrap();
     let warned = String::from_utf8(output.stderr).unwrap();
     assert!(output.status.success(), "{warned}");
-    assert!(said.contains("declared by you"), "{said}");
-    assert!(warned.contains("No look ran first"), "{warned}");
+    assert!(said.contains("declared by you, abandoned"), "{said}");
     assert!(
         said.contains(
             "Open items whose sessions have all finished\n  github:github.com/paper/widget:8"
@@ -2763,7 +2891,7 @@ fn a_pull_request_watched_before_an_offline_finish_reopens_nothing() {
     world.watch(ONE, "https://github.com/paper/widget/pull/5", "watch-5");
     world.world(&[pull(5, "OPEN", "feature/x", &head, &base, "-", &[])]);
     fs::write(world.bin.join("signed-out"), "").unwrap();
-    let output = world.finish(ONE, None);
+    let output = world.abandon(ONE, None);
     assert!(output.status.success());
     fs::remove_file(world.bin.join("signed-out")).unwrap();
     let status = world.status();
@@ -2953,7 +3081,7 @@ fn a_refused_resume_after_a_finish_reopens_nothing() {
     let launch = world.launch(ONE, &tree, None);
     World::commit(&tree, "a.txt");
     world.end(&launch);
-    assert!(world.finish(ONE, Some("done")).status.success());
+    assert!(world.abandon(ONE, Some("done")).status.success());
     fs::write(tree.join("later.txt"), "later\n").unwrap();
     let refused = world.launch(ONE, &tree, None);
     never_started(&world, &refused);
@@ -3017,7 +3145,7 @@ fn a_subagent_sessions_item_is_asked_about_and_listed_through_its_parent() {
     let mut world = World::new();
     let checkout = world.checkout();
     let parent = world.launch(ONE, &checkout, None);
-    subagent(&mut world, &checkout, Some(ISSUE));
+    let child = subagent(&mut world, &checkout, Some(ISSUE));
     world.world(&["issue 7 OPEN".to_owned()]);
     let status = world.status();
     assert!(world.asked("issue 7") > 0, "{status}");
@@ -3027,6 +3155,17 @@ fn a_subagent_sessions_item_is_asked_about_and_listed_through_its_parent() {
         "its parent hasn't finished: {status}"
     );
     world.end(&parent);
+    // Its subagent still runs, so it can't finish yet.
+    let output = world.finish(ONE, None);
+    let warned = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success(), "{warned}");
+    assert!(
+        warned.contains(&format!(
+            "claude:{TWO}, a subagent of claude:{ONE}, still runs"
+        )),
+        "{warned}"
+    );
+    world.end(&child);
     let output = world.finish(ONE, None);
     let said = String::from_utf8(output.stdout).unwrap();
     assert!(output.status.success(), "{said}");

@@ -115,6 +115,8 @@ def work(args: argparse.Namespace, state: Path, environment: Mapping[str, str]) 
         if args.summary is not None:
             # One argument, so a summary starting with `-` isn't read as an option.
             native.append(f"--summary={args.summary}")
+        if args.abandon:
+            native.append("--abandon")
     # A look stops the `git` and `gh` it started when stopped, so it gets the stop.
     return run_until_stopped(native, None, environment)
 
@@ -266,7 +268,7 @@ def main(
         help="show which sessions' work here is finished, and what is left",
     )
     finish = commands.add_parser(
-        "finish", help="declare a session's work finished, after a look"
+        "finish", help="declare a session's work finished, once a look finds nothing left"
     )
     finish.add_argument(
         "session",
@@ -275,6 +277,12 @@ def main(
         help="the session to finish (default: the one this runs in)",
     )
     finish.add_argument("--summary", help="one line saying what was done")
+    finish.add_argument(
+        "--abandon",
+        action="store_true",
+        help="finish the named session with work left, from a shell outside every TJ "
+        "session",
+    )
     tracked = commands.add_parser(
         "item",
         help="create a tracker item once in the tracker this project selects, or "

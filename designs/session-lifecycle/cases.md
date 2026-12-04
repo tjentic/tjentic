@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Part of | The [session lifecycle design](../session-lifecycle.md), whose status, decisions and change log cover this page |
+| Part of | The [session lifecycle design](design.md), whose status, decisions and change log cover this page |
 | Tiers | As in the [core design](../core.md#6-build-order): a unit test beside the code, the integration binary `tests/it` with real Git and a fake `gh`, or the native rig with real clients |
 
 ### In 30 seconds
@@ -15,7 +15,7 @@
 
 ## 1. TJ Agents' failures as acceptance cases
 
-Every failure found in TJ Agents' closeout, cleanup and recovery becomes a case. Sources are pinned in the main page's [sources](../session-lifecycle.md#sources).
+Every failure found in TJ Agents' closeout, cleanup and recovery becomes a case. Sources are pinned in the main page's [sources](design.md#sources).
 
 | # | Failure in TJ Agents | Case | Part |
 | --- | --- | --- | --- |
@@ -94,7 +94,7 @@ Every failure found in TJ Agents' closeout, cleanup and recovery becomes a case.
 | Runtime's folder | A runtime started from a tab in a worktree has your home folder as its working folder | Integration, real processes |
 | Item left open | An open item whose sessions have all finished is listed by `tj status` | Integration, fake `gh` |
 | GitHub completion | TJ writes nothing to GitHub Issues | Integration, fake `gh` recording calls |
-| Migration | The upgrade from version 7 keeps a copy at `.v7.bak` and turns every existing session unknown, except those with an unended launch, which become untracked with that launch marked as the cutover's. It keeps every launch's ending as it was and drops `worktree_claims`. `sessions claim`, `release` and `claims` are gone. An upgrade that fails partway leaves version 7 and its records. A version 6 or older database is still replaced, with its copy beside it. The previous build refuses the upgraded database with its message, and restoring the backup brings it back. If Tommy doesn't declare `sessions` and `launches` stable ([open questions](../session-lifecycle.md#8-open-questions)), version 7 is replaced like version 6 instead, with its copy beside it. | Integration, real SQLite |
+| Migration | The upgrade from version 7 keeps a copy at `.v7.bak` and turns every existing session unknown, except those with an unended launch, which become untracked with that launch marked as the cutover's. It keeps every launch's ending as it was and drops `worktree_claims`. `sessions claim`, `release` and `claims` are gone. An upgrade that fails partway leaves version 7 and its records. A version 6 or older database is still replaced, with its copy beside it. The previous build refuses the upgraded database with its message, and restoring the backup brings it back. If Tommy doesn't declare `sessions` and `launches` stable ([open questions](design.md#8-open-questions)), version 7 is replaced like version 6 instead, with its copy beside it. | Integration, real SQLite |
 
 ### 2.2 Step 2j: worktree removal
 

@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Part of | The [session lifecycle design](../session-lifecycle.md), whose [decisions table](../session-lifecycle.md#4-decisions) records each outcome and who decided it |
+| Part of | The [session lifecycle design](design.md), whose [decisions table](design.md#4-decisions) records each outcome and who decided it |
 
 ### In 30 seconds
 
@@ -79,7 +79,7 @@ Given up: a tab closed by quitting Kitty, including by closing the last tab Kitt
 | `--force` to finish a cut-off removal after checking the worktree's identity | | Git can't prove identity: a worktree removed and added again at the same path looks the same. Allowing only deletions makes identity unnecessary. |
 | TJ deletes what a cut-off removal left once the `.git` file is gone | | Needs symlink-safe deletion, Git's content filters, exact file names and `git worktree prune`, which acts on every worktree of the repository (third review). Keeping it as stuck is rare and safe. |
 
-Given up: worktrees outside `.worktrees/` and the old sibling folders stay until someone removes them, except merged ones in a sibling folder after the quiet hour ([open question](../session-lifecycle.md#8-open-questions), accepted). Saved refs stay until someone deletes them.
+Given up: worktrees outside `.worktrees/` and the old sibling folders stay until someone removes them, except merged ones in a sibling folder after the quiet hour ([open question](design.md#8-open-questions), accepted). Saved refs stay until someone deletes them.
 
 ---
 
@@ -143,7 +143,7 @@ Never: open the session somewhere else. TJ Agents did that, and the plan records
 
 | Option | What it means |
 | --- | --- |
-| **2i to 2l in step 2, and 3b after step 3 (recommended)** | **2i** after 2f: each session's tab and work, watching GitHub, `tj finish` and `tj status`, for every session, whichever launcher started it. **2j** after 2i and 2g: worktree removal, built and reviewed alone because it destroys data. **2k** after 2j: `tj recover` reopening, through each client's installed launcher. Changed on 4 Dec 2026, for Tommy to accept: 2k's first pull requests, [#287](https://github.com/tjentic/tjentic/pull/287) and L13's stacked on it, may merge before 2j, because they never recreate anything: they restore a worktree Git still registers in place and report the rest. 2j then adds recreation, with [#307](https://github.com/tjentic/tjentic/issues/307) for worktrees Git has forgotten. **2l** after 2h and 2i: Azure Boards, which needs 2h's HTTP on tokio. **3b** after 3 and 2k: TJ ends finished Codex sessions, and the `worktree`, `pull_request` and `finish` tools. Steps 5, 7, 8 and 9 carry their cases. Each part adds at most one domain module, as the core design asks. Since Tommy accepted the order, 2i also records how each launch ended ([L2](../session-lifecycle.md#4-decisions)), and 3b also builds the `pull_request` tool ([L12](../session-lifecycle.md#4-decisions)). Claude sessions are ended for you only from step 7; until then you close their tab and TJ does the rest. |
+| **2i to 2l in step 2, and 3b after step 3 (recommended)** | **2i** after 2f: each session's tab and work, watching GitHub, `tj finish` and `tj status`, for every session, whichever launcher started it. **2j** after 2i and 2g: worktree removal, built and reviewed alone because it destroys data. **2k** after 2j: `tj recover` reopening, through each client's installed launcher. Changed on 4 Dec 2026, for Tommy to accept: 2k's first pull requests, [#287](https://github.com/tjentic/tjentic/pull/287) and L13's stacked on it, may merge before 2j, because they never recreate anything: they restore a worktree Git still registers in place and report the rest. 2j then adds recreation, with [#307](https://github.com/tjentic/tjentic/issues/307) for worktrees Git has forgotten. **2l** after 2h and 2i: Azure Boards, which needs 2h's HTTP on tokio. **3b** after 3 and 2k: TJ ends finished Codex sessions, and the `worktree`, `pull_request` and `finish` tools. Steps 5, 7, 8 and 9 carry their cases. Each part adds at most one domain module, as the core design asks. Since Tommy accepted the order, 2i also records how each launch ended ([L2](design.md#4-decisions)), and 3b also builds the `pull_request` tool ([L12](design.md#4-decisions)). Claude sessions are ended for you only from step 7; until then you close their tab and TJ does the rest. |
 | All of it in step 3b | One step, but nothing is cleaned up until the Codex driver ships, and Claude sessions still pile up |
 | After cutover | One build for both clients, and months more of removing worktrees by hand |
 
@@ -183,7 +183,7 @@ Opening a pull request is deterministic work, which the [vision](../../VISION.md
 
 ## 13. L13: `tj recover`'s forms for one session, listing and search
 
-**Decided by Tommy, 4 Dec 2026**, relayed by the coordinating session. The bulk forms reopen what [L2](../session-lifecycle.md#4-decisions) decided; their scope and the other forms are new.
+**Decided by Tommy, 4 Dec 2026**, relayed by the coordinating session. The bulk forms reopen what [L2](design.md#4-decisions) decided; their scope and the other forms are new.
 
 **Scope.** `tj recover`, `tj recover --open`, `tj recover --list` and `tj recover --search` act on every session whose recorded worktree is the current folder or a folder below it. A worktree outside that folder counts with its repository: when a checkout of a repository is the current folder or below it, every worktree of that repository counts wherever it is, old sibling `<checkout>.worktrees/` folders included. Run from a project's folder, the forms cover that project and its worktrees; run from `~`, they cover everything; run from a folder that holds no session, they find nothing. They never refuse outside a repository. Output is grouped by project, and every tab opens in the current Kitty window, grouped by project. Each repository keeps its own lock, its own forge look with its own 10-second limit and its own worktree restores: one run takes each repository's lock in turn, and a repository whose lock another run holds is reported and skipped while the others go on. `--project` and `--all` don't exist, so both are refused as unknown options; the shipped `--all` goes by `personal:one-cutover`. A run no longer names other repositories, since moving up a folder covers them.
 

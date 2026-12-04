@@ -3,7 +3,7 @@
 | Fact | Value |
 | --- | --- |
 | Part of | The [session lifecycle design](design.md), whose status, decisions and change log cover this page |
-| Built in | Step [2k](../core.md#step-2k-tj-recover-reopens-sessions-by-work-tab-or-id), whose restoring in place may come before 2j; recreation with 2j; each planned in [#330](https://github.com/tjentic/tjentic/issues/330)'s stages; names with [#310](https://github.com/tjentic/tjentic/issues/310); the Rust launchers of steps 3b and 7; the tools of step [3b](../core.md#step-3b-ending-finished-sessions-and-tjs-worktree-tool) |
+| Built in | Step [2k](../core.md#step-2k-tj-recover-reopens-sessions-by-work-tab-or-id), whose first pull requests, restoring in place, merge before 2j; recreation with 2j; each planned in [#330](https://github.com/tjentic/tjentic/issues/330)'s stages; names with [#310](https://github.com/tjentic/tjentic/issues/310); the Rust launchers of steps 3b and 7; the tools of step [3b](../core.md#step-3b-ending-finished-sessions-and-tjs-worktree-tool) |
 | Cases | [Step 2k's cases](cases.md#23-step-2k-tj-recover-reopens-sessions-by-work-tab-or-id) |
 
 ### In 30 seconds
@@ -96,7 +96,7 @@ From [step 3b](../core.md#step-3b-ending-finished-sessions-and-tjs-worktree-tool
 - **TJ's `pull_request` tool** pushes the session's branch, checks the body, opens the pull request, links its item and records it for the session ([L12](design.md#4-decisions)). From then on `gh pr create` is disallowed in the clients, like `gh pr merge`, with the same gap.
 - **`git worktree add` is disallowed** in the clients, like `gh pr merge`. It is a guardrail, not a lock: `git -C` and scripts get round it, and the plan records the gap.
 - **A worktree made by hand** has no starter until a session launches there, so it is removed only with merged evidence after a quiet hour, or unused after a quiet day. While it holds unpublished work, `tj status` lists it as belonging to no session.
-- **The handoff** creates its recipient's worktree through the same operation, from step 3b. It never opens the recipient in the sender's worktree when that worktree holds another branch: today's case.
+- **The handoff** creates its recipient's worktree through the same operation, from step 3b. The recipient always gets a worktree of its own, never the sender's, whatever branch the sender's holds; today's handoff opens it in the sender's.
 
 ---
 

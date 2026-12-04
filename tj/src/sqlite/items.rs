@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeMap,
-    fs::{File, OpenOptions},
+    fs::{File, OpenOptions, TryLockError},
 };
 
 use diesel::{
@@ -204,20 +204,34 @@ impl Store {
             .map(Request::try_from)
             .collect()
     }
+
+    /// The file every caller locks while it works on any item request.
+    fn requests_lock(&self) -> Result<File, StoreError> {
+        OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.file.beside(".items.lock"))
+            .map_err(StoreError::new)
+    }
 }
 
 impl Requests for Store {
     type Guard = File;
 
     fn exclusive(&self) -> Result<Self::Guard, StoreError> {
-        let lock = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(self.file.beside(".items.lock"))
-            .map_err(StoreError::new)?;
+        let lock = self.requests_lock()?;
         lock.lock().map_err(StoreError::new)?;
         Ok(lock)
+    }
+
+    fn try_exclusive(&self) -> Result<Option<Self::Guard>, StoreError> {
+        let lock = self.requests_lock()?;
+        match lock.try_lock() {
+            Ok(()) => Ok(Some(lock)),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => Err(StoreError::new(error)),
+        }
     }
 
     fn request(&mut self, id: TypedUuid<Request>) -> Result<Option<Request>, StoreError> {

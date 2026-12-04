@@ -292,26 +292,27 @@ def _loop_signals(signals: _Signals, arrived: asyncio.Event) -> Iterator[None]:
     """Hand the hangup and terminate signals to the running event loop, which remembers
     them in `signals` and sets `arrived`, then return them to `signals.handle`.
     """
-    if sys.platform == "win32" or threading.current_thread() is not (
-        threading.main_thread()
+    if (
+        sys.platform != "win32"
+        and threading.current_thread() is threading.main_thread()
     ):
-        yield
-        return
-    loop = asyncio.get_running_loop()
-    numbers = (signal.SIGHUP, signal.SIGTERM)
+        loop = asyncio.get_running_loop()
+        numbers = (signal.SIGHUP, signal.SIGTERM)
 
-    def note(number: int) -> None:
-        signals.received.append(number)
-        arrived.set()
+        def note(number: int) -> None:
+            signals.received.append(number)
+            arrived.set()
 
-    for number in numbers:
-        loop.add_signal_handler(number, note, number)
-    try:
-        yield
-    finally:
         for number in numbers:
-            loop.remove_signal_handler(number)
-            signal.signal(number, signals.handle)
+            loop.add_signal_handler(number, note, number)
+        try:
+            yield
+        finally:
+            for number in numbers:
+                loop.remove_signal_handler(number)
+                signal.signal(number, signals.handle)
+    else:
+        yield
 
 
 @contextmanager

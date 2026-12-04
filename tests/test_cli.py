@@ -28,6 +28,8 @@ from tjentic.workflows.store import database
 FIRST = "019a0000-0000-7000-8000-000000000001"
 SECOND = "019a0000-0000-7000-8000-000000000002"
 FAKE = Path(__file__).parent / "fixtures" / "codex.py"
+# Windows has no hangup signal, and its type stubs say so.
+SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
 
 @pytest.fixture
@@ -545,7 +547,7 @@ def wait_for_file(path: Path) -> None:
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
 @pytest.mark.skipif(sys.platform == "win32", reason="SIGHUP is POSIX's")
-@pytest.mark.parametrize("hangup", [signal.SIGHUP, signal.SIGTERM])
+@pytest.mark.parametrize("hangup", [SIGHUP, signal.SIGTERM])
 def test_a_signal_binds_the_thread_and_names_the_others_before_the_launcher_exits(
     hangup: signal.Signals, session_id: str, tmp_path: Path, private_state: Path
 ) -> None:
@@ -563,7 +565,7 @@ def test_a_signal_binds_the_thread_and_names_the_others_before_the_launcher_exit
         finally:
             process.kill()
     assert process.returncode == 128 + hangup
-    ending = "hangup" if hangup == signal.SIGHUP else "terminated"
+    ending = "hangup" if hangup == SIGHUP else "terminated"
     assert launches(private_state) == [(session_id, ending)]
     assert later in error
     assert session_id not in error
@@ -586,11 +588,11 @@ def test_a_hangup_during_a_bind_does_not_cut_the_bind_off(
                 if binding.exists():
                     break
                 time.sleep(0.05)
-            process.send_signal(signal.SIGHUP)
+            process.send_signal(SIGHUP)
             _, error = process.communicate(timeout=30)
         finally:
             process.kill()
-    assert process.returncode == 128 + signal.SIGHUP
+    assert process.returncode == 128 + SIGHUP
     assert launches(private_state) == [(session_id, "hangup")]
     assert "Task exception was never retrieved" not in error
 

@@ -1490,7 +1490,7 @@ The switch from `ureq` to `reqwest`, and what a session needs at launch:
 
 **Gate: design first** ([open question](#7-open-questions), [#164](https://github.com/tjentic/tjentic/issues/164)). Step 3 doesn't start until two designs are written and Tommy has accepted them: when TJ marks a pull request ready for a person's review, or merges it; and how TJ guarantees requirements and design before code ([#164](https://github.com/tjentic/tjentic/issues/164)), so that it requires the `design` plugin in every session, records each item's level and stage, and refuses code, build delegations and merges before the stage is accepted. Design the two together: both gate marking ready and merging, and both need an acceptance only Tommy can give.
 
-`tj codex` in Rust, run as `tj-listener codex`: app-server, relay, standards, TJ's tools, the process tool and the existing recovery rules. It uses the marketplace commit and revisions step 2h reads and writes; following the marketplace while a session runs comes in step 4a.
+`tj codex` in Rust, run as `tj-listener codex` until the [Rust-only design](rust-only/design.md) makes it `tj codex`: app-server, relay, standards, TJ's tools, the process tool and the existing recovery rules. It uses the marketplace commit and revisions step 2h reads and writes; following the marketplace while a session runs comes in step 4a.
 
 **Before this step, a `typify` spike.** The pinned schema is large: the v2 bundle is 864 KB, with 885 definitions, 319 `anyOf` and 72 `oneOf` ✔. A throwaway branch, built outside `/tmp`, runs `typify` on it and records:
 

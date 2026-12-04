@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Built in [#175](https://github.com/tjentic/tjentic/pull/175), 2 Dec 2026. Accepted by Tommy the same day, with [D4](#4-decisions) decided: refuse while the source can't be reached. Its listener hand-over, the `serve` it restarts, their tests and the rollback's `serve` command are Superseded by [core step 2f](core.md#step-2f-tokio-and-the-runtime), whose runtime retires when a session finds its program replaced. |
+| Status | Built in [#175](https://github.com/tjentic/tjentic/pull/175), 2 Dec 2026. D5, D8 and D11 superseded on 4 Dec 2026 by the [Rust-only design](rust-only/design.md), which replaces uv with `cargo` and the Python launcher with Rust. Accepted by Tommy the same day, with [D4](#4-decisions) decided: refuse while the source can't be reached. Its listener hand-over, the `serve` it restarts, their tests and the rollback's `serve` command are Superseded by [core step 2f](core.md#step-2f-tokio-and-the-runtime), whose runtime retires when a session finds its program replaced. |
 | Item | [#61](https://github.com/tjentic/tjentic/issues/61) |
 | Behaviour approved | Tommy, 1 Dec 2026: an installed `tj` that is behind updates itself first, and refuses to start, saying why, when it can't ([plan](../plans/migration/PLAN.md#core-rebuild)) |
 | Scope | The Python launcher in `src/tjentic`, which starts every session until [step 8](core.md#68-step-8-cutover-to-one-tj) of the core, and the PR listener's `serve` loop |
@@ -90,13 +90,13 @@ Only the update writes the request. A program file replaced any other way, such 
 | D2. Where the latest commit is read | Decided | `git ls-remote` at the recorded URL |
 | D3. Installs that don't follow a branch | Decided | A checkout run in place starts silently. A folder, wheel or pinned install starts with a notice. |
 | D4. When the source can't be reached | Decided (Tommy, 2 Dec 2026) | Refuse, as approved, and narrow step 2h's "Offline start" case |
-| D5. How the update runs | Decided | *Superseded on 4 Dec 2026 by the [Rust-only design](rust-only/design.md): `cargo install`, with the same folders.* `uv tool upgrade --reinstall-package tjentic tjentic`, with `TMPDIR` and `CARGO_TARGET_DIR` under the cache folder |
+| D5. How the update runs | Decided | `uv tool upgrade --reinstall-package tjentic tjentic`, with `TMPDIR` and `CARGO_TARGET_DIR` under the cache folder |
 | D6. How long a build may take | Decided | No cut-off. `tj` says how long it usually takes, and Ctrl-C stops it. |
 | D7. The database copy | Decided | A checked copy before uv runs, named for its time and the build that wrote the data. Three are kept. |
-| D8. Two `tj` at once | Decided | *Superseded on 4 Dec 2026 by the [Rust-only design](rust-only/design.md): the lock moves to TJ's cache folder.* A lock in the install's environment folder, then a second look at the installed commit |
+| D8. Two `tj` at once | Decided | A lock in the install's environment folder, then a second look at the installed commit |
 | D9. Starting the new build | Decided | `os.execv` of the new `tj` with the same arguments |
 | D10. Windows | Decided until checked natively | Refuse, with the command to run |
-| D11. Where the code lives | Decided | *Superseded on 4 Dec 2026 by the [Rust-only design](rust-only/design.md): Rust.* The Python launcher, until step 8 moves it into Rust |
+| D11. Where the code lives | Decided | The Python launcher, until step 8 moves it into Rust |
 | D12. The running PR listener | Decided | `serve` hands over to the new build when the update asks it to |
 
 <details>

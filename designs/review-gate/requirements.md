@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Accepted by Tommy, 2 Dec 2026; requirement 4 changed by Tommy, 3 Dec 2026; requirement 2's procedure brought in line with his decision 1 of 2 Dec 2026 |
+| Status | Accepted by Tommy, 2 Dec 2026; requirement 4 changed by Tommy, 3 Dec 2026; requirement 2's procedure brought in line with his decision 1 of 2 Dec 2026; requirement 2 changed on 4 Dec 2026 by the [Rust-only design](../rust-only/design.md), which Tommy accepted |
 | Level | Full: it changes what every agent may merge in every tjentic repository |
 | Item | [#187](https://github.com/tjentic/tjentic/issues/187), which these mirror |
 | Design | [The review gate design](design.md) |

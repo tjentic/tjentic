@@ -56,6 +56,9 @@ impl Finish {
         // finishes. A look that can't run doesn't stop your declaration.
         let folder = session.worktree().unwrap_or(session.cwd()).to_path_buf();
         let report = look_first(&mut store, &folder, now)?;
+        if let Some(report) = &report {
+            log_unrecorded(state, now, &report.unrecorded);
+        }
         let finished = match declare(&mut store, &Table, handle, summary.as_ref(), now) {
             Ok(finished) => {
                 println!("Finished {}: declared by you", finished.id());
@@ -81,7 +84,8 @@ impl Finish {
             }
             Err(error) => return Err(error.into()),
         };
-        let items = if let Some(report) = &report {
+        // Without GitHub's answer, the items not recorded closed.
+        let items = if let Some(report) = report.as_ref().filter(|r| r.offline.is_none()) {
             report.open_after(&mut store, &finished)?
         } else {
             let sessions = store.records()?.sessions;

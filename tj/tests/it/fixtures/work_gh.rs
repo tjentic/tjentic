@@ -17,6 +17,9 @@
 //! fork network. A pull request or issue it has no record of is null with a `NOT_FOUND` error
 //! beside the rest of the answer, and the CLI then exits with status 1, as `gh` does.
 //!
+//! While `during` exists, the first `gh api` call runs the command it holds, one argument a
+//! line, then deletes it, standing for something done while TJ waits on GitHub.
+//!
 //! Each call is appended to `calls`, followed by an `asked <value>` line for each branch or
 //! commit it asks about, `asked issue <number>` for each issue and `asked default` when it asks
 //! which commit the default branch names, which `default` answers. While `signed-out` exists, every call exits with status 4.
@@ -24,7 +27,7 @@
 use std::{
     env, fs,
     io::{Read, Write},
-    process,
+    process::{self, Command},
 };
 
 struct Pull {
@@ -95,6 +98,17 @@ fn main() {
     if args.first().map(String::as_str) == Some("repo") {
         println!(r#"{{"id":"{here}","nameWithOwner":"{name}"}}"#);
         return;
+    }
+    // Something done while TJ waits on GitHub: the command in `during`, one argument a line,
+    // run once before the first answer.
+    if let Ok(during) = fs::read_to_string(directory.join("during")) {
+        fs::remove_file(directory.join("during")).unwrap();
+        let mut words = during.lines();
+        let status = Command::new(words.next().unwrap())
+            .args(words)
+            .status()
+            .unwrap();
+        assert!(status.success(), "the command run during the look failed");
     }
     let world = fs::read_to_string(directory.join("world")).unwrap_or_default();
     let mut pulls = Vec::new();

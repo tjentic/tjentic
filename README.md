@@ -55,6 +55,7 @@ With TJentic and your preferred native CLI installed, run `tj claude` or `tj cod
 - [Create a tracker item once](docs/items/README.md)
 - [Run a local check or hand off a task](docs/workflows/README.md)
 - [Wait for a linked pull request](docs/workflows/README.md#wait-for-a-linked-pull-request)
+- [See which sessions' work is finished](docs/sessions/README.md#see-which-sessions-work-is-finished)
 - [Set up contributor plugins](docs/project-standards/README.md)
 
 [Vision](VISION.md) · [Architecture](docs/architecture/README.md) · [Migration plan](plans/migration/PLAN.md) · [Contributor instructions](AGENTS.md)

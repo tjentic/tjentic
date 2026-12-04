@@ -1,5 +1,6 @@
 use std::{collections::HashMap, num::NonZeroU32, path::Path};
 
+use itertools::Itertools;
 use thiserror::Error;
 
 use super::{Oid, Repository, RepositoryId, State};
@@ -128,22 +129,13 @@ impl Answer {
 
     /// Every pull request the answer names, once each, by repository and number.
     pub fn pulls(&self) -> Vec<&Observed> {
-        let mut found: Vec<&Observed> = Vec::new();
-        let all = self
-            .branches
+        self.branches
             .values()
             .flatten()
             .chain(self.numbers.values())
-            .chain(self.commits.values().flatten());
-        for pull in all {
-            if !found
-                .iter()
-                .any(|seen| seen.repository == pull.repository && seen.number == pull.number)
-            {
-                found.push(pull);
-            }
-        }
-        found
+            .chain(self.commits.values().flatten())
+            .unique_by(|pull| (&pull.repository, pull.number))
+            .collect()
     }
 }
 

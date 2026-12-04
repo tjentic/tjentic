@@ -20,13 +20,13 @@ use chrono::{DateTime, Utc};
 use easy_ext::ext;
 use percent_encoding::{NON_ALPHANUMERIC, percent_encode};
 
-use super::{Answer, GitError, NETWORK_TIMEOUT, Worktree};
+use super::{Answer, GitError, NETWORK_TIMEOUT};
 use crate::child::Group;
 use crate::domain::{
     forge::{self, Oid},
     session::work::{
         Birth, Folder, HeadMove,
-        ports::{Change, Checkout, Reach, Repository, WorktreeError, Worktrees},
+        ports::{Change, Checkout, CheckoutError, Reach, Repository, WorktreeError, Worktrees},
     },
 };
 
@@ -46,13 +46,19 @@ pub struct Git;
 
 impl From<GitError> for WorktreeError {
     fn from(error: GitError) -> Self {
-        Self::Git(Box::new(error))
+        Self(Box::new(error))
+    }
+}
+
+impl From<GitError> for CheckoutError {
+    fn from(error: GitError) -> Self {
+        Self::Git(error.into())
     }
 }
 
 /// Git printed something TJ couldn't read.
 fn unreadable(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> WorktreeError {
-    WorktreeError::Git(error.into())
+    WorktreeError(error.into())
 }
 
 /// A path Git listed: as TJ records it, and as the file system names it.
@@ -85,7 +91,7 @@ impl Path {
     }
 
     /// Run `git` with `arguments` in this folder, stopped with what it started at `deadline`.
-    fn git_by(&self, arguments: &[&str], deadline: Instant) -> Result<Answer, WorktreeError> {
+    fn git_by(&self, arguments: &[&str], deadline: Instant) -> Result<Answer, CheckoutError> {
         let mut command = self.git_command();
         command.args(arguments);
         self.run_by(command, arguments.join(" "), None, deadline)
@@ -99,7 +105,7 @@ impl Path {
         label: String,
         input: Option<Vec<u8>>,
         deadline: Instant,
-    ) -> Result<Answer, WorktreeError> {
+    ) -> Result<Answer, CheckoutError> {
         let mut command = Answer::prepare(command, &[]);
         command
             .stdin(if input.is_some() {
@@ -121,7 +127,7 @@ impl Path {
                 &AtomicBool::new(false),
             )
             .map_err(GitError::Execute)?
-            .ok_or_else(|| WorktreeError::Late(self.to_path_buf()))?;
+            .ok_or_else(|| CheckoutError::Late(self.to_path_buf()))?;
         if let Some(Ok(Err(error))) = writing.map(thread::JoinHandle::join)
             && error.kind() != io::ErrorKind::BrokenPipe
         {
@@ -134,56 +140,34 @@ impl Path {
     }
 
     /// The object names of the contents of `files`, relative to this checkout, as they are now,
-    /// in their order, by one Git process. Git reads the paths a line each, so a path holding a
-    /// line break is hashed by a process of its own.
-    fn hash_all(&self, files: &[&Path], deadline: Instant) -> Result<Vec<String>, WorktreeError> {
-        let (batched, alone): (Vec<&Path>, Vec<&Path>) =
-            files.iter().partition(|file| !file.raw().contains(&b'\n'));
-        let mut names: HashMap<&Path, String> = HashMap::with_capacity(files.len());
-        if !batched.is_empty() {
-            let mut input = Vec::new();
-            for file in &batched {
-                input.extend_from_slice(&file.raw());
-                input.push(b'\n');
-            }
-            let mut command = self.git_command();
-            command.args(["hash-object", "--no-filters", "--stdin-paths"]);
-            let label = "hash-object --no-filters --stdin-paths".to_owned();
-            let printed = self
-                .run_by(command, label, Some(input), deadline)?
-                .printed()?
-                .text()?;
-            let hashed: Vec<&str> = printed.lines().collect();
-            if hashed.len() != batched.len() {
-                return Err(unreadable(format!(
-                    "Git hashed {} of {} files",
-                    hashed.len(),
-                    batched.len()
-                )));
-            }
-            names.extend(
-                batched
-                    .iter()
-                    .copied()
-                    .zip(hashed.into_iter().map(str::to_owned)),
-            );
+    /// in their order, by one Git process. Each path goes to it C-quoted, which Git unquotes to
+    /// exactly that path, whatever quotes, carriage returns or line breaks it holds.
+    fn hash_all(&self, files: &[&Path], deadline: Instant) -> Result<Vec<String>, CheckoutError> {
+        if files.is_empty() {
+            return Ok(Vec::new());
         }
-        for file in alone {
-            let mut command = self.git_command();
-            command
-                .args(["hash-object", "--no-filters", "--"])
-                .arg(file);
-            let label = format!("hash-object --no-filters -- {}", file.display());
-            let name = self
-                .run_by(command, label, None, deadline)?
-                .printed()?
-                .text()?;
-            names.insert(file, name.trim().to_owned());
+        let mut input = Vec::new();
+        for file in files {
+            input.extend_from_slice(&file.raw().c_quoted());
+            input.push(b'\n');
         }
-        Ok(files
-            .iter()
-            .map(|file| names.get(file).cloned().unwrap_or_default())
-            .collect())
+        let mut command = self.git_command();
+        command.args(["hash-object", "--no-filters", "--stdin-paths"]);
+        let label = "hash-object --no-filters --stdin-paths".to_owned();
+        let printed = self
+            .run_by(command, label, Some(input), deadline)?
+            .printed()?
+            .text()?;
+        let hashed: Vec<String> = printed.lines().map(str::to_owned).collect();
+        if hashed.len() != files.len() {
+            return Err(unreadable(format!(
+                "Git hashed {} of {} files",
+                hashed.len(),
+                files.len()
+            ))
+            .into());
+        }
+        Ok(hashed)
     }
 
     /// This path's bytes: on Windows, where Git lists paths as UTF-8, as UTF-8.
@@ -196,7 +180,7 @@ impl Path {
 
     /// The branch checked out in this checkout, by its name under `refs/heads/`, or `None` when
     /// its `HEAD` is detached, by `deadline`.
-    fn branch_by(&self, deadline: Instant) -> Result<Option<String>, WorktreeError> {
+    fn branch_by(&self, deadline: Instant) -> Result<Option<String>, CheckoutError> {
         let Some(printed) = self
             .git_by(&["symbolic-ref", "--quiet", "HEAD"], deadline)?
             .found()?
@@ -217,7 +201,7 @@ impl Path {
         &self,
         branch: Option<String>,
         deadline: Instant,
-    ) -> Result<Vec<HeadMove>, WorktreeError> {
+    ) -> Result<Vec<HeadMove>, CheckoutError> {
         let printed = self
             .git_by(
                 &[
@@ -240,7 +224,7 @@ impl Path {
             let (Some(oid), Some(committed), Some(selector), Some(message)) =
                 (fields.next(), fields.next(), fields.next(), fields.next())
             else {
-                return Err(unreadable(format!("unexpected HEAD log line `{line}`")));
+                return Err(unreadable(format!("unexpected HEAD log line `{line}`")).into());
             };
             let at = selector
                 .strip_prefix("HEAD@{")
@@ -265,6 +249,21 @@ impl [u8] {
     /// The text Git printed.
     fn text(&self) -> Result<String, WorktreeError> {
         str::from_utf8(self).map(str::to_owned).map_err(unreadable)
+    }
+
+    /// These bytes as Git's C-quoted path, which Git reads back as exactly these bytes: in
+    /// double quotes, with a quote and a backslash escaped and every control byte in octal.
+    fn c_quoted(&self) -> Vec<u8> {
+        let mut quoted = vec![b'"'];
+        for &byte in self {
+            match byte {
+                b'"' | b'\\' => quoted.extend([b'\\', byte]),
+                0..0x20 | 0x7f => quoted.extend(format!("\\{byte:03o}").into_bytes()),
+                _ => quoted.push(byte),
+            }
+        }
+        quoted.push(b'"');
+        quoted
     }
 
     /// A path Git printed, byte for byte. Git prints a path on Windows as UTF-8.
@@ -432,7 +431,7 @@ impl Git {
 
     /// The changes a hidden index flag keeps from `git status`: entries marked skip-worktree or
     /// assume-unchanged whose file is present.
-    fn hidden(root: &Path, deadline: Instant) -> Result<Vec<Listed>, WorktreeError> {
+    fn hidden(root: &Path, deadline: Instant) -> Result<Vec<Listed>, CheckoutError> {
         let printed = root
             .git_by(&["ls-files", "-v", "-z"], deadline)?
             .printed()?;
@@ -488,18 +487,39 @@ impl Worktrees for Git {
         }))
     }
 
-    fn checkout(&self, path: &Path, time: Duration) -> Result<Option<Checkout>, WorktreeError> {
+    fn checkout(&self, path: &Path, time: Duration) -> Result<Option<Checkout>, CheckoutError> {
         let deadline = Instant::now() + time;
-        let Some(repository) = self.repository(path)? else {
-            return Ok(None);
-        };
-        if repository.root != path {
+        if !path.is_dir() {
             return Ok(None);
         }
-        let tree = Worktree::discover(path).map_err(unreadable)?;
-        let metadata = fs::metadata(tree.git_dir()).map_err(|e| match e.kind() {
-            io::ErrorKind::NotFound => WorktreeError::Gone(path.to_path_buf()),
-            _ => WorktreeError::File(tree.git_dir().to_path_buf(), e),
+        let answer = path.git_by(
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-common-dir",
+                "--show-toplevel",
+                "--absolute-git-dir",
+            ],
+            deadline,
+        )?;
+        // Git says "not a repository" for a broken `.git` file too, so the folders decide.
+        if !answer.output.status.success() && !path.ancestors().any(|f| f.join(".git").exists()) {
+            return Ok(None);
+        }
+        let printed = answer.printed()?.text()?;
+        let named: Vec<PathBuf> = printed
+            .lines()
+            .map(|line| PathBuf::from(line).components().collect())
+            .collect();
+        let [common_dir, root, git_dir] = named.as_slice() else {
+            return Err(unreadable(format!("Git named no checkout for {}", path.display())).into());
+        };
+        if root != path {
+            return Ok(None);
+        }
+        let metadata = fs::metadata(git_dir).map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => CheckoutError::Gone(path.to_path_buf()),
+            _ => CheckoutError::File(git_dir.clone(), e),
         })?;
         let birth = match metadata.created() {
             Ok(created) => Birth::At(created.into()),
@@ -511,7 +531,7 @@ impl Worktrees for Git {
                 inode: metadata.ino(),
             },
             #[cfg(not(unix))]
-            Err(error) => return Err(WorktreeError::File(tree.git_dir().to_path_buf(), error)),
+            Err(error) => return Err(CheckoutError::File(git_dir.clone(), error)),
         };
         let branch = path.branch_by(deadline)?;
         let head = path
@@ -528,8 +548,8 @@ impl Worktrees for Git {
             Vec::new()
         };
         Ok(Some(Checkout {
-            root: repository.root,
-            folder: Folder::new(tree.git_dir().to_path_buf(), repository.common_dir, birth),
+            root: root.clone(),
+            folder: Folder::new(git_dir.clone(), common_dir.clone(), birth),
             branch,
             head,
             moves,
@@ -550,7 +570,7 @@ impl Worktrees for Git {
             .collect())
     }
 
-    fn changes(&self, read: &Checkout) -> Result<Vec<Change>, WorktreeError> {
+    fn changes(&self, read: &Checkout) -> Result<Vec<Change>, CheckoutError> {
         let (checkout, deadline) = (read.root.as_path(), read.deadline);
         let printed = checkout
             .git_by(
@@ -590,10 +610,7 @@ impl Worktrees for Git {
                 content,
             });
         }
-        let git_dir = Worktree::discover(checkout)
-            .map_err(unreadable)?
-            .git_dir()
-            .to_path_buf();
+        let git_dir = read.folder.git_dir();
         for (marker, operation) in IN_PROGRESS {
             if git_dir.join(marker).exists() {
                 changes.push(Change {
@@ -752,11 +769,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_path_goes_to_git_c_quoted() {
+        assert_eq!(b"\"out.txt\"".c_quoted(), b"\"\\\"out.txt\\\"\"");
+        assert_eq!(b"trail\r".c_quoted(), b"\"trail\\015\"");
+        assert_eq!(b"a\nb\\c".c_quoted(), b"\"a\\012b\\\\c\"");
+        assert_eq!(
+            "caf\u{e9}".as_bytes().c_quoted(),
+            "\"caf\u{e9}\"".as_bytes()
+        );
+    }
+
+    #[test]
     fn a_reading_past_its_deadline_is_stopped_as_late() {
         let here = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         assert!(matches!(
             Git.checkout(here, Duration::ZERO),
-            Err(WorktreeError::Late(_))
+            Err(CheckoutError::Late(_))
         ));
     }
 

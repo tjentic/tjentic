@@ -25,7 +25,10 @@ use super::{
 use crate::domain::{
     session::{
         self, AdoptError, Handle, Launch, LaunchEnded, Link, Resume, Role, Session, TakeOverError,
-        Wrapper, ending::Ending, ports::Processes,
+        Wrapper,
+        ending::Ending,
+        ports::Processes,
+        work::ports::{Reading, SaveError},
     },
     tracker::Reference,
 };
@@ -80,6 +83,9 @@ pub enum OpenError {
     /// The launch could not be recorded.
     #[error("cannot record the launch")]
     Write(#[source] WriteError),
+    /// The snapshot of its checkout could not be recorded with it.
+    #[error("cannot record the snapshot of the launch's checkout")]
+    Snapshot(#[source] SaveError),
 }
 
 /// A launch could not be ended.
@@ -480,6 +486,7 @@ impl Store {
         session: Option<Handle>,
         branch: Option<String>,
         processes: &impl Processes,
+        opening: Option<&Reading>,
         now: DateTime<Utc>,
     ) -> Result<Opened, OpenError> {
         self.connection.write(
@@ -503,6 +510,9 @@ impl Store {
                 }
                 let Some(handle) = session else {
                     tables.insert_launch(&launch).map_err(OpenError::Write)?;
+                    if let Some(reading) = opening {
+                        tables.record(reading, now).map_err(OpenError::Snapshot)?;
+                    }
                     return Ok(Opened {
                         launch,
                         session: None,
@@ -527,6 +537,9 @@ impl Store {
                         tables.save_launch(&previous).map_err(write)?;
                         tables.record_resume(&resume).map_err(write)?;
                     }
+                }
+                if let Some(reading) = opening {
+                    tables.record(reading, now).map_err(OpenError::Snapshot)?;
                 }
                 Ok(Opened {
                     launch,

@@ -8,12 +8,13 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
+use newtype_uuid::TypedUuid;
 use thiserror::Error;
 
 use super::{Commit, Folder, HeadMove, State, Worktree};
 use crate::domain::{
     forge::{self, Oid, PullRef},
-    session::{Handle, Launch, Session},
+    session::{Handle, Launch, LaunchState, Link, Session},
 };
 
 /// A repository on this machine: its common Git folder, which every checkout of it shares, and a
@@ -75,12 +76,17 @@ pub struct Reach {
     pub remote: bool,
 }
 
-/// Git could not answer about a checkout or repository. Nothing is decided from it.
+/// Git failed or its answer could not be read. Nothing is decided from it.
 #[derive(Debug, Error)]
-pub enum WorktreeError {
+#[error("Git could not answer")]
+pub struct WorktreeError(#[source] pub Box<dyn Error + Send + Sync>);
+
+/// Git could not read a checkout. Nothing is decided from it.
+#[derive(Debug, Error)]
+pub enum CheckoutError {
     /// Git failed or its answer could not be read.
-    #[error("Git could not answer")]
-    Git(#[source] Box<dyn Error + Send + Sync>),
+    #[error(transparent)]
+    Git(#[from] WorktreeError),
     /// The checkout went while it was being read.
     #[error("{} is gone", .0.display())]
     Gone(PathBuf),
@@ -105,7 +111,7 @@ pub trait Worktrees {
 
     /// What Git says about the checkout at `path` now, or `None` when no checkout is there,
     /// read within `time`, which also bounds reading its [`Self::changes`].
-    fn checkout(&self, path: &Path, time: Duration) -> Result<Option<Checkout>, WorktreeError>;
+    fn checkout(&self, path: &Path, time: Duration) -> Result<Option<Checkout>, CheckoutError>;
 
     /// The top folder of each checkout Git lists for `repository`.
     fn checkouts(&self, repository: &Repository) -> Result<Vec<PathBuf>, WorktreeError>;
@@ -113,7 +119,7 @@ pub trait Worktrees {
     /// The checkout's changes: anything `git status` shows, untracked files whatever the
     /// configuration says, files a hidden index flag keeps from it that are present, and an
     /// operation in progress, read by its deadline.
-    fn changes(&self, checkout: &Checkout) -> Result<Vec<Change>, WorktreeError>;
+    fn changes(&self, checkout: &Checkout) -> Result<Vec<Change>, CheckoutError>;
 
     /// Fetch the remote that is `hosted`, pruning branches it no longer has, and the heads
     /// GitHub holds for `pulls`. A remote whose URL names another GitHub repository is never
@@ -207,7 +213,7 @@ pub trait Store {
     fn records(&mut self) -> Result<Records, StoreError>;
 
     /// Record a reading of one checkout taken at `now`.
-    fn record(&mut self, reading: &Reading, now: DateTime<Utc>) -> Result<(), StoreError>;
+    fn record(&mut self, reading: &Reading, now: DateTime<Utc>) -> Result<(), SaveError>;
 
     /// The commits `session` made, wherever.
     fn commits(&mut self, session: Handle) -> Result<Vec<Made>, StoreError>;
@@ -223,7 +229,7 @@ pub trait Store {
 
     /// Record `commits` of the repository with common Git folder `common_dir` merged, so no
     /// look asks about them again.
-    fn record_merged(&mut self, common_dir: &Path, commits: &[Oid]) -> Result<(), StoreError>;
+    fn record_merged(&mut self, common_dir: &Path, commits: &[Oid]) -> Result<(), SaveError>;
 
     /// The pull requests `watch_pull_request` recorded for `session`.
     fn watched(&mut self, session: Handle) -> Result<Vec<PullRef>, StoreError>;
@@ -232,29 +238,77 @@ pub trait Store {
     fn session(&mut self, handle: Handle) -> Result<Option<Session>, StoreError>;
 
     /// Record `session`'s work, pull requests and item states, and the events it raised, in one
-    /// transaction, if its recorded work is still `read`, as it was when the caller read it.
-    /// Returns whether it was recorded: work recorded meanwhile, by `finish` or another look,
-    /// wins. A `Finished` event raised while no launch of it is `running` is marked taken by
+    /// transaction, if what the caller decided from is still recorded: the [`Basis`] it read.
+    /// Returns whether it was recorded: anything recorded meanwhile, a declaration, another
+    /// look's result, a new link or a launch of the session, wins, and the next look decides
+    /// again. A `Finished` event raised while no launch of it is `running` is marked taken by
     /// its session process at once, so resuming it later to read it never ends it.
     fn save_work(
         &mut self,
         session: &mut Session,
-        read: &State,
+        read: &Basis,
         running: bool,
         now: DateTime<Utc>,
-    ) -> Result<bool, StoreError>;
+    ) -> Result<bool, SaveError>;
 }
 
-/// TJ's records of sessions' work refused a read or a write.
+/// What a decision about one session read: its work, its links with the state each item was
+/// seen in, and its launches and its subagents' with their endings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Basis {
+    work: State,
+    links: Vec<Link>,
+    launches: Vec<(TypedUuid<Launch>, Option<Handle>, LaunchState)>,
+}
+
+impl Basis {
+    /// What deciding about `session` reads of it and of `launches`, every launch recorded.
+    pub fn of(session: &Session, launches: &[Launch]) -> Self {
+        let mut serving: Vec<_> = launches
+            .iter()
+            .filter(|l| l.serves(session.id()))
+            .map(|l| (l.id(), l.session(), l.state().clone()))
+            .collect();
+        serving.sort_by_key(|(id, _, _)| *id);
+        Self {
+            work: session.work().clone(),
+            links: session.links().to_vec(),
+            launches: serving,
+        }
+    }
+}
+
+/// TJ's records of sessions' work couldn't be read.
 #[derive(Debug, Error)]
 pub enum StoreError {
     /// No session is recorded with this handle.
     #[error("session {0} is not recorded")]
     NotFound(Handle),
-    /// A write conflicts with what is recorded.
+    /// The records couldn't be read.
+    #[error("cannot read TJ's records of sessions' work")]
+    Unavailable(#[source] Box<dyn Error + Send + Sync>),
+}
+
+/// TJ's records of sessions' work refused a write.
+#[derive(Debug, Error)]
+pub enum SaveError {
+    /// No session is recorded with this handle.
+    #[error("session {0} is not recorded")]
+    NotFound(Handle),
+    /// The write conflicts with what is recorded.
     #[error("TJ's records of sessions' work refused a conflicting change")]
     Conflict(#[source] Box<dyn Error + Send + Sync>),
-    /// The records couldn't be read or written, as `0` says.
-    #[error("cannot {0} TJ's records of sessions' work")]
-    Unavailable(&'static str, #[source] Box<dyn Error + Send + Sync>),
+    /// The records couldn't be read or written.
+    #[error("cannot write TJ's records of sessions' work")]
+    Unavailable(#[source] Box<dyn Error + Send + Sync>),
+}
+
+impl From<StoreError> for SaveError {
+    /// A read the write needed failed.
+    fn from(error: StoreError) -> Self {
+        match error {
+            StoreError::NotFound(handle) => Self::NotFound(handle),
+            StoreError::Unavailable(source) => Self::Unavailable(source),
+        }
+    }
 }

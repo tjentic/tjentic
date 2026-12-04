@@ -17,14 +17,15 @@ use tj_listener::{
     domain::{
         owner::Host,
         session::{
-            Handle, Launch, Placement, Role, Terminal, Title, Wrapper, ending::Ending,
-            work::service::snapshot,
+            Handle, Launch, Placement, Role, Terminal, Title, Wrapper,
+            ending::Ending,
+            work::service::{Opening, opening, snapshot},
         },
         tracker::Reference,
     },
     history::{Conversation, claude, codex::AppServer},
     processes::Table,
-    sqlite::Store,
+    sqlite::{Store, sessions::OpenError},
     worktree::{PathExt, Worktree, git::Git},
 };
 use uuid::Uuid;
@@ -151,28 +152,51 @@ struct Snapshots<'a> {
 }
 
 impl Snapshots<'_> {
-    /// Snapshot the checkout `placement` is in at `now`, so each change is dated to whoever was
-    /// there alone before. A launch opening is snapshotted before the store records it; one
-    /// binding or ending after, at the same `now`, so its ending is never lost to a slow
-    /// snapshot and the snapshot counts its session. One that can't be taken leaves the changes
-    /// since the last one undated, which counts none against a session, and is written to TJ's
-    /// log and to standard error.
+    /// Snapshot the checkout `placement` is in at `now`, as a launch there binds or ends, so
+    /// each change is dated to whoever was there alone before. The store records the binding or
+    /// ending first, at the same `now`, so it is never lost to a slow snapshot and the snapshot
+    /// counts its session. One that can't be taken leaves the changes since the last one
+    /// undated, which counts none against a session, and is written to TJ's log and to
+    /// standard error.
     fn take(&self, store: &mut Store, placement: &Placement, now: DateTime<Utc>) {
         let Some(path) = placement.worktree.as_deref() else {
             return;
         };
         match snapshot(&Git, &Table, store, path, now) {
             Ok(unrecorded) => log_unrecorded(self.state, now, &unrecorded),
-            Err(error) => log(
-                self.state,
-                now,
-                &format!(
-                    "Couldn't snapshot the changes in {}: {}",
-                    path.display(),
-                    error.to_string_full()
-                ),
-            ),
+            Err(error) => self.failed(path, now, &error.to_string_full()),
         }
+    }
+
+    /// Read the checkout `launch` opens in before it is recorded, crediting it, bound to
+    /// `session` on `branch` when given, for the store to record with the launch. Nothing is
+    /// written, so a launcher stopped meanwhile leaves nothing behind. `None`, logged as
+    /// [`Self::take`] does, when it can't be read.
+    fn opening(
+        &self,
+        store: &mut Store,
+        launch: &Launch,
+        session: Option<Handle>,
+        branch: Option<String>,
+        now: DateTime<Utc>,
+    ) -> Option<Opening> {
+        let path = launch.placement().worktree.as_deref()?;
+        opening(&Git, &Table, store, launch, session, branch, now)
+            .inspect_err(|error| self.failed(path, now, &error.to_string_full()))
+            .ok()
+            .flatten()
+    }
+
+    /// Log a snapshot of the checkout at `path` that couldn't be taken, for `reason`.
+    fn failed(&self, path: &Path, now: DateTime<Utc>, reason: &str) {
+        log(
+            self.state,
+            now,
+            &format!(
+                "Couldn't snapshot the changes in {}: {reason}",
+                path.display()
+            ),
+        );
     }
 }
 
@@ -289,9 +313,27 @@ pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<
                 now,
             );
             let branch = handle.and_then(|_| launch.placement().folder_branch());
-            let opened = store.open_launch(launch, handle, branch, &Table, now)?;
-            // After the launch is recorded, so what is new is credited to it.
-            snapshots.take(&mut store, opened.launch.placement(), now);
+            let snapshot = snapshots.opening(&mut store, &launch, handle, branch.clone(), now);
+            let reading = snapshot.as_ref().map(|s| &s.reading);
+            let opened = match store.open_launch(
+                launch.clone(),
+                handle,
+                branch.clone(),
+                &Table,
+                reading,
+                now,
+            ) {
+                Err(OpenError::Snapshot(error)) => {
+                    if let Some(path) = launch.placement().worktree.as_deref() {
+                        snapshots.failed(path, now, &error.to_string_full());
+                    }
+                    store.open_launch(launch, handle, branch, &Table, None, now)?
+                }
+                opened => opened?,
+            };
+            if let Some(snapshot) = &snapshot {
+                log_unrecorded(state, now, &snapshot.unrecorded);
+            }
             json!({
                 "directory": opened.launch.placement().cwd,
                 "launch": json::Launch::from(&opened.launch),

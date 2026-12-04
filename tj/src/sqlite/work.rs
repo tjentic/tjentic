@@ -36,7 +36,7 @@ use crate::domain::{
         Handle, Session,
         work::{
             self, Birth, Commit, Declarer, Folder, Link, Outcome, Pull, Summary, Tool, Worktree,
-            ports::{Change, Made, Reading, Records, Seen, StoreError},
+            ports::{Basis, Change, Made, Reading, Records, SaveError, Seen, StoreError},
         },
     },
     tracker::Reference,
@@ -171,14 +171,14 @@ impl rows::JoinedSession {
 }
 
 fn read_failed(error: impl Into<ReadError>) -> StoreError {
-    StoreError::Unavailable("read", Box::new(error.into()))
+    StoreError::Unavailable(Box::new(error.into()))
 }
 
 /// A refused write: a conflict when it broke a constraint of what is recorded.
-fn write_failed(error: impl Into<StorageError>) -> StoreError {
+fn write_failed(error: impl Into<StorageError>) -> SaveError {
     match error.into() {
-        conflict @ StorageError::Constraint(_) => StoreError::Conflict(Box::new(conflict)),
-        error => StoreError::Unavailable("write", Box::new(error)),
+        conflict @ StorageError::Constraint(_) => SaveError::Conflict(Box::new(conflict)),
+        error => SaveError::Unavailable(Box::new(error)),
     }
 }
 
@@ -322,7 +322,11 @@ impl Tables<'_> {
     }
 
     /// Record a reading of one checkout.
-    fn record(&mut self, reading: &Reading, now: DateTime<Utc>) -> Result<(), StoreError> {
+    pub(super) fn record(
+        &mut self,
+        reading: &Reading,
+        now: DateTime<Utc>,
+    ) -> Result<(), SaveError> {
         let tree = &reading.worktree;
         let path = tree.path().text().map_err(write_failed_path)?;
         let git_dir = tree.folder().git_dir().text().map_err(write_failed_path)?;
@@ -446,12 +450,16 @@ impl Tables<'_> {
     fn save_work(
         &mut self,
         session: &mut Session,
-        read: &work::State,
+        read: &Basis,
         running: bool,
         now: DateTime<Utc>,
-    ) -> Result<bool, StoreError> {
+    ) -> Result<bool, SaveError> {
         let row = self.0.session_row(session.id())?;
-        if self.0.state_of(row).map_err(read_failed)? != *read {
+        let stored = self
+            .sessions(sessions::table.filter(sessions::id.eq(row)).into_boxed())
+            .map_err(read_failed)?;
+        let launches = self.launches().map_err(read_failed)?;
+        if stored.first().map(|s| Basis::of(s, &launches)).as_ref() != Some(read) {
             return Ok(false);
         }
         let (outcome, item, head, declarer, summary, finished_at) = match session.work() {
@@ -543,8 +551,8 @@ impl Tables<'_> {
     }
 }
 
-fn write_failed_path(error: super::sessions::PathEncodingError) -> StoreError {
-    StoreError::Unavailable("write", Box::new(error))
+fn write_failed_path(error: super::sessions::PathEncodingError) -> SaveError {
+    SaveError::Unavailable(Box::new(error))
 }
 
 impl work::ports::Store for Store {
@@ -561,7 +569,7 @@ impl work::ports::Store for Store {
             .map_err(read_failed)
     }
 
-    fn record(&mut self, reading: &Reading, now: DateTime<Utc>) -> Result<(), StoreError> {
+    fn record(&mut self, reading: &Reading, now: DateTime<Utc>) -> Result<(), SaveError> {
         self.connection
             .write(write_failed, |tx| Tables(tx).record(reading, now))
     }
@@ -649,7 +657,7 @@ impl work::ports::Store for Store {
             .map_err(read_failed)
     }
 
-    fn record_merged(&mut self, common_dir: &Path, commits: &[Oid]) -> Result<(), StoreError> {
+    fn record_merged(&mut self, common_dir: &Path, commits: &[Oid]) -> Result<(), SaveError> {
         if commits.is_empty() {
             return Ok(());
         }
@@ -694,10 +702,10 @@ impl work::ports::Store for Store {
     fn save_work(
         &mut self,
         session: &mut Session,
-        read: &work::State,
+        read: &Basis,
         running: bool,
         now: DateTime<Utc>,
-    ) -> Result<bool, StoreError> {
+    ) -> Result<bool, SaveError> {
         self.connection.write(write_failed, |tx| {
             Tables(tx).save_work(session, read, running, now)
         })
@@ -735,10 +743,10 @@ mod tests {
             DatabaseErrorKind::UniqueViolation,
             Box::new("taken".to_owned()),
         );
-        assert!(matches!(write_failed(broken), StoreError::Conflict(_)));
+        assert!(matches!(write_failed(broken), SaveError::Conflict(_)));
         assert!(matches!(
             write_failed(DieselError::RollbackTransaction),
-            StoreError::Unavailable("write", _)
+            SaveError::Unavailable(_)
         ));
     }
 }

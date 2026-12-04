@@ -1224,7 +1224,10 @@ fn a_checkout_git_cant_read_never_reopens_merged_work() {
 
 #[test]
 fn a_finish_recorded_while_a_look_ran_wins_over_the_look() {
-    use tj_listener::domain::session::work::{Declarer, Left, Outcome, ports::Store as _};
+    use tj_listener::domain::session::work::{
+        Declarer, Left, Outcome,
+        ports::{Basis, Store as _},
+    };
     let mut world = World::new();
     let tree = world.worktree("x", "feature/x");
     world.launch(ONE, &tree, None);
@@ -1234,14 +1237,13 @@ fn a_finish_recorded_while_a_look_ran_wins_over_the_look() {
     let mut store =
         tj_listener::sqlite::Store::open(&world.state(), &tj_listener::processes::Table).unwrap();
     // A look read the session, then `finish` recorded it while the look waited on GitHub.
-    let mut looked = store
-        .records()
-        .unwrap()
+    let records = store.records().unwrap();
+    let mut looked = records
         .sessions
         .into_iter()
         .find(|s| s.id().native_id().to_string() == ONE)
         .unwrap();
-    let read = looked.work().clone();
+    let read = Basis::of(&looked, &records.launches);
     assert!(world.finish(ONE, Some("Done")).status.success());
     // The look finishes it too, from what it read, and its write is dropped.
     let now = chrono::Utc::now();
@@ -1882,13 +1884,17 @@ fn a_worktree_removed_before_any_look_still_holds_its_unpushed_commit() {
 /// The session that started the worktree at `path`, if TJ decided one.
 fn starter(world: &World, path: &Path) -> Option<String> {
     let mut db = super::open(&world.state().join("workflows.sqlite3"));
-    dsl::sql::<diesel::sql_types::Nullable<Text>>(
-        "SELECT s.native_id FROM worktrees w LEFT JOIN sessions s ON s.id = w.starter \
-         WHERE w.path = ",
-    )
-    .bind::<Text, _>(path.to_str().unwrap())
-    .get_result(&mut db)
-    .unwrap()
+    let rows: Vec<(String, Option<String>)> =
+        dsl::sql::<(Text, diesel::sql_types::Nullable<Text>)>(
+            "SELECT w.path, s.native_id FROM worktrees w LEFT JOIN sessions s ON s.id = w.starter",
+        )
+        .load(&mut db)
+        .unwrap();
+    // Git names the path with `/` on Windows too, and TJ records it as the file system does.
+    rows.into_iter()
+        .find(|(recorded, _)| shown(Path::new(recorded)) == shown(path))
+        .unwrap_or_else(|| panic!("no worktree is recorded at {}", path.display()))
+        .1
 }
 
 #[test]
@@ -1944,13 +1950,17 @@ fn every_changed_file_is_hashed_by_one_git_process() {
         fs::write(tree.join(format!("draft-{n}.txt")), format!("{n}\n")).unwrap();
     }
     fs::write(tree.join("line\nbreak.txt"), "apart\n").unwrap();
+    fs::write(tree.join("\"out.txt\""), "quoted\n").unwrap();
+    fs::write(tree.join("trail\r"), "carriage\n").unwrap();
     let launch = world.launch(ONE, &tree, None);
     world.end(&launch);
     let status = world.status();
-    assert!(status.contains("301 changes not committed"), "{status}");
-    // Two processes, the batch and the path with a line break, for each of three readings.
+    assert!(status.contains("303 changes not committed"), "{status}");
+    // One process for each of three readings.
     let processes = fs::read_to_string(&hashes).unwrap().lines().count();
-    assert!(processes <= 6, "{processes} hash-object processes");
+    assert!(processes <= 3, "{processes} hash-object processes");
+    let log = fs::read_to_string(world.state().join("pr-listener.log")).unwrap_or_default();
+    assert!(!log.contains("Couldn't snapshot"), "{log}");
 }
 
 #[test]
@@ -2144,10 +2154,13 @@ fn a_running_first_launch_that_hasnt_bound_leaves_the_starter_undecided() {
 }
 
 #[test]
-fn the_launch_that_opens_a_new_worktree_starts_it_at_once() {
+fn the_launch_that_opens_a_new_worktree_starts_it_once_its_client_runs() {
     let mut world = World::new();
     let tree = world.worktree("x", "feature/x");
     world.launch(ONE, &tree, None);
+    // Recorded with its snapshot before its client starts, it starts nothing yet.
+    assert_eq!(starter(&world, &tree), None);
+    world.status();
     assert_eq!(starter(&world, &tree).as_deref(), Some(ONE));
 }
 
@@ -2203,4 +2216,187 @@ fn a_worktree_removed_before_its_session_quit_leaves_its_work_unknown() {
         status.contains(&format!("{} is gone", shown(&tree))),
         "{status}"
     );
+}
+
+/// End `launch` as a launcher does when its client never started.
+fn never_started(world: &World, launch: &str) {
+    world.ok(
+        world.root.path(),
+        &[
+            "sessions",
+            "end",
+            "--launch-id",
+            launch,
+            "--reason",
+            "not-started",
+        ],
+    );
+}
+
+#[test]
+fn a_launch_whose_client_never_started_is_no_visit_and_starts_nothing() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let failed = world.launch(TWO, &tree, None);
+    never_started(&world, &failed);
+    world.launch(ONE, &tree, None);
+    world.status();
+    assert_eq!(starter(&world, &tree).as_deref(), Some(ONE));
+
+    // A resume that never started doesn't take the worktree's changes from the session there.
+    let mut world = World::new();
+    let tree = world.worktree("y", "feature/y");
+    let base = world.main();
+    let one = world.launch(ONE, &tree, None);
+    let commit = World::commit(&tree, "a.txt");
+    let head = World::publish(&tree, "feature/y", 5);
+    fs::write(tree.join("draft.txt"), "draft\n").unwrap();
+    world.end(&one);
+    let failed = world.launch(TWO, &tree, None);
+    never_started(&world, &failed);
+    let merge = world.merge(&head, "squash");
+    world.world(&[pull(
+        5,
+        "MERGED",
+        "feature/y",
+        &head,
+        &base,
+        &merge,
+        &[&commit],
+    )]);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "unfinished", "{status}");
+    assert!(status.contains("1 change not committed"), "{status}");
+}
+
+impl World {
+    /// Run `tj-listener` with `args` while the next look waits on GitHub.
+    fn during(&self, args: &[&str]) {
+        let mut lines = vec![
+            env!("CARGO_BIN_EXE_tj-listener").to_owned(),
+            "--state".to_owned(),
+            self.state().to_str().unwrap().to_owned(),
+        ];
+        lines.extend(args.iter().map(|a| (*a).to_owned()));
+        fs::write(self.bin.join("during"), lines.join("\n")).unwrap();
+    }
+}
+
+#[test]
+fn an_item_linked_while_a_look_waits_on_github_stops_it_finishing() {
+    let mut world = World::new();
+    let launch = world.launch(ONE, &world.checkout(), Some(ISSUE));
+    world.end(&launch);
+    world.world(&["issue 7 OPEN".to_owned()]);
+    world.status();
+    world.world(&["issue 7 CLOSED".to_owned(), "issue 8 OPEN".to_owned()]);
+    let handle = format!("claude:{ONE}");
+    world.during(&[
+        "sessions",
+        "link",
+        "--session",
+        &handle,
+        "--item",
+        SECOND_ISSUE,
+        "--claude-profile",
+        "/nowhere",
+    ]);
+    let status = world.status();
+    assert!(
+        !world.bin.join("during").exists(),
+        "the link ran during the look"
+    );
+    assert_eq!(world.work(ONE), "unfinished", "{status}");
+    world.status();
+    assert_eq!(world.work(ONE), "unfinished", "its new item is open");
+}
+
+#[test]
+fn a_session_resumed_while_a_look_waits_on_github_is_left_for_the_next_look() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let base = world.main();
+    let launch = world.launch(ONE, &tree, None);
+    let commit = World::commit(&tree, "a.txt");
+    let head = World::publish(&tree, "feature/x", 5);
+    world.end(&launch);
+    let merge = world.merge(&head, "squash");
+    world.world(&[pull(
+        5,
+        "MERGED",
+        "feature/x",
+        &head,
+        &base,
+        &merge,
+        &[&commit],
+    )]);
+    let pid = world.wrapper().to_string();
+    let profile = world.root.path().join("claude");
+    world.during(&[
+        "sessions",
+        "open",
+        "--launch-id",
+        "019a0000-0000-7000-8000-0000000000bb",
+        "--host",
+        "claude",
+        "--wrapper-pid",
+        &pid,
+        "--cwd",
+        tree.to_str().unwrap(),
+        "--claude-profile",
+        profile.to_str().unwrap(),
+        "--session",
+        ONE,
+    ]);
+    world.status();
+    assert!(
+        !world.bin.join("during").exists(),
+        "the resume ran during the look"
+    );
+    assert_ne!(world.work(ONE), "finished");
+    let status = world.status();
+    assert_eq!(world.work(ONE), "finished", "{status}");
+    let events = world.events(ONE);
+    assert_eq!(events.len(), 1);
+    assert!(events[0].1.is_none(), "its running session takes it");
+}
+
+#[test]
+fn a_pull_request_watched_before_an_offline_finish_reopens_nothing() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let base = world.main();
+    // Its tab stays open throughout.
+    world.launch(ONE, &tree, None);
+    World::commit(&tree, "a.txt");
+    let head = World::publish(&tree, "feature/x", 5);
+    world.watch(ONE, "https://github.com/paper/widget/pull/5", "watch-5");
+    world.world(&[pull(5, "OPEN", "feature/x", &head, &base, "-", &[])]);
+    fs::write(world.bin.join("signed-out"), "").unwrap();
+    let output = world.finish(ONE, None);
+    assert!(output.status.success());
+    fs::remove_file(world.bin.join("signed-out")).unwrap();
+    let status = world.status();
+    assert_eq!(world.work(ONE), "finished", "{status}");
+    assert!(
+        world.events(ONE).iter().all(|(kind, _)| kind != "reopened"),
+        "{:?}",
+        world.events(ONE)
+    );
+}
+
+#[test]
+fn a_checkout_git_stalls_on_is_unknown_once_its_reading_runs_out_of_time() {
+    let mut world = World::new();
+    let tree = world.worktree("stalled", "feature/stalled");
+    let launch = world.launch(ONE, &tree, Some(ISSUE));
+    world.end(&launch);
+    compile("stall_git.rs", &world.bin.join(executable("git")));
+    fs::write(world.bin.join("stall"), "stalled").unwrap();
+    world.world(&["issue 7 OPEN".to_owned()]);
+    let started = std::time::Instant::now();
+    let status = world.status();
+    assert!(started.elapsed() < Duration::from_secs(60), "{status}");
+    assert!(status.contains("Git took too long to read"), "{status}");
+    assert_eq!(world.work(ONE), "unfinished", "{status}");
 }

@@ -15,7 +15,11 @@ use std::{
 use chrono::{DateTime, TimeDelta, Utc};
 use thiserror::Error;
 
-use super::{Handle, Launch, LaunchState, Session, SystemBoot, ports::Processes};
+use super::{
+    Handle, Launch, LaunchState, Session, SystemBoot,
+    ending::{Cause, Ending},
+    ports::Processes,
+};
 use crate::domain::{
     forge::{Oid, RepositoryId},
     tracker::Reference,
@@ -360,6 +364,23 @@ pub enum Stay {
 }
 
 impl Launch {
+    /// Whether it ended `not-started`: its client never started, so it was never in its
+    /// checkout and is nobody's visit, first launch or starter.
+    pub fn never_started(&self) -> bool {
+        matches!(
+            self.state(),
+            LaunchState::Ended {
+                ending: Ending::Recorded(Cause::NotStarted),
+                ..
+            }
+        )
+    }
+
+    /// The session it works for: its parent's, for a subagent, else its own.
+    pub fn credited(&self) -> Option<Handle> {
+        self.placement().parent.or(self.session())
+    }
+
     /// Whether this is a launch of `session`, or of its subagent.
     pub fn serves(&self, session: Handle) -> bool {
         self.session() == Some(session) || self.placement().parent == Some(session)

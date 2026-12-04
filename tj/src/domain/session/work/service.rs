@@ -8,13 +8,15 @@ use std::{
 use chrono::{DateTime, Utc};
 use display_full_error::DisplayFullErrorExt;
 use itertools::Itertools;
+use newtype_uuid::TypedUuid;
 use thiserror::Error;
 
 use super::{
     Commit, Declarer, FinishError, Folder, Left, Leftover, Link, Outcome, Presence, Pull, State,
     Stay, Summary, Tool, Visit, Worktree,
     ports::{
-        Checkout, Made, Reading, Records, Repository, Store, StoreError, WorktreeError, Worktrees,
+        Basis, Checkout, CheckoutError, Made, Reading, Records, Repository, SaveError, Store,
+        StoreError, WorktreeError, Worktrees,
     },
 };
 use crate::domain::{
@@ -40,7 +42,7 @@ pub enum LookError {
     Records(#[source] StoreError),
     /// What the look read in a checkout couldn't be recorded.
     #[error("cannot record what the look read in a checkout")]
-    Reading(#[source] StoreError),
+    Reading(#[source] SaveError),
     /// What TJ recorded of one session's work couldn't be read.
     #[error("cannot read TJ's records of session {0}'s work")]
     Session(Handle, #[source] StoreError),
@@ -49,10 +51,10 @@ pub enum LookError {
     KnownMerged(#[source] StoreError),
     /// The commits found merged couldn't be recorded.
     #[error("cannot record the commits found merged")]
-    FoundMerged(#[source] StoreError),
+    FoundMerged(#[source] SaveError),
     /// One session's work couldn't be recorded.
     #[error("cannot record session {0}'s work")]
-    Save(Handle, #[source] StoreError),
+    Save(Handle, #[source] SaveError),
 }
 
 /// Why GitHub or the remote couldn't be asked, so that nothing finished.
@@ -157,7 +159,7 @@ pub enum DeclareError {
     Session(Handle, #[source] StoreError),
     /// The declaration couldn't be recorded.
     #[error("cannot record session {0}'s work")]
-    Save(Handle, #[source] StoreError),
+    Save(Handle, #[source] SaveError),
 }
 
 /// A snapshot of a checkout couldn't be taken.
@@ -165,16 +167,16 @@ pub enum DeclareError {
 pub enum SnapshotError {
     /// Git couldn't read the checkout.
     #[error("cannot read the checkout")]
-    Checkout(#[source] WorktreeError),
+    Checkout(#[source] CheckoutError),
     /// Git couldn't read the checkout's changes.
     #[error("cannot read the checkout's changes")]
-    Changes(#[source] WorktreeError),
+    Changes(#[source] CheckoutError),
     /// TJ's records of sessions, launches and checkouts couldn't be read.
     #[error("cannot read TJ's records of sessions and checkouts")]
     Records(#[source] StoreError),
     /// What the snapshot read couldn't be recorded.
     #[error("cannot record what the snapshot read")]
-    Reading(#[source] StoreError),
+    Reading(#[source] SaveError),
 }
 
 /// How many times a declaration is written again when a look recorded the session meanwhile.
@@ -192,13 +194,13 @@ pub fn declare(
     summary: Option<&Summary>,
     now: DateTime<Utc>,
 ) -> Result<Session, DeclareError> {
-    let launches = store.records().map_err(DeclareError::Records)?.launches;
     for _ in 0..DECLARE_ATTEMPTS {
+        let launches = store.records().map_err(DeclareError::Records)?.launches;
         let mut found = store
             .session(session)
             .map_err(|e| DeclareError::Session(session, e))?
             .ok_or(DeclareError::NotRecorded(session))?;
-        let read = found.work().clone();
+        let read = Basis::of(&found, &launches);
         let running = found.runs(&launches, processes);
         found.finish(
             Outcome::Declared {
@@ -218,7 +220,66 @@ pub fn declare(
     Err(DeclareError::Busy(session))
 }
 
-/// Snapshot the checkout at `path` as a launch there opens, binds or ends: record what is new
+/// What a snapshot of the checkout a launch opens in found, for the store to record with the
+/// launch.
+#[derive(Debug)]
+pub struct Opening {
+    /// What is new in the checkout, with the opening launch there.
+    pub reading: Reading,
+    /// The sessions TJ has no record of that launches there were credited to.
+    pub unrecorded: Vec<Handle>,
+}
+
+/// Read the checkout `launch` opens in before the launch is recorded, crediting it as if it
+/// were, bound to `session` on `branch` when given. The store records the reading in the
+/// transaction that records the launch, so a launcher stopped while Git reads leaves nothing.
+/// `None` when the launch is in no checkout, or it can't be bound, which recording it refuses
+/// too. Git has [`READING_TIME`] to read it.
+pub fn opening(
+    git: &impl Worktrees,
+    processes: &impl Processes,
+    store: &mut impl Store,
+    launch: &Launch,
+    session: Option<Handle>,
+    branch: Option<String>,
+    now: DateTime<Utc>,
+) -> Result<Option<Opening>, SnapshotError> {
+    let Some(path) = launch.placement().worktree.as_deref() else {
+        return Ok(None);
+    };
+    let Some(checkout) = git
+        .checkout(path, READING_TIME)
+        .map_err(SnapshotError::Checkout)?
+    else {
+        return Ok(None);
+    };
+    let mut records = store.records().map_err(SnapshotError::Records)?;
+    let mut opened = launch.clone();
+    if let Some(handle) = session {
+        if opened.bind(handle, branch).is_err() {
+            return Ok(None);
+        }
+        if !records.sessions.iter().any(|s| s.id() == handle) {
+            records.sessions.push(Session::begin(handle, &opened, now));
+        }
+    }
+    records.launches.push(opened);
+    let (reading, read) = Reader::new(git, processes)
+        .prepare(
+            &records,
+            &records.first_launches(),
+            Some(launch.id()),
+            checkout,
+            now,
+        )
+        .map_err(SnapshotError::Changes)?;
+    Ok(Some(Opening {
+        reading,
+        unrecorded: read.unrecorded,
+    }))
+}
+
+/// Snapshot the checkout at `path` as a launch there binds or ends: record what is new
 /// in it, its commits and branches, its starter and its changes, and date the changes first seen
 /// now to the session alone there since the snapshot before, if one was. Between two snapshots
 /// the same sessions were there throughout. A worktree removed before the next look so loses
@@ -274,6 +335,9 @@ struct Present {
     /// The sessions launches there were credited to that TJ has no record of, such as a
     /// parent a subagent's launch named, whose visits are left out.
     unrecorded: Vec<Handle>,
+    /// The visits, by session and start, whose launch began the session they are credited to:
+    /// its first launch, or a subagent's, which begins its own conversation for its parent.
+    began: HashSet<(Handle, DateTime<Utc>)>,
 }
 
 /// One checkout, of any repository, as this look read it.
@@ -289,7 +353,7 @@ struct Read {
 /// A checkout Git couldn't read.
 struct Unreadable {
     path: PathBuf,
-    error: WorktreeError,
+    error: CheckoutError,
     /// The sessions it leaves unknown, or `None` for every session that was there.
     sessions: Option<HashSet<Handle>>,
 }
@@ -371,7 +435,8 @@ impl Launch {
     /// Whether it was in `checkout`: at its path, and since Git made its folder, so a worktree
     /// made again at the same path has none of the old one's launches.
     fn was_in(&self, checkout: &Checkout) -> bool {
-        self.placement().worktree.as_deref() == Some(checkout.root.as_path())
+        !self.never_started()
+            && self.placement().worktree.as_deref() == Some(checkout.root.as_path())
             && checkout.folder.holds(self.created_at())
     }
 }
@@ -383,18 +448,30 @@ impl Checkout {
     fn present(
         &self,
         records: &Records,
+        first: &HashMap<Handle, DateTime<Utc>>,
+        opening: Option<TypedUuid<Launch>>,
         processes: &impl Processes,
         boot: Option<SystemBoot>,
     ) -> Present {
         let recorded: HashSet<Handle> = records.sessions.iter().map(Session::id).collect();
         let launches = &records.launches;
         let (mut lost, mut unrecorded) = (false, Vec::new());
-        let mut visits = Vec::new();
+        let (mut visits, mut began) = (Vec::new(), HashSet::new());
         for launch in launches.iter().filter(|l| l.was_in(self)) {
-            let session = launch.placement().parent.or(launch.session());
+            let session = launch.credited();
             if let Some(handle) = session.filter(|h| !recorded.contains(h)) {
                 unrecorded.push(handle);
                 continue;
+            }
+            let subagent = launch.placement().parent.is_some();
+            // A launch opening now hasn't started its client, so it starts nothing yet.
+            if let Some(handle) = session
+                && opening != Some(launch.id())
+                && (subagent
+                    || launch.session().and_then(|own| first.get(&own))
+                        == Some(&launch.created_at()))
+            {
+                began.insert((handle, launch.created_at()));
             }
             let until = match launch.stay(launches, processes, boot) {
                 Stay::Still => None,
@@ -416,6 +493,7 @@ impl Checkout {
             visits,
             lost,
             unrecorded,
+            began,
         }
     }
 }
@@ -461,10 +539,10 @@ impl Read {
 }
 
 impl Records {
-    /// When each session's first launch began.
+    /// When each session's first launch began. One that never started its client is none.
     fn first_launches(&self) -> HashMap<Handle, DateTime<Utc>> {
         let mut first: HashMap<Handle, DateTime<Utc>> = HashMap::new();
-        for launch in &self.launches {
+        for launch in self.launches.iter().filter(|l| !l.never_started()) {
             if let Some(session) = launch.session() {
                 first
                     .entry(session)
@@ -495,7 +573,7 @@ impl<'a, G: Worktrees, P: Processes> Reader<'a, G, P> {
         store: &mut impl Store,
         records: &Records,
         now: DateTime<Utc>,
-    ) -> Result<(Vec<Read>, Vec<Unreadable>), StoreError> {
+    ) -> Result<(Vec<Read>, Vec<Unreadable>), SaveError> {
         let paths: Vec<&Path> = records
             .launches
             .iter()
@@ -515,7 +593,7 @@ impl<'a, G: Worktrees, P: Processes> Reader<'a, G, P> {
                     }
                     unreadable.push(Unreadable {
                         path: path.to_path_buf(),
-                        error: WorktreeError::Gone(path.to_path_buf()),
+                        error: CheckoutError::Gone(path.to_path_buf()),
                         sessions,
                     });
                     continue;
@@ -550,7 +628,8 @@ impl<'a, G: Worktrees, P: Processes> Reader<'a, G, P> {
                 .launches
                 .iter()
                 .filter(|launch| {
-                    launch.placement().worktree.as_deref() == Some(path)
+                    !launch.never_started()
+                        && launch.placement().worktree.as_deref() == Some(path)
                         && tree.folder().holds(launch.created_at())
                 })
                 .filter(
@@ -559,7 +638,7 @@ impl<'a, G: Worktrees, P: Processes> Reader<'a, G, P> {
                         Stay::Still | Stay::Lost => true,
                     },
                 )
-                .filter_map(|launch| launch.placement().parent.or(launch.session()))
+                .filter_map(Launch::credited)
                 .collect(),
         )
     }
@@ -574,12 +653,27 @@ impl<'a, G: Worktrees, P: Processes> Reader<'a, G, P> {
         first: &HashMap<Handle, DateTime<Utc>>,
         checkout: Checkout,
         now: DateTime<Utc>,
-    ) -> Result<Result<Read, WorktreeError>, StoreError> {
-        let changes = match self.git.changes(&checkout) {
-            Ok(changes) => changes,
+    ) -> Result<Result<Read, CheckoutError>, SaveError> {
+        let (reading, read) = match self.prepare(records, first, None, checkout, now) {
+            Ok(prepared) => prepared,
             Err(error) => return Ok(Err(error)),
         };
-        let present = checkout.present(records, self.processes, self.boot);
+        store.record(&reading, now)?;
+        Ok(Ok(read))
+    }
+
+    /// What reading `checkout` finds new, to record, and how this look read it. The launch
+    /// `opening`, if any, is there but hasn't started its client.
+    fn prepare(
+        &self,
+        records: &Records,
+        first: &HashMap<Handle, DateTime<Utc>>,
+        opening: Option<TypedUuid<Launch>>,
+        checkout: Checkout,
+        now: DateTime<Utc>,
+    ) -> Result<(Reading, Read), CheckoutError> {
+        let changes = self.git.changes(&checkout)?;
+        let present = checkout.present(records, first, opening, self.processes, self.boot);
         let mut worktree = records
             .worktrees
             .iter()
@@ -590,7 +684,7 @@ impl<'a, G: Worktrees, P: Processes> Reader<'a, G, P> {
         worktree.start(&present.visits, |visit| {
             visit
                 .session()
-                .is_some_and(|s| first.get(&s) == Some(&visit.from()))
+                .is_some_and(|s| present.began.contains(&(s, visit.from())))
         });
         let reading = Reading {
             commits: worktree.commits(&unread, &present.visits),
@@ -602,13 +696,13 @@ impl<'a, G: Worktrees, P: Processes> Reader<'a, G, P> {
                 worktree
             },
         };
-        store.record(&reading, now)?;
-        Ok(Ok(Read {
+        let read = Read {
             starter: reading.worktree.starter(),
             checkout,
             visits: present.visits,
             unrecorded: present.unrecorded,
-        }))
+        };
+        Ok((reading, read))
     }
 }
 
@@ -683,7 +777,7 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
                     .as_deref()
                     .is_some_and(|w| here.contains(w))
             })
-            .filter_map(|l| l.placement().parent.or(l.session()))
+            .filter_map(Launch::credited)
             .collect();
         let (sessions, others): (Vec<Session>, Vec<Session>) = records
             .sessions
@@ -706,7 +800,7 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
         for (mut session, check) in sessions.into_iter().zip(checks) {
             let id = session.id();
             let running = session.runs(&records.launches, self.processes);
-            let read = session.work().clone();
+            let read = Basis::of(&session, &records.launches);
             let mut left = if check == Check::Nothing {
                 // Its items' states, so later looks ask only about those not known closed.
                 match facts.asked {
@@ -727,7 +821,8 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
                 .save_work(&mut session, &read, running, now)
                 .map_err(|e| LookError::Save(id, e))?;
             if !saved {
-                // `finish` or another look recorded its work after this look read it, and wins.
+                // Something it was decided from changed while this look ran: a declaration, another
+                // look's result, a link or a launch. The next look decides again.
                 if let Some(current) = store.session(id).map_err(|e| LookError::Session(id, e))? {
                     session = current;
                 }
@@ -1001,6 +1096,10 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
     ) -> Result<(), LookError> {
         let id = session.id();
         let recorded = |e| LookError::Session(id, e);
+        // A link dates from its evidence, not from the look that made it, so a look that
+        // couldn't link it before a finish never makes it new since. TJ records no time for a
+        // watch, so a watched pull request counts from the session's start.
+        let started = session.started_at();
         for watched in store.watched(id).map_err(recorded)? {
             if watched.repository().is(&online.hosted.name)
                 && let Some(number) = NonZeroU32::new(watched.number())
@@ -1009,7 +1108,7 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
                     online.hosted.id.clone(),
                     number,
                     Link::Recorded(Tool::WatchPullRequest),
-                    now,
+                    started,
                 ));
             }
         }
@@ -1025,6 +1124,12 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
                 .filter(|m| m.folder == *folder && !m.commit.is_shared())
                 .map(|m| &m.commit)
                 .collect();
+            let recorded_at = |commit: &Oid| {
+                made.iter()
+                    .filter(|m| m.commit.oid() == commit)
+                    .map(|m| m.recorded_at)
+                    .min()
+            };
             for branch in store.branches(id, folder).map_err(recorded)? {
                 let candidates = online.answer.branches.get(&branch).into_iter().flatten();
                 for pull in candidates {
@@ -1032,11 +1137,12 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
                         continue;
                     }
                     if let Some(commit) = self.brought(repository, pull, &own) {
+                        let at = recorded_at(&commit).unwrap_or(now);
                         session.link_pull(Pull::new(
                             online.hosted.id.clone(),
                             pull.number,
                             Link::Corroborated { commit },
-                            now,
+                            at,
                         ));
                     }
                 }

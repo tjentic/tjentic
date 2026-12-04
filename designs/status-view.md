@@ -39,43 +39,21 @@ Out of scope for v1: acting from the view (focusing a tab, opening a pull reques
 
 ## 2. The screen
 
-Sample data, 100 columns wide:
+A full-screen Kitty tab, 182 columns, drawn by ratatui from sample data in a throwaway spike. The projects and tabs are made up.
 
-```text
- tj status  ~                                  3 need you · 9 tabs · 4 projects   updated 4s ago
-━ tjentic/tjentic ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-╭ tjentic#318 tj status dashboard ───────────╮ ╭ 150 session lifecycle ────────────────────────╮
-│ ● WAITING FOR YOU              14h 02m     │ │ ● WAITING FOR YOU                    38m      │
-│ needs: allow `cargo test` (permission)     │ │ needs: decide 2 design points on PR #151     │
-│ item  github.com/tjentic/tjentic/issues/318│ │ item  github.com/tjentic/tjentic/issues/150  │
-│ PR    #320 draft · CI ✓ · review –         │ │ PR    #151 ready · CI ✓ · review ✓ 0/2 · 2 ? │
-│ recover: yes                               │ │ recover: yes                                 │
-╰────────────────────────────────────────────╯ ╰──────────────────────────────────────────────╯
-╭ 319 dashboard ─────────────────────────────╮ ╭ 187 review gate ─────────────────────────────╮
-│ ● RUNNING                      2m          │ │ ○ FINISHED · safe to close           3h 10m   │
-│ item  github.com/tjentic/tjentic/issues/319│ │ item  github.com/tjentic/tjentic/issues/187  │
-│ PR    none yet                             │ │ PR    #189 merged                            │
-│ recover: yes                               │ │ recover: no (finished)                       │
-╰────────────────────────────────────────────╯ ╰──────────────────────────────────────────────╯
-━ concertable/app ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-╭ concertable#42 venue search ───────────────╮ ╭ concertable#40 seat map ─────────────────────╮
-│ ● WAITING FOR YOU              1h 05m      │ │ ◌ IDLE                               25m      │
-│ needs: PR #57 blocked: review ✗ 1 blocking │ │ item  github.com/concertable/app/issues/40   │
-│ ...                                        │ │ ...                                          │
-```
-
-Each box shows the full URL of its item and pull requests, as R4 requires. The mock above shortens them only to fit this page.
+![tj status with sample data: a red "Needs you" strip with three tabs, then boxes grouped by project](status-view.png)
 
 | State | Colour | Mark |
 | --- | --- | --- |
-| Waiting for Tommy | Red border, bold | `●` |
+| Waiting for Tommy | Red, thick border | `●` |
 | Running | Green | `●` |
 | Idle | Yellow | `◌` |
 | Stopped | Grey | `■` |
 | Finished, safe to close | Blue | `○` |
 
-- **Order.** A box's urgency is its state, in the table's order. Ties go to the box that has waited longest. A group sorts by its most urgent box, then by name. The header counts what needs Tommy.
-- **Size.** Boxes are about 46 columns wide and wrap into as many columns as the terminal fits. Below 50 columns each box takes the whole width. A box's lines are clipped, never wrapped, so every box keeps its height and the grid stays aligned. When the boxes don't fit, the screen scrolls with the arrow keys, `j`/`k` and the page keys, and the "need you" boxes are always on the first screen.
+- **Needs you.** Under the header, a red strip lists every tab waiting for Tommy across all projects, one line each, longest wait first: how long, the tab's title, its project and the one-line reason. It is always on screen, so nothing waiting scrolls out of sight.
+- **Order.** Below the strip, a box's urgency is its state, in the table's order. Ties go to the box that has waited longest. A group sorts by its most urgent box, then by name. The header counts what needs Tommy.
+- **Size.** Boxes are 60 columns wide, enough for a full `https://` URL, and wrap into as many columns as the terminal fits: three on a full-screen Kitty tab of 180 columns. Below 60 columns each box takes the whole width. A pull request's URL and its state take a line each, so a long URL never pushes CI and review off the edge, as an earlier mock with one line did. A box's lines are clipped, never wrapped, so every box keeps its height and the grid stays aligned. On a narrow terminal the header drops its right-hand part before it overlaps the counts, and the strip drops the project column so the reason stays visible; a mock at 62 columns showed both going wrong. When the boxes don't fit, they scroll with the arrow keys, `j`/`k` and the page keys, under the fixed strip.
 - **Colour.** With `NO_COLOR` set, the screen draws without colour, and each state's word and mark still show it.
 - **Keys.** `q` or `Esc` quits, and `r` refreshes now.
 - **Staleness.** When a refresh fails, as when `gh` is signed out, the screen keeps the last data, and the header says what failed and when TJ last looked. Unknown is never shown as finished or as fine.
@@ -95,7 +73,7 @@ Each box shows the full URL of its item and pull requests, as R4 requires. The m
 | Domain types | None of its own. The view reads #318's session-status type. It adds a private `Urgency` order on #318's state enum, which lives in the view because the order is about the screen, not about the session. |
 | Errors | The terminal's setup and teardown errors go to the binary edge through `anyhow`, like the other commands. A raw-mode terminal is always restored, on error and on Ctrl+C, through ratatui's `init`/`restore`, which installs a panic hook. |
 | Concurrency | One thread. A crossterm `poll` with a 250 ms timeout waits on keys, resizes and the next tick. When #318's events arrive, they come through the runtime client that step 2f already has. |
-| Tests | Unit tests draw sample models into ratatui's `TestBackend` and assert: needs-Tommy boxes come first across groups; each state has its word and colour; a 40-column terminal gives one box per row; a failed refresh keeps the data and says so; every pull request and item is a full URL. The `run` check takes a screenshot in Kitty of the installed `tj status` for the pull request. |
+| Tests | Unit tests draw sample models into ratatui's `TestBackend` and assert: the strip lists every waiting tab across projects, longest wait first, and stays on screen while the boxes scroll; each state has its word and colour; a 40-column terminal gives one box per row; a failed refresh keeps the data and says so; every pull request and item is a full URL. The `run` check takes a screenshot in Kitty of the installed `tj status` for the pull request. |
 
 ### Crate choice
 

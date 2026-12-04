@@ -354,7 +354,7 @@ flowchart TB
 | 2 | The **local socket** from the Codex diagram: this session registers with the same runtime and receives new revisions and messages. |
 | 3 | The runtime asks GitHub whether `tjentic/marketplace`'s pins moved. TJ will open and merge the one pin update there; today nothing does. |
 
-Every TJ process reads and writes one SQLite database, `workflows.sqlite3` ([store](#25-store)).
+Every TJ process reads and writes one SQLite database, `workflows.sqlite3` ([store](#25-store)). *After the [Rust-only design](rust-only/design.md)'s switch, Rust's own `store.sqlite3`.*
 
 ### Starting and stopping the runtime
 
@@ -574,7 +574,7 @@ Every general-purpose need is met by a maintained crate or an established tool, 
 
 ### 2.5 Store
 
-The listener's store stays. It uses one SQLite database, a busy timeout and immediate transactions for anything that reads before it writes, and every process opens its own connection.
+The listener's store stays. *Superseded on 4 Dec 2026 by the [Rust-only design](rust-only/design.md): Rust gets its own `store.sqlite3` and never opens Python's.* It uses one SQLite database, a busy timeout and immediate transactions for anything that reads before it writes, and every process opens its own connection.
 
 | Change | Design |
 | --- | --- |
@@ -763,7 +763,7 @@ Written on 3 Dec 2026 while building [#49](https://github.com/tjentic/tjentic/is
 | Handshake | The runtime checks on every session's first frame whether its program was replaced. The design compared builds first, but every Rust build is version 0.1.0 and knows no commit, so builds can't tell an upgrade apart; the file's identity alone does. A file that is gone, as when the install the runtime ran from was removed with the Python its poller runs, retires it too, since the session greeting it comes from an install that can start its own; with no session, as after an uninstall, it carries on. A session of another protocol is answered and dropped; the runtime stays. `ensure` turns a protocol mismatch into an error that says "restart for updates": every `ensure` runs the installed program, so it meets an older runtime only after that runtime has retired. |
 | Messages | A session that names its conversation is sent, after the runtime's `hello`, each of its messages without a receipt, in order. It answers `received` for each, and the runtime records the receipt through the store's thread. A message delivered but not yet acknowledged when the runtime dies is delivered again by the next one: delivery is at least once on the wire and the message ID makes it idempotent, as step 3's `Driver::deliver` needs. Nothing yet sends a message to a session already connected: the runtime delivers on connecting, and routing new messages live arrives with step 3, which sends them. |
 | The store's thread | `sqlite::Worker` owns one `Store` on a thread of its own and runs boxed jobs from a channel, answering each through a `tokio::sync::oneshot`. `worker.run(job)` returns `Err(Stopped)` when the thread has ended. Dropping it finishes the job in progress and joins the thread. `message::ports::Messages` and `report::ports::Reports` become `async`, take `&self`, since the worker needs no exclusive borrow and the runtime's tasks share it through an `Rc`, and are implemented for `Worker`, not `Store`; `Store` keeps the same operations as private methods the worker calls. The traits allow `async_fn_in_trait`, with the reason that TJ's single-threaded runtime needs no `Send` future. The `report` command awaits the worker on a single-threaded runtime. |
-| The runtime's loop | One `LocalSet` on a current-thread tokio runtime. It accepts sessions, each served by its own `spawn_local` task in a `JoinSet`, and checks once a second whether it has had no session for its grace; then it asks the store's thread whether a wait remains, and exits if none does. The listener's poll of pull-request waits and its Codex review-notice deliveries keep their blocking `ureq`, `gh` and `codex` calls, on a `poller` thread with its own store connection, as `serve` ran them. A session's connection asks it to poll at once, since that session may just have registered a wait; otherwise it polls every 15 seconds, doubling to two minutes while waits remain. Moving the poll onto tokio is step 2h's, with `reqwest`. |
+| The runtime's loop | One `LocalSet` on a current-thread tokio runtime. It accepts sessions, each served by its own `spawn_local` task in a `JoinSet`, and checks once a second whether it has had no session for its grace; then it asks the store's thread whether a wait remains, and exits if none does. The listener's poll of pull-request waits and its Codex review-notice deliveries keep their blocking `ureq`, `gh` and `codex` calls, on a `poller` thread with its own store connection, as `serve` ran them. A session's connection asks it to poll at once, since that session may just have registered a wait; otherwise it polls every 15 seconds, doubling to two minutes while waits remain. Moving the poll onto tokio is step 2h's, with `reqwest`. *Until step 4a the HTTP client stays `ureq`, by the [Rust-only design](rust-only/design.md).* |
 | Starting a runtime | `Connector` starts a runtime when a try finds nothing and the runtime it last started has exited, so a start that lost the lock to a retiring runtime is followed by another. On Linux `process-wrap`'s `ProcessSession` puts it in a session of its own; on Windows `CreationFlags` gives it `CREATE_NO_WINDOW`, `CREATE_NEW_PROCESS_GROUP` and `CREATE_BREAKAWAY_FROM_JOB`, and a job that forbids breaking away refuses that start, so TJ starts it inside the job instead, from a new command, since a command keeps the first flags it is given. The design had `DETACHED_PROCESS`, which leaves the runtime no console, so every `gh` and `codex` it ran would open a console window. It uses `process-wrap`'s `process-session` and `creation-flags` features, which the crate already enabled. It runs in the state folder, with standard input and output on the null device and its errors appended to `runtime.log` there. |
 | Errors | In the errors table. A runtime's failure serving one session is written to its log, never to that session's tab, and doesn't end the runtime. |
 | Panics | None |
@@ -1474,7 +1474,7 @@ The switch from `ureq` to `reqwest`, and what a session needs at launch:
 
 | Case | Passes when | Tier |
 | --- | --- | --- |
-| HTTP swap | The Azure adapter's existing tests pass on `reqwest` | Integration, existing |
+| HTTP swap | The Azure adapter's existing tests pass on `reqwest`. *Moved to step 4a by the [Rust-only design](rust-only/design.md).* | Integration, existing |
 | Downloaded once | Two sessions needing the same revision cause one download, served from a local HTTP server in the test, and both get the same folder | Integration, real files and a local server |
 | Whole or nothing | A download or unpack cut off halfway leaves no folder under `revisions/` or Codex's cache, and the next start writes it whole | Integration, real files |
 | No links unpacked | A tarball holding a symbolic link, to a file outside it, unpacks into a tree without that link | Integration, real files |
@@ -1532,6 +1532,8 @@ The result settles [Codex wire types](#7-open-questions): `typify`, `codex-codes
 Renovate opens the marketplace's pin pull requests until this step ([decision D7](#decisions-before-building)), and TJ reuses them rather than opening duplicates.
 
 #### Step 4a: live updates
+
+*Also swaps `ureq` for `reqwest`, with step 2h's "HTTP swap" case, moved here by the [Rust-only design](rust-only/design.md).*
 
 The `Feed` port with its GitHub adapter following the marketplace, reading each new commit's pins, and reloading every open session: on Codex, the new folder, which a thread lists at its next turn, and the in-place switch of each thread's instructions; on Claude, a resume in a new process. Revisions are downloaded by step 2f's adapter. Here a pin is moved by Renovate or by hand, so the cases can run before TJ opens pin pull requests.
 

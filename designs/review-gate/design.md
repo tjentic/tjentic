@@ -64,7 +64,7 @@ sequenceDiagram
 
 ### 2.2 The reviewer
 
-*From 4 Dec 2026 the [Rust-only design](../rust-only/design.md) has Claude review from a Codex session too, until Codex can be confined ([#337](https://github.com/tjentic/tjentic/issues/337)).*
+*After the switch the [Rust-only design](../rust-only/design.md) builds, decided on 4 Dec 2026, Claude reviews from a Codex session too, until Codex can be confined ([#337](https://github.com/tjentic/tjentic/issues/337)).*
 
 A review pass can see the pull request's base and head and nothing else on this machine. That is the boundary, and each client either meets it or isn't used.
 

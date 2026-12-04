@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed, 4 Dec 2026 |
+| Status | Accepted by Tommy, 4 Dec 2026, in [#322](https://github.com/tjentic/tjentic/pull/322). He decided the same day that this change builds the session data layer that #318's `tj status` will share, because #318 had none yet. |
 | Level | Brief. It adds a command and one crate, and reverts cleanly (B1). Nothing else depends on it yet (B2). It writes nothing (B3) and gates nothing (B5). It adds a module under `tj/`, which [the vision](../VISION.md#5-how-work-happens) floors at full. Tommy lowered this change to brief on 4 Dec 2026: "ship v1 quickly with a brief design". |
 | Item | [#319](https://github.com/tjentic/tjentic/issues/319) |
 | Data | [#318](https://github.com/tjentic/tjentic/issues/318) defines `tj status` and what it knows about each session. The dashboard is a separate command that draws that data and refreshes it, and changes nothing about `tj status`. It adds no store reads, no GitHub queries and no state rules of its own. |
@@ -13,7 +13,7 @@
 - The dashboard is a tab that's always there. When a TJ session starts and no dashboard is running, TJ opens one as the first tab of the window. Tommy clicks it to see every other tab, and never has to type anything to open it.
 - It shows one box for each TJ session under your home folder, so every project. `tj dashboard` opens it by hand, from a folder, showing only the sessions under that folder, or jumps to the one already open.
 - The boxes are grouped by project, and each box's colour shows its state. Whatever needs you comes first: the group with your most urgent box is at the top, and inside each group the boxes are sorted the same way.
-- Each box shows the tab's title, its item, its state, its pull requests, one line on what it needs from you, how long since it last moved, and whether `tj recover` from that folder would reopen it.
+- Each box shows the tab's title, its item, its state, its pull requests, one line on what it needs from you, and how long since it last moved.
 - The screen redraws itself. It uses #318's events where they exist and re-reads #318's model on a short interval where they don't. `q` quits.
 - Click a box, or a line in the strip, and TJ switches to that tab. A filter bar along the bottom narrows the screen to one project or one state, by click or by key.
 
@@ -28,7 +28,7 @@ From [#319](https://github.com/tjentic/tjentic/issues/319), with the form Tommy 
 | R1 | A full-screen terminal view in a tab of its own, on Linux (Kitty) and Windows (Windows Terminal), that is already open when Tommy has sessions running. He doesn't type a command to reach it, and there is only ever one. |
 | R2 | It shows every TJ session under his home folder: every project, organisation and repository. Opened by hand from a folder, it shows the sessions under that folder. |
 | R3 | It shows one box per tab, grouped by project, with the box's colour showing its state: running, waiting for Tommy, idle, stopped, or finished and safe to close. The state is also written as a word, so the colour is never the only way to read it. |
-| R4 | Each box shows the tab's title, its item as a full URL, its state, its pull requests, what it needs from Tommy in one line, the time since it last moved, and whether `tj recover` from that folder would reopen it. For each pull request: draft or ready, CI, the `tj review` result with its counts, and whether it has decisions for Tommy. Each pull request appears as a full URL. |
+| R4 | Each box shows the tab's title, its item as a full URL, its state, its pull requests, what it needs from Tommy in one line, and the time since it last moved. For each pull request: draft or ready, CI, the `tj review` result with its counts, and whether it has decisions for Tommy. Each pull request appears as a full URL. |
 | R5 | Whatever needs Tommy sorts first, across all projects. |
 | R6 | It updates as things change, without a reload. |
 | R7 | It stays readable with 20 tabs, and on a narrow terminal. |
@@ -123,3 +123,6 @@ ratatui is taken with its default `crossterm` backend only, and no other feature
 | 4 Dec 2026 | Moved from `tj status` to its own command, `tj dashboard`, at Tommy's word: `tj status` is #318's interface, and the dashboard is its own thing. |
 | 4 Dec 2026 | TJ opens the dashboard as the first tab when a session starts, so Tommy never types a command to reach it, at his word. |
 | 4 Dec 2026 | Clicking a box switches to its tab, and a filter bar narrows the screen, at Tommy's word. Switching tabs is a module of its own that #311's link will share. |
+| 4 Dec 2026 | Built first, before #318's model, from three sources: Kitty's tabs and their processes, Claude's own `sessions/<pid>.json` status files, and GitHub. TJ's store is not read, because it lists only 8 of the 17 open tabs. A tab needs Tommy when its Claude is waiting at a prompt, or when an open pull request lists points under a "For Tommy" heading. #318's model replaces this data layer ([PR #328](https://github.com/tjentic/tjentic/pull/328)). |
+| 4 Dec 2026 | A pull request belongs to an issue only when its branch carries the issue's number, as `design/319-dashboard` does. Counting every pull request that mentions an issue gave #318's decisions to #319. |
+| 4 Dec 2026 | Dropped "would `tj recover` reopen it", at Tommy's word: a listed session is stored, so it is always yes. Each box and the footer now say how to go to a tab, because Tommy couldn't tell it was clickable. |

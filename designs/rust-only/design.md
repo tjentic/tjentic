@@ -7,7 +7,7 @@
 | Requirements | [requirements.md](requirements.md), accepted by Tommy on 4 Dec 2026 |
 | Item | [#330](https://github.com/tjentic/tjentic/issues/330), with [#331](https://github.com/tjentic/tjentic/issues/331) |
 | Follows | [Core design](../core.md): §2.1 package layout, §2.2 modules, §3.1's "Claude's own screen" column, step 2g and step 2h |
-| Departs from | Core §6's build order and its "Running the Rust sessions before cutover", §2.5's "Who migrates", and step 8 |
+| Departs from | Core §6's build order and its "Running the Rust sessions before cutover", §2.5's "Who migrates", and step 8; the [review gate design](../review-gate/design.md)'s D6, one fixed lane for every review |
 | Code read | `main` at `f2ac792`, 4 Dec 2026 |
 
 ### In 30 seconds
@@ -17,6 +17,7 @@
 - **Every command starts the same way.** `main` reads once which client and conversation is calling. The command then runs that client's side through one port, with a Claude adapter and a Codex adapter.
 - **Every session loads exactly the pinned plugins**, from TJ's own copies, or refuses to start and names the plugin.
 - **Install and self-update use `cargo install` from Git**, as they used `uv` before.
+- **A review's lane comes from what the pull request changes:** L1 for a design, L2 for critical code, L4 for other code and documents. The agent being reviewed can't choose it.
 
 ## 1. Boundary
 
@@ -27,6 +28,7 @@
   - the plugin copies and the pin check (core step 2h, and #331);
   - process groups and the terminal's foreground (core step 2g);
   - the installer, self-update and CI.
+- **Review lanes by kind,** and the review settings nested in one `[review]` table.
 - **What gets deleted:** `src/tjentic`, the Python tests, `pyproject.toml`, `uv.lock`, `MANIFEST.in` and the name `tj-listener`.
 
 **Outside:**
@@ -144,7 +146,44 @@ This is core step 2h, built as written there except for the `reqwest` switch:
 - **A `tj.sqlite3` from a newer build is refused,** naming the version it has.
 - **Removed:** `include_str!` of Python's schema, `is_python_only`, `stored.rs`'s tolerance for rows Python wrote, and the fake `command` and `phase` values Rust wrote into Python's `items`.
 
-### 2.8 What goes
+### 2.8 Review lanes
+
+- **`domain::lane` is the one lane module.** It holds `Lane`, the `Ladder` that turns a lane into a client's model and effort, and the fixed rules that give TJ's own work its lane. Review, handoff and the launchers all ask it. Python's `lanes.py` goes.
+- **`domain::review::Subject` is what a pull request changes:** `Documents`, `Code`, `CriticalCode` or `Design`. Its `lane()` is fixed:
+
+  | Subject | Lane | Why, from `agent:lanes` |
+  | --- | --- | --- |
+  | `Design` | L1 | An independent evaluation of a consequential design |
+  | `CriticalCode` | L2 | High-stakes review within an established approach |
+  | `Code` | L4 | Ordinary review |
+  | `Documents` | L4 | Ordinary review |
+
+  A pull request takes the highest lane among its paths. The agent being reviewed can't change it, which keeps D6's reason and drops its single lane.
+- **Each changed path gets a subject:**
+  - under `designs/`: `Design`;
+  - matching one of the `critical` patterns: `CriticalCode`;
+  - ending in `.md`: `Documents`;
+  - anything else: `Code`.
+
+  The settings are read at the base branch's head, as now, so a pull request can't reclassify itself.
+- **The settings are one table:**
+
+  ```toml
+  [review]
+  code = "dev:review"
+  documents = "documentation:review"
+  design = "design:review"
+  critical = ["src/**"]
+  ```
+
+  - Each key names the procedure for its subject. A missing one falls back to `code`, then to TJ's default, as `review-documents` does now.
+  - The old top-level `review` and `review-documents` keys are refused with an error that names the table. There is no alias.
+  - This repository's file changes in the same stage. It is the only one with those keys: the other 18 tjentic repositories set only `merge`, checked on 4 Dec 2026.
+- **`design:review` doesn't exist yet.** It would be a task skill in design-standards that runs `design:write`'s step 6. Until it exists, this repository sets no `design` key, and a design's pass follows TJ's default procedure on L1. Its brief goes to Tommy when stage 8 starts.
+- **The review's comment names the subject, lane, model and effort.**
+- **Cost:** an L1 pass uses Opus at xhigh, so each round on a design costs more. That's a trade for fewer rounds: #280 took 23 rounds at L4.
+
+### 2.9 What goes
 
 | Removed | Why |
 | --- | --- |
@@ -167,6 +206,8 @@ This is core step 2h, built as written there except for the `reqwest` switch:
 | R6 | Self-update builds with `cargo install` | Decided | **Release binaries from CI:** faster updates, but they need a publishing workflow and signing. Left for after the switch ([question 2](#9-open-questions)). |
 | R7 | The crate becomes `tj` and moves to the repository root in the switch's pull request | Decided, as core §2.1 says | **Moving it in stage 1:** rejected, because every parallel stage would conflict on every path. |
 | R8 | `ureq` stays for the downloads | Decided | **`reqwest` now (step 2h):** nothing here needs asynchronous HTTP, and the switch would add a stage of its own |
+| R9 | A review's lane comes from its subject, by fixed rules | Decided by Tommy, 4 Dec 2026 | **A flag:** rejected for D6's reason. **One fixed lane, L4 (D6):** rejected, because a typo and a change to the Rust core got the same review. **The lane from a design's Level row:** rejected, because it means parsing prose, and a design is L1 whatever its level. |
+| R10 | Review settings nest in one `[review]` table. `merge` and `items` stay where they are. | Decided | **Nesting everything now:** would change all 19 repositories' files, and change them again once a configuration convention exists ([question 3](#9-open-questions)) |
 
 ## 4. What could go wrong
 
@@ -192,8 +233,9 @@ This is core step 2h, built as written there except for the `reqwest` switch:
 | 5 | Claude's `installed_plugins.json` has a stale first record for a deleted worktree. `tj claude` still loads the pinned revision. A revision changed on disk refuses the start, naming the plugin. | Native, and integration |
 | 6 | A pull-request event reaches a Codex session and a Claude session on a machine with no Python | Native |
 | 7 | Every removed flag is rejected by `clap` as unknown | Integration |
-| 8 | Each shim in §2.8 is listed in the switch's pull request with the commit that removed it | Review |
+| 8 | Each shim in §2.9 is listed in the switch's pull request with the commit that removed it | Review |
 | 9 | Each command except `claude` and `codex` runs with `TJ_HOST=claude` and with `TJ_HOST=codex` and does the same thing on each | Integration, one test per command over both clients |
+| 10 | Pull requests changing only `designs/`, a `critical` path, other code, only `.md` files, and a mix, get L1, L2, L4, L4 and the highest of the mix. Each comment names the subject and lane. The old keys are refused. | Unit for `Subject::lane` and classification, integration for the settings and the comment |
 
 Plus step 2g's and step 2h's own cases, as the core design lists them, except the HTTP swap.
 
@@ -205,14 +247,15 @@ Each stage is a pull request into `rust-only`. It links a sub-issue of #330, pas
 | --- | --- | --- | --- | --- | --- |
 | 0 | This design, the `rust-only` branch, and a ruleset on it requiring the same checks as `main` | `designs/` | — | — | done with this pull request |
 | 1 | The store (2.7) | `sqlite`, `migrations/` | 0 | L3 | 4 h |
-| 2 | The command module and the resolver (2.1, 2.2), the removed flags and the shims (2.8) | `main.rs`, `cli`, `domain::client` | 1 | L3 | 4 h |
+| 2 | The command module and the resolver (2.1, 2.2), the removed flags and the shims (2.9) | `main.rs`, `cli`, `domain::client` | 1 | L3 | 4 h |
 | 3 | Plugins at their pins (2.4), starting with the R4 spike | `revisions`, `marketplace`, `domain::plugin` | 1 | L4: step 2h decides its shapes | 5 h |
 | 4 | `tj claude`, `tj codex` and `tj mcp`, with step 2g | `claude`, `codex`, `mcp`, `processes`, `domain::session` | 2, 3 | L3 | 5 h |
 | 5 | Handoff, notices and review routing (2.5) | `terminal`, `domain::item`, `hosts` → `claude` and `codex` | 4 | L3 | 5 h |
 | 6 | Install and self-update (2.6) | `update` | 1 | L4 | 3 h |
+| 8 | Review lanes (2.8) | `domain::lane`, `domain::review`, `project::review`, `cli/review.rs`, `.tjentic/config.toml` | 2 | L4: this design decides each shape and place | 3 h |
 | 7 | The switch: delete Python, rename and move the crate, CI, docs, `AGENTS.md`, the plan's checkpoint, and the merge to `main` | everything left | all | L4 | 3 h |
 
-Stages 2, 3 and 6 run at the same time. The critical path is 1, then 3, 4, 5 and 7: about 22 hours. With three sessions at once that's about a day end to end.
+Stages 2, 3 and 6 run at the same time, and 8 alongside 3 and 4. The critical path is 1, then 3, 4, 5 and 7: about 22 hours. With three sessions at once that's about a day end to end.
 
 ## 7. Running it
 
@@ -240,7 +283,8 @@ Stages 2, 3 and 6 run at the same time. The critical path is 1, then 3, 4, 5 and
   - `mcp`, TJ's tools on `rmcp`;
   - `terminal`, Kitty tabs;
   - `revisions`, step 2h;
-  - `update`, which checks the install and rebuilds it.
+  - `update`, which checks the install and rebuilds it;
+  - `domain::review::Subject`, what a pull request changes.
 
   `hosts` is split between `claude` and `codex`, and goes.
 - **Visibility:** an item is `pub` only when `main.rs`, `cli` or `tests/it` use it, as core §2.2 says.
@@ -249,7 +293,7 @@ Stages 2, 3 and 6 run at the same time. The critical path is 1, then 3, 4, 5 and
   - `Caller` is who runs a command.
   - `Screen` is a client's own screen, the name core §3.1's column uses.
   - `Folders` is TJ's state and settings folders plus the two client profiles.
-- **Values:** `Caller` is valid by construction. Its constructor fails with `CallerError::BothClients`. `Pin`, `Revision` and `Generation` are as step 2h has them.
+- **Values:** `Subject` is a closed enum, and `lane()` is a method on it, so no caller maps subjects to lanes itself. `Caller` is valid by construction. Its constructor fails with `CallerError::BothClients`. `Pin`, `Revision` and `Generation` are as step 2h has them.
 - **Entities:** `Transfer` has a `TypedUuid<Transfer>`, assigned before it is stored. `Launch` keeps its existing ID.
 - **Aggregates:** `Item` is the root over its owner and its transfers. Accepting, cancelling and retrying are methods on `Item`, which keeps "one owner" true.
 - **State:** a transfer is `Offered`, then either `Accepted` or `Cancelled`, and `accept` returns `Result<_, TransferError>`.
@@ -268,7 +312,8 @@ Stages 2, 3 and 6 run at the same time. The critical path is 1, then 3, 4, 5 and
   - `CallerError`;
   - `HandoffError`;
   - `UpdateError`, keeping self-update's outcomes;
-  - `OpenError`: `NewerSchema`, `Unavailable`.
+  - `OpenError`: `NewerSchema`, `Unavailable`;
+  - `ProceduresError` gains `OldKey { key }`, for the old top-level keys.
 
   A lower error is the source of the variant that names what failed.
 - **Panics:** none new.
@@ -294,9 +339,11 @@ Stages 2, 3 and 6 run at the same time. The critical path is 1, then 3, 4, 5 and
 | --- | --- | --- |
 | 1 | Does Claude 2.1.336 let `--settings` turn off `enabledPlugins` that the project's settings turn on, so only TJ's `--plugin-dir` copies load? | Stage 3's spike. Tommy chooses the fallback if it fails. |
 | 2 | Release binaries from CI, for updates in seconds instead of a rebuild | Tommy, after the switch |
+| 3 | A configuration convention: how settings nest, which file holds what, and defaults. It then decides `merge` and `items`. | Tommy, in dev-standards |
 
 ## 10. Change log
 
 - 4 Dec 2026: proposed.
+- 4 Dec 2026: review lanes by kind and the nested `[review]` table added, at Tommy's request (2.8, R9, R10, stage 8).
 
 Not verified: open question 1; that Codex's terminal enables `<plugin>@tj` through `-c` the way core §3.2 found for threads; how long `cargo install` takes on Windows. Code read at `f2ac792` on 4 Dec 2026.

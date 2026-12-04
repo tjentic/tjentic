@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Accepted by Tommy, 4 Dec 2026 |
+| Status | Accepted by Tommy, 4 Dec 2026, with review lanes added by him the same day |
 | Level | Full, confirmed by Tommy on 4 Dec 2026: see [blast radius](#blast-radius-and-proposed-level) |
 | Item | [#330](https://github.com/tjentic/tjentic/issues/330), with [#331](https://github.com/tjentic/tjentic/issues/331) as an acceptance case |
 | Design | [design.md](design.md), being written |
@@ -44,13 +44,14 @@ What an audit of `main` at `f2ac792` found on 4 Dec 2026:
 4. Every session starts on exactly the marketplace's pinned plugins, or refuses to start and names the plugin that isn't.
 5. Every `tj` command first resolves the session it runs in: the client, the conversation and the worktree. It then runs that client's side of the command. A command means the same from Claude and from Codex, and none works for one client only. Each finds its own folders and profiles, and prints its output and errors the same way.
 6. One switch: the change that makes Rust start sessions also deletes the Python.
+7. TJ picks each review's lane and procedure from what the pull request changes: a design, code the project names as critical, other code, or documents. The agent being reviewed never picks either. A project names a procedure for each kind in one nested review section of its settings.
 
 ## Non-goals
 
 - The later core steps: the Codex relay (step 3), live updates of running sessions (step 4), TJ's own delegation (step 5), the headless Claude driver (step 6) and TJ's own view (step 9). The new launchers start the clients and stop there. The drivers grow out of them later.
 - Keeping TJ's existing data. The database is reset, with a copy beside it. Claude's and Codex's own saved conversations are not TJ's data and are untouched.
 - The deterministic task loop that `tj workflow` began. The switch removes the Python command, and the loop is designed fresh in Rust as [#334](https://github.com/tjentic/tjentic/issues/334), built after the switch (Tommy, 4 Dec 2026).
-- New features beyond what Python does today.
+- New features beyond what Python does today, except review lanes by kind (goal 7).
 
 ## Constraints
 
@@ -70,6 +71,7 @@ What an audit of `main` at `f2ac792` found on 4 Dec 2026:
 7. No `tj` command takes a state folder, settings folder, client profile or interpreter as a flag.
 8. Every shim the audit found is gone, each listed in the pull request.
 9. Every command except `tj claude` and `tj codex` runs from a Claude session and from a Codex session, and the tests run each one from both.
+10. A pull request that changes only designs is reviewed on L1 with the project's design procedure, one touching critical code on L2, other code on L4 and documents on L4. A mixed one gets the highest lane of its parts, and the review names the kind and the lane.
 
 ## Blast radius and proposed level
 
@@ -92,4 +94,5 @@ Tommy, 4 Dec 2026:
 
 - `tj workflow`'s Python command goes at the switch. Its loop is designed fresh, for both clients, as [#334](https://github.com/tjentic/tjentic/issues/334).
 - [#279](https://github.com/tjentic/tjentic/pull/279), [#285](https://github.com/tjentic/tjentic/pull/285) and [#287](https://github.com/tjentic/tjentic/pull/287) are closed. Their Rust parts come back as Rust-only work after the switch. [#151](https://github.com/tjentic/tjentic/pull/151) stays open for its decisions.
+- Review lanes by kind join the switch (goal 7 and done-when 10), with review settings nested in one section.
 - `main` is frozen until the switch. Only the switch and fixes that keep sessions starting merge, each fix with Tommy's approval. Designs continue.

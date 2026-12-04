@@ -175,7 +175,7 @@ Pass 2 returns this shape. It is TJ's, whatever the client, and every property i
 | D4 | Conventions | The launcher's selection and pin checks, read by the Rust 2c reader (2.3) | `conventions.py`, as 2.3 says |
 | D9 | Where the code lives | The Rust core, as `tj-listener review`, with `tj review` a pass-through ([section 8](#8-where-the-code-lives)) | The Python launcher, where the first build put it: Tommy's rule puts new code in the Rust core (2 Dec 2026, [#195](https://github.com/tjentic/tjentic/pull/195)) |
 | D5 | The client from a shell | `--host` required | A default would review with a client nobody chose |
-| D6 | Lane | L4, fixed. *Superseded on 4 Dec 2026 by the [Rust-only design](../rust-only/design.md)'s review lanes: the lane comes from what a pull request changes, still never from the agent.* | A flag would let the agent being reviewed pick its reviewer's model |
+| D6 | Lane | L4, fixed | A flag would let the agent being reviewed pick its reviewer's model |
 | D7 | A crashed or unreadable review | `error` status, which blocks | No status also blocks, but it says nothing in the merge box |
 | D8 | Renovate's exemption | A `pull_request` bypass for app 2740, with automerge limited to the pin group | An exemption by branch name: a ruleset matches only the base branch, never the head |
 | D10 | Whether TJ checks pass 2 against pass 1's findings | No: pass 2 is the reviewer, and the comment shows pass 1's output in full beside its result | Counting pass 1's findings against those pass 2 keeps or dismisses: pass 1's output is free text in no fixed shape, so TJ can't count it |

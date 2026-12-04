@@ -21,6 +21,7 @@ Changes made while building, which Tommy accepts with the pull request that list
 | 3 Dec 2026 | The "Reviewed before ready" case also refuses a head whose `tj review` lists a finding marked "fix in this PR", as the plan's acceptance case for step 3's merge tool records (Tommy, 3 December 2026) |
 | 3 Dec 2026 | The "Reviewed before ready" case and the "Review before ready" open question follow the [review gate](review-gate/design.md): a pull request is ready when the `tj review` check at its exact head passed with no serious finding, not when a `dev:review` completed with every finding resolved. |
 | 3 Dec 2026 | Step 2e: the `messages` and `receipts` tables join the schema baseline, as step 2d's table did, so its case is a version-6 database rebuilt, not a migration. A body with only whitespace is refused, not only an empty one. A message's recipient is a session's `Handle`, and `Recipient` and `Outcome` wait for step 3. The port's `receipt` is `record_receipt`, and its error `RecordReceiptError`. The review notice's text, Claude's monitor event and `tj review`'s errors and filed items name the pull request by its canonical URL. `message` absorbs the listener's `delivery` when its review notices move onto the runtime, not in 2e. Its [answers](#26-design-checklist-for-steps-2-and-3) list the rest. |
+| 4 Dec 2026 | The cutover, step 8, moves ahead of steps 3 to 7 and is built as the [Rust-only design](rust-only/design.md): `tj` gets its own store and never shares Python's, the native rig is rewritten in Rust, and step 2h is built without `reqwest`. Steps 3 and 9 now depend on it (Tommy, 4 Dec 2026). |
 
 </details>
 
@@ -1299,14 +1300,14 @@ Every step's pull request is reviewed with the Rust standards as a primary dimen
 | 2f | tokio, and the runtime with its socket, lock and lifecycle | 2e |
 | 2g | Process groups, ending a session, and the terminal's foreground | 2f |
 | 2h | HTTP on tokio, the marketplace read at launch, and plugin revisions on disk | 2g |
-| 3 | Codex driver and relay, after the `typify` spike, and the design of [review before ready](#7-open-questions) | 2h |
+| 3 | Codex driver and relay, after the `typify` spike, and the design of [review before ready](#7-open-questions) | 8, which builds 2h |
 | 4a | Live updates: following the marketplace and reloading sessions | 3 |
 | 4b | Opening and merging pin pull requests | 4a |
 | 5 | Delegation on Codex and `tj open`, after the design of when TJ delegates ([D6](#decisions-before-building)) | 3 |
 | 6 | Claude driver, headless | 4b |
 | 7 | Claude's own screen, Claude delegation and the ACP subagent view | 5, 6 |
 | 8 | Cutover to one `tj`, built first as the [Rust-only design](rust-only/design.md), which also builds 2g and 2h | 2f |
-| 9 | TJ's own view for your main Claude conversation | 8 |
+| 9 | TJ's own view for your main Claude conversation | 7, 8 |
 
 TJ's own view for your main Claude conversation (option C) is step 9, inside the core ([decision D5](#decisions-before-building)): the core is done only when it passes the switch criteria.
 
@@ -1670,7 +1671,7 @@ Decided in [D5](#decisions-before-building). TJ runs your main Claude conversati
 - [ ] **A client version TJ was not built for** (owner: Tommy). *Recommendation:* start anyway, warn once and record a `Report`, rather than refuse, so an automatic client update never stops your work. Native CI on the new version decides when `clients.toml` moves.
 - [ ] **Codex on Windows** (owner: Tommy). *Recommendation:* check `unix://` on Windows in step 3; Windows 10 and later have Unix sockets. If Codex refuses it, listen on `ws://127.0.0.1` with `--ws-auth capability-token`. The terminal then sends the token through `--remote-auth-token-env`, so only TJ's terminal can connect.
 - [ ] **Review before ready** (owner: Tommy; designed before step 3 starts). TJ marks a pull request ready for a person's review, or merges it, only when the `tj review` check at its exact head passed with no serious finding and that review lists no finding marked "fix in this PR", the criterion the [review gate](review-gate/design.md) settles and the "Reviewed before ready" case records (Tommy, 1, 2 and 3 December 2026). The gate also settles how a review is recorded, Renovate's pin pull requests' exemption and a repository that selects no review procedure, which gets TJ's default. To design: how "ready" is controlled, including `gh pr ready` and creating a pull request that isn't a draft; what a change of base does; how an agent is kept from running `tj approve`; and whether heads approved with `tj approve` are exempt. *Recommendation:* none yet. Two earlier proposals were dropped: TJ delegating the review, since delegation arrives in step 5, and exempting approved heads, since an agent can run `tj approve`.
-- [ ] **`tj workflow` at cutover** (owner: Tommy). *Recommendation:* retire it at step 8 unless you still use it; finish, wait and hold come back on the drivers afterwards.
+- [x] **`tj workflow` at cutover** (owner: Tommy). *Decided by Tommy on 4 Dec 2026:* the Python command goes at the switch, and its loop is designed fresh for both clients as [#334](https://github.com/tjentic/tjentic/issues/334), as the [Rust-only requirements](rust-only/requirements.md#9-decisions) record. *Earlier recommendation:* retire it at step 8 unless you still use it; finish, wait and hold come back on the drivers afterwards.
 
 ---
 

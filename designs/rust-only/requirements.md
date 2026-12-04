@@ -3,7 +3,7 @@
 | Fact | Value |
 | --- | --- |
 | Status | Accepted by Tommy, 4 Dec 2026, with review lanes added by him the same day |
-| Level | Full, confirmed by Tommy on 4 Dec 2026: see [blast radius](#blast-radius-and-proposed-level) |
+| Level | Full, confirmed by Tommy on 4 Dec 2026: see [blast radius](#7-blast-radius-and-proposed-level) |
 | Item | [#330](https://github.com/tjentic/tjentic/issues/330), with [#331](https://github.com/tjentic/tjentic/issues/331) as an acceptance case |
 | Design | [design.md](design.md), accepted by Tommy on 4 Dec 2026 |
 
@@ -13,7 +13,7 @@
 - The core design kept both alive until its step 8, on one database. About a quarter of the Rust core was shaped around a program that was always going to be deleted.
 - Tommy, 4 Dec 2026: TJ becomes Rust only now, in one switch, and nothing like this happens again.
 
-## The problem
+## 1. The problem
 
 What an audit of `main` at `f2ac792` found on 4 Dec 2026:
 
@@ -31,12 +31,16 @@ What an audit of `main` at `f2ac792` found on 4 Dec 2026:
 - **Sessions ran on old rules.** From 1 to 4 Dec 2026, sessions loaded plugin copies older than the marketplace's pins, because the Python launcher relies on Claude's own plugin records ([#331](https://github.com/tjentic/tjentic/issues/331)). Nothing noticed.
 - **The cause was a decision presented as a detail.** The core design's "Running the Rust sessions before cutover" kept both programs on one store. It was not among the decisions put to Tommy.
 
-## Who it's for
+---
+
+## 2. Who it's for
 
 - **Tommy**, who starts every session through `tj` and is learning Rust from the core.
 - **Agents building TJ**, who should never again write code shaped around a program being deleted.
 
-## Goals
+---
+
+## 3. Goals
 
 1. One program, `tj`, written in Rust. Every command Tommy uses today runs without Python installed: `claude`, `codex`, `handoff`, `recover`, `sessions`, `item`, `review`, `report`, `lanes`, `watch` and the self-update.
 2. Rust owns all of TJ's data and settings: its own database, its own lanes, its own plugin copies.
@@ -46,26 +50,32 @@ What an audit of `main` at `f2ac792` found on 4 Dec 2026:
 6. One switch: the change that makes Rust start sessions also deletes the Python.
 7. TJ picks each review's lane and procedure from what the pull request changes: a design, code the project names as critical, other code, or documents. The agent being reviewed never picks either. A project names a procedure for each kind in one nested review section of its settings.
 
-## Non-goals
+---
+
+## 4. Non-goals
 
 - The later core steps: the Codex relay (step 3), live updates of running sessions (step 4), TJ's own delegation (step 5), the headless Claude driver (step 6) and TJ's own view (step 9). The new launchers start the clients and stop there. The drivers grow out of them later.
 - Keeping TJ's existing data. The Rust `tj` starts with a fresh database, and Python's stays untouched for a rollback. Claude's and Codex's own saved conversations are not TJ's data and are untouched.
 - The deterministic task loop that `tj workflow` began. The switch removes the Python command, and the loop is designed fresh in Rust as [#334](https://github.com/tjentic/tjentic/issues/334), built after the switch (Tommy, 4 Dec 2026).
 - New features beyond what Python does today, except review lanes by kind (goal 7).
 
-## Constraints
+---
+
+## 5. Constraints
 
 - Tommy keeps working during the build. The installed `tj` stays as it is until the switch. Python gets no changes except fixes that keep sessions starting.
 - It works on Linux and Windows, installs from a fresh clone with clean profiles, and keeps the accepted [self-update](../self-update.md) behaviour.
 - It follows the selected Rust standards. The Rust core is critical code, so structural work runs on L3 or a more capable lane.
 - Tommy's usage is limited. Each stage fits one fresh session.
 
-## Done when
+---
+
+## 6. Done when
 
 1. A fresh clone with clean profiles on Linux and Windows, without Python or uv, installs `tj`. `tj claude` and `tj codex` start a session in a repository with its selected plugins at their pins.
 2. `tj handoff` opens a tab with a new session on the stated lane, and the routing cases from [PR #11](https://github.com/tjentic/tjentic/pull/11) pass.
 3. Nothing named `tj-listener`, no Python package and no Python tests remain. The only mention of Python in TJ's own source is the `python` standards plugin.
-4. The Rust `tj` starts on a fresh database holding only its own tables, and never opens, moves or changes Python's database or folders, which stay as they were for a rollback.
+4. The Rust `tj` starts on a fresh database holding only its own tables, and never opens, moves or changes Python's database or anything in the old `tjterm` folders, which stay as they were for a rollback.
 5. #331's case: a repository whose first plugin record is stale, for a deleted worktree, starts on the pins, or refuses naming the plugin.
 6. A pull-request notice reaches both a Codex session and a Claude session with no Python on the machine.
 7. No `tj` command takes a state folder, settings folder, client profile or interpreter as a flag.
@@ -73,14 +83,18 @@ What an audit of `main` at `f2ac792` found on 4 Dec 2026:
 9. Every command except `tj claude` and `tj codex` runs from a Claude session and from a Codex session, and the tests run each one from both.
 10. A pull request that changes only designs is reviewed on L1 with the project's design procedure, one touching critical code on L2, other code on L4 and documents on L4. A mixed one gets the highest lane of its parts, and the review names the kind and the lane.
 
-## Blast radius and proposed level
+---
+
+## 7. Blast radius and proposed level
 
 **Full.**
 - **One-way door:** it resets TJ's database, replaces the installed `tj` on Tommy's machine and deletes the Python package.
 - **Vision floor:** it changes the structure of the Rust core and a store schema installed builds depend on.
 - **It departs from an accepted design:** the core design's build order, its "Running the Rust sessions before cutover", and step 8's "`tj` runs the migrations Python ran".
 
-## Links
+---
+
+## 8. Links
 
 - [#330](https://github.com/tjentic/tjentic/issues/330), the item; [#331](https://github.com/tjentic/tjentic/issues/331), stale plugins; [#334](https://github.com/tjentic/tjentic/issues/334), the task loop
 - [personal-standards#27](https://github.com/tjentic/personal-standards/pull/27), the rule: build a replacement as if the old code doesn't exist
@@ -88,7 +102,9 @@ What an audit of `main` at `f2ac792` found on 4 Dec 2026:
 - [Vision](../../VISION.md): TJ controls the clients itself, nothing is kept current by hand, and the core is the code Tommy learns Rust from
 - Unmerged [PR #195](https://github.com/tjentic/tjentic/pull/195), "new code goes in Rust", which this replaces
 
-## Decisions
+---
+
+## 9. Decisions
 
 Tommy, 4 Dec 2026:
 

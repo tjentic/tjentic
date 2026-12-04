@@ -64,6 +64,8 @@ sequenceDiagram
 
 ### 2.2 The reviewer
 
+*From 4 Dec 2026 the [Rust-only design](../rust-only/design.md) has Claude review from a Codex session too, until Codex can be confined ([#337](https://github.com/tjentic/tjentic/issues/337)).*
+
 A review pass can see the pull request's base and head and nothing else on this machine. That is the boundary, and each client either meets it or isn't used.
 
 | | Claude Code (2.1.334) |
@@ -89,6 +91,8 @@ A review pass can see the pull request's base and head and nothing else on this 
 - **A pass that ends.** On Linux TJ kills what the client left in its process group before it reaps the client, so the group's ID can't yet belong to another process. A pass that exits 0 while something keeps its output open past 10 seconds is lost, not read as empty. A failed pass's reason, which only your terminal prints, is the client's own result, a JSON object on standard output as Claude prints its error, before a warning on standard error; the comment and the status say only how the client ended.
 
 ### 2.3 Selection, conventions and the procedure
+
+*The [Rust-only design](../rust-only/design.md) replaces the `review` and `review-documents` keys with a `[review]` table at its switch, and reads conventions from TJ's pinned revisions.*
 
 Which plugins apply, and where their files are, comes from the Python launcher until step 2h; the Rust core reads the files:
 
@@ -179,7 +183,7 @@ Pass 2 returns this shape. It is TJ's, whatever the client, and every property i
 | D7 | A crashed or unreadable review | `error` status, which blocks | No status also blocks, but it says nothing in the merge box |
 | D8 | Renovate's exemption | A `pull_request` bypass for app 2740, with automerge limited to the pin group | An exemption by branch name: a ruleset matches only the base branch, never the head |
 | D10 | Whether TJ checks pass 2 against pass 1's findings | No: pass 2 is the reviewer, and the comment shows pass 1's output in full beside its result | Counting pass 1's findings against those pass 2 keeps or dismisses: pass 1's output is free text in no fixed shape, so TJ can't count it |
-| D11 | The procedure for a Markdown-only change | `review-documents`, as the repository's committed `.tjentic/config.toml` at the base chooses | A rule in TJ about which changes need a full review: the repository decides, and a pull request can't change the base's choice |
+| D11 | The procedure for a Markdown-only change | *Superseded on 4 Dec 2026 by the [Rust-only design](../rust-only/design.md)'s `[review]` table, whose `documents` key keeps the repository's choice.* `review-documents`, as the repository's committed `.tjentic/config.toml` at the base chooses | A rule in TJ about which changes need a full review: the repository decides, and a pull request can't change the base's choice |
 | D12 | Which base | The base branch's tip, read from the branch through GitHub's API when the review starts, with its name percent-encoded in the path | The pull request's own `base.sha`: on #189 it stayed on an old commit of `main` after later pushes to the head, so a head that merged `main` since would be reviewed with `main`'s commits. Rereading the tip after the passes: a base that moves during a review changes the merge base, not the head, and the status names the head. |
 | D13 | Where the commits come from | `https://github.com/<owner>/<repo>.git`, with your git credential for HTTPS | The clone's remotes, which can be stale or point elsewhere. A clone that only has SSH access needs an HTTPS credential; [the workflow guide](../../docs/workflows/README.md) says so. |
 | D14 | Which plugins apply | Those of the `tjentic` marketplace a session in your clone loads, checked by the launcher; the comment names the others as not reviewed against, and a review procedure from one is refused. This holds until [step 2h](../core.md#step-2h-http-on-tokio-the-marketplace-at-launch-and-plugin-revisions) reads the selection in the Rust core | Reading the selection at the head now: it needs step 2h's trees (2.3) |

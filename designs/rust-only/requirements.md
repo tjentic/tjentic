@@ -5,7 +5,7 @@
 | Status | Accepted by Tommy, 4 Dec 2026, with review lanes added by him the same day |
 | Level | Full, confirmed by Tommy on 4 Dec 2026: see [blast radius](#blast-radius-and-proposed-level) |
 | Item | [#330](https://github.com/tjentic/tjentic/issues/330), with [#331](https://github.com/tjentic/tjentic/issues/331) as an acceptance case |
-| Design | [design.md](design.md), being written |
+| Design | [design.md](design.md), accepted by Tommy on 4 Dec 2026 |
 
 ### In 30 seconds
 
@@ -49,7 +49,7 @@ What an audit of `main` at `f2ac792` found on 4 Dec 2026:
 ## Non-goals
 
 - The later core steps: the Codex relay (step 3), live updates of running sessions (step 4), TJ's own delegation (step 5), the headless Claude driver (step 6) and TJ's own view (step 9). The new launchers start the clients and stop there. The drivers grow out of them later.
-- Keeping TJ's existing data. The database is reset, with a copy beside it. Claude's and Codex's own saved conversations are not TJ's data and are untouched.
+- Keeping TJ's existing data. The Rust `tj` starts with a fresh database, and Python's stays untouched for a rollback. Claude's and Codex's own saved conversations are not TJ's data and are untouched.
 - The deterministic task loop that `tj workflow` began. The switch removes the Python command, and the loop is designed fresh in Rust as [#334](https://github.com/tjentic/tjentic/issues/334), built after the switch (Tommy, 4 Dec 2026).
 - New features beyond what Python does today, except review lanes by kind (goal 7).
 
@@ -65,7 +65,7 @@ What an audit of `main` at `f2ac792` found on 4 Dec 2026:
 1. A fresh clone with clean profiles on Linux and Windows, without Python or uv, installs `tj`. `tj claude` and `tj codex` start a session in a repository with its selected plugins at their pins.
 2. `tj handoff` opens a tab with a new session on the stated lane, and the routing cases from [PR #11](https://github.com/tjentic/tjentic/pull/11) pass.
 3. Nothing named `tj-listener`, no Python package and no Python tests remain. The only mention of Python in TJ's own source is the `python` standards plugin.
-4. An old database is replaced on first run, with a copy beside it, and the new one holds only Rust's tables.
+4. The Rust `tj` starts on a fresh database holding only its own tables, and never opens, moves or changes Python's database or folders, which stay as they were for a rollback.
 5. #331's case: a repository whose first plugin record is stale, for a deleted worktree, starts on the pins, or refuses naming the plugin.
 6. A pull-request notice reaches both a Codex session and a Claude session with no Python on the machine.
 7. No `tj` command takes a state folder, settings folder, client profile or interpreter as a flag.
@@ -94,5 +94,6 @@ Tommy, 4 Dec 2026:
 
 - `tj workflow`'s Python command goes at the switch. Its loop is designed fresh, for both clients, as [#334](https://github.com/tjentic/tjentic/issues/334).
 - [#279](https://github.com/tjentic/tjentic/pull/279), [#285](https://github.com/tjentic/tjentic/pull/285) and [#287](https://github.com/tjentic/tjentic/pull/287) are closed. Their Rust parts come back as Rust-only work after the switch. [#151](https://github.com/tjentic/tjentic/pull/151) stays open for its decisions.
+- Done-when 4 and the non-goal on existing data changed to leave Python's database untouched, as the design's R13 proposed.
 - Review lanes by kind join the switch (goal 7 and done-when 10), with review settings nested in one section.
 - `main` is frozen until the switch. Only the switch and fixes that keep sessions starting merge, each fix with Tommy's approval. Designs continue.

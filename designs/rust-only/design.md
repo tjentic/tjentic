@@ -2,12 +2,12 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed, 4 Dec 2026 |
+| Status | Accepted by Tommy, 4 Dec 2026 |
 | Level | Full, confirmed by Tommy on 4 Dec 2026 |
-| Requirements | [requirements.md](requirements.md), accepted by Tommy on 4 Dec 2026. This design proposes one change to them ([R13](#3-decisions)). |
+| Requirements | [requirements.md](requirements.md), accepted by Tommy on 4 Dec 2026, with R13's change accepted the same day |
 | Item | [#330](https://github.com/tjentic/tjentic/issues/330), with [#331](https://github.com/tjentic/tjentic/issues/331) |
 | Follows | [Core design](../core.md): §2.1 layout, §2.2 modules, §3.1's `Driver` and its "Claude's own screen" column, step 2g and step 2h |
-| Departs from | Core §6's build order and "Running the Rust sessions before cutover", §2.5's "Who migrates", step 8's migrations case, and the [review gate](../review-gate/design.md)'s D6, one lane for every review. The notes marking each go into those pages when this design is accepted. |
+| Departs from | Core §6's build order and "Running the Rust sessions before cutover", §2.5's "Who migrates", step 8's migrations case, and the [review gate](../review-gate/design.md)'s D6, one lane for every review. Each page carries a note marking it. |
 | Code read | `main` at `f2ac792`, 4 Dec 2026 |
 
 ### In 30 seconds
@@ -214,7 +214,7 @@ This is core step 2h, without the `reqwest` switch:
 | R10 | Review settings nest in `[review]`. `merge` and `items` wait for the configuration convention. | Decided | **Nest everything now:** all 19 repositories would change twice ([dev-standards#38](https://github.com/tjentic/dev-standards/issues/38)) |
 | R11 | The Python leaves the branch in stage 1. Stages read it on `main` as a reference. | Decided | **Delete it at the end:** every stage would have to keep it building and tested, which shapes the Rust around it, the exact failure this fixes |
 | R12 | The `codex` adapter hand-writes wire types for the app-server calls Python makes today: `config/read`, `model/list`, `thread/list`, `thread/read`, `thread/turns/list`, `thread/start`, `thread/resume`, `thread/name/set`, `thread/inject_items` and `turn/start`, in `codex::wire` | Decided | **Generated types (core's `typify` question):** they belong with step 3's full protocol, which core leaves open. Given up: ten calls written by hand, replaced at step 3. |
-| R13 | Done-when 4 and the non-goal "reset, with a copy beside it" change: Rust never opens or moves Python's database, and the Python folders stay untouched for a rollback | Proposed to Tommy | **As accepted:** Rust would have to know Python's file names and folders, including the old `tjterm` ones this machine uses, which shapes Rust around Python |
+| R13 | Done-when 4 and the non-goal "reset, with a copy beside it" change: Rust never opens or moves Python's database, and the Python folders stay untouched for a rollback | Accepted by Tommy, 4 Dec 2026 | **As accepted:** Rust would have to know Python's file names and folders, including the old `tjterm` ones this machine uses, which shapes Rust around Python |
 
 ## 4. What could go wrong
 
@@ -237,7 +237,7 @@ This is core step 2h, without the `reqwest` switch:
 | 1 | CI on Ubuntu and Windows puts a `python` and `python3` that fail at the front of `PATH`, so any use of Python fails the job, and removes `uv`. It runs the installer from a fresh clone of the pull request's head, with clean profiles. On Linux, `tj claude` and `tj codex` start under `tmux`. On both systems, `tests/native` starts each client through its `Driver` with the same arguments in print mode (`claude -p` with stream JSON, `codex exec --json`), and the start message lists the selected plugins at their pins. | CI, native |
 | 2 | PR #11's routing cases pass, and a handoff goes Claude to Codex and Codex to Claude | Integration, native |
 | 3 | No `*.py` file, and no `python` or `uv` outside the name of the `python` plugin, in `src/`, `tests/`, `scripts/` or `.github/`. The docs check moves from `uv tool run` to documentation-standards' own action ([question 6](#9-open-questions)). | CI |
-| 4 | As R13 proposes: a fresh state folder gets a `tj.sqlite3` with exactly the baseline's tables, and a `workflows.sqlite3` beside it is never opened or changed | Integration, real SQLite |
+| 4 | A fresh state folder gets a `tj.sqlite3` with exactly the baseline's tables, and a `workflows.sqlite3` beside it is never opened or changed | Integration, real SQLite |
 | 5 | For both clients: a stale first record for a deleted worktree still loads the pinned revision, and a folder changed on disk refuses the start, naming the plugin | Native, integration |
 | 6 | A pull-request event reaches a Claude session and a Codex session on a machine with no Python, on the pinned plugins | Native |
 | 7 | Every flag in §2.10 is rejected as unknown | Integration |
@@ -352,7 +352,6 @@ There is no stage 2: the store joined stage 1, because removing Python's schema 
 | 6 | Documentation-standards has no action for its docs check. If it has none by stage 7, does TJ wait for one or drop the check until it exists? | Tommy, at stage 7 |
 | 5 | Does Codex 0.172.0 load TJ's copies through an inline `-c marketplaces={tj = …}`, and from what source? If not, the fallback is that TJ checks Codex's own installed copy against the pin and refuses on a difference. | Stage 5b's spike. Tommy picks the fallback. |
 | 3 | Release binaries for faster updates | Tommy, after the switch |
-| 4 | R13, the change to done-when 4 | Tommy, with this design |
 
 ## 10. Change log
 

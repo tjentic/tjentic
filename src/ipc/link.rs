@@ -27,9 +27,12 @@ use super::{
     endpoint::{Endpoint, SocketPath},
     wire::{Down, Frames, Sink, Up},
 };
-use crate::domain::{
-    message::{Body, EmptyBody, Message},
-    session::Handle,
+use crate::{
+    domain::{
+        message::{Body, EmptyBody, Message},
+        session::Handle,
+    },
+    folder::PathExt as _,
 };
 
 /// How long a session keeps trying to reach a runtime it started.
@@ -238,7 +241,7 @@ impl Connector {
 
     /// The runtime's command, writing to `runtime.log` in its folder.
     fn command(&self) -> io::Result<Command> {
-        std::fs::create_dir_all(&self.folder)?;
+        self.folder.create_private()?;
         let log = OpenOptions::new()
             .create(true)
             .append(true)

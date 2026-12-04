@@ -115,7 +115,7 @@ Each change has a level, chosen by blast radius, not size:
 | brief | It reverts cleanly, but something outside it depends on it or it reaches others before review, or there is more than one reasonable approach | One page, `designs/<change>.md`: the requirements, then the design. Tommy accepts it once. |
 | full | A one-way door: it can't simply be reverted, writes shared data or changes who may do what. Or a new subsystem. | `designs/<change>/requirements.md`, accepted first, then `designs/<change>/design.md`, accepted second |
 
-In this repository, a change to TJ's gates, merge tool or lanes, to the structure of the Rust core under `tj/`, or to a store schema that installed builds depend on is at least full. Source: Tommy, 2 Dec 2026.
+In this repository, a change to TJ's gates, merge tool or lanes, to the structure of the Rust core, the crate `tj` at the repository's root, or to a store schema that installed builds depend on is at least full. Source: Tommy, 2 Dec 2026.
 
 The work then goes through its stages:
 

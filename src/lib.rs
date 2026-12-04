@@ -1,5 +1,5 @@
-//! `TJentic`'s native component: linked-PR waits and their delivery receipts, the native session
-//! store, and recovery of saved Claude and Codex conversations.
+//! `tj`, `TJentic`'s command: its store of sessions, items, handoffs, linked-PR waits and messages,
+//! recovery of saved Claude and Codex conversations, trackers and reviews.
 
 /// Azure Boards work items through the Azure DevOps REST API.
 pub mod azure;
@@ -12,6 +12,8 @@ pub mod domain;
 pub mod escape;
 /// One-line excerpts of text another program wrote, for error messages.
 mod excerpt;
+/// Folders TJ creates for its user alone.
+mod folder;
 /// GitHub's closing pull-request links.
 pub mod github;
 /// The clients' headless modes, as a review runs them.
@@ -27,7 +29,7 @@ pub mod processes;
 pub mod project;
 /// Each plugin revision's tree on disk.
 pub mod revisions;
-/// The SQLite repository shared with managed terminal sessions.
+/// TJ's store, `store.sqlite3` in its state folder.
 pub mod sqlite;
 /// A project's registered Git worktrees.
 pub mod workspace;

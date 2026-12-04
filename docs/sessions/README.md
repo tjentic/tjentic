@@ -2,13 +2,13 @@
 
 ## Install TJentic
 
-Install uv, Git, Python 3.12 or newer, and the native CLI you intend to use (`claude` or `codex`). The install builds the bundled Rust listener, so it also needs Cargo and a C compiler.
+Install Git and the native CLI you intend to use (`claude` or `codex`), and TJentic from `main`, which needs uv and Python 3.12 or newer:
 
 ```sh
 uv tool install git+https://github.com/tjentic/tjentic.git@main
 ```
 
-This install follows `main` and keeps itself current, as [Keep TJentic current](#keep-tjentic-current) says. An install from a folder (`uv tool install .`) or from a wheel isn't kept current. To try the command directly from a checkout, run `uv run --locked tj --help`.
+The `rust-only` branch has no Python and no installer yet; stage 8 of the [Rust-only switch](../../designs/rust-only/design.md) builds one. To try its `tj` from a checkout, which needs Cargo and a C compiler, run `cargo run --locked -- --help`, with TJ's folders pointed at scratch folders as the [contributor instructions](../../AGENTS.md#verify-a-contribution) say. It doesn't launch sessions yet.
 
 ## Open a session
 
@@ -24,7 +24,7 @@ TJ titles no tab for `tj claude` or `tj codex`, so a session started that way ke
 
 ## Keep TJentic current
 
-Before a command that starts a session or writes plugin settings, `tj` compares the commit it was built from with the commit its branch names now, using `git ls-remote` at the URL it was installed from. The commands are `tj claude`, `tj codex`, `tj recover --resume`, `tj handoff` with a task, `--retry` or `--to`, `tj workflow` apart from `status`, and `tj plugins update` apart from `--dry-run`. Other commands never check.
+This section describes the build installed from `main`. Before a command that starts a session or writes plugin settings, `tj` compares the commit it was built from with the commit its branch names now, using `git ls-remote` at the URL it was installed from. The commands are `tj claude`, `tj codex`, `tj recover --resume`, `tj handoff` with a task, `--retry` or `--to`, `tj workflow` apart from `status`, and `tj plugins update` apart from `--dry-run`. Other commands never check.
 
 If the build is behind, `tj` copies the workflow database, has uv rebuild it from the branch, and replaces itself with the new build, which starts the session in the same terminal. A build takes about 30 seconds when only TJ's code changed and up to 3 minutes the first time. uv's build folders live under `~/.cache/tjentic` (`$XDG_CACHE_HOME/tjentic`), and clearing them costs one cold build. Press Ctrl-C to stop an update; nothing starts, and the next command tries again. A background runtime still running the old build retires when the next session connects and finds its program replaced, and that session starts the new build's runtime; until a session connects, the old one keeps polling.
 
@@ -83,4 +83,4 @@ An item is a GitHub or Azure Boards URL, any other absolute URL, or `provider:sc
 
 ## When the store is reset
 
-TJ keeps sessions, tracker links, managed launches, worktree claims, items, handoffs, waits, messages and reports in its store, `store.sqlite3` in TJ's state folder. While the store's schema is in development, TJ never upgrades it. The first run of a build with a new baseline copies the store beside it as `store.sqlite3.<version>.<time>.bak`, where the version is the old baseline's, records a report naming the copy, and starts a new, empty one. It waits until no other TJ process has the store open, and gives up after 10 seconds, saying so. A build refuses a store a newer build wrote, naming its version. Your conversations stay in Claude's and Codex's own history, so `tj recover` still finds them. Everything else stays only in the copy. To return to the previous TJ build, install it and restore that copy. TJ never opens the Python build's `workflows.sqlite3`.
+A `tj` built from the `rust-only` branch keeps sessions, tracker links, managed launches, worktree claims, items, handoffs, waits, messages and reports in its store, `store.sqlite3` in TJ's state folder. While the store's schema is in development, TJ never upgrades it. The first run of a build with a new baseline copies the store beside it as `store.sqlite3.<version>.<time>.bak`, where the version is the old baseline's, records a report naming the copy, and starts a new, empty one. It waits until no other TJ process has the store open, and gives up after 10 seconds, saying so. A build refuses a store a newer build wrote, naming its version. Your conversations stay in Claude's and Codex's own history, so `tj recover` still finds them. Everything else stays only in the copy. To return to the previous TJ build, install it and restore that copy. TJ never opens the Python build's `workflows.sqlite3`.

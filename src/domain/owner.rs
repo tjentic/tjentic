@@ -66,7 +66,7 @@ pub enum ProfileError {
     /// A relative profile would resolve differently after the service restarts.
     #[error("native owner profile must be an absolute path")]
     Relative,
-    /// The registered profile cannot be represented in the shared workflow database.
+    /// The registered profile cannot be represented in the store.
     #[error("native owner profile must be a UTF-8 path")]
     Encoding,
 }

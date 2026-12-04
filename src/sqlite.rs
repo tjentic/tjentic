@@ -51,6 +51,7 @@ use crate::{
         tracker::Reference,
         wait::{Candidate, Event, ItemName, ReplaceError, Wait},
     },
+    folder::PathExt as _,
     worktree::Worktree,
 };
 use baseline::{Fit, Version};
@@ -87,10 +88,10 @@ pub enum StorageError {
     #[error("workflow number is outside the SQLite integer range")]
     Integer(#[from] std::num::TryFromIntError),
     /// Existing data conflicts with a storage invariant.
-    #[error("workflow database constraint violation")]
+    #[error("store constraint violation")]
     Constraint(#[source] Box<dyn Error + Send + Sync>),
     /// The requested SQL operation did not complete.
-    #[error("workflow database operation failed")]
+    #[error("store operation failed")]
     Database(#[source] Box<dyn Error + Send + Sync>),
 }
 
@@ -157,17 +158,17 @@ pub enum OpenError {
     #[error("the copy of store.sqlite3 holds schema {saved}, not {found}")]
     BackupMismatch {
         /// The schema being reset.
-        found: Unversioned,
+        found: Recorded,
         /// The schema the copy holds.
-        saved: Unversioned,
+        saved: Recorded,
     },
 }
 
 /// A schema version, or none for a database whose tables no migration recorded.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Unversioned(Option<Version>);
+pub struct Recorded(Option<Version>);
 
-impl std::fmt::Display for Unversioned {
+impl std::fmt::Display for Recorded {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &self.0 {
             Some(version) => version.fmt(f),
@@ -330,7 +331,7 @@ fn open_connection(uri: &str) -> Result<SqliteConnection, StorageError> {
     Ok(connection)
 }
 
-/// Connections to a workflow database.
+/// Connections to the store.
 #[ext(SqliteConnectionExt)]
 impl SqliteConnection {
     /// Drop every view and table, Diesel's record of migrations included, inside the caller's
@@ -477,7 +478,7 @@ impl StoreFile {
     /// Copy the store beside itself before its reset, as one committed snapshot taken through
     /// `SQLite`, so it holds what the journal held too. The copy is checked against the schema it
     /// was taken from before it is moved into place under a name no other copy has.
-    fn preserve(&self, found: &Unversioned, at: DateTime<Utc>) -> Result<PathBuf, OpenError> {
+    fn preserve(&self, found: &Recorded, at: DateTime<Utc>) -> Result<PathBuf, OpenError> {
         let name = format!(".{found}.{}.bak", at.format("%Y%m%dT%H%M%S%.6fZ"));
         let copy = self.beside(&name);
         let staging = self.beside(&format!("{name}.partial"));
@@ -500,7 +501,7 @@ impl StoreFile {
             .read_only()
             .and_then(|mut copy| baseline::applied(&mut copy))
             .map_err(OpenError::Backup)?;
-        let saved = Unversioned(saved.into_iter().next());
+        let saved = Recorded(saved.into_iter().next());
         if saved != *found {
             return Err(OpenError::BackupMismatch {
                 found: found.clone(),
@@ -521,7 +522,7 @@ impl StoreFile {
             Fit::Current => return Ok(()),
             Fit::Newer(version) => return Err(OpenError::Newer(version)),
             Fit::Behind => None,
-            Fit::Older(found) => Some(Unversioned(found)),
+            Fit::Older(found) => Some(Recorded(found)),
         };
         let copy = found
             .as_ref()
@@ -537,9 +538,12 @@ impl StoreFile {
                     .run_pending_migrations(baseline::MIGRATIONS)
                     .map_err(StorageError::Database)?;
                 if let (Some(found), Some(copy)) = (&found, &copy) {
+                    // The newest migration the store now holds, which may sit on top of the baseline.
                     let current = applied
-                        .first()
-                        .map_or_else(String::new, ToString::to_string);
+                        .iter()
+                        .map(ToString::to_string)
+                        .max()
+                        .unwrap_or_default();
                     reports::insert(tx, &reset_report(found, &current, copy, at))
                         .map_err(StorageError::from)?;
                 }
@@ -550,12 +554,7 @@ impl StoreFile {
 }
 
 /// The report a reset records: what the store held, what it holds now and where its copy is.
-fn reset_report(
-    found: &Unversioned,
-    current: &str,
-    copy: &Path,
-    at: DateTime<Utc>,
-) -> ReportFailure {
+fn reset_report(found: &Recorded, current: &str, copy: &Path, at: DateTime<Utc>) -> ReportFailure {
     ReportFailure {
         at,
         session: None,
@@ -592,7 +591,7 @@ impl Store {
         if !state.is_absolute() {
             return Err(OpenError::RelativePath);
         }
-        fs::create_dir_all(state).map_err(OpenError::Directory)?;
+        state.create_private().map_err(OpenError::Directory)?;
         let file = StoreFile::new(state);
         let lock = file.lock().map_err(OpenError::Lock)?;
         let deadline = Instant::now() + BUSY;

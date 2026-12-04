@@ -45,3 +45,12 @@ jobs:
           cargo install diesel_cli --version 2.4.0 --no-default-features --features sqlite-bundled --locked
           diesel migration run --database-url "$(mktemp -d)/store.sqlite3"
           git diff --exit-code -- src/sqlite/schema.rs
+      # uv runs the documentation standards' checker, which is Python; stage 7 decides its future.
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        if: runner.os == 'Linux'
+        with:
+          version: "0.13.7"
+      - name: Check the documentation against the documentation standards
+        if: runner.os == 'Linux'
+        run: |
+          uv tool run --from "git+https://github.com/tjentic/documentation-standards.git@9be78011085c20c562461abf14b3c12cd3787a8c#subdirectory=packages/check-docs" check-docs --root .

@@ -201,8 +201,7 @@ fn a_codex_wake_waits_for_tj_to_check_the_thread_and_leaves_the_notice_pending()
 fn a_native_submission_leaves_sqlite_writable_and_only_one_listener_can_send() {
     let mut trial = Trial::new("codex");
     let sender = trial.pause("reconcile", "pause-queue", "submitted");
-    let write =
-        sql_query("UPDATE items SET last_error='independent writer'").execute(&mut trial.db);
+    let write = sql_query("UPDATE items SET title='independent writer'").execute(&mut trial.db);
     let mut duplicate = trial.command("reconcile", "ok").spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
     while duplicate.try_wait().unwrap().is_none() && Instant::now() < deadline {

@@ -9,6 +9,13 @@ use tj::domain::{
 /// Wakes a Codex session by queueing a notice for its thread.
 pub(crate) struct Queue;
 
+impl Queue {
+    /// Whether TJ checks a thread before waking it. Until it does, which stage 6b builds, the
+    /// runtime's poller sends no Codex notice, so each stays pending without a failure logged
+    /// every round.
+    pub(crate) const CHECKS_THREADS: bool = false;
+}
+
 /// A Codex wake can't be checked yet.
 #[derive(Debug, Error)]
 pub(crate) enum PrepareError {

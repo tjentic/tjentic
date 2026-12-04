@@ -206,7 +206,7 @@ This is core step 2h, without the `reqwest` switch. It guarantees:
 - **Not yet built.**
   - The baseline has no plugin records: stage 4 names them.
   - The new build doesn't yet stop an older runtime before a reset, because stage 1 has no launcher. An older runtime holds the store open, so the reset waits on it and fails with `InUse`. Stages 5a and 8 stop it.
-  - A Codex wake is refused until stage 6b builds TJ's own check before it, because Python's check left with Python. A Codex review notice stays pending until then, and the tests that send one are ignored with that reason.
+  - A Codex wake is refused until stage 6b builds TJ's own check before it, because Python's check left with Python. Until then, a Codex review notice stays pending and the runtime's poller doesn't try to send it (`Queue::CHECKS_THREADS`), and the tests that send one are ignored with that reason. Stage 6b also brings back two cases whose tests went with Python's check: a notice whose wake fails to start is retried, and a refused check for one session doesn't hold back another's notice.
 
 ### 2.9 Review lanes
 
@@ -428,7 +428,7 @@ Stage 10's pull request writes the exact steps for both.
 <details>
 <summary>Change log</summary>
 
-- 4 Dec 2026: stage 1 records how it built the store (§2.8): lock-file turns, a `VACUUM INTO` copy before an in-place reset, `STRICT` tables and the folded tables; stopping an older runtime before a reset and the Codex wake's check are left to later stages, named there.
+- 4 Dec 2026: stage 1 records how it built the store (§2.8), and the Codex cases stage 6b brings back: lock-file turns, a `VACUUM INTO` copy before an in-place reset, `STRICT` tables and the folded tables; stopping an older runtime before a reset and the Codex wake's check are left to later stages, named there.
 - 4 Dec 2026: review lanes by kind and the nested `[review]` table added, at Tommy's request.
 - 4 Dec 2026: Python leaves the branch first. `Driver` replaces `Screen`. Codex loading keeps Python's inline tables. The wake and the installer are designed, the store lists every table, and the stages are split.
 - 4 Dec 2026: `tj recover <id>` is the one way to resume, as #151's L13 decided (R17); delivery and running it state guarantees, and each stage's cases move to its sub-issue (Tommy).

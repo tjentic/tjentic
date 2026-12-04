@@ -1,5 +1,5 @@
 //! Creating an item once across lost replies, restarts and concurrent callers, against an
-//! in-memory tracker and the real workflow database.
+//! in-memory tracker and the real store.
 
 use std::{
     collections::VecDeque,

@@ -7,7 +7,11 @@ mod runtime;
 mod selection;
 mod sessions;
 
-use crate::hosts::{Transport, claude::watch::Monitor, codex::watch::Queue};
+use crate::hosts::{
+    Transport,
+    claude::watch::Monitor,
+    codex::watch::{PrepareError, Queue},
+};
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand};
 use comfy_table::{Table, presets};
@@ -81,7 +85,7 @@ impl Table {
 
 #[derive(Subcommand)]
 enum Action {
-    /// Inspect a Git worktree without opening the workflow database.
+    /// Inspect a Git worktree without opening the store.
     Worktree {
         #[arg(long)]
         directory: PathBuf,
@@ -298,6 +302,12 @@ impl Service {
             Ok(Signal::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
         }
         let mut db = Store::open(&self.state)?;
+        if !Queue::CHECKS_THREADS {
+            eprintln!(
+                "Codex review notices stay pending: {}",
+                PrepareError::Unchecked
+            );
+        }
         let held = &Mutex::new(HashSet::new());
         thread::scope(|scope| {
             let mut sending: HashMap<Owner, thread::ScopedJoinHandle<'_, ()>> = HashMap::new();
@@ -307,7 +317,12 @@ impl Service {
                     eprintln!("{error:#}");
                 }
                 sending.retain(|_, worker| !worker.is_finished());
-                match db.notices(Host::Codex, None) {
+                let notices = if Queue::CHECKS_THREADS {
+                    db.notices(Host::Codex, None)
+                } else {
+                    Ok(Vec::new())
+                };
+                match notices {
                     Ok(notices) => {
                         for notice in notices {
                             if let Entry::Vacant(slot) = sending.entry(notice.owner().clone()) {

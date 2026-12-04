@@ -55,7 +55,9 @@ def main() -> int:
         elif method == "thread/resume":
             thread = {"id": params["threadId"]}
             payload = {"result": {"thread": thread, "cwd": params["cwd"]}}
-        elif method in {"thread/inject_items", "config/read"}:
+        elif method == "thread/name/set" and "name_error" in config:
+            payload = {"error": {"code": -32600, "message": config["name_error"]}}
+        elif method in {"thread/inject_items", "thread/name/set", "config/read"}:
             payload = {"result": {"config": config.get("config", {})}}
         elif method == "thread/read":
             assert set(params) == {"threadId"}

@@ -31,10 +31,19 @@ def history_path(location: Path, identity: UUID, root: Path) -> Path | None:
     return saved.transcript
 
 
+async def name_opened_tab(
+    command: Sequence[str],
+    session: UUID,
+    title: str,
+    environment: Mapping[str, str],
+) -> None:
+    """Nothing to do: Claude takes its name from its launch arguments."""
+
+
 async def recipient(
     command: Sequence[str],
     root: Path,
-    name: str,
+    title: str,
     settings: ModelSettings,
     assignment: str,
     receiver: str | None,
@@ -58,7 +67,7 @@ async def recipient(
         settings,
         (
             *options(watch, directory, identity),
-            *claude.arguments(identity, resume=saved is not None),
+            *claude.arguments(identity, resume=saved is not None, title=title),
             "--model",
             settings.model,
             "--effort",

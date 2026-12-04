@@ -15,7 +15,7 @@
 - The boxes are grouped by project, and each box's colour shows its state. Whatever needs you comes first: the group with your most urgent box is at the top, and inside each group the boxes are sorted the same way.
 - Each box shows the tab's title, its item, its state, its pull requests, one line on what it needs from you, how long since it last moved, and whether `tj recover` from that folder would reopen it.
 - The screen redraws itself. It uses #318's events where they exist and re-reads #318's model on a short interval where they don't. `q` quits.
-- It never acts. Focusing a tab from a box comes with [#311](https://github.com/tjentic/tjentic/issues/311).
+- Click a box, or a line in the strip, and TJ switches to that tab. A filter bar along the bottom narrows the screen to one project or one state, by click or by key.
 
 ---
 
@@ -33,8 +33,10 @@ From [#319](https://github.com/tjentic/tjentic/issues/319), with the form Tommy 
 | R6 | It updates as things change, without a reload. |
 | R7 | It stays readable with 20 tabs, and on a narrow terminal. |
 | R8 | It shows the same data as `tj status`, because it reads the same model. |
+| R9 | Clicking a tab's box, or its line in the strip, switches to that tab. Tommy chose this on 4 Dec 2026. |
+| R10 | Tommy can filter the screen to one project, or to the tabs in one state, by clicking or by key, and see at a glance which filter is on. |
 
-Out of scope for v1: acting from the view (focusing a tab, opening a pull request, approving), filtering to one project, and subagents. [#319](https://github.com/tjentic/tjentic/issues/319) leaves these open.
+Out of scope for v1: other actions from the view (opening a pull request, approving), and subagents.
 
 ---
 
@@ -56,7 +58,9 @@ A full-screen Kitty tab, 182 columns, drawn by ratatui from sample data in a thr
 - **Order.** Below the strip, a box's urgency is its state, in the table's order. Ties go to the box that has waited longest. A group sorts by its most urgent box, then by name. The header counts what needs Tommy.
 - **Size.** Boxes are 60 columns wide, enough for a full `https://` URL, and wrap into as many columns as the terminal fits: three on a full-screen Kitty tab of 180 columns. Below 60 columns each box takes the whole width. A pull request's URL and its state take a line each, so a long URL never pushes CI and review off the edge, as an earlier mock with one line did. A box's lines are clipped, never wrapped, so every box keeps its height and the grid stays aligned. On a narrow terminal the header drops its right-hand part before it overlaps the counts, and the strip drops the project column so the reason stays visible; a mock at 62 columns showed both going wrong. When the boxes don't fit, they scroll with the arrow keys, `j`/`k` and the page keys, under the fixed strip.
 - **Colour.** With `NO_COLOR` set, the screen draws without colour, and each state's word and mark still show it.
-- **Keys.** `q` or `Esc` quits, and `r` refreshes now.
+- **Filter bar.** The bottom line lists `All` and each project, then each state, with how many tabs each holds: `All 9 · tjentic/tjentic 5 · example/app 2 · … │ waiting 3 · running 2 · idle 2 · stopped 1 · finished 1`. Clicking one filters to it, and clicking it again clears it. A project and a state can be on together. The one that's on is drawn inverted, and the header names it. The "Needs you" strip ignores the filters, so nothing waiting is ever hidden.
+- **Going to a tab.** Clicking a box or a strip line switches to that tab, as [Going to a tab](#4-going-to-a-tab) says. The dashboard stays open behind it.
+- **Keys.** Everything the mouse does has a key: arrow keys or `h`/`j`/`k`/`l` move a highlight between boxes and `Enter` goes to that tab; `p` cycles the project filter, `s` the state filter, and `a` clears both; `r` refreshes now; `q` or `Esc` quits.
 - **Staleness.** When a refresh fails, as when `gh` is signed out, the screen keeps the last data, and the header says what failed and when TJ last looked. Unknown is never shown as finished or as fine.
 
 ## 3. Opening it
@@ -66,22 +70,30 @@ A full-screen Kitty tab, 182 columns, drawn by ratatui from sample data in a thr
 - **Windows Terminal** can't place a new tab first or switch to an existing one from outside. There the dashboard opens as the last tab, and `tj dashboard` with one running says so and opens nothing. The plan records the gap.
 - **Not in a terminal TJ knows,** as over SSH, TJ opens nothing, and `tj dashboard` runs in the current tab.
 
-## 4. Refresh
+## 4. Going to a tab
+
+[#311](https://github.com/tjentic/tjentic/issues/311) plans a link that switches to a tab in every terminal TJ supports. Its core, switching to a session's tab, is built here as a module of its own, so the dashboard's click and #311's link share it.
+
+- **What it knows.** TJ's store already records each session's terminal, its kind and tab id, when the session opens. The module takes that and switches to the tab: `kitten @ focus-tab` for Kitty, `wt -w <window> focus-tab` for Windows Terminal, and `tmux select-window` for tmux, as #311 lists.
+- **What it doesn't.** A session with no recorded terminal, or one in a terminal the module can't drive, can't be switched to. Its box says "can't switch to this tab" when clicked, and nothing else happens. Windows Terminal switches by a tab's position, not an id, so a tab moved since it opened can be missed; the step that adds Windows Terminal records how it handles that.
+- **Left to #311.** The `tj-tab://` link, the installers' scheme handlers and the `tj focus` command are #311's, and call the same module.
+
+## 5. Refresh
 
 - The view subscribes to the runtime's session events once #318 provides them, and redraws on each.
 - Until then, it re-reads #318's model every 2 seconds for local state (TJ's store). It reads the pull-request fields at the interval #318 sets for its GitHub reads, so the view adds no GitHub traffic of its own.
 - Time-since-moved ticks every second from the timestamps already read, with no extra reads.
 
-## 5. Design
+## 6. Design
 
 | Question | Answer |
 | --- | --- |
 | Command | `tj dashboard`, a new command of its own, with no flags in v1: it opens the dashboard tab or switches to it, as [Opening it](#3-opening-it) says. The session launchers open the same tab. `tj status` stays as #318 defines it. The Python `tj` hands `dashboard` over to `tj-listener dashboard`, as it does for `review`, until [core step 8](core.md#68-step-8-cutover-to-one-tj). |
-| Modules | `cli::dashboard` is the command. It reads #318's model through the function `tj status` uses, draws the screen, and owns the order, the colours and the keys. It is the only code that uses the TUI crate. |
+| Modules | `cli::dashboard` is the command. It reads #318's model through the function `tj status` uses, draws the screen, and owns the order, the colours, the filters, the keys and the mouse. It is the only code that uses the TUI crate. A new `terminal` module switches to a session's tab, behind one function that takes the recorded terminal and returns whether it switched; `cli::dashboard` and #311's `tj focus` both call it. |
 | Domain types | None of its own. The view reads #318's session-status type. It adds a private `Urgency` order on #318's state enum, which lives in the view because the order is about the screen, not about the session. |
 | Errors | The terminal's setup and teardown errors go to the binary edge through `anyhow`, like the other commands. A raw-mode terminal is always restored, on error and on Ctrl+C, through ratatui's `init`/`restore`, which installs a panic hook. |
-| Concurrency | One thread. A crossterm `poll` with a 250 ms timeout waits on keys, resizes and the next tick. When #318's events arrive, they come through the runtime client that step 2f already has. |
-| Tests | Unit tests draw sample models into ratatui's `TestBackend` and assert: the strip lists every waiting tab across projects, longest wait first, and stays on screen while the boxes scroll; each state has its word and colour; a 40-column terminal gives one box per row; a failed refresh keeps the data and says so; every pull request and item is a full URL. The `run` check takes a screenshot in Kitty of the installed `tj dashboard` for the pull request. |
+| Concurrency | One thread. A crossterm `poll` with a 250 ms timeout waits on keys, mouse clicks, resizes and the next tick. The view records where it drew each box and strip line, and a click goes to the one under it. Switching tabs runs the terminal's command and waits up to 2 seconds. When #318's events arrive, they come through the runtime client that step 2f already has. |
+| Tests | Unit tests draw sample models into ratatui's `TestBackend` and assert: the strip lists every waiting tab across projects, longest wait first, and stays on screen while the boxes scroll; each state has its word and colour; a 40-column terminal gives one box per row; a failed refresh keeps the data and says so; every pull request and item is a full URL; a click on a box, or `Enter` on the highlighted box, asks the terminal module to switch to that box's session; each filter narrows the boxes and leaves the strip whole. The terminal module's tests run each terminal's command against a fake that records it, and a session with no recorded terminal is refused. The `run` check takes a screenshot in Kitty of the installed `tj dashboard` for the pull request. |
 
 ### Crate choice
 
@@ -96,16 +108,18 @@ The view needs a terminal library to draw bordered boxes in a grid that reflows 
 
 ratatui is taken with its default `crossterm` backend only, and no other features.
 
-## 6. Steps
+## 7. Steps
 
-1. **v1, today:** the view on #318's model, with the polling refresh. The pull request shows a before-and-after summary and a screenshot.
+1. **v1, today:** the view on #318's model, with the polling refresh, the filter bar, and clicking to switch tabs in Kitty. The pull request shows a before-and-after summary and a screenshot.
 2. Redraw on #318's events once the runtime sends them.
-3. Acting from the view, filtering to one project and subagents, as Tommy decides on [#319](https://github.com/tjentic/tjentic/issues/319).
+3. #311's link and `tj focus`, on the same terminal module.
+4. Subagents, and other actions from the view, as Tommy decides on [#319](https://github.com/tjentic/tjentic/issues/319).
 
-## 7. Change log
+## 8. Change log
 
 | Date | Change |
 | --- | --- |
 | 4 Dec 2026 | Proposed |
 | 4 Dec 2026 | Moved from `tj status` to its own command, `tj dashboard`, at Tommy's word: `tj status` is #318's interface, and the dashboard is its own thing. |
 | 4 Dec 2026 | TJ opens the dashboard as the first tab when a session starts, so Tommy never types a command to reach it, at his word. |
+| 4 Dec 2026 | Clicking a box switches to its tab, and a filter bar narrows the screen, at Tommy's word. Switching tabs is a module of its own that #311's link will share. |

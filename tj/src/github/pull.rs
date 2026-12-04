@@ -25,7 +25,7 @@ use crate::{
         forge::{Oid, PullRef, Repository},
         item::ports::Requests,
         review::{
-            Candidate, Report, Reviewer, Status,
+            Candidate, Report, Reviewer,
             ports::{Forge, ForgeError},
         },
     },
@@ -185,7 +185,12 @@ impl Pull {
             .flatten()
             .filter(|folder| folder.parent().is_some())
         {
-            let text = folder.display().to_string();
+            // Without a trailing separator, which `hide` would take for more of the path.
+            let text = folder
+                .display()
+                .to_string()
+                .trim_end_matches(['/', '\\'])
+                .to_owned();
             // Windows paths can reach the text with either separator, and with each backslash
             // doubled inside JSON, as the built-in reviewer's output is.
             for text in [text.replace('\\', "\\\\"), text.replace('\\', "/"), text] {
@@ -376,10 +381,8 @@ impl Forge for Pull {
     fn finish(&self, report: &Report<'_>) -> Result<String, ForgeError> {
         let mut body = Comment::new(*report, &self.hidden).to_string();
         let reviewed = report.candidate().head();
-        // An `error` says nothing of the head, and after a stop the comment comes first.
-        if report.status() != Status::Error
-            && let Some(now) = self.moved_on(reviewed)
-        {
+        // Any review, one that ends in `error` too, says a push during it, as the terminal does.
+        if let Some(now) = self.moved_on(reviewed) {
             body = format!(
                 "**This pull request moved on to `{}` during the review.** This review and its \
                  status are for `{}` only: the new head needs a new review.\n\n{body}",
@@ -388,7 +391,13 @@ impl Forge for Pull {
             );
         }
         let comment = self.comment(&body).map_err(|source| {
-            ForgeError::new("post the review comment", source.into()).unposted(body.clone())
+            let sent = source.sent();
+            let error = ForgeError::new("post the review comment", source.into());
+            if sent {
+                error.unconfirmed(body.clone())
+            } else {
+                error.unposted(body.clone())
+            }
         })?;
         self.set(
             report.candidate().head(),
@@ -437,36 +446,37 @@ impl str {
         format!("{fence} {line} {fence}")
     }
 
-    /// The text with `folder` replaced by `shown`. A folder of one name, such as `/root`, is
-    /// replaced only where it is a whole folder: no name runs into it before, and a separator
-    /// or the end of the path follows it, so `src/root/a` and `/rootless` stay as they are.
-    /// A longer one, such as `/home/alice`, is replaced wherever it appears, since no path
-    /// holds it by chance and what runs into it can't be told from a path.
+    /// The text with `folder` replaced by `shown` unless an ASCII letter or digit follows it,
+    /// alone or after a full stop, which makes another name, so with `/home/al`, `/home/alice`
+    /// stays, and with `/root`, `/root.d`. Anything else may end
+    /// the path, as `_` or `下` can in prose, so it is replaced, which leaks nothing. A folder of
+    /// one name, such as `/root`, must also start a path, with no name running into it, so
+    /// `src/root/a` stays. A longer one, such as `/home/alice`, is replaced whatever runs into
+    /// it, as in `-isystem/home/alice`, since no path holds it by chance.
     fn hide(&self, folder: &str, shown: &str) -> String {
-        if folder
+        let one_name = folder
             .trim_end_matches(['/', '\\'])
             .matches(['/', '\\'])
             .count()
-            > 1
-        {
-            return self.replace(folder, shown);
-        }
+            <= 1;
         let is_name =
             |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '~' | '+' | '@');
         let mut hidden = String::with_capacity(self.len());
         let mut kept = 0;
         for (start, _) in self.match_indices(folder) {
             let end = start + folder.len();
-            let starts = self[..start]
-                .chars()
-                .next_back()
-                .is_none_or(|c| !is_name(c));
+            let starts = !one_name
+                || self[..start]
+                    .chars()
+                    .next_back()
+                    .is_none_or(|c| !is_name(c));
             let mut after = self[end..].chars();
             // A full stop that ends a sentence ends the path; one before more of a name doesn't.
             let ends = match after.next() {
-                Some('.') => after.next().is_none_or(|c| !c.is_alphanumeric()),
-                next => next.is_none_or(|c| !is_name(c)),
-            };
+                Some('.') => after.next(),
+                next => next,
+            }
+            .is_none_or(|c| !c.is_ascii_alphanumeric());
             if starts && ends {
                 hidden.push_str(&self[kept..start]);
                 hidden.push_str(shown);
@@ -686,7 +696,7 @@ mod tests {
     }
 
     #[test]
-    fn a_longer_folder_is_hidden_whatever_runs_into_it() {
+    fn a_longer_folder_is_hidden_whatever_runs_into_it_where_its_name_ends() {
         let hidden = Hidden(vec![("/home/alice".to_owned(), "~")]);
 
         assert_eq!(
@@ -694,6 +704,12 @@ mod tests {
                 r"+/home/alice/x \n/home/alice -isystem/home/alice _/home/alice_ @/home/alice..."
             ),
             r"+~/x \n~ -isystem~ _~_ @~..."
+        );
+        assert_eq!(hidden.apply("目录/home/alice下"), "目录~下");
+        let shorter = Hidden(vec![("/home/al".to_owned(), "~")]);
+        assert_eq!(
+            shorter.apply("/home/alice/x and /home/al/x"),
+            "/home/alice/x and ~/x"
         );
     }
 
@@ -704,6 +720,15 @@ mod tests {
             .hiding(Path::new("/"), "~");
 
         assert_eq!(pull.hidden.apply("/a/b"), "/a/b");
+    }
+
+    #[test]
+    fn a_folder_given_with_a_trailing_separator_is_hidden_too() {
+        let pull = Pull::try_from(Returned::open("https://github.com/O/R/pull/3"))
+            .unwrap()
+            .hiding(Path::new("/home/alice/"), "~");
+
+        assert_eq!(pull.hidden.apply("/home/alice/notes.txt"), "~/notes.txt");
     }
 
     #[test]

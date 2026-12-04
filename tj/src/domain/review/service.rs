@@ -3,7 +3,7 @@ use thiserror::Error;
 
 use super::{
     Candidate, Change, Held, Outcome, Report, Standards, Status,
-    ports::{Backlog, Checkout, Forge, ForgeError, Passes, Unfinished},
+    ports::{Backlog, Checkout, Forge, ForgeError, Passes, Stage, Unfinished},
 };
 
 /// The review's result could not be put on the pull request.
@@ -13,8 +13,9 @@ pub enum ReviewError {
     #[error("could not start the review")]
     Start(#[source] ForgeError),
     /// The comment or the final status could not be posted. TJ tried once more to set
-    /// `error`, so the head doesn't keep `pending`. An unposted comment's text is
-    /// [`ForgeError::report`], so its findings aren't lost.
+    /// `error`, so the head doesn't keep `pending`. The text of a comment GitHub didn't
+    /// confirm is [`ForgeError::report`], so its findings aren't lost, and
+    /// [`ForgeError::maybe_posted`] says whether GitHub may have posted it all the same.
     #[error("could not report the review")]
     Finish {
         /// Why posting failed.
@@ -108,13 +109,17 @@ fn run(
     standards: &Standards,
 ) -> Result<(String, super::Findings), Unfinished> {
     let native = passes.native(candidate).map_err(Unfinished::Pass)?;
-    checkout.require_unchanged().map_err(Unfinished::Checkout)?;
+    checkout
+        .require_unchanged(Stage::First)
+        .map_err(Unfinished::Checkout)?;
     let mut findings = passes
         .judge(candidate, change, &native, standards)
         .map_err(Unfinished::Pass)?
         .read_in_full(change.held().iter().map(Held::path))
         .also_unread(change.unrendered());
-    checkout.require_unchanged().map_err(Unfinished::Checkout)?;
+    checkout
+        .require_unchanged(Stage::Last)
+        .map_err(Unfinished::Checkout)?;
     // A review that didn't read the whole change ends in error, so it files nothing.
     if findings.unread().is_empty() {
         findings.file(
@@ -130,7 +135,7 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
-    use crate::domain::review::ports::{CheckoutError, FileError, PassError};
+    use crate::domain::review::ports::{CheckoutError, FileError, PassError, Stage};
     use crate::domain::{
         client::{Client, Effort},
         forge::Oid,
@@ -220,7 +225,7 @@ mod tests {
     }
 
     impl Checkout for Tree {
-        fn require_unchanged(&self) -> Result<(), CheckoutError> {
+        fn require_unchanged(&self, _: Stage) -> Result<(), CheckoutError> {
             let mut checks = self.checks.borrow_mut();
             *checks += 1;
             if *checks > self.changed_after {

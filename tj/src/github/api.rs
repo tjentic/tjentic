@@ -241,6 +241,22 @@ pub(super) enum RequestError {
     Malformed(Malformed),
 }
 
+impl RequestError {
+    /// Whether GitHub may have acted on the request: one it refused for the request's own
+    /// fault did nothing, but a server error or a `408` leaves it unknown, and a reply in the
+    /// wrong form came after it acted.
+    pub(super) fn sent(&self) -> bool {
+        match self {
+            Self::Exchange(failure) => failure.sent(),
+            Self::Rejected(rejection) => {
+                rejection.status.is_server_error()
+                    || rejection.status == StatusCode::REQUEST_TIMEOUT
+            }
+            Self::Malformed(_) => true,
+        }
+    }
+}
+
 /// A reply was not in the documented form.
 #[derive(Debug, Error)]
 #[error("the reply was not in the expected form")]
@@ -370,6 +386,26 @@ impl From<serde_json::Value> for Violation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_refusal_for_the_request_s_own_fault_certainly_did_nothing() {
+        for (status, sent) in [
+            (403, false),
+            (404, false),
+            (422, false),
+            (408, true),
+            (500, true),
+            (502, true),
+        ] {
+            let error = RequestError::Rejected(Rejection {
+                status: StatusCode::from_u16(status).unwrap(),
+                said: None,
+            });
+            assert_eq!(error.sent(), sent, "{status}");
+        }
+        let malformed = serde_json::from_str::<u8>("x").unwrap_err();
+        assert!(RequestError::Malformed(Malformed(malformed)).sent());
+    }
 
     #[test]
     fn the_cli_response_is_split_into_status_and_body() {

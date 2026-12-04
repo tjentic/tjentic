@@ -4,7 +4,7 @@ use crate::{
         forge::{Oid, OidError, PullRef},
         review::{
             Candidate, Change, Held, Rendering,
-            ports::{Checkout, CheckoutError, RENDERING_LIMIT, RENDERINGS},
+            ports::{Checkout, CheckoutError, RENDERING_LIMIT, RENDERINGS, Stage},
         },
     },
 };
@@ -311,10 +311,7 @@ impl Worktree {
 
     /// As [`Self::discover`], with each query, these and later ones, in Git's own process
     /// group, under [`LOCAL_TIMEOUT`], stopped once `stop` is set.
-    pub(crate) fn discover_until(
-        directory: &Path,
-        stop: Arc<AtomicBool>,
-    ) -> Result<Self, DiscoverError> {
+    pub fn discover_until(directory: &Path, stop: Arc<AtomicBool>) -> Result<Self, DiscoverError> {
         Self::find(directory, Some(stop))
     }
 
@@ -715,8 +712,8 @@ impl Detached {
     /// relative to the checkout's root, for passes that have no shell.
     ///
     /// Every Git command it runs, here and later, stops when `interrupted` is set, except the
-    /// check after a pass that the checkout is unchanged: a stop after the last pass only stops
-    /// the filing, and its findings still need that check.
+    /// check after the last pass that the checkout is unchanged: a stop then only stops the
+    /// filing, and its findings still need that check.
     pub fn fetch(
         url: &str,
         pull: &PullRef,
@@ -1118,15 +1115,25 @@ impl Detached {
 }
 
 impl Checkout for Detached {
-    fn require_unchanged(&self) -> Result<(), CheckoutError> {
-        let unread = |source: GitError| CheckoutError::Unreadable(source.into());
-        // Not stopped: a stop after the last pass only stops the filing, so its findings
-        // still need this check.
+    fn require_unchanged(&self, stage: Stage) -> Result<(), CheckoutError> {
+        let unread = |source: GitError| match source {
+            GitError::Interrupted { .. } => CheckoutError::Interrupted,
+            source => CheckoutError::Unreadable(source.into()),
+        };
+        // Git runs in its own process group, where the terminal's Ctrl-C doesn't reach it, so
+        // only the flag can stop it.
         let never = AtomicBool::new(false);
-        let head = Self::run(self.root(), &["rev-parse", "HEAD"], &never)
+        let stop = match stage {
+            Stage::First if self.interrupted.load(Ordering::SeqCst) => {
+                return Err(CheckoutError::Interrupted);
+            }
+            Stage::First => &*self.interrupted,
+            Stage::Last => &never,
+        };
+        let head = Self::run(self.root(), &["rev-parse", "HEAD"], stop)
             .and_then(Answer::line)
             .map_err(unread)?;
-        let status = self.status(&never).map_err(unread)?;
+        let status = self.status(stop).map_err(unread)?;
         if !head.eq_ignore_ascii_case(self.head.as_str()) || status != self.baseline {
             return Err(CheckoutError::Changed);
         }
@@ -1213,5 +1220,38 @@ mod tests {
         assert_eq!(lines[2], "x".repeat(7));
         let full = "x".repeat(RENDERED_WIDTH);
         assert_eq!(full.as_bytes().escaped(), full);
+    }
+
+    #[test]
+    fn a_stop_ends_only_the_check_after_the_first_pass() {
+        let folder = tempfile::tempdir().unwrap();
+        let git = |arguments: &[&str]| {
+            let output = Command::new("git")
+                .arg("-C")
+                .arg(folder.path())
+                .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(arguments)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        git(&["init", "-q"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "start"]);
+        let never = Arc::new(AtomicBool::new(false));
+        let mut detached = Detached {
+            repository: Worktree::discover_until(folder.path(), Arc::clone(&never)).unwrap(),
+            head: Oid::parse(git(&["rev-parse", "HEAD"]).trim()).unwrap(),
+            baseline: Vec::new(),
+            interrupted: Arc::new(AtomicBool::new(true)),
+        };
+        detached.baseline = detached.status(&never).unwrap();
+
+        assert!(matches!(
+            detached.require_unchanged(Stage::First),
+            Err(CheckoutError::Interrupted)
+        ));
+        assert!(detached.require_unchanged(Stage::Last).is_ok());
     }
 }

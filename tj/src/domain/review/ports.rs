@@ -1,4 +1,4 @@
-use std::{error::Error, time::Duration};
+use std::{error::Error, fmt, time::Duration};
 
 use thiserror::Error;
 
@@ -79,6 +79,9 @@ pub enum CheckoutError {
     /// Git could not say.
     #[error("could not check the checkout")]
     Unreadable(#[source] Cause),
+    /// The user pressed Ctrl-C during the check after the first pass, and it was stopped.
+    #[error("the review was interrupted")]
+    Interrupted,
 }
 
 /// What a failed client printed about its failure.
@@ -155,21 +158,43 @@ pub trait Passes {
     ) -> Result<Findings, PassError>;
 }
 
-/// The checkout the passes run in.
-pub trait Checkout {
-    /// Fail unless the checkout is still at the head, with nothing changed or added.
-    fn require_unchanged(&self) -> Result<(), CheckoutError>;
+/// The review's stage at which the checkout is checked: after its first pass or its last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Stage {
+    /// The built-in reviewer's: a stop may end the check, since the review ends anyway.
+    First,
+    /// The second pass: a stop then only stops the filing, so the findings still need the
+    /// whole check.
+    Last,
 }
 
-/// GitHub could not do what the review asked.
+/// The checkout the passes run in.
+pub trait Checkout {
+    /// Fail unless the checkout is still at the head, with nothing changed or added, when
+    /// checked at `stage`.
+    fn require_unchanged(&self, stage: Stage) -> Result<(), CheckoutError>;
+}
+
+/// GitHub could not do what the review asked, or didn't say whether it had.
 #[derive(Debug, Error)]
-#[error("GitHub could not {action}")]
 pub struct ForgeError {
     action: &'static str,
     #[source]
     source: Cause,
-    /// The report as it would have been posted, when GitHub never got it.
+    /// The report as it would have been posted, when GitHub didn't confirm posting it.
     unposted: Option<String>,
+    /// Whether GitHub may have posted that report all the same, as after a timeout.
+    maybe_posted: bool,
+}
+
+impl fmt::Display for ForgeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.maybe_posted {
+            write!(f, "GitHub didn't confirm that it could {}", self.action)
+        } else {
+            write!(f, "GitHub could not {}", self.action)
+        }
+    }
 }
 
 impl ForgeError {
@@ -179,6 +204,7 @@ impl ForgeError {
             action,
             source,
             unposted: None,
+            maybe_posted: false,
         }
     }
 
@@ -189,9 +215,23 @@ impl ForgeError {
         self
     }
 
-    /// The report GitHub never got, as it would have been posted.
+    /// The error, keeping `report`, which GitHub may have posted without saying so, for the
+    /// terminal.
+    #[must_use]
+    pub(crate) fn unconfirmed(mut self, report: String) -> Self {
+        self.unposted = Some(report);
+        self.maybe_posted = true;
+        self
+    }
+
+    /// The report GitHub didn't confirm posting, as it would have been posted.
     pub fn report(&self) -> Option<&str> {
         self.unposted.as_deref()
+    }
+
+    /// Whether GitHub may have posted [`Self::report`] all the same.
+    pub fn maybe_posted(&self) -> bool {
+        self.maybe_posted
     }
 }
 
@@ -203,7 +243,8 @@ pub trait Forge {
     /// Post the report as one comment, then set its status on the head, linked to the
     /// comment, so a verdict is never set without its findings: if either call fails,
     /// `pending` stays until [`Forge::abandon`] replaces it. Returns the comment's address. An
-    /// error for a comment that wasn't posted keeps its text, as [`ForgeError::report`].
+    /// error for a comment that wasn't posted, or that GitHub may have posted without saying
+    /// so, keeps its text, as [`ForgeError::report`]; [`ForgeError::maybe_posted`] says which.
     fn finish(&self, report: &Report<'_>) -> Result<String, ForgeError>;
 
     /// Set `error` on the head without a comment, saying `reason`, after a failure that

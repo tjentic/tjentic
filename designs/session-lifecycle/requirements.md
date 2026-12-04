@@ -118,7 +118,7 @@ Each part passes its table of [acceptance cases](cases.md), which include one fo
 
 The design's [open questions](design.md#8-open-questions) hold the detail and the recommendations.
 
-- [ ] **Declaring the session tables stable** (owner: Tommy, before 2i's store change). Whether `sessions`, `launches` and 2i's tables are declared stable from 2i, so later parts migrate forward and keep the records 2j decides from.
+- [ ] **Declaring the session tables stable** (owner: Tommy, before 2i's store change). Whether `sessions` and `launches` are declared stable from #330's baseline, 2i included, so 2i and every later part migrate forward, keeping the rows #330's launcher has written since the switch and the records 2j decides from. Recommended.
 - [ ] **`watch_pull_request` after step 2i** (owner: Tommy, decided when step 3 rebuilds TJ's tools). Whether the tool stays, and its closeout receipt retires.
 - [ ] **tmux and Windows Terminal tabs** (owner: Tommy). When to add them to the `terminal` adapter.
 - [ ] **What a launcher sees at logout and shutdown** (owner: Tommy, before 2i's launch endings merge). Whether quitting Kitty, a KDE logout or a shutdown would be recorded as a close.

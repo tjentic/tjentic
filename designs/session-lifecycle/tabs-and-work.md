@@ -60,7 +60,7 @@ Where TJ can't see all four facts:
 
 | Work | Meaning |
 | --- | --- |
-| Unknown | A conversation in a client's history that TJ's store doesn't hold, as every conversation from before [#330](https://github.com/tjentic/tjentic/issues/330)'s switch is, or a session TJ recorded before 2i's tables existed, such as one launched between the switch and 2i. `tj recover --search` finds it and `tj recover <session id>` reopens it, and neither bulk form of `tj recover` reopens it ([L10](design.md#4-decisions)). |
+| Unknown | A conversation in a client's history that TJ's store doesn't hold, as every conversation from before [#330](https://github.com/tjentic/tjentic/issues/330)'s switch is, or a session TJ recorded before 2i's tables existed, such as one launched between the switch and 2i, whose rows 2i keeps if `sessions` and `launches` are declared stable from #330's baseline, 2i included ([open question](design.md#8-open-questions)). `tj recover --search` finds it and `tj recover <session id>` reopens it, and neither bulk form of `tj recover` reopens it ([L10](design.md#4-decisions)). |
 | Untracked | Since step 2i, with no work of its own |
 | Unfinished | It has work of its own, and no outcome in [how TJ learns the work is finished](#2-how-tj-learns-the-work-is-finished) holds |
 | Finished | An outcome holds, recorded with when and its evidence |
@@ -179,9 +179,9 @@ Not used, because each is one signal that is wrong on its own:
 
 - **A merge or a judgement counts only while the worktree still matches it.** If the worktree gains changes, commits or a new pull request before TJ starts removing it, and no other session has been in it since the finish, a session finished as Merged or Judged is unfinished again. Where another session has been in it, the change is that session's, so the first stays finished and the gates keep what is new. Declared and Item closed stay, because nothing in the worktree decides them, until the session runs again.
 - **New work is measured against what the finish recorded,** with one subtraction everywhere: what is left, minus the session's `finish_items`, what its declaration listed or `--abandon` left. A look uses it to decide whether a Declared or Abandoned session has new work, and `tj finish` and releasing a hold use it for their checks, so work given up with `--abandon` neither reopens the session at the next look nor blocks releasing its hold. Each item is recorded so new work can be told from it:
-  - a change, by its path and content hash, so a recorded file whose content has changed since is new work;
+  - a change, by its checkout, path and content hash, so a recorded file whose content has changed since is new work, and the same path in another checkout is a different change;
   - a commit, by its ID;
-  - an open pull request, by its number;
+  - an open pull request, by its repository ID and number;
   - an unknown fact, by its kind and path, such as a moved worktree by the path TJ recorded;
   - a running subagent, by its ID.
 

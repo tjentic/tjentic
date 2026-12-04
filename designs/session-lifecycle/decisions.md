@@ -6,8 +6,13 @@
 
 ### In 30 seconds
 
-- Each section is one decision of the main page: the options considered, which was chosen and why, and what was given up.
-- Each outcome and its status live in the main page's decisions table; this page holds only the reasoning.
+- **Finished from facts ([L1](#1-l1-how-does-tj-learn-a-sessions-work-is-finished)):** a session's work finishes from TJ's commands, GitHub and the tracker, and a pull request is its own when TJ's tools recorded it or four sources agree.
+- **Tab and work apart ([L2](#2-l2-what-does-a-tab-record-and-what-does-tj-recover-reopen)):** a tab counts as closed only on positive evidence; `tj recover` reopens unfinished work, and `--open` tabs that stopped while open.
+- **Ending between turns ([L5](#5-l5-how-does-a-finished-session-end)):** a finished session ends after a minute of quiet, never while its tab is in front, and a turn you type holds it.
+- **One session, listing and search ([L13](#13-l13-tj-recovers-forms-for-one-session-listing-and-search)):** `tj recover <session id>` reopens one session, `--list` and `--search` open nothing, all over the sessions under the current folder.
+- **`tj finish` here ([L15](#15-l15-tj-finish-with-no-argument)):** with no argument it finishes the session it runs in, every form makes the checks, and only `--abandon`, outside every TJ session, gives work up.
+
+Each section below is one decision: the options, which was chosen and why, and what was given up. Each outcome and its status live in the main page's [decisions table](design.md#4-decisions).
 
 ---
 

@@ -104,7 +104,7 @@ def recover(
         listener_path(),
         folders.config(environment),
     )
-    watch.call("ensure")
+    watch.ensure()
     command = (codex if host is Host.CODEX else None) or host.command()
     return NATIVE[host].launch(command, args.resume, environment, watch=watch)
 
@@ -455,7 +455,12 @@ def main(
                 listener_path(),
                 config,
             )
-            watch.call("ensure")
+            if owner is None:
+                watch.ensure()
+            else:
+                # A watch waits for notices that only a runtime sends, so it can't go on
+                # without one.
+                watch.call("ensure", capture=True)
             if owner is not None:
                 watch.call(
                     "watch",

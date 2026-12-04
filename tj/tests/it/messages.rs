@@ -11,11 +11,11 @@ use tj_listener::{
         },
         session::Handle,
     },
-    sqlite::Store,
+    sqlite::{Store, worker::Worker},
 };
 use uuid::Uuid;
 
-use super::{NEXT, THREAD, sql};
+use super::{NEXT, THREAD, sql, tokio};
 
 fn session() -> Handle {
     Handle::parse(&format!("codex:{THREAD}")).unwrap()
@@ -38,10 +38,40 @@ fn message(n: u128, recipient: Handle, body: &str) -> Message {
     Message::new(id(n), recipient, Body::new(body.to_owned()).unwrap())
 }
 
+/// The store's thread, awaited from a synchronous test.
+struct Opened {
+    worker: Worker,
+    tokio: tokio::runtime::Runtime,
+}
+
+fn open(root: &Path) -> Opened {
+    Opened {
+        worker: Worker::spawn(Store::open(root, &Table).unwrap()).unwrap(),
+        tokio: tokio(),
+    }
+}
+
+impl Opened {
+    fn send(&self, message: &Message) -> Result<(), SendError> {
+        self.tokio.block_on(self.worker.send(message))
+    }
+
+    fn pending(&self, session: Handle) -> Result<Vec<Message>, PendingError> {
+        self.tokio.block_on(self.worker.pending(session))
+    }
+
+    fn record_receipt(
+        &self,
+        session: Handle,
+        id: TypedUuid<Message>,
+    ) -> Result<(), RecordReceiptError> {
+        self.tokio.block_on(self.worker.record_receipt(session, id))
+    }
+}
+
 /// The IDs and bodies of a session's pending messages, read through a new connection.
 fn pending(root: &Path, session: Handle) -> Vec<(TypedUuid<Message>, String)> {
-    Store::open(root, &Table)
-        .unwrap()
+    open(root)
         .pending(session)
         .unwrap()
         .iter()
@@ -68,7 +98,7 @@ fn receipts(root: &Path) -> i64 {
 fn a_session_is_given_each_message_until_its_receipt_and_never_after() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let mut store = Store::open(root, &Table).unwrap();
+    let store = open(root);
     let [other_host, other_thread] = neighbours();
     // Sent out of ID order, so the order returned is the order sent.
     store.send(&message(3, session(), "first")).unwrap();
@@ -110,7 +140,7 @@ fn a_session_is_given_each_message_until_its_receipt_and_never_after() {
 fn a_receipt_names_a_message_sent_to_that_session() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let mut store = Store::open(root, &Table).unwrap();
+    let store = open(root);
     let [other_host, other_thread] = neighbours();
     store.send(&message(1, other_host, "other host")).unwrap();
     store
@@ -133,11 +163,11 @@ fn a_receipt_names_a_message_sent_to_that_session() {
 fn a_message_sent_twice_is_stored_once_and_other_content_under_its_id_is_a_conflict() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let mut store = Store::open(root, &Table).unwrap();
+    let store = open(root);
     let [other_host, other_thread] = neighbours();
     let sent = message(1, session(), "Subagent finished.");
     store.send(&sent).unwrap();
-    Store::open(root, &Table).unwrap().send(&sent).unwrap();
+    open(root).send(&sent).unwrap();
     assert_eq!(messages(root), 1);
 
     for other in [
@@ -168,7 +198,7 @@ fn a_message_sent_twice_is_stored_once_and_other_content_under_its_id_is_a_confl
 fn the_store_holds_message_and_session_ids_only_as_tj_spells_them() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let mut store = Store::open(root, &Table).unwrap();
+    let store = open(root);
     store.send(&message(0xbad, session(), "first")).unwrap();
     let canonical = id(0xbad).to_string();
     for spelling in [
@@ -195,7 +225,7 @@ fn the_store_holds_message_and_session_ids_only_as_tj_spells_them() {
 fn a_damaged_message_is_an_error_naming_its_column_not_a_panic() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let mut store = Store::open(root, &Table).unwrap();
+    let store = open(root);
     store.send(&message(0xbad, session(), "first")).unwrap();
     sql_query("UPDATE messages SET id='zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz'")
         .execute(&mut sql(root))

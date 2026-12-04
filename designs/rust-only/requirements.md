@@ -11,6 +11,8 @@
 
 - TJ is two programs: Python starts every session, and Rust is a helper that can't. About a quarter of the Rust core was shaped around the Python it was meant to replace.
 - Tommy, 4 Dec 2026: TJ becomes Rust only now, in one switch, and nothing like this happens again.
+- Done when no Python remains, both clients start on exactly the pinned plugins, and every command works from both clients.
+- Out: the later core steps and new features, except review lanes by kind.
 
 ## 1. The problem
 
@@ -74,7 +76,10 @@ Tommy, who starts every session through `tj` and learns Rust from the core, and 
 
 ## 7. Blast radius and proposed level
 
-**Full:** a one-way door on Tommy's machine and the Python package, a change to the critical core's structure and store, and departures from the accepted core design.
+**Full,** from three of `design:levels`' factors:
+- **One-way door:** it replaces the installed `tj` on Tommy's machine and deletes the Python package.
+- **Vision floor:** it changes the critical Rust core's structure and a store schema installed builds depend on.
+- **Departs from an accepted design:** the core design's build order, shared store and step 8 migrations.
 
 ---
 

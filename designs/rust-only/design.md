@@ -12,7 +12,7 @@
 
 ### In 30 seconds
 
-- **One branch, twelve stages, one merge.** The branch `rust-only` deletes the Python in its first stage. Every later stage builds Rust on its own, as a pull request into the branch with its own review. `main` takes the whole branch once. `main` is frozen until then, so your installed `tj` doesn't change while it's built.
+- **One branch, fourteen stages, one merge.** The branch `rust-only` deletes the Python in its first stage. Every later stage builds Rust on its own, as a pull request into the branch with its own review. `main` takes the whole branch once. `main` is frozen until then, so your installed `tj` doesn't change while it's built.
 - **Rust has its own database and folders.** It never opens Python's. Your Python data stays where it is, untouched, for a rollback.
 - **Every command starts the same way.** `main` works out once which client and conversation is calling. The command then runs that client's side through core's `Driver` port. Every session loads exactly the pinned plugins, from TJ's own copies, or refuses to start and names the plugin.
 - **A review's lane comes from what the pull request changes.** The agent being reviewed can't choose it.
@@ -138,6 +138,8 @@ This is core step 2h, without the `reqwest` switch. It guarantees:
 
 - **The installers,** `install.sh` and `install.ps1`, leave one `tj` on `PATH`. It is built from the chosen source: `main` by default, or a checkout's path or a commit, as CI uses. They guarantee:
   - the build uses the source's pinned toolchain when rustup is there, or any `cargo` at or above `rust-version`, and installs rustup's minimal profile when there is none;
+  - the build uses `--locked`, so it gets exactly the dependencies CI tested;
+  - `tj --version` names the commit it was built from, so the switch and the update can check it;
   - the build and the C compiler's temporary files stay out of a small `/tmp`, under `<cache>/build/`, as self-update's D5 has them;
   - on Windows, missing MSVC build tools stop the install, with the command that installs them;
   - `$CARGO_HOME/bin` is on `PATH`, and any uv-installed Python `tj` is uninstalled once the new one is checked, wherever it sits on `PATH`.
@@ -277,14 +279,14 @@ Each stage is a pull request into `rust-only`. It updates the docs for what it s
 
 | Stage | Builds | Owns | After | Lane | Hours | Cases | State |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 0 | This design; the `rust-only` branch with its ruleset | `designs/`, `plans/` | — | — | — | — | Branch and ruleset made; design in review |
+| 0 | This design; the `rust-only` branch with its ruleset | `designs/`, `plans/` | — | — | — | — | Branch and ruleset made; design accepted, its pull request in review |
 | 1 | Layout and store: rename to `tj`, move to the root, delete the Python package, its tests and its packaging, `AGENTS.md`'s path for the critical core, CI with only the Rust gate, the store (2.8), and `delivery` folded into `message` | layout, `.github/`, `sqlite`, `migrations/`, `domain::message` | 0 | L3 | 5 | §5: 4. `scripts/` stays until stage 7 replaces it, and Python's native jobs leave CI; the branch's ruleset doesn't require them | Not started |
 | 2a | The native harness: `tests/native` and its CI jobs, under `main`'s native check names, which each later stage fills with its native cases | `tests/native`, `.github/` | 1 | L3 | 3 | The jobs run on Linux and Windows with the pinned clients | Not started |
-| 2b | Step 2g: process groups and the terminal's foreground, which both launchers use | `processes` | 1, [#306](https://github.com/tjentic/tjentic/issues/306) | L3 | 3 | Step 2g's cases; step 2h's "A killed session's rows" | Not started |
+| 2b | Step 2g: process groups and the terminal's foreground, which both launchers use | `processes` | 1, 2a, [#306](https://github.com/tjentic/tjentic/issues/306) | L3 | 3 | Step 2g's cases | Not started |
 | 3 | Command module and resolver (2.1, 2.2), and the removals (2.10) | `main.rs`, `cli`, `domain::client` | 1, #38 | L3 | 4 | §5: 7 | Not started |
 | 4 | Plugins at their pins (2.4), starting with the R4 spike | `revisions`, `marketplace`, `domain::plugin` | 1 | L3 | 5 | Step 2h's cases except "HTTP swap" and "A killed session's rows" | Not started |
-| 5a | `tj claude`, conventions in its instructions, `tj watch`, the monitor plugin, and the update check before it starts | `claude`, `domain::session` | 2a, 2b, 3, 4, 8 | L3 | 4 | §5: 1 and 5 for Claude; core step 8's "Standards discovery" | Not started |
-| 5b | `tj codex`, starting with [#97](https://github.com/tjentic/tjentic/issues/97)'s audit of the Python Codex launcher at `f2ac792`, each behaviour kept as a case or dropped with a reason, then question 4's spike; the trust question and hook trust; thread binding; `codex::wire`; the update check before it starts | `codex` | 2a, 2b, 3, 4, 8 | L3 | 5 | §5: 1 and 5 for Codex | Not started |
+| 5a | `tj claude`, conventions in its instructions, `tj watch`, the monitor plugin, and the update check before it starts | `claude`, `domain::session` | 2a, 2b, 3, 4, 5c, 8 | L3 | 4 | §5: 1 and 5 for Claude; core step 8's "Standards discovery"; step 2h's "A killed session's rows" | Not started |
+| 5b | `tj codex`, starting with [#97](https://github.com/tjentic/tjentic/issues/97)'s audit of the Python Codex launcher at `f2ac792`, each behaviour kept as a case or dropped with a reason, then question 4's spike; the trust question and hook trust; thread binding; `codex::wire`; the update check before it starts | `codex` | 2a, 2b, 3, 4, 5c, 8 | L3 | 5 | §5: 1 and 5 for Codex | Not started |
 | 5c | `tj mcp` | `mcp` | 1, 3 | L3 | 2 | The item-creation and wait tools' cases | Not started |
 | 6a | Handoff, `tj item status` and `tj recover`'s resume (2.5) | `terminal`, `domain::item` | 5a, 5b | L3 | 5 | §5: 2; the native session recovery case | Not started |
 | 6b | Notices (2.6), starting with the wake spike | `codex`'s deliver | 5a, 5b | L3 | 4 | §5: 6 | Not started |
@@ -293,7 +295,7 @@ Each stage is a pull request into `rust-only`. It updates the docs for what it s
 | 9 | Review lanes (2.9), with the settings file left as it is | `domain::lane`, `domain::review`, `project::review`, `cli/review.rs` | 3, 4, #38 | L3 | 3 | §5: 10 | Not started |
 | 10 | The switch, as one pull request into `main` from a branch built on `rust-only`: every TJ setting and each repository's `.tjentic/` files on the configuration convention, with `require-item.yml` reading them; docs, `AGENTS.md`, `VISION.md`'s descriptions of the core's path and the review keys, citing Tommy's 4 Dec 2026 decisions; the notes in core, the review gate and self-update; and your machine (§7) | everything left | all | L3 | 4 | §5: 8, 9; core step 8's "Without TJ"; §7's checks | Not started |
 
-Each stage also runs §5's case 9 for the commands it builds. Stage 10's settings change can't merge into `rust-only` first: every pull request into `rust-only` is reviewed by the installed Python `tj review`, which reads the old keys at its base. So a fix after stage 9 goes into stage 10's pull request, whose base, `main`, keeps the old keys until it merges. There is no separate store stage: the store joined stage 1, because removing Python's schema and building Rust's are one change. [dev-standards#38](https://github.com/tjentic/dev-standards/issues/38), the configuration convention, is written alongside stages 1, 2, 4 and 8. The longest chain is 1, 4, 5b, 6a, 10: about 24 hours end to end, plus any wait for #38 before stage 3. Up to four sessions run at once.
+Each stage also runs §5's case 9 for the commands it builds. Stage 10's settings change can't merge into `rust-only` first: every pull request into `rust-only` is reviewed by the installed Python `tj review`, which reads the old keys at its base. So a fix after stage 9 goes into stage 10's pull request, whose base, `main`, keeps the old keys until it merges. There is no separate store stage: the store joined stage 1, because removing Python's schema and building Rust's are one change. [dev-standards#38](https://github.com/tjentic/dev-standards/issues/38), the configuration convention, is written alongside stages 1, 2, 4 and 8. The longest chain is 1, 2a, 2b, 5b, 6a, 10: about 25 hours end to end, plus any wait for #38 before stage 3. Up to four sessions run at once.
 
 ---
 
@@ -310,7 +312,7 @@ Each stage also runs §5's case 9 for the commands it builds. Stage 10's setting
   6. The agent reopens your sessions with `tj recover`.
 - **Rollback,** while the Rust `tj` can still review:
   1. You close your sessions.
-  2. The agent reverts each repository's `.tjentic/` change, then the merge on `main`, through pull requests that the Rust `tj review` reviews, since it reads the `[review]` table at their base. If the Rust `tj review` is what broke, the reverts go to you as the gate's owner.
+  2. The agent reverts the other repositories' `.tjentic/` changes first, then this repository's merge, whose revert carries its own settings back, in the last pull request. The Rust `tj review` reviews each one, since every base still holds the `[review]` table when it is reviewed. If the Rust `tj review` is what broke, the reverts go to you as the gate's owner.
   3. The agent stops the Rust runtime and runs `cargo uninstall tj`.
   4. `uv tool install --force git+https://github.com/tjentic/tjentic.git@main`, which now holds the Python again, so `tj` follows `main` and keeps updating.
 
@@ -394,6 +396,7 @@ Each stage also runs §5's case 9 for the commands it builds. Stage 10's setting
 
 - 4 Dec 2026: review lanes by kind and the nested `[review]` table added, at Tommy's request.
 - 4 Dec 2026: Python leaves the branch first. `Driver` replaces `Screen`. Codex loading keeps Python's inline tables. The wake and the installer are designed, the store lists every table, and the stages are split.
+- 4 Dec 2026: the rollback reverts this repository last; step 2g waits for the harness; the launchers wait for `tj mcp`; installs are `--locked` and name their commit.
 - 4 Dec 2026: the native harness and step 2g get their own stages before the launchers, which call the update check; stage 10 is the pull request into `main`; the rollback reverts while the Rust `tj` can review; `design` is always selected; other marketplaces' plugins stay the vision's open question.
 - 4 Dec 2026: conventions have one route; `design` stays on in every session; an owner change moves its waits; stage 5a waits for #306 and takes the launch cases; the rollback installs the old `tj` before reverting.
 - 4 Dec 2026: §2 states routes and guarantees, and each stage designs its mechanism (Tommy, R15); #97's audit opens stage 5b; the rollback follows `main` again.

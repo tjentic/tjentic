@@ -634,7 +634,7 @@ impl Worktrees for Git {
                 inode: metadata.ino(),
             },
             #[cfg(not(unix))]
-            Err(error) => return Err(CheckoutError::File(git_dir.clone(), error)),
+            Err(error) => return Err(CheckoutError::File(git_dir.clone(), error.into())),
         };
         let branch = path.branch_by(until)?;
         let head = path

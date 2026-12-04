@@ -140,7 +140,10 @@ Blocking:
 
 - **An open pull request** of the session's.
 - **Unmerged commits:** each of its own and shared commits, made in a worktree under `.worktrees/`, that a local branch or a worktree's `HEAD` still reaches and that isn't merged. A commit is merged when it is in the fetched head of a merged pull request of this repository, whoever's it was, an ancestor of one, or in the freshly fetched default branch.
-- **Changes in a worktree under `.worktrees/`** it has been in: each change there, as the removal's [changes gate](removal.md#3-gates) counts them, while the worktree exists and no other session has been in it since, and a `HEAD` there that isn't merged in the same sense.
+- **Changes in a worktree under `.worktrees/`** made while it was there: each change, as the removal's [changes gate](removal.md#3-gates) counts them, that the snapshots below date to a time the session was in the worktree, while the worktree exists, and a `HEAD` there that isn't merged in the same sense.
+  - A change blocks every session that was in the worktree when it was made. Another session arriving later never removes it from an earlier session's blockers.
+  - A change made after a second session arrived is shared: it blocks both.
+  - A change TJ can't date blocks every session that was in the worktree since the snapshot before it.
 - **An unknown fact** TJ needs and can't read, such as a worktree moved with `git worktree move`, which TJ doesn't follow.
 - **A running subagent** of the session.
 
@@ -150,11 +153,11 @@ Listed:
   - **Each unpushed commit:** one that a local branch or the checkout's `HEAD` still reaches, that is neither merged, as above, nor reachable from a remote-tracking ref TJ just fetched, and that the `HEAD` log moved to while alone, in the same second as the commit's committer time.
   - **Each change** that appeared there while alone.
 
-How TJ dates a change in a checkout outside `.worktrees/`:
+How TJ dates a change, in a worktree under `.worktrees/` or a checkout outside it:
 
 - **Snapshots.** TJ records each change, by path and the hash of its content, when any launch there opens, before its client starts, when one binds or ends, at every look, and before the runtime exits.
 - **Dating.** Between two consecutive snapshots the same sessions were there throughout, so each change is dated to the pair that first saw it.
-- **Undated.** A change first seen by a snapshot that also finds a launch there gone with no ending, or by the first snapshot after the runtime was down, isn't counted, because TJ can't tell when it appeared.
+- **Undated.** A change first seen by a snapshot that also finds a launch there gone with no ending, or by the first snapshot after the runtime was down, can't be dated. Outside `.worktrees/` it isn't counted; under `.worktrees/` it blocks, as above.
 - **Not the session's.** Commits on a remote, and changes not dated to a time alone, are yours or another session's, and are listed as such, not counted.
 
 | Rule | Why |
@@ -232,7 +235,7 @@ From [step 2i](../core.md#step-2i-finished-work). The background runtime does th
 
 | When | What the runtime does | Why |
 | --- | --- | --- |
-| While it runs | For each repository with a reason to look, one GraphQL request through `gh`. A repository has one while it has an unfinished session, a running session of any outcome, a Merged or Judged session's worktree not yet removed, a pending tracker transition, a pending removal or a worktree to sweep. It asks for the pull requests of every watched branch, one alias per branch, with branch names passed as variables, for each recorded pull request by number, and for the state of every linked issue. A watched branch is one the `HEAD` log shows checked out in a worktree under `.worktrees/` that an unfinished or running session is or was in, the branch of a Merged or Judged session's worktree not yet removed, or the branch of any worktree due for a sweep, including hand-made ones and those in the old sibling folders, so their merges are seen too. Before it asks, it reads each such worktree's branch, head and new `HEAD` log entries, two quick Git reads, and records its starter and any commits that are a session's own. It uses the wait loop's existing cadence: every 15 seconds, backing off to 2 minutes while nothing changes. | One request per repository, not per session. At the fastest cadence that is 240 requests an hour per repository, against GitHub's GraphQL limit of 5,000 points an hour. |
+| While it runs | For each repository with a reason to look, one GraphQL request through `gh`. A repository has one while it has an unfinished session, a running session of any outcome, a Merged or Judged session's worktree not yet removed, a pending tracker transition, a pending removal or a worktree to sweep. It asks for the pull requests of every watched branch, one alias per branch, with branch names passed as variables, for each recorded pull request by number, and for the state of every linked issue. A watched branch is one the `HEAD` log shows checked out in a worktree under `.worktrees/` that an unfinished or running session is or was in; for an unfinished session, each branch in its `session_branches` and the branch of each of its `session_commits`, so a worktree removed by hand doesn't hide them; the branch of a Merged or Judged session's worktree not yet removed, or the branch of any worktree due for a sweep, including hand-made ones and those in the old sibling folders, so their merges are seen too. Before it asks, it reads each such worktree's branch, head and new `HEAD` log entries, two quick Git reads, and records its starter and any commits that are a session's own. It uses the wait loop's existing cadence: every 15 seconds, backing off to 2 minutes while nothing changes. | One request per repository, not per session. At the fastest cadence that is 240 requests an hour per repository, against GitHub's GraphQL limit of 5,000 points an hour. |
 | When it starts | The same, at once | Catches merges made while no TJ ran |
 | Before `tj recover` chooses or lists | The same, for every repository in scope, each with its own 10-second limit | A session whose pull request merged overnight isn't reopened only to close again |
 | Before it exits idle | The same, once more | A tab closed last is cleaned up before the runtime leaves |
@@ -258,7 +261,7 @@ From [step 3b](../core.md#step-3b-ending-finished-sessions-and-tjs-worktree-tool
 | 6 | The terminal closes the tab, because its program exited. TJ never searches for a tab or closes one itself. Tabs TJ opens don't use Kitty's `--hold`, which would leave a shell there. From step 2k, when a launch in a tab `tj recover` opened exits before it is [confirmed](recovery.md#1-tj-recover), whether its client failed to spawn or exited after it started, TJ's launcher keeps the tab open itself, showing the error until you press a key; from step 3b a handoff recipient does the same. TJ marks such a launch with a hidden `--pause-on-error` option on its command line rather than an environment variable, so nothing the agent runs in the tab inherits it. | Finding a tab by its title is what failed in TJ Agents: clients rewrite titles. A session you started from your own shell leaves you at that shell, whose folder then keeps the worktree until you leave it. |
 | 7 | The runtime sees the launch end, checks that every group it recorded is gone, and only then [removes the worktree](removal.md) | Removal starts only once the session has let go |
 
-2i records each finished session's outcome, what recorded it (a merge, an item closed, `tj finish`, the `finish` tool, an abandonment with what was left, or, from 3c, a judgement), its pull request or item, and its last message, read from its transcript through the history adapter. [#318](https://github.com/tjentic/tjentic/issues/318)'s `tj status` shows them, as [its design](https://github.com/tjentic/tjentic/blob/8b5aafb99f75e507fd5feb65ab8a99490a48184b/designs/tj-status/design.md) says. `tj recover <session id>` resumes any of them ([`tj recover`](recovery.md#1-tj-recover)).
+2i records each finished session's outcome, what recorded it (a merge, an item closed, `tj finish`, the `finish` tool, an abandonment with what was left, or, from 3c, a judgement), its pull request or item, and its last message, read from its transcript through the history adapter. [#318](https://github.com/tjentic/tjentic/issues/318)'s `tj status` shows them, as [its design](https://github.com/tjentic/tjentic/blob/e8a96f05c6e819f98944119394d12b9f0e2f88ec/designs/tj-status/design.md) says. `tj recover <session id>` resumes any of them ([`tj recover`](recovery.md#1-tj-recover)).
 
 `tj finish` ([L15](design.md#4-decisions)):
 

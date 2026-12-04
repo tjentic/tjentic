@@ -16,7 +16,7 @@ use tj_listener::{
     domain::session::{
         Handle, Recovery, Session,
         ports::Recreation,
-        service::{Outcome, Patience, Reopener, Report},
+        service::{Outcome, Patience, Reopener, Report, Skip},
     },
     escape::StrExt as _,
     history::{Conversation, Query},
@@ -203,6 +203,18 @@ impl Outcome {
 /// What `tj recover --open` prints in all.
 #[ext(ReportExt)]
 impl Report {
+    /// How many sessions were not opened, of how many the command tried. A session with nothing
+    /// to resume is not a failure to open it, but one whose host could not be asked is.
+    fn counts(&self) -> (usize, usize) {
+        let unreadable = self
+            .skipped
+            .iter()
+            .filter(|skipped| matches!(skipped.why, Skip::Unreadable(_)))
+            .count();
+        let failed = self.outcomes.iter().filter(|o| o.result.is_err()).count() + unreadable;
+        (failed, self.outcomes.len() + unreadable)
+    }
+
     /// What to print, and how many sessions were not opened.
     fn lines(&self) -> (Vec<String>, usize) {
         let mut lines: Vec<String> = self.outcomes.iter().flat_map(OutcomeExt::lines).collect();
@@ -213,7 +225,15 @@ impl Report {
                 running.folder.display()
             ));
         }
-        if self.outcomes.is_empty() {
+        for skipped in &self.skipped {
+            lines.push(format!(
+                "Not opened     {}  {}  {}",
+                skipped.session,
+                skipped.folder.display(),
+                skipped.why.to_string_full()
+            ));
+        }
+        if self.outcomes.is_empty() && self.skipped.is_empty() {
             lines.push("No session of this repository stopped while open.".to_owned());
         }
         for other in &self.elsewhere {
@@ -228,13 +248,19 @@ impl Report {
                 other.repository.display()
             ));
         }
-        let failed = self.outcomes.iter().filter(|o| o.result.is_err()).count();
+        let (failed, _) = self.counts();
         (lines, failed)
     }
 }
 
 /// `tj recover --open`: reopen the repository's sessions whose tab stopped while open.
-fn reopen(state: &Path, launcher: &str, wait: Duration, directory: &Path) -> Result<()> {
+fn reopen(
+    state: &Path,
+    profiles: &Profiles,
+    launcher: &str,
+    wait: Duration,
+    directory: &Path,
+) -> Result<()> {
     let repository = match Repository::discover(directory) {
         Ok(repository) => repository,
         Err(DiscoverError::Outside(_)) => bail!(
@@ -249,20 +275,15 @@ fn reopen(state: &Path, launcher: &str, wait: Duration, directory: &Path) -> Res
         timeout: wait,
         poll: POLL,
     };
-    let report = Reopener::new(&mut store, &repository, &kitty, &Table, &System).reopen(
-        Recovery::Open,
-        launcher,
-        patience,
-    )?;
+    let mut hosts = profiles.hosts()?;
+    let report = Reopener::new(&mut store, &repository, &kitty, &Table, &System, &mut hosts)
+        .reopen(Recovery::Open, launcher, patience)?;
     let (lines, failed) = report.lines();
     for line in lines {
         println!("{}", line.for_terminal());
     }
     if failed > 0 {
-        bail!(
-            "{failed} of {} sessions were not opened",
-            report.outcomes.len()
-        );
+        bail!("{failed} of {} sessions were not opened", report.counts().1);
     }
     Ok(())
 }
@@ -275,6 +296,7 @@ pub(crate) fn run(state: &Path, args: &Recover, directory: &Path) -> Result<()> 
             .expect("clap requires --launcher with --open");
         return reopen(
             state,
+            &args.profiles,
             launcher,
             Duration::from_secs(args.start_timeout),
             directory,

@@ -20,7 +20,7 @@ use super::{
     slug::{self, Slug},
     tracker::Reference,
 };
-use ending::{Ending, Stop, Tab};
+use ending::{Cause, Ending, Stop, Tab};
 use ports::{ProcessTableError, Processes};
 
 /// A native conversation: `host:uuid`, where the host assigned the UUID.
@@ -570,6 +570,34 @@ impl Launch {
         self.client_started_at
     }
 
+    /// Whether the launch's client counts as started: the launcher marked it so, or the launch is
+    /// from before TJ recorded that, being unended then or ended under a name TJ did not record.
+    /// A launch whose client exited within moments of starting was never marked, and does not
+    /// count.
+    pub fn did_start(&self) -> bool {
+        self.client_started_at.is_some()
+            || self.cutover
+            || matches!(
+                self.state,
+                LaunchState::Ended {
+                    ending: Ending::Unrecorded(_),
+                    ..
+                }
+            )
+    }
+
+    /// Whether the launch ended before its client started, as `tj recover --resume` ends one
+    /// that fails to start.
+    pub fn never_started(&self) -> bool {
+        matches!(
+            self.state,
+            LaunchState::Ended {
+                ending: Ending::Recorded(Cause::NotStarted),
+                ..
+            }
+        )
+    }
+
     /// Whether the launch was still unended when TJ began recording endings, so its old launcher
     /// ends it.
     pub fn is_cutover(&self) -> bool {
@@ -1037,7 +1065,7 @@ impl Session {
 mod tests {
     use super::*;
     use chrono::TimeZone;
-    use ending::{Cause, Closer};
+    use ending::Closer;
     use newtype_uuid::GenericUuid;
     use std::collections::HashMap;
 

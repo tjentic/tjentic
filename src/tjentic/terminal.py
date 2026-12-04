@@ -4,6 +4,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+import readchar
+
 from tjentic.errors import TjenticError
 
 
@@ -61,21 +63,5 @@ def wait_for_key() -> None:
     """
     if not sys.stdin.isatty():
         return
-    if sys.platform == "win32":
-        import msvcrt
-
-        print("Press any key to close this tab.", file=sys.stderr, flush=True)
-        msvcrt.getwch()
-    else:
-        import termios
-        import tty
-
-        descriptor = sys.stdin.fileno()
-        saved = termios.tcgetattr(descriptor)
-        try:
-            # Take single keys before saying so: setting the mode discards typed input.
-            tty.setcbreak(descriptor)
-            print("Press any key to close this tab.", file=sys.stderr, flush=True)
-            sys.stdin.read(1)
-        finally:
-            termios.tcsetattr(descriptor, termios.TCSADRAIN, saved)
+    print("Press any key to close this tab.", file=sys.stderr, flush=True)
+    readchar.readkey()

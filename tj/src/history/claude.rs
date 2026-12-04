@@ -151,6 +151,8 @@ struct Transcript {
     ai_title: Option<String>,
     first_prompt: Option<String>,
     matched: bool,
+    /// The user and assistant turns of the conversation itself, not its subagents.
+    turns: usize,
 }
 
 impl Transcript {
@@ -197,6 +199,7 @@ impl Transcript {
         let Some(content) = entry.message.and_then(|m| m.content) else {
             return;
         };
+        self.turns += 1;
         let said = content.text();
         if role == Some("user") && self.first_prompt.is_none() {
             let prompt = said.trim();
@@ -293,8 +296,8 @@ impl Profile {
         Ok(found)
     }
 
-    /// The saved conversation with this exact id.
-    pub fn find(&self, id: Uuid) -> Result<Option<Conversation>, ReadError> {
+    /// The transcript of this exact conversation, if the profile has one.
+    fn transcript(&self, id: Uuid) -> Result<Option<PathBuf>, ReadError> {
         let mut matching = self
             .transcripts()?
             .into_iter()
@@ -305,7 +308,31 @@ impl Profile {
         if matching.next().is_some() {
             return Err(ReadError::Ambiguous(id));
         }
-        Self::conversation(id, &path, None)
+        Ok(Some(path))
+    }
+
+    /// The saved conversation with this exact id.
+    pub fn find(&self, id: Uuid) -> Result<Option<Conversation>, ReadError> {
+        match self.transcript(id)? {
+            Some(path) => Self::conversation(id, &path, None),
+            None => Ok(None),
+        }
+    }
+
+    /// Whether the profile has a transcript of this conversation with a turn in it. A session
+    /// whose terminal stopped before its first prompt has none, and cannot be resumed.
+    pub fn has_turns(&self, id: Uuid) -> Result<bool, ReadError> {
+        let Some(path) = self.transcript(id)? else {
+            return Ok(false);
+        };
+        match Transcript::read(&path, id, None) {
+            Ok(transcript) => Ok(transcript.turns > 0),
+            // Claude can remove a transcript between listing and reading it.
+            Err(ReadError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// The PID of a running Claude process that has this conversation open, if any.

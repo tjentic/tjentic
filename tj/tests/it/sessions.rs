@@ -136,8 +136,30 @@ impl Bench {
         fs::write(path, format!("{record}\n")).unwrap();
     }
 
+    /// A transcript with a record of the session and no turn in it.
+    pub(crate) fn transcript_without_turns(&self, id: &str, cwd: &Path) {
+        let path = self.path(&format!("claude/projects/fixture/{id}.jsonl"));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let record = json!({"type": "queue-operation", "sessionId": id, "cwd": cwd});
+        fs::write(path, format!("{record}\n")).unwrap();
+    }
+
     pub(crate) fn thread(&self, id: &str, cwd: &Path, name: &str, updated: i64) -> Value {
-        let thread = json!({"id": id, "cwd": cwd, "name": name, "updatedAt": updated});
+        self.thread_with_rollout(id, cwd, name, updated, None)
+    }
+
+    /// A Codex thread as the app server lists it, with the rollout file it names.
+    pub(crate) fn thread_with_rollout(
+        &self,
+        id: &str,
+        cwd: &Path,
+        name: &str,
+        updated: i64,
+        rollout: Option<&Path>,
+    ) -> Value {
+        let thread = json!({
+            "id": id, "cwd": cwd, "name": name, "updatedAt": updated, "path": rollout,
+        });
         fs::write(
             self.path(&format!("find-{id}.json")),
             json!({"data": [thread]}).to_string(),

@@ -1,7 +1,6 @@
 """A managed terminal's lease on its native session, held in TJ's session store."""
 
 import json
-import logging
 import os
 import select
 import signal
@@ -22,8 +21,6 @@ import psutil
 from tjentic.errors import TjenticError
 from tjentic.hosts.host import Host
 from tjentic.watch.native import Watch
-
-_log = logging.getLogger(__name__)
 
 # How long a hung-up launch waits to see whether its terminal process runs on, as it
 # does when only its tab closed. A terminal that quits, as at a logout, is gone well
@@ -266,9 +263,10 @@ class Lease:
             self.watch.call(
                 "sessions", "started", "--launch-id", self.launch, capture=True
             )
-        except (OSError, TjenticError) as error:
-            # The session runs; only `tj recover` cannot confirm it did.
-            _log.warning("Could not record that %s started: %s", self.launch, error)
+        except (OSError, TjenticError):
+            # Nothing is said: the client owns the screen. The session runs on, and `tj
+            # recover --open` finds it not started, which is all the record would add.
+            return
 
     def ending(
         self, signals: _Signals, terminal: _Terminal | None, *, settle: float

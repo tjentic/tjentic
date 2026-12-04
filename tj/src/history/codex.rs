@@ -159,6 +159,9 @@ struct Thread {
     name: Option<String>,
     #[serde_as(as = "DefaultOnError")]
     preview: Option<String>,
+    /// The thread's rollout file.
+    #[serde_as(as = "DefaultOnError")]
+    path: Option<PathBuf>,
 }
 
 impl TryFrom<Member<Thread>> for Conversation {
@@ -371,8 +374,8 @@ impl AppServer {
         }
     }
 
-    /// The saved thread with this exact id, if Codex has it.
-    pub fn find(&mut self, id: Uuid) -> Result<Option<Conversation>, ServerError> {
+    /// The listing's thread with this exact id, if Codex has it.
+    fn listed(&mut self, id: Uuid) -> Result<Option<Member<Thread>>, ServerError> {
         let page: Page<Thread> = self.request(
             "thread/list",
             &json!({
@@ -388,16 +391,34 @@ impl AppServer {
         let mut threads = page.data.into_iter();
         match (threads.next(), threads.next()) {
             (None, _) => Ok(None),
-            (Some(thread), None) => {
-                let found = Conversation::try_from(thread)?;
-                if found.handle().native_id() == id {
-                    Ok(Some(found))
-                } else {
-                    Err(ServerError::Invalid("thread for the requested id"))
-                }
-            }
+            (Some(thread), None) => Ok(Some(thread)),
             (Some(_), Some(_)) => Err(ServerError::Invalid("unique thread")),
         }
+    }
+
+    /// The saved thread with this exact id, if Codex has it.
+    pub fn find(&mut self, id: Uuid) -> Result<Option<Conversation>, ServerError> {
+        let Some(thread) = self.listed(id)? else {
+            return Ok(None);
+        };
+        let found = Conversation::try_from(thread)?;
+        if found.handle().native_id() == id {
+            Ok(Some(found))
+        } else {
+            Err(ServerError::Invalid("thread for the requested id"))
+        }
+    }
+
+    /// Whether Codex lists the thread with this exact id and its rollout file is there.
+    pub fn has_rollout(&mut self, id: Uuid) -> Result<bool, ServerError> {
+        Ok(match self.listed(id)? {
+            Some(Member::Value(Thread {
+                id: Some(found),
+                path: Some(path),
+                ..
+            })) => found == id.to_string() && path.is_absolute() && path.is_file(),
+            _ => false,
+        })
     }
 }
 

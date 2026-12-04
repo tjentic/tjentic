@@ -154,6 +154,18 @@ pub enum RecreateError {
     Ambiguous(String),
 }
 
+/// A host's saved conversations could not be read.
+#[derive(Debug, Error)]
+#[error("cannot read the host's saved conversations")]
+pub struct ConversationError(#[source] pub Cause);
+
+/// The conversations the hosts still hold, which a session can only be resumed from.
+pub trait Conversations {
+    /// Whether the host still has the session's conversation, with at least one turn in it: the
+    /// transcript for Claude, and the rollout of the recorded thread for Codex.
+    fn is_resumable(&mut self, session: Handle) -> Result<bool, ConversationError>;
+}
+
 /// The repository whose sessions are reopened, as Git sees its worktrees.
 pub trait Worktrees {
     /// Whether `folder` belongs to this repository, by its registered worktrees.
@@ -187,6 +199,9 @@ pub enum TabError {
         /// The window `KITTY_WINDOW_ID` names.
         window: u32,
     },
+    /// Kitty could not be reached, or did not list its windows.
+    #[error("cannot reach Kitty")]
+    Unreachable(#[source] Cause),
     /// The terminal refused or failed to open the tab.
     #[error("Kitty could not open the tab")]
     Launch(#[source] Cause),

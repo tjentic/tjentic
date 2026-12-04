@@ -11,6 +11,7 @@ use crate::{
     domain::session::ports::{
         Checkout, Folder, Identity, InspectError, RecreateError, Recreation, Worktrees,
     },
+    workspace::PathExt as _,
     workspace::{self, Workspace},
 };
 
@@ -96,6 +97,8 @@ impl Repository {
             .file_name()
             .and_then(|name| name.to_str())
             .and_then(|name| name.strip_suffix(".worktrees"))
+            // `.worktrees` itself leaves no name, and is the folder under the checkout.
+            .filter(|name| !name.is_empty())
         else {
             return false;
         };
@@ -152,6 +155,12 @@ impl Repository {
         }
     }
 
+    /// `path` with the symlinks in its existing part resolved, so a folder that is gone can be
+    /// compared with the registration Git kept for it.
+    fn resolved(path: &Path) -> PathBuf {
+        path.resolve().unwrap_or_else(|| path.to_path_buf())
+    }
+
     fn failed(folder: &Path, source: GitError) -> RecreateError {
         RecreateError::Git {
             folder: folder.to_path_buf(),
@@ -170,29 +179,7 @@ impl Repository {
             .map(|(primary, _)| primary.as_path())
             .into_iter()
             .chain([self.checkout.root()])
-            .any(|checkout| resolved(&checkout.join(".worktrees")) == parent)
-    }
-}
-
-/// `path` with the symlinks in its existing part resolved, so that a folder that is gone can be
-/// compared with the registration Git kept for it.
-fn resolved(path: &Path) -> PathBuf {
-    let mut missing = Vec::new();
-    let mut here = path;
-    loop {
-        if let Ok(real) = here.canonicalize() {
-            return missing
-                .iter()
-                .rev()
-                .fold(real, |found, part| found.join(part));
-        }
-        match (here.parent(), here.file_name()) {
-            (Some(parent), Some(name)) => {
-                missing.push(name);
-                here = parent;
-            }
-            _ => return path.to_path_buf(),
-        }
+            .any(|checkout| Self::resolved(&checkout.join(".worktrees")) == parent)
     }
 }
 
@@ -236,8 +223,8 @@ impl Worktrees for Repository {
     fn recreate(&self, folder: &Path, branch: &str) -> Result<Recreation, RecreateError> {
         let git = |error| Self::failed(folder, error);
         let registered = self.registered().map_err(git)?;
-        let here = resolved(folder);
-        let registered_here = registered.iter().any(|(at, _)| resolved(at) == here);
+        let here = Self::resolved(folder);
+        let registered_here = registered.iter().any(|(at, _)| Self::resolved(at) == here);
         if !registered_here && !self.is_placed(&registered, &here) {
             return Err(RecreateError::NotItsOwn(folder.to_path_buf()));
         }
@@ -245,7 +232,7 @@ impl Worktrees for Repository {
         // locked: it may return, and a second checkout of the branch would leave the two stale.
         let held = registered
             .iter()
-            .find(|(at, held)| held.as_deref() == Some(branch) && resolved(at) != here);
+            .find(|(at, held)| held.as_deref() == Some(branch) && Self::resolved(at) != here);
         if let Some((at, _)) = held {
             return Err(RecreateError::CheckedOut {
                 branch: branch.to_owned(),
@@ -465,7 +452,7 @@ mod tests {
             let other = primary.join(".worktrees/other");
             let error = repository.recreate(&other, "topic").unwrap_err();
             assert!(
-                matches!(&error, RecreateError::CheckedOut { at, .. } if resolved(at) == resolved(&held)),
+                matches!(&error, RecreateError::CheckedOut { at, .. } if Repository::resolved(at) == Repository::resolved(&held)),
                 "locked: {lock}: {error}"
             );
             assert!(!other.exists(), "locked: {lock}");

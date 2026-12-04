@@ -197,6 +197,9 @@ impl Rig {
         let profiles = self.bench.profiles();
         open.extend(profiles.iter().map(String::as_str));
         self.bench.ok(&open);
+        // The launcher marks the client started once it has run on for a few seconds.
+        self.bench
+            .ok(&["sessions", "started", "--launch-id", &launch_id]);
         match launch {
             Launch::Ended(reason) => {
                 self.bench.ok(&[
@@ -212,6 +215,44 @@ impl Rig {
             Launch::Running => {}
         }
         id
+    }
+
+    /// Another launch of `session`, as a resume makes, left as `ended` says. The client is marked
+    /// started unless `started` says otherwise. `n` tells launches apart.
+    fn relaunch(&mut self, session: &str, n: u32, started: bool, ended: &str) {
+        let launch = format!("019a0000-0000-7000-8000-{:012}", 5000 + n);
+        let wrapper = self.bench.process().to_string();
+        let profiles = self.bench.profiles();
+        let mut open = vec![
+            "sessions",
+            "open",
+            "--launch-id",
+            &launch,
+            "--host",
+            "claude",
+            "--wrapper-pid",
+            &wrapper,
+            "--session",
+            session,
+        ];
+        open.extend(profiles.iter().map(String::as_str));
+        self.bench.ok(&open);
+        if started {
+            self.bench
+                .ok(&["sessions", "started", "--launch-id", &launch]);
+        }
+        self.bench
+            .ok(&["sessions", "end", "--launch-id", &launch, "--reason", ended]);
+    }
+
+    /// Remove what Claude saved of `session`, as when its terminal stopped before the first
+    /// prompt, or Claude has cleaned up its transcripts.
+    fn forget(&self, session: &str) {
+        fs::remove_file(
+            self.bench
+                .path(&format!("claude/projects/fixture/{session}.jsonl")),
+        )
+        .unwrap();
     }
 
     /// A new worktree `.worktrees/<name>`, and a session recorded in it as `session` records one.
@@ -298,6 +339,7 @@ impl Rig {
             .env("FAKE_KITTEN_WINDOWS", lists)
             .env("FAKE_KITTEN_BIND", "1")
             .env("FAKE_KITTEN_START", "1")
+            .env("TJ_FIXTURE_DIR", bench.root.path())
             .env("FAKE_TJ_LISTENER", env!("CARGO_BIN_EXE_tj-listener"))
             .env("FAKE_TJ_STATE", bench.state())
             .env("FAKE_CLAUDE_PROFILE", bench.path("claude"));
@@ -501,10 +543,14 @@ fn a_reopened_tab_forwards_the_scratch_state_it_was_opened_with() {
         );
     }
     assert!(forwarded.iter().any(|entry| entry.starts_with("PATH=")));
-    // Variables the recovering TJ doesn't have are not made up.
+    // Variables the recovering TJ doesn't have are not made up, and are removed from the tab's
+    // environment, so a value in Kitty's own never stands in for them: a bare name does that.
     for unset in ["LOCALAPPDATA", "APPDATA", "XDG_CONFIG_HOME"] {
+        assert!(forwarded.contains(unset), "{forwarded:?}");
         assert!(
-            !forwarded.iter().any(|entry| entry.starts_with(unset)),
+            !forwarded
+                .iter()
+                .any(|entry| entry.starts_with(&format!("{unset}="))),
             "{forwarded:?}"
         );
     }
@@ -834,37 +880,157 @@ fn two_sessions_recorded_in_one_worktree_both_reopen_there() {
 }
 
 #[test]
-fn a_session_whose_last_launch_never_started_is_decided_by_the_one_before() {
+fn a_session_whose_last_attempt_never_started_its_client_is_listed_and_not_opened_again() {
     let mut rig = Rig::new();
     let folder = rig.worktree("topic");
     let session = rig.session(&folder, Launch::Ended("hangup"), None);
-    // A reopened tab whose client never started ends `not-started`: the hangup still decides.
-    let wrapper = rig.bench.process().to_string();
-    let profiles = rig.bench.profiles();
-    let mut open = vec![
-        "sessions",
-        "open",
-        "--launch-id",
-        "019a0000-0000-7000-8000-000000009999",
-        "--host",
-        "claude",
-        "--wrapper-pid",
-        &wrapper,
-        "--session",
-        &session,
-    ];
-    open.extend(profiles.iter().map(String::as_str));
-    rig.bench.ok(&open);
-    rig.bench.ok(&[
-        "sessions",
-        "end",
-        "--launch-id",
-        "019a0000-0000-7000-8000-000000009999",
-        "--reason",
-        "not-started",
-    ]);
+    // The resume that followed failed before its client started, as `tj recover --resume` ends
+    // one: it is not tried again, whatever stopped the session before.
+    rig.relaunch(&session, 1, false, "not-started");
+    let printed = succeeded(&rig.recover());
+    assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
+    assert!(
+        printed.contains(&format!("Not opened     claude:{session}")),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("nothing to resume: its last attempt ended before its client started"),
+        "{printed}"
+    );
+    assert_eq!(rig.calls().len(), 0, "no Kitty is needed to list it");
+}
+
+#[test]
+fn a_session_whose_host_holds_no_conversation_to_resume_is_listed_and_not_opened() {
+    let mut rig = Rig::new();
+    let (_, resumable) = rig.in_worktree("resumable", Launch::Ended("hangup"), None);
+    // A `tj claude` that stopped before its first prompt has bound a session and has no
+    // transcript, and Claude may remove a transcript later.
+    let (_, before_the_prompt) = rig.in_worktree("early", Launch::Ended("hangup"), None);
+    rig.forget(&before_the_prompt);
+    let (empty_in, no_turns) = rig.in_worktree("empty", Launch::Lost, None);
+    rig.bench.transcript_without_turns(&no_turns, &empty_in);
+    let printed = succeeded(&rig.recover());
+    assert_eq!(rig.opened(), set(&[&resumable]), "{printed}");
+    for session in [&before_the_prompt, &no_turns] {
+        assert!(
+            printed.contains(&format!("Not opened     claude:{session}")),
+            "{printed}"
+        );
+    }
+    assert_eq!(
+        printed
+            .matches("nothing to resume: the host holds no conversation with a turn in it")
+            .count(),
+        2,
+        "{printed}"
+    );
+    // Nothing failed to open, so the command succeeded, and the next run says the same.
+    let again = succeeded(&rig.recover());
+    assert!(again.contains("nothing to resume"), "{again}");
+}
+
+#[test]
+fn a_codex_session_is_resumable_while_its_thread_and_rollout_are_there() {
+    const THREAD: &str = "019b0000-0000-7000-8000-000000000001";
+    let mut cases = Vec::new();
+    for (name, listed, rollout) in [
+        ("both", true, true),
+        ("no rollout file", true, false),
+        ("not listed", false, true),
+    ] {
+        let mut rig = Rig::new();
+        let folder = rig.worktree("codex");
+        let file = rig.bench.path("rollout.jsonl");
+        fs::write(&file, "{}\n").unwrap();
+        rig.bench
+            .thread_with_rollout(THREAD, &folder, "Work", 1_800_000_000, Some(&file));
+        let (wrapper, profiles) = (rig.bench.process().to_string(), rig.bench.profiles());
+        let mut open = vec![
+            "sessions",
+            "open",
+            "--launch-id",
+            "019b0000-0000-7000-8000-000000009001",
+            "--host",
+            "codex",
+            "--wrapper-pid",
+            &wrapper,
+            "--session",
+            THREAD,
+        ];
+        open.extend(profiles.iter().map(String::as_str));
+        rig.bench.ok(&open);
+        let launch = ["--launch-id", "019b0000-0000-7000-8000-000000009001"];
+        rig.bench
+            .ok(&[&["sessions", "started"], &launch[..]].concat());
+        rig.bench
+            .ok(&[&["sessions", "end", "--reason", "hangup"], &launch[..]].concat());
+        if !listed {
+            fs::remove_file(rig.bench.path(&format!("find-{THREAD}.json"))).unwrap();
+        }
+        if !rollout {
+            fs::remove_file(&file).unwrap();
+        }
+        // The tab opens, and no launcher records the session: only whether a tab opened matters.
+        let output = rig.recover_in(&rig.repo, r#"{"id":7}"#, &[("FAKE_KITTEN_BIND", "")]);
+        cases.push((name, rig.tabs().len(), stdout(&output)));
+    }
+    assert_eq!(cases[0].1, 1, "{}", cases[0].2);
+    for (name, tabs, printed) in &cases[1..] {
+        assert_eq!(*tabs, 0, "{name}: {printed}");
+        assert!(printed.contains("nothing to resume"), "{name}: {printed}");
+    }
+}
+
+#[test]
+fn a_session_with_nothing_to_open_needs_no_kitty() {
+    let mut rig = Rig::new();
+    let (_, early) = rig.in_worktree("early", Launch::Ended("hangup"), None);
+    rig.forget(&early);
+    let output = rig.recover_in(&rig.repo, r#"{"id":3}"#, &[("KITTY_LISTEN_ON", "")]);
+    let printed = succeeded(&output);
+    assert!(printed.contains("nothing to resume"), "{printed}");
+}
+
+#[test]
+fn the_recorded_branch_is_the_last_started_launchs_and_never_an_older_ones() {
+    // Launched on `topic`, then on a detached `HEAD`: no branch is recorded, and the folder
+    // opens as it is.
+    let mut rig = Rig::new();
+    let folder = rig.worktree("topic");
+    let detached = rig.session(&folder, Launch::Ended("hangup"), None);
+    git(&folder, &["switch", "--quiet", "--detach"]);
+    rig.relaunch(&detached, 1, true, "hangup");
+    let printed = succeeded(&rig.recover());
+    assert_eq!(rig.opened(), set(&[&detached]), "{printed}");
+    assert!(printed.contains("no branch was recorded"), "{printed}");
+    // A launch whose client never started does not decide either: the one before it does.
+    let mut rig = Rig::new();
+    let folder = rig.worktree("topic");
+    let session = rig.session(&folder, Launch::Ended("hangup"), None);
+    git(&folder, &["switch", "--quiet", "-c", "other"]);
+    rig.relaunch(&session, 1, false, "crashed");
+    git(&folder, &["switch", "--quiet", "topic"]);
     let printed = succeeded(&rig.recover());
     assert_eq!(rig.opened(), set(&[&session]), "{printed}");
+    assert!(!printed.contains("no branch was recorded"), "{printed}");
+}
+
+#[test]
+fn an_independent_repository_cloned_under_worktrees_is_its_own_and_is_named() {
+    let mut rig = Rig::new();
+    let clone = init(&rig.repo.join(".worktrees/independent"));
+    rig.session(&clone, Launch::Ended("hangup"), None);
+    let printed = succeeded(&rig.recover());
+    assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
+    assert!(
+        printed.contains(&format!(
+            "1 session in {} would also reopen",
+            clone.display()
+        )),
+        "{printed}"
+    );
+    assert!(!printed.contains("Not opened"), "{printed}");
 }
 
 #[test]

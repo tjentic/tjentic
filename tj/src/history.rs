@@ -1,14 +1,74 @@
-use std::path::{Path, PathBuf};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 use chrono::{DateTime, Utc};
 use thiserror::Error;
 
-use crate::domain::session::Handle;
+use crate::domain::{
+    owner::Host,
+    session::{
+        Handle,
+        ports::{ConversationError, Conversations},
+    },
+};
 
 /// Claude Code transcripts and its live-session records.
 pub mod claude;
 /// Codex threads through the local app server.
 pub mod codex;
+
+/// The conversations Claude's profile and Codex's app server still hold. Codex's server is
+/// started when a Codex session is first asked about.
+pub struct Hosts {
+    claude: claude::Profile,
+    codex: Option<Vec<OsString>>,
+    server: Option<codex::AppServer>,
+}
+
+impl Hosts {
+    /// Read Claude's profile, and ask Codex through `codex`, its command, when there is one.
+    pub fn new(claude: claude::Profile, codex: Option<Vec<OsString>>) -> Self {
+        Self {
+            claude,
+            codex,
+            server: None,
+        }
+    }
+
+    /// The running app server, started on first use.
+    fn server(&mut self) -> Result<&mut codex::AppServer, ConversationError> {
+        if self.server.is_none() {
+            let command = self
+                .codex
+                .as_deref()
+                .ok_or_else(|| ConversationError("Codex was not given a command to ask".into()))?;
+            let server = codex::AppServer::start(command, env!("CARGO_PKG_VERSION"))
+                .map_err(|e| ConversationError(Box::new(e)))?;
+            self.server = Some(server);
+        }
+        self.server
+            .as_mut()
+            .ok_or_else(|| ConversationError("Codex's server is not running".into()))
+    }
+}
+
+impl Conversations for Hosts {
+    fn is_resumable(&mut self, session: Handle) -> Result<bool, ConversationError> {
+        let id = session.native_id();
+        match session.host() {
+            Host::Claude => self
+                .claude
+                .has_turns(id)
+                .map_err(|e| ConversationError(Box::new(e))),
+            Host::Codex => self
+                .server()?
+                .has_rollout(id)
+                .map_err(|e| ConversationError(Box::new(e))),
+        }
+    }
+}
 
 /// A saved native conversation and where it ran.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

@@ -17,7 +17,7 @@ use tj_listener::{
         session::{Handle, Launch, Placement, Role, Terminal, Title, Wrapper, ending::Ending},
         tracker::Reference,
     },
-    history::{Conversation, claude, codex::AppServer},
+    history::{Conversation, Hosts, claude, codex::AppServer},
     processes::Table,
     sqlite::Store,
     worktree::{Worktree, checked_out_branch},
@@ -40,14 +40,26 @@ impl Profiles {
         claude::Profile::new(self.claude_profile.clone())
     }
 
-    pub(crate) fn codex(&self) -> Result<Option<AppServer>> {
+    /// The Codex command, if one was given.
+    fn codex_command(&self) -> Result<Option<Vec<OsString>>> {
         let Some(command) = &self.codex else {
             return Ok(None);
         };
         let command: Vec<String> =
             serde_json::from_str(command).context("--codex must be a JSON array of strings")?;
-        let command: Vec<OsString> = command.into_iter().map(OsString::from).collect();
+        Ok(Some(command.into_iter().map(OsString::from).collect()))
+    }
+
+    pub(crate) fn codex(&self) -> Result<Option<AppServer>> {
+        let Some(command) = self.codex_command()? else {
+            return Ok(None);
+        };
         Ok(Some(AppServer::start(&command, env!("CARGO_PKG_VERSION"))?))
+    }
+
+    /// What the hosts hold, which Codex's server is asked only when a Codex session is.
+    pub(crate) fn hosts(&self) -> Result<Hosts> {
+        Ok(Hosts::new(self.claude(), self.codex_command()?))
     }
 
     /// The saved conversation for an exact handle.

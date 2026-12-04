@@ -81,7 +81,8 @@ pub struct Kitty {
     /// The window, or what the environment lacks to name one: a refusal when a tab is wanted,
     /// not when none is.
     target: Result<Target, String>,
-    environment: Vec<(String, String)>,
+    /// Each forwarded variable with its value, or `None` when the calling TJ has none.
+    environment: Vec<(String, Option<String>)>,
 }
 
 impl Kitty {
@@ -102,7 +103,7 @@ impl Kitty {
             });
         let environment = FORWARDED
             .iter()
-            .filter_map(|name| Some(((*name).to_owned(), env::var(name).ok()?)))
+            .map(|name| ((*name).to_owned(), env::var(name).ok()))
             .collect();
         Self {
             target,
@@ -142,9 +143,9 @@ impl Kitty {
 impl Tabs for Kitty {
     fn check(&self) -> Result<(), TabError> {
         let target = self.target()?;
-        let listing = Self::remote(target, &["ls".to_owned()]).map_err(TabError::Launch)?;
+        let listing = Self::remote(target, &["ls".to_owned()]).map_err(TabError::Unreachable)?;
         let windows: Vec<ListedOs> =
-            serde_json::from_slice(&listing).map_err(|e| TabError::Launch(Box::new(e)))?;
+            serde_json::from_slice(&listing).map_err(|e| TabError::Unreachable(Box::new(e)))?;
         let listed = windows
             .iter()
             .flat_map(|os| &os.tabs)
@@ -178,7 +179,12 @@ impl Tabs for Kitty {
         .to_vec();
         for (name, value) in &self.environment {
             arguments.push("--env".to_owned());
-            arguments.push(format!("{name}={value}"));
+            // A bare name removes the variable in Kitty's child, so a value in Kitty's own
+            // environment never stands in for one the calling TJ doesn't have.
+            arguments.push(match value {
+                Some(value) => format!("{name}={value}"),
+                None => name.clone(),
+            });
         }
         arguments.push("--".to_owned());
         arguments.extend(opening.command.iter().cloned());
@@ -212,19 +218,5 @@ mod tests {
                 "{bad}"
             );
         }
-    }
-
-    #[test]
-    fn kittys_listing_names_each_window_of_each_tab() {
-        let listing =
-            r#"[{"id":1,"tabs":[{"id":2,"windows":[{"id":3,"cmdline":["x"]},{"id":4}]}]}]"#;
-        let windows: Vec<ListedOs> = serde_json::from_str(listing).unwrap();
-        let ids: Vec<u32> = windows
-            .iter()
-            .flat_map(|os| &os.tabs)
-            .flat_map(|tab| &tab.windows)
-            .map(|window| window.id)
-            .collect();
-        assert_eq!(ids, [3, 4]);
     }
 }

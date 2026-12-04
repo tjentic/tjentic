@@ -40,7 +40,7 @@ fn git(directory: &Path, args: &[&str]) -> Result<Option<Vec<u8>>, io::Error> {
 
 /// Paths placed in a project.
 #[ext(PathExt)]
-impl Path {
+pub(crate) impl Path {
     /// This path with symlinks resolved in its longest existing prefix, keeping a vanished
     /// remainder as written.
     fn resolve(&self) -> Option<PathBuf> {

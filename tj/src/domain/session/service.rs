@@ -11,8 +11,9 @@ use thiserror::Error;
 use super::{
     Handle, Launch, LaunchState, Recovery, Session, Stop, Tab,
     ports::{
-        Checkout, Checkouts, Clock, Folder, InspectError, Opening, ProcessTableError, Processes,
-        RecordError, Records, RecreateError, Recreation, TabError, Tabs, Worktrees,
+        Checkout, Checkouts, Clock, ConversationError, Conversations, Folder, InspectError,
+        Opening, ProcessTableError, Processes, RecordError, Records, RecreateError, Recreation,
+        TabError, Tabs, Worktrees,
     },
 };
 
@@ -104,6 +105,35 @@ pub enum NotOpened {
     /// The tab opened and the session was not picked up.
     #[error("it was not picked up: {0}")]
     NotPickedUp(Saw),
+    /// The tab opened, and TJ could not read whether the session was picked up.
+    #[error("its tab opened, but TJ cannot read whether it was picked up")]
+    Unknown(#[source] RecordError),
+}
+
+/// Why a session of the repository is neither opened nor counted as failed.
+#[derive(Debug, Error)]
+pub enum Skip {
+    /// The host no longer holds a conversation with a turn in it, as when its terminal stopped
+    /// before the first prompt, or the host removed the transcript.
+    #[error("nothing to resume: the host holds no conversation with a turn in it")]
+    NoConversation,
+    /// Its last attempt to resume it ended before the client started.
+    #[error("nothing to resume: its last attempt ended before its client started")]
+    AttemptFailed,
+    /// Whether the host holds its conversation could not be read.
+    #[error("cannot tell whether the host still has its conversation")]
+    Unreadable(#[source] ConversationError),
+}
+
+/// A session of the repository that was left as it is, and why.
+#[derive(Debug)]
+pub struct Skipped {
+    /// The session.
+    pub session: Handle,
+    /// The folder it ran in.
+    pub folder: PathBuf,
+    /// Why it was not opened.
+    pub why: Skip,
 }
 
 /// A branch that differs from the one a session's worktree held.
@@ -166,6 +196,8 @@ pub struct Report {
     pub outcomes: Vec<Outcome>,
     /// The repository's sessions the form would have reopened, but which run already.
     pub running: Vec<Running>,
+    /// The repository's sessions it left as they are, with nothing to resume.
+    pub skipped: Vec<Skipped>,
     /// The other repositories with sessions to reopen.
     pub elsewhere: Vec<Elsewhere>,
 }
@@ -196,13 +228,18 @@ impl Candidate {
             .is_some_and(|name| name == ".worktrees")
     }
 
-    /// The branch its last launch recorded when it bound.
+    /// The branch the last launch whose client started recorded when it bound. When that launch
+    /// recorded none, as on a detached `HEAD`, the session has no recorded branch: an older
+    /// launch's is not its own, and neither is that of a launch that never started.
     fn recorded_branch(&self) -> Option<&str> {
-        self.launches.iter().find_map(Launch::branch)
+        self.launches
+            .iter()
+            .find(|launch| launch.did_start())
+            .and_then(Launch::branch)
     }
 
     /// The branches the session had in its worktree: those TJ saw it check out, newest first, and
-    /// then the one its last launch recorded.
+    /// then the one its last started launch recorded.
     fn branches(&self) -> Vec<String> {
         let mut branches = self.seen.clone();
         branches.extend(self.recorded_branch().map(str::to_owned));
@@ -243,6 +280,8 @@ struct Chosen {
     candidates: Vec<Candidate>,
     /// Its sessions that would be reopened, but run already.
     running: Vec<Running>,
+    /// Its sessions that cannot be reopened.
+    skipped: Vec<Skipped>,
     /// Other repositories' sessions, which are only named.
     elsewhere: Vec<Elsewhere>,
 }
@@ -257,23 +296,28 @@ struct Waiting {
 }
 
 /// Reopens the sessions a form of `tj recover` chooses, each in a tab of the terminal's window.
-pub struct Reopener<'a, R, W, T, P, C> {
+pub struct Reopener<'a, R, W, T, P, C, H> {
     records: &'a mut R,
     worktrees: &'a W,
     tabs: &'a T,
     processes: &'a P,
     clock: &'a C,
+    hosts: &'a mut H,
 }
 
-impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock> Reopener<'a, R, W, T, P, C> {
+impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversations>
+    Reopener<'a, R, W, T, P, C, H>
+{
     /// Reopen from what `records` holds, checking folders with `worktrees`, opening tabs with
-    /// `tabs`, telling what still runs with `processes` and waiting by `clock`.
+    /// `tabs`, telling what still runs with `processes`, waiting by `clock` and asking `hosts`
+    /// whether a conversation is still there to resume.
     pub fn new(
         records: &'a mut R,
         worktrees: &'a W,
         tabs: &'a T,
         processes: &'a P,
         clock: &'a C,
+        hosts: &'a mut H,
     ) -> Self {
         Self {
             records,
@@ -281,6 +325,7 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock> Reopener<'a,
             tabs,
             processes,
             clock,
+            hosts,
         }
     }
 
@@ -297,12 +342,14 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock> Reopener<'a,
         let Chosen {
             candidates,
             running,
+            skipped,
             elsewhere,
         } = self.choose(form)?;
         if candidates.is_empty() {
             return Ok(Report {
                 outcomes: Vec::new(),
                 running,
+                skipped,
                 elsewhere,
             });
         }
@@ -332,10 +379,11 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock> Reopener<'a,
                 result,
             });
         }
-        self.await_starts(&mut outcomes, waiting, patience)?;
+        self.await_starts(&mut outcomes, waiting, patience);
         Ok(Report {
             outcomes,
             running,
+            skipped,
             elsewhere,
         })
     }
@@ -345,6 +393,7 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock> Reopener<'a,
     fn choose(&mut self, form: Recovery) -> Result<Chosen, ReopenError> {
         let mut candidates = Vec::new();
         let mut running = Vec::new();
+        let mut skipped = Vec::new();
         let mut elsewhere: BTreeMap<PathBuf, usize> = BTreeMap::new();
         for session in self.records.sessions()? {
             if !form.admits(&session) {
@@ -370,6 +419,14 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock> Reopener<'a,
                 stop,
             };
             if here {
+                if let Some(why) = self.nothing_to_resume(&candidate) {
+                    skipped.push(Skipped {
+                        session: candidate.session.id(),
+                        folder: candidate.session.cwd().to_path_buf(),
+                        why,
+                    });
+                    continue;
+                }
                 candidate.seen = self
                     .records
                     .branches(candidate.session.id(), candidate.root())?;
@@ -388,8 +445,27 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock> Reopener<'a,
         Ok(Chosen {
             candidates,
             running,
+            skipped,
             elsewhere,
         })
+    }
+
+    /// Why the session cannot be resumed, when it cannot: its last attempt to resume it ended
+    /// before its client started, which a tab would only repeat, or its host holds no
+    /// conversation to resume.
+    fn nothing_to_resume(&mut self, candidate: &Candidate) -> Option<Skip> {
+        if candidate
+            .launches
+            .first()
+            .is_some_and(Launch::never_started)
+        {
+            return Some(Skip::AttemptFailed);
+        }
+        match self.hosts.is_resumable(candidate.session.id()) {
+            Ok(true) => None,
+            Ok(false) => Some(Skip::NoConversation),
+            Err(error) => Some(Skip::Unreadable(error)),
+        }
     }
 
     /// Check the session's worktree, and recreate it when it is gone, so it can be opened, and
@@ -508,12 +584,19 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock> Reopener<'a,
         outcomes: &mut [Outcome],
         mut waiting: Vec<Waiting>,
         patience: Patience,
-    ) -> Result<(), ReopenError> {
+    ) {
         let deadline = self.clock.now() + patience.timeout;
         loop {
             let mut pending = Vec::new();
             for mut tab in waiting {
-                let launches = self.records.launches(tab.session)?;
+                let launches = match self.records.launches(tab.session) {
+                    Ok(launches) => launches,
+                    Err(error) => {
+                        // What the others did is still worth reporting.
+                        outcomes[tab.outcome].result = Err(NotOpened::Unknown(error));
+                        continue;
+                    }
+                };
                 match launches.first() {
                     Some(launch) if Some(launch.id()) != tab.replaces => {
                         if launch.client_started_at().is_some() {
@@ -532,7 +615,7 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock> Reopener<'a,
             }
             waiting = pending;
             if waiting.is_empty() {
-                return Ok(());
+                return;
             }
             if self.clock.now() >= deadline {
                 for tab in waiting {
@@ -543,7 +626,7 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock> Reopener<'a,
                     };
                     outcomes[tab.outcome].result = Err(NotOpened::NotPickedUp(saw));
                 }
-                return Ok(());
+                return;
             }
             self.clock.sleep(patience.poll);
         }

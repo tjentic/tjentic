@@ -92,7 +92,11 @@ def lanes_file(parent: Path) -> Path:
     """
     current = parent / "tjentic" / "lanes.toml"
     previous = parent / "tjterm" / "lanes.toml"
-    if not current.exists() and (previous.is_file() or broken_link(previous)):
+    if (
+        broken_link(current) is None
+        and not current.exists()
+        and (previous.is_file() or broken_link(previous))
+    ):
         return previous
     return current
 

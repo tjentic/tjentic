@@ -172,6 +172,16 @@ def test_lanes_file_points_at_a_broken_preview_link_only_when_needed(
     assert lanes_file(tmp_path) == current
 
 
+def test_lanes_file_keeps_a_broken_current_link_over_the_preview(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "tjentic").symlink_to(tmp_path / "moved")
+    preview = tmp_path / "tjterm" / "lanes.toml"
+    preview.parent.mkdir()
+    preview.write_text("", encoding="utf-8")
+    assert lanes_file(tmp_path) == tmp_path / "tjentic" / "lanes.toml"
+
+
 def test_select_records_nothing_until_the_launch_does(
     db: sqlite3.Connection, config: Path, tmp_path: Path
 ) -> None:

@@ -2,11 +2,13 @@ import asyncio
 import json
 import logging
 import re
+import signal
 import subprocess
 import sys
+import threading
 import time
-from collections.abc import AsyncIterator, Mapping, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -539,7 +541,7 @@ async def terminal(
             args.append(str(identity))
         selection = await asyncio.to_thread(launch_options, directory, environment)
         looking: asyncio.Task[None] | None = None
-        with held.catch_signals() as signalled:
+        with _signal_event(held) as signalled:
             with held.terminal(
                 [*command, *interactive_options(watch, directory), *selection, *args],
                 Host.CODEX.child_environment(environment),
@@ -565,6 +567,40 @@ async def terminal(
             held.signals.leave()
     assert result is not None
     return result if result >= 0 else 128 - result
+
+
+@contextmanager
+def _signal_event(held: Lease) -> Iterator[asyncio.Event]:
+    """Take a hangup or terminate signal as an event, not as an exit.
+
+    Otherwise the first one raises `SystemExit` wherever this process is running, which
+    can cut off a bind that was about to record the session. Here the running event
+    loop only remembers it and sets the event, and the caller exits with
+    `held.signals.leave()` once it has finished what it was doing. Windows's loop takes
+    no signal handlers, so there a signal still exits at once.
+    """
+    arrived = asyncio.Event()
+    if (
+        sys.platform != "win32"
+        and threading.current_thread() is threading.main_thread()
+    ):
+        loop = asyncio.get_running_loop()
+        numbers = (signal.SIGHUP, signal.SIGTERM)
+
+        def note(number: int) -> None:
+            held.signals.received.append(number)
+            arrived.set()
+
+        for number in numbers:
+            loop.add_signal_handler(number, note, number)
+        try:
+            yield arrived
+        finally:
+            for number in numbers:
+                loop.remove_signal_handler(number)
+                signal.signal(number, held.signals.handle)
+    else:
+        yield arrived
 
 
 async def _exit_or_signal(

@@ -1,6 +1,5 @@
 """A managed terminal's lease on its native session, held in TJ's session store."""
 
-import asyncio
 import json
 import os
 import select
@@ -215,20 +214,6 @@ class Lease:
     signals: _Signals = field(default_factory=_Signals)
 
     @contextmanager
-    def catch_signals(self) -> Iterator[asyncio.Event]:
-        """Take a hangup or terminate signal as an event, not as an exit.
-
-        Otherwise the first one raises `SystemExit` wherever this process is running,
-        which can cut off a bind that was about to record the session. Here it only
-        sets the event, and the caller exits with `signals.leave()` once it has
-        finished what it was doing. Run this inside the event loop. Windows's loop
-        takes no signal handlers, so there a signal still exits at once.
-        """
-        arrived = asyncio.Event()
-        with _loop_signals(self.signals, arrived):
-            yield arrived
-
-    @contextmanager
     def terminal(
         self, command: Sequence[str], environment: Mapping[str, str]
     ) -> Iterator[subprocess.Popen[bytes]]:
@@ -285,34 +270,6 @@ class Lease:
 
 
 type _Handler = Callable[[int, FrameType | None], object] | int | signal.Handlers | None
-
-
-@contextmanager
-def _loop_signals(signals: _Signals, arrived: asyncio.Event) -> Iterator[None]:
-    """Hand the hangup and terminate signals to the running event loop, which remembers
-    them in `signals` and sets `arrived`, then return them to `signals.handle`.
-    """
-    if (
-        sys.platform != "win32"
-        and threading.current_thread() is threading.main_thread()
-    ):
-        loop = asyncio.get_running_loop()
-        numbers = (signal.SIGHUP, signal.SIGTERM)
-
-        def note(number: int) -> None:
-            signals.received.append(number)
-            arrived.set()
-
-        for number in numbers:
-            loop.add_signal_handler(number, note, number)
-        try:
-            yield
-        finally:
-            for number in numbers:
-                loop.remove_signal_handler(number)
-                signal.signal(number, signals.handle)
-    else:
-        yield
 
 
 @contextmanager

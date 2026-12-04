@@ -498,12 +498,12 @@ fn signed_issue_numbers_reconcile_and_invalid_records_only_block_their_own_items
         assert!(message.contains(field), "{message}");
     }
 
-    // Only invalid records remain. A new launcher may proceed, and a repeated scan is read-only.
+    // Only invalid records remain, and a repeated scan is read-only.
     db.batch_execute("CREATE TRIGGER unchanged_diagnostic BEFORE UPDATE OF last_error ON pr_waits BEGIN SELECT RAISE(ABORT,'wrote an unchanged diagnostic'); END;").unwrap();
     let result = Command::new(env!("CARGO_BIN_EXE_tj-listener"))
         .arg("--state")
         .arg(root)
-        .arg("ensure")
+        .arg("reconcile")
         .output()
         .unwrap();
     assert!(

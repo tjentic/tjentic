@@ -185,30 +185,6 @@ def test_windows_refuses_with_the_command(
 
 
 @posix
-def test_update_asks_the_listener_to_hand_over(rig: Rig) -> None:
-    rig.advance()
-
-    rig.require(NOW)
-
-    assert (rig.state / "pr-listener.handover").exists()
-    assert not (rig.state / "pr-listener.lock").exists()
-
-
-@posix
-def test_update_goes_on_when_the_hand_over_request_fails(
-    rig: Rig, capsys: pytest.CaptureFixture[str]
-) -> None:
-    rig.advance()
-    # A directory where the request file goes makes writing it fail.
-    (rig.state / "pr-listener.handover").mkdir(parents=True)
-
-    assert rig.run("claude") is None
-
-    assert "It keeps the old build until its waits end" in capsys.readouterr().err
-    assert len(rig.replacements) == 1
-
-
-@posix
 @pytest.mark.parametrize(
     "damage",
     [

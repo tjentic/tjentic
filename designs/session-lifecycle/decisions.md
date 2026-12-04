@@ -93,7 +93,7 @@ An investigation, or a question answered with no code, has no merge to wait for.
 | Only you, or the item closing | Every such session waits for `tj finish` or its item. Simple, but sessions pile up in `tj recover` and you do it by hand. |
 | Inactivity | A session idle for some hours finishes. Rejected for the reason in L1. |
 
-Whether the work is done is a judgement only the agent or you can make, so a tool the agent may call is not a deterministic step left to an agent. TJ checks the deterministic part.
+Whether the work is done is a judgement only the agent or you can make, so a tool the agent may call is not a deterministic step left to an agent. TJ checks the deterministic part. [L14](#14-l14-a-judged-finish-when-no-fact-decides) later added a judged fallback, after the agent's `finish` tool, for a session with no pull request and no item.
 
 ---
 
@@ -206,3 +206,47 @@ Whenever TJ shows how to reopen a session, it prints the session's ID. The forms
 | **The current folder and below, with each covered repository's worktrees wherever they are (chosen)** | One command from `~` after a shutdown; a project's folder narrows it without an option. The lock, forge look and restore stay per repository. |
 | The current repository, as L2 chose | One run per repository after a shutdown, each naming the others: the hand step the outcome removes |
 | Every project from anywhere, narrowed by `--project <path>` | Briefly decided on 4 Dec 2026 and replaced the same day: the folder you run it in already says which projects you mean |
+
+---
+
+## 14. L14: A judged finish when no fact decides
+
+**Decided by Tommy, 4 Dec 2026**, relayed by the coordinating session. Built in step [3c](../core.md#step-3c-a-judged-finish-when-no-fact-decides) for Codex, and in step 7 for Claude.
+
+A session with no pull request and no item, which nobody has declared finished, has no fact that can finish it: an investigation the agent forgot to `finish`, or a question you asked and had answered. Until now it stayed unfinished until you ran `tj finish`.
+
+| Rule | What it means |
+| --- | --- |
+| When | The session has no pull request and no item, nothing is [left](tabs-and-work.md#2-how-tj-learns-the-work-is-finished), and no outcome holds. A session with an open pull request or any unmerged work is never judged. |
+| What TJ does | When the session goes idle, after a turn ends and no subagent runs, TJ runs a short headless review of its last turns and its state, through a client run TJ starts and controls with its own driver, never a hook. The review asks one question: is the work done? It answers against a "finished" convention: a selected plugin's, found as [step 2c](../core.md#step-2c-conventions) finds conventions, or else TJ's own minimal default, because standards are optional. TJ chooses the run's model and effort through a lane, as for any delegation. |
+| Yes | TJ records the outcome Judged, with the review's one-line reason, and ends the session as for any other outcome ([ending a finished session](tabs-and-work.md#4-ending-a-finished-session)): after its turn and a quiet minute, never while its tab is in front, and the worktree goes only through the [gates](removal.md#3-gates). |
+| No, unclear, or the run failed | Nothing is recorded, and the session stays open and unfinished. TJ judges it again only after a later turn ends. |
+| Seen and undone | `tj status` shows it as "judged finished", with the reason. `tj recover <session id>` reopens it and withdraws the Judged outcome, and TJ doesn't judge it again until a turn you type in it ends. |
+| Facts win | A judgement never overrides a fact. TJ consults, in order: the facts (Merged, Item closed), then the agent's `finish` tool, then the judged fallback, then you, with `tj finish`. Work that a later look finds, such as a new commit, makes a judged session unfinished again, as it does after any outcome. |
+
+| Option | What it means |
+| --- | --- |
+| **A judged fallback after the facts and the agent (chosen)** | Sessions with no fact to finish them stop piling up in `tj recover`, and a wrong call costs one `tj recover <session id>` |
+| Only the agent's `finish` tool, or you | [L4](#4-l4-a-session-that-never-opens-a-pull-request)'s choice. Deterministic, but an agent that forgets leaves the session for you to finish by hand. |
+| Inactivity | Rejected in [L1](#1-l1-how-does-tj-learn-a-sessions-work-is-finished): idle time isn't evidence that work is done |
+
+Given up: each idle turn of a session the fallback applies to costs one short headless run. A review can call unfinished work done; the facts it may not override, the gates and `tj recover <session id>` bound what that costs.
+
+---
+
+## 15. L15: `tj finish` with no argument
+
+**Decided by Tommy, 4 Dec 2026**, relayed by the coordinating session. Built in step [2i](../core.md#step-2i-finished-work), in [#285](https://github.com/tjentic/tjentic/pull/285), which ships `tj finish`.
+
+`tj finish`, run with no session in a session's own tab, as `! tj finish` in either client, finishes the session it runs in. `tj finish <session id>` still finishes another. Outside a TJ session, `tj finish` with no ID refuses and says why: no TJ launch is running among its parent processes, so it needs a session ID.
+
+**How it knows its session.** Each launch already records its launcher's process ID and start time, the wrapper that `tj recover` checks to tell a running launch from a lost one. `tj-listener finish` walks its own parent processes, nearest first, through the process table it already reads, and takes the nearest one that is a running launch's launcher, matched by process ID and start time as that check matches it. A command you run with `!` is a child of the client, and the client a child of its launcher, so the walk finds the session whose tab you typed in. A launch not yet bound to its conversation, such as a new Codex launch before its first look found the thread, is refused with that reason. The start time stops a reused process ID from matching an old launch.
+
+| Option | What it means |
+| --- | --- |
+| **The launcher in the process ancestry (chosen)** | Uses what every launch records already, and needs nothing injected into the agent's environment |
+| An environment variable naming the session | TJ Agents' injected environment, which TJentic doesn't carry over; anything the agent runs would inherit it, subagents included |
+| The current folder | Two sessions in one worktree, or several in your checkout, couldn't be told apart |
+| Kitty's `tj_session` tab variable | Only tabs `tj recover` opens carry it, and only on Kitty |
+
+Given up: a command started outside the launcher's process tree, such as one a separate terminal runs in the same folder, can't name its session that way and needs the ID.

@@ -84,13 +84,14 @@ Given up: a session started in a worktree and then abandoned stays unfinished un
 
 ## 2. How TJ learns the work is finished
 
-From [step 2i](../core.md#step-2i-finished-work). Every outcome comes from a source that records it as a fact: TJ's own commands and tools, GitHub, the tracker and Git. One judgement is left: which pull requests carry a session's work when no TJ tool recorded them. TJ makes it only when several independent facts agree.
+From [step 2i](../core.md#step-2i-finished-work). Every outcome comes from a source that records it as a fact: TJ's own commands and tools, GitHub, the tracker and Git. One judgement is left: which pull requests carry a session's work when no TJ tool recorded them. TJ makes it only when several independent facts agree. From step 3c, a second judgement is the last automatic resort: a short review TJ runs, for a session no fact can finish ("Judged" below, [L14](../session-lifecycle.md#4-decisions)). It never overrides a fact.
 
 | Outcome | TJ records it when | Source of truth |
 | --- | --- | --- |
-| Declared | You run `tj finish <session>`. Or the agent calls TJ's `finish` tool and its checks pass ([L4](../session-lifecycle.md#4-decisions)). | TJ's own command and tool |
+| Declared | You run `tj finish` in the session's tab, or `tj finish <session>` from anywhere ([L15](../session-lifecycle.md#4-decisions)). Or the agent calls TJ's `finish` tool and its checks pass ([L4](../session-lifecycle.md#4-decisions)). | TJ's own command and tool |
 | Merged | At least one pull request is the session's, every one of them is merged or closed, at least one merged, and nothing is left. | GitHub's state of each pull request |
 | Item closed | The session's item is closed on GitHub, or in a `Completed` or `Removed` category state on Azure Boards, and it closed after the session was linked to it. The session has no pull request, and nothing is left. An item already closed when the session was linked, such as one reopened for a follow-up, finishes nothing until it is reopened and closed again. TJ records each link's item state at its first look after the link, so a later look that sees it closed decides, and no clocks are compared. A session linked to several items finishes this way only when every one is closed, each after its link. | The tracker's state |
+| Judged | From step 3c. The session has no pull request and no item, nothing is left, and no other outcome holds. When it goes idle, a short headless review TJ runs and controls, against a selected plugin's "finished" convention or TJ's own default, says the work is done. No, unclear or a failed run records nothing. `tj status` shows "judged finished"; `tj recover <session id>` withdraws it ([L14](../session-lifecycle.md#4-decisions)). | A review TJ runs, consulted after the facts and the agent's `finish` tool, and before you |
 
 **Nothing left** holds when all of these do. TJ's `finish` tool checks the same ([L4](../session-lifecycle.md#4-decisions)).
 
@@ -188,7 +189,7 @@ From [step 3b](../core.md#step-3b-ending-finished-sessions-and-tjs-worktree-tool
 
 `tj status` lists finished sessions with their outcome, the pull request or item, and the session's last message, read from its transcript through the history adapter. `tj recover <session id>` resumes any of them ([`tj recover`](recovery.md#1-tj-recover)).
 
-`tj finish <session>` ends a running session at the end of its current turn, with no quiet wait: you asked. Until step 3b it only records the outcome, and the worktree waits until you close the tab.
+`tj finish <session>`, or `tj finish` in the session's own tab, ends a running session at the end of its current turn, with no quiet wait: you asked. With no session, `tj finish` finds the one it runs in from its parent processes, as [L15](../session-lifecycle.md#4-decisions) decides, and refuses outside a TJ session. Until step 3b it only records the outcome, and the worktree waits until you close the tab.
 
 ---
 

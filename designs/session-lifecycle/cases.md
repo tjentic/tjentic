@@ -80,6 +80,9 @@ Every failure found in TJ Agents' closeout, cleanup and recovery becomes a case.
 | Worktree removed by hand | A worktree removed by hand before its pull request is opened in the browser still links that pull request to its session, from the commits TJ recorded | Integration, real Git, fake `gh` |
 | `tj finish` | Records Declared by you. The launch's `finished` ending comes with 3b, when TJ ends a finished session. | Integration |
 | Status and finish typed | `tj status` and `tj finish <session>`, typed at the installed Python `tj`, reach `tj-listener status` and `tj-listener finish` with TJ's state folder | Integration, installed entry point |
+| Finish from its tab (L15) | `tj finish` with no ID, run as a child of a stand-in client under a running launch's launcher, declares that launch's session finished; with two launches running, only its own | Integration, real processes |
+| Finish outside a session (L15) | `tj finish` with no ID, run from a shell no TJ launcher started, refuses, says no TJ session is running above it and asks for an ID; nothing is recorded. Run under a Codex launch not yet bound, it refuses with that reason. | Integration, real processes |
+| Finish with a reused ID (L15) | A parent process whose ID matches a launch's launcher but whose start time doesn't is not taken for that launch | Integration, fake process table |
 | Untracked and unknown | A session whose launches all ended before the migration is unknown. One bound since that starts a worktree, commits in one or has an item is unfinished. One with none of these, in another session's worktree or in the primary checkout, is untracked. | Integration, real SQLite |
 | Renamed repository | With `origin` naming the repository's old name, which GitHub forwards, pull requests are still matched | Integration, fake `gh` |
 | One request per repository | Ten unfinished sessions in one repository cost one `gh` call per look | Integration, fake `gh` counting calls |
@@ -188,12 +191,26 @@ Every failure found in TJ Agents' closeout, cleanup and recovery becomes a case.
 | `git worktree add` refused | Codex refuses it, because TJ launched it disallowed; or the plan records that Codex can't | Native |
 | Recover through Rust | `tj recover` reopens a Codex session through `tj-listener codex resume` | Native |
 
-### 2.6 Cases carried into later steps
+### 2.6 Step 3c: a judged finish when no fact decides
+
+[L14](decisions.md#14-l14-a-judged-finish-when-no-fact-decides), for Codex sessions; Claude's carry into step 7.
+
+| Case | Passes when | Tier |
+| --- | --- | --- |
+| Judged finished and ended | A Codex session with no pull request, no item and nothing left goes idle; a fake review run answers "done"; the session records Judged with the reason, ends after the quiet minute, not while in front, and `tj status` shows "judged finished" | Integration, fake app-server |
+| Judged unclear, so it stays | The fake review answers "unclear", then fails outright on the next idle turn; nothing is recorded, and the session stays open and unfinished | Integration, fake app-server |
+| An open pull request is never judged | A session with an open pull request, and one with an unmerged commit, go idle; no review runs and neither finishes | Integration, fake app-server, fake `gh` |
+| A wrong call undone | A judged session reopened with `tj recover <session id>` is unfinished again, and isn't judged again until a turn typed in it ends | Integration, fake app-server |
+| No plugin, TJ's default | In a repository that selects no plugin, the review is given TJ's own "finished" convention; with a plugin that supplies one, that plugin's | Integration, fake app-server |
+| Facts first | A session the agent declared with `finish`, or whose item closed, is never reviewed | Integration |
+| Headless and controlled | The review runs through TJ's Codex driver, on the model and effort its lane gives, and no hook is installed in either client | Native |
+
+### 2.7 Cases carried into later steps
 
 These cases belong to later steps and live in their tables in the core design:
 
 - **Step 3:** `tj-listener codex` records each launch's ending as the Python launcher does, and passes step 2i's ending cases ([step 3](../core.md#63-step-3-codex-driver-and-relay)).
 - **Step 5:** a session with a running subagent is never ended ([step 5](../core.md#65-step-5-delegation-on-codex-and-tj-open)).
-- **Step 7:** `tj-listener claude` records each launch's ending the same way and passes step 2i's ending cases. Claude's own screen ends finished sessions and offers the `worktree`, `pull_request` and `finish` tools, `tj recover` reopens Claude through Rust, and a failed start of `tj-listener claude` in a tab TJ opened pauses on error ([step 7](../core.md#67-step-7-claudes-own-screen-claude-delegation-and-the-acp-subagent-view)).
+- **Step 7:** `tj-listener claude` records each launch's ending the same way and passes step 2i's ending cases. Claude sessions pass step 3c's judged-finish cases. Claude's own screen ends finished sessions and offers the `worktree`, `pull_request` and `finish` tools, `tj recover` reopens Claude through Rust, and a failed start of `tj-listener claude` in a tab TJ opened pauses on error ([step 7](../core.md#67-step-7-claudes-own-screen-claude-delegation-and-the-acp-subagent-view)).
 - **Step 8:** a handoff opens its recipient in a worktree of its own, never the sender's, which this design's own handoff did not ([step 8](../core.md#68-step-8-cutover-to-one-tj)).
 - **Step 9:** step 3b's ending cases hold in TJ's own view ([step 9](../core.md#69-step-9-tjs-own-view-for-your-main-claude-conversation)).

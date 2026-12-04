@@ -41,14 +41,7 @@ fn git_output(directory: &Path, args: &[&str]) -> std::process::Output {
 
 /// `path`, resolved, without the `\\?\` prefix Windows adds, which Git can't use.
 fn plain(path: &Path) -> PathBuf {
-    let resolved = path.canonicalize().unwrap();
-    match resolved
-        .to_str()
-        .and_then(|text| text.strip_prefix(r"\\?\"))
-    {
-        Some(text) => PathBuf::from(text),
-        None => resolved,
-    }
+    dunce::canonicalize(path).unwrap()
 }
 
 /// The branch the worktree at `folder` holds.

@@ -15,7 +15,7 @@ use tj_listener::{
     clock::System,
     domain::session::{
         Handle, Recovery, Session,
-        service::{Outcome, Patience, Reopener, Report, Skip},
+        service::{NotOpened, Outcome, Patience, Reopener, Report, Skip},
     },
     escape::StrExt as _,
     history::{Conversation, Query},
@@ -207,7 +207,12 @@ impl Report {
             .iter()
             .filter(|skipped| matches!(skipped.why, Skip::Unreadable(_)))
             .count();
-        let failed = self.outcomes.iter().filter(|o| o.result.is_err()).count() + unreadable;
+        let failed = self
+            .outcomes
+            .iter()
+            .filter(|o| o.result.as_ref().is_err_and(NotOpened::is_failure))
+            .count()
+            + unreadable;
         (failed, self.outcomes.len() + unreadable)
     }
 

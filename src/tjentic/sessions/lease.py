@@ -259,6 +259,8 @@ class Lease:
     signals: _Signals = field(repr=False)
     tty: _Terminal | None = field(repr=False)
     started: bool = False
+    # Whether the store has the record that the client started.
+    marked: bool = False
     exit: _Exit | None = None
 
     @property
@@ -274,13 +276,16 @@ class Lease:
         with subprocess.Popen(command, cwd=self.directory, env=environment) as process:
             self.started = True
             leaving = threading.Event()
-            # The launch has passed its standards check, and Codex's `acquire` where it
-            # has one: only the client's own start is left to fail.
-            confirming = threading.Thread(
-                target=self._confirm, args=(process, leaving), daemon=True
-            )
-            confirming.start()
+            confirming: threading.Thread | None = None
             try:
+                # The launch has passed its standards check, and Codex's `acquire`
+                # where it has one: only the client's own start is left to fail. The
+                # thread starts in here, so a signal that arrives as it does still
+                # stops the client.
+                confirming = threading.Thread(
+                    target=self._confirm, args=(process, leaving), daemon=True
+                )
+                confirming.start()
                 yield process
             finally:
                 leaving.set()
@@ -301,7 +306,8 @@ class Lease:
                         process.kill()
                 # A call that blocks is left to finish: the thread is a daemon. A signal
                 # that arrives while waiting for it finds the client already stopped.
-                confirming.join(timeout=_JOIN)
+                if confirming is not None and confirming.is_alive():
+                    confirming.join(timeout=_JOIN)
 
     def _confirm(
         self, process: subprocess.Popen[bytes], leaving: threading.Event
@@ -309,14 +315,19 @@ class Lease:
         """Record that the client started, once it has run on for a few seconds."""
         if leaving.wait(_CONFIRM) or process.poll() is not None:
             return
+        self.record_start()
+
+    def record_start(self) -> None:
+        """Record that the client started. Nothing is said when the store refuses: the
+        client owns the screen, and the session runs on.
+        """
         try:
             self.watch.call(
                 "sessions", "started", "--launch-id", self.launch, capture=True
             )
         except (OSError, TjenticError):
-            # Nothing is said: the client owns the screen. The session runs on, and `tj
-            # recover --open` finds it not started, which is all the record would add.
             return
+        self.marked = True
 
     def ending(self, *, settle: float) -> Ending:
         """Decide how this launch ended, from what this process saw itself: what it had
@@ -445,6 +456,10 @@ def lease(
             signals.leaving = False
             # A terminal refused before its host started must not count as managing it.
             ending = Ending.NOT_STARTED if held is None else held.ending(settle=settle)
+            if held is not None and held.started and not held.marked:
+                # A client that was started and exited before it had run for a few
+                # seconds did start: only one that never was has not.
+                held.record_start()
             watch.call(
                 "sessions",
                 "end",

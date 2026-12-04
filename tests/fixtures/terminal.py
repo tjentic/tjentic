@@ -20,7 +20,9 @@ once the host's block of the lease is done, and stays in the lease that long, as
 - `usual`, nothing unusual;
 - `no-owner`, TJ can't look up the process that owns the terminal, as off Linux;
 - `no-poll`, polling the terminal never reports a hangup, as on macOS;
-- `early-terminate`, a terminate signal arrives as the lease starts, before the host.
+- `early-terminate`, a terminate signal arrives as the lease starts, before the host;
+- `thread-terminate`, a terminate signal arrives as the thread that confirms the host's
+  start is made, which is after the host started.
 """
 
 import contextlib
@@ -86,6 +88,12 @@ def under(condition: str) -> Iterator[None]:
             stack.enter_context(
                 mock.patch(
                     "tjentic.sessions.lease.Lease", side_effect=terminate, wraps=Lease
+                )
+            )
+        elif condition == "thread-terminate":
+            stack.enter_context(
+                mock.patch(
+                    "tjentic.sessions.lease.threading.Thread", side_effect=terminate
                 )
             )
         yield

@@ -253,6 +253,8 @@ impl Answer {
         for variable in REPOSITORY_VARIABLES {
             git.env_remove(variable);
         }
+        // TJ matches some of what Git says, and Git says it in the user's language otherwise.
+        git.env("LC_ALL", "C");
         git.args(arguments);
         git
     }
@@ -572,14 +574,6 @@ impl Worktree {
             Some(stop) => Answer::ask_until(git, arguments, LOCAL_TIMEOUT, stop),
             None => Answer::ask(git, arguments),
         }
-    }
-
-    /// Run a command that changes the repository, with Git's ordinary settings: unlike
-    /// [`Self::git`], it may fetch what a partial clone lacks.
-    fn git_changing(&self, arguments: &[&str]) -> Result<Answer, GitError> {
-        let mut git = Command::new("git");
-        git.arg("-C").arg(&self.root);
-        Answer::ask(git, arguments)
     }
 
     /// The commit that `revision` names, if it names one.

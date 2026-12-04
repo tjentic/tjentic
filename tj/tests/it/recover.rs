@@ -540,7 +540,7 @@ fn a_session_that_checked_out_its_own_branch_reopens_on_it() {
     let session = rig.session(&folder, Launch::Ended("hangup"), None);
     git(&folder, &["switch", "--quiet", "-c", "own-branch"]);
     // TJ has not seen the new branch: the folder holds a branch the session never had.
-    let refused = reported(&rig.recover());
+    let refused = succeeded(&rig.recover());
     assert_eq!(rig.opened(), BTreeSet::new());
     assert!(refused.contains("holds own-branch, not topic"), "{refused}");
     // TJ says what it does not know, and doesn't promise to have seen the branch.
@@ -613,7 +613,7 @@ fn a_missing_worktree_is_made_only_where_git_registers_one_or_under_worktrees() 
     git(&clone, &["branch", "--quiet", "-D", "fix/43"]);
     fs::remove_dir_all(&registered).unwrap();
 
-    let printed = reported(&rig.recover_in(&clone, r#"{"id":7}"#, &[]));
+    let printed = succeeded(&rig.recover_in(&clone, r#"{"id":7}"#, &[]));
 
     assert_eq!(rig.opened(), set(&[&kept]), "{printed}");
     // Git still registers it, so it is written again in place.
@@ -642,7 +642,7 @@ fn a_registered_folder_deleted_on_another_branch_comes_back_on_it_and_is_refused
     // The session moved on to `topic-2`, which TJ never recorded, and the folder was deleted.
     git(&folder, &["switch", "--quiet", "-c", "topic-2"]);
     fs::remove_dir_all(&folder).unwrap();
-    let printed = reported(&rig.recover());
+    let printed = succeeded(&rig.recover());
     assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
     // Git's registration was kept, and the folder is back on what it held, not on `topic`.
     assert_eq!(git(&folder, &["branch", "--show-current"]), "topic-2");
@@ -667,7 +667,7 @@ fn a_detached_registered_folder_comes_back_detached_and_is_refused() {
     let session = rig.session(&folder, Launch::Ended("hangup"), None);
     git(&folder, &["switch", "--quiet", "--detach"]);
     fs::remove_dir_all(&folder).unwrap();
-    let printed = reported(&rig.recover());
+    let printed = succeeded(&rig.recover());
     assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
     assert!(
         printed.contains(&format!("Not opened     claude:{session}")),
@@ -719,7 +719,7 @@ fn a_missing_folder_that_was_a_nested_repository_is_not_made_a_worktree_of_this_
     let session = rig.session(&nested, Launch::Ended("hangup"), None);
     // The outer repository has a branch of the same name, and the nested one is deleted.
     fs::remove_dir_all(&nested).unwrap();
-    let printed = reported(&rig.recover());
+    let printed = succeeded(&rig.recover());
     assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
     assert!(!nested.exists());
     assert!(
@@ -743,7 +743,7 @@ fn a_deleted_clone_under_worktrees_is_never_replaced_by_a_worktree_of_the_outer_
     git(&clone, &["switch", "--quiet", "-c", "feature"]);
     let session = rig.session(&clone, Launch::Ended("hangup"), None);
     fs::remove_dir_all(&clone).unwrap();
-    let printed = reported(&rig.recover());
+    let printed = succeeded(&rig.recover());
     assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
     assert!(!clone.exists(), "{printed}");
     assert!(
@@ -1028,7 +1028,7 @@ fn an_unmarked_launch_records_its_branch(launch: Launch) {
     let folder = rig.worktree("topic");
     rig.session(&folder, launch, None);
     git(&folder, &["switch", "--quiet", "-c", "elsewhere"]);
-    let printed = reported(&rig.recover());
+    let printed = succeeded(&rig.recover());
     assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
     assert!(printed.contains("holds elsewhere, not topic"), "{printed}");
 }
@@ -1581,7 +1581,7 @@ fn a_session_below_a_pruned_sibling_worktree_is_still_this_repositorys() {
     let session = rig.session(&directory, Launch::Ended("hangup"), None);
     fs::remove_dir_all(&folder).unwrap();
     git(&clone, &["worktree", "prune"]);
-    let printed = reported(&rig.recover_in(&clone, r#"{"id":7}"#, &[]));
+    let printed = succeeded(&rig.recover_in(&clone, r#"{"id":7}"#, &[]));
     // It is listed, not dropped as another repository's.
     assert!(
         printed.contains(&format!("Not opened     claude:{session}")),
@@ -1649,6 +1649,62 @@ fn a_worktree_moved_by_hand_is_reported_where_it_went_and_nothing_is_written_at_
     );
     assert!(
         printed.contains(&format!("git worktree repair {}", new.display())),
+        "{printed}"
+    );
+}
+
+#[test]
+fn a_session_recorded_before_work_was_tracked_is_tracked_once_resumed_and_then_reopened() {
+    let mut rig = Rig::new();
+    let folder = rig.worktree("topic");
+    let session = rig.session(&folder, Launch::Ended("hangup"), None);
+    // Upgraded: recorded before TJ recorded work, so its work is unknown.
+    rig.work(&session, "unknown");
+    let printed = succeeded(&rig.recover());
+    assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
+    // `tj recover --resume` runs a launch that binds the session, and its tab is then lost to
+    // a shutdown.
+    rig.relaunch(&session, 1, true, "hangup");
+    let printed = succeeded(&rig.recover());
+    assert_eq!(rig.opened(), set(&[&session]), "{printed}");
+}
+
+#[test]
+fn a_session_left_as_it_is_for_its_removed_worktree_or_other_branch_is_not_a_failure() {
+    let mut rig = Rig::new();
+    let (_, kept) = rig.in_worktree("kept", Launch::Ended("hangup"), None);
+    let (removed, gone) = rig.in_worktree("removed", Launch::Ended("hangup"), None);
+    let (moved_on, other) = rig.in_worktree("moved-on", Launch::Ended("hangup"), None);
+    // The worktree was removed on purpose, so Git has forgotten it, and another is on a branch
+    // the session never had.
+    git(
+        &rig.repo,
+        &["worktree", "remove", "--force", removed.to_str().unwrap()],
+    );
+    git(&moved_on, &["switch", "--quiet", "-c", "elsewhere"]);
+    let printed = succeeded(&rig.recover());
+    assert_eq!(rig.opened(), set(&[&kept]), "{printed}");
+    for session in [&gone, &other] {
+        assert!(
+            printed.contains(&format!("Not opened     claude:{session}")),
+            "{printed}"
+        );
+    }
+}
+
+#[test]
+fn a_client_that_started_and_exited_at_once_is_reported_as_started_and_then_exited() {
+    let mut rig = Rig::new();
+    let (_, session) = rig.in_worktree("topic", Launch::Ended("hangup"), None);
+    // The launcher marks the client started as it exits, and then ends the launch.
+    let printed =
+        reported(&rig.recover_in(&rig.repo, r#"{"id":7}"#, &[("FAKE_KITTEN_END", "quit")]));
+    assert!(
+        printed.contains(&format!("Not opened     claude:{session}")),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("its client started, and then exited"),
         "{printed}"
     );
 }

@@ -199,7 +199,7 @@ def launch(tmp_path: Path) -> Iterator[Start]:
         )
         started.append(terminal)
         running = Launch(terminal, marker, ending, calls)
-        if condition != "early-terminate":
+        if condition not in {"early-terminate", "thread-terminate"}:
             wait_for(marker)
         return running
 
@@ -227,11 +227,21 @@ def test_the_launch_marks_its_client_started_once_it_has_run_on_and_before_it_en
 
 
 @pytest.mark.parametrize("client", [QUITS, FAILS], ids=["quits", "fails"])
-def test_a_client_that_exits_at_once_is_never_marked_started(
+def test_a_client_that_exits_at_once_is_marked_started_as_it_exits(
     launch: Start, client: str
 ) -> None:
+    # It was started, and ran for less than the few seconds that confirm it as running,
+    # so the mark is made as it exits, before the launch ends.
     running = launch(client)
     running.recorded()
+    assert running.commands() == ["open", "started", "end"]
+
+
+def test_a_client_that_was_never_started_is_not_marked_started(
+    launch: Start,
+) -> None:
+    running = launch(RUNS, condition="early-terminate")
+    assert running.recorded() == "not-started"
     assert running.commands() == ["open", "end"]
 
 
@@ -253,9 +263,10 @@ def test_a_failure_to_record_the_start_leaves_the_client_running(
     launch: Start,
 ) -> None:
     running = launch(LINGERS, refuses=("started",))
-    # The client was not ended for it: it ran on and quit by itself.
+    # The client was not ended for it: it ran on and quit by itself. The record was
+    # tried again as it exited, and refused again.
     assert running.recorded() == "quit"
-    assert running.commands() == ["open", "started", "end"]
+    assert running.commands() == ["open", "started", "started", "end"]
 
 
 def test_a_hangup_after_the_client_quit_still_ends_quit(launch: Start) -> None:
@@ -376,6 +387,14 @@ def test_ctrl_c_while_the_client_starts_ends_terminated(launch: Start) -> None:
     # TJ stops the client it started, so the client didn't crash.
     running = launch(RUNS)
     os.kill(running.launcher, signal.SIGINT)
+    assert running.recorded() == "terminated"
+
+
+def test_terminate_as_the_confirming_thread_starts_still_stops_the_client(
+    launch: Start,
+) -> None:
+    # The client runs for a minute: the launch ends only because it was stopped.
+    running = launch(RUNS, condition="thread-terminate")
     assert running.recorded() == "terminated"
 
 

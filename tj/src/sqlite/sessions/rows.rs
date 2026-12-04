@@ -638,6 +638,7 @@ pub(in crate::sqlite) struct NewSession<'a> {
     closing_requested_at: Option<String>,
     ended_at: Option<String>,
     end_reason: Option<String>,
+    work: &'static str,
 }
 
 impl<'a> TryFrom<&'a session::Session> for NewSession<'a> {
@@ -667,6 +668,7 @@ impl<'a> TryFrom<&'a session::Session> for NewSession<'a> {
             closing_requested_at: state.closing_requested_at.map(|t| t.stamp()),
             ended_at: state.ended_at.map(|t| t.stamp()),
             end_reason: state.end_reason,
+            work: session.work().name(),
         })
     }
 }

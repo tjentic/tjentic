@@ -386,7 +386,7 @@ impl Worktrees for Repository {
         let git_dir = format!("--git-dir={}", administrative.display());
         let unmerged = self
             .checkout
-            .git_changing(&[&git_dir, "ls-files", "--unmerged"])
+            .git(&[&git_dir, "ls-files", "--unmerged"])
             .and_then(Answer::printed)
             .map_err(|error| failed(Box::new(error)))?;
         if !unmerged.is_empty() {

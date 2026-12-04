@@ -332,6 +332,7 @@ impl Tables<'_> {
                     sessions::closing_requested_at.eq(excluded(sessions::closing_requested_at)),
                     sessions::ended_at.eq(excluded(sessions::ended_at)),
                     sessions::end_reason.eq(excluded(sessions::end_reason)),
+                    sessions::work.eq(excluded(sessions::work)),
                 ))
                 .returning(sessions::id.assume_not_null())
                 .get_result(self.0)

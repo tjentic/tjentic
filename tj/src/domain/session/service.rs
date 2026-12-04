@@ -45,8 +45,11 @@ pub enum Saw {
     NothingBound,
     /// A launch recorded the session, but the client hadn't started in time.
     BoundNotStarted,
-    /// A launch recorded the session and ended without its client having started.
+    /// A launch recorded the session and ended without its client having been started.
     NeverStarted,
+    /// A launch recorded the session, its client started, and the launch ended before TJ saw it
+    /// running.
+    StartedThenEnded,
 }
 
 impl fmt::Display for Saw {
@@ -57,6 +60,7 @@ impl fmt::Display for Saw {
                 "its launch recorded the session, but the client had not started in time"
             }
             Self::NeverStarted => "its launch recorded the session, but the client never started",
+            Self::StartedThenEnded => "its client started, and then exited",
         })
     }
 }
@@ -101,6 +105,15 @@ pub enum NotOpened {
     /// The tab opened, and TJ could not read whether the session was picked up.
     #[error("its tab opened, but TJ cannot read whether it was picked up")]
     Unknown(#[source] RecordError),
+}
+
+impl NotOpened {
+    /// Whether this is a failure of `tj recover --open`, and not a session it leaves as it is: one
+    /// whose worktree was removed, which Git no longer registers, or whose folder holds a branch
+    /// it never had there. Dismissing those comes with `tj finish`.
+    pub fn is_failure(&self) -> bool {
+        !matches!(self, Self::Forgotten | Self::OtherBranch { .. })
+    }
 }
 
 /// Why a session of the repository is neither opened nor counted as failed.
@@ -657,10 +670,18 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
                 };
                 match launches.first() {
                     Some(launch) if Some(launch.id()) != tab.replaces => {
+                        let ended = matches!(launch.state(), LaunchState::Ended { .. });
                         if launch.client_started_at().is_some() {
+                            // A client that ran on was seen running before it ended. One that
+                            // exited at once is marked as it exits, and is not a session picked
+                            // up.
+                            if ended {
+                                outcomes[tab.outcome].result =
+                                    Err(NotOpened::NotPickedUp(Saw::StartedThenEnded));
+                            }
                             continue;
                         }
-                        if matches!(launch.state(), LaunchState::Ended { .. }) {
+                        if ended {
                             outcomes[tab.outcome].result =
                                 Err(NotOpened::NotPickedUp(Saw::NeverStarted));
                             continue;

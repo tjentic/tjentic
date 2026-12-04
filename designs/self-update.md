@@ -90,13 +90,13 @@ Only the update writes the request. A program file replaced any other way, such 
 | D2. Where the latest commit is read | Decided | `git ls-remote` at the recorded URL |
 | D3. Installs that don't follow a branch | Decided | A checkout run in place starts silently. A folder, wheel or pinned install starts with a notice. |
 | D4. When the source can't be reached | Decided (Tommy, 2 Dec 2026) | Refuse, as approved, and narrow step 2h's "Offline start" case |
-| D5. How the update runs | Decided | `uv tool upgrade --reinstall-package tjentic tjentic`, with `TMPDIR` and `CARGO_TARGET_DIR` under the cache folder |
+| D5. How the update runs | Decided | *Superseded on 4 Dec 2026 by the [Rust-only design](rust-only/design.md): `cargo install`, with the same folders.* `uv tool upgrade --reinstall-package tjentic tjentic`, with `TMPDIR` and `CARGO_TARGET_DIR` under the cache folder |
 | D6. How long a build may take | Decided | No cut-off. `tj` says how long it usually takes, and Ctrl-C stops it. |
 | D7. The database copy | Decided | A checked copy before uv runs, named for its time and the build that wrote the data. Three are kept. |
-| D8. Two `tj` at once | Decided | A lock in the install's environment folder, then a second look at the installed commit |
+| D8. Two `tj` at once | Decided | *Superseded on 4 Dec 2026 by the [Rust-only design](rust-only/design.md): the lock moves to TJ's cache folder.* A lock in the install's environment folder, then a second look at the installed commit |
 | D9. Starting the new build | Decided | `os.execv` of the new `tj` with the same arguments |
 | D10. Windows | Decided until checked natively | Refuse, with the command to run |
-| D11. Where the code lives | Decided | The Python launcher, until step 8 moves it into Rust |
+| D11. Where the code lives | Decided | *Superseded on 4 Dec 2026 by the [Rust-only design](rust-only/design.md): Rust.* The Python launcher, until step 8 moves it into Rust |
 | D12. The running PR listener | Decided | `serve` hands over to the new build when the update asks it to |
 
 <details>

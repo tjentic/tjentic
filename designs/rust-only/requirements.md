@@ -113,3 +113,11 @@ Tommy, 4 Dec 2026:
 - Done-when 4 and the non-goal on existing data changed to leave Python's database untouched, as the design's R13 proposed.
 - Review lanes by kind join the switch (goal 7 and done-when 10), with review settings nested in one section.
 - `main` is frozen until the switch. Only the switch and fixes that keep sessions starting merge, each fix with Tommy's approval. Designs continue.
+- Every TJ setting follows the configuration convention, [dev-standards#38](https://github.com/tjentic/dev-standards/issues/38), written before the stages that read settings.
+- In a folder Codex doesn't trust, TJ asks the trust question, and it trusts the hooks of its own pinned plugins.
+
+---
+
+## 10. Open questions
+
+None. The design's open questions belong to it.

@@ -24,12 +24,7 @@ from tjentic.update import Installation, require_current
 from tjentic.update.check import refusal
 from tjentic.update.installation import InstallationError
 from tjentic.watch.native import Watch
-from tjentic.workflows.lanes import (
-    MISSING_LANE,
-    Lane,
-    LaneChoice,
-    refuse_broken_links,
-)
+from tjentic.workflows.lanes import MISSING_LANE, Lane, LaneChoice, lanes_file
 
 
 def _display(value: str) -> str:
@@ -416,11 +411,7 @@ def main(
 
             from tjentic.workflows.runner import workflow
 
-            refuse_broken_links(
-                config.parent / "tjentic" / "lanes.toml",
-                config.parent / "tjterm" / "lanes.toml",
-            )
-            lanes = _product_file(config.parent, "lanes.toml")
+            lanes = lanes_file(config.parent)
             try:
                 if args.command == "handoff":
                     from tjentic.terminal import Kitty

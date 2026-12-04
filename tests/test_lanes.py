@@ -12,10 +12,10 @@ from tjentic.workflows.lanes import (
     UNRECORDED_LANE,
     Lane,
     LaneChoice,
+    lanes_file,
     record_launch,
     record_offer,
     recorded,
-    refuse_broken_links,
     select,
 )
 from tjentic.workflows.store import database
@@ -161,12 +161,15 @@ def test_select_refuses_a_broken_folder_link(
         )
 
 
-def test_refuse_broken_links_checks_every_candidate(tmp_path: Path) -> None:
+def test_lanes_file_points_at_a_broken_preview_link_only_when_needed(
+    tmp_path: Path,
+) -> None:
     (tmp_path / "tjterm").symlink_to(tmp_path / "moved")
-    with pytest.raises(TjenticError, match="broken link"):
-        refuse_broken_links(
-            tmp_path / "tjentic" / "lanes.toml", tmp_path / "tjterm" / "lanes.toml"
-        )
+    assert lanes_file(tmp_path) == tmp_path / "tjterm" / "lanes.toml"
+    current = tmp_path / "tjentic" / "lanes.toml"
+    current.parent.mkdir()
+    current.write_text("", encoding="utf-8")
+    assert lanes_file(tmp_path) == current
 
 
 def test_select_records_nothing_until_the_launch_does(

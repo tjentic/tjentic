@@ -84,9 +84,9 @@ When a `tj claude`, `tj codex` or `tj recover --resume` terminal ends, TJ record
 | `quit` | The client exited with status 0 and its terminal didn't hang up. |
 | `tab-closed` | The launch's own terminal hung up, and TJ confirmed that only the tab closed (below). |
 | `hangup` | TJ's launcher received a hang-up signal, or its terminal hung up, and TJ couldn't confirm that only the tab closed. |
-| `terminated` | TJ's launcher received a terminate signal, such as `SIGTERM`, before the client exited on its own, or after a hang-up before TJ recorded the ending, its 3-second wait included. Also when TJ stopped the client itself because a Ctrl+C or an error, such as a handoff that couldn't be assigned, reached TJ while the client still ran. |
+| `terminated` | TJ's launcher received a terminate signal, such as `SIGTERM`, or a Ctrl+C, before the client exited on its own, or after a hang-up before TJ recorded the ending, its 3-second wait included. A Ctrl+C reaches the client too, so this holds even when the client exits of it first. Also when TJ stopped the client itself after an error, such as a handoff that couldn't be assigned, while the client still ran. |
 | `crashed` | The client exited on its own with a non-zero status, or was killed by a signal TJ didn't send, and the terminal didn't hang up. |
-| `not-started` | TJ refused the launch, the client couldn't start, or a hang-up or terminate signal reached TJ before the client started. |
+| `not-started` | TJ refused the launch, the client couldn't start, or a hang-up, a terminate signal or a Ctrl+C reached TJ before the client started. |
 
 A hang-up counts as a closed tab only on Linux, and only when all of these hold:
 

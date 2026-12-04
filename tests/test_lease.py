@@ -59,6 +59,12 @@ QUITS = STARTED + "sys.exit(0)"
 FAILS = STARTED + "sys.exit(3)"
 KILLED = STARTED + "import signal; os.kill(os.getpid(), signal.SIGKILL)"
 RUNS = STARTED + "import time; time.sleep(60)"
+# As Claude Code does once it reads the terminal in raw mode, where Ctrl+C is a key.
+IGNORES_CTRL_C = (
+    "import signal; signal.signal(signal.SIGINT, signal.SIG_IGN); "
+    + STARTED
+    + "import time; time.sleep(60)"
+)
 # As Claude Code does, exit with status 0 once the terminal hangs up.
 EXITS_ON_HANGUP = (
     STARTED + "import select; p = select.poll(); p.register(0, 0)\n"
@@ -304,10 +310,16 @@ def test_terminate_ends_terminated(launch: Start) -> None:
     assert running.recorded() == "terminated"
 
 
-def test_ctrl_c_while_the_client_starts_ends_terminated(launch: Start) -> None:
-    # TJ stops the client it started, so the client didn't crash.
-    running = launch(RUNS)
-    os.kill(running.launcher, signal.SIGINT)
+@pytest.mark.parametrize(
+    "client", [RUNS, IGNORES_CTRL_C], ids=["client-starting", "client-running"]
+)
+def test_ctrl_c_in_the_terminal_ends_terminated(launch: Start, client: str) -> None:
+    # The terminal sends it to its foreground process group: the launcher and the
+    # client both. A starting client dies of it, maybe before TJ stops it; a running
+    # one ignores it and TJ stops it. Either way the client didn't crash.
+    running = launch(client)
+    if sys.platform == "linux":  # Always, as the module skips others; mypy needs it.
+        os.killpg(os.getpgid(running.launcher), signal.SIGINT)
     assert running.recorded() == "terminated"
 
 

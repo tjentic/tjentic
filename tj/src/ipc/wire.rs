@@ -56,13 +56,19 @@ impl<R: AsyncRead + Unpin> Frames<R> {
     }
 }
 
-/// Write one frame as a line and flush it.
-pub(super) async fn send<W: AsyncWrite + Unpin, T: Serialize>(
-    writer: &mut W,
-    frame: &T,
-) -> std::io::Result<()> {
-    let mut line = serde_json::to_vec(frame).map_err(std::io::Error::other)?;
-    line.push(b'\n');
-    writer.write_all(&line).await?;
-    writer.flush().await
+/// The frames one side writes.
+pub(super) struct Sink<W>(W);
+
+impl<W: AsyncWrite + Unpin> Sink<W> {
+    pub(super) fn new(writer: W) -> Self {
+        Self(writer)
+    }
+
+    /// Write one frame as a line and flush it.
+    pub(super) async fn send<T: Serialize>(&mut self, frame: &T) -> std::io::Result<()> {
+        let mut line = serde_json::to_vec(frame).map_err(std::io::Error::other)?;
+        line.push(b'\n');
+        self.0.write_all(&line).await?;
+        self.0.flush().await
+    }
 }

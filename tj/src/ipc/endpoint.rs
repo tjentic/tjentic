@@ -63,6 +63,9 @@ impl SocketPath {
 pub struct Endpoint {
     socket: SocketPath,
     lock: PathBuf,
+    /// Whose runtime folder a recorded socket must be in.
+    #[cfg(unix)]
+    user: u32,
 }
 
 /// The runtime's folder can't be used, or its socket path is too long.
@@ -124,7 +127,7 @@ impl Endpoint {
             _ if temp.is_absolute() => temp.join(format!("tjentic-{user}")),
             _ => Path::new("/tmp").join(format!("tjentic-{user}")),
         };
-        let key = key(state);
+        let key = Self::key(state);
         let socket = SocketPath::new(folder.join(format!("runtime-{key}.sock")))
             .map_err(LocateError::PathTooLong)?;
         match std::fs::DirBuilder::new().mode(0o700).create(&folder) {
@@ -143,10 +146,11 @@ impl Endpoint {
         if !found.is_dir() {
             return Err(LocateError::NotFolder { path: folder });
         }
-        check(&folder, found.uid(), found.mode(), user)?;
+        Self::check(&folder, found.uid(), found.mode(), user)?;
         Ok(Self {
             socket,
             lock: state.join("runtime.lock"),
+            user,
         })
     }
 
@@ -154,7 +158,7 @@ impl Endpoint {
     /// `user`: the named pipe `\\.\pipe\tjentic-<user>-runtime-<key>`, with its lock in `state`.
     #[cfg(windows)]
     pub fn locate(user: &str, state: &Path) -> Result<Self, LocateError> {
-        let key = key(state);
+        let key = Self::key(state);
         let socket = SocketPath::new(PathBuf::from(format!(
             r"\\.\pipe\tjentic-{user}-runtime-{key}"
         )))
@@ -184,33 +188,53 @@ impl Endpoint {
             return None;
         }
         let recorded = SocketPath::new(PathBuf::from(text)).ok()?;
-        (recorded != self.socket).then_some(recorded)
+        (recorded != self.socket && self.trusts(&recorded)).then_some(recorded)
     }
-}
 
-/// The key naming the runtime for `state`: stable across builds, so every build of `tj` finds the
-/// same runtime.
-fn key(state: &Path) -> String {
-    let id = Uuid::new_v5(&KEYS, state.to_string_lossy().as_bytes());
-    id.simple().to_string()[..16].to_owned()
-}
+    /// Whether a recorded socket is in a runtime folder that passes the check this endpoint's
+    /// own folder passed: a folder in the temporary folder can be removed and remade by someone
+    /// else after the runtime that recorded it has gone.
+    #[cfg(unix)]
+    fn trusts(&self, socket: &SocketPath) -> bool {
+        use std::os::unix::fs::MetadataExt;
 
-/// Refuse a folder that `user` doesn't own, or that others can open.
-#[cfg(unix)]
-fn check(folder: &Path, owner: u32, mode: u32, user: u32) -> Result<(), LocateError> {
-    if owner != user {
-        return Err(LocateError::Owner {
-            path: folder.to_owned(),
-            owner,
-        });
+        socket.as_path().parent().is_some_and(|folder| {
+            std::fs::symlink_metadata(folder).is_ok_and(|found| {
+                found.is_dir() && Self::check(folder, found.uid(), found.mode(), self.user).is_ok()
+            })
+        })
     }
-    if mode & 0o077 != 0 {
-        return Err(LocateError::Open {
-            path: folder.to_owned(),
-            mode: mode & 0o7777,
-        });
+
+    /// Named pipes have no folder; #282 restricts the pipe to its user.
+    #[cfg(windows)]
+    fn trusts(&self, _socket: &SocketPath) -> bool {
+        true
     }
-    Ok(())
+
+    /// The key naming the runtime for `state`: stable across builds, so every build of `tj`
+    /// finds the same runtime.
+    fn key(state: &Path) -> String {
+        let id = Uuid::new_v5(&KEYS, state.to_string_lossy().as_bytes());
+        id.simple().to_string()[..16].to_owned()
+    }
+
+    /// Refuse a folder that `user` doesn't own, or that others can open.
+    #[cfg(unix)]
+    fn check(folder: &Path, owner: u32, mode: u32, user: u32) -> Result<(), LocateError> {
+        if owner != user {
+            return Err(LocateError::Owner {
+                path: folder.to_owned(),
+                owner,
+            });
+        }
+        if mode & 0o077 != 0 {
+            return Err(LocateError::Open {
+                path: folder.to_owned(),
+                mode: mode & 0o7777,
+            });
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -232,8 +256,8 @@ mod tests {
 
     #[test]
     fn each_state_folder_has_its_own_key_and_keeps_it() {
-        let first = key(Path::new("/home/someone/.local/state/tjentic"));
-        let scratch = key(Path::new("/tmp/scratch/tjentic"));
+        let first = Endpoint::key(Path::new("/home/someone/.local/state/tjentic"));
+        let scratch = Endpoint::key(Path::new("/tmp/scratch/tjentic"));
 
         assert_ne!(first, scratch);
         assert_eq!(first.len(), 16);
@@ -244,7 +268,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_folder_another_user_owns_is_refused_naming_it() {
-        let refused = check(Path::new("/tmp/tjentic-1000"), 0, 0o40700, 1000).unwrap_err();
+        let refused =
+            Endpoint::check(Path::new("/tmp/tjentic-1000"), 0, 0o40700, 1000).unwrap_err();
 
         assert!(matches!(refused, LocateError::Owner { owner: 0, .. }));
         assert!(refused.to_string().contains("/tmp/tjentic-1000"));
@@ -253,10 +278,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_folder_others_can_open_is_refused_and_a_private_one_kept() {
-        let refused = check(Path::new("/tmp/tjentic-1000"), 1000, 0o40755, 1000).unwrap_err();
+        let refused =
+            Endpoint::check(Path::new("/tmp/tjentic-1000"), 1000, 0o40755, 1000).unwrap_err();
 
         assert!(matches!(refused, LocateError::Open { mode: 0o755, .. }));
-        assert!(check(Path::new("/tmp/tjentic-1000"), 1000, 0o40700, 1000).is_ok());
+        assert!(Endpoint::check(Path::new("/tmp/tjentic-1000"), 1000, 0o40700, 1000).is_ok());
     }
 
     #[cfg(unix)]
@@ -276,6 +302,30 @@ mod tests {
         let folder = root.path().join(format!("tjentic-{user}"));
         assert_eq!(endpoint.socket().as_path().parent(), Some(folder.as_path()));
         assert!(!root.path().join("gone").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_recorded_socket_is_tried_only_from_a_private_folder() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let root = tempfile::tempdir().unwrap();
+        let user = std::fs::metadata(root.path()).unwrap().uid();
+        let state = root.path().join("state");
+        let (own, other) = (root.path().join("own"), root.path().join("other"));
+        for folder in [&state, &own, &other] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        let endpoint = Endpoint::locate(Some(&own), root.path(), user, &state).unwrap();
+        let recorded = other.join("tjentic").join("runtime-0.sock");
+        std::fs::create_dir(recorded.parent().unwrap()).unwrap();
+        std::fs::write(endpoint.lock(), recorded.to_str().unwrap()).unwrap();
+
+        let folder = recorded.parent().unwrap();
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(endpoint.recorded(), None);
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(endpoint.recorded().unwrap().as_path(), recorded);
     }
 
     #[cfg(unix)]

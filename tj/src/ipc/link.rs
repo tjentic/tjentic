@@ -25,7 +25,7 @@ use tokio::{
 use super::{
     BUILD, FrameError, PROTOCOL,
     endpoint::{Endpoint, SocketPath},
-    wire::{Down, Frames, Up, send},
+    wire::{Down, Frames, Sink, Up},
 };
 use crate::domain::{
     message::{Body, EmptyBody, Message},
@@ -158,14 +158,15 @@ impl Connector {
         let Ok(stream) = Stream::connect(name).await else {
             return Answer::Absent;
         };
-        let (reader, mut writer) = tokio::io::split(stream);
+        let (reader, writer) = tokio::io::split(stream);
+        let mut writer = Sink::new(writer);
         let mut frames = Frames::new(reader);
         let hello = Up::Hello {
             protocol: PROTOCOL,
             build: BUILD.to_owned(),
             session: session.map(|session| session.to_string()),
         };
-        if send(&mut writer, &hello).await.is_err() {
+        if writer.send(&hello).await.is_err() {
             return Answer::Absent;
         }
         match frames.next::<Down>().await {
@@ -243,7 +244,7 @@ impl Connector {
 /// A session's connection to the runtime.
 pub struct Link {
     frames: Frames<ReadHalf<Stream>>,
-    writer: WriteHalf<Stream>,
+    writer: Sink<WriteHalf<Stream>>,
     session: Option<Handle>,
     process: u32,
 }
@@ -298,6 +299,6 @@ impl Link {
 
     /// Tell the runtime this session has the message, so it isn't delivered again.
     pub async fn acknowledge(&mut self, id: TypedUuid<Message>) -> io::Result<()> {
-        send(&mut self.writer, &Up::Received { id: id.to_string() }).await
+        self.writer.send(&Up::Received { id: id.to_string() }).await
     }
 }

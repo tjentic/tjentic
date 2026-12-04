@@ -112,16 +112,11 @@ mod unix {
 
         /// Starts runtimes from `program` that exit after `grace` seconds without a session.
         fn connector_from(&self, program: &Path, grace: u64) -> Connector {
-            self.connector_as(program, "runtime", grace)
-        }
-
-        /// A connector that starts the runtime by `command`, as a given build names it.
-        fn connector_as(&self, program: &Path, command: &str, grace: u64) -> Connector {
             let state = self.state();
             let arguments: Vec<OsString> = vec![
                 "--state".into(),
                 state.clone().into(),
-                command.into(),
+                "runtime".into(),
                 "--grace".into(),
                 grace.to_string().into(),
             ];
@@ -430,12 +425,11 @@ mod unix {
     }
 
     #[test]
-    fn an_earlier_builds_hand_over_to_serve_starts_the_runtime_which_holds_that_builds_lock() {
+    fn the_runtimes_poller_holds_the_pollers_lock_which_an_earlier_builds_serve_also_takes() {
         let rig = Rig::new();
         let tokio = tokio();
-        let connector = rig.connector_as(Path::new(env!("CARGO_BIN_EXE_tj-listener")), "serve", 30);
 
-        let link = tokio.block_on(connector.connect(None)).unwrap();
+        let link = tokio.block_on(rig.connector().connect(None)).unwrap();
 
         // That build's `ensure` takes this lock to start a `serve`, and its `serve` to poll.
         let earlier = fs::File::create(rig.state().join("pr-listener.lock")).unwrap();
@@ -444,7 +438,7 @@ mod unix {
             earlier.unlock().unwrap();
             assert!(
                 Instant::now() < deadline,
-                "the runtime never took the earlier lock"
+                "the runtime never took the poller's lock"
             );
             thread::sleep(Duration::from_millis(50));
         }

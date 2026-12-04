@@ -20,7 +20,7 @@ use tj_listener::{
         PROTOCOL,
         endpoint::Endpoint,
         link::{Connector, Link},
-        listener::{ListenError, Listener, Peer, ReceiveError},
+        listener::{GreetingError, ListenError, Listener, Peer, ReceiptError},
     },
     sqlite::{Store, worker::Worker},
 };
@@ -76,8 +76,11 @@ impl Service {
     /// Connect to this state folder's runtime, starting one when none answers, and check that it
     /// speaks this build's protocol. A runtime whose program was replaced retires first.
     pub(super) fn ensure(&self) -> Result<()> {
-        let state = canonical(&self.state)?;
         let program = std::env::current_exe().context("cannot find tj-listener's own program")?;
+        // The runtime gets the state folder absolute but not canonical: on Windows the canonical
+        // form is a `\\?\` path, which the Python preflight the poller runs can't open.
+        let state = std::path::absolute(&self.state)
+            .with_context(|| format!("cannot resolve the state folder {}", self.state.display()))?;
         let arguments: Vec<OsString> = vec![
             "--state".into(),
             state.clone().into(),
@@ -85,7 +88,8 @@ impl Service {
             self.python.clone().into(),
             "runtime".into(),
         ];
-        let connector = Connector::new(endpoint(&state)?, program, arguments, state);
+        let endpoint = endpoint(&canonical(&state)?)?;
+        let connector = Connector::new(endpoint, program, arguments, state);
         let link: Link = tokio()?.block_on(connector.connect(None))?;
         drop(link);
         Ok(())
@@ -304,7 +308,7 @@ impl Attendant {
         let mut leaving = self.retire.subscribe();
         let greeting = match timeout(GREETING, peer.greeting()).await {
             Ok(Ok(greeting)) => greeting,
-            Ok(Err(ReceiveError::Closed)) | Err(_) => return,
+            Ok(Err(GreetingError::Closed)) | Err(_) => return,
             Ok(Err(error)) => return eprintln!("a session's greeting: {error:#}"),
         };
         if *leaving.borrow() || self.upgrade.happened() {
@@ -352,7 +356,7 @@ impl Attendant {
                             .ok_or_else(|| anyhow!("a session that named no conversation sent a receipt"))?;
                         self.worker.record_receipt(session, id).await?;
                     }
-                    Err(ReceiveError::Closed) => return Ok(()),
+                    Err(ReceiptError::Closed) => return Ok(()),
                     Err(error) => return Err(error.into()),
                 },
                 _ = leaving.changed() => {

@@ -16,7 +16,7 @@ use tokio::io::{ReadHalf, WriteHalf};
 use super::{
     BUILD, FrameError, PROTOCOL,
     endpoint::{Endpoint, SocketPath},
-    wire::{Down, Frames, Up, send},
+    wire::{Down, Frames, Sink, Up},
 };
 use crate::domain::{
     message::Message,
@@ -29,7 +29,14 @@ pub struct Listener {
     // Declared first so it drops first: the socket file goes while the lock is still held.
     socket: Socket,
     path: SocketPath,
-    _lock: File,
+    lock: File,
+}
+
+impl Drop for Listener {
+    /// Clear the recorded socket while the lock is still held, so no session tries it later.
+    fn drop(&mut self) {
+        let _ = self.lock.set_len(0);
+    }
 }
 
 /// The runtime couldn't start listening.
@@ -83,7 +90,7 @@ impl Listener {
         Ok(Self {
             socket,
             path: endpoint.socket().clone(),
-            _lock: lock,
+            lock,
         })
     }
 
@@ -105,7 +112,7 @@ impl Listener {
         let (reader, writer) = tokio::io::split(self.socket.accept().await?);
         Ok(Peer {
             frames: Frames::new(reader),
-            writer,
+            writer: Sink::new(writer),
         })
     }
 }
@@ -113,7 +120,7 @@ impl Listener {
 /// One session's connection, as the runtime sees it.
 pub struct Peer {
     frames: Frames<ReadHalf<Stream>>,
-    writer: WriteHalf<Stream>,
+    writer: Sink<WriteHalf<Stream>>,
 }
 
 /// What a session said first.
@@ -127,18 +134,17 @@ pub struct Greeting {
     pub session: Option<Handle>,
 }
 
-/// A session's frame couldn't be read.
+/// A session's greeting couldn't be read.
 #[derive(Debug, Error)]
-pub enum ReceiveError {
+pub enum GreetingError {
     /// The session closed the connection.
     #[error("the session closed the connection")]
     Closed,
     /// The frame couldn't be read.
     #[error(transparent)]
     Frame(FrameError),
-    /// The session sent a frame where another belongs: a receipt before its greeting, or a
-    /// second greeting.
-    #[error("the session sent a frame out of order")]
+    /// The session sent a receipt before its greeting.
+    #[error("the session sent a receipt before its greeting")]
     OutOfOrder,
     /// The session named its conversation in a form TJ doesn't read.
     #[error("the session named its conversation as {session:?}")]
@@ -148,6 +154,20 @@ pub enum ReceiveError {
         /// Why it was refused.
         source: HandleError,
     },
+}
+
+/// A session's receipt couldn't be read.
+#[derive(Debug, Error)]
+pub enum ReceiptError {
+    /// The session closed the connection.
+    #[error("the session closed the connection")]
+    Closed,
+    /// The frame couldn't be read.
+    #[error(transparent)]
+    Frame(FrameError),
+    /// The session sent a second greeting.
+    #[error("the session sent a second greeting")]
+    OutOfOrder,
     /// A receipt named something that isn't a message ID.
     #[error("the session acknowledged {id:?}, which isn't a message ID")]
     Id {
@@ -160,10 +180,10 @@ pub enum ReceiveError {
 
 impl Peer {
     /// The session's first frame.
-    pub async fn greeting(&mut self) -> Result<Greeting, ReceiveError> {
+    pub async fn greeting(&mut self) -> Result<Greeting, GreetingError> {
         match self.frames.next::<Up>().await {
-            None => Err(ReceiveError::Closed),
-            Some(Err(error)) => Err(ReceiveError::Frame(error)),
+            None => Err(GreetingError::Closed),
+            Some(Err(error)) => Err(GreetingError::Frame(error)),
             Some(Ok(Up::Hello {
                 protocol,
                 build,
@@ -171,7 +191,7 @@ impl Peer {
             })) => {
                 let session = session
                     .map(|text| {
-                        Handle::parse(&text).map_err(|source| ReceiveError::Session {
+                        Handle::parse(&text).map_err(|source| GreetingError::Session {
                             session: text,
                             source,
                         })
@@ -183,7 +203,7 @@ impl Peer {
                     session,
                 })
             }
-            Some(Ok(Up::Received { .. })) => Err(ReceiveError::OutOfOrder),
+            Some(Ok(Up::Received { .. })) => Err(GreetingError::OutOfOrder),
         }
     }
 
@@ -194,12 +214,12 @@ impl Peer {
             build: BUILD.to_owned(),
             process,
         };
-        send(&mut self.writer, &hello).await
+        self.writer.send(&hello).await
     }
 
     /// Tell the session this runtime is exiting for a newer build.
     pub async fn retire(&mut self) -> io::Result<()> {
-        send(&mut self.writer, &Down::Retiring).await
+        self.writer.send(&Down::Retiring).await
     }
 
     /// Give the session a message.
@@ -208,18 +228,18 @@ impl Peer {
             id: message.id().to_string(),
             body: message.body().as_str().to_owned(),
         };
-        send(&mut self.writer, &frame).await
+        self.writer.send(&frame).await
     }
 
     /// The next message the session says it has. Cancel-safe.
-    pub async fn receipt(&mut self) -> Result<TypedUuid<Message>, ReceiveError> {
+    pub async fn receipt(&mut self) -> Result<TypedUuid<Message>, ReceiptError> {
         match self.frames.next::<Up>().await {
-            None => Err(ReceiveError::Closed),
-            Some(Err(error)) => Err(ReceiveError::Frame(error)),
+            None => Err(ReceiptError::Closed),
+            Some(Err(error)) => Err(ReceiptError::Frame(error)),
             Some(Ok(Up::Received { id })) => {
-                id.parse().map_err(|source| ReceiveError::Id { id, source })
+                id.parse().map_err(|source| ReceiptError::Id { id, source })
             }
-            Some(Ok(Up::Hello { .. })) => Err(ReceiveError::OutOfOrder),
+            Some(Ok(Up::Hello { .. })) => Err(ReceiptError::OutOfOrder),
         }
     }
 }

@@ -130,8 +130,7 @@ enum Workflow {
     /// Connect to the runtime for the state folder, starting it when none answers.
     Ensure,
     /// Run as the background runtime: the one process every session connects to.
-    // `serve` is what a build before the runtime starts when an update asks it to hand over.
-    #[command(hide = true, alias = "serve")]
+    #[command(hide = true)]
     Runtime {
         /// Seconds to stay with no session and no wait before exiting.
         #[arg(long, default_value_t = 30)]
@@ -275,9 +274,9 @@ impl Service {
     /// Poll the waits and deliver review notices to Codex sessions, every 15 seconds while
     /// waits remain and doubling to two minutes, until told to stop.
     fn poll(&self, signals: &mpsc::Receiver<Signal>) -> Result<()> {
-        // A `serve` of a build before the runtime polls under this lock and never hands over to
-        // the runtime, so the poller waits for it to end rather than poll beside it, and holds
-        // the lock so that build's `ensure` starts no `serve` of its own.
+        // One poller polls a state folder's waits: a leaving runtime's poller finishes its round
+        // under this lock while the next runtime's waits for it. A `serve` from a build before
+        // the runtime took the same lock, so the poller waits for one of those to end too.
         let _legacy = loop {
             let lock = self.lock_file("pr-listener.lock")?;
             match lock.try_lock() {
@@ -438,8 +437,8 @@ impl Service {
                     );
                     return Ok(());
                 }
-                self.ensure()
-                    .context("the wait is saved, but the runtime that polls it can't be reached")?;
+                // The wait is saved either way; the runtime is only what polls it.
+                let unreached = self.ensure().err();
                 if owner.host() == Host::Claude && !self.subscribed(&owner)? {
                     println!(
                         "For this session, start native Bash with run_in_background=true and command `tj watch --once` to receive an event if the PR needs attention."
@@ -450,6 +449,11 @@ impl Service {
                     candidate.revision().as_str(),
                     candidate.pr()
                 );
+                if let Some(error) = unreached {
+                    println!(
+                        "The background runtime can't be reached, so the wait is polled once a session starts it: {error:#}"
+                    );
+                }
                 Ok(())
             }
             Workflow::Watch { owner, once } => {

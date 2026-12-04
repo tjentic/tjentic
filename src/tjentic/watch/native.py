@@ -11,6 +11,12 @@ from tjentic.hosts.host import Host
 NEW_PROCESS_GROUP: int = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 
 
+class ListenerTimeoutError(TjenticError):
+    """The listener was killed for taking too long, so whether it finished what it was
+    asked, such as recording a session, is unknown.
+    """
+
+
 @dataclass(frozen=True, slots=True)
 class Watch:
     host: Host
@@ -50,7 +56,7 @@ class Watch:
                 timeout=timeout,
             )
         except subprocess.TimeoutExpired as error:
-            raise TjenticError("TJ listener did not answer in time.") from error
+            raise ListenerTimeoutError("TJ listener did not answer in time.") from error
         if result.returncode:
             raise TjenticError(result.stderr.strip() or "TJ listener exited.")
         return result.stdout or ""

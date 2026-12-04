@@ -21,7 +21,7 @@ from tjentic.cli import main
 from tjentic.errors import TjenticError
 from tjentic.hosts.codex.plugins import launch_options
 from tjentic.sessions import codex
-from tjentic.watch.native import Watch
+from tjentic.watch.native import ListenerTimeoutError, Watch
 from tjentic.workflows import runner
 from tjentic.workflows.runner import bind_worktree
 from tjentic.workflows.store import database
@@ -373,12 +373,12 @@ def run_new_codex(
     monkeypatch: pytest.MonkeyPatch,
     *,
     interval: float,
-    refuse_while_running: bool = False,
+    refusal: TjenticError | None = None,
 ) -> list[bool]:
     """Run a new launch in this process, with whether Codex had exited at each bind.
 
-    Codex runs until the first bind is tried, and a bind tried while it runs fails if
-    `refuse_while_running`.
+    Codex runs until the first bind is tried, and a bind tried while it runs fails with
+    `refusal`.
     """
     monkeypatch.setattr(codex, "_BIND_INTERVAL", interval)
     exited: list[bool] = []
@@ -389,8 +389,8 @@ def run_new_codex(
             return call(self, *args, **options)
         exited.append(scenario.with_suffix(".exited").exists())
         scenario.with_suffix(".release").touch()
-        if refuse_while_running and not exited[-1]:
-            raise TjenticError("the store is busy")
+        if refusal is not None and not exited[-1]:
+            raise refusal
         return call(self, *args, **options)
 
     monkeypatch.setattr(Watch, "call", spy)
@@ -468,9 +468,56 @@ def test_a_failed_look_is_tried_again_on_a_new_server_and_warned_of_once(
     )
     assert run_new_codex(scenario, project, monkeypatch, interval=0.05) == [False]
     assert launches(private_state) == [(session_id, "quit")]
-    failed = [row.levelno for row in caplog.records if "try again" in row.getMessage()]
-    # The second failure is only debug, and the first is said once Codex has stopped.
-    assert sorted(failed) == [logging.DEBUG, logging.WARNING]
+    said = [
+        row.levelno for row in caplog.records if "look for the new" in row.getMessage()
+    ]
+    # The first failure is queued, and a later look recorded the thread, so only the
+    # second is said, at debug.
+    assert said == [logging.DEBUG]
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_retry_that_never_recorded_the_thread_is_still_warned_of(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    private_state: Path,
+    session_id: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    project = project_folder(tmp_path)
+    # Codex runs for a second, and every listing fails.
+    scenario = running_codex_scenario(
+        tmp_path, project, session_id, linger=1, list_failures=["error"] * 50
+    )
+    run_new_codex(scenario, project, monkeypatch, interval=0.05)
+    assert launches(private_state) == [(None, "quit")]
+    assert "will try again" in caplog.text
+    assert "could not record the new Codex thread" in caplog.text
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_bind_the_listener_timed_out_on_is_reported_as_unconfirmed(
+    session_id: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    private_state: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    project = project_folder(tmp_path)
+    # The first bind times out, and every listing after it fails.
+    scenario = running_codex_scenario(
+        tmp_path, project, session_id, linger=60, after_release="error"
+    )
+    run_new_codex(
+        scenario,
+        project,
+        monkeypatch,
+        interval=0.05,
+        refusal=ListenerTimeoutError("TJ listener did not answer in time."),
+    )
+    assert launches(private_state) == [(None, "quit")]
+    assert "couldn't confirm whether the new Codex thread was recorded" in caplog.text
+    assert "could not record" not in caplog.text
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
@@ -483,7 +530,11 @@ def test_a_failed_running_bind_is_followed_by_the_bind_after_exit(
     project = project_folder(tmp_path)
     scenario = running_codex_scenario(tmp_path, project, session_id, linger=60)
     exited = run_new_codex(
-        scenario, project, monkeypatch, interval=0.05, refuse_while_running=True
+        scenario,
+        project,
+        monkeypatch,
+        interval=0.05,
+        refusal=TjenticError("the store is busy"),
     )
     assert exited[0] is False
     assert exited[-1] is True
@@ -810,6 +861,46 @@ def test_codex_exiting_during_the_running_bind_waits_for_it_and_binds_once(
     assert process.returncode == 0
     assert launches(private_state) == [(session_id, "quit")]
     assert binding.read_text(encoding="utf-8").splitlines() == ["bind"]
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM is POSIX's")
+@pytest.mark.parametrize("resumed", [False, True], ids=["new", "resumed"])
+def test_a_signal_while_the_launch_is_set_up_stops_it_before_codex_starts(
+    resumed: bool, session_id: str, tmp_path: Path, private_state: Path
+) -> None:
+    recorded = tmp_path / "recorded"
+    recorded.mkdir()
+    project = project_folder(tmp_path)
+    scenario = tmp_path / "setup.json"
+    scenario.write_text(
+        json.dumps({"pages": [[thread(session_id, recorded)]]}), encoding="utf-8"
+    )
+    command = ["codex", "--resume", session_id] if resumed else ["codex"]
+    # The signal comes while the terminal's arguments are made, after the launcher
+    # began taking signals as events.
+    launcher = (
+        "import os, signal, sys; import tjentic.sessions.codex as codex\n"
+        "from tjentic.cli import main\n"
+        "options = codex.interactive_options\n"
+        "def signalled(*args):\n"
+        "    os.kill(os.getpid(), signal.SIGTERM)\n"
+        "    return options(*args)\n"
+        "codex.interactive_options = signalled\n"
+        "sys.exit(main(sys.argv[3:], codex_command=[sys.executable, *sys.argv[1:3]]))"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", launcher, str(FAKE), str(scenario), *command],
+        cwd=recorded if resumed else project,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 128 + signal.SIGTERM, result.stderr
+    assert launches(private_state) == [(session_id if resumed else None, "not-started")]
+    # Codex's terminal never ran.
+    assert not [row for row in messages(scenario) if "argv" in row]
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])

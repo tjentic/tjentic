@@ -26,7 +26,7 @@ from tjentic.hosts.codex.plugins import launch_options
 from tjentic.hosts.host import Host
 from tjentic.sessions.launch import ModelSettings as ModelSettings
 from tjentic.sessions.lease import Lease, lease
-from tjentic.watch.native import NEW_PROCESS_GROUP, Watch
+from tjentic.watch.native import NEW_PROCESS_GROUP, ListenerTimeoutError, Watch
 
 _log = logging.getLogger(__name__)
 _LAUNCH_LABEL = "TJ managed launch"
@@ -579,15 +579,15 @@ async def terminal(
             if identity is None
             else None
         )
-        looking = (
-            asyncio.create_task(_bind_while_running(lookup))
-            if lookup is not None
-            else None
-        )
-        with held.terminal(
-            [*command, *interactive_options(watch, directory), *selection, *args],
-            Host.CODEX.child_environment(environment),
-        ) as process:
+        argv = [*command, *interactive_options(watch, directory), *selection, *args]
+        child_environment = Host.CODEX.child_environment(environment)
+        # A signal that came while this was set up stops the launch before Codex
+        # starts, which ends as not started.
+        held.signals.leave()
+        looking: asyncio.Task[None] | None = None
+        with held.terminal(argv, child_environment) as process:
+            if lookup is not None:
+                looking = asyncio.create_task(_bind_while_running(lookup))
             try:
                 result = await _exit_or_signal(process, signalled)
                 if result is None and lookup is not None and looking is not None:
@@ -720,8 +720,9 @@ class _Lookup:
     instructions: str
     signalled: asyncio.Event
     warnings: list[str] = field(default_factory=list)
+    retrying: str | None = None
     untracked: list[UUID] = field(default_factory=list)
-    binding: bool = False
+    unsure: set[asyncio.Task[None]] = field(default_factory=set)
 
     def connect(self) -> AbstractAsyncContextManager[Codex]:
         """An app server the launcher ends itself, so a signal to its terminal's group
@@ -738,10 +739,10 @@ class _Lookup:
         """Bind off the event loop, with the time a signal's deadline leaves. A cancel
         that finds the bind under way, because Codex exited, lets it finish, so the
         session is recorded before the last look. After a signal a cancel is the
-        deadline: the bind goes on without us, `binding` stays set, and its outcome is
-        unknown. Binding again is a retry.
+        deadline: the bind goes on without us. Every bind stays in `unsure` until it
+        ends with a known outcome, so a bind that is abandoned or that the listener's
+        own timeout killed is reported as unconfirmed. Binding again is a retry.
         """
-        self.binding = True
         bind = asyncio.ensure_future(
             asyncio.to_thread(
                 self.held.bind,
@@ -750,32 +751,34 @@ class _Lookup:
                 timeout=self.held.signals.time_left(_SIGNAL_LOOK),
             )
         )
-        # However it ends, nobody is left to read its exception.
-        bind.add_done_callback(lambda done: done.cancelled() or done.exception())
+        self.unsure.add(bind)
+        bind.add_done_callback(self._settled)
         try:
             await asyncio.shield(bind)
         except asyncio.CancelledError:
             if not bind.done() and self.held.signals.first_at is None:
                 # A signal's deadline cancels this wait again.
                 await asyncio.wait({bind})
-            if bind.done():
-                self.binding = False
             raise
-        except Exception:
-            self.binding = False
-            raise
-        self.binding = False
 
-    def could_not_look(self, reason: object, *, abandoned: bool = False) -> None:
+    def _settled(self, bind: asyncio.Task[None]) -> None:
+        """Read how a bind ended, so nobody leaves its exception unread. Unless the
+        listener timed out, which leaves it unknown, the outcome is now known.
+        """
+        error = None if bind.cancelled() else bind.exception()
+        if not isinstance(error, ListenerTimeoutError):
+            self.unsure.discard(bind)
+
+    def could_not_look(self, reason: object) -> None:
         """Note that the last look failed: it left the thread unrecorded, or, when a
         look while Codex ran had recorded it, only the other threads unchecked. A bind
-        the deadline `abandoned` may yet have recorded it.
+        whose outcome is unknown may yet have recorded it.
         """
         if self.held.session is not None:
             self.warn(
                 f"could not check for other threads this launch started: {reason}"
             )
-        elif abandoned and self.binding:
+        elif self.unsure:
             self.warn(
                 "TJ couldn't confirm whether the new Codex thread was recorded: "
                 f"{reason}"
@@ -793,6 +796,9 @@ class _Lookup:
 
     def report(self) -> None:
         """Say what the looks found wrong. A write to a closed tab is lost."""
+        # A retry that a later look made unnecessary has nothing left to say.
+        if self.retrying is not None and self.held.session is None:
+            _log.warning("%s", self.retrying)
         for text in self.warnings:
             _log.warning("%s", text)
         if self.untracked:
@@ -840,8 +846,7 @@ async def _finish_looking(looking: asyncio.Task[None], lookup: _Lookup) -> None:
         lookup.retrieve(last)
     else:
         lookup.could_not_look(
-            f"it took more than {_SIGNAL_LOOK:g} seconds after a signal",
-            abandoned=True,
+            f"it took more than {_SIGNAL_LOOK:g} seconds after a signal"
         )
 
 
@@ -849,9 +854,10 @@ async def _bind_while_running(lookup: _Lookup) -> None:
     """Bind the launch's first thread once Codex has written it.
 
     The caller cancels this when Codex exits. A look, a bind or an app server that
-    fails is replaced after the next wait, and the first failure is logged at a warning
-    though Codex owns the terminal, for nothing else says the looking has trouble. The
-    look after Codex exits is the fallback.
+    fails is replaced after the next wait. Codex owns the terminal, so the first
+    failure is only queued in `lookup.retrying`, for `report` to say after Codex has
+    stopped unless a later look recorded the thread; later failures are logged at
+    debug. The look after Codex exits is the fallback.
     """
     interval = _BIND_INTERVAL
     warned = False
@@ -868,11 +874,12 @@ async def _bind_while_running(lookup: _Lookup) -> None:
                     interval = min(interval * 2, _BIND_LIMIT)
                     await asyncio.sleep(interval)
         except (OSError, TjenticError) as error:
-            text = f"could not look for the new Codex thread, will try again: {error}"
             if warned:
-                _log.debug(text)
+                _log.debug("could not look for the new Codex thread: %s", error)
             else:
-                lookup.warn(text)
+                lookup.retrying = (
+                    f"could not look for the new Codex thread, will try again: {error}"
+                )
             warned = True
         interval = min(interval * 2, _BIND_LIMIT)
         await asyncio.sleep(interval)

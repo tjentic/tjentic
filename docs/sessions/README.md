@@ -92,7 +92,7 @@ When a `tj claude`, `tj codex` or `tj recover --resume` terminal ends, TJ record
 | `hangup` | TJ's launcher received a hang-up signal, or its terminal hung up, and TJ couldn't confirm that only the tab closed. |
 | `terminated` | TJ's launcher received a terminate signal, such as `SIGTERM`, first. |
 | `crashed` | The client exited with a non-zero status or was killed by a signal, and the terminal didn't hang up. |
-| `not-started` | TJ refused the launch, or the client couldn't start. |
+| `not-started` | TJ refused the launch, the client couldn't start, or, for `tj codex`, a hangup or terminate signal arrived before the client started. |
 
 A hang-up counts as a closed tab only on Linux, and only when all of these hold:
 

@@ -109,7 +109,8 @@ pub enum LocateError {
 impl Endpoint {
     /// The endpoint of the runtime for `state`, for the user numbered `user`. The folder is
     /// `$XDG_RUNTIME_DIR/tjentic`, or `tjentic-<user>` in the temporary folder where that variable
-    /// is unset, as `tmux` does, or names no folder. Either is created for the user alone, and one that someone else
+    /// is unset, as `tmux` does, or names no folder; `/tmp` stands in for a temporary folder that
+    /// is relative, gone or too deep for a socket. Either is created for the user alone, and one that someone else
     /// owns or others can open is refused, because anyone can create a folder in `/tmp` first.
     #[cfg(unix)]
     pub fn locate(
@@ -120,16 +121,23 @@ impl Endpoint {
     ) -> Result<Self, LocateError> {
         use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 
+        let key = Self::key(state);
+        let name = format!("runtime-{key}.sock");
+        let private = |temp: &Path| temp.join(format!("tjentic-{user}"));
         let folder = match runtime {
             Some(runtime) if runtime.is_absolute() && runtime.is_dir() => runtime.join("tjentic"),
-            // A relative temporary folder would name another folder for the runtime, which runs
-            // in the state folder, than for the session.
-            _ if temp.is_absolute() => temp.join(format!("tjentic-{user}")),
-            _ => Path::new("/tmp").join(format!("tjentic-{user}")),
+            // A temporary folder that is relative, gone or too deep for a socket falls back to
+            // `/tmp`: a relative one would name another folder for the runtime, which runs in the
+            // state folder, than for the session.
+            _ if temp.is_absolute()
+                && temp.is_dir()
+                && SocketPath::new(private(temp).join(&name)).is_ok() =>
+            {
+                private(temp)
+            }
+            _ => private(Path::new("/tmp")),
         };
-        let key = Self::key(state);
-        let socket = SocketPath::new(folder.join(format!("runtime-{key}.sock")))
-            .map_err(LocateError::PathTooLong)?;
+        let socket = SocketPath::new(folder.join(&name)).map_err(LocateError::PathTooLong)?;
         match std::fs::DirBuilder::new().mode(0o700).create(&folder) {
             Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
                 return Err(LocateError::Create {
@@ -326,6 +334,25 @@ mod tests {
         assert_eq!(endpoint.recorded(), None);
         std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(endpoint.recorded().unwrap().as_path(), recorded);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_temporary_folder_that_is_gone_or_too_deep_falls_back_to_tmp() {
+        let root = tempfile::tempdir().unwrap();
+        let user = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(root.path()).unwrap());
+        let deep = root.path().join("d".repeat(LIMIT));
+        std::fs::create_dir(&deep).unwrap();
+        let expected = Path::new("/tmp").join(format!("tjentic-{user}"));
+
+        for temp in [root.path().join("gone"), deep] {
+            let endpoint = Endpoint::locate(None, &temp, user, Path::new("/state")).unwrap();
+
+            assert_eq!(
+                endpoint.socket().as_path().parent(),
+                Some(expected.as_path())
+            );
+        }
     }
 
     #[cfg(unix)]

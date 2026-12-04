@@ -8,6 +8,16 @@ use std::{
 
 use tempfile::TempDir;
 
+/// Ends, when a test ends however it ends, every runtime it started under `root`: they are
+/// detached, so nothing else would.
+struct Reaper<'a>(&'a Path);
+
+impl Drop for Reaper<'_> {
+    fn drop(&mut self) {
+        let _ = Command::new("pkill").arg("-f").arg(self.0).status();
+    }
+}
+
 /// Run `tj-listener` with `arguments` against `state`, with `environment` added.
 fn listener(state: &Path, arguments: &[&str], environment: &[(&str, &Path)]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tj-listener"));
@@ -37,6 +47,7 @@ fn starts(state: &Path) -> usize {
 #[test]
 fn two_sessions_starting_at_once_share_one_runtime() {
     let root = TempDir::new().unwrap();
+    let _reaper = Reaper(root.path());
     let state = root.path().join("state");
     let runtime = root.path().join("run");
     fs::create_dir(&runtime).unwrap();
@@ -144,10 +155,9 @@ mod unix {
     impl Drop for Rig {
         fn drop(&mut self) {
             // The runtimes are detached, so end each one this test started.
-            let _ = Command::new("pkill")
-                .arg("-f")
-                .arg(self.root.path())
-                .status();
+            drop(Reaper(self.root.path()));
+            // A runtime killed outright leaves its socket file in the shared runtime folder.
+            let _ = fs::remove_file(self.endpoint.socket().as_path());
         }
     }
 
@@ -237,6 +247,7 @@ mod unix {
     #[test]
     fn without_a_runtime_folder_the_runtime_listens_in_a_private_temporary_one() {
         let root = TempDir::new().unwrap();
+        let _reaper = Reaper(root.path());
         let temp = root.path().join("tmp");
         fs::create_dir(&temp).unwrap();
         let state = root.path().join("state");
@@ -258,12 +269,12 @@ mod unix {
             })
             .count();
         assert_eq!(sockets, 1);
-        let _ = Command::new("pkill").arg("-f").arg(root.path()).status();
     }
 
     #[test]
     fn a_temporary_runtime_folder_others_can_open_is_refused_naming_it() {
         let root = TempDir::new().unwrap();
+        let _reaper = Reaper(root.path());
         let temp = root.path().join("tmp");
         let user = fs::metadata(root.path()).unwrap().uid();
         let folder = temp.join(format!("tjentic-{user}"));
@@ -389,6 +400,7 @@ mod unix {
     #[test]
     fn sessions_whose_environments_name_different_runtime_folders_share_one_runtime() {
         let root = TempDir::new().unwrap();
+        let _reaper = Reaper(root.path());
         let state = root.path().join("state");
         let (first, second) = (root.path().join("run-1"), root.path().join("run-2"));
         fs::create_dir(&first).unwrap();
@@ -403,7 +415,6 @@ mod unix {
         assert!(ensured.iter().all(succeeded));
         assert_eq!(starts(&state), 1);
         assert!(!second.join("tjentic").read_dir().unwrap().any(|_| true));
-        let _ = Command::new("pkill").arg("-f").arg(root.path()).status();
     }
 
     #[test]

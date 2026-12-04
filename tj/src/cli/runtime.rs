@@ -110,9 +110,7 @@ impl Service {
             Err(ListenError::Locked) => return Ok(()),
             bound => bound?,
         };
-        // Read now: once an update replaces the file, Linux names it with " (deleted)".
-        let program = std::env::current_exe().context("cannot find tj-listener's own program")?;
-        let started_as = file_id::get_file_id(&program).ok();
+        let upgrade = Rc::new(Upgrade::new()?);
         let worker = Rc::new(Worker::spawn(Store::open(&state)?)?);
         eprintln!(
             "runtime {} started on {}",
@@ -133,10 +131,6 @@ impl Service {
         let (retire, mut retired) = watch::channel(false);
         let retire = Rc::new(retire);
         let presence = Rc::new(Presence::new());
-        let upgrade = Rc::new(Upgrade {
-            program,
-            started_as,
-        });
         // Accepting runs in a task of its own that hands each session over a channel, so the loop's
         // `select!` never drops an accept half done.
         let listener = Rc::new(listener);
@@ -248,6 +242,25 @@ struct Upgrade {
 }
 
 impl Upgrade {
+    /// The program this runtime runs. On Linux its identity comes from `/proc/self/exe`, which
+    /// stays the file this process started from even when an update replaced it before this ran.
+    fn new() -> Result<Self> {
+        let program = std::env::current_exe().context("cannot find tj-listener's own program")?;
+        // Once an update replaced the file, Linux names it with " (deleted)".
+        let program = program
+            .to_str()
+            .and_then(|path| path.strip_suffix(" (deleted)"))
+            .map_or(program.clone(), PathBuf::from);
+        #[cfg(target_os = "linux")]
+        let started_as = file_id::get_file_id("/proc/self/exe").ok();
+        #[cfg(not(target_os = "linux"))]
+        let started_as = file_id::get_file_id(&program).ok();
+        Ok(Self {
+            program,
+            started_as,
+        })
+    }
+
     /// A file is still at the path and isn't the one this runtime started from. A missing file
     /// isn't an upgrade: no runtime could be started from it.
     fn happened(&self) -> bool {

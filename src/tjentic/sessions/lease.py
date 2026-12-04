@@ -1,5 +1,6 @@
 """A managed terminal's lease on its native session, held in TJ's session store."""
 
+import errno
 import json
 import os
 import select
@@ -21,6 +22,9 @@ import psutil
 from tjentic.errors import TjenticError
 from tjentic.hosts.host import Host
 from tjentic.watch.native import Watch
+
+if sys.platform != "win32":
+    import termios
 
 # How long a hung-up launch waits to see whether its terminal process runs on, as it
 # does when only its tab closed. A terminal that quits, as at a logout, is gone well
@@ -60,9 +64,17 @@ class _Terminal:
     owner: psutil.Process | None
 
     def hung_up(self) -> bool:
-        """Whether the terminal has hung up, which polling it reports at once."""
+        """Whether the terminal has hung up. A hung-up terminal refuses to report its
+        settings with `EIO`, as a revoked one does on macOS, where `poll` reports
+        nothing for a terminal. On Linux, polling it reports the hangup too.
+        """
         hung_up = False
-        if sys.platform == "linux":
+        if sys.platform != "win32":
+            try:
+                termios.tcgetattr(self.device)
+            except termios.error as error:
+                hung_up = error.args[0] in {errno.EIO, errno.ENXIO}
+        if not hung_up and sys.platform == "linux":
             poller = select.poll()
             poller.register(self.device, 0)
             hung_up = any(event & select.POLLHUP for _, event in poller.poll(0))
@@ -94,24 +106,29 @@ class _Terminal:
 
 def _owner(session: int) -> psutil.Process | None:
     """The Kitty process that owns the terminal of `session`: the parent of the
-    session's leader, as Kitty is of the shell in its tab. `None` when that parent isn't
-    Kitty or can't be read. Another parent can be a helper that outlives the terminal,
-    such as `flatpak-session-helper` or the systemd of `systemd-run --pty`.
+    session's leader, as Kitty is of the shell in its tab. `None` off Linux, or when
+    that parent isn't Kitty or can't be read. Another parent can be a helper that
+    outlives the terminal, such as `flatpak-session-helper` or the systemd of
+    `systemd-run --pty`.
     """
-    try:
-        parent = psutil.Process(session).ppid()
-        owner = psutil.Process(parent) if parent else None
-        return owner if owner is not None and owner.name() == _KITTY else None
-    except (OSError, psutil.Error):
-        return None
+    kitty = None
+    if sys.platform == "linux":
+        try:
+            parent = psutil.Process(session).ppid()
+            owner = psutil.Process(parent) if parent else None
+            if owner is not None and owner.name() == _KITTY:
+                kitty = owner
+        except (OSError, psutil.Error):
+            kitty = None
+    return kitty
 
 
 @contextmanager
 def _terminal() -> Iterator[_Terminal | None]:
     """The controlling terminal of this process and the Kitty process that owns it, if
-    any. `None` off Linux, or when there is no terminal.
+    any. `None` on Windows, or when there is no terminal.
     """
-    if sys.platform != "linux":
+    if sys.platform == "win32":
         yield None
     else:
         try:
@@ -184,19 +201,25 @@ class _Signals:
     """The hangup and terminate signals that reached this process, in the order they
     came.
 
-    The first one ends the launch by raising `SystemExit` while `leaving` holds. Once
-    the launch is ending, later ones are only remembered, so recording the ending isn't
-    cut short.
+    The first one ends the launch by raising `SystemExit` while `leaving` holds, which
+    starts once the launch can record its ending. Before then, and once the launch is
+    ending, they are only remembered, so recording the ending isn't cut short.
     """
 
     received: list[int] = field(default_factory=list)
-    leaving: bool = True
+    leaving: bool = False
 
     def handle(self, signum: int, frame: FrameType | None) -> None:
         del frame
         self.received.append(signum)
         if self.leaving and len(self.received) == 1:
             raise SystemExit(128 + signum)
+
+    def leave(self) -> None:
+        """Let the first signal end the launch, as one that already came does now."""
+        self.leaving = True
+        if self.received:
+            raise SystemExit(128 + self.received[0])
 
     @property
     def hung_up(self) -> bool:
@@ -205,10 +228,6 @@ class _Signals:
     @property
     def terminated(self) -> bool:
         return any(signum != _HANGUP for signum in self.received)
-
-    @property
-    def first(self) -> int | None:
-        return self.received[0] if self.received else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -306,7 +325,9 @@ class Lease:
         terminal that its Kitty process outlived while nothing was stopping, is a close.
         A hangup signal alone isn't: a crashed shell or `kill -HUP` sends one while the
         tab stays open. After a hangup this waits up to `settle` seconds for
-        the terminal process, writing nothing to the terminal.
+        the terminal process, writing nothing to the terminal. A terminate signal that
+        arrives at any point before the decision, during that wait included, makes it
+        `terminated`, as does TJ stopping the host itself, after an error or a Ctrl+C.
         """
         if not self.started:
             return Ending.NOT_STARTED
@@ -315,17 +336,21 @@ class Lease:
             hung_up = self.tty is not None and self.tty.hung_up()
         else:
             signals, hung_up = self.exit.signals, self.exit.hung_up
-        if signals.first not in {None, _HANGUP}:
+        if signals.terminated:
             return Ending.TERMINATED
         if signals.hung_up or hung_up:
             closed = (
                 hung_up
                 and self.tty is not None
                 and self.tty.outlives(settle)
-                and not signals.terminated
                 and not _stopping()
             )
+            # As when a shutdown hangs up first and terminates next.
+            if self.signals.terminated:
+                return Ending.TERMINATED
             return Ending.TAB_CLOSED if closed else Ending.HANGUP
+        if self.exit is None:
+            return Ending.TERMINATED
         return Ending.QUIT if self.status == 0 else Ending.CRASHED
 
     def bind(self, watch: Watch, session: UUID) -> None:
@@ -410,13 +435,15 @@ def lease(
         arguments.extend(["--cwd", str(directory)])
     opened = json.loads(watch.call(*arguments, capture=True))
     with _terminal() as terminal, _orderly_exit() as signals:
-        held = Lease(launch, Path(opened["directory"]), watch, signals, terminal)
+        held: Lease | None = None
         try:
+            signals.leave()
+            held = Lease(launch, Path(opened["directory"]), watch, signals, terminal)
             yield held
         finally:
             signals.leaving = False
             # A terminal refused before its host started must not count as managing it.
-            ending = held.ending(settle=settle)
+            ending = Ending.NOT_STARTED if held is None else held.ending(settle=settle)
             watch.call(
                 "sessions",
                 "end",

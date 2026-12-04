@@ -122,9 +122,9 @@ When a `tj claude`, `tj codex` or `tj recover --resume` terminal ends, TJ record
 | `quit` | The client exited with status 0 and its terminal didn't hang up. |
 | `tab-closed` | The launch's own terminal hung up, and TJ confirmed that only the tab closed (below). |
 | `hangup` | TJ's launcher received a hang-up signal, or its terminal hung up, and TJ couldn't confirm that only the tab closed. |
-| `terminated` | TJ's launcher received a terminate signal, such as `SIGTERM`, before the client exited on its own, or after a hang-up before TJ recorded the ending, its 3-second wait included. Also when TJ stopped the client itself because a Ctrl+C or an error, such as a handoff that couldn't be assigned, reached TJ while the client still ran. |
+| `terminated` | TJ's launcher received a terminate signal, such as `SIGTERM`, or a Ctrl+C, before the client exited on its own, or after a hang-up before TJ recorded the ending, its 3-second wait included. A Ctrl+C reaches the client too, so this holds even when the client exits of it first. Also when TJ stopped the client itself after an error, such as a handoff that couldn't be assigned, while the client still ran. |
 | `crashed` | The client exited on its own with a non-zero status, or was killed by a signal TJ didn't send, and the terminal didn't hang up. |
-| `not-started` | TJ refused the launch, the client couldn't start, or a hang-up or terminate signal reached TJ before the client started. |
+| `not-started` | TJ refused the launch, the client couldn't start, or a hang-up, a terminate signal or a Ctrl+C reached TJ before the client started. |
 
 A hang-up counts as a closed tab only on Linux, and only when all of these hold:
 
@@ -140,5 +140,7 @@ A tab is closed when you quit the client or closed its tab, and **stopped while 
 ## When the session database changes
 
 TJ keeps sessions, tracker links and managed launches in its workflow database. When a new TJ build changes that database, its first run copies the old one beside it as `workflows.sqlite3.vN.bak`, where N is the old schema version. From version 7 on, TJ then upgrades the database in place and keeps its records, except worktree claims. The upgrade to version 8 retires claims and the `tj-listener sessions claim`, `release` and `claims` commands, so the claims remain only in `workflows.sqlite3.v7.bak`. The upgrade marks every launch with no recorded ending as belonging to the cutover, whether its launcher still runs or was killed without recording one: however it ends, it counts as stopped while open. A session whose current launch is one of these has untracked work; every other session has unknown work.
+
+### When the session database is replaced
 
 A database older than version 7 is replaced instead: TJ starts a new, empty one. Your conversations stay in Claude's and Codex's own history, so `tj recover` still finds them. Tracker links, pull-request waits, reports, undelivered messages, workflow items and handoffs stay only in the copy. The one exception is a database that holds only the tables TJ's Python side creates first: TJ copies it the same way but builds its own tables beside them, so its workflow items and handoffs stay and the rest start empty. To return to the previous TJ build, install it and restore that copy.

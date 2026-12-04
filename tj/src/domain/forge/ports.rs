@@ -43,6 +43,9 @@ pub struct Question {
     pub issues: Vec<NonZeroU32>,
     /// Commits whose pull requests are wanted: those not yet known merged.
     pub commits: Vec<Oid>,
+    /// Whether the commit the default branch names is wanted, as when Git doesn't know which
+    /// branch is the default.
+    pub default_head: bool,
 }
 
 impl Question {
@@ -53,12 +56,19 @@ impl Question {
 
     /// How many things it asks about.
     pub fn size(&self) -> usize {
-        self.branches.len() + self.numbers.len() + self.issues.len() + self.commits.len()
+        self.branches.len()
+            + self.numbers.len()
+            + self.issues.len()
+            + self.commits.len()
+            + usize::from(self.default_head)
     }
 
     /// This question in parts that each ask about at most `most` things, in order.
     pub fn parts(&self, most: usize) -> Vec<Question> {
         let mut parts = Vec::new();
+        if self.default_head {
+            Self::room(&mut parts, most).default_head = true;
+        }
         for branch in &self.branches {
             Self::room(&mut parts, most).branches.push(branch.clone());
         }
@@ -100,6 +110,8 @@ pub struct Answer {
     pub cut_branches: Vec<String>,
     /// Commits with more pull requests than GitHub listed in one answer.
     pub cut_commits: Vec<Oid>,
+    /// The commit the default branch names, when asked for and the repository has one.
+    pub default_head: Option<Oid>,
 }
 
 impl Answer {
@@ -111,6 +123,7 @@ impl Answer {
         self.commits.extend(part.commits);
         self.cut_branches.extend(part.cut_branches);
         self.cut_commits.extend(part.cut_commits);
+        self.default_head = self.default_head.take().or(part.default_head);
     }
 
     /// Every pull request the answer names, once each, by repository and number.
@@ -180,6 +193,7 @@ mod tests {
             numbers: (1..=4).map(number).collect(),
             issues: vec![number(9)],
             commits: vec![Oid::parse(&"c".repeat(40)).unwrap()],
+            default_head: false,
         };
         let parts = question.parts(3);
         assert_eq!(

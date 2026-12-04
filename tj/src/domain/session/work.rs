@@ -546,24 +546,39 @@ impl Commit {
     }
 }
 
-/// A checkout's Git folder and when Git made it, which together identify a worktree: one made
-/// again at the same path has a new folder. With them, its repository's common Git folder, which
+/// What tells a Git folder from one made again at its path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Birth {
+    /// When Git made it, as the file system records.
+    At(DateTime<Utc>),
+    /// On a file system that records no creation time, its device and inode, which a folder
+    /// made again gets new.
+    Inode {
+        /// The device holding it.
+        device: u64,
+        /// Its inode on that device.
+        inode: u64,
+    },
+}
+
+/// A checkout's Git folder and its [`Birth`], which together identify a worktree: one made again
+/// at the same path has a new folder. With them, its repository's common Git folder, which
 /// outlives a worktree removed.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Folder {
     git_dir: PathBuf,
     common_dir: PathBuf,
-    created_at: DateTime<Utc>,
+    birth: Birth,
 }
 
 impl Folder {
-    /// The Git folder `git_dir` of the repository whose common Git folder is `common_dir`, made
-    /// at `created_at`.
-    pub fn new(git_dir: PathBuf, common_dir: PathBuf, created_at: DateTime<Utc>) -> Self {
+    /// The Git folder `git_dir` of the repository whose common Git folder is `common_dir`, told
+    /// from another at its path by `birth`.
+    pub fn new(git_dir: PathBuf, common_dir: PathBuf, birth: Birth) -> Self {
         Self {
             git_dir,
             common_dir,
-            created_at,
+            birth,
         }
     }
 
@@ -577,9 +592,23 @@ impl Folder {
         &self.common_dir
     }
 
-    /// When Git made it.
-    pub fn created_at(&self) -> DateTime<Utc> {
-        self.created_at
+    /// What tells it from another folder at its path.
+    pub fn birth(&self) -> Birth {
+        self.birth
+    }
+
+    /// When Git made it, where the file system records it. Without it, every launch at its path
+    /// counts as in it.
+    pub fn created_at(&self) -> Option<DateTime<Utc>> {
+        match self.birth {
+            Birth::At(at) => Some(at),
+            Birth::Inode { .. } => None,
+        }
+    }
+
+    /// Whether something that began at `at` began since Git made it, as far as TJ can tell.
+    pub fn holds(&self, at: DateTime<Utc>) -> bool {
+        self.created_at().is_none_or(|made| at >= made)
     }
 }
 
@@ -703,25 +732,31 @@ impl Worktree {
         Self::is_under_worktrees(&self.path)
     }
 
-    /// Set its starter from `visits`, oldest first, once: the session of the first launch since
-    /// Git made the folder that bound a session, if that launch began its session (`began`). A
-    /// launch that never bound is no session's visit. A worktree outside `.worktrees/`, or
-    /// whose first such launch resumed a session, has none.
+    /// Set its starter from `visits` once: the session of the first launch since Git made the
+    /// folder, if that launch began its session (`began`). A first launch still running unbound,
+    /// as a new Codex session is until its first conversation, leaves it undecided until it
+    /// binds; one that ended without binding is skipped. A worktree outside `.worktrees/`, or
+    /// whose first launch resumed a session, has none.
     pub fn start(&mut self, visits: &[Visit], began: impl Fn(&Visit) -> bool) {
         if self.starter.is_some() || !self.is_tjs() {
             return;
         }
-        let Some(first) = visits
+        let mut since: Vec<&Visit> = visits
             .iter()
-            .filter(|visit| visit.session.is_some() && visit.from >= self.folder.created_at)
-            .min_by_key(|visit| visit.from)
-        else {
-            return;
-        };
-        if let Some(session) = first.session
-            && began(first)
-        {
-            self.starter = Some(session);
+            .filter(|visit| self.folder.holds(visit.from))
+            .collect();
+        since.sort_by_key(|visit| visit.from);
+        for visit in since {
+            match visit.session {
+                Some(session) => {
+                    if began(visit) {
+                        self.starter = Some(session);
+                    }
+                    return;
+                }
+                None if visit.until.is_none() => return,
+                None => {}
+            }
         }
     }
 
@@ -967,7 +1002,7 @@ mod tests {
             Folder::new(
                 PathBuf::from("/repo/.git/worktrees/x"),
                 PathBuf::from("/repo/.git"),
-                at(0),
+                Birth::At(at(0)),
             ),
         )
     }
@@ -1059,6 +1094,32 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_without_a_creation_time_holds_every_launch_at_its_path() {
+        let made = Folder::new(PathBuf::from("/g"), PathBuf::from("/g"), Birth::At(at(10)));
+        assert!(!made.holds(at(5)));
+        assert!(made.holds(at(10)));
+        let inode = Folder::new(
+            PathBuf::from("/g"),
+            PathBuf::from("/g"),
+            Birth::Inode {
+                device: 1,
+                inode: 2,
+            },
+        );
+        assert_eq!(inode.created_at(), None);
+        assert!(inode.holds(at(0)));
+        let again = Folder::new(
+            PathBuf::from("/g"),
+            PathBuf::from("/g"),
+            Birth::Inode {
+                device: 1,
+                inode: 3,
+            },
+        );
+        assert_ne!(inode, again, "a folder made again is another folder");
+    }
+
+    #[test]
     fn the_starter_is_the_first_session_launched_since_git_made_the_worktree() {
         let mut fresh = tree();
         fresh.start(&[visit(2, 20, None), visit(1, 10, None)], |_| true);
@@ -1075,7 +1136,7 @@ mod tests {
             Folder::new(
                 PathBuf::from("/repo/.git"),
                 PathBuf::from("/repo/.git"),
-                at(0),
+                Birth::At(at(0)),
             ),
         );
         outside.start(&[visit(1, 10, None)], |_| true);
@@ -1087,8 +1148,19 @@ mod tests {
         assert_eq!(
             unbound_first.starter(),
             Some(session(2)),
-            "a launch that never bound starts nothing"
+            "a launch that ended without binding starts nothing"
         );
+
+        let mut waiting = tree();
+        let binding = Visit::new(None, at(5), None, None);
+        waiting.start(&[binding, visit(2, 10, None)], |_| true);
+        assert_eq!(
+            waiting.starter(),
+            None,
+            "undecided until the first launch binds"
+        );
+        waiting.start(&[visit(1, 5, None), visit(2, 10, None)], |_| true);
+        assert_eq!(waiting.starter(), Some(session(1)));
     }
 
     #[test]

@@ -3,6 +3,7 @@
 
 use std::{fmt::Write as _, num::NonZeroU32, path::Path};
 
+use super::log;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use clap::Args;
@@ -15,7 +16,7 @@ use tj_listener::{
         work::{
             FinishError, Left, Link, Outcome, Pull, State, Summary,
             ports::Store as _,
-            service::{DeclareError, Look, Report, declare},
+            service::{DeclareError, Look, Report, declare, recorded_open},
         },
     },
     domain::tracker::Reference,
@@ -54,15 +55,7 @@ impl Finish {
         // Record what is new in its checkouts first, so its commits are its own before it
         // finishes. A look that can't run doesn't stop your declaration.
         let folder = session.worktree().unwrap_or(session.cwd()).to_path_buf();
-        let report = if folder.is_dir() {
-            LOOK.run(&mut store, &folder, now)
-                .inspect_err(|error| {
-                    eprintln!("Couldn't look at {} first: {error:#}", folder.display());
-                })
-                .ok()
-        } else {
-            None
-        };
+        let report = look_first(&mut store, &folder, now)?;
         let finished = match declare(&mut store, &Table, handle, summary.as_ref(), now) {
             Ok(finished) => {
                 println!("Finished {}: declared by you", finished.id());
@@ -88,11 +81,63 @@ impl Finish {
             }
             Err(error) => return Err(error.into()),
         };
-        if let Some(report) = &report {
-            print!("{}", report.open_after(&mut store, &finished)?);
+        let items = if let Some(report) = &report {
+            report.open_after(&mut store, &finished)?
+        } else {
+            let sessions = store.records()?.sessions;
+            recorded_open(&finished, &sessions.iter().collect::<Vec<_>>())
+        };
+        if !items.is_empty() {
+            println!("Open items whose sessions have all finished");
+            for item in items {
+                println!("  {item}");
+            }
         }
         Ok(())
     }
+}
+
+/// Look over the repository of `folder` before a declaration, through the common Git folder TJ
+/// recorded for it when `folder` is gone. Says why when no look ran, since a look that can't run
+/// doesn't stop the declaration.
+fn look_first(store: &mut Store, folder: &Path, now: DateTime<Utc>) -> Result<Option<Report>> {
+    let looked = if folder.is_dir() {
+        LOOK.run(store, folder, now)
+    } else {
+        let common_dir = store
+            .records()?
+            .worktrees
+            .iter()
+            .find(|tree| tree.path() == folder)
+            .map(|tree| tree.folder().common_dir().to_path_buf());
+        let Some(common_dir) = common_dir else {
+            eprintln!(
+                "No look ran first: {} is gone and TJ never read a checkout there.",
+                folder.display()
+            );
+            return Ok(None);
+        };
+        LOOK.run_in(store, &common_dir, now)
+    };
+    if let Ok(Report {
+        offline: Some(reason),
+        ..
+    }) = &looked
+    {
+        eprintln!(
+            "Couldn't ask GitHub first, so the look finished nothing: {}",
+            reason.to_string_full()
+        );
+    }
+    Ok(looked
+        .inspect_err(|error| {
+            eprintln!(
+                "No look ran first at {}: {}",
+                folder.display(),
+                error.to_string_full()
+            );
+        })
+        .ok())
 }
 
 /// Print what is finished, what is unfinished and what is left, and items left open, in the
@@ -100,8 +145,21 @@ impl Finish {
 pub(crate) fn status(state: &Path, folder: &Path, now: DateTime<Utc>) -> Result<()> {
     let mut store = Store::open(state, &Table)?;
     let report = LOOK.run(&mut store, folder, now)?;
+    log_unrecorded(state, now, &report.unrecorded);
     print!("{}", report.render());
     Ok(())
+}
+
+/// Log each session TJ has no record of that a launch was credited to, whose visits were left
+/// out.
+pub(super) fn log_unrecorded(state: &Path, now: DateTime<Utc>, unrecorded: &[Handle]) {
+    for handle in unrecorded {
+        log(
+            state,
+            now,
+            &format!("Left out launches credited to session {handle}, which TJ has no record of."),
+        );
+    }
 }
 
 /// How work is shown: its pull requests named in the repository GitHub named, if it did.
@@ -182,23 +240,15 @@ impl Shown<'_> {
 #[ext(ReportExt)]
 impl Report {
     /// The items of `finished` that this look saw open and whose linked sessions have now all
-    /// finished, as lines to print.
-    fn open_after(&self, store: &mut Store, finished: &Session) -> Result<String> {
+    /// finished.
+    fn open_after(&self, store: &mut Store, finished: &Session) -> Result<Vec<Reference>> {
         let sessions = store.records()?.sessions;
         let everyone: Vec<&Session> = sessions.iter().collect();
-        let mut text = String::new();
-        let items: Vec<Reference> = self
+        Ok(self
             .left_open(&everyone)
             .into_iter()
             .filter(|item| finished.links().iter().any(|l| l.item() == item))
-            .collect();
-        if !items.is_empty() {
-            text.push_str("Open items whose sessions have all finished\n");
-            for item in items {
-                let _ = writeln!(text, "  {item}");
-            }
-        }
-        Ok(text)
+            .collect())
     }
 
     /// What is finished, what is unfinished and what is left, and items left open.

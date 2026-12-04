@@ -162,6 +162,18 @@ struct Issue {
     state: String,
 }
 
+/// The default branch, as GitHub names it.
+#[derive(Deserialize)]
+struct DefaultRef {
+    target: Option<Target>,
+}
+
+/// The object a branch names.
+#[derive(Deserialize)]
+struct Target {
+    oid: String,
+}
+
 #[derive(Deserialize)]
 struct Reply {
     data: Option<Data>,
@@ -277,6 +289,9 @@ impl Question {
         for (n, number) in self.issues.iter().enumerate() {
             let _ = write!(fields, " i{n}:issue(number:{number}){{state}}");
         }
+        if self.default_head {
+            fields.push_str(" d:defaultBranchRef{target{oid}}");
+        }
         for n in 0..self.commits.len() {
             let _ = write!(variables, ",$c{n}:GitObjectID!");
             let _ = write!(
@@ -360,6 +375,14 @@ impl Question {
                 None => Vec::new(),
             };
             answer.commits.insert(commit.clone(), pulls);
+        }
+        if self.default_head {
+            let named: Option<DefaultRef> =
+                serde_json::from_value(take("d".to_owned())).map_err(|e| malformed(&e))?;
+            answer.default_head = named
+                .and_then(|named| named.target)
+                .map(|target| Oid::parse(&target.oid).map_err(|e| malformed(&e)))
+                .transpose()?;
         }
         Ok(answer)
     }
@@ -454,9 +477,11 @@ mod tests {
             numbers: vec![NonZeroU32::new(7).unwrap()],
             issues: vec![NonZeroU32::new(9).unwrap()],
             commits: vec![Oid::parse(&"d".repeat(40)).unwrap()],
+            default_head: true,
         };
         let text = question.query();
         for alias in [
+            "d:defaultBranchRef{target{oid}}",
             "b0:pullRequests(headRefName:$b0,first:100,orderBy:{field:CREATED_AT,direction:DESC}",
             "p0:pullRequest(number:7)",
             "i0:issue(number:9)",
@@ -475,8 +500,13 @@ mod tests {
             "p0": pull(7, "MERGED", HERE),
             "i0": {"state": "CLOSED"},
             "c0": null,
+            "d": {"target": {"oid": "e".repeat(40)}},
         }}});
         let answer = question.answer(&here(), &printed(&reply, true)).unwrap();
+        assert_eq!(
+            answer.default_head,
+            Some(Oid::parse(&"e".repeat(40)).unwrap())
+        );
         assert_eq!(answer.branches["feature/x"].len(), 1);
         assert!(matches!(
             answer.numbers[&question.numbers[0]].state,

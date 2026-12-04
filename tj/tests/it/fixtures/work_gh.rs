@@ -5,6 +5,7 @@
 //! ```text
 //! pull <number> <OPEN|CLOSED|MERGED> <head branch> <head oid> <head repository id> <base oid> <merge oid|-> <carried commits, comma-separated|-> [<base repository id> [<merged at>]]
 //! issue <number> <OPEN|CLOSED>
+//! default <oid>
 //! ```
 //!
 //! A pull request's base repository is the one `repo` names unless given. It checks each query
@@ -17,7 +18,8 @@
 //! beside the rest of the answer, and the CLI then exits with status 1, as `gh` does.
 //!
 //! Each call is appended to `calls`, followed by an `asked <value>` line for each branch or
-//! commit it asks about. While `signed-out` exists, every call exits with status 4.
+//! commit it asks about, `asked issue <number>` for each issue and `asked default` when it asks
+//! which commit the default branch names, which `default` answers. While `signed-out` exists, every call exits with status 4.
 
 use std::{
     env, fs,
@@ -97,6 +99,7 @@ fn main() {
     let world = fs::read_to_string(directory.join("world")).unwrap_or_default();
     let mut pulls = Vec::new();
     let mut issues = Vec::new();
+    let mut default = None;
     for line in world.lines() {
         let words: Vec<&str> = line.split_whitespace().collect();
         match words.as_slice() {
@@ -122,6 +125,7 @@ fn main() {
                 });
             }
             ["issue", number, state] => issues.push(((*number).to_owned(), (*state).to_owned())),
+            ["default", oid] => default = Some((*oid).to_owned()),
             _ => {}
         }
     }
@@ -207,6 +211,7 @@ fn main() {
                     .find(|p| p.number.to_string() == number && p.into == here)
                     .map(Pull::json)
             } else {
+                writeln!(calls, "asked issue {number}").unwrap();
                 issues
                     .iter()
                     .find(|(n, _)| n == number)
@@ -221,6 +226,13 @@ fn main() {
             });
             fields.push(format!(r#""{alias}":{value}"#));
         }
+    }
+    if query.contains(" d:defaultBranchRef{target{oid}}") {
+        writeln!(calls, "asked default").unwrap();
+        let target = default.map_or("null".to_owned(), |oid| {
+            format!(r#"{{"target":{{"oid":"{oid}"}}}}"#)
+        });
+        fields.push(format!(r#""d":{target}"#));
     }
     let data = format!(r#""data":{{"repository":{{{}}}}}"#, fields.join(","));
     if errors.is_empty() {

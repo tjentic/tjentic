@@ -3,8 +3,6 @@ mod json;
 
 use std::{
     ffi::OsString,
-    fs::OpenOptions,
-    io::Write as _,
     path::{Path, PathBuf},
 };
 
@@ -31,7 +29,7 @@ use tj_listener::{
 };
 use uuid::Uuid;
 
-use super::LOG_FILE;
+use super::{log, work::log_unrecorded};
 
 /// Where each native host keeps its saved conversations.
 #[derive(Args, Clone)]
@@ -163,22 +161,17 @@ impl Snapshots<'_> {
         let Some(path) = placement.worktree.as_deref() else {
             return;
         };
-        if let Err(error) = snapshot(&Git, &Table, store, path, now) {
-            let line = format!(
-                "{} Couldn't snapshot the changes in {}: {}",
-                now.to_rfc3339(),
-                path.display(),
-                error.to_string_full()
-            );
-            eprintln!("{line}");
-            let logged = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(self.state.join(LOG_FILE))
-                .and_then(|mut log| writeln!(log, "{line}"));
-            if let Err(error) = logged {
-                eprintln!("Couldn't write TJ's log: {error}");
-            }
+        match snapshot(&Git, &Table, store, path, now) {
+            Ok(unrecorded) => log_unrecorded(self.state, now, &unrecorded),
+            Err(error) => log(
+                self.state,
+                now,
+                &format!(
+                    "Couldn't snapshot the changes in {}: {}",
+                    path.display(),
+                    error.to_string_full()
+                ),
+            ),
         }
     }
 }
@@ -283,15 +276,22 @@ pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<
             }
             let wrapper = Wrapper::running(open.wrapper_pid, &Table)?
                 .with_context(|| format!("launcher process {} is not running", open.wrapper_pid))?;
+            let placement = open.placement(cwd)?;
+            if let Some(parent) = placement.parent
+                && store.session(parent)?.is_none()
+            {
+                bail!("parent session {parent} is not recorded");
+            }
             let launch = Launch::start(
                 TypedUuid::from_untyped_uuid(open.launch_id),
-                open.placement(cwd)?,
+                placement,
                 wrapper,
                 now,
             );
             let branch = handle.and_then(|_| launch.placement().folder_branch());
-            snapshots.take(&mut store, launch.placement(), now);
             let opened = store.open_launch(launch, handle, branch, &Table, now)?;
+            // After the launch is recorded, so what is new is credited to it.
+            snapshots.take(&mut store, opened.launch.placement(), now);
             json!({
                 "directory": opened.launch.placement().cwd,
                 "launch": json::Launch::from(&opened.launch),

@@ -9,6 +9,7 @@ mod work;
 
 use crate::hosts::{Transport, claude::watch::Monitor, codex::watch::Queue};
 use anyhow::{Context, Result, ensure};
+use chrono::{DateTime, Utc};
 use clap::{Args, Parser, Subcommand};
 use comfy_table::{Table, presets};
 use easy_ext::ext;
@@ -16,7 +17,7 @@ use std::{
     collections::{HashMap, hash_map::Entry},
     fs::{self, File, OpenOptions, TryLockError},
     hash::{DefaultHasher, Hash, Hasher},
-    io,
+    io::{self, Write as _},
     path::{Path, PathBuf},
     process::{Command, ExitCode, Stdio},
     thread,
@@ -35,9 +36,24 @@ use tj_listener::{
 };
 use uuid::Uuid;
 
-/// TJ's log in its state folder: the background watcher's output, and snapshots that couldn't be
-/// taken.
+/// TJ's log in its state folder: the background watcher's output, snapshots that couldn't be
+/// taken and launches a look left out.
 const LOG_FILE: &str = "pr-listener.log";
+
+/// Say `message` on standard error and add it to TJ's log in `state`, dated `now`, for a problem
+/// that doesn't stop the command.
+fn log(state: &Path, now: DateTime<Utc>, message: &str) {
+    let line = format!("{} {message}", now.to_rfc3339());
+    eprintln!("{line}");
+    let logged = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(state.join(LOG_FILE))
+        .and_then(|mut log| writeln!(log, "{line}"));
+    if let Err(error) = logged {
+        eprintln!("Couldn't write TJ's log: {error}");
+    }
+}
 
 #[derive(Parser)]
 struct Cli {

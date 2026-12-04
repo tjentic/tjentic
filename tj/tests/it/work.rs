@@ -1878,3 +1878,329 @@ fn a_worktree_removed_before_any_look_still_holds_its_unpushed_commit() {
         "{status}"
     );
 }
+
+/// The session that started the worktree at `path`, if TJ decided one.
+fn starter(world: &World, path: &Path) -> Option<String> {
+    let mut db = super::open(&world.state().join("workflows.sqlite3"));
+    dsl::sql::<diesel::sql_types::Nullable<Text>>(
+        "SELECT s.native_id FROM worktrees w LEFT JOIN sessions s ON s.id = w.starter \
+         WHERE w.path = ",
+    )
+    .bind::<Text, _>(path.to_str().unwrap())
+    .get_result(&mut db)
+    .unwrap()
+}
+
+#[test]
+fn a_merge_finished_sessions_item_seen_closed_is_not_asked_about_again() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let base = world.main();
+    let launch = world.launch(ONE, &tree, Some(ISSUE));
+    let commit = World::commit(&tree, "a.txt");
+    let head = World::publish(&tree, "feature/x", 5);
+    world.end(&launch);
+    let merge = world.merge(&head, "squash");
+    let merged = pull(5, "MERGED", "feature/x", &head, &base, &merge, &[&commit]);
+    world.world(&[merged.clone(), "issue 7 OPEN".to_owned()]);
+    world.status();
+    assert_eq!(world.work(ONE), "finished");
+    // Checked again only for changes, it still records that its item closed.
+    world.world(&[merged, "issue 7 CLOSED".to_owned()]);
+    world.status();
+    let asked = world.asked("issue 7");
+    world.status();
+    assert_eq!(world.asked("issue 7"), asked);
+}
+
+#[cfg(unix)]
+#[test]
+fn every_changed_file_is_hashed_by_one_git_process() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let real = String::from_utf8(
+        Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let hashes = world.bin.join("hashes");
+    let wrapper = world.bin.join("git");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\ncase \"$*\" in *hash-object*) echo >> '{}';; esac\nexec '{}' \"$@\"\n",
+            hashes.display(),
+            real.trim()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    for n in 0..300 {
+        fs::write(tree.join(format!("draft-{n}.txt")), format!("{n}\n")).unwrap();
+    }
+    fs::write(tree.join("line\nbreak.txt"), "apart\n").unwrap();
+    let launch = world.launch(ONE, &tree, None);
+    world.end(&launch);
+    let status = world.status();
+    assert!(status.contains("301 changes not committed"), "{status}");
+    // Two processes, the batch and the path with a line break, for each of three readings.
+    let processes = fs::read_to_string(&hashes).unwrap().lines().count();
+    assert!(processes <= 6, "{processes} hash-object processes");
+}
+
+#[test]
+fn finish_looks_through_the_recorded_repository_when_the_worktree_is_gone() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let base = world.main();
+    let launch = world.launch(ONE, &tree, Some(ISSUE));
+    let commit = World::commit(&tree, "a.txt");
+    let head = World::publish(&tree, "feature/x", 5);
+    world.end(&launch);
+    let merge = world.merge(&head, "squash");
+    git(
+        &world.checkout(),
+        &["worktree", "remove", "--force", tree.to_str().unwrap()],
+    );
+    world.world(&[
+        pull(5, "MERGED", "feature/x", &head, &base, &merge, &[&commit]),
+        "issue 7 OPEN".to_owned(),
+    ]);
+    let output = world.finish(ONE, None);
+    let said = String::from_utf8(output.stdout).unwrap();
+    let warned = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{warned}");
+    assert!(said.contains("Merged at"), "{said}{warned}");
+    assert!(
+        said.contains(
+            "Open items whose sessions have all finished\n  github:github.com/paper/widget:7"
+        ),
+        "{said}"
+    );
+
+    // Its whole repository gone too, no look runs, and it says why.
+    let other = world.clone("other");
+    let launch = world.launch(TWO, &other, Some(SECOND_ISSUE));
+    world.end(&launch);
+    fs::remove_dir_all(&other).unwrap();
+    let output = world.finish(TWO, None);
+    let said = String::from_utf8(output.stdout).unwrap();
+    let warned = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{warned}");
+    assert!(said.contains("declared by you"), "{said}");
+    assert!(warned.contains("No look ran first"), "{warned}");
+    assert!(
+        said.contains(
+            "Open items whose sessions have all finished\n  github:github.com/paper/widget:8"
+        ),
+        "{said}"
+    );
+    assert_eq!(world.work(TWO), "finished");
+}
+
+#[test]
+fn a_remote_github_names_differently_is_skipped_and_an_alias_is_used() {
+    let mut world = World::new();
+    let checkout = world.checkout();
+    let github = world.github();
+    // `origin` is an SSH host alias Git rewrites to the repository, and `upstream` is another
+    // repository on GitHub.
+    git(
+        &checkout,
+        &[
+            "config",
+            &format!("url.{}.insteadOf", github.display()),
+            "widget-alias:paper/widget",
+        ],
+    );
+    git(
+        &checkout,
+        &["remote", "set-url", "origin", "widget-alias:paper/widget"],
+    );
+    git(
+        &checkout,
+        &[
+            "remote",
+            "add",
+            "upstream",
+            "https://github.com/acme/widget",
+        ],
+    );
+    let tree = world.worktree("x", "feature/x");
+    let base = world.main();
+    let launch = world.launch(ONE, &tree, None);
+    let commit = World::commit(&tree, "a.txt");
+    let head = World::publish(&tree, "feature/x", 5);
+    world.end(&launch);
+    let merge = world.merge(&head, "squash");
+    world.world(&[pull(
+        5,
+        "MERGED",
+        "feature/x",
+        &head,
+        &base,
+        &merge,
+        &[&commit],
+    )]);
+    let status = world.status();
+    assert!(!status.contains("Couldn't ask GitHub"), "{status}");
+    assert_eq!(world.work(ONE), "finished", "{status}");
+}
+
+#[test]
+fn a_launch_naming_an_unrecorded_parent_is_refused_and_a_stored_one_is_left_out() {
+    let mut world = World::new();
+    let checkout = world.checkout();
+    let pid = world.wrapper().to_string();
+    let profile = world.root.path().join("claude");
+    let unrecorded = format!("codex:{TWO}");
+    let output = world.tj(
+        world.root.path(),
+        &[
+            "sessions",
+            "open",
+            "--launch-id",
+            "019a0000-0000-7000-8000-0000000000aa",
+            "--host",
+            "claude",
+            "--wrapper-pid",
+            &pid,
+            "--cwd",
+            checkout.to_str().unwrap(),
+            "--claude-profile",
+            profile.to_str().unwrap(),
+            "--parent",
+            &unrecorded,
+        ],
+    );
+    assert!(!output.status.success());
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert!(said.contains("is not recorded"), "{said}");
+
+    // One recorded before TJ refused them never fails a look.
+    let launch = world.open(None, &checkout, None);
+    let mut db = super::open(&world.state().join("workflows.sqlite3"));
+    sql_query("UPDATE launches SET parent = ?1 WHERE launch_id = ?2")
+        .bind::<Text, _>(&unrecorded)
+        .bind::<Text, _>(&launch)
+        .execute(&mut db)
+        .unwrap();
+    let output = world.tj(&checkout, &["status"]);
+    let warned = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{warned}");
+    assert!(
+        warned.contains(&format!(
+            "Left out launches credited to session {unrecorded}"
+        )),
+        "{warned}"
+    );
+}
+
+#[test]
+fn without_the_remotes_head_the_default_branch_is_the_one_github_names() {
+    let mut world = World::new();
+    git(&world.checkout(), &["remote", "set-head", "origin", "-d"]);
+    // Git 2.48 and later would otherwise set it again at the next fetch.
+    git(
+        &world.checkout(),
+        &["config", "remote.origin.followRemoteHEAD", "never"],
+    );
+    let tree = world.worktree("x", "feature/x");
+    let base = world.main();
+    let launch = world.launch(ONE, &tree, None);
+    let commit = World::commit(&tree, "a.txt");
+    let head = World::publish(&tree, "feature/x", 5);
+    let merge = world.merge(&head, "squash");
+    git(&tree, &["fetch", "--quiet", "origin"]);
+    git(&tree, &["checkout", "--quiet", "--detach", "origin/main"]);
+    git(&tree, &["branch", "--quiet", "-D", "feature/x"]);
+    world.end(&launch);
+    world.world(&[
+        pull(5, "MERGED", "feature/x", &head, &base, &merge, &[&commit]),
+        format!("default {}", world.main()),
+    ]);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "finished", "{status}");
+    assert!(world.asked("default") >= 1);
+}
+
+#[test]
+fn a_running_first_launch_that_hasnt_bound_leaves_the_starter_undecided() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    // A new Codex session, unbound until its first conversation, then Claude.
+    let codex = world.open(None, &tree, None);
+    world.launch(ONE, &tree, None);
+    world.status();
+    assert_eq!(starter(&world, &tree), None);
+    world.bind(&codex, TWO);
+    world.status();
+    assert_eq!(starter(&world, &tree).as_deref(), Some(TWO));
+}
+
+#[test]
+fn the_launch_that_opens_a_new_worktree_starts_it_at_once() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    world.launch(ONE, &tree, None);
+    assert_eq!(starter(&world, &tree).as_deref(), Some(ONE));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn paths_that_arent_utf8_are_each_recorded_apart() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt as _};
+
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    for name in [b"caf\xe8".as_slice(), b"caf\xe9"] {
+        fs::write(tree.join(OsStr::from_bytes(name)), "").unwrap();
+    }
+    let launch = world.launch(ONE, &tree, None);
+    world.end(&launch);
+    let log = fs::read_to_string(world.state().join("pr-listener.log")).unwrap_or_default();
+    assert!(!log.contains("Couldn't snapshot"), "{log}");
+    let mut db = super::open(&world.state().join("workflows.sqlite3"));
+    let paths: Vec<String> = dsl::sql::<Text>("SELECT path FROM checkout_changes ORDER BY path")
+        .load(&mut db)
+        .unwrap();
+    assert_eq!(paths, ["/caf%E8", "/caf%E9"]);
+}
+
+#[test]
+fn a_worktree_removed_before_its_session_quit_leaves_its_work_unknown() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let base = world.main();
+    let launch = world.launch(ONE, &tree, None);
+    let commit = World::commit(&tree, "a.txt");
+    let head = World::publish(&tree, "feature/x", 5);
+    let merge = world.merge(&head, "squash");
+    // Committed, merged and tidied up before quitting: what it did since the last snapshot is
+    // unknown.
+    git(
+        &world.checkout(),
+        &["worktree", "remove", "--force", tree.to_str().unwrap()],
+    );
+    world.end(&launch);
+    world.world(&[pull(
+        5,
+        "MERGED",
+        "feature/x",
+        &head,
+        &base,
+        &merge,
+        &[&commit],
+    )]);
+    let status = world.status();
+    assert_ne!(world.work(ONE), "finished", "{status}");
+    assert!(
+        status.contains(&format!("{} is gone", shown(&tree))),
+        "{status}"
+    );
+}

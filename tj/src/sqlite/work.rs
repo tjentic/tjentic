@@ -6,6 +6,7 @@ mod rows;
 
 use std::{
     collections::HashSet,
+    fmt,
     num::NonZeroU32,
     path::{Path, PathBuf},
     str::FromStr,
@@ -34,7 +35,7 @@ use crate::domain::{
     session::{
         Handle, Session,
         work::{
-            self, Commit, Declarer, Folder, Link, Outcome, Pull, Summary, Tool, Worktree,
+            self, Birth, Commit, Declarer, Folder, Link, Outcome, Pull, Summary, Tool, Worktree,
             ports::{Change, Made, Reading, Records, Seen, StoreError},
         },
     },
@@ -64,6 +65,95 @@ impl str {
     fn oid(&self, field: &'static str) -> Result<Oid, ReadError> {
         Oid::parse(self).map_err(|e| ReadError::invalid(field, e))
     }
+
+    /// The [`Birth`] this text holds in `field`, as [`StoredBirth`] writes it.
+    fn birth(&self, field: &'static str) -> Result<Birth, ReadError> {
+        let Some(inode) = self.strip_prefix(INODE) else {
+            return self.time(field).map(Birth::At);
+        };
+        let (device, inode) = inode
+            .split_once(':')
+            .ok_or_else(|| invalid(field, "an inode without its device"))?;
+        Ok(Birth::Inode {
+            device: device.parse().map_err(|e| ReadError::invalid(field, e))?,
+            inode: inode.parse().map_err(|e| ReadError::invalid(field, e))?,
+        })
+    }
+}
+
+/// How `git_dir_created_at` holds a [`Birth::Inode`]: this, then the device and the inode,
+/// apart from a time.
+const INODE: &str = "inode:";
+
+/// A [`Birth`] as `git_dir_created_at` holds it: a creation time as a stamp, else
+/// `inode:<device>:<inode>`.
+struct StoredBirth(Birth);
+
+impl fmt::Display for StoredBirth {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Birth::At(at) => f.write_str(&at.stamp()),
+            Birth::Inode { device, inode } => write!(f, "{INODE}{device}:{inode}"),
+        }
+    }
+}
+
+impl TryFrom<rows::Worktree> for Worktree {
+    type Error = ReadError;
+
+    fn try_from(tree: rows::Worktree) -> Result<Self, ReadError> {
+        let read = match (tree.head_log_at, tree.head_log_oid) {
+            (Some(at), Some(commit)) => Some(work::Read::new(
+                at.time("head_log_at")?,
+                commit.oid("head_log_oid")?,
+            )),
+            _ => None,
+        };
+        Ok(Self::restore(
+            PathBuf::from(tree.path),
+            Folder::new(
+                PathBuf::from(tree.git_dir),
+                PathBuf::from(tree.common_dir),
+                tree.git_dir_created_at.birth("git_dir_created_at")?,
+            ),
+            tree.branch,
+            tree.head.as_deref().map(|h| h.oid("head")).transpose()?,
+            tree.starter.session()?,
+            read,
+            tree.seen_at.time("seen_at")?,
+        ))
+    }
+}
+
+impl TryFrom<rows::Commit> for Made {
+    type Error = ReadError;
+
+    fn try_from(made: rows::Commit) -> Result<Self, ReadError> {
+        Ok(Self {
+            path: PathBuf::from(made.path),
+            folder: Folder::new(
+                PathBuf::from(made.git_dir),
+                PathBuf::from(made.common_dir),
+                made.git_dir_created_at.birth("git_dir_created_at")?,
+            ),
+            commit: Commit::new(
+                made.oid.oid("oid")?,
+                made.branch,
+                made.committed_at.time("committed_at")?,
+                made.shared,
+            ),
+            recorded_at: made.recorded_at.time("recorded_at")?,
+        })
+    }
+}
+
+impl From<rows::Content> for Change {
+    fn from(row: rows::Content) -> Self {
+        Self {
+            path: row.path,
+            content: row.content,
+        }
+    }
 }
 
 impl rows::JoinedSession {
@@ -81,24 +171,31 @@ impl rows::JoinedSession {
 }
 
 fn read_failed(error: impl Into<ReadError>) -> StoreError {
-    StoreError("read", Box::new(error.into()))
+    StoreError::Unavailable("read", Box::new(error.into()))
 }
 
+/// A refused write: a conflict when it broke a constraint of what is recorded.
 fn write_failed(error: impl Into<StorageError>) -> StoreError {
-    StoreError("write", Box::new(error.into()))
+    match error.into() {
+        conflict @ StorageError::Constraint(_) => StoreError::Conflict(Box::new(conflict)),
+        error => StoreError::Unavailable("write", Box::new(error)),
+    }
 }
 
 /// Reads of sessions' work that other records need too.
 #[ext(SqliteConnectionExt)]
 pub(super) impl SqliteConnection {
     /// The `sessions` row of a handle.
-    fn session_row(&mut self, session: Handle) -> Result<i64, ReadError> {
+    fn session_row(&mut self, session: Handle) -> Result<i64, StoreError> {
         sessions::table
             .filter(sessions::host.eq(session.host().as_str()))
             .filter(sessions::native_id.eq(session.native_id().to_string()))
             .select(sessions::id)
-            .first::<Option<i64>>(self)?
-            .ok_or_else(|| invalid("session", "no row id"))
+            .first::<Option<i64>>(self)
+            .optional()
+            .map_err(read_failed)?
+            .flatten()
+            .ok_or(StoreError::NotFound(session))
     }
 
     /// The `worktrees` row of a Git folder, if recorded.
@@ -109,7 +206,7 @@ pub(super) impl SqliteConnection {
             .map_err(|e| ReadError::invalid("git_dir", e))?;
         Ok(worktrees::table
             .filter(worktrees::git_dir.eq(git_dir))
-            .filter(worktrees::git_dir_created_at.eq(folder.created_at().stamp()))
+            .filter(worktrees::git_dir_created_at.eq(StoredBirth(folder.birth()).to_string()))
             .select(worktrees::id)
             .first::<Option<i64>>(self)
             .optional()?
@@ -221,31 +318,7 @@ impl Tables<'_> {
             .order_by(worktrees::id)
             .select(rows::Worktree::as_select())
             .load(self.0)?;
-        stored
-            .into_iter()
-            .map(|tree| {
-                let read = match (tree.head_log_at, tree.head_log_oid) {
-                    (Some(at), Some(commit)) => Some(work::Read::new(
-                        at.time("head_log_at")?,
-                        commit.oid("head_log_oid")?,
-                    )),
-                    _ => None,
-                };
-                Ok(Worktree::restore(
-                    PathBuf::from(tree.path),
-                    Folder::new(
-                        PathBuf::from(tree.git_dir),
-                        PathBuf::from(tree.common_dir),
-                        tree.git_dir_created_at.time("git_dir_created_at")?,
-                    ),
-                    tree.branch,
-                    tree.head.as_deref().map(|h| h.oid("head")).transpose()?,
-                    tree.starter.session()?,
-                    read,
-                    tree.seen_at.time("seen_at")?,
-                ))
-            })
-            .collect()
+        stored.into_iter().map(Worktree::try_from).collect()
     }
 
     /// Record a reading of one checkout.
@@ -258,17 +331,13 @@ impl Tables<'_> {
             .common_dir()
             .text()
             .map_err(write_failed_path)?;
-        let starter = tree
-            .starter()
-            .map(|s| self.0.session_row(s))
-            .transpose()
-            .map_err(read_failed)?;
+        let starter = tree.starter().map(|s| self.0.session_row(s)).transpose()?;
         let seen_at = now.stamp();
         let row: Option<i64> = diesel::insert_into(worktrees::table)
             .values((
                 worktrees::path.eq(path),
                 worktrees::git_dir.eq(git_dir),
-                worktrees::git_dir_created_at.eq(tree.folder().created_at().stamp()),
+                worktrees::git_dir_created_at.eq(StoredBirth(tree.folder().birth()).to_string()),
                 worktrees::common_dir.eq(common_dir),
                 worktrees::branch.eq(tree.branch()),
                 worktrees::head.eq(tree.head().map(Oid::as_str)),
@@ -298,7 +367,7 @@ impl Tables<'_> {
             .map_err(write_failed)?;
         let checkout = row.ok_or_else(|| read_failed(invalid("worktrees", "no row id")))?;
         for (session, commit) in &reading.commits {
-            let session = self.0.session_row(*session).map_err(read_failed)?;
+            let session = self.0.session_row(*session)?;
             diesel::insert_into(session_commits::table)
                 .values((
                     session_commits::session.eq(session),
@@ -325,7 +394,7 @@ impl Tables<'_> {
                 .map_err(write_failed)?;
         }
         for (session, branch) in &reading.branches {
-            let session = self.0.session_row(*session).map_err(read_failed)?;
+            let session = self.0.session_row(*session)?;
             diesel::insert_into(session_branches::table)
                 .values((
                     session_branches::session.eq(session),
@@ -337,22 +406,15 @@ impl Tables<'_> {
                 .execute(self.0)
                 .map_err(write_failed)?;
         }
-        let dated = reading
-            .alone
-            .map(|s| self.0.session_row(s))
-            .transpose()
-            .map_err(read_failed)?;
-        let present = &reading.changes;
-        let recorded: Vec<Change> = checkout_changes::table
+        let dated = reading.alone.map(|s| self.0.session_row(s)).transpose()?;
+        let present: HashSet<&Change> = reading.changes.iter().collect();
+        let recorded: HashSet<Change> = checkout_changes::table
             .filter(checkout_changes::checkout.eq(checkout))
             .select(rows::Content::as_select())
             .load(self.0)
             .map_err(read_failed)?
             .into_iter()
-            .map(|row: rows::Content| Change {
-                path: row.path,
-                content: row.content,
-            })
+            .map(Change::from)
             .collect();
         for Change { path, content } in recorded.iter().filter(|r| !present.contains(r)) {
             diesel::delete(
@@ -364,7 +426,7 @@ impl Tables<'_> {
             .execute(self.0)
             .map_err(write_failed)?;
         }
-        for Change { path, content } in present.iter().filter(|p| !recorded.contains(p)) {
+        for Change { path, content } in present.into_iter().filter(|p| !recorded.contains(*p)) {
             diesel::insert_into(checkout_changes::table)
                 .values((
                     checkout_changes::checkout.eq(checkout),
@@ -388,7 +450,7 @@ impl Tables<'_> {
         running: bool,
         now: DateTime<Utc>,
     ) -> Result<bool, StoreError> {
-        let row = self.0.session_row(session.id()).map_err(read_failed)?;
+        let row = self.0.session_row(session.id())?;
         if self.0.state_of(row).map_err(read_failed)? != *read {
             return Ok(false);
         }
@@ -482,7 +544,7 @@ impl Tables<'_> {
 }
 
 fn write_failed_path(error: super::sessions::PathEncodingError) -> StoreError {
-    StoreError("write", Box::new(error))
+    StoreError::Unavailable("write", Box::new(error))
 }
 
 impl work::ports::Store for Store {
@@ -524,23 +586,7 @@ impl work::ports::Store for Store {
             .map_err(read_failed)?;
         stored
             .into_iter()
-            .map(|made| {
-                Ok(Made {
-                    path: PathBuf::from(made.path),
-                    folder: Folder::new(
-                        PathBuf::from(made.git_dir),
-                        PathBuf::from(made.common_dir),
-                        made.git_dir_created_at.time("git_dir_created_at")?,
-                    ),
-                    commit: Commit::new(
-                        made.oid.oid("oid")?,
-                        made.branch,
-                        made.committed_at.time("committed_at")?,
-                        made.shared,
-                    ),
-                    recorded_at: made.recorded_at.time("recorded_at")?,
-                })
-            })
+            .map(Made::try_from)
             .collect::<Result<_, ReadError>>()
             .map_err(read_failed)
     }
@@ -548,7 +594,7 @@ impl work::ports::Store for Store {
     fn branches(&mut self, session: Handle, folder: &Folder) -> Result<Vec<String>, StoreError> {
         let (Some(checkout), row) = (
             self.connection.worktree_row(folder).map_err(read_failed)?,
-            self.connection.session_row(session).map_err(read_failed)?,
+            self.connection.session_row(session)?,
         ) else {
             return Ok(Vec::new());
         };
@@ -655,5 +701,44 @@ impl work::ports::Store for Store {
         self.connection.write(write_failed, |tx| {
             Tables(tx).save_work(session, read, running, now)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use diesel::result::{DatabaseErrorKind, Error as DieselError};
+
+    use super::*;
+
+    #[test]
+    fn a_birth_reads_back_as_it_was_stored() {
+        for birth in [
+            Birth::At(DateTime::from_timestamp(1_700_000_000, 5).unwrap()),
+            Birth::Inode {
+                device: 64_769,
+                inode: 1_234,
+            },
+        ] {
+            let stored = StoredBirth(birth).to_string();
+            assert_eq!(
+                stored.birth("git_dir_created_at").unwrap(),
+                birth,
+                "{stored}"
+            );
+        }
+        assert!("inode:1".birth("git_dir_created_at").is_err());
+    }
+
+    #[test]
+    fn a_broken_constraint_is_a_conflict_and_anything_else_unavailable() {
+        let broken = DieselError::DatabaseError(
+            DatabaseErrorKind::UniqueViolation,
+            Box::new("taken".to_owned()),
+        );
+        assert!(matches!(write_failed(broken), StoreError::Conflict(_)));
+        assert!(matches!(
+            write_failed(DieselError::RollbackTransaction),
+            StoreError::Unavailable("write", _)
+        ));
     }
 }

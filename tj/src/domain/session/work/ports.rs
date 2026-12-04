@@ -4,6 +4,7 @@ use std::{
     io,
     num::NonZeroU32,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 use chrono::{DateTime, Utc};
@@ -38,12 +39,16 @@ pub struct Checkout {
     pub head: Option<Oid>,
     /// Its whole `HEAD` log, oldest first, each entry with the branch checked out after it.
     pub moves: Vec<HeadMove>,
+    /// When Git's time to read it ends, its changes included.
+    pub deadline: Instant,
 }
 
 /// One change in a checkout: a path and the hash of its content, or what is in progress.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Change {
-    /// The path, relative to the checkout, or the operation in progress.
+    /// The path, relative to the checkout, or the operation in progress. A path that isn't
+    /// UTF-8 is `/` and its bytes percent-encoded, which no relative path starts with, so two
+    /// paths never share a record.
     pub path: String,
     /// The hash of its content now, or `deleted`.
     pub content: String,
@@ -82,6 +87,9 @@ pub enum WorktreeError {
     /// A file of the checkout couldn't be read.
     #[error("cannot read {}", .0.display())]
     File(PathBuf, #[source] io::Error),
+    /// Git didn't finish reading the checkout by the reading's deadline, and was stopped.
+    #[error("Git took too long to read {}", .0.display())]
+    Late(PathBuf),
 }
 
 /// Git, as a look reads checkouts and commits.
@@ -95,16 +103,17 @@ pub trait Worktrees {
     /// gone. Git failing to read it is an error.
     fn repository_at(&self, common_dir: &Path) -> Result<Option<Repository>, WorktreeError>;
 
-    /// What Git says about the checkout at `path` now, or `None` when no checkout is there.
-    fn checkout(&self, path: &Path) -> Result<Option<Checkout>, WorktreeError>;
+    /// What Git says about the checkout at `path` now, or `None` when no checkout is there,
+    /// read within `time`, which also bounds reading its [`Self::changes`].
+    fn checkout(&self, path: &Path, time: Duration) -> Result<Option<Checkout>, WorktreeError>;
 
     /// The top folder of each checkout Git lists for `repository`.
     fn checkouts(&self, repository: &Repository) -> Result<Vec<PathBuf>, WorktreeError>;
 
     /// The checkout's changes: anything `git status` shows, untracked files whatever the
     /// configuration says, files a hidden index flag keeps from it that are present, and an
-    /// operation in progress.
-    fn changes(&self, checkout: &Path) -> Result<Vec<Change>, WorktreeError>;
+    /// operation in progress, read by its deadline.
+    fn changes(&self, checkout: &Checkout) -> Result<Vec<Change>, WorktreeError>;
 
     /// Fetch the remote that is `hosted`, pruning branches it no longer has, and the heads
     /// GitHub holds for `pulls`. A remote whose URL names another GitHub repository is never
@@ -116,8 +125,8 @@ pub trait Worktrees {
         pulls: &[NonZeroU32],
     ) -> Result<(), WorktreeError>;
 
-    /// The default branch of the remote that is `hosted`, as last fetched, or `None` when it
-    /// has none.
+    /// The default branch of the remote that is `hosted`, as last fetched, or `None` when Git
+    /// doesn't know which branch it is, as without the remote's `HEAD`.
     fn default_head(
         &self,
         repository: &Repository,
@@ -236,7 +245,16 @@ pub trait Store {
     ) -> Result<bool, StoreError>;
 }
 
-/// TJ's records could not be read or written.
+/// TJ's records of sessions' work refused a read or a write.
 #[derive(Debug, Error)]
-#[error("cannot {0} TJ's records of sessions' work")]
-pub struct StoreError(pub &'static str, #[source] pub Box<dyn Error + Send + Sync>);
+pub enum StoreError {
+    /// No session is recorded with this handle.
+    #[error("session {0} is not recorded")]
+    NotFound(Handle),
+    /// A write conflicts with what is recorded.
+    #[error("TJ's records of sessions' work refused a conflicting change")]
+    Conflict(#[source] Box<dyn Error + Send + Sync>),
+    /// The records couldn't be read or written, as `0` says.
+    #[error("cannot {0} TJ's records of sessions' work")]
+    Unavailable(&'static str, #[source] Box<dyn Error + Send + Sync>),
+}

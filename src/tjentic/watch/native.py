@@ -7,6 +7,9 @@ from uuid import UUID
 from tjentic.errors import TjenticError
 from tjentic.hosts.host import Host
 
+# Windows has no sessions: a new process group is what its signals respect.
+NEW_PROCESS_GROUP: int = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+
 
 @dataclass(frozen=True, slots=True)
 class Watch:
@@ -16,7 +19,11 @@ class Watch:
     listener: Path
     config: Path
 
-    def call(self, *args: str, capture: bool = False) -> str:
+    def call(self, *args: str, capture: bool = False, detached: bool = False) -> str:
+        """Run the listener. `detached` starts it outside this process's terminal
+        session and group, so a hangup or terminate signal sent to them doesn't kill it
+        midway.
+        """
         result = subprocess.run(
             [self.listener, "--state", self.state, "--python", sys.executable, *args],
             stdout=subprocess.PIPE if capture else None,
@@ -24,6 +31,8 @@ class Watch:
             text=True,
             encoding="utf-8",
             check=False,
+            start_new_session=detached,
+            creationflags=NEW_PROCESS_GROUP if detached else 0,
         )
         if result.returncode:
             raise TjenticError(result.stderr.strip() or "TJ listener exited.")

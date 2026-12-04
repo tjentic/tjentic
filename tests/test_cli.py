@@ -507,9 +507,16 @@ def test_a_failed_last_look_after_a_bind_says_only_that_other_threads_went_unche
 
 
 def start_launcher(
-    scenario: Path, project: Path, *, interval: float, bind_marker: Path | None = None
+    scenario: Path,
+    project: Path,
+    *,
+    interval: float,
+    bind_marker: Path | None = None,
+    group: bool = False,
 ) -> subprocess.Popen[str]:
-    """A `tj codex` launcher in its own process; `bind_marker` slows its bind."""
+    """A `tj codex` launcher in its own process; `bind_marker` slows its bind, and
+    `group` puts it in a session of its own, so a signal to its group misses the test.
+    """
     slow = (
         "from pathlib import Path; from tjentic.watch.native import Watch; "
         "call = Watch.call\n"
@@ -533,6 +540,7 @@ def start_launcher(
         cwd=project,
         stderr=subprocess.PIPE,
         text=True,
+        start_new_session=group,
     )
 
 
@@ -616,6 +624,99 @@ def test_a_hangup_during_the_last_look_after_codex_quit_keeps_the_ending_quit(
             process.kill()
     assert process.returncode == 128 + SIGHUP
     assert launches(private_state) == [(session_id, "quit")]
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGHUP is POSIX's")
+def test_a_listing_that_stalls_past_the_deadline_is_cut_off_and_the_ending_recorded(
+    session_id: str, tmp_path: Path, private_state: Path
+) -> None:
+    project = project_folder(tmp_path)
+    scenario = running_codex_scenario(
+        tmp_path, project, session_id, delay=0, list_failures=["stall"]
+    )
+    with start_launcher(scenario, project, interval=60) as process:
+        try:
+            # The server has the listing, which it never answers.
+            wait_for_file(scenario.with_suffix(".lists"), empty=True)
+            process.send_signal(SIGHUP)
+            # It would otherwise wait a minute: the limit is the deadline and some
+            # slack for the interpreter's start and the ending.
+            _, error = process.communicate(timeout=codex._SIGNAL_LOOK + 5)
+        finally:
+            process.kill()
+    assert process.returncode == 128 + SIGHUP
+    # Codex had quit on its own before the signal.
+    assert launches(private_state) == [(None, "quit")]
+    assert "could not record the new Codex thread" in error
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGHUP is POSIX's")
+def test_a_server_slow_to_exit_after_its_listing_does_not_lose_the_bind(
+    session_id: str, tmp_path: Path, private_state: Path
+) -> None:
+    project = project_folder(tmp_path)
+    # The hangup comes while the server thinks, and its teardown then outlasts the
+    # time the signal leaves, so the bind must come before the teardown.
+    scenario = running_codex_scenario(
+        tmp_path,
+        project,
+        session_id,
+        delay=0,
+        list_failures=["slow"],
+        server_exit_delay=60,
+    )
+    with start_launcher(scenario, project, interval=60) as process:
+        try:
+            wait_for_file(scenario.with_suffix(".lists"), empty=True)
+            process.send_signal(SIGHUP)
+            process.communicate(timeout=codex._SIGNAL_LOOK + 5)
+        finally:
+            process.kill()
+    assert process.returncode == 128 + SIGHUP
+    assert launches(private_state) == [(session_id, "quit")]
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.skipif(sys.platform == "win32", reason="process groups are POSIX's")
+def test_a_hangup_sent_to_the_launchers_group_does_not_kill_its_server(
+    session_id: str, tmp_path: Path, private_state: Path
+) -> None:
+    project = project_folder(tmp_path)
+    # The server answers after 1.5 seconds, and the hangup comes while it thinks.
+    scenario = running_codex_scenario(
+        tmp_path, project, session_id, delay=0, list_failures=["slow"]
+    )
+    with start_launcher(scenario, project, interval=60, group=True) as process:
+        try:
+            wait_for_file(scenario.with_suffix(".lists"), empty=True)
+            if sys.platform != "win32":
+                os.killpg(process.pid, SIGHUP)
+            process.communicate(timeout=codex._SIGNAL_LOOK + 5)
+        finally:
+            process.kill()
+    assert process.returncode == 128 + SIGHUP
+    assert launches(private_state) == [(session_id, "quit")]
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM is POSIX's")
+def test_a_terminate_signal_as_a_resumed_codex_exits_ends_terminated(
+    session_id: str, tmp_path: Path, private_state: Path
+) -> None:
+    recorded = tmp_path / "recorded"
+    recorded.mkdir()
+    # The fake Codex signals the launcher, then exits with status 0.
+    config: dict[str, object] = {
+        "pages": [[thread(session_id, recorded)]],
+        "signal_parent": signal.SIGTERM,
+    }
+    result = run_recovery(
+        tmp_path, tmp_path / "resumed.json", config, "--resume", session_id
+    )
+    assert result.returncode == 128 + signal.SIGTERM, result.stderr
+    assert launches(private_state) == [(session_id, "terminated")]
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])

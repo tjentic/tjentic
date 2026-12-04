@@ -2,13 +2,11 @@ import asyncio
 import json
 import logging
 import re
-import signal
 import subprocess
 import sys
-import threading
 import time
-from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
-from contextlib import asynccontextmanager, contextmanager
+from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -24,18 +22,19 @@ from tjentic.hosts.codex.plugins import launch_options
 from tjentic.hosts.host import Host
 from tjentic.sessions.launch import ModelSettings as ModelSettings
 from tjentic.sessions.lease import Lease, lease
-from tjentic.watch.native import Watch
+from tjentic.watch.native import NEW_PROCESS_GROUP, Watch
 
 _log = logging.getLogger(__name__)
 _LAUNCH_LABEL = "TJ managed launch"
 # How long a running new launch waits before its first look for its thread, and how
 # long it waits again while nothing matches, doubling up to the limit. Once Codex has
 # written the thread, the next look binds it. A hangup or terminate signal runs one
-# more look, for at most `_SIGNAL_LOOK` seconds, so it can't lose a thread Codex wrote
-# since the last one.
+# more look. All the looking, which is stopping the running look, that last look and
+# each one's app server, ends within `_SIGNAL_LOOK` seconds of the signal, and an app
+# server still running then is killed.
 _BIND_INTERVAL = 3.0
 _BIND_LIMIT = 30.0
-_SIGNAL_LOOK = 2.0
+_SIGNAL_LOOK = 3.0
 
 
 class Model(StrEnum):
@@ -433,6 +432,10 @@ async def connect(
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         limit=32 * 1024 * 1024,
+        # A hangup or terminate signal sent to the launcher's terminal session or
+        # process group must not kill the server. The launcher ends it itself.
+        start_new_session=True,
+        creationflags=NEW_PROCESS_GROUP,
     )
     assert process.stdout is not None and process.stdin is not None
     client = Codex(process.stdout, process.stdin, environment)
@@ -450,6 +453,11 @@ async def connect(
         )
         process.stdin.write(b'{"method":"initialized"}\n')
         yield client
+    except asyncio.CancelledError:
+        # A cancel is a caller's deadline passing: don't wait for the server.
+        if process.returncode is None:
+            process.kill()
+        raise
     finally:
         process.stdin.close()
         try:
@@ -538,66 +546,41 @@ async def terminal(
             args.append(str(identity))
         selection = await asyncio.to_thread(launch_options, directory, environment)
         looking: asyncio.Task[None] | None = None
-        with _signal_event(held) as signalled:
-            with held.terminal(
-                [*command, *interactive_options(watch, directory), *selection, *args],
-                Host.CODEX.child_environment(environment),
-            ) as process:
-                if identity is None:
-                    looking = asyncio.create_task(
-                        _bind_while_running(
-                            command, environment, watch, held, started, instructions
-                        )
+        # From here a signal only wakes the loop: the launcher finishes binding, then
+        # `held.signals.leave()` exits as the signal asks.
+        loop = asyncio.get_running_loop()
+        signalled = asyncio.Event()
+        held.signals.wake = lambda: loop.call_soon_threadsafe(signalled.set)
+        with held.terminal(
+            [*command, *interactive_options(watch, directory), *selection, *args],
+            Host.CODEX.child_environment(environment),
+        ) as process:
+            if identity is None:
+                looking = asyncio.create_task(
+                    _bind_while_running(
+                        command, environment, watch, held, started, instructions
                     )
-                try:
-                    result = await _exit_or_signal(process, signalled)
-                finally:
-                    # Stopping Codex never waits on the lookup's app server.
-                    if looking is not None:
-                        looking.cancel()
-            if looking is not None:
-                await asyncio.wait([looking])
-                _retrieve(looking)
-                await _look_last(
-                    command, environment, watch, held, started, instructions, signalled
                 )
-            held.signals.leave()
+            try:
+                result = await _exit_or_signal(process, signalled)
+                if result is None and looking is not None:
+                    # A signal came first: look before Codex is stopped.
+                    await _finish_looking(
+                        looking, command, environment, watch, held, started,
+                        instructions, signalled,
+                    )  # fmt: skip
+                    looking = None
+            finally:
+                if looking is not None:
+                    looking.cancel()
+        if looking is not None:
+            await _finish_looking(
+                looking, command, environment, watch, held, started, instructions,
+                signalled,
+            )  # fmt: skip
+        held.signals.leave()
     assert result is not None
     return result if result >= 0 else 128 - result
-
-
-@contextmanager
-def _signal_event(held: Lease) -> Iterator[asyncio.Event]:
-    """Take a hangup or terminate signal as an event, not as an exit.
-
-    Otherwise the first one raises `SystemExit` wherever this process is running, which
-    can cut off a bind that was about to record the session. Here the running event
-    loop only remembers it and sets the event, and the caller exits with
-    `held.signals.leave()` once it has finished what it was doing. Windows's loop takes
-    no signal handlers, so there a signal still exits at once.
-    """
-    arrived = asyncio.Event()
-    if (
-        sys.platform != "win32"
-        and threading.current_thread() is threading.main_thread()
-    ):
-        loop = asyncio.get_running_loop()
-        numbers = (signal.SIGHUP, signal.SIGTERM)
-
-        def note(number: int) -> None:
-            held.signals.received.append(number)
-            arrived.set()
-
-        for number in numbers:
-            loop.add_signal_handler(number, note, number)
-        try:
-            yield arrived
-        finally:
-            for number in numbers:
-                loop.remove_signal_handler(number)
-                signal.signal(number, held.signals.handle)
-    else:
-        yield arrived
 
 
 async def _exit_or_signal(
@@ -696,6 +679,72 @@ async def _attested_threads(
         params["cursor"] = cursor
 
 
+def _retrieve(task: asyncio.Task[None]) -> None:
+    """Report how a finished lookup failed, so its exception is never left unread."""
+    if not task.cancelled() and (error := task.exception()) is not None:
+        _log.warning("looking for the new Codex thread failed: %s", error)
+
+
+def _could_not_look(held: Lease, reason: object) -> None:
+    """Warn that the last look failed: it left the thread unrecorded, or, when a look
+    while Codex ran had recorded it, only the other threads unchecked.
+    """
+    if held.session is None:
+        _log.warning("could not record the new Codex thread: %s", reason)
+    else:
+        _log.warning(
+            "could not check for other threads this launch started: %s", reason
+        )
+
+
+async def _within_deadline(
+    task: asyncio.Task[None], held: Lease, signalled: asyncio.Event
+) -> bool:
+    """Wait for `task`, but only until `_SIGNAL_LOOK` seconds after a signal. At that
+    time cancel it, which kills an app server it holds, and say whether it finished.
+    """
+    hung = asyncio.create_task(signalled.wait())
+    try:
+        await asyncio.wait({task, hung}, return_when=asyncio.FIRST_COMPLETED)
+        if not task.done():
+            await asyncio.wait({task}, timeout=held.signals.time_left(_SIGNAL_LOOK))
+        if task.done():
+            return True
+        task.cancel()
+        await asyncio.wait({task})
+        return False
+    finally:
+        hung.cancel()
+
+
+async def _finish_looking(
+    looking: asyncio.Task[None],
+    command: Sequence[str],
+    environment: Mapping[str, str],
+    watch: Watch,
+    held: Lease,
+    started: int,
+    instructions: str,
+    signalled: asyncio.Event,
+) -> None:
+    """Stop the look that ran while Codex did, then look once more for the thread and
+    name the others. Once a signal arrives all of that, with each look's app server,
+    ends within `_SIGNAL_LOOK` seconds of it, and anything unfinished is cancelled.
+    """
+    looking.cancel()
+    if await _within_deadline(looking, held, signalled):
+        _retrieve(looking)
+    last = asyncio.create_task(
+        _bind_new_thread(command, environment, watch, held, started, instructions)
+    )
+    if await _within_deadline(last, held, signalled):
+        _retrieve(last)
+    else:
+        _could_not_look(
+            held, f"it took more than {_SIGNAL_LOOK:g} seconds after a signal"
+        )
+
+
 async def _bind_while_running(
     command: Sequence[str],
     environment: Mapping[str, str],
@@ -738,41 +787,6 @@ async def _bind_while_running(
         await asyncio.sleep(interval)
 
 
-def _retrieve(task: asyncio.Task[None]) -> None:
-    """Report how a finished lookup failed, so its exception is never left unread."""
-    if not task.cancelled() and (error := task.exception()) is not None:
-        _log.warning("looking for the new Codex thread failed: %s", error)
-
-
-async def _look_last(
-    command: Sequence[str],
-    environment: Mapping[str, str],
-    watch: Watch,
-    held: Lease,
-    started: int,
-    instructions: str,
-    signalled: asyncio.Event,
-) -> None:
-    """Look once more after Codex exits, or after a signal, for at most
-    `_SIGNAL_LOOK` seconds from the signal, so a closed tab still binds its thread.
-    """
-    looking = asyncio.create_task(
-        _bind_new_thread(command, environment, watch, held, started, instructions)
-    )
-    hung = asyncio.create_task(signalled.wait())
-    try:
-        await asyncio.wait({looking, hung}, return_when=asyncio.FIRST_COMPLETED)
-        if not looking.done():
-            _, unfinished = await asyncio.wait({looking}, timeout=_SIGNAL_LOOK)
-            if unfinished:
-                _log.warning("could not finish looking for the new Codex thread")
-    finally:
-        hung.cancel()
-        looking.cancel()
-        await asyncio.wait({looking})
-    _retrieve(looking)
-
-
 async def _bind_new_thread(
     command: Sequence[str],
     environment: Mapping[str, str],
@@ -782,22 +796,18 @@ async def _bind_new_thread(
     instructions: str,
 ) -> None:
     """Bind the launch's first thread if the look while Codex ran didn't, and name the
-    other threads it started, which stay untracked.
+    other threads it started, which stay untracked. It binds before the app server's
+    teardown, which a deadline can cut short.
     """
     try:
         async with connect(command, environment=environment) as codex:
             threads = await _attested_threads(
                 codex, held.directory, started, instructions
             )
-        if threads and held.session is None:
-            held.bind(watch, threads[0])
+            if threads and held.session is None:
+                held.bind(watch, threads[0])
     except (OSError, TjenticError) as error:
-        if held.session is None:
-            _log.warning("could not record the new Codex thread: %s", error)
-        else:
-            _log.warning(
-                "could not check for other threads this launch started: %s", error
-            )
+        _could_not_look(held, error)
         return
     untracked = [str(thread) for thread in threads if thread != held.session]
     if untracked:

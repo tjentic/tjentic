@@ -3,8 +3,11 @@
 Its terminal writes its rollouts after `delay` seconds, then runs on for up to
 `linger` seconds, or until `.release` appears beside the scenario, and exits, leaving
 `.exited`. Its server answers each listing of a launch's threads as `list_failures`
-says in turn: "error" fails it and "die" exits the server, while any other answer or
-a listing past the end of the list is real. The listings are counted across servers.
+says in turn: "error" fails it, "die" exits the server, "stall" never answers and
+"slow" answers after 1.5 seconds, while any other answer or a listing past the end of
+the list is real. The listings are counted across servers. A server that has listed
+threads takes `server_exit_delay` seconds to exit once its input closes. A terminal
+sends its parent `signal_parent`, a signal number, just before it exits.
 """
 
 import json
@@ -53,9 +56,12 @@ def main() -> int:
             time.sleep(0.02)
         # Tests tell from this whether something happened before Codex exited.
         scenario.with_suffix(".exited").touch()
+        if "signal_parent" in config:
+            os.kill(os.getppid(), config["signal_parent"])
         return int(config.get("exit_code", 0))
     with scenario.with_suffix(".servers").open("a", encoding="utf-8") as stream:
         print(json.dumps(sys.argv[2:]), file=stream)
+    listed = False
     for line in sys.stdin:
         msg = json.loads(line)
         method = msg["method"]
@@ -85,8 +91,13 @@ def main() -> int:
                 print(method, file=stream)
             plan = config.get("list_failures", [])
             answer = plan[earlier] if earlier < len(plan) else "ok"
+            listed = True
             if answer == "die":
                 return 1
+            if answer == "stall":
+                time.sleep(60)
+            if answer == "slow":
+                time.sleep(1.5)
             if answer == "error":
                 print(
                     json.dumps(
@@ -118,6 +129,8 @@ def main() -> int:
             cursor = str(index + 1) if index + 1 < len(pages) else None
             payload = {"result": {"data": rows, "nextCursor": cursor}}
         print(json.dumps({"id": msg["id"], **payload}), flush=True)
+    if listed:
+        time.sleep(config.get("server_exit_delay", 0))
     return 0
 
 

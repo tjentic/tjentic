@@ -185,17 +185,35 @@ class _Signals:
 
     received: list[int] = field(default_factory=list)
     leaving: bool = True
+    wake: Callable[[], object] | None = None
+    first_at: float | None = None
 
     def handle(self, signum: int, frame: FrameType | None) -> None:
+        """Remember the signal at once. With `wake` set, the launcher runs an event
+        loop and exits by `leave()` once it has finished what it was doing, so this
+        only wakes it; otherwise the first signal exits here.
+        """
         del frame
+        if not self.received:
+            self.first_at = time.monotonic()
         self.received.append(signum)
-        if self.leaving and len(self.received) == 1:
+        if self.wake is not None:
+            self.wake()
+        elif self.leaving and len(self.received) == 1:
             self.leave()
 
     def leave(self) -> None:
         """Exit as the first signal asks, if one has arrived."""
         if self.received:
             raise SystemExit(128 + self.received[0])
+
+    def time_left(self, limit: float) -> float | None:
+        """Seconds until `limit` seconds have passed since the first signal, or None if
+        none has arrived.
+        """
+        if self.first_at is None:
+            return None
+        return max(0.0, self.first_at + limit - time.monotonic())
 
     @property
     def hung_up(self) -> bool:
@@ -308,6 +326,7 @@ class Lease:
             "--session",
             str(session),
             capture=True,
+            detached=True,
         )
         self.session = session
 
@@ -396,4 +415,5 @@ def lease(
                 "--reason",
                 ending.value,
                 capture=True,
+                detached=True,
             )

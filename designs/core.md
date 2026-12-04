@@ -21,6 +21,7 @@ Changes made while building, which Tommy accepts with the pull request that list
 | 3 Dec 2026 | The "Reviewed before ready" case also refuses a head whose `tj review` lists a finding marked "fix in this PR", as the plan's acceptance case for step 3's merge tool records (Tommy, 3 December 2026) |
 | 3 Dec 2026 | The "Reviewed before ready" case and the "Review before ready" open question follow the [review gate](review-gate/design.md): a pull request is ready when the `tj review` check at its exact head passed with no serious finding, not when a `dev:review` completed with every finding resolved. |
 | 3 Dec 2026 | Step 2e: the `messages` and `receipts` tables join the schema baseline, as step 2d's table did, so its case is a version-6 database rebuilt, not a migration. A body with only whitespace is refused, not only an empty one. A message's recipient is a session's `Handle`, and `Recipient` and `Outcome` wait for step 3. The port's `receipt` is `record_receipt`, and its error `RecordReceiptError`. The review notice's text, Claude's monitor event and `tj review`'s errors and filed items name the pull request by its canonical URL. `message` absorbs the listener's `delivery` when its review notices move onto the runtime, not in 2e. Its [answers](#26-design-checklist-for-steps-2-and-3) list the rest. |
+| 4 Dec 2026 | The cutover, step 8, moves ahead of steps 3 to 7 and is built as the [Rust-only design](rust-only/design.md): `tj` gets its own store and never shares Python's, the native rig is rewritten in Rust, and step 2h is built without `reqwest`. Steps 3 and 9 now depend on it (Tommy, 4 Dec 2026). |
 
 </details>
 
@@ -353,7 +354,7 @@ flowchart TB
 | 2 | The **local socket** from the Codex diagram: this session registers with the same runtime and receives new revisions and messages. |
 | 3 | The runtime asks GitHub whether `tjentic/marketplace`'s pins moved. TJ will open and merge the one pin update there; today nothing does. |
 
-Every TJ process reads and writes one SQLite database, `workflows.sqlite3` ([store](#25-store)).
+Every TJ process reads and writes one SQLite database, `workflows.sqlite3` ([store](#25-store)). *After the [Rust-only design](rust-only/design.md)'s switch, Rust's own `store.sqlite3`.*
 
 ### Starting and stopping the runtime
 
@@ -573,12 +574,12 @@ Every general-purpose need is met by a maintained crate or an established tool, 
 
 ### 2.5 Store
 
-The listener's store stays. It uses one SQLite database, a busy timeout and immediate transactions for anything that reads before it writes, and every process opens its own connection.
+The listener's store stays. *Superseded on 4 Dec 2026 by the [Rust-only design](rust-only/design.md): Rust gets its own `store.sqlite3` and never opens Python's.* It uses one SQLite database, a busy timeout and immediate transactions for anything that reads before it writes, and every process opens its own connection.
 
 | Change | Design |
 | --- | --- |
 | New tables | `reports`, `children` (each subagent and its state), `threads` (each conversation TJ drives, the tool set TJ gave it, the revision of conventions its instructions hold and whether its history shows it), `loaded` (each open session's generation of each plugin), `copies` (each Codex copy TJ wrote), `approvals` (each pull request head you approved with `tj approve`), `pins` (the marketplace commit TJ last read, and each plugin's pinned commit in it), and `messages` with `receipts` |
-| Who migrates | Today the listener applies Python's `schema.sql` and its own baseline, and replaces a database from any older schema rather than upgrading it ([importer removal design](remove-agent-store/design.md)). At cutover `tj` becomes the only runner: Python's files move into `tj/` and the `user_version` record continues, as the [Diesel migrations convention](https://github.com/tjentic/rust-standards/blob/263f0415132214dea3b9444e835e6e10d102e045/plugins/diesel/skills/conventions/migrations/SKILL.md) asks when another runner already owns the history. |
+| Who migrates | *Superseded on 4 Dec 2026 by the [Rust-only design](rust-only/design.md): `tj` has its own database file and one baseline, and never opens Python's.* Today the listener applies Python's `schema.sql` and its own baseline, and replaces a database from any older schema rather than upgrading it ([importer removal design](remove-agent-store/design.md)). At cutover `tj` becomes the only runner: Python's files move into `tj/` and the `user_version` record continues, as the [Diesel migrations convention](https://github.com/tjentic/rust-standards/blob/263f0415132214dea3b9444e835e6e10d102e045/plugins/diesel/skills/conventions/migrations/SKILL.md) asks when another runner already owns the history. |
 | Two processes starting at once | A process migrates inside an immediate transaction. If that fails because another process applied the same migration a moment earlier, it runs the migrations again and carries on, as the Diesel migrations convention asks. |
 | Delivery | A new revision or a message is a row. A session records a receipt when its driver has delivered it, and a reconnecting session receives only rows without its receipt. The listener's pull-request waits already work this way. Delivery is at least once: a crash between delivering and recording the receipt can repeat one notice, which is harmless, and nothing is lost. |
 
@@ -762,7 +763,7 @@ Written on 3 Dec 2026 while building [#49](https://github.com/tjentic/tjentic/is
 | Handshake | The runtime checks on every session's first frame whether its program was replaced. The design compared builds first, but every Rust build is version 0.1.0 and knows no commit, so builds can't tell an upgrade apart; the file's identity alone does. A file that is gone, as when the install the runtime ran from was removed with the Python its poller runs, retires it too, since the session greeting it comes from an install that can start its own; with no session, as after an uninstall, it carries on. A session of another protocol is answered and dropped; the runtime stays. `ensure` turns a protocol mismatch into an error that says "restart for updates": every `ensure` runs the installed program, so it meets an older runtime only after that runtime has retired. |
 | Messages | A session that names its conversation is sent, after the runtime's `hello`, each of its messages without a receipt, in order. It answers `received` for each, and the runtime records the receipt through the store's thread. A message delivered but not yet acknowledged when the runtime dies is delivered again by the next one: delivery is at least once on the wire and the message ID makes it idempotent, as step 3's `Driver::deliver` needs. Nothing yet sends a message to a session already connected: the runtime delivers on connecting, and routing new messages live arrives with step 3, which sends them. |
 | The store's thread | `sqlite::Worker` owns one `Store` on a thread of its own and runs boxed jobs from a channel, answering each through a `tokio::sync::oneshot`. `worker.run(job)` returns `Err(Stopped)` when the thread has ended. Dropping it finishes the job in progress and joins the thread. `message::ports::Messages` and `report::ports::Reports` become `async`, take `&self`, since the worker needs no exclusive borrow and the runtime's tasks share it through an `Rc`, and are implemented for `Worker`, not `Store`; `Store` keeps the same operations as private methods the worker calls. The traits allow `async_fn_in_trait`, with the reason that TJ's single-threaded runtime needs no `Send` future. The `report` command awaits the worker on a single-threaded runtime. |
-| The runtime's loop | One `LocalSet` on a current-thread tokio runtime. It accepts sessions, each served by its own `spawn_local` task in a `JoinSet`, and checks once a second whether it has had no session for its grace; then it asks the store's thread whether a wait remains, and exits if none does. The listener's poll of pull-request waits and its Codex review-notice deliveries keep their blocking `ureq`, `gh` and `codex` calls, on a `poller` thread with its own store connection, as `serve` ran them. A session's connection asks it to poll at once, since that session may just have registered a wait; otherwise it polls every 15 seconds, doubling to two minutes while waits remain. Moving the poll onto tokio is step 2h's, with `reqwest`. |
+| The runtime's loop | One `LocalSet` on a current-thread tokio runtime. It accepts sessions, each served by its own `spawn_local` task in a `JoinSet`, and checks once a second whether it has had no session for its grace; then it asks the store's thread whether a wait remains, and exits if none does. The listener's poll of pull-request waits and its Codex review-notice deliveries keep their blocking `ureq`, `gh` and `codex` calls, on a `poller` thread with its own store connection, as `serve` ran them. A session's connection asks it to poll at once, since that session may just have registered a wait; otherwise it polls every 15 seconds, doubling to two minutes while waits remain. Moving the poll onto tokio is step 2h's, with `reqwest`. *Until step 4a the HTTP client stays `ureq` and the poll stays blocking, by the [Rust-only design](rust-only/design.md); both move in step 4a.* |
 | Starting a runtime | `Connector` starts a runtime when a try finds nothing and the runtime it last started has exited, so a start that lost the lock to a retiring runtime is followed by another. On Linux `process-wrap`'s `ProcessSession` puts it in a session of its own; on Windows `CreationFlags` gives it `CREATE_NO_WINDOW`, `CREATE_NEW_PROCESS_GROUP` and `CREATE_BREAKAWAY_FROM_JOB`, and a job that forbids breaking away refuses that start, so TJ starts it inside the job instead, from a new command, since a command keeps the first flags it is given. The design had `DETACHED_PROCESS`, which leaves the runtime no console, so every `gh` and `codex` it ran would open a console window. It uses `process-wrap`'s `process-session` and `creation-flags` features, which the crate already enabled. It runs in the state folder, with standard input and output on the null device and its errors appended to `runtime.log` there. |
 | Errors | In the errors table. A runtime's failure serving one session is written to its log, never to that session's tab, and doesn't end the runtime. |
 | Panics | None |
@@ -891,7 +892,7 @@ What the chosen mechanism rests on, each checked on 30 Nov 2026:
 - A thread's `config` isn't kept across a resume in a new app-server: resumed without it, the plugin dropped out of the next request's skill list; resumed with it, the plugin came back at the folder's current content ✔. So TJ passes it on every `thread/start`, `thread/resume` and `thread/fork`, the driver's and the terminal's alike.
 - Of several folders under one plugin, Codex loads one. A folder named `local` wins over every other name ✔. Otherwise the name that sorts last wins, with version-like names compared as versions (`1.10.0` after `1.2.0`), and the `version` in `plugin.json` plays no part ✔.
 - A repository whose `.codex/config.toml` names the Git marketplace and enables a plugin, as [decision D3](#decisions-before-building) decided, makes Codex clone the marketplace and install its own copy in the background, as `plugins/cache/<marketplace>/<plugin>/local/` ✔. In an app-server that started a thread there and ran a turn, the copy was there for a thread started 8 seconds later, and `config.toml` was unchanged ✔. `codex exec` installed it too, while a bare app-server that ran no turn hadn't after 12 seconds (third review). That `local` copy beat a folder TJ wrote beside it ✔. TJ's threads turn it off whether it exists or not, so nothing in the design depends on when Codex installs it.
-- So TJ writes its trees under a marketplace name of its own, `plugins/cache/tj/<plugin>/<generation>/`, which no Codex installer uses. Each thread's `config` enables `<plugin>@tj` for the repository's selection and disables every plugin your or the repository's Codex settings enable. A thread's `config` overrides the repository's settings: with both copies on disk, it saw only TJ's ✔. The skill keeps its name, `<plugin>:<skill>`, either way ✔.
+- So TJ writes its trees under a marketplace name of its own, `plugins/cache/tj/<plugin>/<generation>/`, which no Codex installer uses. *The [Rust-only design](rust-only/design.md) adds the state folder's key to that name.* Each thread's `config` enables `<plugin>@tj` for the repository's selection and disables every plugin your or the repository's Codex settings enable. A thread's `config` overrides the repository's settings: with both copies on disk, it saw only TJ's ✔. The skill keeps its name, `<plugin>:<skill>`, either way ✔.
 - `<generation>` is a 10-digit number the store counts up for each new tree, then the short commit, such as `0000000012-71f9b6e`, so the newest sorts last both as text and as a version ✔. Each tree is written in `plugins/tj-staging/`, outside the cache, and renamed into place whole; a folder is never changed after that. Staging inside `<plugin>/` would be unsafe: a lone staging folder there was loaded (third review), while one in `plugins/tj-staging/` or under a name the thread doesn't enable wasn't ✔.
 - `disabledPluginIds` works too: on `turn/start` or `thread/settings/update` it hid a plugin, including one a repository's settings enable, from that thread alone ✔. TJ uses the thread's `config` instead, because it also enables TJ's copies.
 
@@ -1257,7 +1258,7 @@ Tommy's choices in the [TJ Agents move-over list](https://claude.ai/artifact/QPx
 | Claude monitor plugin | `src/tjentic/watch/plugin/` | **Kept only while Claude's own screen is**, for notices ([Claude driver](#33-claude-driver)) |
 | Handoff and recipients | `src/tjentic/workflows/handoff.py`, `recipient.py` | **Rewritten** at cutover, with the routing cases from the closed [PR #11](https://github.com/tjentic/tjentic/pull/11) |
 | Workflow runner and checks | `src/tjentic/workflows/runner.py`, `checks.py` | See [`tj workflow` at cutover](#7-open-questions) |
-| Native CI rig | `scripts/verify_native_*.py`, `scripts/native_hosts/` | **Kept** |
+| Native CI rig | `scripts/verify_native_*.py`, `scripts/native_hosts/` | **Rewritten** in Rust as `tests/native` by the [Rust-only design](rust-only/design.md), under the same check names |
 
 ### 5.2 From TJ Agents
 
@@ -1299,18 +1300,18 @@ Every step's pull request is reviewed with the Rust standards as a primary dimen
 | 2f | tokio, and the runtime with its socket, lock and lifecycle | 2e |
 | 2g | Process groups, ending a session, and the terminal's foreground | 2f |
 | 2h | HTTP on tokio, the marketplace read at launch, and plugin revisions on disk | 2g |
-| 3 | Codex driver and relay, after the `typify` spike, and the design of [review before ready](#7-open-questions) | 2h |
+| 3 | Codex driver and relay, after the `typify` spike, and the design of [review before ready](#7-open-questions) | 8, which builds 2h |
 | 4a | Live updates: following the marketplace and reloading sessions | 3 |
 | 4b | Opening and merging pin pull requests | 4a |
 | 5 | Delegation on Codex and `tj open`, after the design of when TJ delegates ([D6](#decisions-before-building)) | 3 |
 | 6 | Claude driver, headless | 4b |
 | 7 | Claude's own screen, Claude delegation and the ACP subagent view | 5, 6 |
-| 8 | Cutover to one `tj` | 7 |
-| 9 | TJ's own view for your main Claude conversation | 8 |
+| 8 | Cutover to one `tj`, built first as the [Rust-only design](rust-only/design.md), which also builds 2g and 2h | 2f |
+| 9 | TJ's own view for your main Claude conversation | 7, 8 |
 
 TJ's own view for your main Claude conversation (option C) is step 9, inside the core ([decision D5](#decisions-before-building)): the core is done only when it passes the switch criteria.
 
-**Running the Rust sessions before cutover.** Until step 8 the Python `tj` stays on your path, and the Rust binary is installed beside it as `tj-listener`. Each Rust step adds its commands there: `tj-listener codex` from step 3 and `tj-listener claude` from step 6. The Python `tj codex` and `tj claude` keep working unchanged, so you choose in each tab which one to run. Both use the one store, which both already migrate. The native rig runs the Rust commands by those names, and step 8 renames the binary to `tj` and removes Python's.
+**Running the Rust sessions before cutover.** *Superseded on 4 Dec 2026 by the [Rust-only design](rust-only/design.md): Rust never shares Python's store, and the cutover comes before steps 3 to 7.* Until step 8 the Python `tj` stays on your path, and the Rust binary is installed beside it as `tj-listener`. Each Rust step adds its commands there: `tj-listener codex` from step 3 and `tj-listener claude` from step 6. The Python `tj codex` and `tj claude` keep working unchanged, so you choose in each tab which one to run. Both use the one store, which both already migrate. The native rig runs the Rust commands by those names, and step 8 renames the binary to `tj` and removes Python's.
 
 ### 6.1 Step 1: package, rulesets, merge policy and CI
 
@@ -1378,7 +1379,7 @@ The installed check is `tj-listener selection`, which prints the repository's re
 | Partial clones | TJ never fetches while it selects. A commit's settings file that the clone hasn't fetched is refused, with the `git show` command that fetches it. |
 | A bad file in the past | Where the branch left the default branch, a settings file that doesn't parse or isn't a regular file counts as enabling nothing, and TJ says so. Bad files on the default branch or in the checkout are refused. |
 | What a file enables | Claude: a plugin set to `true`. Codex: a listed plugin unless `enabled = false`, or `[plugins._default]` turns off the ones that don't say, as Codex 0.172.0 reads it. |
-| Replaced marketplaces | `tjentic-project`, `tjentic-rust`, `tjentic-python` and `tjentic-learning` are left out and named. Any other marketplace than `tjentic` is refused. |
+| Replaced marketplaces | `tjentic-project`, `tjentic-rust`, `tjentic-python` and `tjentic-learning` are left out and named. Any other marketplace than `tjentic` is refused. *The [Rust-only design](rust-only/design.md) leaves such a plugin out and names it instead (R16).* |
 | The two clients | Their lists must be the same |
 | Your personal layer | `plugins = ["work@tjentic"]` in `tjentic/config.toml` in the clone's Git folder (usually `.git/`), which every worktree shares and Git never commits. It adds to both clients' lists, and takes no replaced marketplace. |
 
@@ -1463,6 +1464,8 @@ Process groups on `process-wrap`, ending a session's children, the runtime's rea
 
 #### Step 2h: HTTP on tokio, the marketplace at launch, and plugin revisions
 
+*To be built as stage 4 of the [Rust-only design](rust-only/design.md), without the switch to `reqwest`, which moves to step 4a. Its layout below, `revisions/<plugin>/<commit>/` and `plugins/cache/tj/`, and the "Staged outside the plugin" case's path are that stage's to redesign within the Rust-only design's guarantees, which keep state folders sharing one `CODEX_HOME` apart.*
+
 The switch from `ureq` to `reqwest`, and what a session needs at launch:
 
 - **The marketplace, read at every launch.** Before it chooses revisions, a session asks the runtime for the marketplace's default-branch commit; the runtime reads it from GitHub with a conditional request, which a 304 answers for free, and the store keeps the commit. Without GitHub, the session uses the commit last read. Step 3's "resume after a pin moved" case and this step's offline case rely on it; following the marketplace while sessions run is step 4a.
@@ -1471,7 +1474,7 @@ The switch from `ureq` to `reqwest`, and what a session needs at launch:
 
 | Case | Passes when | Tier |
 | --- | --- | --- |
-| HTTP swap | The Azure adapter's existing tests pass on `reqwest` | Integration, existing |
+| HTTP swap | The Azure adapter's existing tests pass on `reqwest`. *Moved to step 4a by the [Rust-only design](rust-only/design.md).* | Integration, existing |
 | Downloaded once | Two sessions needing the same revision cause one download, served from a local HTTP server in the test, and both get the same folder | Integration, real files and a local server |
 | Whole or nothing | A download or unpack cut off halfway leaves no folder under `revisions/` or Codex's cache, and the next start writes it whole | Integration, real files |
 | No links unpacked | A tarball holding a symbolic link, to a file outside it, unpacks into a tree without that link | Integration, real files |
@@ -1487,7 +1490,7 @@ The switch from `ureq` to `reqwest`, and what a session needs at launch:
 
 **Gate: design first** ([open question](#7-open-questions), [#164](https://github.com/tjentic/tjentic/issues/164)). Step 3 doesn't start until two designs are written and Tommy has accepted them: when TJ marks a pull request ready for a person's review, or merges it; and how TJ guarantees requirements and design before code ([#164](https://github.com/tjentic/tjentic/issues/164)), so that it requires the `design` plugin in every session, records each item's level and stage, and refuses code, build delegations and merges before the stage is accepted. Design the two together: both gate marking ready and merging, and both need an acceptance only Tommy can give.
 
-`tj codex` in Rust, run as `tj-listener codex`: app-server, relay, standards, TJ's tools, the process tool and the existing recovery rules. It uses the marketplace commit and revisions step 2h reads and writes; following the marketplace while a session runs comes in step 4a.
+`tj codex` in Rust, built on the `tj codex` that the [Rust-only design](rust-only/design.md) builds first: app-server, relay, standards, TJ's tools, the process tool and the existing recovery rules. It uses the marketplace commit and revisions step 2h reads and writes; following the marketplace while a session runs comes in step 4a.
 
 **Before this step, a `typify` spike.** The pinned schema is large: the v2 bundle is 864 KB, with 885 definitions, 319 `anyOf` and 72 `oneOf` ✔. A throwaway branch, built outside `/tmp`, runs `typify` on it and records:
 
@@ -1529,6 +1532,8 @@ The result settles [Codex wire types](#7-open-questions): `typify`, `codex-codes
 Renovate opens the marketplace's pin pull requests until this step ([decision D7](#decisions-before-building)), and TJ reuses them rather than opening duplicates.
 
 #### Step 4a: live updates
+
+*Also swaps `ureq` for `reqwest` and moves the pull-request poll onto tokio, with step 2h's "HTTP swap" case, moved here by the [Rust-only design](rust-only/design.md).*
 
 The `Feed` port with its GitHub adapter following the marketplace, reading each new commit's pins, and reloading every open session: on Codex, the new folder, which a thread lists at its next turn, and the in-place switch of each thread's instructions; on Claude, a resume in a new process. Revisions are downloaded by step 2f's adapter. Here a pin is moved by Renovate or by hand, so the cases can run before TJ opens pin pull requests.
 
@@ -1617,6 +1622,8 @@ TJ's pin pull request and its merge under the marketplace's own `.tjentic/config
 
 ### 6.8 Step 8: cutover to one `tj`
 
+*Moved ahead of steps 3 to 7 on 4 Dec 2026 and built as the [Rust-only design](rust-only/design.md). Its cases below stay acceptance cases, except that `tj` no longer runs the migrations Python ran.*
+
 The Rust `tj` replaces the Python package; publishers drop their SessionStart hooks and the bundled hook launcher.
 
 | Case | Passes when | Tier |
@@ -1666,7 +1673,7 @@ Decided in [D5](#decisions-before-building). TJ runs your main Claude conversati
 - [ ] **A client version TJ was not built for** (owner: Tommy). *Recommendation:* start anyway, warn once and record a `Report`, rather than refuse, so an automatic client update never stops your work. Native CI on the new version decides when `clients.toml` moves.
 - [ ] **Codex on Windows** (owner: Tommy). *Recommendation:* check `unix://` on Windows in step 3; Windows 10 and later have Unix sockets. If Codex refuses it, listen on `ws://127.0.0.1` with `--ws-auth capability-token`. The terminal then sends the token through `--remote-auth-token-env`, so only TJ's terminal can connect.
 - [ ] **Review before ready** (owner: Tommy; designed before step 3 starts). TJ marks a pull request ready for a person's review, or merges it, only when the `tj review` check at its exact head passed with no serious finding and that review lists no finding marked "fix in this PR", the criterion the [review gate](review-gate/design.md) settles and the "Reviewed before ready" case records (Tommy, 1, 2 and 3 December 2026). The gate also settles how a review is recorded, Renovate's pin pull requests' exemption and a repository that selects no review procedure, which gets TJ's default. To design: how "ready" is controlled, including `gh pr ready` and creating a pull request that isn't a draft; what a change of base does; how an agent is kept from running `tj approve`; and whether heads approved with `tj approve` are exempt. *Recommendation:* none yet. Two earlier proposals were dropped: TJ delegating the review, since delegation arrives in step 5, and exempting approved heads, since an agent can run `tj approve`.
-- [ ] **`tj workflow` at cutover** (owner: Tommy). *Recommendation:* retire it at step 8 unless you still use it; finish, wait and hold come back on the drivers afterwards.
+- [x] **`tj workflow` at cutover** (owner: Tommy). *Decided by Tommy on 4 Dec 2026:* the Python command goes at the switch, and its loop is designed fresh for both clients as [#334](https://github.com/tjentic/tjentic/issues/334), as the [Rust-only requirements](rust-only/requirements.md#9-decisions) record. *Earlier recommendation:* retire it at step 8 unless you still use it; finish, wait and hold come back on the drivers afterwards.
 
 ---
 

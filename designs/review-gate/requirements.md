@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Accepted by Tommy, 2 Dec 2026; requirement 4 changed by Tommy, 3 Dec 2026; requirement 2's procedure brought in line with his decision 1 of 2 Dec 2026 |
+| Status | Accepted by Tommy, 2 Dec 2026; requirement 4 changed by Tommy, 3 Dec 2026; requirement 2's procedure brought in line with his decision 1 of 2 Dec 2026; requirement 2 changed on 4 Dec 2026 by the [Rust-only design](../rust-only/design.md), which Tommy accepted |
 | Level | Full: it changes what every agent may merge in every tjentic repository |
 | Item | [#187](https://github.com/tjentic/tjentic/issues/187), which these mirror |
 | Design | [The review gate design](design.md) |
@@ -21,7 +21,7 @@
 | # | Requirement |
 | --- | --- |
 | 1 | `tj review <PR>` reviews the whole pull request: the diff from its merge base with the base branch to its current head. It reviews in a fresh, detached checkout of that exact head, which it creates and removes itself, never in the caller's working folder. A review can't be incremental and can't see another checkout. |
-| 2 | It runs the client's built-in reviewer, Claude Code's `code-review` or `codex review`, whichever the session uses, and that works with no standards selected. It then applies the conventions the repository selects, resolved at that head. The repository names the procedure the review follows in its `.tjentic/config.toml`, such as `review = "dev:review"`, and one for a documentation-only change, such as `review-documents = "documentation:review"`. With none named, TJ's built-in review is the fallback: the client's reviewer, then the conventions with TJ's own instructions. |
+| 2 | *After the switch the [Rust-only design](../rust-only/design.md) builds, decided on 4 Dec 2026, Claude reviews from a Codex session too, until Codex can be confined, and replaces the `review` and `review-documents` keys with a `[review]` table.* It runs the client's built-in reviewer, Claude Code's `code-review` or `codex review`, whichever the session uses, and that works with no standards selected. It then applies the conventions the repository selects, resolved at that head. The repository names the procedure the review follows in its `.tjentic/config.toml`, such as `review = "dev:review"`, and one for a documentation-only change, such as `review-documents = "documentation:review"`. With none named, TJ's built-in review is the fallback: the client's reviewer, then the conventions with TJ's own instructions. |
 | 3 | It posts the findings on the pull request as one comment, naming the head commit and the range reviewed. |
 | 4 | It sets a commit status with context `review` on that exact head: `failure` when a serious finding remains, one rated important, CRITICAL or HIGH or that could expose a secret, credential or private file, and `success` otherwise. A MEDIUM or LOW finding doesn't block. One within the pull request's own change is marked for the author to fix in that pull request, and the next review at the new head confirms the fix. One outside the change, which was there before and which the change doesn't worsen, is filed as an issue in the repository's tracker, one for each file and rule, and the comment names it. A new push leaves the new head with no `review` status. |
 | 5 | Every tjentic repository's `main` ruleset requires `review`, so GitHub refuses a merge of an unreviewed head, whoever tries it. Renovate's pin-only pull requests are exempt, through a bypass for the Renovate app, so pins still move unattended. |

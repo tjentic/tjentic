@@ -18,14 +18,7 @@
 What an audit of `main` at `f2ac792` found on 4 Dec 2026:
 
 - **Rust can't start a session.** `tj claude` and `tj codex` are Python. Every Rust command is one Python calls.
-- **The Rust was built around the Python.** About 7,000 of the 29,800 lines of Rust source, and 2,400 lines of its tests, exist for Python or carry its shape:
-  - Rust compiles in Python's database schema, and stores every value as text Python can write.
-  - Whether a pull-request notice is sent depends on Python's handoff tables, through a database view Rust's code can't test.
-  - Python and Rust talk through a command line and JSON, so errors come back as text.
-  - The background runtime runs Python to check a Codex notice, and takes the Python interpreter as a flag.
-  - Two copies of the same ideas, kept because Python's strings and tables use the old ones.
-  - Shims for older builds, added after the rule against them had merged.
-  - The runtime's message delivery has no Rust session to deliver to.
+- **The Rust was built around the Python.** About 7,000 of the 29,800 lines of Rust source, and 2,400 lines of its tests, exist for Python or carry its shape: Python's schema compiled in, a database view Rust can't test, errors passed back as text, two copies of the same ideas, and shims for older builds.
 - **Some commands only reach one client.** `tj handoff` works from Claude and Codex, but `tj workflow run` can only start and drive a Codex agent.
 - **Python kept growing after the rebuild was decided:** 2,601 lines added in 15 pull requests after 30 Nov 2026, against the plan's "core first".
 - **Sessions ran on old rules.** From 1 to 4 Dec 2026, sessions loaded plugin copies older than the marketplace's pins, because the Python launcher relies on Claude's own plugin records ([#331](https://github.com/tjentic/tjentic/issues/331)). Nothing noticed.
@@ -81,7 +74,7 @@ What an audit of `main` at `f2ac792` found on 4 Dec 2026:
 7. No `tj` command takes a state folder, settings folder, client profile or interpreter as a flag.
 8. Every shim the audit found is gone, each listed in the pull request.
 9. Every command except `tj claude` and `tj codex` runs from a Claude session and from a Codex session, and the tests run each one from both.
-10. A pull request that changes only designs is reviewed on L1 with the project's design procedure, one touching critical code on L2, other code on L4 and documents on L4. A mixed one gets the highest lane of its parts, and the review names the kind and the lane.
+10. A pull request that changes only designs is reviewed on L1 with the project's design procedure, one touching critical code on L2, other code on L4 and documents on L4. A mixed one gets the most capable lane of its parts, and the review names the kind and the lane.
 
 ---
 

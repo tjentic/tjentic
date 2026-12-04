@@ -98,11 +98,11 @@ This section states the routes decided and what each part guarantees. Each stage
 | Notices | TJ's monitor plugin, which runs `tj watch`, written per build of TJ, so an update never leaves it stale | 2.6 |
 | Model and effort | A handoff's lane through `domain::lane`. Otherwise the client's own default. | The same. The lane's family becomes Codex's newest model with that name ([R12](#3-decisions)). |
 
-**Conventions:** TJ composes the selected conventions from the pinned revisions with step 2c's `domain::standards`, because a client lists only a skill's name and description. That meets core step 8's "Standards discovery" case on the first request.
+**Conventions:** TJ composes the selected conventions from the pinned revisions with step 2c's `domain::standards`, because a client lists only a skill's name and description. That meets core step 8's "Standards discovery" case on the first request. None of the marketplace's plugins has a `SessionStart` hook on 4 Dec 2026, checked in Claude's plugin cache, so TJ's instructions are the conventions' only route, and each reaches a session once. Stage 5a updates `docs/project-standards/README.md`, which still describes publishers' hooks.
 
 **Permissions:** each client's own permission settings, such as your bypass mode, carry over unchanged, because `--settings` adds a layer and `-c` overrides only the keys it names.
 
-**Plugins enabled at the user level:** a `@tjentic` plugin is turned off unless the project selects it, because a selection lives in the repository. Plugins from other marketplaces are your own choice and load as the client decides.
+**Plugins enabled at the user level:** a `@tjentic` plugin is turned off unless the project selects it, or it is `design`, which the vision requires in every session, because a selection lives in the repository. Plugins from other marketplaces are your own choice and load as the client decides.
 
 ### 2.4 Plugins at their pins
 
@@ -156,6 +156,7 @@ This is core step 2h, without the `reqwest` switch. It guarantees:
   - a reset never waits on a process you can't see. The new build stops an older runtime itself, so only sessions you can close remain.
 
   Tables that Tommy declares stable, as #151 proposes for the session tables, migrate forward instead.
+- **An owner change moves its waits.** When an item changes owner, its undecided pull-request waits move to the new owner, as the `pr_owner_changed` trigger does today, whether stage 1 keeps a trigger or a domain rule.
 - **The baseline's tables, each with typed columns:**
   - sessions: `sessions`, `launches`, `session_links`, `session_resumes`, `worktree_claims`, which stays as Rust has it until #151's later parts change it by migration;
   - items: `items`, with their titles; `item_requests`, `tracker_references`, `worktree_ids`;
@@ -176,7 +177,7 @@ This is core step 2h, without the `reqwest` switch. It guarantees:
 ### 2.9 Review lanes
 
 - **`domain::lane` is the one lane module.** It holds `Lane`, the `Ladder` and the fixed rules that give TJ's own work its lane. Python's `lanes.py` goes.
-- **`domain::review::Subject` is what a pull request changes.** `Subject::lane()` is fixed, and a pull request takes its highest:
+- **`domain::review::Subject` is what a pull request changes.** `Subject::lane()` is fixed, and a pull request takes the most capable lane of its subjects, L1 before L2 before L4:
 
   | Subject | Lane | From `agent:lanes` |
   | --- | --- | --- |
@@ -198,7 +199,7 @@ This is core step 2h, without the `reqwest` switch. It guarantees:
   This repository's file is the only one with the old keys, checked on 4 Dec 2026. It changes in stage 10, not stage 9, because until the switch every pull request is reviewed by the installed `tj review`, which reads the old keys. Each subject has its own procedure key: `code`, `critical`, `documents` and `design`. A missing `critical` uses `code`'s procedure, because critical code is code. Any other missing key gets TJ's default procedure, never another subject's, so a design is never reviewed as code. The final names and nesting follow the configuration convention (R10).
 - **`design:review` would be a design-standards task skill.** Until it exists, this repository sets no `design` key, and designs get TJ's default procedure on L1.
 - **Conventions and procedures come from the same revisions as a session's.** `tj review` reads the plugin selection as the review gate's requirement 2 and §2.3 say: the default branch's selection plus what the pull request's branch adds, so a pull request can't drop a plugin to escape its rules. It reads the procedure settings at the base head. It asks the runtime to make sure each pinned revision is on disk (2.4), keeps them from being deleted while it reads, and runs the launch's plugin check, refusing on a mismatch. This replaces `review --plugin`, through which Python passed its installs.
-- **A mixed pull request:** the second pass follows each present subject's procedure, on the highest lane.
+- **A mixed pull request:** the second pass follows each present subject's procedure, on that most capable lane.
 - **The comment names the subject, lane, model and effort.**
 
 ### 2.10 What goes
@@ -263,7 +264,7 @@ This is core step 2h, without the `reqwest` switch. It guarantees:
 | 7 | Every flag in §2.10 is rejected as unknown | Integration |
 | 8 | Each removal in §2.10 is listed in the switch's pull request with its commit | Review |
 | 9 | Each command runs with Claude's real markers and with Codex's, plus each nested case, and gives that client's documented result | Integration, per command |
-| 10 | Pull requests changing a design, critical code, other code, documents, and a mix get L1, L2, L4, L4 and the mix's highest. The old keys are refused. | Unit, integration |
+| 10 | Pull requests changing a design, critical code, other code, documents, and a mix get L1, L2, L4, L4 and the mix's most capable lane. The old keys are refused. | Unit, integration |
 
 Core step 8's "Standards discovery" case applies: the first request's instructions hold each selected publisher's conventions (2.3). Its "Without TJ" case applies too, and so do steps 2g's and 2h's cases, except the HTTP switch.
 
@@ -278,8 +279,8 @@ Each stage is a pull request into `rust-only`. It updates the docs for what it s
 | 0 | This design; the `rust-only` branch with a ruleset requiring `checks (…)`, `Item / Linked item` and `review` | `designs/`, `plans/` | — | — | — | — | Branch and ruleset made; design in review |
 | 1 | Layout and store: rename to `tj`, move to the root, delete the Python package, its tests and its packaging, `AGENTS.md`'s path for the critical core, CI with only the Rust gate, the store (2.8), and `delivery` folded into `message` | layout, `.github/`, `sqlite`, `migrations/`, `domain::message` | 0 | L3 | 5 | §5: 4. `scripts/` stays until stage 7 replaces it, and the native jobs leave CI until stage 7 brings them back in Rust under the same names; the branch's ruleset doesn't require them | Not started |
 | 3 | Command module and resolver (2.1, 2.2), and the removals (2.10) | `main.rs`, `cli`, `domain::client` | 1, #38 | L3 | 4 | §5: 7 | Not started |
-| 4 | Plugins at their pins (2.4), starting with the R4 spike | `revisions`, `marketplace`, `domain::plugin` | 1 | L3 | 5 | §5: 5 for Claude; step 2h's cases except HTTP | Not started |
-| 5a | `tj claude`, conventions in its instructions, `tj watch`, the monitor plugin, step 2g | `claude`, `processes`, `domain::session` | 3, 4 | L3 | 4 | §5: 1 for Claude on Linux; step 2g's cases; core step 8's "Standards discovery" | Not started |
+| 4 | Plugins at their pins (2.4), starting with the R4 spike | `revisions`, `marketplace`, `domain::plugin` | 1 | L3 | 5 | Step 2h's cases except "HTTP swap" and "A killed session's rows", which needs 2g's reaping | Not started |
+| 5a | `tj claude`, conventions in its instructions, `tj watch`, the monitor plugin, step 2g | `claude`, `processes`, `domain::session` | 3, 4, [#306](https://github.com/tjentic/tjentic/issues/306) | L3 | 4 | §5: 1 for Claude on Linux, 5 for Claude; step 2g's cases; step 2h's "A killed session's rows"; core step 8's "Standards discovery" | Not started |
 | 5b | `tj codex`, starting with [#97](https://github.com/tjentic/tjentic/issues/97)'s audit of the Python Codex launcher at `f2ac792`, each behaviour kept as a case or dropped with a reason, then question 4's spike; the trust question and hook trust; thread binding; `codex::wire` | `codex` | 3, 4 | L3 | 5 | §5: 1 and 5 for Codex | Not started |
 | 5c | `tj mcp` | `mcp` | 1, 3 | L4 | 2 | The item-creation and wait tools' cases | Not started |
 | 6a | Handoff, `tj item status` and `tj recover`'s resume (2.5) | `terminal`, `domain::item` | 5a, 5b | L3 | 5 | §5: 2 | Not started |
@@ -306,9 +307,10 @@ Each stage also runs §5's case 9 for the commands it builds. There is no stage 
   6. The agent reopens your sessions with `tj recover`.
 - **Rollback:**
   1. You close your sessions, and the agent stops the Rust runtime.
-  2. `git revert` the merge on `main`, which brings the Python back.
+  2. `uv tool install --force git+https://github.com/tjentic/tjentic.git@<the commit before the switch>`, so a working Python `tj`, with its `tj review`, is back first.
   3. `cargo uninstall tj`.
-  4. `uv tool install git+https://github.com/tjentic/tjentic.git@main`, which follows `main` again, so it keeps updating.
+  4. The agent reverts the merge on `main` through a pull request, which passes the gate with that `tj review`.
+  5. `uv tool install --force git+https://github.com/tjentic/tjentic.git@main`, so `tj` follows `main` again and keeps updating.
 
   Python's folders were never touched.
 
@@ -319,7 +321,8 @@ Each stage also runs §5's case 9 for the commands it builds. There is no stage 
 **`rust:design-checklist`**
 - **Crates:** one package, `tj`, at the root (core §2.1).
 - **Modules:**
-  - **New:** `claude` and `codex` (the `Driver` adapters), `mcp` (`rmcp`), `terminal` (Kitty), `revisions` (step 2h), `update` (install record, `ls-remote` and rebuild), `migrations/`, `tests/native`.
+  - **New:** `claude` and `codex` (the `Driver` adapters), `mcp` (`rmcp`), `terminal` (Kitty), `update` (install record, `ls-remote` and rebuild), `migrations/`, `tests/native`.
+  - **Extended:** `revisions`, which reads plugin revision trees today, gains step 2h's downloads and records.
   - **Gone:** `hosts`, which is split between `claude` and `codex`.
   - **New types:** `domain::review::Subject` and `domain::session::Caller`.
 - **Visibility:** `pub` only for `main.rs`, `cli` and the tests (core §2.2).
@@ -389,6 +392,7 @@ Each stage also runs §5's case 9 for the commands it builds. There is no stage 
 
 - 4 Dec 2026: review lanes by kind and the nested `[review]` table added, at Tommy's request.
 - 4 Dec 2026: Python leaves the branch first. `Driver` replaces `Screen`. Codex loading keeps Python's inline tables. The wake and the installer are designed, the store lists every table, and the stages are split.
+- 4 Dec 2026: conventions have one route; `design` stays on in every session; an owner change moves its waits; stage 5a waits for #306 and takes the launch cases; the rollback installs the old `tj` before reverting.
 - 4 Dec 2026: §2 states routes and guarantees, and each stage designs its mechanism (Tommy, R15); #97's audit opens stage 5b; the rollback follows `main` again.
 - 4 Dec 2026: `TJ_HOST` and `TJ_LAUNCH` go, as the vision says; damaged revision folders are replaced; opening the store takes turns; the review keeps the default branch's selection; Codex gets conventions on resume too.
 - 4 Dec 2026: Claude's conventions go through a file; a resumed Codex thread keeps its first conventions; `tj mcp` gets Codex's environment; the review reads the selection at the head and holds `loaded` rows; copies are kept apart per state folder; the update reads the target's toolchain; the store is `store.sqlite3`.

@@ -28,7 +28,7 @@
 | 6 | The ruleset change lands only after `tj review` is released, so merging is never blocked with no way to pass. |
 | 7 | Deterministic steps live in TJ's code: the checkout, the range, the convention resolution, the comment and the status. The standards keep only judgment: how to review and how to rate. |
 
-Requirement 2's conventions aren't yet resolved at the head: until [step 2h](../core.md#step-2h-http-on-tokio-the-marketplace-at-launch-and-plugin-revisions), they are those a session in your clone loads ([D14](design.md#3-decisions)). Requirement 2's Codex case isn't met yet. Codex's read-only sandbox reads every file, so `tj review` refuses Codex until Codex can be confined; [the design's reviewer section](design.md#22-the-reviewer) records why.
+Requirement 2's conventions aren't yet resolved at the head: until [step 2h](../core.md#step-2h-http-on-tokio-the-marketplace-at-launch-and-plugin-revisions), they are those of the `tjentic` marketplace that a session in your clone loads ([D14](design.md#3-decisions)); the comment names a selected plugin of another marketplace as not reviewed against, and the [plan](../../plans/migration/PLAN.md) records that gap. Requirement 2's Codex case isn't met yet. Codex's read-only sandbox reads every file, so `tj review` refuses Codex until Codex can be confined; [the design's reviewer section](design.md#22-the-reviewer) records why.
 
 ---
 

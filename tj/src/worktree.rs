@@ -4,7 +4,7 @@ use crate::{
         forge::{Oid, OidError, PullRef},
         review::{
             Candidate, Change, Held, Rendering,
-            ports::{Checkout, CheckoutError, DIFF, RENDERING_LIMIT, RENDERINGS},
+            ports::{Checkout, CheckoutError, RENDERING_LIMIT, RENDERINGS},
         },
     },
 };
@@ -592,6 +592,32 @@ pub(crate) const REPOSITORY_VARIABLES: [&str; 12] = [
     "GIT_COMMON_DIR",
 ];
 
+/// The change's binary files could not be written out for the reviewer.
+#[derive(Debug, Error)]
+pub enum RenderError {
+    /// Git could not read the head's files.
+    #[error("could not read the files of {head}")]
+    Read {
+        /// The head.
+        head: String,
+        /// Why.
+        #[source]
+        source: GitError,
+    },
+    /// A rendering could not be written.
+    #[error("could not write {}", .folder.display())]
+    Write {
+        /// The folder of renderings.
+        folder: PathBuf,
+        /// Why.
+        #[source]
+        source: io::Error,
+    },
+    /// Ctrl-C, `SIGTERM` or `SIGHUP` stopped Git.
+    #[error("the review was stopped while rendering the pull request's binary files")]
+    Interrupted,
+}
+
 /// The review's checkout could not be made from the pull request's commits.
 #[derive(Debug, Error)]
 pub enum FetchError {
@@ -685,8 +711,8 @@ pub struct Detached {
 impl Detached {
     /// Make the checkout at `folder` from pull request `pull`, fetched from `url`: its `head` and its
     /// base branch's head `base`, as GitHub reported them. The head must still be the one
-    /// GitHub reported. The change from the merge base to the head is written to
-    /// [`DIFF`](crate::domain::review::ports::DIFF), for passes that have no shell.
+    /// GitHub reported. The change from the merge base to the head is written to `diff`,
+    /// relative to the checkout's root, for passes that have no shell.
     ///
     /// Every Git command it runs, here and later, stops when `interrupted` is set, except the
     /// check after a pass that the checkout is unchanged: a stop after the last pass only stops
@@ -697,6 +723,7 @@ impl Detached {
         base: &Oid,
         head: &Oid,
         folder: &Path,
+        diff: &Path,
         interrupted: &Arc<AtomicBool>,
     ) -> Result<(Candidate, Self), FetchError> {
         fs::create_dir_all(folder).map_err(|source| FetchError::Folder {
@@ -818,10 +845,13 @@ impl Detached {
         .and_then(Answer::printed)
         .map_err(checkout)?;
         // Attributes come from the merge base, so a `.gitattributes` the pull request adds
-        // can't mark its own changes binary and hide them from the diff.
-        let diff = Self::run(
+        // can't mark its own changes binary and hide them from the diff. Paths past the
+        // brief's list are named as they are, not in octal.
+        let printed = Self::run(
             folder,
             &[
+                "-c",
+                "core.quotePath=false",
                 "--attr-source",
                 candidate.merge_base().as_str(),
                 "diff",
@@ -834,8 +864,8 @@ impl Detached {
         )
         .and_then(Answer::printed)
         .map_err(checkout)?;
-        let written = folder.join(DIFF);
-        fs::write(&written, diff).map_err(|source| FetchError::Folder {
+        let written = folder.join(diff);
+        fs::write(&written, printed).map_err(|source| FetchError::Folder {
             folder: written,
             source,
         })?;
@@ -911,15 +941,16 @@ impl Detached {
     ///
     /// # Errors
     ///
-    /// [`FetchError::Checkout`] when Git can't read a file, or [`FetchError::Folder`] when a
-    /// rendering can't be written. Both happen before `pending`.
-    pub fn render(&self, candidate: &Candidate, change: Change) -> Result<Change, FetchError> {
+    /// [`RenderError::Read`] when Git can't read a file, [`RenderError::Interrupted`] when a
+    /// stop ended Git, or [`RenderError::Write`] when a rendering can't be written. Each
+    /// happens before `pending`.
+    pub fn render(&self, candidate: &Candidate, change: Change) -> Result<Change, RenderError> {
         let root = self.root();
         let failed = |source| {
             if self.interrupted.load(Ordering::SeqCst) {
-                FetchError::Interrupted
+                RenderError::Interrupted
             } else {
-                FetchError::Checkout {
+                RenderError::Read {
                     head: self.head.as_str().to_owned(),
                     source,
                 }
@@ -1006,7 +1037,7 @@ impl Detached {
             let file = format!("{RENDERINGS}/{}.txt", renderings.len());
             fs::create_dir_all(&folder)
                 .and_then(|()| fs::write(root.join(&file), bytes.escaped()))
-                .map_err(|source| FetchError::Folder {
+                .map_err(|source| RenderError::Write {
                     folder: folder.clone(),
                     source,
                 })?;
@@ -1103,21 +1134,84 @@ impl Checkout for Detached {
     }
 }
 
+/// The longest line a rendering holds, in characters: a longer one is broken where `⏎` ends
+/// it, so a reviewer's Read can take it in parts.
+const RENDERED_WIDTH: usize = 2_000;
+/// How many of one control character in a row a rendering escapes one by one: a longer run
+/// is its escape and its count, such as `\u{0}×4096`.
+const RUN: usize = 8;
+
 /// A binary file's bytes, as a reviewer reads them.
 #[ext(SliceExt)]
 impl [u8] {
-    /// The bytes as text: invalid UTF-8 as U+FFFD, and each control character other than a
-    /// line break or tab as an escape, so a NUL shows as `\u{0}`.
+    /// The bytes as text: invalid UTF-8 as U+FFFD, each control character other than a line
+    /// break or tab as an escape, so a NUL shows as `\u{0}`, a run of one as its escape and
+    /// count, and no line over [`RENDERED_WIDTH`].
     fn escaped(&self) -> String {
-        String::from_utf8_lossy(self)
-            .chars()
-            .map(|c| {
-                if c.is_control() && c != '\n' && c != '\t' {
-                    c.escape_default().to_string()
+        let text = String::from_utf8_lossy(self);
+        let line = |line: &str| {
+            let mut pieces = Vec::new();
+            let mut chars = line.chars().peekable();
+            while let Some(c) = chars.next() {
+                pieces.push(if c.is_control() && c != '\t' {
+                    let mut count = 1;
+                    while chars.next_if_eq(&c).is_some() {
+                        count += 1;
+                    }
+                    let escape = c.escape_default().to_string();
+                    if count > RUN {
+                        format!("{escape}×{count}")
+                    } else {
+                        escape.repeat(count)
+                    }
                 } else {
                     c.to_string()
+                });
+            }
+            let sizes: Vec<usize> = pieces.iter().map(|piece| piece.chars().count()).collect();
+            if sizes.iter().sum::<usize>() <= RENDERED_WIDTH {
+                return pieces.concat();
+            }
+            let mut rendered = String::new();
+            let mut width = 0;
+            for (piece, size) in pieces.iter().zip(sizes) {
+                // Room is kept for the `⏎` that ends a broken line.
+                if width > 0 && width + size >= RENDERED_WIDTH {
+                    rendered.push_str("⏎\n");
+                    width = 0;
                 }
-            })
-            .collect()
+                rendered.push_str(piece);
+                width += size;
+            }
+            rendered
+        };
+        text.split('\n').map(line).collect::<Vec<_>>().join("\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rendering_escapes_control_bytes_counts_their_runs_and_breaks_long_lines() {
+        assert_eq!(b"a\0b\tc\n".escaped(), "a\\u{0}b\tc\n");
+        let mut padded = b"head".to_vec();
+        padded.extend([0; 4096]);
+        assert_eq!(padded.escaped(), "head\\u{0}×4096");
+        assert_eq!([0u8; 3].escaped(), "\\u{0}\\u{0}\\u{0}");
+
+        let rendered = "x".repeat(RENDERED_WIDTH * 2 + 5).as_bytes().escaped();
+        let lines: Vec<&str> = rendered.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0], format!("{}⏎", "x".repeat(RENDERED_WIDTH - 1)));
+        assert!(
+            lines
+                .iter()
+                .all(|line| line.chars().count() <= RENDERED_WIDTH)
+        );
+        assert_eq!(lines[2], "x".repeat(7));
+        let full = "x".repeat(RENDERED_WIDTH);
+        assert_eq!(full.as_bytes().escaped(), full);
     }
 }

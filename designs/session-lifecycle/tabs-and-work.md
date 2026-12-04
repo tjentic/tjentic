@@ -75,7 +75,7 @@ A session's own work is any of these, each a fact TJ records or reads:
 Where a session is:
 
 - A session **is in** a checkout while its running launch began there, or while TJ's `worktree` tool has made that worktree for its running launch.
-- A session in a checkout outside `.worktrees/`, such as the primary checkout or `~/projects/tjentic/tjentic` here, has no worktree of its own. Those checkouts are yours, and you work in them too: TJ never removes them, and can't tell your commits there from a session's.
+- A session in a checkout outside `.worktrees/`, such as the primary checkout or `~/projects/tjentic/tjentic` here, has no worktree of its own. Those checkouts are yours, and you work in them too: TJ can't tell your commits there from a session's. TJ removes nothing outside `.worktrees/`, except merged or recreated worktrees in the old `<checkout>.worktrees/` sibling folders ([gate 1](removal.md#3-gates)).
 - So commits there aren't a session's work and link no pull request to it. A conversation there finishes by a pull request TJ's tools recorded for it, by its item or by a declaration, once nothing is left.
 
 From 2i, a new `tj codex` launch is bound to its thread while Codex runs, rather than after Codex exits:
@@ -89,7 +89,17 @@ From 2i, a new `tj codex` launch is bound to its thread while Codex runs, rather
 - **Until it is bound,** its launch counts as a session in its worktree.
 - **A launch that ends unbound** is listed by `tj recover --list` as a conversation TJ can't name, and neither bulk form reopens it, `--open` included: there is no conversation to resume. `tj recover --search` can still find the thread's text.
 
-A wake turn, which the Codex daemon runs on a session's thread when a pull request it waits on changes, is a launch of that session. TJ records it, of kind `wake`, when it starts the turn through the daemon, and ends it when the turn ends, with an ending of its own: `finished` when the turn completed, or `failed` when it didn't. It records the wake turn's identity, the thread and the turn's ID in the Codex daemon, and the daemon's identity, by boot ID, process ID and start ticks; it records no launcher, so `tj recover` ignores it. It ends when the daemon reports the turn ended, and it is `lost`, derived as a `client` launch's is, only when the daemon is gone or the boot has changed; gate 5 counts a lost wake launch as ended. The runtime stays up while any wake turn runs, and a new runtime reads each wake turn's state from the daemon as it starts. While a turn's state can't be read, its wake launch counts as running, so its worktree is kept, and `tj status` shows "wake turn state unknown". It has no tab, so it never decides the session's tab: a tab you closed stays closed for `tj recover --open` after a wake turn. Its commits are own or shared by the normal rules, and the removal's gate 5 sees it running.
+A wake turn, which the Codex daemon runs on a session's thread when a pull request it waits on changes, is a launch of that session:
+
+- TJ records it, of kind `wake`, when it starts the turn through the daemon.
+- It records the wake turn's identity, the thread and the turn's ID in the Codex daemon, and the daemon's identity, by boot ID, process ID and start ticks. It records no launcher.
+- It ends when the daemon reports the turn ended, with an ending of its own: `finished` when the turn completed, or `failed` when it didn't.
+- It is `lost`, derived as a `client` launch's is, only when the daemon is gone or the boot has changed. Gate 5 counts a lost wake launch as ended.
+- The runtime stays up while any wake turn runs, and a new runtime reads each wake turn's state from the daemon as it starts.
+- While a turn's state can't be read, its wake launch counts as running, so its worktree is kept, and `tj status` shows "wake turn state unknown".
+- `tj recover` doesn't count it as an open tab, but doesn't open a session while a wake turn of it runs, reporting "wake turn running".
+- It has no tab, so it never decides the session's tab: a tab you closed stays closed for `tj recover --open` after a wake turn.
+- Its commits are own or shared by the normal rules, and the removal's gate 5 sees it running.
 
 A session TJ records as another's subagent counts as its parent: it is never a second session in a checkout, and its commits are its parent's.
 
@@ -249,6 +259,7 @@ From [step 3b](../core.md#step-3b-ending-finished-sessions-and-tjs-worktree-tool
 - **Which session:** `tj finish <session>`, or `tj finish` in the session's own tab, which finds the session from its parent processes and refuses outside a TJ session.
 - **An unfinished session:** it makes the declaration's checks, refusing on anything blocking and listing what is listed, records Declared by `tj finish`, and returns `declared`. A running session then ends at the same safe point as any finished session, steps 2 to 4: after its turn, a minute of quiet, and never while its tab is in front of you. There is no faster path for `tj finish`.
 - **A finished session still running,** because a turn you typed holds it open or you resumed it to read:
+  - Run by the agent, found under the session's launcher while a turn is in progress, it releases the hold only while that turn was typed by you (`turn_typed`); otherwise it refuses with `NotTyped` and keeps the hold.
   - It takes a fresh look and makes the checks again. Anything blocking, a running subagent included, refuses it and keeps the hold. If the fresh look finds new work, the session is unfinished and the case above applies.
   - Otherwise it writes a `HoldReleased` event to the `work_events` outbox for the running launch, records nothing again and returns `ending`. That launch's session process takes the event and ends the session at step 2 to 4's safe point: after its turn, a minute of quiet, and never while its tab is in front of you. So `! tj finish` typed in the tab in front ends the session once you move away from it.
 - **A running launcher that can't take events,** as its launch records: a Claude session before step 7's driver, or any launch whose launcher doesn't take `Finished` events, has no session process to end it. On a finished session `tj finish` takes a fresh look and makes the checks, as for a held one: anything blocking refuses it, and new work makes the session unfinished, as above. Otherwise it records nothing new and returns `recorded`, not `ending`. On an unfinished one it records the declaration and returns `declared`. Either way it says the tab stays until you close it, or until a launcher that can end it runs the session.

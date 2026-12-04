@@ -5,7 +5,7 @@
 | Status | Proposed, 4 Dec 2026, for Tommy to accept with [#151](https://github.com/tjentic/tjentic/pull/151). These requirements were written after the design, from text it already holds, not before it. Tommy accepts them first, then the design, checked against them ([§11.1](design.md#111-awaiting-tommys-acceptance)). |
 | Level | Full, proposed, by `design:levels`' blast-radius test. B1 no: removing a worktree deletes files and branches that `git revert` can't bring back. B2 yes: `tj finish`, `tj recover` and `tj status` are commands people and agents run. B3 yes: it migrates TJ's store, which installed builds read. B4 yes: it changes Azure Boards items' states without a person reviewing each one. B5 yes: it changes a harness's gates, who may finish a session and when `--abandon` is refused. The blast radius is every session TJ launches on the machine, every repository's worktrees and TJ's store. |
 | Item | [#150](https://github.com/tjentic/tjentic/issues/150) |
-| Design | [design.md](design.md), which holds the detail: [where each problem is fixed](design.md#1-the-problem), [what could go wrong](design.md#5-what-could-go-wrong) and the [acceptance cases](cases.md) |
+| Design | [design.md](design.md), which holds the detail: [where each problem is fixed](design.md#1-what-it-fixes), [what could go wrong](design.md#5-what-could-go-wrong) and the [acceptance cases](cases.md) |
 
 ### In 30 seconds
 
@@ -17,19 +17,19 @@
 
 ## 1. Outcome
 
-Tommy asked, in [his review](design.md#41-tommys-review-2-december-2026) and the design's Outcome asked row:
+Tommy asked, on [#150](https://github.com/tjentic/tjentic/issues/150) and in [his review](design.md#41-tommys-review-2-december-2026):
 
-- **1 Dec 2026:** `tj recover` reopens every unfinished session in its recorded worktree; when an agent's work is finished, TJ ends the session, removes its worktree and branch, and updates the tracker item: nobody by hand, no agent asked.
+- **1 Dec 2026:** `tj recover` reopens every unfinished session, each in its recorded worktree, in a tab of the existing terminal window; when an agent's work is finished, TJ ends the session, removes its worktree and branch, and updates the tracker item: nobody by hand, no agent asked.
 - **2 Dec 2026:** a closed tab and unfinished work are different things; `tj recover --open` reopens the sessions that were open; TJ knows the work is done as deterministically as possible.
-- **4 Dec 2026:** `tj recover <session id>` reopens one session, `--search` searches, and the scope is the sessions under the current folder.
+- **4 Dec 2026:** `tj recover <session id>` reopens one session, `--search` searches, and the scope is the sessions under the current folder, so a run from `~` covers every project.
 
-The problem, with its [evidence in the design](design.md#1-the-problem):
+The problem:
 
 - Nothing records whether a session's work is finished, so a merged session still shows in `tj recover` ([PR #143](https://github.com/tjentic/tjentic/pull/143)).
 - A closed tab, a shutdown and a crash look the same ([`lease.py`](https://github.com/tjentic/tjentic/blob/f2d5d67/src/tjentic/sessions/lease.py)).
 - Nothing removes a worktree: about 40 on 1 Dec 2026, 14 of them removed by hand.
 - `tj recover` only lists conversations, and refuses one whose folder is gone ([`docs/sessions`](../../docs/sessions/README.md#find-a-past-conversation)).
-- Asking agents and hooking clients failed in TJ Agents 20 ways ([cases](cases.md#1-tj-agents-failures-as-acceptance-cases)), and forced removal loses work.
+- Asking agents and hooking clients failed in TJ Agents 20 ways ([cases](cases.md#1-tj-agents-failures-as-acceptance-cases)), and forced removal loses work ([other tools](design.md#11-what-other-tools-do)).
 
 ---
 
@@ -42,12 +42,9 @@ The problem, with its [evidence in the design](design.md#1-the-problem):
 
 ## 3. Goals
 
-- A tab counts as closed by you only on positive evidence.
-- Work stays unfinished until a fact finishes it: merged, item closed, declared, abandoned, or, where no fact decides, judged.
-- A finished session ends between turns.
-- A worktree and its branch go only on evidence Git and GitHub prove: merged, unused, or recreated and unchanged. Which session finished can change only the timing.
+- Finished work is found from facts TJ reads, never by asking an agent, and ends without anyone by hand.
+- Cleanup removes only what Git and GitHub prove finished; which session finished changes only the timing.
 - The tracker follows what a merged pull request declares; any other finish leaves the item open, and TJ says so.
-- `tj recover` reopens unfinished sessions, `--open` those whose tabs stopped while open, and `<session id>` one, recreating a worktree that has gone.
 
 ---
 
@@ -61,10 +58,25 @@ The problem, with its [evidence in the design](design.md#1-the-problem):
 
 ## 5. Done when
 
-Each part passes its [acceptance cases](cases.md): 2i records tabs, work and outcomes; 2j removes worktrees only on proven evidence and recreates a missing one; 2k reopens sessions; 2l moves an Azure Boards item a merged pull request names; 3b ends a finished Codex session between turns; 3c judges only where no fact decides.
+Each line is checked by at least one [acceptance case](cases.md), which names it.
+
+- **D1:** each launch records how its tab ended, and only positive evidence records a tab as closed by you.
+- **D2:** a session's work stays unfinished until it merges, its item closes, or it is declared or abandoned, and `tj status` shows each session's work and why.
+- **D3:** `tj finish` declares, abandons or releases a hold only after its checks, and otherwise refuses, naming the reason.
+- **D4:** a worktree and its branch go only on merged, unused or recreated evidence that passes every gate, with refs saved; anything in doubt is kept, with its reason.
+- **D5:** a missing worktree is recreated from its removal journal, and its session reopens there.
+- **D6:** `tj recover` reopens unfinished sessions, `--open` those open when they stopped and `<session id>` one, each in its recorded worktree and reported once confirmed; `--list` and `--search` open nothing.
+- **D7:** an Azure Boards item a merged pull request names moves once, only where the project allows it.
+- **D8:** a finished Codex session ends between turns, after a minute of quiet and never while its tab is in front of you, and agents get TJ's tools for worktrees, pull requests and finishing.
+- **D9:** a judged finish is recorded only where no fact decides, from a fresh look and never during a turn.
 
 ---
 
 ## 6. Open questions
 
-Each is in the design's [open questions](design.md#8-open-questions), with its recommendation: keeping the session tables across updates, tmux and Windows Terminal tabs, what logout and shutdown record, and whether Claude's turn boundaries can end a Claude screen session.
+Each is in the design's [open questions](design.md#8-open-questions), with its recommendation.
+
+- [ ] **The session tables' stability** (owner: Tommy, before 2i's store change): whether they are declared stable, so no part resets them.
+- [ ] **tmux and Windows Terminal tabs** (owner: Tommy): when to support them.
+- [ ] **Logout and shutdown** (owner: Tommy, before 2i's launch endings merge): whether quitting Kitty, a logout or a shutdown would be recorded as a close.
+- [ ] **Claude's turn boundaries** (owner: step 7's builder): whether they are reliable enough to end a Claude screen session.

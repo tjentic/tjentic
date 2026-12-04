@@ -60,6 +60,8 @@ Where `--open` looks:
 | **The current repository, like the bare form (recommended)** | One rule for both forms. A shutdown stops every repository's sessions, so you run it in each, and each run names the other repositories that have sessions to reopen. |
 | Every repository | One command after a shutdown, but tabs that were in several windows would open in one, and sessions of other repositories would open from this one |
 
+[L13](#13-l13-tj-recovers-forms-for-one-session-listing-and-search) replaced this choice on 4 Dec 2026: every form now covers the sessions under the current folder, so one run from `~` reopens every project's, and a run from a project's folder only that project's.
+
 Given up: a tab closed by quitting Kitty, including by closing the last tab Kitty had open, counts as stopped while open, because the terminal went with it. `--open` reopens it, and you close it again. A session you closed whose work is unfinished comes back at `tj recover` until you run `tj finish`.
 
 ---
@@ -181,13 +183,15 @@ Opening a pull request is deterministic work, which the [vision](../../VISION.md
 
 ## 13. L13: `tj recover`'s forms for one session, listing and search
 
-**Decided by Tommy, 4 Dec 2026**, relayed by the coordinating session. The bulk forms stay as [L2](../session-lifecycle.md#4-decisions) decided. The rest:
+**Decided by Tommy, 4 Dec 2026**, relayed by the coordinating session. The bulk forms reopen what [L2](../session-lifecycle.md#4-decisions) decided; their scope and the other forms are new.
+
+**Scope.** `tj recover`, `tj recover --open`, `tj recover --list` and `tj recover --search` act on every session whose recorded worktree is the current folder or a folder below it. A worktree outside that folder counts with its repository: when a checkout of a repository is the current folder or below it, every worktree of that repository counts wherever it is, old sibling `<checkout>.worktrees/` folders included. Run from a project's folder, the forms cover that project and its worktrees; run from `~`, they cover everything; run from a folder that holds no session, they find nothing. They never refuse outside a repository. Output is grouped by project, and every tab opens in the current Kitty window, grouped by project. Each repository keeps its own lock, its own forge look with its own 10-second limit and its own worktree restores: one run takes each repository's lock in turn, and a repository whose lock another run holds is reported and skipped while the others go on. `--project` and `--all` don't exist, so both are refused as unknown options; the shipped `--all` goes by `personal:one-cutover`. A run no longer names other repositories, since moving up a folder covers them.
 
 | Form | What it does |
 | --- | --- |
 | `tj recover <session id>` | Reopens that session, a Claude session or a Codex thread, finished or untracked too. A tab name may also match, once [#310](https://github.com/tjentic/tjentic/issues/310) makes a session's name its tab title, but the ID is tried first. When several sessions match a name, it lists them and opens none. A missing worktree is restored as `tj recover` restores one. |
-| `tj recover --list` | Lists this repository's unfinished work, each session with its ID, name, tab and work, and opens nothing. `--all`, `--limit` and `--json` shape the list. Outside a repository, the bulk forms point at it. |
-| `tj recover --search TEXT` | Searches the conversations' text, which `tj recover <text>` does today |
+| `tj recover --list` | Lists the unfinished work in scope, each session with its ID, name, tab and work, grouped by project, and opens nothing. `--limit` and `--json` shape the list. |
+| `tj recover --search TEXT` | Searches the text of the conversations in scope, finished and unknown too, which `tj recover <text>` does today |
 | `--resume` | Gone, with no alias, by `personal:one-cutover`. Every `tj recover --resume <session>` becomes `tj recover <session id>`, including the command each reopened tab runs until the Rust drivers. |
 
 Whenever TJ shows how to reopen a session, it prints the session's ID. The forms are built in step 2k ([`tj recover`](recovery.md#1-tj-recover)); until then, resuming one session is the Python `tj recover --resume`, which 2j's recreation already serves.
@@ -196,3 +200,9 @@ Whenever TJ shows how to reopen a session, it prints the session's ID. The forms
 | --- | --- |
 | **An ID, or a tab name, as the bare argument (chosen)** | The command you type most takes what TJ prints. A name is easier to remember than an ID once #310 names tabs. |
 | Keep `--resume <id>` and the bare argument as search | Today's interface. Resuming, the common case, needs a flag, and a search is rarely what a bare word means. |
+
+| Scope | What it means |
+| --- | --- |
+| **The current folder and below, with each covered repository's worktrees wherever they are (chosen)** | One command from `~` after a shutdown; a project's folder narrows it without an option. The lock, forge look and restore stay per repository. |
+| The current repository, as L2 chose | One run per repository after a shutdown, each naming the others: the hand step the outcome removes |
+| Every project from anywhere, narrowed by `--project <path>` | Briefly decided on 4 Dec 2026 and replaced the same day: the folder you run it in already says which projects you mean |

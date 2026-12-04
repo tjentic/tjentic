@@ -38,7 +38,7 @@ Every failure found in TJ Agents' closeout, cleanup and recovery becomes a case.
 | 17 | Closing cost hours of agent tool calls | **Closing is free.** No agent turn or token after the final answer; covered by case 1 | 3b |
 | 18 | Windows long paths, and links that took the main checkout's files with them | **Safe delete.** A worktree with a path over 260 characters is removed on Windows; a link inside to another checkout is removed as a link and its target is untouched | 2j |
 | 19 | Several sessions were recovered one after another | **All at once.** `tj recover` reopens five sessions in about the time of one | 2k |
-| 20 | A session TJ didn't launch had no tab to focus | **Unknown stays put.** A session from before 2i is listed by `tj recover --list --all` and never reopened by itself | 2k |
+| 20 | A session TJ didn't launch had no tab to focus | **Unknown stays put.** A session from before 2i is found by `tj recover --search`, reopened by `tj recover <session id>` and never reopened by itself | 2k |
 
 ---
 
@@ -123,19 +123,20 @@ Every failure found in TJ Agents' closeout, cleanup and recovery becomes a case.
 
 | Case | Passes when | Tier |
 | --- | --- | --- |
-| `--list` opens nothing | `tj recover --list` in a checkout lists that repository's sessions with unfinished work, whatever their tab, each with its ID, name, tab and work, ends with the hint `tj recover SESSION_ID`, and opens nothing. Finished, untracked and unknown sessions and other repositories' sessions aren't listed. With `--all` it lists every conversation of every project, finished and unknown too. | Integration, through the installed Python `tj` |
+| `--list` opens nothing | `tj recover --list` in a project's folder lists that project's sessions with unfinished work, whatever their tab, each with its ID, name, tab and work, ends with the hint `tj recover SESSION_ID`, and opens nothing. Finished, untracked and unknown sessions and other projects' sessions aren't listed. | Integration, through the installed Python `tj` |
 | By ID | `tj recover <session id>` reopens a Claude session and a Codex thread by ID, finished and untracked ones too, each in its recorded worktree | Integration, real processes |
 | By tab name | A name only one session has reopens that session. An argument that is one session's ID and another's name reopens the session with that ID. | Integration |
 | Two matches | A name two sessions have lists both, with their IDs, and opens neither | Integration |
 | No match | An argument that is no session's ID or name says so and opens nothing | Integration |
 | `--resume` refused | `tj recover --resume <id>` is refused as an unknown option, and nothing opens | pytest |
-| `--search` | `tj recover --search TEXT` lists the conversations whose text matches, and opens nothing | Integration |
-| Lists never open | `--list`, `--search`, `--all`, `--limit` and `--json`, alone or together, list and open nothing, through the Python hand-over too | Integration |
+| `--search` | `tj recover --search TEXT` lists the conversations under the current folder whose text matches, finished and unknown ones too, and opens nothing. Run from `~`, it finds matches in two projects, grouped by project; run from one project's folder, only that project's. | Integration |
+| Lists never open | `--list`, `--search`, `--limit` and `--json`, alone or together, list and open nothing, through the Python hand-over too | Integration |
+| `--project` and `--all` refused | `tj recover --project <path>` and `tj recover --all`, alone or with `--list`, are refused as unknown options by the installed Python `tj` and by `tj-listener recover`, and nothing is listed or opened | pytest, and integration |
 | Reopened means started | A reopened Codex tab whose resume fails with "already has an active writer" after binding is reported as not reopened, with what was seen | Integration, fake app-server |
 | Started within 30 seconds | A session is reported reopened only once its launch records that the client started; one whose client doesn't start within 30 seconds is reported with what TJ saw | Integration, fake launcher |
 | Own branch, scratch state | A session that created and checked out a new branch in its own worktree reopens on it. Run with scratch `XDG_STATE_HOME`, `LOCALAPPDATA`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, each reopened tab uses those folders, never the live ones. | Integration, real Git, Kitty |
 | `--open` typed | `tj recover --open`, typed at the installed Python `tj`, reaches `tj-listener recover --open` and opens the tabs that stopped while open; the parser doesn't refuse it | Integration, installed entry point |
-| After a reboot | With every session process and the runtime killed, `tj-listener recover` in any checkout of the repository opens exactly the sessions it should, each in its recorded worktree, in new tabs of the current Kitty window. Those are its top-level sessions with unfinished work, whatever their tab. Finished and untracked sessions, subagents, unknown sessions and other repositories' sessions stay closed. | Integration, fake `kitten` recording its arguments, and by hand on Kitty |
+| After a reboot | With every session process and the runtime killed, `tj-listener recover` in the repository's primary checkout or any linked worktree of it opens exactly the sessions it should, each in its recorded worktree, in new tabs of the current Kitty window. Those are its top-level sessions with unfinished work, whatever their tab. Finished and untracked sessions, subagents, unknown sessions and sessions of repositories with no checkout under that folder stay closed. | Integration, fake `kitten` recording its arguments, and by hand on Kitty |
 | Open tabs | `tj-listener recover --open` reopens exactly the top-level sessions whose tab stopped while open (`hangup`, `terminated`, `crashed` or `lost`), untracked ones included. A tab you closed, a session TJ ended, finished work and unknown sessions stay closed. Run after the bare form, it opens no session twice. | Integration, fake `kitten` recording its arguments |
 | A signal, reopened | A launch that ended `hangup` from a `kill -HUP` is reopened by `tj recover --open` | Integration, stand-in terminal, fake `kitten` |
 | Left in your checkout, reopened | The session from step 2i's "Left in your checkout" case is reopened by `tj recover` in the primary checkout, though you closed its tab, and stays closed under `--open` | Integration, real Git, fake `gh` |
@@ -148,10 +149,12 @@ Every failure found in TJ Agents' closeout, cleanup and recovery becomes a case.
 | All at once | Five sessions reopen in about the time of one | Integration, fake launcher with a delay |
 | Window checked | With `KITTY_WINDOW_ID` naming a window `kitten @ ls` doesn't list, or outside Kitty, nothing opens and the refusal names what was found | Integration, fake `kitten` |
 | No hold | Tabs `tj recover` opens don't pass `--hold`. A launch that fails to start in one keeps its error on screen until a key is pressed. | Integration, fake `kitten`, and pytest |
-| Outside a repository | `tj recover` and `tj recover --open` refuse and point at `--list`; `tj recover <session id>` still reopens its session | Integration |
-| Other repositories | After reopening, each bulk form names the other repositories with sessions it would reopen there | Integration, fake `kitten` |
+| From `~` | `tj recover` run from a home folder that holds checkouts of two repositories, and isn't itself a repository, reopens both repositories' unfinished sessions in one run, in the current Kitty window, with tabs and report grouped by project; each repository gets its own forge look; no line names other repositories | Integration, real Git, fake `gh` and `kitten` |
+| From a project's folder | Run from one repository's primary checkout, the bare form, `--open` and `--list` cover that repository's sessions, including one in an old sibling `<checkout>.worktrees/` folder outside it, and no session of a second repository beside it | Integration, real Git, fake `kitten` |
+| From a folder with no session | Run from a subfolder of a checkout that holds no session's worktree, such as `designs/`, every bulk form and `--list` report that there is nothing in scope and open nothing; `tj recover <session id>` still reopens its session from there | Integration |
+| One lock held | With another `tj recover` holding the first repository's lock, a run from `~` reports that repository as skipped, names the holder, and reopens the second repository's sessions | Integration, real processes, fake `kitten` |
 | Sibling folder | A missing worktree recorded in an old sibling folder is recreated at its recorded path, and no new worktree is made there | Integration, real Git |
-| Python hands over | The Python `tj recover` runs `tj-listener recover` for the bare form, `--open`, `--list`, `--search` and `--all`, passing `--limit` and `--json` only as typed, and resolves `tj recover <session>` through `tj-listener recover --resolve` before it reopens the session | pytest, and by hand |
+| Python hands over | The Python `tj recover` runs `tj-listener recover` from the current folder for the bare form, `--open`, `--list` and `--search`, passing `--limit` and `--json` only as typed, and resolves `tj recover <session>` through `tj-listener recover --resolve` before it reopens the session | pytest, and by hand |
 
 ### 2.4 Step 2l: Azure Boards items
 

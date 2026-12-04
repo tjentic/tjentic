@@ -55,7 +55,7 @@ Outside Linux, TJ can't read the terminal process, logind or systemd, so a hangu
 
 | Work | Meaning |
 | --- | --- |
-| Unknown | Recorded before step 2i, and ended before its migration. `tj recover --list --all` lists it, and neither bulk form of `tj recover` reopens it ([L10](../session-lifecycle.md#4-decisions)). |
+| Unknown | Recorded before step 2i, and ended before its migration. `tj recover --search` finds it and `tj recover <session id>` reopens it, and neither bulk form of `tj recover` reopens it ([L10](../session-lifecycle.md#4-decisions)). |
 | Untracked | Since step 2i, with no work of its own |
 | Unfinished | It has work of its own, and no outcome in [how TJ learns the work is finished](#2-how-tj-learns-the-work-is-finished) holds |
 | Finished | An outcome holds, recorded with when and its evidence |

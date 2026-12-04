@@ -24,7 +24,10 @@ use tj_listener::{
         forge::Repository,
         lane::Lane,
         plugin::{Name, Pin, Revision},
-        review::{Procedure, Skill, Standards, Status, service},
+        review::{
+            Procedure, Skill, Standards, Status,
+            service::{self, ReviewError},
+        },
         standards::Conventions,
     },
     escape::StrExt,
@@ -106,7 +109,7 @@ impl Review {
         let named = Named::parse(&self.pull_request)?;
         let pull = Pull::read(&named, clone.root(), &interrupted)?;
         let state = state.context("--state is required for tj review")?;
-        let scratch = scratch()?;
+        let scratch = Scratch::make(&interrupted)?;
         let (candidate, checkout) = Detached::fetch(
             &pull.clone_url(),
             pull.reference(),
@@ -197,6 +200,17 @@ impl Review {
                 places.join(", ").for_terminal()
             );
         }
+        // The comment didn't reach GitHub, so the terminal is the only place left for its
+        // findings.
+        if let Err(ReviewError::Finish(error)) = &concluded
+            && let Some(report) = error.report()
+        {
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "tj review could not post its comment, which said:\n\n{}\n",
+                report.for_terminal()
+            );
+        }
         let concluded = concluded?;
         // The checkout goes before its folder.
         drop(checkout);
@@ -208,6 +222,15 @@ impl Review {
             concluded.verdict.for_terminal(),
             concluded.comment.for_terminal()
         );
+        if let Some(now) = pull.moved_on(candidate.head()) {
+            let _ = writeln!(
+                std::io::stdout().lock(),
+                "The pull request moved on to {} during the review. This status is for {} \
+                 only: the new head needs a new review.",
+                now.as_str(),
+                candidate.head().as_str()
+            );
+        }
         Ok(ExitCode::from(concluded.status.exit_code()))
     }
 
@@ -320,21 +343,103 @@ impl Review {
     }
 }
 
-/// A new folder for this review's checkout, files and TJ state, removed when dropped. It is in
-/// the user's cache, since a checkout can be large.
-fn scratch() -> Result<tempfile::TempDir> {
-    let reviews = dirs::cache_dir()
-        .context("cannot find your cache folder")?
-        .join("tjentic")
-        .join("reviews");
-    fs::create_dir_all(&reviews).with_context(|| format!("cannot make {}", reviews.display()))?;
-    let scratch = tempfile::Builder::new()
-        .prefix("")
-        .tempdir_in(&reviews)
-        .with_context(|| format!("cannot make a folder in {}", reviews.display()))?;
-    fs::create_dir(scratch.path().join("state"))
-        .context("cannot make the review's state folder")?;
-    Ok(scratch)
+/// The file a review holds locked in its folder while it runs, and in the folder of all reviews
+/// while it removes ended reviews' folders and makes its own.
+const LOCK: &str = "lock";
+
+/// This review's folder, for its checkout, files and TJ state, removed when dropped. It is in
+/// the user's cache, since a checkout can be large. It holds a locked file while the review
+/// runs, so a later review can tell a folder that a killed review left behind.
+struct Scratch {
+    /// Closed before the folder is removed, which Windows needs.
+    _lock: fs::File,
+    folder: tempfile::TempDir,
+}
+
+impl Scratch {
+    /// A new folder, after removing each one an ended review left. Waiting for another review
+    /// to make its folder ends once `interrupted` is set.
+    fn make(interrupted: &AtomicBool) -> Result<Self> {
+        let reviews = dirs::cache_dir()
+            .context("cannot find your cache folder")?
+            .join("tjentic")
+            .join("reviews");
+        fs::create_dir_all(&reviews)
+            .with_context(|| format!("cannot make {}", reviews.display()))?;
+        // One review at a time clears and makes its folder, so none removes a folder another
+        // has made but not yet locked.
+        let all = reviews.join(LOCK);
+        let claim =
+            fs::File::create(&all).with_context(|| format!("cannot make {}", all.display()))?;
+        loop {
+            match claim.try_lock() {
+                Ok(()) => break,
+                Err(fs::TryLockError::WouldBlock) => {
+                    if interrupted.load(Ordering::SeqCst) {
+                        bail!("the review was interrupted before it started");
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(fs::TryLockError::Error(error)) => {
+                    return Err(error).with_context(|| format!("cannot lock {}", all.display()));
+                }
+            }
+        }
+        Self::clear(&reviews, interrupted);
+        if interrupted.load(Ordering::SeqCst) {
+            bail!("the review was interrupted before it started");
+        }
+        let folder = tempfile::Builder::new()
+            .prefix("")
+            .tempdir_in(&reviews)
+            .with_context(|| format!("cannot make a folder in {}", reviews.display()))?;
+        let lock = fs::File::create(folder.path().join(LOCK))
+            .and_then(|lock| lock.lock().map(|()| lock))
+            .context("cannot lock the review's folder")?;
+        fs::create_dir(folder.path().join("state"))
+            .context("cannot make the review's state folder")?;
+        Ok(Self {
+            _lock: lock,
+            folder,
+        })
+    }
+
+    /// Remove each folder in `reviews` whose lock no review holds. One without a lock file is
+    /// left, since a review by an older TJ may be using it. A folder that can't be removed is
+    /// left for the next review.
+    /// The lock file goes last, so a folder only partly removed is still taken for an ended
+    /// review's. Removing stops once `interrupted` is set.
+    fn clear(reviews: &Path, interrupted: &AtomicBool) {
+        let Ok(entries) = fs::read_dir(reviews) else {
+            return;
+        };
+        for folder in entries.flatten().map(|entry| entry.path()) {
+            if interrupted.load(Ordering::SeqCst) {
+                return;
+            }
+            let lock = folder.join(LOCK);
+            let Ok(held) = fs::File::open(&lock) else {
+                continue;
+            };
+            if held.try_lock().is_err() {
+                continue;
+            }
+            drop(held);
+            let Ok(contents) = fs::read_dir(&folder) else {
+                continue;
+            };
+            for entry in contents.flatten().map(|entry| entry.path()) {
+                if entry != lock {
+                    let _ = fs::remove_dir_all(&entry).or_else(|_| fs::remove_file(&entry));
+                }
+            }
+            let _ = fs::remove_file(&lock).and_then(|()| fs::remove_dir(&folder));
+        }
+    }
+
+    fn path(&self) -> &Path {
+        self.folder.path()
+    }
 }
 
 /// The issues of `repository`, whose requests stop once `interrupted` is set, or nowhere when it

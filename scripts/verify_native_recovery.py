@@ -41,7 +41,7 @@ from verify_native_startup import (
 
 TOOL = "watch_pull_request"
 IDENTITY = {
-    Client.CLAUDE: "A handoff is for separate work: a different item or goal.",
+    Client.CLAUDE: "tj handoff opens work in a tab of its own:",
     Client.CODEX: "This TJ-enabled terminal supports task handoff",
 }
 TRUST = re.compile(r"[Dd]o you trust|[Tt]rust (the|this) (files|folder|directory)")

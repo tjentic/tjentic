@@ -13,7 +13,8 @@ pub enum ReviewError {
     #[error("could not start the review")]
     Start(#[source] ForgeError),
     /// The comment or the final status could not be posted. TJ tried once more to set
-    /// `error`, so the head doesn't keep `pending`.
+    /// `error`, so the head doesn't keep `pending`. An unposted comment's text is
+    /// [`ForgeError::report`], so its findings aren't lost.
     #[error("could not report the review")]
     Finish(#[source] ForgeError),
 }
@@ -84,7 +85,7 @@ fn run(
     checkout.require_unchanged().map_err(Unfinished::Checkout)?;
     let brief = Brief::new(candidate, change, &native, standards).to_string();
     let mut findings = passes
-        .judge(&brief)
+        .judge(&brief, &standards.conventions)
         .map_err(Unfinished::Pass)?
         .read_in_full(change.held())
         .also_unread(change.unrendered());
@@ -175,7 +176,7 @@ mod tests {
             }
         }
 
-        fn judge(&self, brief: &str) -> Result<Findings, PassError> {
+        fn judge(&self, brief: &str, _: &Conventions) -> Result<Findings, PassError> {
             assert!(brief.contains("<native-review>"));
             Ok(Findings::new(self.findings.clone(), Vec::new(), Vec::new()))
         }

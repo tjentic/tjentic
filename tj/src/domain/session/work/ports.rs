@@ -11,7 +11,9 @@ use chrono::{DateTime, Utc};
 use newtype_uuid::TypedUuid;
 use thiserror::Error;
 
-use super::{Commit, Folder, HeadMove, State, Worktree};
+use itertools::Itertools as _;
+
+use super::{Commit, Folder, HeadMove, State, Worktree, held_links};
 use crate::domain::{
     forge::{self, Oid, PullRef},
     session::{Handle, Launch, LaunchState, Link, Session},
@@ -200,9 +202,11 @@ pub struct Occupancy {
 }
 
 impl Occupancy {
-    /// The occupancy of the checkout at `path`, last read at `last_seen`, from `launches`,
-    /// every launch recorded.
-    pub fn of(path: &Path, last_seen: Option<DateTime<Utc>>, launches: &[Launch]) -> Self {
+    /// The occupancy of `tree`, at the path Git reports it at now, last read at `last_seen`,
+    /// from `launches`, every launch recorded. The look's reading and the store's check both
+    /// build it here, from the reading's worktree.
+    pub fn of(tree: &Worktree, last_seen: Option<DateTime<Utc>>, launches: &[Launch]) -> Self {
+        let path = tree.path();
         let here = |l: &Launch| l.placement().worktree.as_deref() == Some(path);
         let sessions: HashSet<Handle> = launches
             .iter()
@@ -305,8 +309,9 @@ pub trait Store {
     ) -> Result<bool, SaveError>;
 }
 
-/// What a decision about one session read: its work, its links with the state each item was
-/// seen in, and its launches and its subagents' with their endings.
+/// What a decision about one session read: its work, its links and those of its subagents'
+/// sessions, `crew`, with the state each item was seen in, and its launches and its subagents'
+/// with their endings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Basis {
     work: State,
@@ -315,11 +320,17 @@ pub struct Basis {
 }
 
 impl Basis {
-    /// What deciding about `session` reads of it and of `launches`, every launch recorded.
-    pub fn of(session: &Session, launches: &[Launch]) -> Self {
+    /// What deciding about `session` reads of it, of its subagents' sessions in `crew` and of
+    /// `launches`, every launch recorded.
+    pub fn of(session: &Session, crew: &[&Session], launches: &[Launch]) -> Self {
+        let crew: Vec<&Session> = crew
+            .iter()
+            .copied()
+            .sorted_by_key(|s| s.id().to_string())
+            .collect();
         Self {
             work: session.work().clone(),
-            links: session.links().to_vec(),
+            links: held_links(session, &crew).cloned().collect(),
             launches: states(launches.iter().filter(|l| l.serves(session.id()))),
         }
     }

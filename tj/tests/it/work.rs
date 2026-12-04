@@ -1248,7 +1248,7 @@ fn a_finish_recorded_while_a_look_ran_wins_over_the_look() {
         .into_iter()
         .find(|s| s.id().native_id().to_string() == ONE)
         .unwrap();
-    let read = Basis::of(&looked, &records.launches);
+    let read = Basis::of(&looked, &[], &records.launches);
     assert!(world.finish(ONE, Some("Done")).status.success());
     // The look finishes it too, from what it read, and its write is dropped.
     let now = chrono::Utc::now();
@@ -2632,32 +2632,7 @@ fn a_subagent_sessions_item_is_asked_about_and_listed_through_its_parent() {
     let mut world = World::new();
     let checkout = world.checkout();
     let parent = world.launch(ONE, &checkout, None);
-    let pid = world.wrapper().to_string();
-    let profile = world.root.path().join("claude");
-    let handle = format!("claude:{ONE}");
-    world.ok(
-        world.root.path(),
-        &[
-            "sessions",
-            "open",
-            "--launch-id",
-            "019a0000-0000-7000-8000-0000000000dd",
-            "--host",
-            "claude",
-            "--wrapper-pid",
-            &pid,
-            "--cwd",
-            checkout.to_str().unwrap(),
-            "--claude-profile",
-            profile.to_str().unwrap(),
-            "--parent",
-            &handle,
-            "--item",
-            ISSUE,
-            "--session",
-            TWO,
-        ],
-    );
+    subagent(&mut world, &checkout, Some(ISSUE));
     world.world(&["issue 7 OPEN".to_owned()]);
     let status = world.status();
     assert!(world.asked("issue 7") > 0, "{status}");
@@ -2673,6 +2648,174 @@ fn a_subagent_sessions_item_is_asked_about_and_listed_through_its_parent() {
     assert!(said.contains(listed), "{said}");
     let status = world.status();
     assert!(status.contains(listed), "{status}");
+}
+
+/// Open session `TWO` in `folder` as a subagent of session `ONE`, with `item` linked if given.
+/// Returns its launch's id.
+fn subagent(world: &mut World, folder: &Path, item: Option<&str>) -> String {
+    let launch = "019a0000-0000-7000-8000-0000000000dd";
+    let pid = world.wrapper().to_string();
+    let profile = world.root.path().join("claude");
+    let parent = format!("claude:{ONE}");
+    let mut args = vec![
+        "sessions",
+        "open",
+        "--launch-id",
+        launch,
+        "--host",
+        "claude",
+        "--wrapper-pid",
+        &pid,
+        "--cwd",
+        folder.to_str().unwrap(),
+        "--claude-profile",
+        profile.to_str().unwrap(),
+        "--parent",
+        &parent,
+        "--session",
+        TWO,
+    ];
+    if let Some(item) = item {
+        args.extend(["--item", item]);
+    }
+    world.ok(world.root.path(), &args);
+    launch.to_owned()
+}
+
+#[test]
+fn an_open_item_a_subagent_links_keeps_its_parent_unfinished() {
+    let mut world = World::new();
+    let checkout = world.checkout();
+    let parent = world.launch(ONE, &checkout, Some(ISSUE));
+    let helper = subagent(&mut world, &checkout, Some(SECOND_ISSUE));
+    world.end(&helper);
+    world.end(&parent);
+    world.world(&["issue 7 OPEN".to_owned(), "issue 8 OPEN".to_owned()]);
+    world.status();
+    world.world(&["issue 7 CLOSED".to_owned(), "issue 8 OPEN".to_owned()]);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "unfinished", "{status}");
+    assert!(
+        status.contains("github:github.com/paper/widget:8 not closed"),
+        "{status}"
+    );
+    world.world(&["issue 7 CLOSED".to_owned(), "issue 8 CLOSED".to_owned()]);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "finished", "{status}");
+}
+
+#[test]
+fn a_pull_request_a_subagent_watches_holds_its_parent_until_it_merges() {
+    let mut world = World::new();
+    let checkout = world.checkout();
+    let parent = world.launch(ONE, &checkout, None);
+    let helper = subagent(&mut world, &checkout, None);
+    world.end(&helper);
+    world.end(&parent);
+    world.watch(TWO, "https://github.com/paper/widget/pull/3", "w");
+    let base = World::publish(&checkout, "main", 3);
+    world.world(&[pull(3, "OPEN", "other", &base, &base, "-", &[])]);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "unfinished", "{status}");
+    assert!(
+        status.contains("https://github.com/paper/widget/pull/3 is open"),
+        "{status}"
+    );
+    world.world(&[pull(3, "MERGED", "other", &base, &base, &base, &[])]);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "finished", "{status}");
+    assert!(
+        status.contains("https://github.com/paper/widget/pull/3 recorded by TJ"),
+        "{status}"
+    );
+}
+
+#[test]
+fn finish_asks_about_a_session_tj_never_launched() {
+    let world = World::new();
+    let checkout = world.checkout();
+    let found = "019a0000-0000-7000-8000-00000000f003";
+    let transcript = world
+        .root
+        .path()
+        .join(format!("claude/projects/fixture/{found}.jsonl"));
+    fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    let record = serde_json::json!({
+        "type": "user",
+        "sessionId": found,
+        "cwd": checkout,
+        "message": {"content": "hello"},
+    });
+    fs::write(&transcript, format!("{record}\n")).unwrap();
+    let profile = world.root.path().join("claude");
+    world.ok(
+        world.root.path(),
+        &[
+            "sessions",
+            "link",
+            "--session",
+            &format!("claude:{found}"),
+            "--item",
+            ISSUE,
+            "--claude-profile",
+            profile.to_str().unwrap(),
+        ],
+    );
+    world.world(&["issue 7 OPEN".to_owned()]);
+    let output = world.finish(found, None);
+    let said = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{said}");
+    assert!(world.asked("issue 7") > 0, "{said}");
+    assert!(
+        said.contains(
+            "Open items whose sessions have all finished\n  github:github.com/paper/widget:7"
+        ),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_worktree_git_moved_is_read_at_its_new_path() {
+    #[derive(diesel::QueryableByName)]
+    struct Row {
+        #[diesel(sql_type = Text)]
+        path: String,
+    }
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let first = world.launch(ONE, &tree, Some(ISSUE));
+    world.end(&first);
+    world.world(&["issue 7 OPEN".to_owned()]);
+    world.status();
+    let moved = tree.with_file_name("y");
+    git(
+        &world.checkout(),
+        &[
+            "worktree",
+            "move",
+            tree.to_str().unwrap(),
+            moved.to_str().unwrap(),
+        ],
+    );
+    world.launch(TWO, &moved, Some(ISSUE));
+    let commit = World::commit(&moved, "b.txt");
+    let status = world.status();
+    assert!(!status.contains("while the look read it"), "{status}");
+    assert_eq!(
+        commit_rows(&world, &commit),
+        [(TWO.to_owned(), false)],
+        "{status}"
+    );
+    let mut db = super::open(&world.state().join("workflows.sqlite3"));
+    let paths: Vec<String> = sql_query("SELECT path FROM worktrees WHERE path LIKE '%worktrees%'")
+        .load::<Row>(&mut db)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.path)
+        .collect();
+    // Git names it in its own form, so by its folder's name.
+    let names: Vec<_> = paths.iter().map(|p| Path::new(p).file_name()).collect();
+    assert_eq!(names, [moved.file_name()], "{status}");
 }
 
 #[test]
@@ -2706,12 +2849,38 @@ fn status_says_why_unfinished_work_with_nothing_left_has_not_finished() {
     world.end(&launch);
     world.world(&["issue 7 OPEN".to_owned()]);
     let status = world.status();
+    let declare =
+        format!("run `tj-listener finish claude:{ONE} --summary \"…\"` if its work is done");
     assert!(
-        status.contains(
+        status.contains(&format!(
             "nothing is left, but github:github.com/paper/widget:7 not closed: it finishes once \
-             every item it links has been seen open and closed, or run `tj finish` if its work \
-             is done"
-        ),
+             every item it links has been seen open and closed, or {declare}"
+        )),
+        "{status}"
+    );
+
+    // An item TJ can't ask about holds it, and says so.
+    world.ok(
+        world.root.path(),
+        &[
+            "sessions",
+            "link",
+            "--session",
+            &format!("claude:{ONE}"),
+            "--item",
+            "https://tracker.example/tickets/9",
+            "--claude-profile",
+            "/nowhere",
+        ],
+    );
+    world.world(&["issue 7 CLOSED".to_owned()]);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "unfinished", "{status}");
+    assert!(
+        status.contains(&format!(
+            "nothing is left, but url:https://tracker.example/tickets/9 can't be checked: not a \
+             GitHub issue of this repository: {declare}"
+        )),
         "{status}"
     );
 
@@ -2727,10 +2896,9 @@ fn status_says_why_unfinished_work_with_nothing_left_has_not_finished() {
     world.world(&[pull(5, "CLOSED", "feature/x", &base, &base, "-", &[])]);
     let status = world.status();
     assert!(
-        status.contains(
-            "nothing is left, but its pull requests closed without merging: run `tj finish` if \
-             its work is done"
-        ),
+        status.contains(&format!(
+            "nothing is left, but its pull requests closed without merging: {declare}"
+        )),
         "{status}"
     );
 }

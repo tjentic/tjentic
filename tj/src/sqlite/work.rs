@@ -341,7 +341,7 @@ impl Tables<'_> {
             .transpose()
             .map_err(read_failed)?;
         let launches = self.launches().map_err(read_failed)?;
-        Ok(Occupancy::of(tree.path(), last_seen, &launches) == reading.basis)
+        Ok(Occupancy::of(tree, last_seen, &launches) == reading.basis)
     }
 
     /// Record a reading of one checkout, whatever it was read from.
@@ -482,7 +482,19 @@ impl Tables<'_> {
             .sessions(sessions::table.filter(sessions::id.eq(row)).into_boxed())
             .map_err(read_failed)?;
         let launches = self.launches().map_err(read_failed)?;
-        if stored.first().map(|s| Basis::of(s, &launches)).as_ref() != Some(read) {
+        let everyone = self
+            .sessions(sessions::table.into_boxed())
+            .map_err(read_failed)?;
+        let crew: Vec<&Session> = everyone
+            .iter()
+            .filter(|s| s.parent() == Some(session.id()))
+            .collect();
+        if stored
+            .first()
+            .map(|s| Basis::of(s, &crew, &launches))
+            .as_ref()
+            != Some(read)
+        {
             return Ok(false);
         }
         let (outcome, item, head, declarer, summary, finished_at) = match session.work() {

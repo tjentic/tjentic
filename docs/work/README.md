@@ -7,12 +7,12 @@ TJ records whether each session's work is finished, apart from whether its tab i
 A session has work once it starts a worktree under `.worktrees/`, commits in one, has a linked item or has a pull request of its own. Its work finishes when:
 
 - its pull requests are all merged or closed, at least one merged, and nothing of its work is left anywhere else;
-- with no pull request, each of its linked GitHub issues was seen open by a `status` after it was linked, and has closed since, and nothing is left. An issue linked when it was already closed, or that closed before any `status` saw it open, doesn't finish it until it is reopened and closed again; or
+- with no pull request, each of its linked items is a GitHub issue of the repository that was seen open by a `status` after it was linked, and has closed since, and nothing is left. An issue linked when it was already closed, or that closed before any `status` saw it open, doesn't finish it until it is reopened and closed again. Every linked item counts: one TJ can't ask about, such as an Azure Boards work item, a plain URL or another repository's issue, keeps it unfinished by its items; or
 - you declare it finished.
 
-A session opened with `--parent`, a subagent's own conversation, isn't one of an item's sessions: the items linked to it count as its parent's. `status` asks GitHub about them through the parent, and lists them once the parent has finished.
+A session opened with `--parent`, a subagent's own conversation, isn't one of an item's sessions: the items linked to it, and the pull requests it watches, count as its parent's. They give the parent work, hold it and finish it as its own do. `status` asks GitHub about them through the parent, and lists the items once the parent has finished.
 
-When unfinished work has nothing left but no outcome holds, `status` says why and what to do: its pull requests closed without merging, its items aren't closed or closed before a look saw them open, or it links nothing that could finish it.
+When unfinished work has nothing left but no outcome holds, `status` says why and what to do: its pull requests closed without merging, its items aren't closed, closed before a look saw them open or can't be checked because they aren't GitHub issues of this repository, or it links nothing that could finish it. It names the command that declares it finished, `tj-listener finish <host:session-id> --summary "…"`.
 
 A pull request is a session's when `watch_pull_request` recorded it, or when its head carries a commit the session made in its worktree while it was the only session there, from a branch it had checked out there, that the pull request's base didn't already hold.
 
@@ -24,7 +24,7 @@ Changes count wherever the session ran, in any repository: uncommitted changes i
 
 ## Worktrees and who started them
 
-A worktree made again at the same path is a new worktree: the sessions of the old one were never in it. TJ tells it by when Git made its folder, or, on a file system that records no creation time such as NFS, by the folder's inode. The old one is gone, as if removed: what a session that stayed in it after its last snapshot did there is unknown, as below.
+A worktree Git moved, as `git worktree move` does, is the same worktree at its new path: TJ records the move on the next reading. A worktree made again at the same path is a new worktree: the sessions of the old one were never in it. TJ tells it by when Git made its folder, or, on a file system that records no creation time such as NFS, by the folder's inode. The old one is gone, as if removed: what a session that stayed in it after its last snapshot did there is unknown, as below.
 
 The session that started a worktree is the one whose launch was there first, once that launch's client runs. A launch that is opening hasn't started its client, so it starts nothing yet; a later snapshot or `status` decides. While the first launch runs without a session, as a new Codex session's does until its first conversation, no session has started the worktree yet; the session it binds to starts it. A subagent's launch starts a worktree for its parent session.
 
@@ -62,12 +62,12 @@ An unknown fact never makes finished work unfinished. New work does: a commit, a
 
 It asks about finished work only when it is checked again, and about each issue linked to a session of the repository until a `status` sees it closed. It never asks about a commit already found merged: once GitHub shows a commit in a merged pull request whose head contains it, TJ records it merged. A fetch or a request to GitHub that takes more than 10 minutes is stopped, and nothing finishes. If GitHub can't be asked, nothing finishes.
 
-Ctrl-C, `SIGTERM` or `SIGHUP` stops `status` or `finish`: TJ kills the `git` and `gh` it runs and records nothing more. What it recorded before stays, each part whole.
+Ctrl-C, `SIGTERM` or `SIGHUP` stops `status` or `finish`: TJ kills the `git` and `gh` it runs, each of which it also stops after 10 minutes, and records nothing more. What it recorded before stays, each part whole.
 
 A look decides each session from what it read when it started. If anything it decided from changed while it waited on GitHub, such as a declaration, another look's result, a new link or a new launch of the session, that session's result is dropped and the next look decides again.
 
 ## Declaring work finished
 
-`finish` records your declaration without checking anything left. It looks first, so the session's commits are its own before it finishes. If that look finds the session already finished, by its merge or its item, it says so and records that instead, without your summary. When the folder the session was last in is gone, it looks through the repository TJ recorded for it; when that is gone too, it says no look ran and why. Either way, it lists the session's open issues, with its subagents' sessions', whose sessions have now all finished: this repository's by what GitHub said, and those of other repositories, or all of them when GitHub couldn't be asked or no look ran, when not recorded closed.
+`finish` records your declaration without checking anything left. It looks first, so the session's commits are its own before it finishes. If that look finds the session already finished, by its merge or its item, it says so and records that instead, without your summary. When the folder the session was last in is gone, it looks through the repository TJ recorded for it; when that is gone too, it says no look ran and why. The look asks about the session's items, and its subagents' sessions', whether or not it launched in the repository, as for a session `sessions link` recorded. Either way, it lists the session's open items, with its subagents' sessions', whose sessions have now all finished: those GitHub said are open, and those it gave no state of, such as another tracker's, or all of them when GitHub couldn't be asked or no look ran, when not recorded closed.
 
 Both `status` and `finish` only record the outcome: the session keeps running, and its worktree stays.

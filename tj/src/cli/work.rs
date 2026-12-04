@@ -23,11 +23,9 @@ use tj_listener::{
     domain::session::{
         Handle, Session,
         work::{
-            FinishError, Left, Link, Outcome, Pull, State, Summary,
+            FinishError, Left, Link, Outcome, Pull, State, Summary, held_links,
             ports::Store as _,
-            service::{
-                DeclareError, Look, LookError, Report, Waiting, declare, held_links, recorded_open,
-            },
+            service::{DeclareError, Look, LookError, Report, Waiting, declare, recorded_open},
         },
     },
     domain::tracker::Reference,
@@ -98,7 +96,7 @@ impl Finish {
         // finishes. A look that can't run doesn't stop your declaration; a stop does.
         let adapters = Adapters::stoppable()?;
         let folder = session.worktree().unwrap_or(session.cwd()).to_path_buf();
-        let report = look_first(&adapters, &mut store, &folder, now)?;
+        let report = look_first(&adapters, &mut store, &folder, handle, now)?;
         if adapters.stopped() {
             bail!(LookError::Interrupted);
         }
@@ -147,18 +145,20 @@ impl Finish {
     }
 }
 
-/// Look over the repository of `folder` before a declaration, through the common Git folder TJ
-/// recorded for the checkout it last read there when `folder` is gone. Says why when no look
-/// ran, since a look that can't run doesn't stop the declaration.
+/// Look over the repository of `folder` before declaring `session` finished, through the
+/// common Git folder TJ recorded for the checkout it last read there when `folder` is gone,
+/// asking about `session`'s items whether or not it launched there. Says why when no look ran,
+/// since a look that can't run doesn't stop the declaration.
 fn look_first(
     adapters: &Adapters,
     store: &mut Store,
     folder: &Path,
+    session: Handle,
     now: DateTime<Utc>,
 ) -> Result<Option<Report>> {
     let look = adapters.look();
     let looked = if folder.is_dir() {
-        look.run(store, folder, now)
+        look.run(store, folder, Some(session), now)
     } else {
         let common_dir = store
             .records()?
@@ -174,7 +174,7 @@ fn look_first(
             );
             return Ok(None);
         };
-        look.run_in(store, &common_dir, now)
+        look.run_in(store, &common_dir, Some(session), now)
     };
     if let Ok(Report {
         offline: Some(reason),
@@ -202,7 +202,7 @@ fn look_first(
 pub(crate) fn status(state: &Path, folder: &Path, now: DateTime<Utc>) -> Result<()> {
     let mut store = Store::open(state, &Table)?;
     let adapters = Adapters::stoppable()?;
-    let report = adapters.look().run(&mut store, folder, now)?;
+    let report = adapters.look().run(&mut store, folder, None, now)?;
     log_unrecorded(state, now, &report.unrecorded);
     print!("{}", report.render());
     Ok(())
@@ -298,25 +298,21 @@ impl Shown<'_> {
 #[ext(ReportExt)]
 impl Report {
     /// The items `finished` holds whose sessions of `everyone` have now all finished: those
-    /// of this repository this look saw open, and those of elsewhere, which it didn't ask about,
+    /// this look saw open, and those GitHub gave it no state of, such as another tracker's,
     /// not recorded closed.
     fn open_after(&self, finished: &Session, everyone: &[&Session]) -> Vec<Reference> {
         let held: Vec<&Reference> = held_links(finished, everyone)
             .map(tj_listener::domain::session::Link::item)
             .collect();
-        let here = |item: &Reference| {
-            self.repository
-                .as_ref()
-                .is_some_and(|hosted| item.github_issue(&hosted.name).is_some())
-        };
         self.left_open(everyone)
             .into_iter()
             .filter(|item| held.contains(&item))
             .chain(
                 recorded_open(finished, everyone)
                     .into_iter()
-                    .filter(|item| !here(item)),
+                    .filter(|item| !self.answered(item)),
             )
+            .unique()
             .collect()
     }
 
@@ -364,7 +360,12 @@ impl Report {
                     .map(|l| shown.left(l))
                     .unwrap_or_default()
                     .into_iter()
-                    .chain(verdict.waiting.as_ref().map(waiting))
+                    .chain(
+                        verdict
+                            .waiting
+                            .as_ref()
+                            .map(|w| waiting(w, verdict.session.id())),
+                    )
                 {
                     let _ = writeln!(text, "    {line}");
                 }
@@ -380,14 +381,18 @@ impl Report {
     }
 }
 
-/// Why unfinished work with nothing left didn't finish, and what to do.
-fn waiting(waiting: &Waiting) -> String {
-    let declare = "run `tj finish` if its work is done";
+/// Why `session`'s unfinished work with nothing left didn't finish, and what to do.
+fn waiting(waiting: &Waiting, session: Handle) -> String {
+    let declare = format!("run `tj-listener finish {session} --summary \"…\"` if its work is done");
     match waiting {
         Waiting::Unmerged => {
             format!("nothing is left, but its pull requests closed without merging: {declare}")
         }
-        Waiting::Items { open, unseen } => {
+        Waiting::Items {
+            open,
+            unseen,
+            unchecked,
+        } => {
             let mut reasons = Vec::new();
             if !open.is_empty() {
                 reasons.push(format!("{} not closed", names(open)));
@@ -398,11 +403,21 @@ fn waiting(waiting: &Waiting) -> String {
                     names(unseen)
                 ));
             }
-            format!(
-                "nothing is left, but {}: it finishes once every item it links has been seen \
-                 open and closed, or {declare}",
-                reasons.join(", and ")
-            )
+            if !unchecked.is_empty() {
+                reasons.push(format!(
+                    "{} can't be checked: not a GitHub issue of this repository",
+                    names(unchecked)
+                ));
+            }
+            let next = if unchecked.is_empty() {
+                format!(
+                    "it finishes once every item it links has been seen open and closed, or \
+                     {declare}"
+                )
+            } else {
+                declare
+            };
+            format!("nothing is left, but {}: {next}", reasons.join(", and "))
         }
         Waiting::Unlinked => format!(
             "nothing is left, but it links no pull request or item, so nothing finishes it: \

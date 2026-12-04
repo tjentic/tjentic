@@ -3,7 +3,7 @@
 
 /// The Git boundary a look reads.
 pub mod ports;
-/// The look over a repository's checkouts and GitHub, and `tj finish`.
+/// The look over a repository's checkouts and GitHub, and `tj-listener finish`.
 pub mod service;
 
 use std::{
@@ -90,7 +90,7 @@ impl Outcome {
 /// Who declared a session's work finished.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Declarer {
-    /// You, with `tj finish`. Unchecked.
+    /// You, with `tj-listener finish`. Unchecked.
     You,
     /// Its agent, with TJ's `finish` tool, once nothing is left.
     Agent,
@@ -454,6 +454,20 @@ impl Session {
     }
 }
 
+/// The links `session` holds of `sessions`: its own, and those of its subagents' sessions,
+/// which count as its own.
+pub fn held_links<'s>(
+    session: &'s Session,
+    sessions: &[&'s Session],
+) -> impl Iterator<Item = &'s super::Link> {
+    session.links().iter().chain(
+        sessions
+            .iter()
+            .filter(move |s| s.parent() == Some(session.id()))
+            .flat_map(|s| s.links()),
+    )
+}
+
 /// The sessions present in a span, as visits record them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Presence {
@@ -737,6 +751,12 @@ impl Worktree {
     /// When TJ last read it, or `None` before the first time.
     pub fn seen_at(&self) -> Option<DateTime<Utc>> {
         self.seen_at
+    }
+
+    /// Record that Git now reports it at `path`, as after `git worktree move`: the same Git
+    /// folder, so the same worktree.
+    pub fn moved_to(&mut self, path: PathBuf) {
+        self.path = path;
     }
 
     /// Whether it is under `.worktrees/`.

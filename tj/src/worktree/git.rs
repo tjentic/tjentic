@@ -20,7 +20,7 @@ use chrono::{DateTime, Utc};
 use easy_ext::ext;
 use percent_encoding::{NON_ALPHANUMERIC, percent_encode};
 
-use super::{Answer, GitError, NETWORK_TIMEOUT};
+use super::{Answer, GitError, LOCAL_TIMEOUT, NETWORK_TIMEOUT};
 use crate::child::Group;
 use crate::domain::{
     forge::{self, Oid},
@@ -92,9 +92,10 @@ struct Listed {
 #[ext(PathExt)]
 impl Path {
     /// Run `git` in this folder, reading without taking optional locks, so a read never
-    /// rewrites a checkout's index.
-    fn git(&self, arguments: &[&str]) -> Result<Answer, GitError> {
-        Answer::ask(self.git_command(), arguments)
+    /// rewrites a checkout's index, in its own process group, killed with what it started
+    /// after [`LOCAL_TIMEOUT`] or once `stop` is set.
+    fn git(&self, stop: &AtomicBool, arguments: &[&str]) -> Result<Answer, GitError> {
+        Answer::ask_until(self.git_command(), arguments, LOCAL_TIMEOUT, stop)
     }
 
     /// `git` in this folder, without optional locks and without asking for a password.
@@ -384,17 +385,22 @@ impl Git {
     /// `HEAD` is set, `origin`'s first, else `origin`, else the only one. A remote naming
     /// another GitHub repository is never chosen in its place.
     fn remote(
+        &self,
         repository: &Repository,
         hosted: &forge::Repository,
     ) -> Result<String, WorktreeError> {
-        let listed = repository.root.git(&["remote"])?.printed()?.text()?;
+        let listed = repository
+            .root
+            .git(&self.stop, &["remote"])?
+            .printed()?
+            .text()?;
         let remotes: Vec<&str> = listed.lines().collect();
         let mut named = Vec::new();
         let mut eligible = Vec::new();
         for remote in &remotes {
             let url = repository
                 .root
-                .git(&["remote", "get-url", remote])?
+                .git(&self.stop, &["remote", "get-url", remote])?
                 .printed()?
                 .text()?;
             match url.trim().github_repository() {
@@ -415,13 +421,13 @@ impl Git {
             // A remote named by a URL has no refs, and asking for one is an error.
             let named = repository
                 .root
-                .git(&["check-ref-format", &head])?
+                .git(&self.stop, &["check-ref-format", &head])?
                 .found()?
                 .is_some();
             if named
                 && repository
                     .root
-                    .git(&["symbolic-ref", "--quiet", &head])?
+                    .git(&self.stop, &["symbolic-ref", "--quiet", &head])?
                     .found()?
                     .is_some()
             {
@@ -468,12 +474,15 @@ impl Worktrees for Git {
         if !folder.is_dir() {
             return Ok(None);
         }
-        let answer = folder.git(&[
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-common-dir",
-            "--show-toplevel",
-        ])?;
+        let answer = folder.git(
+            &self.stop,
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-common-dir",
+                "--show-toplevel",
+            ],
+        )?;
         // Git says "not a repository" for a broken `.git` file too, so the folders decide.
         if !answer.output.status.success() && !folder.ancestors().any(|f| f.join(".git").exists()) {
             return Ok(None);
@@ -496,7 +505,9 @@ impl Worktrees for Git {
         if !common_dir.is_dir() {
             return Ok(None);
         }
-        common_dir.git(&["rev-parse", "--git-dir"])?.printed()?;
+        common_dir
+            .git(&self.stop, &["rev-parse", "--git-dir"])?
+            .printed()?;
         Ok(Some(Repository {
             common_dir: common_dir.to_path_buf(),
             root: common_dir.to_path_buf(),
@@ -579,7 +590,7 @@ impl Worktrees for Git {
     fn checkouts(&self, repository: &Repository) -> Result<Vec<PathBuf>, WorktreeError> {
         let listed = repository
             .root
-            .git(&["worktree", "list", "--porcelain"])?
+            .git(&self.stop, &["worktree", "list", "--porcelain"])?
             .printed()?
             .text()?;
         Ok(listed
@@ -651,7 +662,7 @@ impl Worktrees for Git {
         hosted: &forge::Repository,
         pulls: &[NonZeroU32],
     ) -> Result<(), WorktreeError> {
-        let remote = Self::remote(repository, hosted)?;
+        let remote = self.remote(repository, hosted)?;
         let heads: Vec<String> = pulls
             .iter()
             .map(|n| format!("refs/pull/{n}/head"))
@@ -681,11 +692,11 @@ impl Worktrees for Git {
         repository: &Repository,
         hosted: &forge::Repository,
     ) -> Result<Option<Oid>, WorktreeError> {
-        let remote = Self::remote(repository, hosted)?;
+        let remote = self.remote(repository, hosted)?;
         let head = format!("refs/remotes/{remote}/HEAD");
         let Some(target) = repository
             .root
-            .git(&["symbolic-ref", "--quiet", &head])?
+            .git(&self.stop, &["symbolic-ref", "--quiet", &head])?
             .found()?
         else {
             return Ok(None);
@@ -693,7 +704,7 @@ impl Worktrees for Git {
         let target = format!("{}^{{commit}}", target.text()?.trim());
         repository
             .root
-            .git(&["rev-parse", "--verify", "--quiet", &target])?
+            .git(&self.stop, &["rev-parse", "--verify", "--quiet", &target])?
             .found()?
             .map(|line| String::from_utf8_lossy(&line).oid())
             .transpose()
@@ -705,12 +716,15 @@ impl Worktrees for Git {
         head: &Oid,
         commit: &Oid,
     ) -> Result<bool, WorktreeError> {
-        let answer = repository.root.git(&[
-            "merge-base",
-            "--is-ancestor",
-            commit.as_str(),
-            head.as_str(),
-        ])?;
+        let answer = repository.root.git(
+            &self.stop,
+            &[
+                "merge-base",
+                "--is-ancestor",
+                commit.as_str(),
+                head.as_str(),
+            ],
+        )?;
         Ok(answer.found()?.is_some())
     }
 
@@ -721,7 +735,10 @@ impl Worktrees for Git {
     ) -> Result<Option<Oid>, WorktreeError> {
         let parents = repository
             .root
-            .git(&["rev-list", "--parents", "-n", "1", commit.as_str()])?
+            .git(
+                &self.stop,
+                &["rev-list", "--parents", "-n", "1", commit.as_str()],
+            )?
             .printed()?
             .text()?;
         parents.split_whitespace().nth(1).map(str::oid).transpose()
@@ -731,7 +748,7 @@ impl Worktrees for Git {
         let peeled = format!("{commit}^{{commit}}");
         if repository
             .root
-            .git(&["rev-parse", "--verify", "--quiet", &peeled])?
+            .git(&self.stop, &["rev-parse", "--verify", "--quiet", &peeled])?
             .found()?
             .is_none()
         {
@@ -743,14 +760,17 @@ impl Worktrees for Git {
         }
         let refs = repository
             .root
-            .git(&[
-                "for-each-ref",
-                "--format=%(refname)",
-                "--contains",
-                commit.as_str(),
-                "refs/heads",
-                "refs/remotes",
-            ])?
+            .git(
+                &self.stop,
+                &[
+                    "for-each-ref",
+                    "--format=%(refname)",
+                    "--contains",
+                    commit.as_str(),
+                    "refs/heads",
+                    "refs/remotes",
+                ],
+            )?
             .printed()?
             .text()?;
         let mut reach = Reach {
@@ -760,7 +780,7 @@ impl Worktrees for Git {
         if !reach.local {
             let listed = repository
                 .root
-                .git(&["worktree", "list", "--porcelain"])?
+                .git(&self.stop, &["worktree", "list", "--porcelain"])?
                 .printed()?
                 .text()?;
             // A checkout before its first commit lists a `HEAD` of zeros, which reaches nothing.

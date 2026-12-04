@@ -56,7 +56,7 @@ class _Terminal:
     def hung_up(self) -> bool:
         """Whether the terminal has hung up, which polling it reports at once."""
         hung_up = False
-        if sys.platform == "linux":
+        if sys.platform != "win32":
             poller = select.poll()
             poller.register(self.device, 0)
             hung_up = any(event & select.POLLHUP for _, event in poller.poll(0))
@@ -88,24 +88,29 @@ class _Terminal:
 
 def _owner(session: int) -> psutil.Process | None:
     """The Kitty process that owns the terminal of `session`: the parent of the
-    session's leader, as Kitty is of the shell in its tab. `None` when that parent isn't
-    Kitty or can't be read. Another parent can be a helper that outlives the terminal,
-    such as `flatpak-session-helper` or the systemd of `systemd-run --pty`.
+    session's leader, as Kitty is of the shell in its tab. `None` off Linux, or when
+    that parent isn't Kitty or can't be read. Another parent can be a helper that
+    outlives the terminal, such as `flatpak-session-helper` or the systemd of
+    `systemd-run --pty`.
     """
-    try:
-        parent = psutil.Process(session).ppid()
-        owner = psutil.Process(parent) if parent else None
-        return owner if owner is not None and owner.name() == _KITTY else None
-    except (OSError, psutil.Error):
-        return None
+    kitty = None
+    if sys.platform == "linux":
+        try:
+            parent = psutil.Process(session).ppid()
+            owner = psutil.Process(parent) if parent else None
+            if owner is not None and owner.name() == _KITTY:
+                kitty = owner
+        except (OSError, psutil.Error):
+            kitty = None
+    return kitty
 
 
 @contextmanager
 def _terminal() -> Iterator[_Terminal | None]:
     """The controlling terminal of this process and the Kitty process that owns it, if
-    any. `None` off Linux, or when there is no terminal.
+    any. `None` on Windows, or when there is no terminal.
     """
-    if sys.platform != "linux":
+    if sys.platform == "win32":
         yield None
     else:
         try:
@@ -200,10 +205,6 @@ class _Signals:
     def terminated(self) -> bool:
         return any(signum != _HANGUP for signum in self.received)
 
-    @property
-    def first(self) -> int | None:
-        return self.received[0] if self.received else None
-
 
 @dataclass(frozen=True, slots=True)
 class _Exit:
@@ -268,7 +269,9 @@ class Lease:
         terminal that its Kitty process outlived while nothing was stopping, is a close.
         A hangup signal alone isn't: a crashed shell or `kill -HUP` sends one while the
         tab stays open. After a hangup this waits up to `settle` seconds for
-        the terminal process, writing nothing to the terminal.
+        the terminal process, writing nothing to the terminal. A terminate signal that
+        arrives at any point before the decision, during that wait included, makes it
+        `terminated`.
         """
         if not self.started:
             return Ending.NOT_STARTED
@@ -277,17 +280,18 @@ class Lease:
             hung_up = self.tty is not None and self.tty.hung_up()
         else:
             signals, hung_up = self.exit.signals, self.exit.hung_up
-        if signals.first not in {None, _HANGUP}:
+        if signals.terminated:
             return Ending.TERMINATED
         if signals.hung_up or hung_up:
-            # A terminate signal already decides it, so it skips the settle wait.
             closed = (
                 hung_up
-                and not signals.terminated
                 and self.tty is not None
                 and self.tty.outlives(settle)
                 and not _stopping()
             )
+            # As when a shutdown hangs up first and terminates next.
+            if self.signals.terminated:
+                return Ending.TERMINATED
             return Ending.TAB_CLOSED if closed else Ending.HANGUP
         return Ending.QUIT if self.status == 0 else Ending.CRASHED
 

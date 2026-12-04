@@ -45,6 +45,8 @@ CREATE TABLE worktrees(
     id INTEGER PRIMARY KEY,
     path TEXT NOT NULL,
     git_dir TEXT NOT NULL, git_dir_created_at TEXT NOT NULL,
+    -- Its repository's common Git folder, which outlives the worktree.
+    common_dir TEXT NOT NULL,
     branch TEXT, head TEXT,
     starter INTEGER REFERENCES sessions(id),
     made_for TEXT REFERENCES launches(launch_id),
@@ -58,6 +60,8 @@ CREATE TABLE session_commits(
     checkout INTEGER NOT NULL REFERENCES worktrees(id),
     oid TEXT NOT NULL, branch TEXT, committed_at TEXT NOT NULL,
     shared INTEGER NOT NULL CHECK(shared IN (0,1)),
+    -- When the reading that found it was taken.
+    recorded_at TEXT NOT NULL,
     PRIMARY KEY(session, checkout, oid)
 );
 CREATE INDEX session_commits_checkout ON session_commits(checkout);
@@ -73,6 +77,13 @@ CREATE TABLE checkout_changes(
     seen_at TEXT NOT NULL,
     session INTEGER REFERENCES sessions(id),
     PRIMARY KEY(checkout, path, content)
+);
+-- Commits a look found merged, by their repository's common Git folder: GitHub showed each in
+-- a merged pull request whose fetched head contains it. No look asks about them again.
+CREATE TABLE merged_commits(
+    common_dir TEXT NOT NULL,
+    oid TEXT NOT NULL,
+    PRIMARY KEY(common_dir, oid)
 );
 CREATE TABLE session_pulls(
     session INTEGER NOT NULL REFERENCES sessions(id),

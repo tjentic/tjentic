@@ -117,6 +117,13 @@ diesel::table! {
 }
 
 diesel::table! {
+    merged_commits (common_dir, oid) {
+        common_dir -> Text,
+        oid -> Text,
+    }
+}
+
+diesel::table! {
     messages (sequence) {
         sequence -> Nullable<BigInt>,
         id -> Text,
@@ -206,6 +213,7 @@ diesel::table! {
         branch -> Nullable<Text>,
         committed_at -> Text,
         shared -> Bool,
+        recorded_at -> Text,
     }
 }
 
@@ -323,6 +331,7 @@ diesel::table! {
         path -> Text,
         git_dir -> Text,
         git_dir_created_at -> Text,
+        common_dir -> Text,
         branch -> Nullable<Text>,
         head -> Nullable<Text>,
         starter -> Nullable<BigInt>,
@@ -412,6 +421,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     items,
     lane_decisions,
     launches,
+    merged_commits,
     messages,
     pr_decisions,
     pr_waits,

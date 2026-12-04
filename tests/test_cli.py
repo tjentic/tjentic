@@ -547,8 +547,39 @@ def test_a_bind_that_fails_in_the_last_look_still_names_the_other_threads(
     assert launches(private_state) == [(None, "quit")]
     assert "could not record the new Codex thread" in caplog.text
     error = capsys.readouterr().err
-    assert f"{later}, {last}" in error
-    assert session_id not in error
+    # The bind that failed recorded none, so TJ says it tracks none and names all.
+    assert "didn't record any thread" in error
+    assert f"{session_id}, {later}, {last}" in error
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGHUP is POSIX's")
+def test_a_real_failure_survives_a_deadline_that_falls_in_the_servers_teardown(
+    session_id: str, tmp_path: Path, private_state: Path
+) -> None:
+    project = project_folder(tmp_path)
+    # The bind is refused, and the hangup comes while the server thinks, so the
+    # deadline falls while the server, which ignores its closed input, shuts down.
+    scenario = running_codex_scenario(
+        tmp_path,
+        project,
+        session_id,
+        delay=0,
+        list_failures=["slow"],
+        server_exit_delay=60,
+    )
+    binding = tmp_path / "binding"
+    with start_launcher(
+        scenario, project, interval=60, bind_marker=binding, bind_fails=True
+    ) as process:
+        try:
+            wait_for_file(scenario.with_suffix(".lists"), empty=True)
+            process.send_signal(SIGHUP)
+            _, error = process.communicate(timeout=codex._SIGNAL_LOOK + 5)
+        finally:
+            process.kill()
+    assert "could not record the new Codex thread: the store is busy" in error
+    assert "took more than" not in error
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
@@ -623,20 +654,24 @@ def start_launcher(
     interval: float,
     bind_marker: Path | None = None,
     bind_delay: float = 1.5,
+    bind_fails: bool = False,
     group: bool = False,
     stderr: TextIO | int = subprocess.PIPE,
 ) -> subprocess.Popen[str]:
     """A `tj codex` launcher in its own process; `bind_marker` slows its bind by
-    `bind_delay` seconds, `group` puts it in a session of its own, so a signal to its
-    group misses the test, and `stderr` is where its stderr, which its Codex shares,
-    goes.
+    `bind_delay` seconds, or makes it fail with `bind_fails`, `group` puts it in a
+    session of its own, so a signal to its group misses the test, and `stderr` is where
+    its stderr, which its Codex shares, goes.
     """
     slow = (
-        "from pathlib import Path; from tjentic.watch.native import Watch; "
+        "from pathlib import Path; from tjentic.watch.native import Watch\n"
+        "from tjentic.errors import TjenticError\n"
         "call = Watch.call\n"
         "def hold(self, *args, **options):\n"
         "    if args[:2] == ('sessions', 'bind'):\n"
         f"        Path({str(bind_marker)!r}).open('a').write('bind\\n')\n"
+        f"        if {bind_fails}:\n"
+        "            raise TjenticError('the store is busy')\n"
         f"        time.sleep({bind_delay})\n"
         "    return call(self, *args, **options)\n"
         "Watch.call = hold\n"
@@ -829,9 +864,8 @@ def test_a_bind_slower_than_the_deadline_does_not_hold_the_ending(
             process.kill()
         _, error = process.communicate()
     assert "couldn't confirm whether the new Codex thread was recorded" in error
-    # The bind that was cut off still leaves the other threads named.
-    assert f"{later}, {last}" in error
-    assert session_id not in error
+    # The bind that was cut off recorded none, so every thread is named.
+    assert f"{session_id}, {later}, {last}" in error
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])

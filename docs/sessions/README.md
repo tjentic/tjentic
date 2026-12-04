@@ -18,7 +18,7 @@ To resume a **known session ID**, run `tj claude --resume SESSION_UUID` or `tj c
 
 ## Which Codex thread a launch tracks
 
-A new `tj codex` launch tracks the oldest Codex thread it starts. Threads you start inside it, such as with `/new`, are not tracked: TJ names them in a warning when the launch ends, and `tj recover --resume THREAD_UUID` opens one. [How `tj codex` tracks the thread it starts](codex-threads.md) says when TJ looks, what a closed tab can lose and what each warning means.
+A new `tj codex` launch tracks the oldest Codex thread it starts. Threads you start inside it, such as with `/new`, are not tracked: TJ names them in a warning when the launch ends, and `tj recover --resume THREAD_UUID` opens one. [How `tj codex` tracks the thread it starts](../codex-threads/README.md) says when TJ looks, what a closed tab can lose and what each warning means.
 
 ## Keep TJentic current
 
@@ -81,7 +81,7 @@ An item is a GitHub or Azure Boards URL, any other absolute URL, or `provider:sc
 
 ## How a TJ terminal's ending is recorded
 
-When a `tj claude`, `tj codex` or `tj recover --resume` terminal ends, TJ records how, and `tj sessions show` reports it as the session's `end_reason`. A new `tj codex` launch gets its session record once TJ has bound it to the conversation Codex started. TJ binds while Codex runs and looks again when the tab closes, hangs up or is terminated, so only a conversation that Codex hadn't written yet, or that TJ's last look didn't reach in time, stays unbound ([how `tj codex` tracks the thread it starts](codex-threads.md)). That launch keeps the ending, but no session shows it.
+When a `tj claude`, `tj codex` or `tj recover --resume` terminal ends, TJ records how, and `tj sessions show` reports it as the session's `end_reason`. A new `tj codex` launch gets its session record once TJ has bound it to the conversation Codex started. TJ binds while Codex runs and looks again when the tab closes, hangs up or is terminated, so only a conversation that Codex hadn't written yet, or that TJ's last look didn't reach in time, stays unbound ([how `tj codex` tracks the thread it starts](../codex-threads/README.md)). That launch keeps the ending, but no session shows it.
 
 | Ending | When |
 | --- | --- |

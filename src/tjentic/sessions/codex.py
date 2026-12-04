@@ -26,7 +26,7 @@ from tjentic.hosts.codex.plugins import launch_options
 from tjentic.hosts.host import Host
 from tjentic.sessions.launch import ModelSettings as ModelSettings
 from tjentic.sessions.lease import Lease, lease
-from tjentic.watch.native import NEW_PROCESS_GROUP, ListenerTimeoutError, Watch
+from tjentic.watch.native import DETACHED_CREATION, ListenerTimeoutError, Watch
 
 _log = logging.getLogger(__name__)
 _LAUNCH_LABEL = "TJ managed launch"
@@ -420,12 +420,12 @@ async def connect(
     """Start an app server whose threads load the selection for `directory`.
 
     Omit it only for a server that reads saved threads and starts or resumes none.
-    A `detach`ed server leads a session or process group of its own, so a hangup or
-    terminate signal sent to the caller's terminal doesn't kill it. Only a caller that
-    ends the server itself on those signals should detach it. A cancel then kills the
-    server and what it started at once, as does a teardown that outlasts 2 seconds, and
-    a server's group is swept when the server ends, for a wrapper can exit and leave
-    its child.
+    A `detach`ed server leads a session or process group of its own and, on Windows,
+    has a console of its own, so a hangup, terminate signal or console close that
+    reaches the caller's terminal doesn't kill it. Only a caller that ends the server
+    itself on those signals should detach it. A cancel then kills the server and what
+    it started at once, as does a teardown that outlasts 2 seconds, and what a server
+    started is swept when the server ends, for a wrapper can exit and leave its child.
     """
     selection = (
         await asyncio.to_thread(launch_options, directory, environment)
@@ -444,7 +444,7 @@ async def connect(
         stderr=subprocess.DEVNULL,
         limit=32 * 1024 * 1024,
         start_new_session=detach,
-        creationflags=NEW_PROCESS_GROUP if detach else 0,
+        creationflags=DETACHED_CREATION if detach else 0,
     )
     assert process.stdout is not None and process.stdin is not None
     client = Codex(process.stdout, process.stdin, environment)
@@ -468,6 +468,9 @@ async def connect(
             _kill_server(process, detached=True)
         raise
     finally:
+        # While the server lives its children can be found, which they can't be once a
+        # wrapper has exited.
+        family = _children(process) if detach else []
         process.stdin.close()
         try:
             await asyncio.wait_for(process.wait(), timeout=2)
@@ -476,11 +479,11 @@ async def connect(
         finally:
             # A cancel during the wait must not leave the server running.
             if process.returncode is None:
-                _kill_server(process, detached=detach)
+                _kill_server(process, detached=detach, family=family)
                 await process.wait()
             elif detach:
                 # A wrapper that exited can have left what it started.
-                _kill_server(process, detached=True)
+                _kill_server(process, detached=True, family=family)
             if detach:
                 await _drain(process)
 
@@ -494,20 +497,36 @@ async def _drain(process: asyncio.subprocess.Process) -> None:
         await asyncio.wait_for(process.stdout.read(), timeout=0.5)
 
 
-def _kill_server(process: asyncio.subprocess.Process, *, detached: bool) -> None:
+def _children(process: asyncio.subprocess.Process) -> list[psutil.Process]:
+    """What a Windows server has started so far. Windows has no process group to kill
+    afterwards, so they are listed while the server lives. POSIX kills the group.
+    """
+    if sys.platform == "win32":
+        with suppress(psutil.Error):
+            return psutil.Process(process.pid).children(recursive=True)
+    return []
+
+
+def _kill_server(
+    process: asyncio.subprocess.Process,
+    *,
+    detached: bool,
+    family: Sequence[psutil.Process] = (),
+) -> None:
     """Kill an app server. A detached one leads its own session or process group, so
     what it started, such as the native binary behind an npm launcher, dies with it,
-    though on POSIX even if the server itself has exited.
+    though on POSIX even if the server itself has exited. Windows kills the `family`
+    listed while the server lived, and what it has now.
     """
     if detached and sys.platform != "win32":
         with suppress(ProcessLookupError, PermissionError):
             os.killpg(process.pid, signal.SIGKILL)
     elif detached:
-        # Windows has no process group to kill: end the children, then the server.
         with suppress(psutil.Error):
-            for child in psutil.Process(process.pid).children(recursive=True):
-                with suppress(psutil.Error):
-                    child.kill()
+            family = [*family, *psutil.Process(process.pid).children(recursive=True)]
+        for child in family:
+            with suppress(psutil.Error):
+                child.kill()
     with suppress(ProcessLookupError):
         process.kill()
 
@@ -735,7 +754,7 @@ class _Lookup:
     signalled: asyncio.Event
     warnings: list[str] = field(default_factory=list)
     retrying: str | None = None
-    untracked: list[UUID] = field(default_factory=list)
+    found: list[UUID] = field(default_factory=list)
     unsure: set[asyncio.Task[None]] = field(default_factory=set)
 
     def connect(self) -> AbstractAsyncContextManager[Codex]:
@@ -820,11 +839,17 @@ class _Lookup:
             _log.warning("%s", self.retrying)
         for text in self.warnings:
             _log.warning("%s", text)
-        if self.untracked:
+        others = [thread for thread in self.found if thread != self.held.session]
+        if others:
+            ids = ", ".join(map(str, others))
+            started = (
+                "this launch started more threads than the one TJ tracks"
+                if self.held.session is not None
+                else "TJ didn't record any thread of this launch as its own"
+            )
             with suppress(OSError):
                 print(
-                    "tj: this launch started more threads than the one TJ tracks. "
-                    f"Untracked: {', '.join(map(str, self.untracked))}. "
+                    f"tj: {started}. Untracked: {ids}. "
                     "tj recover --resume <id> finds them.",
                     file=sys.stderr,
                 )
@@ -899,23 +924,28 @@ class _Lookup:
             await asyncio.sleep(interval)
 
     async def bind_new_thread(self) -> None:
-        """Bind the launch's first thread if the look while Codex ran didn't. The other
-        threads it started stay untracked, and are noted before the bind, so a bind that
-        fails or that a deadline cuts off still leaves them named. Both come before the
-        app server's teardown, which a deadline can cut short.
+        """Bind the launch's first thread if the look while Codex ran didn't. The
+        threads it found are noted before the bind, so a bind that fails or that a
+        deadline cuts off still leaves them for `report` to name. A failure of the look
+        itself is kept past the app server's teardown, which a deadline can cancel, and
+        the teardown comes after the work, which is done by then.
         """
+        failure: OSError | TjenticError | None = None
         finished = False
         try:
             async with self.connect() as codex:
-                threads = await self.threads(codex)
-                bound = self.held.session or (threads[0] if threads else None)
-                self.untracked = [thread for thread in threads if thread != bound]
-                if threads and self.held.session is None:
-                    await self.record(threads[0])
+                try:
+                    self.found = await self.threads(codex)
+                    if self.found and self.held.session is None:
+                        await self.record(self.found[0])
+                except (OSError, TjenticError) as error:
+                    failure = error
                 finished = True
         except asyncio.CancelledError:
             # A deadline that fell in the teardown found the work done.
             if not finished:
                 raise
         except (OSError, TjenticError) as error:
-            self.could_not_look(error)
+            failure = failure or error
+        if failure is not None:
+            self.could_not_look(failure)

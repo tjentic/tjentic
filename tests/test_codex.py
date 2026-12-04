@@ -29,7 +29,7 @@ from tjentic.sessions.codex import (
     TerminalLaunch,
     receipt,
 )
-from tjentic.watch.native import Watch
+from tjentic.watch.native import DETACHED_CREATION, Watch
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
@@ -324,6 +324,55 @@ def test_a_detached_servers_group_is_killed_after_its_leader_exits(
     finally:
         with suppress(psutil.NoSuchProcess):
             psutil.Process(child_pid).kill()
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in is the POSIX path")
+def test_a_wrapper_that_exits_leaves_no_child_the_windows_sweep_listed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pids = tmp_path / "pids"
+    # A wrapper that exits once its input closes and leaves a child that never ends.
+    server = (
+        "import os, subprocess, sys\n"
+        "sleeper = [sys.executable, '-c', 'import time; time.sleep(60)']\n"
+        "child = subprocess.Popen(sleeper)\n"
+        f"open({str(pids)!r}, 'w').write(f'{{os.getpid()}} {{child.pid}}')\n"
+        "sys.stdin.readline()\n"
+        'print(\'{"id": 1, "result": {}}\', flush=True)\n'
+        "sys.stdin.read()\n"
+    )
+
+    async def use() -> None:
+        async with codex.connect(
+            [sys.executable, "-c", server],
+            environment=profile(tmp_path / "project"),
+            detach=True,
+        ):
+            pass
+
+    # Windows has no process group to kill, so only what was listed while the wrapper
+    # lived can be swept once it has exited. This runs that path.
+    monkeypatch.setattr(sys, "platform", "win32")
+    asyncio.run(use())
+    monkeypatch.undo()
+    _, child_pid = (int(pid) for pid in pids.read_text().split())
+    try:
+        for _ in range(100):
+            if gone(child_pid):
+                break
+            time.sleep(0.05)
+        assert gone(child_pid)
+    finally:
+        with suppress(psutil.NoSuchProcess):
+            psutil.Process(child_pid).kill()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the flags are Windows's")
+def test_a_detached_process_gets_a_group_and_a_console_of_its_own() -> None:
+    if sys.platform == "win32":
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+        assert flags == DETACHED_CREATION
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])

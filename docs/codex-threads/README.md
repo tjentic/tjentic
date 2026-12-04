@@ -1,0 +1,29 @@
+# How `tj codex` tracks the thread it starts
+
+A new `tj codex` launch tracks one Codex thread: the oldest root thread it starts. Codex assigns the thread's ID, so TJ finds it by the launch's own UUID, which it puts in the developer instructions it gives Codex. The oldest thread whose rollout holds that exact message is the launch's. A user quotation or a fork can't claim the launch, and the directory and creation time only narrow the search.
+
+## When TJ looks
+
+While Codex runs, TJ asks Codex for the CLI threads' rollout paths about 3 seconds in, and then again after waits that double up to 30 seconds. The first look that finds the thread binds it to the launch. A look that fails, because its app server died or its listing or bind failed, is retried on a new app server after the next wait.
+
+TJ looks once more when Codex exits, and when a hangup or terminate signal reaches the launcher. This last look binds a thread the earlier looks missed, such as one Codex wrote less than 30 seconds before you closed the tab. A launch that ends before Codex has written any thread tracks none. If Codex wrote one that the last look missed, `tj recover` still finds it in Codex's history.
+
+## When the terminal closes
+
+The launcher's one signal handler only records a signal and wakes its event loop, so a signal never interrupts a bind that has started. If a signal arrives before Codex starts, Codex doesn't start and the launch ends as `not-started`. TJ checks for one right before it spawns Codex, but a signal in the few instructions between that check and the spawn can't stop Codex: it starts, TJ stops it at once, and the launch ends as `hangup` or `terminated`.
+
+After a signal TJ gives all its looking one deadline, 3 seconds from the signal. It covers stopping the look that ran while Codex did, the last look and each look's app server. When the deadline passes, TJ cancels the look and kills the app server and everything it started, which is its process group on POSIX and, on Windows, the child processes TJ listed while the server lived. Then it records how the launch ended, which is never skipped. Stopping a Codex that still runs comes after the look and can take up to 2 more seconds.
+
+The app servers for these looks, and the `sessions bind` and `sessions end` calls, run in a session or process group of their own, so a hangup or terminate signal sent to the terminal's group doesn't kill them. On Windows they also get a console of their own, with no window, so closing the terminal's console doesn't reach them. The tests don't close a real Windows console, so that part rests on how Windows delivers a console close. The bind and the scans of rollouts run off the event loop. A bind that is waiting on a locked session database isn't waited for during the 3 seconds, but recording the ending, which writes to the same database, still waits for it.
+
+## What TJ tells you
+
+A launch holds one session. Threads you start inside it, such as with `/new`, are untracked. At the last look TJ warns on stderr that the launch started more threads than the one it tracks and names the others. If TJ didn't record any thread, because its bind failed or timed out, the warning says so and names every thread the look found, the oldest included. Resume one with `tj recover --resume THREAD_UUID`.
+
+TJ says what the looks found only after Codex has stopped, so it never lands on Codex's screen. If you closed the tab there is no terminal to show it, and the names are lost: `tj recover` lists the conversations. When the last look fails or runs out of time, TJ warns that:
+
+- it couldn't record the new thread, with the look's own error when it failed, even if the 3 seconds ended while the app server shut down;
+- it couldn't confirm whether the thread was recorded, because a bind was still running when the 3 seconds ended or the listener timed out on it;
+- it couldn't check for other threads, when a look while Codex ran had already recorded the thread.
+
+A failed look that a later look made up for is not mentioned. Only when nothing recorded the thread does TJ say that a look while Codex ran couldn't look for it.

@@ -7,8 +7,12 @@ from uuid import UUID
 from tjentic.errors import TjenticError
 from tjentic.hosts.host import Host
 
-# Windows has no sessions: a new process group is what its signals respect.
-NEW_PROCESS_GROUP: int = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+# Windows has no sessions. A new process group isolates Ctrl+C and Ctrl+Break, and a
+# console of its own keeps a close of the user's console from reaching the process.
+# `CREATE_NO_WINDOW` gives one without a window, which a `.cmd` shim needs.
+DETACHED_CREATION: int = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(
+    subprocess, "CREATE_NO_WINDOW", 0
+)
 
 
 class ListenerTimeoutError(TjenticError):
@@ -33,8 +37,9 @@ class Watch:
         timeout: float | None = None,
     ) -> str:
         """Run the listener. `detached` starts it outside this process's terminal
-        session and group, so a hangup or terminate signal sent to them doesn't kill it
-        midway. It is killed if it takes more than `timeout` seconds.
+        session, process group and, on Windows, console, so a hangup, terminate signal
+        or console close doesn't kill it midway. It is killed if it takes more than
+        `timeout` seconds.
         """
         try:
             result = subprocess.run(
@@ -51,8 +56,9 @@ class Watch:
                 text=True,
                 encoding="utf-8",
                 check=False,
+                stdin=subprocess.DEVNULL if detached else None,
                 start_new_session=detached,
-                creationflags=NEW_PROCESS_GROUP if detached else 0,
+                creationflags=DETACHED_CREATION if detached else 0,
                 timeout=timeout,
             )
         except subprocess.TimeoutExpired as error:

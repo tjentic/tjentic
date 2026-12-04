@@ -41,29 +41,17 @@
 
 ## 1. The problem
 
-| Problem | Effect | Fixed by |
-| --- | --- | --- |
-| Nothing records whether a session's work is finished. The store's `Ended` state means the tab closed. | After step 2c merged in [PR #143](https://github.com/tjentic/tjentic/pull/143), its session still showed in `tj recover` like unfinished work | [How TJ learns the work is finished](tabs-and-work.md#2-how-tj-learns-the-work-is-finished) |
-| Every launch that started ends with the reason `closed`, whatever happened ([`lease.py`](https://github.com/tjentic/tjentic/blob/f2d5d67/src/tjentic/sessions/lease.py)), and a launch killed outright, as at a power loss, records nothing | A tab you closed, a shutdown and a crash look the same, so nothing can reopen only what was open when the machine stopped | [A session's tab](tabs-and-work.md#1-a-sessions-tab-and-its-work) |
-| TJ records a closeout receipt when a watched pull request merges ([`wait.rs`](https://github.com/tjentic/tjentic/blob/f2d5d67/tj/src/domain/wait.rs)), and `tj-listener` prints it once ([`cli.rs`](https://github.com/tjentic/tjentic/blob/f2d5d67/tj/src/cli.rs)). The same save closes the workflow item's phase, so `tj handoff` stops treating the item as owned, but nothing acts on the session | The merge changes nothing about the session or its worktree | [Watching for it](tabs-and-work.md#3-watching-for-it) |
-| Nothing removes a worktree | About 40 worktrees on 1 Dec 2026, of which 14 were merged and idle and were removed by hand. This clone still has 29, listed in [running it](#7-running-it). | [Removing a worktree](removal.md) |
-| The store has a worktree column and a claims table, but the launcher never claims a worktree, and nothing ties a pull request to one session's work. `tj handoff` opens its recipient in the sender's worktree. | This design's own handoff on 1 Dec 2026 placed it in `.worktrees/core-step-2a`, which held another session's branch | [Which pull requests are the session's](tabs-and-work.md#21-which-pull-requests-are-the-sessions) |
-| `tj recover` only lists conversations, and resuming one refuses when the recorded folder is gone ([`docs/sessions`](../../docs/sessions/README.md#find-a-past-conversation)) | After a reboot each session is found and resumed by hand, one at a time | [`tj recover`](recovery.md#1-tj-recover) |
-| No launch records its tab: the Python launcher never passes `--terminal-kind` to `sessions open` ([`lease.py`](https://github.com/tjentic/tjentic/blob/f2d5d67/src/tjentic/sessions/lease.py)) | TJ couldn't find a tab to close if it tried | TJ never needs to: [ending a finished session](tabs-and-work.md#4-ending-a-finished-session) |
+The problem, the incidents that show it and the shortcuts that fail are in the [requirements](requirements.md#11-the-problem). Where this design fixes each:
 
-The obvious shortcuts fail, and TJ Agents tried most of them ([its failures](cases.md#1-tj-agents-failures-as-acceptance-cases)):
-
-- **Asking the agent to close itself or run a cleanup skill.** For days, sessions reported "closed and cleaned" when they weren't. Closing depended on agents running scripts, which finished sessions skipped at least five times. Agents couldn't find their own tab or, inside a sandbox, their own identity, and the running session held the worktree. One repair cost 428 tool calls.
-- **A client hook at the end of a turn.** The [principles](../../AGENTS.md#principles) rule hooks out, and TJ Agents' two `Stop` callbacks returned contradictory verdicts for one close.
-- **"Remove every worktree whose pull request merged" with `git worktree remove --force` and `git branch -D`.** Klaus, claude-squad, ccmanager and Crystal do this, and lose work ([other tools](#11-what-other-tools-do)). Without `--force` Git isn't safe either. Tested on Git 2.56.1 ✔, `git worktree remove` deleted all of the following:
-  - a worktree nested inside the one removed, with its untracked file;
-  - an untracked file, under `status.showUntrackedFiles=no`;
-  - an independent repository with its own commits, inside an ignored folder;
-  - an edited file marked `skip-worktree`.
-
-  It also left commits that only the worktree's `HEAD` log reached unreachable. On this machine `~/projects/tjentic/tjentic` is itself a linked worktree whose pull request merged, and it holds `.worktrees/` with the live sessions, this one included.
-- **"The branch in the session's folder merged, so the session is done."** Every session started in `~/projects/tjentic/tjentic` would be finished on sight, because that checkout sits clean at the head of merged [PR #2](https://github.com/tjentic/tjentic/pull/2). This design's own session, placed in another session's worktree, would have finished when that session's pull request merged.
-- **Removing worktrees by age.** It is safe only where every change is committed automatically, which no client does.
+| Problem | Fixed by |
+| --- | --- |
+| Nothing records whether a session's work is finished | [How TJ learns the work is finished](tabs-and-work.md#2-how-tj-learns-the-work-is-finished) |
+| Every launch ends `closed`, and one killed outright records nothing | [A session's tab](tabs-and-work.md#1-a-sessions-tab-and-its-work) |
+| A merge changes nothing about the session or its worktree | [Watching for it](tabs-and-work.md#3-watching-for-it) |
+| Nothing removes a worktree | [Removing a worktree](removal.md) |
+| Nothing ties a pull request to one session's work | [Which pull requests are the session's](tabs-and-work.md#21-which-pull-requests-are-the-sessions) |
+| `tj recover` only lists conversations | [`tj recover`](recovery.md#1-tj-recover) |
+| No launch records its tab | TJ never needs to: [ending a finished session](tabs-and-work.md#4-ending-a-finished-session) |
 
 ### 1.1 What other tools do
 
@@ -367,7 +355,7 @@ Everything changed on 4 Dec 2026 awaits his acceptance with [#151](https://githu
 | Judged records nothing if a newer look changed the work, the session's `turn_seq` changed, or a turn is in progress; no wall clock is compared | TJ's reviews of #151, for L14 | [L14](decisions.md#14-l14-a-judged-finish-when-no-fact-decides) |
 | The withdrawal marker, by `turn_seq`: judging resumes only after a typed turn with a higher `turn_seq` ends | TJ's reviews of #151, for L14 | [L14](decisions.md#14-l14-a-judged-finish-when-no-fact-decides) |
 | Before judging, and before ending any session automatically, TJ requires a look begun after the session's last turn ended, taking one if the latest is older | TJ's reviews of #151, for L5 and L14 | [L14](decisions.md#14-l14-a-judged-finish-when-no-fact-decides), [ending](tabs-and-work.md#4-ending-a-finished-session) |
-| The launcher keeps its descendants: a child subreaper on Linux, a `tj-launch-<launch id>` job object on Windows, so an exited parent can't hide it from `--abandon` | TJ's reviews of #151, for L15 | [L15](decisions.md#15-l15-tj-finish-with-no-argument) |
+| The launcher keeps its descendants on Linux, as a child subreaper, so an exited parent can't hide it from `--abandon`; on Windows no crate names a job and tests membership without unsafe code, so a missing or reused parent refuses `--abandon` there, and the plan records the gap | TJ's reviews of #151, for L15 | [L15](decisions.md#15-l15-tj-finish-with-no-argument) |
 | `tj recover` considers only `client` launches; a `wake` launch records the wake turn, not a TJ process | TJ's reviews of #151 | [`tj recover`](recovery.md#1-tj-recover), [the tab](tabs-and-work.md#11-the-tab) |
 | A session whose launch records that its launcher reports no turns is never judged | TJ's reviews of #151, for L14 | [L14](decisions.md#14-l14-a-judged-finish-when-no-fact-decides) |
 | What is left splits into blocking and listed parts | TJ's reviews of #151, for L15, and so L1, L4 and L5 | [how TJ learns](tabs-and-work.md#2-how-tj-learns-the-work-is-finished) |
@@ -400,6 +388,10 @@ Everything changed on 4 Dec 2026 awaits his acceptance with [#151](https://githu
 | The ancestry walk passes a Codex session's own app-server, which its launch records, and stops at any other, the shared daemon, for every form of `tj finish` | TJ's reviews of #151 | [L15](decisions.md#15-l15-tj-finish-with-no-argument) |
 | A wake launch records the daemon, ends when the daemon reports its turn ended, and is `lost` only when the daemon is gone or the boot changed; while its state can't be read it counts as running, and `tj status` shows "wake turn state unknown" | TJ's reviews of #151 | [the tab](tabs-and-work.md#11-the-tab) |
 | A linked worktree outside `.worktrees/` opens only while it holds the session's recorded branch; a primary checkout opens as before | TJ's reviews of #151 | [recovery](recovery.md) |
+| A linked worktree outside `.worktrees/` also opens when detached at a commit recorded for the session, so a recreated sibling folder reopens | TJ's reviews of #151 | [recovery](recovery.md) |
+| The runtime stays up while a wake turn runs | TJ's reviews of #151 | [watching for it](tabs-and-work.md#3-watching-for-it) |
+| Every verdict, `done`, `not_done` or `unclear`, stores the `turn_seq` it judged at, and judging again needs a higher one | TJ's reviews of #151, for L14 | [L14](decisions.md#14-l14-a-judged-finish-when-no-fact-decides) |
+| The problem and its evidence move to the requirements | TJ's reviews of #151 | [requirements](requirements.md#11-the-problem) |
 | New work in a recreated worktree is measured against the head it was recreated at, so one recreated detached goes again once its session stops unchanged | TJ's reviews of #151, for L6 | [evidence](removal.md) |
 | Codex can't be confined for the judged finish, recorded as a plan gap with its next step | TJ's reviews of #151 | [plan](../../plans/migration/PLAN.md#current-checkpoint) |
 | Each link stores `seen_open`, never cleared, and item-closed evidence is the item closed now with `seen_open` | TJ's reviews of #151 | [the work](tabs-and-work.md#2-how-tj-learns-the-work-is-finished) |

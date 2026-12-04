@@ -27,7 +27,7 @@ The problem:
 
 - Nothing records whether a session's work is finished, so a merged session still shows in `tj recover` ([PR #143](https://github.com/tjentic/tjentic/pull/143)).
 - A closed tab, a shutdown and a crash look the same ([`lease.py`](https://github.com/tjentic/tjentic/blob/f2d5d67/src/tjentic/sessions/lease.py)).
-- Nothing removes a worktree: about 40 on 1 Dec 2026, 14 of them removed by hand.
+- Nothing removes a worktree: about 40 on 1 Dec 2026, of which 14 were merged and idle, and removed by hand.
 - `tj recover` only lists conversations, and refuses one whose folder is gone ([`docs/sessions`](../../docs/sessions/README.md#find-a-past-conversation)).
 - Asking agents and hooking clients failed in TJ Agents 20 ways ([cases](cases.md#1-tj-agents-failures-as-acceptance-cases)), and forced removal loses work ([other tools](design.md#11-what-other-tools-do)).
 
@@ -42,7 +42,7 @@ The problem:
 
 ## 3. Goals
 
-- Finished work is found from facts TJ reads, never by asking an agent, and ends without anyone by hand.
+- Finished work is found from facts TJ reads, never on the working agent's word alone; a confined judge with no tools may decide when no fact does ([L14](design.md#4-decisions)). A finished session ends without anyone by hand.
 - Cleanup removes only what Git and GitHub prove finished; which session finished changes only the timing.
 - The tracker follows what a merged pull request declares; any other finish leaves the item open, and TJ says so.
 
@@ -61,7 +61,7 @@ The problem:
 Each line is checked by at least one [acceptance case](cases.md), which names it.
 
 - **D1:** each launch records how its tab ended, and only positive evidence records a tab as closed by you.
-- **D2:** a session's work stays unfinished until it merges, its item closes, or it is declared or abandoned, and `tj status` shows each session's work and why.
+- **D2:** a session's work stays unfinished until it merges, its item closes, or it is declared, abandoned or, from 3c, judged, and `tj status` shows each session's work and why.
 - **D3:** `tj finish` declares, abandons or releases a hold only after its checks, and otherwise refuses, naming the reason.
 - **D4:** a worktree and its branch go only on merged, unused or recreated evidence that passes every gate, with refs saved; anything in doubt is kept, with its reason.
 - **D5:** a missing worktree is recreated from its removal journal, and its session reopens there.

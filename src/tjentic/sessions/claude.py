@@ -57,11 +57,12 @@ def launch(
     environment: Mapping[str, str],
     *,
     watch: Watch,
+    pause: bool = False,
 ) -> int:
     """Open a managed Claude terminal; a resumed one opens where Claude recorded it."""
     identity = session_id or uuid4()
     start = None if session_id else Path.cwd()
-    with lease(watch, identity, environment, directory=start) as held:
+    with lease(watch, identity, environment, directory=start, pause=pause) as held:
         directory = held.directory
         standards.verify(Host.CLAUDE, directory, environment)
         with held.terminal(

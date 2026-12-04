@@ -22,6 +22,7 @@ import psutil
 
 from tjentic.errors import TjenticError
 from tjentic.hosts.host import Host
+from tjentic.terminal import wait_for_key
 from tjentic.watch.native import Watch
 
 if sys.platform != "win32":
@@ -464,8 +465,13 @@ def lease(
     directory: Path | None = None,
     codex: Sequence[str] | None = None,
     settle: float = _SETTLE,
+    pause: bool = False,
 ) -> Iterator[Lease]:
     """Record this terminal before the native host starts; end it when the host exits.
+
+    With `pause`, a host that was started and quit cleanly before it was confirmed as
+    running waits for a key once the ending is recorded, so a tab with no shell behind
+    it keeps what the host showed.
 
     With `directory`, a new session starts there. Otherwise `session` resumes in the
     directory its native host recorded. The store refuses a session that another live TJ
@@ -501,12 +507,15 @@ def lease(
             # A terminal refused before its host started must not count as managing it.
             ending = Ending.NOT_STARTED if held is None else held.ending(settle=settle)
             end = ["sessions", "end", "--launch-id", launch, "--reason", ending.value]
-            if held is not None and held.started and not held.marked:
-                # A client that was started and exited before it had run for a few
-                # seconds did start: only one that never was has not. The start is
-                # written with the ending, so nothing reads it started and not ended.
-                end.extend(["--client-started-at", held.spawned.isoformat()])
             if held is not None and held.exited_at is not None:
                 end.extend(["--ended-at", held.exited_at.isoformat()])
             with _uninterrupted():
                 watch.call(*end, capture=True)
+            if (
+                pause
+                and held is not None
+                and held.started
+                and not held.marked
+                and ending is Ending.QUIT
+            ):
+                wait_for_key()

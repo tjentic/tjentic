@@ -465,11 +465,14 @@ async def terminal(
     environment: Mapping[str, str],
     *,
     watch: Watch,
+    pause: bool = False,
 ) -> int:
     """Open a managed Codex terminal; a resumed one opens where Codex recorded it."""
     start = None if identity else Path.cwd()
     started = int(time.time())
-    with lease(watch, identity, environment, directory=start, codex=command) as held:
+    with lease(
+        watch, identity, environment, directory=start, codex=command, pause=pause
+    ) as held:
         directory = held.directory
 
         async with connect(

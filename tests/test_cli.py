@@ -292,10 +292,10 @@ def test_new_codex_terminal_records_only_the_thread_it_created(
     assert marker == f"TJ managed launch {launch}"
     expected = sessions[expected_index] if expected_index is not None else None
     assert launches(private_state) == [(expected, "quit")]
-    # The stand-in client exits at once, before it has run long enough to count as
-    # running, so the launch is marked started as the client exits. `test_lease` covers
-    # a client that runs on.
-    assert started_launches(private_state) == [True]
+    # The stand-in client exits at once, before it has run long enough to be confirmed as
+    # running, so no start is recorded for its launch. `test_lease` covers a client that
+    # runs on.
+    assert started_launches(private_state) == [False]
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])

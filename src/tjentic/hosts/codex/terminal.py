@@ -31,8 +31,11 @@ def launch(
     environment: Mapping[str, str],
     *,
     watch: Watch,
+    pause: bool = False,
 ) -> int:
-    return asyncio.run(codex.terminal(command, session_id, environment, watch=watch))
+    return asyncio.run(
+        codex.terminal(command, session_id, environment, watch=watch, pause=pause)
+    )
 
 
 async def recipient(

@@ -386,7 +386,7 @@ fn a_codex_resume_opens_in_the_directory_codex_recorded() {
 }
 
 #[test]
-fn an_ending_can_carry_the_start_of_its_client_so_no_one_reads_it_started_and_not_ended() {
+fn an_ending_is_recorded_when_its_client_exited_not_when_it_was_written() {
     let mut bench = Bench::new();
     let work = workspace(&bench, "work");
     bench.transcript(CLAUDE, &work, "Fix the parser");
@@ -399,10 +399,10 @@ fn an_ending_can_carry_the_start_of_its_client_so_no_one_reads_it_started_and_no
         ONE,
         "--reason",
         "quit",
-        "--client-started-at",
+        "--ended-at",
         "2026-12-04T10:00:00Z",
     ]);
-    assert_eq!(ended["launch"]["client_started_at"], "2026-12-04T10:00:00Z");
+    assert_eq!(ended["launch"]["ended_at"], "2026-12-04T10:00:00Z");
     assert_eq!(ended["session"]["state"], "ended");
 }
 

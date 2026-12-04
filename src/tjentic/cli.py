@@ -108,7 +108,9 @@ def recover(
     )
     watch.ensure()
     command = (codex if host is Host.CODEX else None) or host.command()
-    return NATIVE[host].launch(command, args.resume, environment, watch=watch)
+    return NATIVE[host].launch(
+        command, args.resume, environment, watch=watch, pause=args.pause_on_error
+    )
 
 
 def _held(run: Callable[[], int]) -> int:

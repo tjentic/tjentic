@@ -40,13 +40,12 @@ launch)
                 "$FAKE_TJ_LISTENER" --state "$FAKE_TJ_STATE" sessions open --launch-id "$0" \
                     --host "$1" --wrapper-pid $$ --session "$2" --claude-profile "$FAKE_CLAUDE_PROFILE" \
                     || exit
-                # A client that exits at once: after FAKE_KITTEN_HOLD seconds, the launcher ends
-                # the launch with the time its client started, in one write.
+                # A client that exits before it is confirmed running: after FAKE_KITTEN_HOLD
+                # seconds, the launcher ends the launch, at FAKE_KITTEN_ENDED_AT if that is set.
                 if [ -n "$FAKE_KITTEN_EXIT_AT_ONCE" ]; then
                     sleep "${FAKE_KITTEN_HOLD:-0}"
                     "$FAKE_TJ_LISTENER" --state "$FAKE_TJ_STATE" sessions end --launch-id "$0" \
-                        --reason quit --client-started-at "${FAKE_KITTEN_STARTED_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" \
-                        ${FAKE_KITTEN_ENDED_AT:+--ended-at "$FAKE_KITTEN_ENDED_AT"}
+                        --reason quit ${FAKE_KITTEN_ENDED_AT:+--ended-at "$FAKE_KITTEN_ENDED_AT"}
                     exit
                 fi
                 [ -z "$FAKE_KITTEN_START" ] ||

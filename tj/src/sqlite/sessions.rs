@@ -89,12 +89,9 @@ pub enum EndError {
     /// No launch has this id.
     #[error("launch {0} is not recorded")]
     Unknown(TypedUuid<Launch>),
-    /// The launch already ended, so its client's start can't be recorded with its end.
-    #[error("{0}, so its client's start can't be recorded with it")]
-    StartMarkRefused(#[source] LaunchEnded),
     /// The launch already ended.
     #[error(transparent)]
-    Ended(LaunchEnded),
+    Ended(#[from] LaunchEnded),
     /// The recorded launch or session could not be read.
     #[error("cannot read the recorded launch or session")]
     Read(#[source] ReadError),
@@ -648,15 +645,12 @@ impl Store {
         )
     }
 
-    /// Record how a launch's terminal finished at `ended_at`, ending the session it still owns.
-    /// When `client_started_at` says its client had started, and the launch has no such mark,
-    /// the mark is made in the same write, so nothing reads a started launch that has not
-    /// ended.
+    /// Record how a launch's terminal finished at `ended_at`, when its client exited, ending the
+    /// session it still owns.
     pub fn end_launch(
         &mut self,
         id: TypedUuid<Launch>,
         ending: &Ending,
-        client_started_at: Option<DateTime<Utc>>,
         ended_at: DateTime<Utc>,
     ) -> Result<Ended, EndError> {
         self.connection.write(
@@ -667,22 +661,10 @@ impl Store {
                     .launch(id)
                     .map_err(EndError::Read)?
                     .ok_or_else(|| EndError::Unknown(id))?;
-                if let Some(started) = client_started_at {
-                    launch
-                        .mark_client_started(started)
-                        .map_err(EndError::StartMarkRefused)?;
-                }
-                launch
-                    .end(ending.clone(), ended_at)
-                    .map_err(EndError::Ended)?;
+                launch.end(ending.clone(), ended_at)?;
                 tables
                     .save_launch(&launch)
                     .map_err(|e| EndError::Write(WriteError::Storage(e)))?;
-                if client_started_at.is_some()
-                    && let Some(handle) = launch.session()
-                {
-                    tables.track_resumed(handle).map_err(EndError::Write)?;
-                }
                 let mut session = match launch.session() {
                     Some(handle) => tables.session(handle).map_err(EndError::Read)?,
                     None => None,

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Protocol
 
 import pytest
+from pty_tab import in_a_tab
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "linux", reason="hangups and logind are Linux's"
@@ -245,14 +246,14 @@ def test_the_launch_marks_its_client_started_once_it_has_run_on_and_before_it_en
 
 
 @pytest.mark.parametrize("client", [QUITS, FAILS], ids=["quits", "fails"])
-def test_a_client_that_exits_at_once_is_marked_started_as_it_exits(
+def test_a_client_that_exits_at_once_is_ended_when_it_exited_and_never_confirmed(
     launch: Start, client: str
 ) -> None:
-    # It was started, and ran for less than the few seconds that confirm it as running,
-    # so the start is written with the ending, in one call, and never on its own.
+    # It was started, and ran for less than the few seconds that confirm it as running:
+    # the ending carries when it exited, and no start is recorded.
     running = launch(client)
     running.recorded()
-    assert running.commands() == ["open", "end:started:exited"]
+    assert running.commands() == ["open", "end:exited"]
 
 
 def test_a_client_that_was_never_started_is_not_marked_started(
@@ -281,10 +282,9 @@ def test_a_failure_to_record_the_start_leaves_the_client_running(
     launch: Start,
 ) -> None:
     running = launch(LINGERS, refuses=("started",))
-    # The client was not ended for it: it ran on and quit by itself. The start was
-    # written with the ending.
+    # The client was not ended for it: it ran on and quit by itself.
     assert running.recorded() == "quit"
-    assert running.commands() == ["open", "started", "end:started:exited"]
+    assert running.commands() == ["open", "started", "end:exited"]
 
 
 def test_a_hangup_after_the_client_quit_still_ends_quit(launch: Start) -> None:
@@ -451,3 +451,44 @@ def test_terminate_as_the_lease_starts_ends_not_started(launch: Start) -> None:
 @pytest.mark.parametrize("client", [FAILS, KILLED])
 def test_crash_ends_crashed(launch: Start, client: str) -> None:
     assert launch(client).recorded() == "crashed"
+
+
+@pytest.mark.parametrize(
+    ("client", "asks"),
+    [
+        ("import sys; sys.exit(0)", True),
+        ("import time; time.sleep(4.5)", False),
+    ],
+    ids=["exits-at-once", "runs-past-the-window"],
+)
+def test_a_tab_waits_for_a_key_when_its_client_quit_before_it_was_confirmed_running(
+    client: str, asks: bool, tmp_path: Path
+) -> None:
+    listener = tmp_path / "tj-listener"
+    listener.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "arguments = sys.argv[sys.argv.index('sessions') + 1 :]\n"
+        "if arguments[0] == 'open':\n"
+        "    print(json.dumps({'directory': os.getcwd()}))\n",
+        encoding="utf-8",
+    )
+    listener.chmod(0o755)
+    code = (
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        "from tjentic.hosts.host import Host\n"
+        "from tjentic.sessions.lease import lease\n"
+        "from tjentic.watch.native import Watch\n"
+        f"here = Path({str(tmp_path)!r})\n"
+        f"watch = Watch(Host.CLAUDE, here, here, Path({str(listener)!r}), here)\n"
+        "with lease(watch, None, os.environ, directory=here, pause=True) as held:\n"
+        "    with held.terminal(\n"
+        f"        [sys.executable, '-c', {client!r}], os.environ\n"
+        "    ) as run:\n"
+        "        status = run.wait()\n"
+        "sys.exit(status)\n"
+    )
+    status, _, asked = in_a_tab(code, b"x", tmp_path)
+    assert status == 0
+    assert asked is asks

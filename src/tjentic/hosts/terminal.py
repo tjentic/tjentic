@@ -30,6 +30,7 @@ class Terminal(Protocol):
         environment: Mapping[str, str],
         *,
         watch: Watch,
+        pause: bool = False,
     ) -> int: ...
 
     async def recipient(

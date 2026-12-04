@@ -1648,12 +1648,12 @@ fn a_session_left_as_it_is_for_its_removed_worktree_or_other_branch_is_not_a_fai
 }
 
 #[test]
-fn a_client_that_started_and_exited_at_once_is_reported_as_started_and_then_exited() {
+fn a_client_that_exited_before_it_was_confirmed_is_reported_as_started_then_exited_and_not_reopened()
+ {
     let mut rig = Rig::new();
     let (_, session) = rig.in_worktree("topic", Launch::Ended("hangup"), None);
-    // The launcher writes the start with the ending, in one call, a second after it bound the
-    // session: polls in between see a launch that has not started, never one started and not
-    // ended.
+    // The client exits a second after its launch was recorded, before the launcher confirms it
+    // has run on: no poll sees it as picked up.
     let printed = reported(&rig.recover_in(
         &rig.repo,
         r#"{"id":7}"#,
@@ -1664,9 +1664,10 @@ fn a_client_that_started_and_exited_at_once_is_reported_as_started_and_then_exit
         "{printed}"
     );
     assert!(
-        printed.contains("its client started, and then exited"),
+        printed.contains("its client started, then exited after 1."),
         "{printed}"
     );
+    assert!(printed.contains("(quit)"), "{printed}");
 }
 
 #[cfg(unix)]
@@ -1761,21 +1762,15 @@ fn a_deleted_worktree_in_another_repositorys_sibling_folder_names_that_repositor
 }
 
 #[test]
-fn a_client_that_ran_for_the_confirm_period_and_then_quit_before_the_first_look_was_reopened() {
-    use chrono::{Duration, SecondsFormat, Utc};
-
+fn a_client_that_was_confirmed_running_and_then_quit_before_the_first_look_was_reopened() {
     let mut rig = Rig::new();
     let (_, session) = rig.in_worktree("topic", Launch::Ended("hangup"), None);
-    // It started ten seconds ago, ran on, and was quit before TJ first looked: only a run
-    // shorter than the few seconds that confirm a client is one that started and exited.
-    let started = (Utc::now() - Duration::seconds(10)).to_rfc3339_opts(SecondsFormat::Secs, true);
+    // The launcher confirmed it had run on, and it was then quit: reopened means confirmed,
+    // whatever became of it after.
     let printed = succeeded(&rig.recover_in(
         &rig.repo,
         r#"{"id":7}"#,
-        &[
-            ("FAKE_KITTEN_EXIT_AT_ONCE", "1"),
-            ("FAKE_KITTEN_STARTED_AT", &started),
-        ],
+        &[("FAKE_KITTEN_START", "1"), ("FAKE_KITTEN_END", "quit")],
     ));
     assert_eq!(rig.opened(), set(&[&session]), "{printed}");
     assert!(
@@ -2092,20 +2087,15 @@ fn a_client_that_exited_at_once_is_not_reopened_whatever_its_teardown_took() {
 
     let mut rig = Rig::new();
     let (_, session) = rig.in_worktree("topic", Launch::Ended("hangup"), None);
-    // It started and exited a second later, and the launcher's teardown held the write of the
-    // ending for four more: the client ran for a second, not five.
-    let started = Utc::now();
-    let exited = started + Duration::seconds(1);
+    // The client exited a second after the launch was recorded, and the launcher's teardown
+    // held the write of the ending for four more: its exit time is what the launch records.
+    let exited = Utc::now() + Duration::seconds(1);
     let printed = reported(&rig.recover_in(
         &rig.repo,
         r#"{"id":7}"#,
         &[
             ("FAKE_KITTEN_EXIT_AT_ONCE", "1"),
             ("FAKE_KITTEN_HOLD", "4"),
-            (
-                "FAKE_KITTEN_STARTED_AT",
-                &started.to_rfc3339_opts(SecondsFormat::Millis, true),
-            ),
             (
                 "FAKE_KITTEN_ENDED_AT",
                 &exited.to_rfc3339_opts(SecondsFormat::Millis, true),
@@ -2117,7 +2107,7 @@ fn a_client_that_exited_at_once_is_not_reopened_whatever_its_teardown_took() {
         "{printed}"
     );
     assert!(
-        printed.contains("its client started, and then exited"),
+        printed.contains("its client started, then exited after"),
         "{printed}"
     );
 }

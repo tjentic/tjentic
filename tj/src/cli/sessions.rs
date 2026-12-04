@@ -205,12 +205,8 @@ pub(crate) enum Command {
         /// How it ended.
         #[arg(long = "reason", value_name = "ENDING", value_parser = Ending::parse)]
         ending: Ending,
-        /// When its client started, if it did and the launcher had not yet recorded that: written
-        /// with the ending, so a launch is never seen started and not ended.
-        #[arg(long, value_name = "TIME")]
-        client_started_at: Option<DateTime<Utc>>,
         /// When its client exited, if the launcher saw that before it ended the launch; otherwise
-        /// now. How long the client ran is this less when it started.
+        /// now. How long the client ran is this less when its launch was recorded.
         #[arg(long, value_name = "TIME")]
         ended_at: Option<DateTime<Utc>>,
     },
@@ -307,14 +303,12 @@ pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<
         Command::End {
             launch_id,
             ending,
-            client_started_at,
             ended_at,
         } => {
             // A client does not exit in the future.
             let ended = store.end_launch(
                 TypedUuid::from_untyped_uuid(launch_id),
                 &ending,
-                client_started_at,
                 ended_at.map_or(now, |at| at.min(now)),
             )?;
             json!({

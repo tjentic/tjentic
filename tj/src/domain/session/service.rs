@@ -22,10 +22,6 @@ use super::{
     },
 };
 
-/// How long a client must run for its launcher to confirm it started, which `tj`'s launcher waits
-/// for before it records that: a run shorter than this is one that started and exited.
-const CONFIRMED_AFTER: TimeDelta = TimeDelta::seconds(3);
-
 /// How long to wait for the tabs just opened to start their clients, and how often to look.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Patience {
@@ -56,7 +52,7 @@ pub enum ReopenError {
 }
 
 /// What TJ saw of a tab that never picked its session up.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Saw {
     /// The tab opened, and no launch recorded the session in time.
     NothingBound,
@@ -64,9 +60,15 @@ pub enum Saw {
     BoundNotStarted,
     /// A launch recorded the session and ended without its client having been started.
     NeverStarted,
-    /// A launch recorded the session, its client started, and the launch ended before TJ saw it
-    /// running.
-    StartedThenEnded,
+    /// A launch recorded the session, its client was started, and the launch ended before its
+    /// launcher confirmed the client had run on: it exited `after` the launch was recorded,
+    /// ending as `ending` says.
+    ExitedBeforeConfirmed {
+        /// How long after the launch was recorded.
+        after: TimeDelta,
+        /// How it ended, by its recorded name.
+        ending: String,
+    },
     /// TJ was interrupted while it waited, before it saw the session picked up.
     Interrupted,
 }
@@ -79,7 +81,13 @@ impl fmt::Display for Saw {
                 "its launch recorded the session, but the client had not started in time"
             }
             Self::NeverStarted => "its launch recorded the session, but the client never started",
-            Self::StartedThenEnded => "its client started, and then exited",
+            Self::ExitedBeforeConfirmed { after, ending } => {
+                return write!(
+                    f,
+                    "its client started, then exited after {:.1} s ({ending})",
+                    after.as_seconds_f64()
+                );
+            }
             Self::Interrupted => "TJ was interrupted before it saw the session picked up",
         })
     }
@@ -758,23 +766,24 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
                 };
                 match launches.first() {
                     Some(launch) if Some(launch.id()) != tab.replaces => {
-                        let ended = matches!(launch.state(), LaunchState::Ended { .. });
-                        if let Some(started) = launch.client_started_at() {
-                            // A client that ran as long as the launcher waits to confirm one was
-                            // reopened, whatever happened to it after. A shorter run has its
-                            // start written with its ending, in one write, and is not a session
-                            // picked up.
-                            if let LaunchState::Ended { at, .. } = launch.state()
-                                && at.signed_duration_since(started) < CONFIRMED_AFTER
-                            {
-                                outcomes[tab.outcome].result =
-                                    Err(NotOpened::NotPickedUp(Saw::StartedThenEnded));
-                            }
+                        // Reopened means confirmed: the launcher records that the client
+                        // started once it has run on for a few seconds, whatever becomes of it
+                        // after.
+                        if launch.client_started_at().is_some() {
                             continue;
                         }
-                        if ended {
+                        if let LaunchState::Ended { at, ending } = launch.state() {
+                            // Ended before it was confirmed: never started, when the launch
+                            // says so, and otherwise started and exited.
                             outcomes[tab.outcome].result =
-                                Err(NotOpened::NotPickedUp(Saw::NeverStarted));
+                                Err(NotOpened::NotPickedUp(if launch.never_started() {
+                                    Saw::NeverStarted
+                                } else {
+                                    Saw::ExitedBeforeConfirmed {
+                                        after: at.signed_duration_since(launch.created_at()),
+                                        ending: ending.to_string(),
+                                    }
+                                }));
                             continue;
                         }
                         tab.bound = true;

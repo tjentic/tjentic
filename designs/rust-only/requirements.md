@@ -96,6 +96,7 @@ Tommy, 4 Dec 2026, each recorded in the design's decisions:
 - Done-when 4 and the data non-goal leave Python's database untouched (R13).
 - Review lanes by kind join the switch (R9); every setting follows the configuration convention, [dev-standards#38](https://github.com/tjentic/dev-standards/issues/38) (R10).
 - TJ asks Codex's trust question and trusts its own pinned hooks (R14). Stages design their own mechanisms (R15).
+- `tj recover <session id or name>` is the one way to resume, as #151's L13 decided, and every `--resume` flag goes (R17).
 
 ---
 

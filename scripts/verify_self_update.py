@@ -17,11 +17,12 @@ import os
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import time
 from collections.abc import Mapping
 from contextlib import closing
 from pathlib import Path
+
+from native_hosts.process import scratch
 
 PASSED_THROUGH = (
     "PATH",
@@ -203,8 +204,8 @@ def verify(root: Path, inherited: Mapping[str, str]) -> None:
 
 
 def main() -> None:
-    with tempfile.TemporaryDirectory(prefix="tj-self-update-") as directory:
-        verify(Path(directory), os.environ)
+    with scratch("tj-self-update-") as directory:
+        verify(directory, os.environ)
 
 
 if __name__ == "__main__":

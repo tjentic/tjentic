@@ -48,6 +48,7 @@ What an audit of `main` at `f2ac792` found on 4 Dec 2026:
 
 - The later core steps: the Codex relay (step 3), live updates of running sessions (step 4), TJ's own delegation (step 5), the headless Claude driver (step 6) and TJ's own view (step 9). The new launchers start the clients and stop there. The drivers grow out of them later.
 - Keeping TJ's existing data. The database is reset, with a copy beside it. Claude's and Codex's own saved conversations are not TJ's data and are untouched.
+- The deterministic task loop that `tj workflow` began. The switch removes the Python command, and the loop is designed fresh in Rust as [#334](https://github.com/tjentic/tjentic/issues/334), built after the switch (Tommy, 4 Dec 2026).
 - New features beyond what Python does today.
 
 ## Constraints
@@ -77,7 +78,7 @@ What an audit of `main` at `f2ac792` found on 4 Dec 2026:
 
 ## Links
 
-- [#330](https://github.com/tjentic/tjentic/issues/330), the item; [#331](https://github.com/tjentic/tjentic/issues/331), stale plugins
+- [#330](https://github.com/tjentic/tjentic/issues/330), the item; [#331](https://github.com/tjentic/tjentic/issues/331), stale plugins; [#334](https://github.com/tjentic/tjentic/issues/334), the task loop
 - [personal-standards#27](https://github.com/tjentic/personal-standards/pull/27), the rule: build a replacement as if the old code doesn't exist
 - [Core design](../core.md), sections 5, 6 and step 8; [self-update](../self-update.md)
 - [Vision](../../VISION.md): TJ controls the clients itself, nothing is kept current by hand, and the core is the code Tommy learns Rust from
@@ -87,6 +88,5 @@ What an audit of `main` at `f2ac792` found on 4 Dec 2026:
 
 | Question | Owner | Recommendation |
 | --- | --- | --- |
-| `tj workflow` (its runner and checks): port it, or drop it at the switch? | Tommy | Drop it. Its design is an open question of the core, and nothing depends on it. |
 | The open pull requests built on Python, [#279](https://github.com/tjentic/tjentic/pull/279), [#285](https://github.com/tjentic/tjentic/pull/285) and [#287](https://github.com/tjentic/tjentic/pull/287), and their design [#151](https://github.com/tjentic/tjentic/pull/151) | Tommy | Close the three. Their Rust parts return as Rust-only work after the switch. Keep #151 for its decisions. |
 | Does other code wait for the switch? | Tommy | Yes: nothing merges to `main` except the switch and fixes that keep sessions starting. Designs can continue. |

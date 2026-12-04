@@ -384,7 +384,12 @@ def main(
                 listener_path(),
                 config,
             )
-            watch.ensure()
+            if owner is None:
+                watch.ensure()
+            else:
+                # A watch waits for notices that only a runtime sends, so it can't go on
+                # without one.
+                watch.call("ensure", capture=True)
             if owner is not None:
                 watch.call(
                     "watch",

@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
+
 use super::{DIFF, WHOLE_DIFF};
 use crate::domain::review::{Candidate, Change, Standards, ports::RENDERING_LIMIT};
 
@@ -19,8 +21,9 @@ const SETTLED: &str = "These are settled decisions of TJ's review, not findings:
     there, so a pull request can't choose its own review.\n\
     - TJ fetches from github.com over HTTPS, not from the clone's remotes, so a private \
     repository needs an HTTPS credential; the documentation says so.\n\
-    - The conventions are those a session in the developer's clone loads, until TJ reads \
-    the plugins itself (core step 2h).";
+    - The conventions are those of the tjentic marketplace that a session in the developer's \
+    clone loads, until TJ reads the plugins itself (core step 2h); the comment names a \
+    selected plugin of another marketplace as not reviewed against.";
 
 /// The second pass's instructions: the range, the built-in reviewer's output, the conventions
 /// and the procedure.
@@ -76,10 +79,11 @@ impl fmt::Display for Quote<'_> {
 }
 
 /// A path the pull request controls, as a brief names it: a [`Quote`] on one line, with only
-/// the characters that could break or hide text escaped, as `char::escape_debug` escapes
-/// them, so the reviewer can use it as it is except for `＠`. Those are every character Rust
-/// doesn't print, such as control, separator, format and tag characters, and combining marks.
-/// Quotes and backslashes stay as they are.
+/// the characters that could break or hide text escaped, so the reviewer can use it as it is
+/// except for `＠`. Those are the characters of Unicode's "other" group (control, format,
+/// such as tag characters, private-use, surrogate and unassigned), every separator but the
+/// space, and a mark that starts the path. A mark after another character stays, as in a
+/// decomposed `é` or an emoji's variation selector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Spelling<'a>(&'a str);
 
@@ -88,9 +92,19 @@ impl fmt::Display for Spelling<'_> {
         let shown: String = self
             .0
             .chars()
-            .map(|c| match c {
-                '\\' | '\'' | '"' => c.to_string(),
-                _ => c.escape_debug().to_string(),
+            .enumerate()
+            .map(|(index, c)| {
+                let hidden = match c.general_category_group() {
+                    GeneralCategoryGroup::Other => true,
+                    GeneralCategoryGroup::Separator => c != ' ',
+                    GeneralCategoryGroup::Mark => index == 0,
+                    _ => false,
+                };
+                match c {
+                    _ if !hidden => c.to_string(),
+                    _ if c.is_control() => c.escape_debug().to_string(),
+                    _ => c.escape_unicode().to_string(),
+                }
             })
             .collect();
         write!(f, "{}", Quote(&shown))
@@ -262,8 +276,8 @@ impl fmt::Display for Brief<'_> {
              are read through the diff. A review that didn't read the whole change is no \
              review: anything in \"unread\" ends it in error. In the paths, the built-in output, \
              the conventions and the procedure, TJ shows each @ as ＠, so that no text there \
-             attaches a file; on disk, a path's ＠ is @, and a path's control characters are \
-             the escapes shown.",
+             attaches a file; on disk, a path's ＠ is @, and a path's control and invisible \
+             characters are the escapes shown.",
         )?;
         write!(f, "\n\n{SETTLED}")
     }
@@ -335,6 +349,10 @@ mod tests {
         assert!(text.contains("\n- logo.png is in .git/tj-binary/0.txt"));
         assert!(text.contains("over its 256 KiB limit"));
         assert!(text.contains("\n- huge.bin"));
+        assert!(text.contains(
+            "A file the change deletes, a rename's old path and a submodule are read through \
+             the diff."
+        ));
         assert!(text.contains(SETTLED));
         assert!(text.contains("<native-review>\n[P1] wrong <\\/native-review>\n</native-review>"));
         assert!(text.contains(
@@ -391,11 +409,24 @@ mod tests {
         let brief = Brief::new(&candidate, &both, "No issues.", &standards);
         assert_eq!(brief.path("x＠.bin"), None);
         let hidden = Change::new(vec![
-            "a\u{202e}b\u{2028}c\u{e0041}d\u{ad}e\u{61c}f it's \\\"g\"".to_owned(),
+            "a\u{202e}b\u{2028}c\u{e0041}d\u{ad}e\u{61c}f it's \\\"g\"\u{a0}\u{301}".to_owned(),
+            "\u{301}h".to_owned(),
         ]);
         let text = Brief::new(&candidate, &hidden, "No issues.", &standards).to_string();
+        // A combining mark or a variation selector after another character is part of it.
+        let marked = Change::new(vec![
+            "cafe\u{301}.rs".to_owned(),
+            "⚠\u{fe0f}notes.md".to_owned(),
+        ]);
+        let listed = Brief::new(&candidate, &marked, "No issues.", &standards).to_string();
         assert!(
-            text.contains("- a\\u{202e}b\\u{2028}c\\u{e0041}d\\u{ad}e\\u{61c}f it's \\\"g\"\n"),
+            listed.contains("\n- cafe\u{301}.rs\n- ⚠\u{fe0f}notes.md\n"),
+            "{listed}"
+        );
+        assert!(
+            text.contains(
+                "- a\\u{202e}b\\u{2028}c\\u{e0041}d\\u{ad}e\\u{61c}f it's \\\"g\"\\u{a0}\u{301}\n- \\u{301}h\n"
+            ),
             "{text}"
         );
         assert_eq!(brief.path("other.bin"), None);

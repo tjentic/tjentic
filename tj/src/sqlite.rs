@@ -18,8 +18,10 @@ pub mod worker;
 use std::{
     error::Error,
     fs,
+    iter::successors,
     path::{Path, PathBuf},
-    time::Duration,
+    thread,
+    time::{Duration, Instant},
 };
 
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -65,6 +67,8 @@ const VERSION: i64 = 7;
 
 /// How long a connection waits for another connection's lock before failing.
 const BUSY: Duration = Duration::from_secs(10);
+/// How long a store that retries leaves the database alone between tries, so that others get in.
+const RETRY_PAUSE: Duration = Duration::from_secs(1);
 
 /// Characters a path keeps percent-encoded in an `SQLite` URI: those that end its path or start
 /// an escape, and controls.
@@ -209,6 +213,24 @@ impl ReadError {
 impl From<DieselError> for ReadError {
     fn from(error: DieselError) -> Self {
         Self::Storage(StorageError::from(error))
+    }
+}
+
+/// What a failed storage operation says about its cause.
+#[ext(ErrorExt)]
+impl<E: Error + 'static> E {
+    /// Whether another connection's lock outlasted the busy timeout. Diesel reports `SQLite`'s
+    /// busy result only by its message.
+    fn is_locked(&self) -> bool {
+        successors(Some(self as &(dyn Error + 'static)), |&error| {
+            error.source()
+        })
+        .any(|error| {
+            matches!(
+                error.downcast_ref(),
+                Some(DieselError::DatabaseError(_, info)) if info.message() == "database is locked"
+            )
+        })
     }
 }
 
@@ -505,9 +527,29 @@ impl DatabaseFile {
 pub struct Store {
     connection: SqliteConnection,
     file: DatabaseFile,
+    /// How long the operations of a watch retry while another connection holds a lock.
+    lock_wait: Duration,
 }
 
 impl Store {
+    /// Run `operation`, and again while another connection's lock fails it, until `lock_wait` has
+    /// passed. A failed try is rolled back, so this store holds no lock between tries. One long
+    /// busy timeout would instead keep new readers out for as long as a commit waits.
+    fn retrying<T, E: Error + 'static>(
+        &mut self,
+        mut operation: impl FnMut(&mut Self) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let deadline = Instant::now() + self.lock_wait;
+        loop {
+            match operation(self) {
+                Err(error) if error.is_locked() && Instant::now() < deadline => {
+                    thread::sleep(RETRY_PAUSE);
+                }
+                result => return result,
+            }
+        }
+    }
+
     /// The schema version the database reports.
     fn version(&mut self) -> Result<i64, OpenError> {
         Ok(UserVersion::get(None, &mut self.connection).map_err(StorageError::from)?)
@@ -551,21 +593,23 @@ impl Store {
 
     /// Open the local workflow database, building this schema if it holds another.
     pub fn open(state: &Path) -> Result<Self, OpenError> {
-        Self::open_waiting(state, BUSY)
+        Self::open_waiting(state, Duration::ZERO)
     }
 
-    /// As [`Self::open`], retrying for up to `lock_wait` while another connection holds a lock,
-    /// before each operation on this store fails.
+    /// As [`Self::open`], for a watch: opening, reading its notices and claiming and finishing
+    /// their submissions retry for up to `lock_wait` while another connection holds a lock.
     pub fn open_waiting(state: &Path, lock_wait: Duration) -> Result<Self, OpenError> {
         if !state.is_absolute() {
             return Err(OpenError::RelativePath);
         }
         fs::create_dir_all(state).map_err(OpenError::Directory)?;
         let file = DatabaseFile::new(state);
-        let mut connection = file.0.connect()?;
-        connection.set_busy_timeout(lock_wait);
-        let mut store = Self { connection, file };
-        let found = store.version()?;
+        let mut store = Self {
+            connection: file.0.connect()?,
+            file,
+            lock_wait,
+        };
+        let found = store.retrying(Self::version)?;
         if found > VERSION {
             return Err(OpenError::Version(found));
         }
@@ -578,7 +622,7 @@ impl Store {
                 .open(state.join("workflows.sqlite3.replace.lock"))
                 .map_err(OpenError::Lock)?;
             lock.lock().map_err(OpenError::Lock)?;
-            store.build()?;
+            store.retrying(Self::build)?;
         }
         Ok(store)
     }
@@ -755,20 +799,23 @@ impl Store {
         host: Option<Host>,
         owner: Option<&Owner>,
     ) -> Result<Vec<Pending>, ReadError> {
-        let first = Scan::read(&mut self.connection, host, owner)?;
-        if first.errors.is_empty() {
-            return Ok(first.pending);
-        }
-        // Recheck after acquiring the writer; another process may have repaired or rebound the item.
-        self.connection.write(ReadError::from, |tx| {
-            let current = Scan::read(tx, host, owner)?;
-            for (id, error) in current.errors {
-                diesel::update(pr_waits::table)
-                    .filter(rows::ScanRow::wait_id().eq(id))
-                    .set(pr_waits::last_error.eq(error))
-                    .execute(tx)?;
+        self.retrying(|store| {
+            let first = Scan::read(&mut store.connection, host, owner)?;
+            if first.errors.is_empty() {
+                return Ok(first.pending);
             }
-            Ok(current.pending)
+            // Recheck after acquiring the writer; another process may have repaired or rebound
+            // the item.
+            store.connection.write(ReadError::from, |tx| {
+                let current = Scan::read(tx, host, owner)?;
+                for (id, error) in current.errors {
+                    diesel::update(pr_waits::table)
+                        .filter(rows::ScanRow::wait_id().eq(id))
+                        .set(pr_waits::last_error.eq(error))
+                        .execute(tx)?;
+                }
+                Ok(current.pending)
+            })
         })
     }
 
@@ -881,7 +928,7 @@ impl Store {
     pub fn begin_submission(&mut self, notice: &Notice) -> Result<Option<Claim>, StorageError> {
         let id = i64::try_from(notice.id().get())?;
         let owner = notice.owner();
-        let token: Option<Option<String>> = self.connection.immediate_transaction(|tx| {
+        let claim = |tx: &mut SqliteConnection| {
             diesel::update(pr_decisions::table)
                 .filter(pr_decisions::id.eq(id))
                 .filter(pr_decisions::item.eq(notice.item_key().as_str()))
@@ -903,10 +950,11 @@ impl Store {
                     pr_decisions::dispatch_token.eq(lower(hex(randomblob(16_i64))).nullable()),
                 ))
                 .returning(pr_decisions::dispatch_token)
-                .get_result(tx)
+                .get_result::<Option<String>>(tx)
                 .optional()
                 .map_err(StorageError::from)
-        })?;
+        };
+        let token = self.retrying(|store| store.connection.immediate_transaction(claim))?;
         Ok(token.flatten().map(|token| Claim {
             id: notice.id(),
             token,
@@ -921,16 +969,19 @@ impl Store {
             Err(Failure::Unsubmitted(_)) => "pending",
             Err(Failure::Uncertain(_)) => "uncertain",
         };
-        let changed = diesel::update(pr_decisions::table)
-            .filter(pr_decisions::id.eq(i64::try_from(id.get()).map_err(StorageError::from)?))
-            .filter(pr_decisions::dispatch_token.eq(token))
-            .filter(pr_decisions::delivery.eq("dispatching"))
-            .set((
-                pr_decisions::delivery.eq(delivery),
-                pr_decisions::dispatch_token.eq(None::<String>),
-            ))
-            .execute(&mut self.connection)
-            .map_err(StorageError::from)?;
+        let id = i64::try_from(id.get()).map_err(StorageError::from)?;
+        let changed = self.retrying(|store| {
+            diesel::update(pr_decisions::table)
+                .filter(pr_decisions::id.eq(id))
+                .filter(pr_decisions::dispatch_token.eq(&token))
+                .filter(pr_decisions::delivery.eq("dispatching"))
+                .set((
+                    pr_decisions::delivery.eq(delivery),
+                    pr_decisions::dispatch_token.eq(None::<String>),
+                ))
+                .execute(&mut store.connection)
+                .map_err(StorageError::from)
+        })?;
         if changed != 1 {
             return Err(FinishError::LostClaim);
         }

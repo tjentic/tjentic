@@ -393,6 +393,47 @@ fn a_watchs_ensure_outlasts_another_processs_write_transaction() {
 }
 
 #[test]
+fn a_watch_waiting_to_write_lets_new_readers_in_between_tries() {
+    let trial = Trial::new("claude");
+    let state = trial.root.path().join("state");
+    let mut reader = super::sql(&state);
+    reader
+        .batch_execute("BEGIN; SELECT * FROM pr_decisions")
+        .unwrap();
+    // Its claim can't commit past that reader, and refuses new readers while it tries.
+    let watch = trial
+        .command("watch", "ok")
+        .args([
+            "--host",
+            "claude",
+            "--thread",
+            THREAD,
+            "--once",
+            "--profile",
+        ])
+        .arg(trial.root.path())
+        .spawn()
+        .unwrap();
+    thread::sleep(Duration::from_secs(5));
+    // Another process, because `SQLite` shares a read lock among one process's connections. It
+    // waits ten seconds, by when the watch's first try has ended.
+    let report = trial.command("report", "ok").output().unwrap();
+    reader.batch_execute("COMMIT").unwrap();
+    let output = watch.wait_with_output().unwrap();
+
+    assert!(
+        report.status.success(),
+        "{}",
+        String::from_utf8_lossy(&report.stderr)
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn claude_watch_outlasts_another_processs_write_transaction_and_delivers_the_next_event() {
     let mut trial = Trial::new("claude");
     trial.db.set_busy_timeout(Duration::from_secs(5));

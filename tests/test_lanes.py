@@ -296,12 +296,17 @@ def test_select_refuses_a_file_it_cannot_read_as_lane_overrides(
 
 
 @pytest.mark.parametrize("host", [Host.CLAUDE, Host.CODEX])
-def test_select_refuses_a_link_to_a_missing_file(
-    db: sqlite3.Connection, tmp_path: Path, host: Host
+@pytest.mark.parametrize("linked", ["file", "folder"])
+def test_select_refuses_a_link_to_a_missing_file_or_folder(
+    db: sqlite3.Connection, tmp_path: Path, host: Host, linked: str
 ) -> None:
-    path = tmp_path / "lanes.toml"
-    path.symlink_to(tmp_path / "moved.toml")
-    with pytest.raises(TjenticError, match="link to a missing file"):
+    if linked == "file":
+        path = tmp_path / "lanes.toml"
+        path.symlink_to(tmp_path / "moved.toml")
+    else:
+        (tmp_path / "tjentic").symlink_to(tmp_path / "moved")
+        path = tmp_path / "tjentic" / "lanes.toml"
+    with pytest.raises(TjenticError, match="behind a link to a missing"):
         select(
             db, "key", LaneChoice(Lane.L1, "Why."), tmp_path, "Task", path, host=host
         )

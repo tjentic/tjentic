@@ -80,10 +80,12 @@ def _presets(path: Path, provider: Host) -> dict[str, ModelSettings]:
         with path.open("rb") as stream:
             doc = tomllib.load(stream)
     except FileNotFoundError as error:
-        if path.is_symlink():
-            raise TjenticError(
-                f"The lane configuration {path} is a link to a missing file."
-            ) from error
+        for link in (path, *path.parents):
+            if link.is_symlink() and not link.exists():
+                raise TjenticError(
+                    f"The lane configuration {path} is behind a link to a missing "
+                    f"file or folder: {link}."
+                ) from error
         return defaults
     except tomllib.TOMLDecodeError as error:
         raise TjenticError(f"Invalid lane configuration in {path}: {error}") from error

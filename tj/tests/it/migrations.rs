@@ -905,14 +905,15 @@ const NEW_CHECKS: &[(&str, &str, &str)] = &[
         "VALUES('l2','claude','/w',1,'t','t',2)",
     ),
     (
-        "INSERT INTO worktrees(path,git_dir,git_dir_created_at,seen_at,head_log_at,head_log_oid)",
-        "VALUES('/w','/w/.git','t','t','t','abc')",
-        "VALUES('/w','/w/.git','t','t','t',NULL)",
+        "INSERT INTO worktrees(path,git_dir,git_dir_created_at,common_dir,seen_at,head_log_at,
+                               head_log_oid)",
+        "VALUES('/w','/w/.git','t','/w/.git','t','t','abc')",
+        "VALUES('/w','/w/.git','t','/w/.git','t','t',NULL)",
     ),
     (
-        "INSERT INTO session_commits(session,checkout,oid,committed_at,shared)",
-        "VALUES(90,1,'abc','t',0)",
-        "VALUES(90,1,'abc','t',2)",
+        "INSERT INTO session_commits(session,checkout,oid,committed_at,shared,recorded_at)",
+        "VALUES(90,1,'abc','t',0,'t')",
+        "VALUES(90,1,'abc','t',2,'t')",
     ),
     (
         "INSERT INTO session_pulls(session,repository,number,link,oid,linked_at)",

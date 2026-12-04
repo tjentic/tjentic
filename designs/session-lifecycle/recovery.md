@@ -90,7 +90,8 @@ Outside Kitty, both bulk forms refuse and name what they found. tmux and Windows
 - **How it decides:** from the arguments you typed, before it adds its own `--limit` for the listener.
 - **Passed through as typed:** the bare form, `--open`, `--list`, `--search`, `--limit` and `--json`. `tj-listener recover` runs in the same current folder, which sets the scope.
 - **Refused by both parsers:** the shipped `--all`, and `--resume`.
-- **One session:** Python asks `tj-listener recover --resolve <session>` which session it is. `--resolve` takes an ID, and from #310 a tab name too, failing with the matches when several have the name. A missing worktree is then restored or recreated as step 4 says before the Python launcher opens the session; the recreating is 2j's `tj-listener sessions recreate <session>`.
+- **One session:** Python asks `tj-listener recover --resolve <session>` which session it is. `--resolve` takes an ID, and from #310 a tab name too, failing with the matches when several have the name.
+- **Its missing worktree:** in 2k, Python then runs `tj-listener sessions restore <session>`, which restores a missing worktree Git still registers in the listener, with the same in-place restore `--open` uses ([#287](https://github.com/tjentic/tjentic/pull/287)), before the Python launcher opens the session. From 2j, a worktree Git has forgotten is recreated by `tj-listener sessions recreate <session>`.
 - **When the listener reopens:** only when it is given no session, no `--search`, no `--resolve` and no listing option (`--list`, `--limit` or `--json`). Its positional query becomes `--search`.
 - **One cutover:** 2k changes both parsers together.
 

@@ -125,14 +125,16 @@ From [step 2i](../core.md#step-2i-finished-work). Every outcome comes from a sou
 Blocking:
 
 - **An open pull request** of the session's.
-- **Unmerged commits:** each of its own and shared commits, made in a worktree under `.worktrees/`, that a local branch or a worktree's `HEAD` still reaches is merged: it is in the fetched head of a merged pull request of this repository, whoever's it was, an ancestor of one, or the freshly fetched default branch.
-- **Changes in a worktree under `.worktrees/`** it has been in, while the worktree exists and no other session has been in it since, as the removal's [changes gate](removal.md#3-gates) checks them, or a `HEAD` there that isn't merged in the same sense.
+- **Unmerged commits:** each of its own and shared commits, made in a worktree under `.worktrees/`, that a local branch or a worktree's `HEAD` still reaches and that isn't merged. A commit is merged when it is in the fetched head of a merged pull request of this repository, whoever's it was, an ancestor of one, or in the freshly fetched default branch.
+- **Changes in a worktree under `.worktrees/`** it has been in: each change there, as the removal's [changes gate](removal.md#3-gates) counts them, while the worktree exists and no other session has been in it since, and a `HEAD` there that isn't merged in the same sense.
 - **An unknown fact** TJ needs and can't read, such as a worktree moved with `git worktree move`, which TJ doesn't follow.
 - **A running subagent** of the session.
 
 Listed:
 
-- **What it left in a checkout outside `.worktrees/`** that it is in or was in, whether or not its tab is still open. Call a time **alone** when a launch of the session was running there and no other session was. Then the checkout has no commit that a local branch or its `HEAD` still reaches, that is neither merged, as above, nor reachable from a remote-tracking ref TJ just fetched, and that its `HEAD` log moved to while alone, in the same second as the commit's committer time. It also has no change that appeared while alone.
+- **What it left in a checkout outside `.worktrees/`** that it is in or was in, whether or not its tab is still open. Call a time **alone** when a launch of the session was running there and no other session was.
+  - **Each unpushed commit:** one that a local branch or the checkout's `HEAD` still reaches, that is neither merged, as above, nor reachable from a remote-tracking ref TJ just fetched, and that the `HEAD` log moved to while alone, in the same second as the commit's committer time.
+  - **Each change** that appeared there while alone.
 
 How TJ dates a change in a checkout outside `.worktrees/`:
 
@@ -215,7 +217,6 @@ From [step 2i](../core.md#step-2i-finished-work). The background runtime does th
 
 - **The repository is GitHub's, not the remote's spelling.** TJ asks `gh repo view` once per repository for its name and ID, following renames. Here `origin` still says `tjdevkit/tjterm`, which GitHub forwards to `tjentic/tjentic`. A pull request counts only when its head repository has that ID.
 - **The runtime stays running** while a session is open, an unfinished session has an open pull request, a tracker transition is pending ([completing the tracker item](#5-completing-the-tracker-item)), or a removal is in progress, waiting for a process to leave, or waiting out its quiet hour or quiet day. This widens [step 2f](../core.md#starting-and-stopping-the-runtime)'s "no pull-request wait remains", so a merged hand-made worktree goes when its hour is up, not when the next session starts a runtime.
-- **It moves its working folder to your home folder when it starts.** A runtime started from a tab would otherwise keep that tab's worktree as its working folder, and so block its removal.
 - **GitHub unreachable or `gh` signed out:** nothing changes, and `tj status` says when TJ last looked. Unknown is never finished.
 - **`watch_pull_request`'s closeout receipt** no longer finishes a session. It still closes the workflow item's phase in the same save, which is how an item stops being owned for `tj handoff`, and that stays until step 8 moves the item workflow into Rust and gives it another closer. The pull request the tool records is the session's, a recorded link ([which pull requests are the session's](#21-which-pull-requests-are-the-sessions)).
 
@@ -245,7 +246,7 @@ From [step 3b](../core.md#step-3b-ending-finished-sessions-and-tjs-worktree-tool
   - It takes a fresh look and makes the checks again. Anything blocking, a running subagent included, refuses it and keeps the hold. If the fresh look finds new work, the session is unfinished and the case above applies.
   - Otherwise it writes a `HoldReleased` event to the `work_events` outbox for the running launch, records nothing again and returns `ending`. That launch's session process takes the event and ends the session at step 2 to 4's safe point: after its turn, a minute of quiet, and never while its tab is in front of you. So `! tj finish` typed in the tab in front ends the session once you move away from it.
 - **A running launcher that can't take events:** a Codex session under the Python launcher, or a Claude session before step 7, has no session process to end it. On a finished session `tj finish` records nothing new and returns `recorded`, not `ending`; on an unfinished one it records the declaration and returns `declared`. Either way it says the tab stays until you close it, or until a launcher that can end it runs the session.
-- **With work left:** `tj finish <session id> --abandon`, run where no TJ launcher, nor the Codex daemon TJ started, is among its parent processes, records Abandoned, with what was left, and returns `abandoned`.
+- **With work left:** `tj finish <session id> --abandon`, run where no TJ launcher, nor any `codex app-server` process, is among its parent processes, records Abandoned, with what was left, and returns `abandoned`.
 - **A finished session with nothing to end,** because no launch of it runs: it records nothing new and returns `recorded`.
 - **Until step 3b** no launcher takes events, so every `tj finish` returns `declared` or `recorded`; the worktree waits until you close the tab.
 

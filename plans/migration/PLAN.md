@@ -19,7 +19,7 @@
 
 **Session lifecycle gaps, with their next steps** ([design](../../designs/session-lifecycle/design.md)):
 
-- **`--abandon` in a session TJ didn't launch isn't refused.** An agent in a plain `claude` or `codex` session has no TJ launcher among its parent processes, so `tj finish <session id> --abandon` run there passes the guard; TJ guards only what it starts, the Codex daemon's wake turns included. Next step: [#333](https://github.com/tjentic/tjentic/issues/333) decides whether `--abandon` needs a desktop confirmation an agent can't give, like TJ's other click-to-approve prompts.
+- **`--abandon` in a session TJ didn't launch isn't refused.** An agent in a plain `claude` or `codex` session has no TJ launcher among its parent processes, so `tj finish <session id> --abandon` run there passes the guard; TJ guards only what it starts; a wake turn is refused because a `codex app-server` process is among its parents. Next step: [#333](https://github.com/tjentic/tjentic/issues/333) decides whether `--abandon` needs a desktop confirmation an agent can't give, like TJ's other click-to-approve prompts.
 - **`tj recover` refuses outside Kitty.** Both bulk forms need the Kitty adapter to open tabs, so under tmux, Windows Terminal or another terminal they refuse and name what they found. Next step: a tmux adapter, then Windows Terminal, each behind the same `Tabs` port, once 2k has merged; open an issue for each when 2k ships.
 - **"Automatically delete head branches" is off on every tjentic repository** (checked 4 Dec 2026). [L7](../../designs/session-lifecycle/design.md#4-decisions) relies on it. **Next action, Tommy's:** approve turning it on for each repository before 2j installs; it is a repository setting, so an agent changes it only with his approval.
 

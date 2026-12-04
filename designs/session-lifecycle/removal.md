@@ -9,7 +9,7 @@
 ### In 30 seconds
 
 - The runtime removes a worktree only under `.worktrees/`, or a merged one in an old sibling folder after the quiet hour, or one `tj recover` recreated there, and only when Git and GitHub prove that everything in it is merged or in the default branch.
-- Ten gates must hold, and are checked again just before Git runs. Any doubt keeps the worktree, and `tj status` says why.
+- Eleven gates must hold, and are checked again just before Git runs. Any doubt keeps the worktree, and `tj status` says why.
 - Commits only Git's history reaches are saved as refs first, and the store row is a journal, so a removal cut off halfway resumes rather than repeats.
 
 ---
@@ -58,7 +58,8 @@ Every one must hold. All are checked again right before Git runs. The sweep and 
 | 7 | Changes | `git status --porcelain=v2 --untracked-files=all --ignore-submodules=none` shows anything; the flag overrides the repository's `status.showUntrackedFiles` ✔. Or an index entry marked `skip-worktree` or `assume-unchanged` has its file present (`git ls-files -v`). Or a merge, rebase, cherry-pick, revert or bisect is in progress. | ✔ Git's own check deleted an untracked file under `status.showUntrackedFiles=no`, and an edited `skip-worktree` file that `git status` doesn't show |
 | 8 | Ignored | It holds an ignored entry that is neither a cache, meaning a folder with a [`CACHEDIR.TAG`](https://bford.info/cachedir/), nor matches the project's `disposable` patterns ([L11](design.md#4-decisions)) | A local `.env` or notes in an ignored folder can be someone's only copy. Cargo's `target/`, uv's `.venv/`, and pytest's, mypy's and Ruff's caches mark themselves ✔. |
 | 9 | Evidence | Merged, unused, quiet or recreated, as above, doesn't hold. A detached `HEAD` has no branch, so it has no merge evidence. | [How TJ learns the work is finished](tabs-and-work.md#2-how-tj-learns-the-work-is-finished) |
-| 10 | Known | Any fact above couldn't be read | Unknown is not gone |
+| 10 | Open pull request | An open pull request of the repository has the worktree's branch as its head branch, or its head commit is the worktree's `HEAD`, whoever opened it (`cleanup::Reason::OpenPull`) | Work under review is ended by its merge, never by a removal. Merged evidence from an earlier pull request could otherwise hold for a branch with a second one still open. |
+| 11 | Known | Any fact above couldn't be read | Unknown is not gone |
 
 ---
 

@@ -28,8 +28,8 @@ launch)
             shift
         done
         shift
-        # What follows `--` is the launcher, `recover`, `--resume`, the native ID and an option.
-        session=$4
+        # What follows `--` is the launcher, `recover`, the native ID and an option.
+        session=$3
         host=${variable#tj_session=}
         host=${host%%:*}
         launch=$(printf '019a0000-0000-7000-8000-%012d' "$window")

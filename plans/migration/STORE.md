@@ -45,7 +45,7 @@ The Rust `tj-listener` binary now owns the session store and conversation discov
 | Operation | Single implementation |
 | --- | --- |
 | Schema, and the replacement of an older one after a verified copy, one opener at a time | `tj/src/sqlite.rs` (`Store::open`, with the listener's baseline in `sqlite/schema.sql`) |
-| Record a launch, bind or take over its session, refuse a live duplicate | `Store::open_launch` (`tj-listener sessions open`), used by `tj claude`, `tj codex` and `tj recover --resume` |
+| Record a launch, bind or take over its session, refuse a live duplicate | `Store::open_launch` (`tj-listener sessions open`), used by `tj claude`, `tj codex` and `tj recover SESSION_ID` |
 | Bind a new Codex thread once it exists; end a launch | `Store::bind_launch`, `Store::end_launch` |
 | Link a session to a tracker item; list links | `Store::link`, `Store::linked`, `Store::items` (`tj sessions …`) |
 | Claim, release and list worktrees | `Store::claim`, `Store::release`, `Store::claims` |
@@ -137,8 +137,8 @@ Automated tests reproduced both formats in `tj/tests/it/import.rs` until [#191](
 
 1. Start a Codex session with `tj codex` in a linked worktree, a Codex session with plain `codex` in another repository, and a Claude session with plain `claude` in a second linked worktree. None has a tracker item.
 2. Kill every TJ, Codex and Claude process and the Codex daemon.
-3. From an unrelated directory, find all three with `tj recover --all`, by phrase, and by project scope.
-4. Resume each with `tj recover --resume`. The first model request must name the original directory, offer `watch_pull_request`, carry TJ's handoff instructions, and contain every selected standard. A project without a selection must contain none.
+3. From a folder above all three, find them with `tj recover --search`, by phrase, and from each project's folder by project scope.
+4. Resume each with `tj recover SESSION_ID`. The first model request must name the original directory, offer `watch_pull_request`, carry TJ's handoff instructions, and contain every selected standard. A project without a selection must contain none.
 5. Refuse a duplicate resume of each, one of two concurrent resumes, a Claude session open outside TJ, a Codex session open with `codex resume <id>` or `codex resume --last`, a session retained by the Codex daemon, and a deleted worktree. Close a managed Codex tab, recover the same UUID, exit normally, and recover it again without restarting the native daemon.
 6. Revoke trust and resume again. TJ must not grant trust itself.
 

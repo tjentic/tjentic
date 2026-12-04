@@ -77,18 +77,16 @@ impl Profiles {
         })
     }
 
-    /// The saved conversation with this id. Each host assigns its own UUIDs, so the first host
-    /// that has the id owns it.
-    pub(crate) fn resolve(&self, id: Uuid) -> Result<Conversation> {
+    /// The saved conversation with this id, if either host has one. Each host assigns its own
+    /// UUIDs, so the first host that has the id owns it.
+    pub(crate) fn locate(&self, id: Uuid) -> Result<Option<Conversation>> {
         if let Some(conversation) = self.claude().find(id)? {
-            return Ok(conversation);
+            return Ok(Some(conversation));
         }
-        if let Some(mut server) = self.codex()?
-            && let Some(conversation) = server.find(id)?
-        {
-            return Ok(conversation);
+        match self.codex()? {
+            Some(mut server) => Ok(server.find(id)?),
+            None => Ok(None),
         }
-        bail!("No saved Claude or Codex conversation matches {id}.")
     }
 
     /// Where a resumed session must open: the directory its native host recorded.

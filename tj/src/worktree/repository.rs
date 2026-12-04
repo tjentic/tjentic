@@ -1,5 +1,6 @@
 use std::{
     fs,
+    io::Write as _,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -10,7 +11,8 @@ use thiserror::Error;
 use super::{Answer, GitError, PathExt as _, Worktree};
 use crate::{
     domain::session::ports::{
-        Cause, Checkout, Folder, InspectError, Restoration, RestoreError, Worktrees,
+        Cause, Checkout, Folder, InspectError, LockError, Repositories, Restoration, RestoreError,
+        Worktrees,
     },
     workspace::PathExt as _,
     workspace::{self, Registered},
@@ -30,21 +32,38 @@ pub enum DiscoverError {
     Common(#[source] GitError),
 }
 
-/// `tj recover --open` could not take its lock on the repository.
-#[derive(Debug, Error)]
-pub enum LockError {
-    /// Another run holds it.
-    #[error("another `tj recover --open` is running for this repository")]
-    Busy,
-    /// The lock file could not be opened or locked.
-    #[error("cannot lock the repository for `tj recover --open`")]
-    Io(#[source] std::io::Error),
-}
-
-/// A repository's lock for one `tj recover --open` at a time, held until it is dropped.
+/// A repository's lock for one `tj recover` at a time, held until it is dropped.
 #[derive(Debug)]
 pub struct OpenLock {
-    _file: fs::File,
+    _file: Option<fs::File>,
+}
+
+impl OpenLock {
+    /// Take the lock held by the file at `path`, and write this process's ID in it, so a run that
+    /// finds it held can name the holder.
+    fn take(path: &Path) -> Result<Self, LockError> {
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path)
+            .map_err(|error| LockError::Io(Box::new(error)))?;
+        match file.try_lock() {
+            Ok(()) => {
+                let written = file
+                    .set_len(0)
+                    .and_then(|()| write!(file, "{}", std::process::id()));
+                written.map_err(|error| LockError::Io(Box::new(error)))?;
+                Ok(Self { _file: Some(file) })
+            }
+            Err(fs::TryLockError::WouldBlock) => Err(LockError::Busy(
+                fs::read_to_string(path)
+                    .ok()
+                    .and_then(|text| text.trim().parse().ok()),
+            )),
+            Err(fs::TryLockError::Error(error)) => Err(LockError::Io(Box::new(error))),
+        }
+    }
 }
 
 /// Paths in and beside a repository's folders.
@@ -154,21 +173,11 @@ impl Repository {
         }
     }
 
-    /// Take this repository's lock for one `tj recover --open` at a time, which two runs would
+    /// Take this repository's lock for one `tj recover` at a time, which two runs would
     /// otherwise share the folders they write, and the sessions they open. It is held until the
     /// lock is dropped, or the process ends.
     pub fn lock_open(&self) -> Result<OpenLock, LockError> {
-        let file = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(self.common.join("tj-recover.lock"))
-            .map_err(LockError::Io)?;
-        match file.try_lock() {
-            Ok(()) => Ok(OpenLock { _file: file }),
-            Err(fs::TryLockError::WouldBlock) => Err(LockError::Busy),
-            Err(fs::TryLockError::Error(error)) => Err(LockError::Io(error)),
-        }
+        OpenLock::take(&self.common.join("tj-recover.lock"))
     }
 
     /// The checkouts of this repository: the one this was discovered from, and each worktree
@@ -457,19 +466,119 @@ impl Worktrees for Repository {
         Ok(Restoration::Restored)
     }
 
-    fn repository_of(&self, folder: &Path) -> Option<PathBuf> {
+    fn key(&self) -> Option<PathBuf> {
+        Some(self.common.resolved())
+    }
+
+    fn checkout(&self) -> Option<PathBuf> {
+        // The repository's main checkout, whichever worktree it was found from. Git lists a
+        // bare repository, and the Git folder of a submodule or a separate Git folder, in its
+        // place, and those are no checkout.
+        let common = self.common.resolved();
+        let main = self
+            .registered()
+            .ok()
+            .and_then(|registered| registered.into_iter().next())
+            .filter(|entry| !entry.bare)
+            .map(|entry| entry.folder.resolved().plain())
+            .filter(|folder| folder.resolved() != common);
+        Some(main.unwrap_or_else(|| self.checkout.root().to_path_buf()))
+    }
+
+    fn has_checkout_under(&self, directory: &Path) -> bool {
+        let directory = directory.resolved();
+        let registered = self.registered().unwrap_or_default();
+        self.checkouts(&registered)
+            .iter()
+            .any(|checkout| checkout.starts_with(&directory))
+    }
+}
+
+/// What holds a folder a session ran in: a repository, or no repository.
+#[derive(Debug)]
+pub struct Place(Option<Repository>);
+
+impl Worktrees for Place {
+    fn contains(&self, folder: &Path) -> bool {
+        self.0.as_ref().is_some_and(|held| held.contains(folder))
+    }
+
+    fn inspect(&self, folder: &Path) -> Result<Folder, InspectError> {
+        match &self.0 {
+            Some(held) => held.inspect(folder),
+            None if folder.exists() => Ok(Folder::Other),
+            None => Ok(Folder::Missing),
+        }
+    }
+
+    fn is_dir(&self, folder: &Path) -> bool {
+        folder.is_dir()
+    }
+
+    fn restore(&self, folder: &Path) -> Result<Restoration, RestoreError> {
+        match &self.0 {
+            Some(held) => held.restore(folder),
+            None => Ok(Restoration::Forgotten),
+        }
+    }
+
+    fn key(&self) -> Option<PathBuf> {
+        self.0.as_ref().and_then(Worktrees::key)
+    }
+
+    fn checkout(&self) -> Option<PathBuf> {
+        self.0.as_ref().and_then(Worktrees::checkout)
+    }
+
+    fn has_checkout_under(&self, directory: &Path) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|held| held.has_checkout_under(directory))
+    }
+}
+
+/// The repositories on this machine, found from the folders sessions ran in.
+#[derive(Debug, Clone)]
+pub struct Places {
+    /// Where the lock for the folders no repository holds lives.
+    other: PathBuf,
+}
+
+impl Places {
+    /// The places sessions ran in, with the lock for the folders in no repository in `state`.
+    pub fn new(state: &Path) -> Self {
+        Self {
+            other: state.join("tj-recover-other.lock"),
+        }
+    }
+}
+
+impl Repositories for Places {
+    type Place = Place;
+    type Lock = OpenLock;
+
+    fn holding(&self, folder: &Path) -> Place {
         // The repository the session's own folder is in, by its checkout. A folder that is gone
         // is in the layout of the repository it was a worktree of, if it is in one.
         let place = if folder.exists() {
-            folder.to_path_buf()
+            Some(folder.to_path_buf())
         } else {
             folder
                 .layout_checkout()
-                .filter(|checkout| checkout.exists())?
+                .filter(|checkout| checkout.exists())
         };
-        let tree = Worktree::discover(&place).ok()?;
-        let other = tree.common_dir().ok()?.resolved() != self.common.resolved();
-        other.then(|| tree.root().to_path_buf())
+        Place(place.and_then(|place| Repository::discover(&place).ok()))
+    }
+
+    fn lock(&self, place: &Place) -> Result<OpenLock, LockError> {
+        match &place.0 {
+            Some(held) => held.lock_open(),
+            None => OpenLock::take(&self.other),
+        }
+    }
+
+    fn is_under(&self, folder: &Path, directory: &Path) -> bool {
+        folder.resolved().starts_with(directory.resolved())
     }
 }
 

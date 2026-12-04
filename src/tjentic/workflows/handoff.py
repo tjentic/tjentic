@@ -51,7 +51,7 @@ from tjentic.workflows.store import (
 SHELL_MOVE = (
     "Session {thread} owns {name}, so its work stays in that session's tab: TJ "
     "never moves an item to another tab. Resume that session with "
-    "tj recover --resume {thread}."
+    "tj recover {thread}."
 )
 
 

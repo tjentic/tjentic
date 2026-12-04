@@ -18,7 +18,7 @@ use super::sessions::Bench;
 const KITTEN: &str = include_str!("fixtures/kitten.sh");
 const LAUNCHER: &str = "/installed/bin/tj";
 
-/// How a session's last launch stands when `tj recover --open` runs.
+/// How a session's last launch stands when `tj recover` runs.
 #[derive(Clone, Copy)]
 enum Launch {
     /// Ended as its launcher recorded.
@@ -134,6 +134,17 @@ impl Rig {
     /// Record a session that ran in `folder`, with `parent` as the session that started it, and
     /// leave its launch as `launch` says. Returns the session's native ID.
     fn session(&mut self, folder: &Path, launch: Launch, parent: Option<&str>) -> String {
+        self.titled(folder, launch, parent, None)
+    }
+
+    /// As [`Self::session`], with the title its launch gave its tab.
+    fn titled(
+        &mut self,
+        folder: &Path,
+        launch: Launch,
+        parent: Option<&str>,
+        title: Option<&str>,
+    ) -> String {
         self.sessions += 1;
         let id = format!("019a0000-0000-7000-8000-{:012}", self.sessions);
         let launch_id = format!("019a0000-0000-7000-8000-{:012}", 1000 + self.sessions);
@@ -155,6 +166,9 @@ impl Rig {
         let parent = parent.map(|parent| format!("claude:{parent}"));
         if let Some(parent) = &parent {
             open.extend(["--parent", parent]);
+        }
+        if let Some(title) = title {
+            open.extend(["--title", title]);
         }
         let profiles = self.bench.profiles();
         open.extend(profiles.iter().map(String::as_str));
@@ -330,6 +344,31 @@ impl Rig {
         self.recover_in(&self.repo, r#"{"id":7}"#, &[])
     }
 
+    /// `tj-listener recover` with `options` after the launcher, in the repository, as it runs in
+    /// a Kitty window 7.
+    fn recover_with(&self, options: &[&str]) -> Output {
+        let timeout = self.timeout.to_string();
+        let mut all = vec!["--launcher", LAUNCHER, "--start-timeout", &timeout];
+        all.extend(options);
+        self.run_in(&self.repo, r#"{"id":7}"#, &all, &[])
+    }
+
+    /// `tj-listener recover` with `options`, which list or search, so it takes no launcher.
+    fn recover_with_list(&self, options: &[&str]) -> Output {
+        self.run_in(&self.repo, r#"{"id":7}"#, options, &[])
+    }
+
+    /// Every tab's command, which follows the `--` of its `kitten @ launch`.
+    fn commands(&self) -> Vec<Vec<String>> {
+        self.tabs()
+            .iter()
+            .map(|tab| {
+                let at = tab.iter().position(|argument| argument == "--").unwrap();
+                tab[at + 1..].to_vec()
+            })
+            .collect()
+    }
+
     /// Every `kitten` call so far, each as its arguments.
     fn calls(&self) -> Vec<Vec<String>> {
         let Ok(text) = fs::read_to_string(self.kitten.join("calls")) else {
@@ -413,7 +452,7 @@ fn open_reopens_exactly_the_sessions_whose_tab_stopped_while_open() {
     let (_, before_endings) = rig.in_worktree("old", Launch::Ended("closed"), None);
     rig.work(&finished_work, "finished");
     rig.work(&unknown_work, "unknown");
-    // Another repository's stopped sessions are named, never opened.
+    // Another repository's stopped sessions are outside this folder, so never opened.
     let other = init(&rig.bench.path("other"));
     let elsewhere = rig.session(&other, Launch::Ended("hangup"), None);
 
@@ -444,10 +483,9 @@ fn open_reopens_exactly_the_sessions_whose_tab_stopped_while_open() {
         printed.contains(&format!("Already open   claude:{running}")),
         "{printed}"
     );
-    assert!(
-        printed.contains(&format!("1 session in {} may also reopen", other.display())),
-        "{printed}"
-    );
+    // Another repository's sessions are outside the folder, so they are neither opened nor named.
+    assert!(!printed.contains(&other.display().to_string()), "{printed}");
+    assert!(!printed.contains(&elsewhere), "{printed}");
     // Each tab is opened in the recorded folder of its session, with Kitty's window and no hold.
     let tabs = rig.tabs();
     assert_eq!(tabs.len(), 3);
@@ -475,10 +513,7 @@ fn open_reopens_exactly_the_sessions_whose_tab_stopped_while_open() {
         assert!(tab.contains(&"--keep-focus".to_owned()));
         assert!(!tab.contains(&"--hold".to_owned()));
         let command = &tab[tab.iter().position(|argument| argument == "--").unwrap() + 1..];
-        assert_eq!(
-            command,
-            [LAUNCHER, "recover", "--resume", session, "--pause-on-error"]
-        );
+        assert_eq!(command, [LAUNCHER, "recover", session, "--pause-on-error"]);
     }
     // Every reopened session is picked up: its launch is recorded.
     for session in [&hung_up, &terminated_in_primary, &lost] {
@@ -707,7 +742,8 @@ fn two_registered_folders_outside_worktrees_are_both_restored_in_one_run() {
 }
 
 #[test]
-fn a_deleted_nested_repository_is_not_a_worktree_of_this_one_and_not_this_repositorys_session() {
+fn a_deleted_nested_repository_is_not_a_worktree_of_this_one_and_is_reported_with_the_other_folders()
+ {
     let mut rig = Rig::new();
     git(&rig.repo, &["branch", "feature"]);
     let nested = rig.repo.join("vendor/lib");
@@ -720,8 +756,13 @@ fn a_deleted_nested_repository_is_not_a_worktree_of_this_one_and_not_this_reposi
     assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
     assert!(!nested.exists());
     // It was in no worktree of this repository, and in neither folder TJ places them in, so
-    // its session is not this repository's to reopen or to list.
-    assert!(!printed.contains(&session), "{printed}");
+    // its session is not this repository's: it is reported with the folders no repository
+    // holds, as not reopened, and nothing is made at its folder.
+    assert!(printed.contains("Other folders"), "{printed}");
+    assert!(
+        printed.contains(&format!("Not opened     claude:{session}")),
+        "{printed}"
+    );
 }
 
 #[test]
@@ -1079,43 +1120,31 @@ fn a_session_open_outside_tj_alone_is_not_followed_by_a_claim_that_none_stopped(
         printed.contains(&format!("Already open   claude:{outside}")),
         "{printed}"
     );
-    assert!(
-        !printed.contains("No session of this repository"),
-        "{printed}"
-    );
+    assert!(!printed.contains("No session here"), "{printed}");
 }
 
 #[test]
-fn another_repositorys_sessions_are_counted_from_tjs_records_without_asking_their_hosts() {
+fn a_repository_outside_the_folder_is_neither_opened_nor_asked_about_nor_named() {
     let mut rig = Rig::new();
     let a = rig.worktree("a");
-    rig.session(&a, Launch::Ended("hangup"), None);
-    let counted = init(&rig.bench.path("counted"));
-    rig.session(&counted, Launch::Ended("hangup"), None);
+    let kept = rig.session(&a, Launch::Ended("hangup"), None);
     let other = init(&rig.bench.path("other"));
     let early = rig.session(&other, Launch::Ended("hangup"), None);
+    // Its host no longer holds the conversation: asking would say `nothing to resume`.
     rig.forget(&early);
     let printed = succeeded(&rig.recover());
-    assert!(
-        printed.contains(&format!(
-            "1 session in {} may also reopen",
-            counted.display()
-        )),
-        "{printed}"
-    );
-    // Whether its host still holds its conversation is not asked: it may reopen there.
-    assert!(
-        printed.contains(&format!("1 session in {} may also reopen", other.display())),
-        "{printed}"
-    );
+    assert_eq!(rig.opened(), set(&[&kept]), "{printed}");
+    assert!(!printed.contains(&other.display().to_string()), "{printed}");
+    assert!(!printed.contains("nothing to resume"), "{printed}");
 }
 
 #[test]
-fn another_repository_is_named_by_its_checkout_whose_git_folder_is_elsewhere() {
+fn from_a_parent_folder_two_repositories_reopen_in_one_run_grouped_by_project() {
     let mut rig = Rig::new();
     let a = rig.worktree("a");
-    rig.session(&a, Launch::Ended("hangup"), None);
-    // As a submodule's is: its Git folder is not a `.git` inside its checkout.
+    let first = rig.session(&a, Launch::Ended("hangup"), None);
+    // The second repository's Git folder is not a `.git` inside its checkout, as a submodule's is
+    // not: it is named by its checkout.
     let other = rig.bench.path("other");
     fs::create_dir_all(&other).unwrap();
     let separate = rig.bench.path("separate-git-dir");
@@ -1133,24 +1162,41 @@ fn another_repository_is_named_by_its_checkout_whose_git_folder_is_elsewhere() {
         &["commit", "--quiet", "--allow-empty", "-m", "start"],
     );
     let other = other.canonicalize().unwrap();
-    rig.session(&other, Launch::Ended("hangup"), None);
-    let printed = succeeded(&rig.recover());
-    assert!(
-        printed.contains(&format!("1 session in {} may also reopen", other.display())),
-        "{printed}"
-    );
+    let second = rig.session(&other, Launch::Ended("hangup"), None);
+    let parent = rig.bench.root.path().canonicalize().unwrap();
+
+    let printed = succeeded(&rig.recover_in(&parent, r#"{"id":7}"#, &[]));
+
+    assert_eq!(rig.opened(), set(&[&first, &second]), "{printed}");
     assert!(!printed.contains("separate-git-dir"), "{printed}");
+    // Each project's sessions are under its own heading, and no line asks to run it elsewhere.
+    let lines: Vec<&str> = printed.lines().collect();
+    let heading = |project: &Path| {
+        lines
+            .iter()
+            .position(|line| *line == project.display().to_string())
+            .unwrap_or_else(|| panic!("no heading for {}: {printed}", project.display()))
+    };
+    let (repo_at, other_at) = (heading(&rig.repo), heading(&other));
+    for (at, session) in [(repo_at, &first), (other_at, &second)] {
+        let own = lines[at + 1];
+        assert!(own.contains(&format!("claude:{session}")), "{printed}");
+    }
+    assert!(!printed.contains("may also reopen"), "{printed}");
 }
 
 #[test]
-fn an_independent_repository_cloned_under_worktrees_is_its_own_and_is_named() {
+fn an_independent_repository_cloned_under_worktrees_is_its_own_project() {
     let mut rig = Rig::new();
     let clone = init(&rig.repo.join(".worktrees/independent"));
-    rig.session(&clone, Launch::Ended("hangup"), None);
+    let session = rig.session(&clone, Launch::Ended("hangup"), None);
     let printed = succeeded(&rig.recover());
-    assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
+    // Below the folder, so reopened, under a heading of its own.
+    assert_eq!(rig.opened(), set(&[&session]), "{printed}");
     assert!(
-        printed.contains(&format!("1 session in {} may also reopen", clone.display())),
+        printed
+            .lines()
+            .any(|line| line == clone.display().to_string()),
         "{printed}"
     );
     assert!(!printed.contains("Not opened"), "{printed}");
@@ -1264,27 +1310,171 @@ fn nothing_opens_unless_kitty_lists_the_window_and_the_refusal_says_what_it_foun
     // With nothing to reopen there is nothing to refuse.
     let quiet = Rig::new();
     let output = quiet.recover_in(&quiet.repo, r#"{"id":3}"#, &[("KITTY_LISTEN_ON", "")]);
-    assert!(stdout(&output).contains("No session of this repository stopped while open"));
+    assert!(stdout(&output).contains("No session here stopped while open"));
     assert!(output.status.success(), "{}", stderr(&output));
 }
 
 #[test]
-fn outside_a_repository_it_refuses_and_points_at_the_listing() {
-    let rig = Rig::new();
+fn outside_any_repository_it_reopens_what_ran_there_under_other_folders_and_never_refuses() {
+    let mut rig = Rig::new();
     let plain = rig.bench.path("plain");
     fs::create_dir_all(&plain).unwrap();
-    let output = rig.recover_in(&plain, r#"{"id":7}"#, &[]);
-    assert!(!output.status.success());
+    let plain = plain.canonicalize().unwrap();
+    let nothing = succeeded(&rig.recover_in(&plain, r#"{"id":7}"#, &[]));
     assert!(
-        stderr(&output).contains("is not in a Git repository"),
-        "{}",
-        stderr(&output)
+        nothing.contains("No session here stopped while open"),
+        "{nothing}"
+    );
+    // A session that ran in a folder no repository holds is a project of its own.
+    let kept = rig.session(&plain, Launch::Ended("hangup"), None);
+    // A repository that is not below the folder stays as it is.
+    let a = rig.worktree("a");
+    let beside = rig.session(&a, Launch::Ended("hangup"), None);
+
+    let printed = succeeded(&rig.recover_in(&plain, r#"{"id":7}"#, &[]));
+
+    assert_eq!(rig.opened(), set(&[&kept]), "{printed}");
+    assert!(!rig.opened().contains(&beside));
+    assert!(printed.contains("Other folders"), "{printed}");
+}
+
+#[test]
+fn a_missing_folder_with_no_recorded_git_folder_is_reported_as_not_reopened() {
+    let mut rig = Rig::new();
+    let gone = rig.bench.path("gone");
+    fs::create_dir_all(&gone).unwrap();
+    let gone = gone.canonicalize().unwrap();
+    let session = rig.session(&gone, Launch::Ended("hangup"), None);
+    fs::remove_dir_all(&gone).unwrap();
+    let parent = rig.bench.root.path().canonicalize().unwrap();
+
+    let printed = succeeded(&rig.recover_in(&parent, r#"{"id":7}"#, &[]));
+
+    assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
+    assert!(printed.contains("Other folders"), "{printed}");
+    assert!(
+        printed.contains(&format!("Not opened     claude:{session}")),
+        "{printed}"
     );
     assert!(
-        stderr(&output).contains("tj recover"),
-        "{}",
-        stderr(&output)
+        printed.contains("no Git folder was recorded for it"),
+        "{printed}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_folders_no_repository_holds_share_one_lock() {
+    let mut rig = Rig::new();
+    let mut plain = |name: &str| {
+        let folder = rig.bench.path(name);
+        fs::create_dir_all(&folder).unwrap();
+        let folder = folder.canonicalize().unwrap();
+        rig.session(&folder, Launch::Ended("hangup"), None)
+    };
+    let first = plain("first-plain");
+    let second = plain("second-plain");
+    let parent = rig.bench.root.path().canonicalize().unwrap();
+    // Another run holds the lock they share.
+    let lock = fs::File::create(rig.bench.state().join("tj-recover-other.lock")).unwrap();
+    lock.lock().unwrap();
+
+    let output = rig.recover_in(&parent, r#"{"id":7}"#, &[]);
+
+    let printed = reported(&output);
+    assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
+    assert!(printed.contains("Other folders"), "{printed}");
+    assert!(
+        printed.contains("is running for this repository"),
+        "{printed}"
+    );
+    drop(lock);
+    // Free again, one lock covers both.
+    let printed = succeeded(&rig.recover_in(&parent, r#"{"id":7}"#, &[]));
+    assert_eq!(rig.opened(), set(&[&first, &second]), "{printed}");
+}
+
+#[test]
+fn a_subfolder_that_holds_no_session_finds_nothing_though_its_repository_has_some() {
+    let mut rig = Rig::new();
+    let a = rig.worktree("a");
+    rig.session(&a, Launch::Ended("hangup"), None);
+    let subfolder = rig.repo.join("src");
+    fs::create_dir_all(&subfolder).unwrap();
+
+    let printed = succeeded(&rig.recover_in(&subfolder, r#"{"id":7}"#, &[]));
+
+    assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
+    assert!(
+        printed.contains("No session here stopped while open"),
+        "{printed}"
+    );
+}
+
+#[test]
+fn from_a_project_folder_only_it_and_its_worktrees_are_covered_even_a_sibling_worktrees_folder() {
+    let mut rig = Rig::new();
+    let clone = rig.bench.path("proj");
+    git(&rig.repo, &["branch", "fix"]);
+    git(
+        rig.bench.root.path(),
+        &[
+            "clone",
+            "--quiet",
+            rig.repo.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    let clone = clone.canonicalize().unwrap();
+    // A worktree under the checkout, and an old one beside it, outside the folder.
+    let inside = clone.join(".worktrees/inside");
+    git(
+        &clone,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "inside",
+            inside.to_str().unwrap(),
+        ],
+    );
+    let sibling = rig.bench.path("proj.worktrees/fix");
+    git(
+        &clone,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "--track",
+            "-b",
+            "fix",
+            sibling.to_str().unwrap(),
+            "origin/fix",
+        ],
+    );
+    let inside_session = rig.session(
+        &inside.canonicalize().unwrap(),
+        Launch::Ended("hangup"),
+        None,
+    );
+    let sibling_session = rig.session(
+        &sibling.canonicalize().unwrap(),
+        Launch::Ended("hangup"),
+        None,
+    );
+    // Another repository, beside the project, is not covered.
+    let other = init(&rig.bench.path("other"));
+    let other_session = rig.session(&other, Launch::Ended("hangup"), None);
+
+    let printed = succeeded(&rig.recover_in(&clone, r#"{"id":7}"#, &[]));
+
+    assert_eq!(
+        rig.opened(),
+        set(&[&inside_session, &sibling_session]),
+        "{printed}"
+    );
+    assert!(!rig.opened().contains(other_session.as_str()), "{printed}");
 }
 
 #[test]
@@ -1317,14 +1507,14 @@ fn five_sessions_reopen_in_about_the_time_of_one() {
 }
 
 #[test]
-fn listing_options_still_list_and_reopen_nothing() {
+fn listing_options_list_and_reopen_nothing() {
     let mut rig = Rig::new();
-    let (_, stopped) = rig.in_worktree("stopped", Launch::Ended("hangup"), None);
+    let stopped = recorded(&mut rig, "stopped", "hangup", "unfinished");
     for options in [
         &["--list"][..],
-        &["--limit", "5"],
-        &["--all", "--json"],
-        &[],
+        &["--list", "--limit", "5"],
+        &["--list", "--json"],
+        &["--search="],
     ] {
         let output = rig.run_in(&rig.repo, r#"{"id":7}"#, options, &[]);
         let printed = succeeded(&output);
@@ -1522,13 +1712,10 @@ fn an_old_sibling_folder_that_now_holds_something_else_is_not_opened() {
     fs::create_dir(&plain).unwrap();
     let printed = succeeded(&rig.recover_in(&clone, r#"{"id":7}"#, &[]));
     assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
-    // The other repository is another's, and named; the plain folder is in no repository, so
-    // nothing opens there or is said of it.
+    // The folders are beside the checkout, not in it, and hold another repository and a plain
+    // folder, so nothing opens there or is said of them.
     assert!(
-        printed.contains(&format!(
-            "1 session in {} may also reopen",
-            unrelated.display()
-        )),
+        !printed.contains(&unrelated.display().to_string()),
         "{printed}"
     );
     assert!(!printed.contains(&two), "{printed}");
@@ -1574,10 +1761,7 @@ fn a_session_below_a_pruned_sibling_worktree_is_still_this_repositorys() {
         printed.contains(&format!("Not opened     claude:{session}")),
         "{printed}"
     );
-    assert!(
-        !printed.contains("No session of this repository"),
-        "{printed}"
-    );
+    assert!(!printed.contains("No session here"), "{printed}");
 }
 
 #[cfg(unix)]
@@ -1608,9 +1792,10 @@ fn a_second_open_for_the_same_repository_refuses_and_opens_nothing_twice() {
     first.wait().unwrap();
     assert!(!second.status.success());
     assert!(
-        stderr(&second).contains("another `tj recover --open` is running for this repository"),
+        stdout(&second).contains("is running for this repository")
+            && stdout(&second).contains("(pid "),
         "{}",
-        stderr(&second)
+        stdout(&second)
     );
     assert_eq!(rig.tabs().len(), 1, "a session was opened twice");
 }
@@ -1649,8 +1834,8 @@ fn a_session_recorded_before_work_was_tracked_is_tracked_once_resumed_and_then_r
     rig.work(&session, "unknown");
     let printed = succeeded(&rig.recover());
     assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
-    // `tj recover --resume` runs a launch that binds the session, and its tab is then lost to
-    // a shutdown.
+    // `tj recover <session> --pause-on-error` runs a launch that binds the session, and its tab
+    // is then lost to a shutdown.
     rig.relaunch(&session, 1, true, "hangup");
     let printed = succeeded(&rig.recover());
     assert_eq!(rig.opened(), set(&[&session]), "{printed}");
@@ -1777,17 +1962,19 @@ fn a_deleted_worktree_in_another_repositorys_sibling_folder_names_that_repositor
     let beside = beside.canonicalize().unwrap();
     rig.session(&beside, Launch::Ended("hangup"), None);
     fs::remove_dir_all(&beside).unwrap();
-    let printed = succeeded(&rig.recover());
-    // The layout says whose it was, not the repository enclosing both.
+    // From the folder holding everything, the layout says whose it was, not the repository
+    // enclosing both.
+    let printed = succeeded(&rig.recover_in(&root.canonicalize().unwrap(), r#"{"id":7}"#, &[]));
     assert!(
-        printed.contains(&format!("1 session in {} may also reopen", other.display())),
+        printed
+            .lines()
+            .any(|line| line == other.display().to_string()),
         "{printed}"
     );
     assert!(
-        !printed.contains(&format!(
-            "in {} may",
-            root.canonicalize().unwrap().display()
-        )),
+        !printed
+            .lines()
+            .any(|line| line == root.canonicalize().unwrap().display().to_string()),
         "{printed}"
     );
 }
@@ -1897,7 +2084,7 @@ fn an_interrupt_while_folders_are_restored_stops_before_the_next_session_and_exi
 }
 
 #[test]
-fn a_submodules_session_is_reopened_from_inside_it_and_counted_from_another_repository() {
+fn a_submodules_session_is_reopened_as_its_own_project_from_its_parent_and_from_inside() {
     let mut rig = Rig::new();
     let origin = init(&rig.bench.path("lib-origin"));
     let outer = init(&rig.bench.path("outer"));
@@ -1916,12 +2103,18 @@ fn a_submodules_session_is_reopened_from_inside_it_and_counted_from_another_repo
     // Git lists the submodule's Git folder as its main worktree, and has no checkout there.
     let lib = outer.join("lib").canonicalize().unwrap();
     let session = rig.session(&lib, Launch::Ended("hangup"), None);
+    // Nothing of it is in this repository's folder.
     let printed = succeeded(&rig.recover());
+    assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
+    // From the repository that holds it, it is below the folder, and a project of its own.
+    let printed = succeeded(&rig.recover_in(&outer, r#"{"id":7}"#, &[]));
+    assert_eq!(rig.opened(), set(&[&session]), "{printed}");
     assert!(
-        printed.contains(&format!("1 session in {} may also reopen", lib.display())),
+        printed
+            .lines()
+            .any(|line| line == lib.display().to_string()),
         "{printed}"
     );
-    assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
     let printed = succeeded(&rig.recover_in(&lib, r#"{"id":7}"#, &[]));
     assert_eq!(rig.opened(), set(&[&session]), "{printed}");
 }
@@ -1959,16 +2152,440 @@ fn a_repository_with_its_git_folder_elsewhere_and_a_linked_worktree_is_reopened_
     let linked = linked.canonicalize().unwrap();
     let session = rig.session(&linked, Launch::Ended("hangup"), None);
     let printed = succeeded(&rig.recover());
-    assert!(
-        printed.contains(&format!(
-            "1 session in {} may also reopen",
-            linked.display()
-        )),
-        "{printed}"
-    );
     assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
-    // From the main checkout, whose Git folder Git lists in its place.
+    // From the main checkout, whose Git folder Git lists in its place. The worktree is beside
+    // it, outside the folder, and counts with its repository.
     let main = main.canonicalize().unwrap();
     let printed = succeeded(&rig.recover_in(&main, r#"{"id":7}"#, &[]));
     assert_eq!(rig.opened(), set(&[&session]), "{printed}");
+}
+
+/// A session of a Claude conversation, its folder a worktree, whose tab ended as `ending` says
+/// and whose work is `work`.
+fn recorded(rig: &mut Rig, name: &str, ending: &'static str, work: &str) -> String {
+    let (_, session) = rig.in_worktree(name, Launch::Ended(ending), None);
+    rig.work(&session, work);
+    session
+}
+
+/// What `tj-listener recover --resolve` prints for `text`, which Python's `tj recover <text>`
+/// resumes in the terminal it runs in.
+fn resolved(rig: &Rig, text: &str) -> Output {
+    rig.run_in(&rig.repo, r#"{"id":7}"#, &["--resolve", text], &[])
+}
+
+#[test]
+fn a_session_is_found_by_its_claude_id_whatever_its_work_and_tab() {
+    let mut rig = Rig::new();
+    // Finished, and closed by you: neither bulk form would reopen it.
+    let (folder, finished) = rig.in_worktree("done", Launch::Ended("quit"), None);
+    rig.work(&finished, "finished");
+    recorded(&mut rig, "other", "hangup", "unfinished");
+
+    let found: serde_json::Value =
+        serde_json::from_str(&succeeded(&resolved(&rig, &finished))).unwrap();
+
+    assert_eq!(found["provider"], "claude");
+    assert_eq!(found["id"], finished.as_str());
+    assert_eq!(found["cwd"], folder.to_str().unwrap());
+    // The host's own ID with its host in front is the same session, as TJ prints it.
+    let again: serde_json::Value =
+        serde_json::from_str(&succeeded(&resolved(&rig, &format!("claude:{finished}")))).unwrap();
+    assert_eq!(again["id"], finished.as_str());
+    // Resolving never opens a tab.
+    assert_eq!(rig.tabs().len(), 0);
+}
+
+#[test]
+fn a_session_is_found_by_its_codex_thread_id() {
+    const THREAD: &str = "019b0000-0000-7000-8000-000000000001";
+    let mut rig = Rig::new();
+    let folder = rig.worktree("codex");
+    let file = rig.bench.path("rollout.jsonl");
+    fs::write(&file, "{}\n").unwrap();
+    rig.bench
+        .thread_with_rollout(THREAD, &folder, "Work", 1_800_000_000, Some(&file));
+    let (wrapper, profiles) = (rig.bench.process().to_string(), rig.bench.profiles());
+    let launch = "019b0000-0000-7000-8000-000000009001";
+    let mut open = vec![
+        "sessions",
+        "open",
+        "--launch-id",
+        launch,
+        "--host",
+        "codex",
+        "--wrapper-pid",
+        &wrapper,
+        "--session",
+        THREAD,
+    ];
+    open.extend(profiles.iter().map(String::as_str));
+    rig.bench.ok(&open);
+    rig.bench
+        .ok(&["sessions", "started", "--launch-id", launch]);
+    rig.bench
+        .ok(&["sessions", "end", "--launch-id", launch, "--reason", "quit"]);
+    rig.work(THREAD, "finished");
+
+    let found: serde_json::Value =
+        serde_json::from_str(&succeeded(&resolved(&rig, THREAD))).unwrap();
+
+    assert_eq!(found["provider"], "codex");
+    assert_eq!(found["id"], THREAD);
+    assert_eq!(found["cwd"], folder.to_str().unwrap());
+}
+
+#[test]
+fn a_session_is_found_by_its_tab_title_when_one_session_has_it() {
+    let mut rig = Rig::new();
+    let folder = rig.worktree("named");
+    let named = rig.titled(&folder, Launch::Ended("quit"), None, Some("Fix the parser"));
+    let other_folder = rig.worktree("other");
+    rig.titled(
+        &other_folder,
+        Launch::Ended("quit"),
+        None,
+        Some("Fix the lexer"),
+    );
+
+    let found: serde_json::Value =
+        serde_json::from_str(&succeeded(&resolved(&rig, "Fix the parser"))).unwrap();
+
+    assert_eq!(found["id"], named.as_str());
+}
+
+#[test]
+fn two_sessions_with_the_title_are_listed_by_id_and_the_command_fails() {
+    let mut rig = Rig::new();
+    let first_folder = rig.worktree("first");
+    let first = rig.titled(&first_folder, Launch::Ended("hangup"), None, Some("Fix it"));
+    let second_folder = rig.worktree("second");
+    let second = rig.titled(&second_folder, Launch::Ended("quit"), None, Some("Fix it"));
+
+    let output = resolved(&rig, "Fix it");
+
+    assert!(!output.status.success(), "{}", stdout(&output));
+    let said = stderr(&output);
+    assert!(
+        said.contains("2 sessions are named Fix it. Reopen one by its ID:"),
+        "{said}"
+    );
+    for session in [&first, &second] {
+        assert!(said.contains(session.as_str()), "{said}");
+    }
+    assert_eq!(rig.tabs().len(), 0);
+}
+
+#[test]
+fn an_id_or_title_no_session_has_is_said_so_and_finds_nothing() {
+    let mut rig = Rig::new();
+    recorded(&mut rig, "topic", "hangup", "unfinished");
+
+    for unknown in ["Fix the parser", "019a0000-0000-7000-8000-0000000000ff"] {
+        let output = resolved(&rig, unknown);
+        assert!(!output.status.success(), "{}", stdout(&output));
+        assert!(
+            stderr(&output).contains(&format!("no session has the ID or the name `{unknown}`")),
+            "{}",
+            stderr(&output)
+        );
+    }
+    assert_eq!(rig.tabs().len(), 0);
+}
+
+#[test]
+fn an_id_is_matched_before_a_title() {
+    let mut rig = Rig::new();
+    let folder = rig.worktree("by-id");
+    let by_id = rig.session(&folder, Launch::Ended("hangup"), None);
+    // Another session whose title is the first one's ID.
+    let other_folder = rig.worktree("by-title");
+    rig.titled(
+        &other_folder,
+        Launch::Ended("hangup"),
+        None,
+        Some(by_id.as_str()),
+    );
+
+    let found: serde_json::Value =
+        serde_json::from_str(&succeeded(&resolved(&rig, &by_id))).unwrap();
+
+    assert_eq!(found["id"], by_id.as_str());
+}
+
+#[test]
+fn a_conversation_the_host_saved_and_tj_never_recorded_is_found_by_its_id() {
+    let rig = Rig::new();
+    let folder = rig.worktree("plain");
+    let id = "019a0000-0000-7000-8000-0000000000aa";
+    // Started with plain `claude`: only the host holds it.
+    rig.bench.transcript(id, &folder, "Work on the widget");
+
+    let found: serde_json::Value = serde_json::from_str(&succeeded(&resolved(&rig, id))).unwrap();
+
+    assert_eq!(found["id"], id);
+    assert_eq!(found["cwd"], folder.to_str().unwrap());
+}
+
+#[test]
+fn the_bare_form_reopens_two_unfinished_sessions_and_leaves_a_finished_one_closed() {
+    let mut rig = Rig::new();
+    // Whatever became of the tab: you closed one, and another stopped while open.
+    let closed = recorded(&mut rig, "closed", "quit", "unfinished");
+    let stopped = recorded(&mut rig, "stopped", "hangup", "unfinished");
+    let finished = recorded(&mut rig, "finished", "quit", "finished");
+    let untracked = recorded(&mut rig, "untracked", "hangup", "untracked");
+    let (_, running) = rig.in_worktree("running", Launch::Running, None);
+    rig.work(&running, "unfinished");
+    let (_, subagent) = rig.in_worktree("subagent", Launch::Ended("hangup"), Some(&stopped));
+    rig.work(&subagent, "unfinished");
+
+    let printed = succeeded(&rig.recover_with(&[]));
+
+    assert_eq!(rig.opened(), set(&[&closed, &stopped]), "{printed}");
+    for stays in [&finished, &untracked, &subagent] {
+        assert!(!rig.opened().contains(stays.as_str()), "{printed}");
+    }
+    assert!(
+        printed.contains(&format!("Already open   claude:{running}")),
+        "{printed}"
+    );
+    // The tab that stopped while open says why, and the one you closed does not.
+    assert!(
+        printed.contains(&format!("claude:{stopped}")) && printed.contains("its terminal hung up"),
+        "{printed}"
+    );
+    let closed_line = printed
+        .lines()
+        .find(|line| line.contains(&format!("Reopened       claude:{closed}")))
+        .unwrap();
+    assert!(!closed_line.contains("stopped while open"), "{printed}");
+}
+
+#[test]
+fn the_bare_form_with_nothing_unfinished_says_so_and_needs_no_kitty() {
+    let mut rig = Rig::new();
+    recorded(&mut rig, "done", "hangup", "finished");
+
+    let output = rig.run_in(
+        &rig.repo,
+        r#"{"id":3}"#,
+        &["--launcher", LAUNCHER],
+        &[("KITTY_LISTEN_ON", "")],
+    );
+
+    assert!(succeeded(&output).contains("No session here has unfinished work."));
+}
+
+#[test]
+fn every_form_opens_tabs_that_run_recover_by_id_with_pause_on_error() {
+    for form in [&["--open"][..], &[][..]] {
+        let mut rig = Rig::new();
+        let session = recorded(&mut rig, "topic", "hangup", "unfinished");
+
+        let printed = succeeded(&rig.recover_with(form));
+
+        assert_eq!(
+            rig.commands(),
+            [[LAUNCHER, "recover", session.as_str(), "--pause-on-error"]],
+            "{form:?}: {printed}"
+        );
+    }
+}
+
+#[test]
+fn list_opens_nothing_and_shows_the_unfinished_work_here_by_project() {
+    let mut rig = Rig::new();
+    let folder = rig.worktree("topic");
+    let unfinished = rig.titled(
+        &folder,
+        Launch::Ended("hangup"),
+        None,
+        Some("Fix the parser"),
+    );
+    rig.work(&unfinished, "unfinished");
+    let more = recorded(&mut rig, "more", "quit", "unfinished");
+    let finished = recorded(&mut rig, "done", "quit", "finished");
+    let untracked = recorded(&mut rig, "scratch", "quit", "untracked");
+    let other = init(&rig.bench.path("other"));
+    let elsewhere = rig.session(&other, Launch::Ended("hangup"), None);
+    rig.work(&elsewhere, "unfinished");
+
+    let printed = succeeded(&rig.recover_with_list(&["--list"]));
+
+    assert!(printed.contains(&unfinished), "{printed}");
+    assert!(printed.contains("Fix the parser"), "{printed}");
+    assert!(printed.contains("hangup"), "{printed}");
+    assert!(printed.contains("unfinished"), "{printed}");
+    assert!(
+        printed
+            .lines()
+            .any(|line| line == rig.repo.display().to_string()),
+        "{printed}"
+    );
+    // Finished and untracked work, and what ran outside this folder, are not listed.
+    for hidden in [&finished, &untracked, &elsewhere] {
+        assert!(!printed.contains(hidden.as_str()), "{printed}");
+    }
+    // Nothing opened, and nothing waited for.
+    assert_eq!(rig.tabs().len(), 0);
+    // From the folder above both repositories, both are listed, each under its project.
+    let parent = rig.bench.root.path().canonicalize().unwrap();
+    let everything = succeeded(&rig.run_in(&parent, r#"{"id":7}"#, &["--list", "--json"], &[]));
+    let projects: serde_json::Value = serde_json::from_str(&everything).unwrap();
+    let projects = projects.as_array().unwrap();
+    assert_eq!(projects.len(), 2, "{everything}");
+    let in_project = |path: &Path| -> BTreeSet<String> {
+        projects
+            .iter()
+            .find(|project| project["project"] == path.to_str().unwrap())
+            .unwrap_or_else(|| panic!("no project {}: {everything}", path.display()))["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(in_project(&rig.repo), set(&[&unfinished, &more]));
+    assert_eq!(in_project(&other), set(&[&elsewhere]));
+    let row = &projects
+        .iter()
+        .flat_map(|project| project["sessions"].as_array().unwrap())
+        .find(|row| row["id"] == unfinished.as_str())
+        .unwrap();
+    assert_eq!(row["work"], "unfinished");
+    assert_eq!(row["tab"], "hangup");
+    assert_eq!(row["title"], "Fix the parser");
+    // `--limit` counts the sessions listed, over all projects.
+    let limited = succeeded(&rig.run_in(
+        &parent,
+        r#"{"id":7}"#,
+        &["--list", "--json", "--limit", "1"],
+        &[],
+    ));
+    let limited: serde_json::Value = serde_json::from_str(&limited).unwrap();
+    let listed: usize = limited
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|project| project["sessions"].as_array().unwrap().len())
+        .sum();
+    assert_eq!(listed, 1);
+    assert_eq!(rig.tabs().len(), 0);
+}
+
+#[test]
+fn a_repository_whose_lock_is_held_is_reported_and_left_while_the_other_reopens() {
+    use std::fs::File;
+
+    let mut rig = Rig::new();
+    let a = rig.worktree("a");
+    let held = rig.session(&a, Launch::Ended("hangup"), None);
+    let other = init(&rig.bench.path("other"));
+    let free = rig.session(&other, Launch::Ended("hangup"), None);
+    // Another run holds the first repository's lock.
+    let common = rig.repo.join(".git");
+    let lock = File::create(common.join("tj-recover.lock")).unwrap();
+    lock.lock().unwrap();
+    let parent = rig.bench.root.path().canonicalize().unwrap();
+
+    let output = rig.recover_in(&parent, r#"{"id":7}"#, &[]);
+
+    let printed = reported(&output);
+    assert_eq!(rig.opened(), set(&[&free]), "{printed}");
+    assert!(!rig.opened().contains(held.as_str()), "{printed}");
+    assert!(
+        printed.contains("another `tj recover` is running for this repository"),
+        "{printed}"
+    );
+    assert!(
+        stderr(&output).contains("left to other runs"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn project_and_all_are_not_options() {
+    let rig = Rig::new();
+    for option in ["--project=.", "--all"] {
+        for form in [
+            &["--list"][..],
+            &["--search="][..],
+            &["--open"][..],
+            &[][..],
+        ] {
+            let mut options = vec![option];
+            options.extend(form);
+            let output = rig.recover_with(&options);
+            assert!(!output.status.success(), "{options:?}");
+            let said = stderr(&output);
+            let name = option.split('=').next().unwrap();
+            assert!(
+                said.contains("unexpected argument") && said.contains(name),
+                "{options:?}: {said}"
+            );
+        }
+    }
+}
+
+#[test]
+fn search_finds_the_text_of_a_conversation_and_opens_nothing() {
+    let rig = Rig::new();
+    let folder = rig.worktree("topic");
+    let id = "019a0000-0000-7000-8000-0000000000bb";
+    rig.bench
+        .transcript(id, &folder, "Reconcile the billing ledger");
+    rig.bench.transcript(
+        "019a0000-0000-7000-8000-0000000000bc",
+        &folder,
+        "Something else",
+    );
+
+    let printed =
+        succeeded(&rig.run_in(&rig.repo, r#"{"id":7}"#, &["--search=billing ledger"], &[]));
+
+    assert!(printed.contains(id), "{printed}");
+    assert!(!printed.contains("0000000000bc"), "{printed}");
+    assert!(
+        printed.contains("Reopen one with: tj recover SESSION_ID"),
+        "{printed}"
+    );
+    assert_eq!(rig.tabs().len(), 0);
+}
+
+#[test]
+fn search_finds_text_in_two_projects_from_their_parent_and_only_here_from_one() {
+    let rig = Rig::new();
+    let folder = rig.worktree("topic");
+    let here = "019a0000-0000-7000-8000-0000000000c1";
+    rig.bench
+        .transcript(here, &folder, "Reconcile the billing ledger");
+    let other = init(&rig.bench.path("other"));
+    let there = "019a0000-0000-7000-8000-0000000000c2";
+    rig.bench
+        .transcript(there, &other, "Audit the billing ledger");
+    let parent = rig.bench.root.path().canonicalize().unwrap();
+
+    let both = succeeded(&rig.run_in(&parent, r#"{"id":7}"#, &["--search=billing ledger"], &[]));
+    assert!(both.contains(here) && both.contains(there), "{both}");
+
+    let one = succeeded(&rig.run_in(&rig.repo, r#"{"id":7}"#, &["--search=billing ledger"], &[]));
+    assert!(one.contains(here) && !one.contains(there), "{one}");
+}
+
+#[test]
+fn resume_is_not_an_option_and_a_bare_text_is_no_session_for_the_listener() {
+    let mut rig = Rig::new();
+    let session = recorded(&mut rig, "topic", "hangup", "unfinished");
+    for options in [&["--resume", session.as_str()][..], &[session.as_str()][..]] {
+        let refused = rig.recover_with(options);
+        assert!(!refused.status.success(), "{options:?}");
+        assert!(
+            stderr(&refused).contains("unexpected argument"),
+            "{options:?}: {}",
+            stderr(&refused)
+        );
+    }
+    assert_eq!(rig.tabs().len(), 0);
 }

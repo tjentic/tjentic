@@ -144,7 +144,7 @@ pub trait Conversations {
     fn is_open_outside_tj(&mut self, session: Handle) -> Result<bool, ConversationError>;
 }
 
-/// The repository whose sessions are reopened, as Git sees its worktrees.
+/// A repository's worktrees as Git sees them, or the folders no repository holds.
 pub trait Worktrees {
     /// Whether `folder` belongs to this repository: one that is there, when its Git folder is
     /// this one's, and one that is gone, when Git registered a worktree there or it was in a folder
@@ -163,9 +163,50 @@ pub trait Worktrees {
     /// registration is never changed, and a folder this made and could not finish is removed.
     fn restore(&self, folder: &Path) -> Result<Restoration, RestoreError>;
 
-    /// The checkout of the repository that holds `folder`, even a folder that is gone, or `None`
-    /// when no folder above it is in a repository.
-    fn repository_of(&self, folder: &Path) -> Option<PathBuf>;
+    /// The Git folder every worktree of the repository shares, which tells repositories apart, or
+    /// `None` for the folders no repository holds.
+    fn key(&self) -> Option<PathBuf>;
+
+    /// A checkout of the repository, which names it, or `None` for the folders no repository holds.
+    fn checkout(&self) -> Option<PathBuf>;
+
+    /// Whether a checkout of the repository, whichever worktree Git registers, is `directory` or
+    /// lies below it.
+    fn has_checkout_under(&self, directory: &Path) -> bool;
+}
+
+/// Another `tj recover` holds the repository, or its lock could not be taken.
+#[derive(Debug, Error)]
+pub enum LockError {
+    /// Another run holds it, and wrote its process ID in the lock when it took it.
+    #[error(
+        "another `tj recover`{} is running for this repository",
+        .0.map_or_else(String::new, |pid| format!(" (pid {pid})"))
+    )]
+    Busy(Option<u32>),
+    /// The lock file could not be opened or locked.
+    #[error("cannot lock the repository for `tj recover`")]
+    Io(#[source] Cause),
+}
+
+/// The repositories sessions ran in, which `tj recover` handles one at a time.
+pub trait Repositories {
+    /// What holds a folder: a repository's worktrees, or no repository.
+    type Place: Worktrees;
+    /// A repository's lock, held until it is dropped.
+    type Lock;
+
+    /// The place that holds `folder`, even when it is gone, as far as the layout TJ places
+    /// worktrees in says: the repository of the checkout the folder is in, or no repository.
+    fn holding(&self, folder: &Path) -> Self::Place;
+
+    /// Take the place's lock for one `tj recover` at a time, which two runs would otherwise share
+    /// the folders they write, and the sessions they open. The folders no repository holds share
+    /// one lock.
+    fn lock(&self, place: &Self::Place) -> Result<Self::Lock, LockError>;
+
+    /// Whether `folder` is `directory` or lies below it, as the folders really are.
+    fn is_under(&self, folder: &Path, directory: &Path) -> bool;
 }
 
 /// The terminal window cannot be driven, so no tab is opened.

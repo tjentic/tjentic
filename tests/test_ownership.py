@@ -347,7 +347,7 @@ def test_a_shell_may_not_move_an_item_a_session_owns(
     with pytest.raises(
         TjenticError,
         match=rf"Session {session_handoff.sender} owns {ISSUE_150}.*"
-        rf"tj recover --resume {session_handoff.sender}",
+        rf"tj recover {session_handoff.sender}",
     ):
         session_handoff.run(session_handoff.arguments(spelling), None)
 

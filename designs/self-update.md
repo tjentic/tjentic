@@ -48,11 +48,11 @@ The obvious shortcuts fail:
 | Command | Checks first | Why |
 | --- | --- | --- |
 | `tj claude`, `tj codex` | Yes | Each starts a session |
-| `tj recover --resume` | Yes | It resumes a session |
+| `tj recover` apart from `--list` and `--search` | Yes | It reopens sessions |
 | `tj handoff` with a task, `--retry` or `--to` | Yes | It works out and opens the recipient's launch, so an old build would launch it with old settings |
 | `tj workflow`, apart from `status` | Yes | Each operation but `status` can start Codex for a check or an assignment |
 | `tj plugins update`, apart from `--dry-run` | Yes | It writes the clients' plugin installs, which is what the stale build got wrong on 30 Nov |
-| `tj handoff --accept` or `--cancel`, `tj workflow status`, `tj recover` searches, `tj sessions`, `tj item`, `tj watch`, `tj plugins check`, `--dry-run`, `--help`, `--version` | No | None starts a session or writes plugin settings. Some read history through a short-lived `codex app-server`. `tj watch` runs inside a session, where a build would stall it. |
+| `tj handoff --accept` or `--cancel`, `tj workflow status`, `tj recover --list` and `tj recover --search`, `tj sessions`, `tj item`, `tj watch`, `tj plugins check`, `--dry-run`, `--help`, `--version` | No | None starts a session or writes plugin settings. Some read history through a short-lived `codex app-server`. `tj watch` runs inside a session, where a build would stall it. |
 
 The PR listener's wake-up check, `python -m tjentic.watch.preflight`, isn't gated either: it reads a thread that is already open.
 
@@ -110,7 +110,7 @@ Only the update writes the request. A program file replaced any other way, such 
 | Ancestry, from GitHub's compare API | | It needs a login or a rate-limited API. It adds nothing on `main`, which a ruleset protects from force-pushes, so a different commit is a newer one. |
 | Follow a branch that moves only after a check passes, not `main` | | #61 asks for `main`, and nothing would move that branch except a person |
 
-Given up: agents merge their own pull requests, so a regression that passes CI reaches your next session at once. #42 is one: `main` now refuses `tj recover --resume` for some saved sessions. That is why the first install of a build with this check waits for #42 ([running it](#8-running-it)), and why the rollback is a pinned install.
+Given up: agents merge their own pull requests, so a regression that passes CI reaches your next session at once. #42 is one: `main` now refuses `tj recover SESSION_ID` for some saved sessions. That is why the first install of a build with this check waits for #42 ([running it](#8-running-it)), and why the rollback is a pinned install.
 
 </details>
 
@@ -364,7 +364,7 @@ Without the change, every automated case fails on `main` today: the command star
 | Step | Where | Who |
 | --- | --- | --- |
 | 1. Merge the build's pull request | GitHub | The agent, once the checks pass |
-| 2. Install a build that has the check, once, by hand | Tommy's machine, after [#42](https://github.com/tjentic/tjentic/issues/42) merges | Tommy says when. The installed build has no check, so it can't update itself into one. It waits for #42 because `main` now refuses `tj recover --resume` for some saved sessions. The command is `uv tool upgrade --reinstall-package tjentic tjentic`, with `TMPDIR` and `CARGO_TARGET_DIR` as in [D5](#4-decisions). |
+| 2. Install a build that has the check, once, by hand | Tommy's machine, after [#42](https://github.com/tjentic/tjentic/issues/42) merges | Tommy says when. The installed build has no check, so it can't update itself into one. It waits for #42 because `main` now refuses `tj recover SESSION_ID` for some saved sessions. The command is `uv tool upgrade --reinstall-package tjentic tjentic`, with `TMPDIR` and `CARGO_TARGET_DIR` as in [D5](#4-decisions). |
 | 3. From then on | Every gated command | Nobody: `tj` updates itself |
 
 **Rollback.**

@@ -318,8 +318,11 @@ def new_id(listing: list[dict[str, object]], known: set[str], host: str) -> str:
     return str(fresh[0])
 
 
-def listing(cwd: Path, env: dict[str, str], *args: str) -> list[dict[str, object]]:
-    result = tj(cwd, env, "recover", "--json", *args)
+def listing(
+    cwd: Path, env: dict[str, str], *args: str, search: str = ""
+) -> list[dict[str, object]]:
+    """The conversations under `cwd` and in the repositories it holds checkouts of."""
+    result = tj(cwd, env, "recover", "--json", f"--search={search}", *args)
     if result.returncode:
         raise AssertionError(f"tj recover failed: {result.stderr}")
     return json.loads(result.stdout)
@@ -413,7 +416,7 @@ def verify(
         plugins[host.name] = json.loads(
             publisher_reference(project, env, host.name, "--selected")
         )
-    known = {str(row["id"]) for row in listing(elsewhere, env, "--all")}
+    known = {str(row["id"]) for row in listing(temp, env)}
 
     # Before shutdown: TJ-managed Codex, then native Codex and Claude sessions.
     started: list[pexpect.spawn[str]] = []
@@ -441,7 +444,7 @@ def verify(
     shutdown(started, env)
     print("stopped every TJ, Codex and Claude process")
 
-    everything = listing(elsewhere, env, "--all")
+    everything = listing(temp, env)
     sessions = {
         "managed codex": Session(
             codex,
@@ -479,7 +482,7 @@ def verify(
     )
     for name, session in sessions.items():
         print(f"found {name} {session.id} in {session.directory} from {elsewhere}")
-    found = listing(elsewhere, env, "--all", "billing ledger")
+    found = listing(temp, env, search="billing ledger")
     if [row["id"] for row in found] != [sessions["native claude"].id]:
         raise AssertionError(f"phrase search returned {found}")
     scoped = {str(row["id"]) for row in listing(project, env)}
@@ -491,7 +494,7 @@ def verify(
     # A deleted worktree is reported and nothing starts.
     shutil.rmtree(scratch)
     server.requests.clear()
-    missing = tj(elsewhere, env, "recover", "--resume", gone.id)
+    missing = tj(elsewhere, env, "recover", gone.id)
     if (
         not missing.returncode
         or "Recorded directory is missing" not in missing.stderr
@@ -504,7 +507,7 @@ def verify(
 
     # Submit before the local MCP server has had any extra time to connect.
     early = sessions["native claude"]
-    tab = open_terminal("tj", ["recover", "--resume", early.id], elsewhere, env)
+    tab = open_terminal("tj", ["recover", early.id], elsewhere, env)
     try:
         packet = ask(tab, early.host, server, "Immediate managed turn.", immediate=True)
         if occurrences(packet, IDENTITY[Client.CLAUDE]) != 1:
@@ -515,9 +518,7 @@ def verify(
         leave(tab)
 
     for name, session in sessions.items():
-        terminal = open_terminal(
-            "tj", ["recover", "--resume", session.id], elsewhere, env
-        )
+        terminal = open_terminal("tj", ["recover", session.id], elsewhere, env)
         packet = ask(terminal, session.host, server, f"Resumed {name}.")
         check_resumed(session, packet, rules[session.host.name], env, elsewhere, logs)
         if session.directory == old:
@@ -530,7 +531,7 @@ def verify(
             if absent or not plugins[session.host.name]:
                 raise AssertionError(f"{name} resumed without {absent or 'plugins'}")
             print(f"{name}: all {len(plugins[session.host.name])} plugins' skills sent")
-        duplicate = tj(elsewhere, env, "recover", "--resume", session.id)
+        duplicate = tj(elsewhere, env, "recover", session.id)
         if not duplicate.returncode or "already open" not in duplicate.stderr:
             raise AssertionError(f"duplicate resume of {name}: {duplicate.stderr}")
         print(f"duplicate resume of {name} refused: {duplicate.stderr.strip()}")
@@ -539,8 +540,7 @@ def verify(
     # Two resumes at once: exactly one opens the session.
     target = sessions["native codex"]
     racers = [
-        open_terminal("tj", ["recover", "--resume", target.id], elsewhere, env)
-        for _ in range(2)
+        open_terminal("tj", ["recover", target.id], elsewhere, env) for _ in range(2)
     ]
     outcomes = [
         r.expect([re.escape(target.host.prompt_marker), pexpect.EOF], timeout=90)
@@ -562,18 +562,14 @@ def verify(
     # Both closing a managed tab and exiting it normally release the native writer.
     managed_session = sessions["managed codex"]
     with in_kitty(env, temp / "kitty") as kitty:
-        tab = open_terminal(
-            "tj", ["recover", "--resume", managed_session.id], elsewhere, kitty
-        )
+        tab = open_terminal("tj", ["recover", managed_session.id], elsewhere, kitty)
         ask(tab, codex, server, "Orders: before closing the tab.")
         hang_up(tab)
     closed = ending(elsewhere, env, f"codex:{managed_session.id}")
     if closed != "tab-closed":
         raise AssertionError(f"closing the tab recorded {closed}")
     print("closing the tab recorded tab-closed")
-    again = open_terminal(
-        "tj", ["recover", "--resume", managed_session.id], elsewhere, env
-    )
+    again = open_terminal("tj", ["recover", managed_session.id], elsewhere, env)
     packet = ask(again, codex, server, "Orders: after closing the managed tab.")
     check_resumed(managed_session, packet, rules[codex.name], env, elsewhere, logs)
     # A plain TUI can paint an input prompt before it discovers another owner.
@@ -587,9 +583,7 @@ def verify(
     again.close()
     if again.exitstatus != 0:
         raise AssertionError("managed Codex did not exit normally")
-    after_exit = open_terminal(
-        "tj", ["recover", "--resume", managed_session.id], elsewhere, env
-    )
+    after_exit = open_terminal("tj", ["recover", managed_session.id], elsewhere, env)
     packet = ask(after_exit, codex, server, "Orders: after ordinary managed exit.")
     check_resumed(managed_session, packet, rules[codex.name], env, elsewhere, logs)
     leave(after_exit)
@@ -601,7 +595,7 @@ def verify(
             "codex", ["resume", selector], managed_session.directory, env
         )
         ask(beside, codex, server, f"Plain Codex holding the session via {selector}.")
-        joined = tj(elsewhere, env, "recover", "--resume", managed_session.id)
+        joined = tj(elsewhere, env, "recover", managed_session.id)
         expected = (
             "already open in process"
             if selector == managed_session.id
@@ -612,7 +606,7 @@ def verify(
         leave(beside)
 
     # Plain Codex can leave the writer in this disposable profile's shared daemon.
-    retained = tj(elsewhere, env, "recover", "--resume", managed_session.id)
+    retained = tj(elsewhere, env, "recover", managed_session.id)
     if not retained.returncode or "Codex already has session" not in retained.stderr:
         raise AssertionError(
             f"expected the native daemon to retain its writer: {retained}"
@@ -622,27 +616,25 @@ def verify(
         raise AssertionError(
             f"native daemon did not confirm stopping: {stopped.stdout}"
         )
-    again = open_terminal(
-        "tj", ["recover", "--resume", managed_session.id], elsewhere, env
-    )
+    again = open_terminal("tj", ["recover", managed_session.id], elsewhere, env)
     packet = ask(again, codex, server, "Orders: after the native writer was released.")
     check_resumed(managed_session, packet, rules[codex.name], env, elsewhere, logs)
     leave(again)
     print("held native writers refused; released thread recovered with its original ID")
 
     # A native Codex session still held by Codex after an ordinary exit is refused.
-    before = {str(row["id"]) for row in listing(elsewhere, env, "--all")}
+    before = {str(row["id"]) for row in listing(temp, env)}
     idle = open_terminal("tj", ["codex"], inventory, env)
     idle.expect_exact(codex.prompt_marker, timeout=90)
     loaded = open_terminal("codex", [], inventory, env)
     ask(loaded, codex, server, "Inventory: a session Codex keeps loaded.")
     leave(loaded)
-    held = new_id(listing(elsewhere, env, "--all"), before, "codex")
+    held = new_id(listing(temp, env), before, "codex")
     leave(idle)
     native = tj(elsewhere, env, "sessions", "show", f"codex:{held}")
     if not native.returncode or "is not registered" not in native.stderr:
         raise AssertionError(f"idle TJ terminal claimed a plain Codex thread: {native}")
-    refusal = tj(elsewhere, env, "recover", "--resume", held)
+    refusal = tj(elsewhere, env, "recover", held)
     if not refusal.returncode or "Codex already has session" not in refusal.stderr:
         raise AssertionError(f"resume of a session Codex still holds: {refusal.stderr}")
     print(
@@ -652,7 +644,7 @@ def verify(
     fresh = open_terminal("tj", ["codex"], inventory, env)
     ask(fresh, codex, server, "Inventory: this terminal owns its new session.")
     leave(fresh)
-    owned = new_id(listing(elsewhere, env, "--all"), before | {held}, "codex")
+    owned = new_id(listing(temp, env), before | {held}, "codex")
     owned_ending = ending(elsewhere, env, f"codex:{owned}")
     if owned_ending != "quit":
         raise AssertionError(f"TJ's own Codex thread ended {owned_ending}, not quit")
@@ -664,7 +656,7 @@ def verify(
         "claude", ["--resume", claude_session.id], claude_session.directory, env
     )
     outside.expect_exact(claude.prompt_marker, timeout=90)
-    refused = tj(elsewhere, env, "recover", "--resume", claude_session.id)
+    refused = tj(elsewhere, env, "recover", claude_session.id)
     if not refused.returncode or "already open in process" not in refused.stderr:
         raise AssertionError(f"resume beside a native Claude: {refused.stderr}")
     print(f"native Claude open outside TJ refused: {refused.stderr.strip()}")
@@ -697,9 +689,7 @@ def verify(
             if session.host is claude
             else Path(env["CODEX_HOME"]) / "config.toml"
         )
-        terminal = open_terminal(
-            "tj", ["recover", "--resume", session.id], elsewhere, env
-        )
+        terminal = open_terminal("tj", ["recover", session.id], elsewhere, env)
         asked = await_prompt_or_trust(terminal, session.host, record)
         ask(terminal, session.host, server, f"Trusted {name} again.", ready=True)
         leave(terminal)

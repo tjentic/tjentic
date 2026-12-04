@@ -577,7 +577,7 @@ impl Launch {
         !self.never_started()
     }
 
-    /// Whether the launch ended before its client started, as `tj recover --resume` ends one
+    /// Whether the launch ended before its client started, as `tj recover <session id>` ends one
     /// that fails to start.
     pub fn never_started(&self) -> bool {
         matches!(
@@ -704,29 +704,13 @@ impl Work {
     }
 
     /// The name the store records it by.
-    pub(crate) fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Unknown => "unknown",
             Self::Untracked => "untracked",
             Self::Unfinished => "unfinished",
             Self::Finished => "finished",
         }
-    }
-}
-
-/// Which sessions a form of `tj recover` reopens.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Recovery {
-    /// Every session whose tab stopped while open, except one with finished or unknown work.
-    Open,
-}
-
-impl Recovery {
-    /// Whether this form can reopen `session` at all, by what doesn't depend on its launches: a
-    /// top-level session whose work is neither finished nor unknown.
-    pub fn admits(self, session: &Session) -> bool {
-        let Self::Open = self;
-        session.parent.is_none() && matches!(session.work, Work::Untracked | Work::Unfinished)
     }
 }
 
@@ -1084,6 +1068,7 @@ mod tests {
     use chrono::TimeZone;
     use ending::Closer;
     use newtype_uuid::GenericUuid;
+    use service::Form;
     use std::collections::HashMap;
 
     fn at(second: u32) -> DateTime<Utc> {
@@ -1191,7 +1176,7 @@ mod tests {
             links: Vec::new(),
         };
         let admitted =
-            |work, parent| Recovery::Open.admits(&Session::restore(saved(work, parent)).unwrap());
+            |work, parent| Form::Open.admits(&Session::restore(saved(work, parent)).unwrap());
         assert!(admitted(Work::Untracked, None));
         assert!(admitted(Work::Unfinished, None));
         assert!(!admitted(Work::Finished, None));

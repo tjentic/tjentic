@@ -415,7 +415,7 @@ fn ending_a_terminal_keeps_the_session_resumable_and_listed() {
     stdout(&bench.open(ONE, "claude", wrapper, CLAUDE));
     let ended = bench.ok(&["sessions", "end", "--launch-id", ONE, "--reason", "quit"]);
     assert_eq!(ended["session"]["state"], "ended");
-    let mut list = vec!["recover", "--all", "--json"];
+    let mut list = vec!["recover", "--json", "--search="];
     let profiles = bench.profiles();
     list.extend(profiles.iter().map(String::as_str));
     let rows = bench.ok(&list);
@@ -433,7 +433,7 @@ fn a_terminal_stopped_by_shutdown_is_listed_as_interrupted() {
     let wrapper = bench.process();
     stdout(&bench.open(ONE, "claude", wrapper, CLAUDE));
     bench.stop(wrapper);
-    let mut list = vec!["recover", "--all", "--json"];
+    let mut list = vec!["recover", "--json", "--search="];
     let profiles = bench.profiles();
     list.extend(profiles.iter().map(String::as_str));
     assert_eq!(bench.ok(&list)[0]["interrupted"], true);
@@ -589,7 +589,7 @@ fn recovery_lists_both_hosts_across_directories_and_resolves_exact_ids() {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         stdout(&bench.run(cwd, &args))
     };
-    let everything = run(&elsewhere, with(&["--all"]));
+    let everything = run(bench.root.path(), with(&["--search="]));
     let ids: Vec<&str> = everything
         .as_array()
         .unwrap()
@@ -600,7 +600,7 @@ fn recovery_lists_both_hosts_across_directories_and_resolves_exact_ids() {
     assert_eq!(ids[0], CODEX);
     assert_eq!(ids[3], second_id);
     assert_eq!(everything[3]["directory_exists"], false);
-    let scoped = run(&repo, with(&[]));
+    let scoped = run(&repo, with(&["--search="]));
     let mut scoped: Vec<&str> = scoped
         .as_array()
         .unwrap()
@@ -611,7 +611,7 @@ fn recovery_lists_both_hosts_across_directories_and_resolves_exact_ids() {
     let mut expected = [CLAUDE, CODEX];
     expected.sort_unstable();
     assert_eq!(scoped, expected);
-    let found = run(&elsewhere, with(&["--all", "widget regression"]));
+    let found = run(bench.root.path(), with(&["--search=widget regression"]));
     assert_eq!(found[0]["id"], CLAUDE);
     assert_eq!(found[0]["provider"], "claude");
     let mut resolve = vec!["recover", "--resolve", CODEX];
@@ -627,9 +627,7 @@ fn recovery_lists_both_hosts_across_directories_and_resolves_exact_ids() {
         "019a0000-0000-7000-8000-0000000000ff",
     ];
     unknown.extend(profiles.iter().map(String::as_str));
-    assert!(
-        stderr(&bench.run(&elsewhere, &unknown)).contains("No saved Claude or Codex conversation")
-    );
+    assert!(stderr(&bench.run(&elsewhere, &unknown)).contains("no session has the ID or the name"));
 }
 
 #[test]
@@ -764,8 +762,8 @@ fn recovery_lists_claude_when_codex_history_is_unavailable() {
         bench.root.path(),
         &[
             "recover",
-            "--all",
             "--json",
+            "--search=",
             "--claude-profile",
             claude_profile.to_str().unwrap(),
             "--codex",

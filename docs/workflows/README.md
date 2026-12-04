@@ -111,7 +111,7 @@ and effort, so it takes a lane too. TJ refuses `--to` the thread that already
 owns the item.
 From a plain shell, supply `--host claude` or `--host codex` when starting a handoff.
 A shell can't move an item that a session owns. TJ's refusal names the owning
-session and the `tj recover --resume SESSION_ID` that reopens it. For a shell
+session and the `tj recover SESSION_ID` that reopens it. For a shell
 only the ITEM argument counts, in the same spellings. A task's text may mention
 an owned item, so `tj handoff "Review the PR for #150"` runs from a shell. See the recipient and
 lane with `tj workflow status ITEM` in the item's worktree. If the recipient

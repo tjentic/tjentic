@@ -6,8 +6,8 @@ use std::{
 };
 
 use tj_listener::{
-    domain::session::ports::{Folder, Restoration, RestoreError, Worktrees},
-    worktree::repository::Repository,
+    domain::session::ports::{Folder, Repositories, Restoration, RestoreError, Worktrees},
+    worktree::repository::{Places, Repository},
 };
 
 /// Whether two paths name one place, though the folder of either may be gone.
@@ -286,7 +286,8 @@ fn a_registered_folder_whose_index_is_mid_merge_is_refused_with_nothing_removed(
 }
 
 #[test]
-fn another_repository_is_named_by_its_first_checkout_that_is_not_bare() {
+fn a_folder_is_held_by_the_repository_whose_git_folder_it_shares_named_by_a_checkout_that_is_not_bare()
+ {
     let tmp = tempfile::tempdir().unwrap();
     let primary = repository(tmp.path());
     // A bare repository holds no checkout, so its first worktree stands in.
@@ -307,9 +308,25 @@ fn another_repository_is_named_by_its_first_checkout_that_is_not_bare() {
         &["worktree", "add", "-q", linked.to_str().unwrap(), "HEAD"],
     );
     let repository = Repository::discover(&primary).unwrap();
-    assert_eq!(repository.repository_of(&linked), Some(plain(&linked)));
-    // A folder of the repository itself is not another repository.
-    assert_eq!(repository.repository_of(&primary), None);
+    let held = Places::new(tmp.path()).holding(&linked);
+    assert_eq!(held.checkout(), Some(plain(&linked)));
+    // A folder of the repository itself is another repository than the bare clone.
+    assert_ne!(Places::new(tmp.path()).holding(&primary).key(), held.key());
+    assert_eq!(
+        Places::new(tmp.path()).holding(&primary).key(),
+        repository.key()
+    );
+    // A checkout in the folder, or below it, is one the folder covers; one outside it is not.
+    assert!(held.has_checkout_under(tmp.path()));
+    assert!(!held.has_checkout_under(&primary));
+    // A folder no repository holds is held by none, and a deleted worktree in the layout is
+    // held by the repository whose checkout it was beside.
+    assert_eq!(Places::new(tmp.path()).holding(tmp.path()).key(), None);
+    let deleted = primary.join(".worktrees/deleted");
+    assert_eq!(
+        Places::new(tmp.path()).holding(&deleted).key(),
+        repository.key()
+    );
 }
 
 #[test]

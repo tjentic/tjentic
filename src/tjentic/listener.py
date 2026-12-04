@@ -24,7 +24,7 @@ def listener_path() -> Path:
 
 
 def launcher_path() -> Path:
-    """The installed `tj`, which each tab that `tj recover --open` opens runs."""
+    """The installed `tj`, which each tab that `tj recover` opens runs."""
     name = "tj.exe" if os.name == "nt" else "tj"
     return Path(sysconfig.get_path("scripts")) / name
 

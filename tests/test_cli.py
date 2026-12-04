@@ -114,6 +114,7 @@ def test_search_across_linked_worktrees_paginates_native_results(
             "query": "assistant phrase",
             "pages": [[thread(FIRST, tmp_path)], [thread(SECOND, linked)]],
         },
+        "--search",
         "assistant phrase",
         "--json",
         "--limit",
@@ -140,11 +141,11 @@ def test_search_across_linked_worktrees_paginates_native_results(
     ]
 
 
-def test_default_listing_never_resumes_and_cleans_terminal_text(tmp_path: Path) -> None:
+def test_search_never_resumes_and_cleans_terminal_text(tmp_path: Path) -> None:
     scenario = tmp_path / "lines.json"
     record = thread(FIRST, tmp_path / "old-worktree")
     record["name"] = "Review\x1b[31m\nwidgets"
-    result = run_recovery(tmp_path, scenario, {"pages": [[record]]}, "--all")
+    result = run_recovery(tmp_path, scenario, {"pages": [[record]]}, "--search", "")
     assert result.returncode == 0, result.stderr
     assert FIRST in result.stdout and "[directory missing]" in result.stdout
     assert "\x1b" not in result.stdout
@@ -173,7 +174,6 @@ def test_recover_resumes_through_the_managed_terminal_in_the_recorded_directory(
         elsewhere,
         scenario,
         {"pages": [[thread(session_id, recorded)]], "exit_code": 23},
-        "--resume",
         session_id,
     )
     assert result.returncode == 23, result.stderr
@@ -308,7 +308,9 @@ def test_codex_session_still_held_elsewhere_stays_refused_on_retry(
         "resume_error": loaded,
     }
     for _ in range(2):
-        result = run_recovery(tmp_path, scenario, config, "--resume", session_id)
+        result = run_recovery(
+            tmp_path, scenario, config, session_id, "--pause-on-error"
+        )
         assert result.returncode == 1
         assert "Codex already has session" in result.stderr
         assert "codex app-server daemon stop" in result.stderr
@@ -330,8 +332,8 @@ def test_previously_managed_codex_requires_the_native_writer_to_be_released(
         tmp_path,
         scenario,
         {"pages": [[thread(session_id, recorded)]]},
-        "--resume",
         session_id,
+        "--pause-on-error",
     )
     assert first.returncode == 0, first.stderr
     later = thread(session_id, recorded)
@@ -342,15 +344,15 @@ def test_previously_managed_codex_requires_the_native_writer_to_be_released(
         tmp_path,
         scenario,
         {"pages": [[later]], "resume_error": loaded},
-        "--resume",
         session_id,
+        "--pause-on-error",
     )
     assert second.returncode == 1, second.stderr
     assert "Codex already has session" in second.stderr
     assert len([row for row in messages(scenario) if "argv" in row]) == 1
     # Once the native writer is released, this same UUID can resume normally.
     released = run_recovery(
-        tmp_path, scenario, {"pages": [[later]]}, "--resume", session_id
+        tmp_path, scenario, {"pages": [[later]]}, session_id, "--pause-on-error"
     )
     assert released.returncode == 0, released.stderr
 
@@ -377,7 +379,7 @@ def test_every_codex_process_loads_the_current_selection_in_a_stale_branch(
     monkeypatch.chdir(tmp_path if resume else stale_branch)
     assert (
         main(
-            [command, *(["--resume", session_id] if resume else [])],
+            _launch(command, session_id, resume),
             codex_command=[sys.executable, str(FAKE), str(scenario)],
         )
         == 0
@@ -422,7 +424,7 @@ def test_native_launch_checks_its_checkout_before_acquiring_a_writer(
     monkeypatch.chdir(tmp_path if resume else recorded)
     assert (
         main(
-            [command, *(["--resume", session_id] if resume else [])],
+            _launch(command, session_id, resume),
             codex_command=[sys.executable, str(FAKE), str(scenario)],
         )
         == 1
@@ -450,10 +452,19 @@ def test_failed_recovery_never_launches_a_session(tmp_path: Path, case: str) -> 
     else:
         config = {"pages": [[]]}
     scenario = tmp_path / "failed.json"
-    result = run_recovery(tmp_path, scenario, config, "--resume", FIRST)
+    result = run_recovery(tmp_path, scenario, config, FIRST, "--pause-on-error")
     assert result.returncode == 1
     assert result.stderr.startswith("tj: ")
     assert "argv" not in messages(scenario)[-1]
+
+
+def _launch(command: str, session_id: str, resume: bool) -> list[str]:
+    """The arguments that start `command`, resuming `session_id` in this terminal."""
+    if not resume:
+        return [command]
+    if command == "recover":
+        return [command, session_id]
+    return [command, "--resume", session_id]
 
 
 def fake_listener(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -471,32 +482,77 @@ def fake_listener(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @posix
 @pytest.mark.allow_hosts(["127.0.0.1"])
-def test_recover_open_hands_over_to_the_listener(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("options", "tail"),
+    [
+        (["--open"], ["--launcher", str(launcher_path()), "--open"]),
+        ([], ["--launcher", str(launcher_path())]),
+    ],
+    ids=["open", "unfinished"],
+)
+def test_reopening_forms_hand_over_to_the_listener_with_the_installed_launcher(
+    options: list[str],
+    tail: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     arguments = fake_listener(tmp_path, monkeypatch)
     status = main(
-        ["recover", "--open"], codex_command=[sys.executable, str(FAKE), "unused"]
+        ["recover", *options], codex_command=[sys.executable, str(FAKE), "unused"]
     )
     # The listener's exit status is the command's.
     assert status == 3
     handed = arguments.read_text(encoding="utf-8").splitlines()
     assert handed[2] == "recover"
-    assert handed[-3:] == ["--open", "--launcher", str(launcher_path())]
+    assert handed[-len(tail) :] == tail
     assert "--limit" not in handed
-    assert "--resume" not in handed
     assert "--list" not in handed
+    assert "--resume" not in handed
+
+
+@posix
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.parametrize("session", [FIRST, "Fix the widget"], ids=["by id", "by name"])
+def test_a_session_is_resolved_by_the_listener_before_it_is_resumed(
+    session: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    arguments = fake_listener(tmp_path, monkeypatch)
+    status = main(
+        ["recover", session], codex_command=[sys.executable, str(FAKE), "unused"]
+    )
+    # The listener found no such session, so nothing was resumed or opened.
+    assert status == 1
+    handed = arguments.read_text(encoding="utf-8").splitlines()
+    assert handed[2] == "recover"
+    assert handed[-2:] == ["--resolve", session]
+    assert "--launcher" not in handed
+    assert "--open" not in handed
 
 
 @posix
 @pytest.mark.allow_hosts(["127.0.0.1"])
 @pytest.mark.parametrize(
-    "options",
-    [[], ["--list"], ["--limit", "5"], ["--all"], ["--json"], ["--list", "phrase"]],
+    ("options", "expected"),
+    [
+        (["--list"], ["--limit", "20", "--list"]),
+        (
+            ["--list", "--limit", "5", "--json"],
+            ["--limit", "5", "--json", "--list"],
+        ),
+        (["--search", "phrase"], ["--limit", "20", "--search=phrase"]),
+        (["--search=-dash"], ["--limit", "20", "--search=-dash"]),
+        (
+            ["--search", "phrase", "--json"],
+            ["--limit", "20", "--json", "--search=phrase"],
+        ),
+    ],
     ids=" ".join,
 )
-def test_listing_options_hand_over_a_listing_and_never_a_reopening(
-    options: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_listing_and_searching_hand_over_a_listing_and_never_a_reopening(
+    options: list[str],
+    expected: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     arguments = fake_listener(tmp_path, monkeypatch)
     status = main(
@@ -506,53 +562,55 @@ def test_listing_options_hand_over_a_listing_and_never_a_reopening(
     handed = arguments.read_text(encoding="utf-8").splitlines()
     assert "--open" not in handed
     assert "--launcher" not in handed
-    assert ("--list" in handed) == ("--list" in options)
+    assert handed[-len(expected) :] == expected
 
 
 @pytest.mark.parametrize(
     "options",
     [
-        ["--open", "--all"],
+        ["--resume", FIRST],
+        ["--resume", FIRST, "--pause-on-error"],
+        ["--all"],
+        ["--project", "."],
+        ["--list", "--all"],
+        ["--search", "phrase", "--project", "."],
+        ["--json"],
+        ["--limit", "5"],
         ["--open", "--json"],
         ["--open", "--limit", "5"],
-        ["--open", "assistant phrase"],
-        ["--open", "--resume", FIRST],
+        ["--open", "--search", "assistant phrase"],
+        ["--open", FIRST],
         ["--open", "--list"],
-        ["--resume", FIRST, "--list"],
+        [FIRST, "--list"],
+        [FIRST, "--search", "assistant phrase"],
+        ["--list", "--search", "assistant phrase"],
+        ["--search"],
+        ["--list", "--limit", "0"],
         ["--pause-on-error"],
-        ["assistant phrase", "--pause-on-error"],
+        [FIRST, "--pause-on-error", "--list"],
     ],
     ids=" ".join,
 )
-def test_recover_open_and_pause_on_error_refuse_what_they_cannot_combine_with(
-    options: list[str],
-) -> None:
+def test_recover_accepts_exactly_its_forms(options: list[str]) -> None:
     with pytest.raises(SystemExit, match="2"):
         main(["recover", *options])
 
 
 @posix
 @pytest.mark.allow_hosts(["127.0.0.1"])
-@pytest.mark.parametrize(
-    ("options", "asks"),
-    [(["--pause-on-error"], True), ([], False)],
-    ids=["tab", "typed"],
-)
-def test_failed_start_in_a_tj_tab_waits_for_a_key(
-    options: list[str], asks: bool, tmp_path: Path
-) -> None:
+def test_failed_start_in_a_tj_tab_waits_for_a_key(tmp_path: Path) -> None:
     scenario = tmp_path / "unknown.json"
     scenario.write_text(json.dumps({"pages": [[]]}), encoding="utf-8")
-    # The public command, resuming a session the host does not know.
+    # The command a tab runs, resuming a session the host does not know.
     code = (
         "import sys; from tjentic.cli import main; "
-        f"sys.exit(main(['recover', '--resume', {FIRST!r}, *{options!r}], "
+        f"sys.exit(main(['recover', {FIRST!r}, '--pause-on-error'], "
         f"codex_command=[{sys.executable!r}, {str(FAKE)!r}, {str(scenario)!r}]))"
     )
     status, written, asked = in_a_tab(code, b"x", tmp_path)
     assert status == 1
     assert written.startswith("tj: ")
-    assert asked is asks
+    assert asked
 
 
 @posix
@@ -581,7 +639,7 @@ def test_a_tj_tab_waits_for_a_key_when_its_start_fails_however_it_fails(
         "from pathlib import Path\n"
         "import tjentic.cli as cli\n"
         f"{setup}"
-        f"sys.exit(cli.main(['recover', '--resume', {FIRST!r}, '--pause-on-error']))"
+        f"sys.exit(cli.main(['recover', {FIRST!r}, '--pause-on-error']))"
     )
     status, written, asked = in_a_tab(code, b"x", tmp_path)
     assert status == 1
@@ -608,11 +666,6 @@ def test_tj_forgets_an_inherited_git_location(
     # A command or client that tj starts inherits its environment.
     probe = "import os, sys; sys.exit(sys.argv[1] in os.environ)"
     subprocess.run([sys.executable, "-c", probe, variable], check=True)
-
-
-def test_invalid_uuid_is_refused_before_contacting_codex() -> None:
-    with pytest.raises(SystemExit, match="2"):
-        main(["recover", "--resume", "--last"])
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
@@ -876,7 +929,10 @@ LANE = ["--lane", "L4", "--reason", "Specific scope."]
 CHECKING = [
     ["claude"],
     ["codex"],
-    ["recover", "--resume", FIRST],
+    ["recover", FIRST],
+    ["recover", FIRST, "--pause-on-error"],
+    ["recover", "Fix the widget"],
+    ["recover"],
     ["recover", "--open"],
     ["handoff", "inspect", "--title", "Inspect", *LANE],
     ["handoff", "--retry", FIRST],
@@ -903,7 +959,8 @@ UNCHECKED = [
     ["handoff", "--accept", FIRST],
     ["handoff", "--cancel", FIRST],
     ["workflow", "status", "widget"],
-    ["recover", "assistant phrase"],
+    ["recover", "--search", "assistant phrase"],
+    ["recover", "--list"],
     ["sessions", "list"],
     ["item", "allow", "https://boards.example/tfs/Contoso/"],
     ["watch"],

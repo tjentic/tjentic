@@ -59,35 +59,46 @@ def recover(
     state: Path,
     environment: Mapping[str, str],
 ) -> int:
-    """Search conversations, reopen those that stopped open, or resume one exactly."""
+    """Reopen sessions in new tabs, list unfinished work, search conversations, or
+    resume one session in this terminal, as a tab TJ opened does."""
     codex = _codex_command(codex_command)
     native = [str(listener_path()), "--state", str(state), "recover"]
     native.extend(profiles(environment, codex))
-    if args.open:
-        native.extend(["--open", "--launcher", str(launcher_path())])
-        # Ctrl-C reaches the listener through the terminal, which prints what it did and
-        # exits 130; the other stops are handed on. Where the terminal doesn't reach the
-        # listener, as on Windows, Ctrl-C is handed on too.
-        windows = sys.platform == "win32"
-        return run_forwarding(
-            native,
-            Path.cwd(),
-            environment,
-            forwarded=[*STOPS, *([INTERRUPT] if windows else [])],
-            ignored=[] if windows else [INTERRUPT],
-        )
-    if args.list:
-        native.append("--list")
-    if args.resume is None:
+    if args.session is not None:
+        return _resume_here(args.session, codex, native, state, environment)
+    if args.list or args.search is not None:
         native.extend(["--limit", str(args.limit or 20)])
-        native.extend(
-            flag for flag, on in (("--all", args.all), ("--json", args.json)) if on
-        )
-        if args.query is not None:
-            native.extend(["--", args.query])
+        if args.json:
+            native.append("--json")
+        native.append("--list" if args.list else f"--search={args.search}")
         return subprocess.run(native, env=environment, check=False).returncode
+    native.extend(["--launcher", str(launcher_path())])
+    if args.open:
+        native.append("--open")
+    # Ctrl-C reaches the listener through the terminal, which prints what it did and
+    # exits 130; the other stops are handed on. Where the terminal doesn't reach the
+    # listener, as on Windows, Ctrl-C is handed on too.
+    windows = sys.platform == "win32"
+    return run_forwarding(
+        native,
+        Path.cwd(),
+        environment,
+        forwarded=[*STOPS, *([INTERRUPT] if windows else [])],
+        ignored=[] if windows else [INTERRUPT],
+    )
+
+
+def _resume_here(
+    session: str,
+    codex: Sequence[str] | None,
+    native: list[str],
+    state: Path,
+    environment: Mapping[str, str],
+) -> int:
+    """Resume the session `session` names, an ID or else a name, in this terminal, in
+    the directory its host recorded."""
     found = subprocess.run(
-        [*native, "--resolve", str(args.resume)],
+        [*native, "--resolve", session],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -96,7 +107,8 @@ def recover(
     )
     if found.returncode:
         raise TjenticError(found.stderr.strip() or "Could not find the session.")
-    host = Host(json.loads(found.stdout)["provider"])
+    resolved = json.loads(found.stdout)
+    host = Host(resolved["provider"])
     watch = Watch(
         host,
         state,
@@ -106,7 +118,7 @@ def recover(
     )
     watch.call("ensure")
     command = (codex if host is Host.CODEX else None) or host.command()
-    return NATIVE[host].launch(command, args.resume, environment, watch=watch)
+    return NATIVE[host].launch(command, UUID(resolved["id"]), environment, watch=watch)
 
 
 def _held(run: Callable[[], int]) -> int:
@@ -187,7 +199,7 @@ def _checks_first(args: argparse.Namespace) -> bool:
         case "claude" | "codex":
             return True
         case "recover":
-            return args.resume is not None or args.open
+            return not (args.list or args.search is not None)
         case "handoff":
             return (
                 args.item is not None or args.retry is not None or args.to is not None
@@ -219,31 +231,36 @@ def main(
     review.add_command(commands)
     recovery = commands.add_parser(
         "recover",
-        help="find a saved Claude or Codex conversation or resume its exact session",
+        help="reopen sessions in new tabs, list unfinished work or search "
+        "conversations",
     )
-    recovery.add_argument("query", nargs="?", help="text from the conversation")
-    recovery.add_argument("--all", action="store_true", help="search across projects")
+    recovery.add_argument(
+        "session",
+        nargs="?",
+        metavar="SESSION",
+        help="resume this session in this terminal: its ID, or else its name. "
+        "With nothing given, every session with unfinished work in this folder "
+        "and below is reopened, each in a new tab",
+    )
     recovery.add_argument("--limit", type=int, help="maximum results (default 20)")
     recovery.add_argument(
-        "--json", action="store_true", help="print structured search results"
+        "--json", action="store_true", help="print structured results"
     )
     recovery.add_argument(
-        "--resume",
-        type=UUID,
-        metavar="SESSION_ID",
-        help="resume in the recorded directory",
+        "--search",
+        metavar="TEXT",
+        help="search the text of saved conversations in this folder and below",
     )
     recovery.add_argument(
         "--list",
         action="store_true",
-        help="list this project's conversations, which is also what plain "
-        "`tj recover` does",
+        help="list the unfinished work in this folder and below, and reopen nothing",
     )
     recovery.add_argument(
         "--open",
         action="store_true",
-        help="reopen this repository's sessions whose tab stopped while open, as at "
-        "a shutdown or a crash, each in a tab of the current Kitty window",
+        help="reopen the sessions in this folder and below whose tab stopped while "
+        "open, as at a shutdown or a crash, each in a tab of the current Kitty window",
     )
     # TJ puts this on each tab's command, so a failed start stays on screen.
     recovery.add_argument(
@@ -386,30 +403,26 @@ def main(
     if args.command == "recover":
         if args.limit is not None and args.limit < 1:
             recovery.error("--limit must be positive")
-        if args.resume and (
-            args.query is not None
-            or args.all
-            or args.json
-            or args.limit is not None
-            or args.list
+        if (args.json or args.limit is not None) and not (
+            args.list or args.search is not None
         ):
             recovery.error(
-                "--resume takes an exact session ID and cannot be combined with search"
+                "--json and --limit shape a list: use them with --list or --search"
             )
-        if args.open and (
-            args.query is not None
-            or args.all
-            or args.json
-            or args.limit is not None
-            or args.resume
-            or args.list
+        if (
+            sum(
+                (
+                    args.session is not None,
+                    args.open,
+                    args.list,
+                    args.search is not None,
+                )
+            )
+            > 1
         ):
-            recovery.error(
-                "--open reopens sessions and cannot be combined with listing, "
-                "search or --resume"
-            )
-        if args.pause_on_error and not args.resume:
-            recovery.error("--pause-on-error needs --resume")
+            recovery.error("give one of SESSION, --open, --list and --search")
+        if args.pause_on_error and args.session is None:
+            recovery.error("--pause-on-error goes with a session")
     try:
         config = folders.config(os.environ)
         workflow_state = _product_file(

@@ -34,8 +34,8 @@ flowchart TB
     Watcher -->|9 notices| Client
     Client -->|10 installs the pinned plugins,<br>when tj plugins update asks| Market
     Listener -->|11 runs a review's two<br>headless passes| Client
-    Listener -->|12 tj recover --open opens<br>a tab for each session| Kitty
-    Kitty -->|13 each tab runs<br>tj recover --resume| Tj
+    Listener -->|12 tj recover opens<br>a tab for each session| Kitty
+    Kitty -->|13 each tab runs<br>tj recover ID --pause-on-error| Tj
 
     classDef inside fill:#1F6FEB,stroke:#0B3D91,color:#FFFFFF
     classDef outside fill:#F2CC60,stroke:#9A6700,color:#1F2328
@@ -47,15 +47,15 @@ flowchart TB
 | 2 | `tj claude` starts Claude Code's own screen with `--mcp-config` for TJ's tool server, `--plugin-dir` for TJ's monitor plugin, `--disallowedTools=SendFeedback`, `--disallowedTools=Bash(gh api *statuses*)` and an appended system prompt. `tj codex` starts Codex's terminal with TJ's tool server as an MCP server. For a new session it first reads Codex's configuration through `codex app-server` and adds TJ's text to the developer instructions; for a resumed one it adds the text to the thread through `codex app-server`. `tj handoff` and `tj workflow` drive `codex app-server` over standard input and output to start and message threads. |
 | 3 | The client calls `create_item` and `watch_pull_request` on the tool server, which runs as `python -m tjentic.watch.tools`. |
 | 4 | The tool server runs `tj-listener items` to create an item and `tj-listener register` to record a wait on a linked pull request. |
-| 5 | `tj` runs `tj-listener` subcommands: `sessions` to record a launch and lease its native session, `recover` to find saved conversations or, with `--open`, to reopen sessions, `worktree` for a worktree's identity, `review` to review a pull request, and `ensure`, which starts the background watcher while any wait is outstanding. |
+| 5 | `tj` runs `tj-listener` subcommands: `sessions` to record a launch and lease its native session, `recover` to search saved conversations (`--search`), list unfinished work (`--list`) or reopen sessions in tabs (nothing at all, or `--open`), or to name the session an ID or title means, which `tj` then resumes in its own terminal, `worktree` for a worktree's identity, `review` to review a pull request, and `ensure`, which starts the background watcher while any wait is outstanding. |
 | 6 | Both programs use one SQLite database, as [where state lives](#where-state-lives) says. |
 | 7 | GitHub issues are created through the developer's own `gh`, and Azure Boards work items through its REST API. `tj-listener review` reads the pull request and posts its comment and `review` status through the same `gh`, files each finding outside the change that doesn't block as an item the same way `tj item create` does, as far as it can, and fetches its base and head with `git` over HTTPS. |
 | 8 | The watcher reads each waited issue's closing pull requests through `gh`, at once, then after 15 seconds and at doubling intervals up to two minutes, and exits once no wait is left. |
 | 9 | For Claude, the monitor plugin runs `tj watch`, which prints each notice as a line of JSON into the conversation. For Codex, the watcher runs `codex queue` to add the notice to the thread. |
 | 10 | `tj plugins update` installs the plugins the checkout selects, at the marketplace's pins, with each client's own plugin commands. `tj claude` and `tj codex` refuse to launch when an installed copy doesn't match its pin. |
 | 11 | `tj-listener review` runs Claude's `claude -p` twice in a new repository holding only the pull request's commits: `/code-review`, then TJ's brief with the selected conventions. Claude gets only Read, Grep and Glob, and loads no settings, hooks or MCP servers. Codex is refused until it can be confined the same way. |
-| 12 | `tj-listener recover --open` asks Kitty, with `kitten @ ls` and `kitten @ launch` over the socket in `KITTY_LISTEN_ON`, to open one tab for each session in the window `KITTY_WINDOW_ID` names. It first brings back a deleted worktree where Git still registers it: its folder is written again in place from its own index with `git checkout-index`, keeping the registration, and a worktree moved by hand is reported instead. A folder Git has forgotten is reported, not made again. A lock file in the repository's Git folder allows one `--open` at a time. |
-| 13 | Each tab runs the installed `tj recover --resume SESSION_UUID --pause-on-error`, in the session's recorded folder with the state and client folders of the `tj` that opened it. The launcher records the launch and, once its client has run for a few seconds, that it started, which `tj-listener recover --open` waits for. |
+| 12 | `tj-listener recover` asks Kitty, with `kitten @ ls` and `kitten @ launch` over the socket in `KITTY_LISTEN_ON`, to open one tab for each session its form chooses in the window `KITTY_WINDOW_ID` names: every session with unfinished work when given nothing, or with `--open` every session whose tab stopped while open. The sessions are those that ran in the current folder or below, and every session of a repository with a checkout there, grouped by repository (the Git folder its worktrees share); each repository's sessions are handled in turn. For each, it first brings back a deleted worktree where Git still registers it: its folder is written again in place from its own index with `git checkout-index`, keeping the registration, and a worktree moved by hand is reported instead. A folder Git has forgotten is reported, not made again. A lock file in the repository's Git folder is held while the repository's sessions are handled, so another run's repository is reported and left to it. |
+| 13 | Each tab runs the installed `tj recover SESSION_UUID --pause-on-error`, which resumes the session in the tab, in the session's recorded folder with the state and client folders of the `tj` that opened it. The launcher records the launch and, once its client has run for a few seconds, that it started, which `tj-listener recover` waits for. |
 
 ---
 
@@ -116,7 +116,7 @@ The crate is `tj-listener`, built into the Python wheel by `setuptools-rust` and
 | `revisions` | A plugin revision's tree on disk, and the conventions and task skills read from it |
 | `headless`, `headless::claude` | Claude's headless mode as a review runs it: one confined pass under a deadline, and in `headless::claude` the second pass's brief, its settled decisions and the diff's path |
 | `config` | The user's `config.toml` and its `[lanes]` table |
-| `worktree`, `workspace` | A Git worktree, its filesystem identity and its default branch's files, the review's repository (`worktree::Detached`), a project's worktrees, and a repository's registered worktrees, which `tj recover --open` inspects, and writes again where Git still registers them (`worktree::repository`) |
+| `worktree`, `workspace` | A Git worktree, its filesystem identity and its default branch's files, the review's repository (`worktree::Detached`), a project's worktrees, and a repository's registered worktrees, which `tj recover` inspects, and writes again where Git still registers them (`worktree::repository`) |
 | `terminal`, `clock` | The Kitty window TJ opens tabs in, through `kitten @`, and the system clock that the wait for reopened tabs reads |
 | `processes`, `child`, `escape`, `excerpt` | The process table, child processes run to completion or stopped when asked, text made safe for the terminal, and excerpts for error messages |
 

@@ -1,5 +1,7 @@
 //! Read the closing pull requests of a GitHub issue through the authenticated GitHub CLI.
 
+/// Tracked items and their linked pull requests, for the dashboard.
+pub mod activity;
 /// One request to GitHub's REST API through the GitHub CLI.
 mod api;
 /// GitHub Issues as an item tracker.

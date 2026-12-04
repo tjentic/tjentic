@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     fs::{self, File},
     io::{self, BufRead, BufReader},
     path::{Path, PathBuf},
@@ -18,6 +19,7 @@ use crate::domain::{
         Handle,
         ports::{ProcessTableError, Processes},
     },
+    status::Activity,
 };
 
 /// A Claude Code profile directory (`CLAUDE_CONFIG_DIR`, normally `~/.claude`).
@@ -141,6 +143,27 @@ struct LiveProcess {
     pid: u32,
     session_id: String,
     started_at: i64,
+    #[serde(default)]
+    cwd: Option<PathBuf>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    status_updated_at: Option<i64>,
+}
+
+/// A running Claude process with a conversation open, as its `sessions/<pid>.json` reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Live {
+    /// The process.
+    pub pid: u32,
+    /// Its conversation.
+    pub session: Uuid,
+    /// The folder it works in.
+    pub cwd: Option<PathBuf>,
+    /// What it last reported doing.
+    pub activity: Activity,
+    /// When it last reported a change.
+    pub reported_at: Option<DateTime<Utc>>,
 }
 
 /// What one transcript says about its conversation.
@@ -306,6 +329,63 @@ impl Profile {
             return Err(ReadError::Ambiguous(id));
         }
         Self::conversation(id, &path, None)
+    }
+
+    /// Every running Claude process that reports a conversation, read from `sessions/<pid>.json`.
+    ///
+    /// A record that is gone, torn or unreadable is skipped: Claude rewrites and removes them as
+    /// it runs. Its `status` is `busy` while it works, `shell` while it runs a command in the
+    /// background, `waiting` at a prompt or question, and `idle` after its turn.
+    pub fn live(&self) -> Result<Vec<Live>, ReadError> {
+        let records = self.root.join("sessions");
+        let entries = match fs::read_dir(&records) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(ReadError::io(&records, error)),
+        };
+        let mut found = Vec::new();
+        for entry in entries {
+            let path = entry.map_err(|e| ReadError::io(&records, e))?.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(bytes) = fs::read(&path) else {
+                continue;
+            };
+            let Ok(live) = serde_json::from_slice::<LiveProcess>(&bytes) else {
+                continue;
+            };
+            let Ok(session) = Uuid::parse_str(&live.session_id) else {
+                continue;
+            };
+            let activity = match live.status.as_deref() {
+                Some("busy" | "shell") => Activity::Busy,
+                Some("waiting") => Activity::Waiting,
+                Some("idle") => Activity::Idle,
+                _ => Activity::Unknown,
+            };
+            found.push(Live {
+                pid: live.pid,
+                session,
+                cwd: live.cwd,
+                activity,
+                reported_at: live
+                    .status_updated_at
+                    .and_then(DateTime::from_timestamp_millis),
+            });
+        }
+        Ok(found)
+    }
+
+    /// When each saved conversation's transcript last changed, without reading the transcripts.
+    pub fn last_changes(&self) -> Result<HashMap<Uuid, DateTime<Utc>>, ReadError> {
+        let mut changes = HashMap::new();
+        for (id, path) in self.transcripts()? {
+            if let Ok(at) = path.modified_at() {
+                changes.insert(id, at);
+            }
+        }
+        Ok(changes)
     }
 
     /// The PID of a running Claude process that has this conversation open, if any.

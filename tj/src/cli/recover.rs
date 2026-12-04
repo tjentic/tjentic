@@ -283,6 +283,8 @@ fn reopen(
         ),
         Err(error) => return Err(error.into()),
     };
+    // Two runs would write the same folders and open the same sessions twice.
+    let _lock = repository.lock_open()?;
     let mut store = Store::open(state, &Table)?;
     let kitty = Kitty::from_environment();
     let patience = Patience {

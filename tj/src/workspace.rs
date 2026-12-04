@@ -29,6 +29,61 @@ pub enum DiscoverError {
     Directory(PathBuf),
 }
 
+/// A worktree as Git registers it, though its folder may be missing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Registered {
+    /// Where Git says the worktree is.
+    pub(crate) folder: PathBuf,
+    /// The branch it holds. A worktree in the middle of a rebase or bisect holds none here.
+    pub(crate) branch: Option<String>,
+    /// Whether its registration is locked.
+    pub(crate) locked: bool,
+    /// A repository's main folder with no checkout.
+    pub(crate) bare: bool,
+}
+
+/// The worktrees of the repository `directory` is in, as Git lists them, the main one first, or
+/// `None` when Git has no listing for it.
+pub(crate) fn registered(directory: &Path) -> Result<Option<Vec<Registered>>, io::Error> {
+    let Some(listing) = git(directory, &["worktree", "list", "--porcelain", "-z"])? else {
+        return Ok(None);
+    };
+    Ok(Some(parse(&listing)))
+}
+
+/// The entries of `git worktree list --porcelain -z`: attributes end at a NUL, and an entry at
+/// an empty one, so a path may hold a newline.
+fn parse(listing: &[u8]) -> Vec<Registered> {
+    let mut found = Vec::new();
+    for entry in listing
+        .split(|b| *b == 0)
+        .collect::<Vec<_>>()
+        .split(|f| f.is_empty())
+    {
+        let Some(location) = entry.first().and_then(|f| f.strip_prefix(b"worktree ")) else {
+            continue;
+        };
+        let mut registered = Registered {
+            folder: PathBuf::from(String::from_utf8_lossy(location).trim_end_matches(['\n', '\r'])),
+            branch: None,
+            locked: false,
+            bare: false,
+        };
+        for attribute in &entry[1..] {
+            let attribute = String::from_utf8_lossy(attribute);
+            if let Some(name) = attribute.strip_prefix("branch refs/heads/") {
+                registered.branch = Some(name.to_owned());
+            } else if attribute == "locked" || attribute.starts_with("locked ") {
+                registered.locked = true;
+            } else if attribute == "bare" {
+                registered.bare = true;
+            }
+        }
+        found.push(registered);
+    }
+    found
+}
+
 fn git(directory: &Path, args: &[&str]) -> Result<Option<Vec<u8>>, io::Error> {
     let output = Command::new("git")
         .arg("-C")
@@ -72,8 +127,7 @@ impl Workspace {
         let directory = directory
             .resolve()
             .ok_or_else(|| DiscoverError::Directory(directory.to_path_buf()))?;
-        let listing = git(&directory, &["worktree", "list", "--porcelain", "-z"])
-            .map_err(DiscoverError::Git)?;
+        let listing = registered(&directory).map_err(DiscoverError::Git)?;
         let Some(listing) = listing else {
             if directory.ancestors().any(|p| p.join(".git").exists()) {
                 return Err(DiscoverError::Listing);
@@ -88,19 +142,11 @@ impl Workspace {
             .map_err(DiscoverError::Git)?
             .ok_or(DiscoverError::Listing)?;
         let mut worktrees = HashSet::new();
-        for entry in listing
-            .split(|b| *b == 0)
-            .collect::<Vec<_>>()
-            .split(|f| f.is_empty())
-        {
-            let Some(location) = entry.first().and_then(|f| f.strip_prefix(b"worktree ")) else {
-                continue;
-            };
-            if entry.iter().any(|attribute| *attribute == b"bare") {
+        for entry in listing {
+            if entry.bare {
                 continue;
             }
-            let location = String::from_utf8_lossy(location);
-            let Some(root) = Path::new(location.trim_end_matches(['\n', '\r'])).resolve() else {
+            let Some(root) = entry.folder.resolve() else {
                 continue;
             };
             // Git keeps a missing worktree's record even after another repository takes its path.

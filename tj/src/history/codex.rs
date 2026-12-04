@@ -62,6 +62,17 @@ pub enum ServerError {
     Invalid(&'static str),
 }
 
+impl ServerError {
+    /// Whether the server could not be reached or did not answer in time, so that asking it
+    /// again would only wait again, rather than answer to one request.
+    pub fn is_unresponsive(&self) -> bool {
+        matches!(
+            self,
+            Self::Start(_) | Self::Send { .. } | Self::Timeout(_) | Self::Exited(_)
+        )
+    }
+}
+
 /// A member of a reply object whose presence counts whatever its value.
 #[derive(Deserialize, Default)]
 #[serde(untagged)]
@@ -450,6 +461,19 @@ mod tests {
 
     fn page<T: DeserializeOwned>(value: &Value) -> Page<T> {
         serde_json::from_value(value.clone()).unwrap()
+    }
+
+    #[test]
+    fn only_a_server_that_cannot_be_reached_or_is_too_slow_is_not_asked_again() {
+        assert!(ServerError::Timeout("thread/list".to_owned()).is_unresponsive());
+        assert!(ServerError::Exited("thread/list".to_owned()).is_unresponsive());
+        let rejected = ServerError::Rejected {
+            method: "thread/list".to_owned(),
+            message: "no such thread".to_owned(),
+        };
+        assert!(!rejected.is_unresponsive());
+        assert!(!ServerError::Invalid("unique thread").is_unresponsive());
+        assert!(!ServerError::Input("thread/list".to_owned()).is_unresponsive());
     }
 
     #[test]

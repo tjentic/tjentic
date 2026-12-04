@@ -1,11 +1,26 @@
 import os
 import subprocess
 import sys
+import time
 
 import pytest
 from fake_install import posix
 
 HOLD = "from tjentic.terminal import wait_for_key; wait_for_key(); print('closed')"
+
+
+def wait_until_keys_are_read_singly(terminal: int) -> None:
+    """Wait until the program has left line mode, when a key it reads is not lost to the
+    line discipline, and not before: the prompt is printed first.
+    """
+    import termios
+
+    for _ in range(400):
+        flags = termios.tcgetattr(terminal)[3]  # type: ignore[attr-defined,unused-ignore]
+        if not flags & termios.ICANON:  # type: ignore[attr-defined,unused-ignore]
+            return
+        time.sleep(0.025)
+    raise AssertionError("the program never left line mode")
 
 
 @posix
@@ -27,6 +42,7 @@ def test_a_tab_keeps_its_error_on_screen_until_a_key_is_pressed(key: bytes) -> N
             assert program.stdout is not None
             assert "Press any key" in program.stderr.readline()
             assert program.poll() is None
+            wait_until_keys_are_read_singly(terminal)
             os.write(terminal, key)
             assert program.wait(timeout=10) == 0
             assert program.stdout.read().strip() == "closed"

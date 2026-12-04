@@ -89,7 +89,11 @@ impl Hosts {
     fn has_rollout(&mut self, id: uuid::Uuid) -> Result<bool, ConversationError> {
         let answered = self.server()?.has_rollout(id);
         answered.map_err(|error| {
-            self.server = Server::Failed(Self::said(&error));
+            // A reply to this one request, as a rejection or one that is not as described, says
+            // nothing of the next: only a server that cannot be reached is not asked again.
+            if error.is_unresponsive() {
+                self.server = Server::Failed(Self::said(&error));
+            }
             ConversationError(Box::new(error))
         })
     }

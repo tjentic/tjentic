@@ -1664,3 +1664,144 @@ fn a_codex_server_that_did_not_answer_is_not_asked_again_for_each_session() {
         assert!(later.starts_with("Codex didn't answer"), "{later}");
     }
 }
+
+#[test]
+fn an_old_sibling_folder_that_now_holds_something_else_is_refused() {
+    let mut rig = Rig::new();
+    let clone = rig.bench.path("proj");
+    git(&rig.repo, &["branch", "fix/1"]);
+    git(&rig.repo, &["branch", "fix/2"]);
+    git(
+        rig.bench.root.path(),
+        &[
+            "clone",
+            "--quiet",
+            rig.repo.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    let clone = clone.canonicalize().unwrap();
+    let mut sibling = |name: &str, branch: &str| {
+        let folder = rig.bench.path(&format!("proj.worktrees/{name}"));
+        git(
+            &clone,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "--track",
+                "-b",
+                branch,
+                folder.to_str().unwrap(),
+                &format!("origin/{branch}"),
+            ],
+        );
+        let folder = folder.canonicalize().unwrap();
+        let session = rig.session(&folder, Launch::Ended("hangup"), None);
+        (folder, session)
+    };
+    let (unrelated, one) = sibling("fix-1", "fix/1");
+    let (plain, two) = sibling("fix-2", "fix/2");
+    // Git has forgotten both, and the paths hold another repository and a plain folder.
+    fs::remove_dir_all(&unrelated).unwrap();
+    fs::remove_dir_all(&plain).unwrap();
+    git(&clone, &["worktree", "prune"]);
+    init(&unrelated);
+    fs::create_dir(&plain).unwrap();
+    let printed = reported(&rig.recover_in(&clone, r#"{"id":7}"#, &[]));
+    assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
+    for session in [&one, &two] {
+        assert!(
+            printed.contains(&format!("Not opened     claude:{session}")),
+            "{printed}"
+        );
+    }
+    assert_eq!(
+        printed
+            .matches("its folder is no worktree of this repository now")
+            .count(),
+        2,
+        "{printed}"
+    );
+}
+
+#[test]
+fn a_session_below_a_pruned_sibling_worktree_is_still_this_repositorys() {
+    let mut rig = Rig::new();
+    let clone = rig.bench.path("proj");
+    git(&rig.repo, &["branch", "fix"]);
+    git(
+        rig.bench.root.path(),
+        &[
+            "clone",
+            "--quiet",
+            rig.repo.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    let clone = clone.canonicalize().unwrap();
+    let folder = rig.bench.path("proj.worktrees/fix");
+    git(
+        &clone,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "--track",
+            "-b",
+            "fix",
+            folder.to_str().unwrap(),
+            "origin/fix",
+        ],
+    );
+    let directory = folder.canonicalize().unwrap().join("src");
+    fs::create_dir(&directory).unwrap();
+    let session = rig.session(&directory, Launch::Ended("hangup"), None);
+    fs::remove_dir_all(&folder).unwrap();
+    git(&clone, &["worktree", "prune"]);
+    let printed = reported(&rig.recover_in(&clone, r#"{"id":7}"#, &[]));
+    // It is listed, not dropped as another repository's.
+    assert!(
+        printed.contains(&format!("Not opened     claude:{session}")),
+        "{printed}"
+    );
+    assert!(
+        !printed.contains("No session of this repository"),
+        "{printed}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_second_open_for_the_same_repository_refuses_and_opens_nothing_twice() {
+    let mut rig = Rig::new();
+    let folder = rig.worktree("topic");
+    let session = rig.session(&folder, Launch::Ended("hangup"), None);
+    // The first run opens its tab, and waits for a launch that never binds.
+    let mut first = rig
+        .command_in(
+            &rig.repo,
+            r#"{"id":7}"#,
+            &["--open", "--launcher", LAUNCHER, "--start-timeout", "20"],
+            &[("FAKE_KITTEN_BIND", "")],
+        )
+        .spawn()
+        .unwrap();
+    for _ in 0..400 {
+        if !rig.tabs().is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(rig.opened(), set(&[&session]));
+    let second = rig.recover();
+    first.kill().unwrap();
+    first.wait().unwrap();
+    assert!(!second.status.success());
+    assert!(
+        stderr(&second).contains("another `tj recover --open` is running for this repository"),
+        "{}",
+        stderr(&second)
+    );
+    assert_eq!(rig.tabs().len(), 1, "a session was opened twice");
+}

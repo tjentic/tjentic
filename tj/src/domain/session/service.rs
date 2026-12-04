@@ -235,15 +235,19 @@ struct Candidate {
 impl Candidate {
     /// The worktree the session ran in: its root, or its directory outside Git.
     fn root(&self) -> &Path {
-        root_of(&self.session)
+        self.session.root()
     }
 
-    /// Whether the worktree is one TJ places sessions in: a folder directly under `.worktrees/`.
+    /// Whether the worktree is one TJ places sessions in: a folder directly under `.worktrees/`,
+    /// or under `<checkout>.worktrees/`, which a folder below it is in too.
     fn is_placed(&self) -> bool {
-        self.root()
-            .parent()
-            .and_then(Path::file_name)
-            .is_some_and(|name| name == ".worktrees")
+        self.root().ancestors().any(|folder| {
+            folder
+                .parent()
+                .and_then(Path::file_name)
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with(".worktrees"))
+        })
     }
 
     /// The branch the last launch whose client started recorded when it bound. When that launch
@@ -290,11 +294,6 @@ impl Candidate {
             .to_vec(),
         }
     }
-}
-
-/// The worktree a session ran in: its root, or its directory outside Git.
-fn root_of(session: &Session) -> &Path {
-    session.worktree().unwrap_or_else(|| session.cwd())
 }
 
 /// Why a missing folder could not be made again, shared by the sessions that ran in it.
@@ -752,7 +751,7 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
     fn folder_branches(&mut self, root: &Path) -> Result<Vec<String>, RecordError> {
         let mut latest: Option<(Handle, Launch)> = None;
         for session in self.records.sessions()? {
-            if root_of(&session) != root {
+            if session.root() != root {
                 continue;
             }
             let launches = self.records.launches(session.id())?;

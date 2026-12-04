@@ -14,7 +14,7 @@ use crate::{
         Worktrees,
     },
     workspace::PathExt as _,
-    workspace::{self, Workspace},
+    workspace::{self, Registered, Workspace},
 };
 
 /// The folder is not in a Git repository.
@@ -34,15 +34,21 @@ pub enum DiscoverError {
     Common(#[source] GitError),
 }
 
-/// A worktree as Git registers it, though its folder may be missing.
+/// `tj recover --open` could not take its lock on the repository.
+#[derive(Debug, Error)]
+pub enum LockError {
+    /// Another run holds it.
+    #[error("another `tj recover --open` is running for this repository")]
+    Busy,
+    /// The lock file could not be opened or locked.
+    #[error("cannot lock the repository for `tj recover --open`")]
+    Io(#[source] std::io::Error),
+}
+
+/// A repository's lock for one `tj recover --open` at a time, held until it is dropped.
 #[derive(Debug)]
-struct Registered {
-    folder: PathBuf,
-    /// The branch it holds. A worktree in the middle of a rebase or bisect holds none here.
-    branch: Option<String>,
-    locked: bool,
-    /// A repository's main folder with no checkout.
-    bare: bool,
+pub struct OpenLock {
+    _file: fs::File,
 }
 
 /// A repository, by one of its checkouts and every worktree Git registers for it.
@@ -77,71 +83,62 @@ impl Repository {
     /// The worktrees of the repository `checkout` is in, as its Git lists them: the main one
     /// first.
     fn listed(checkout: &Worktree) -> Result<Vec<Registered>, GitError> {
-        let listing = checkout
-            .git(&["worktree", "list", "--porcelain"])?
-            .printed()?;
-        let listing = String::from_utf8_lossy(&listing);
-        let mut found = Vec::new();
-        for entry in listing.split("\n\n") {
-            let mut folder = None;
-            let mut branch = None;
-            let mut locked = false;
-            let mut bare = false;
-            for line in entry.lines() {
-                if let Some(path) = line.strip_prefix("worktree ") {
-                    folder = Some(PathBuf::from(path));
-                } else if let Some(name) = line.strip_prefix("branch refs/heads/") {
-                    branch = Some(name.to_owned());
-                } else if line == "locked" || line.starts_with("locked ") {
-                    locked = true;
-                } else if line == "bare" {
-                    bare = true;
-                }
-            }
-            if let Some(folder) = folder {
-                found.push(Registered {
-                    folder,
-                    branch,
-                    locked,
-                    bare,
-                });
-            }
+        match workspace::registered(checkout.root()) {
+            Ok(Some(found)) => Ok(found),
+            Ok(None) => Err(GitError::Rejected {
+                command: "worktree list".to_owned(),
+                message: "Git has no listing for it".to_owned(),
+            }),
+            Err(error) => Err(GitError::Execute(error)),
         }
-        Ok(found)
     }
 
-    /// Whether `folder` is in the old sibling folder of a registered checkout, `<checkout>.worktrees`,
-    /// where worktrees were once made. Git forgets a worktree whose folder is gone once it prunes,
-    /// and then no registration says a session there belonged to this repository.
-    fn is_in_a_sibling_folder(&self, folder: &Path) -> bool {
-        let Some(parent) = folder.parent() else {
-            return false;
+    /// Take this repository's lock for one `tj recover --open` at a time, which two runs would
+    /// otherwise share the folders they write, and the sessions they open. It is held until the
+    /// lock is dropped, or the process ends.
+    pub fn lock_open(&self) -> Result<OpenLock, LockError> {
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.common.join("tj-recover.lock"))
+            .map_err(LockError::Io)?;
+        match file.try_lock() {
+            Ok(()) => Ok(OpenLock { _file: file }),
+            Err(fs::TryLockError::WouldBlock) => Err(LockError::Busy),
+            Err(fs::TryLockError::Error(error)) => Err(LockError::Io(error)),
+        }
+    }
+
+    /// The folders beside a registered checkout where worktrees were once made,
+    /// `<checkout>.worktrees`, as the checkout's name and the folder beside it that holds them.
+    fn sibling_folders(&self) -> Vec<PathBuf> {
+        let Ok(registered) = self.registered() else {
+            return Vec::new();
         };
-        let Some(name) = parent
-            .file_name()
-            .and_then(|name| name.to_str())
-            .and_then(|name| name.strip_suffix(".worktrees"))
-            // `.worktrees` itself leaves no name, and is the folder under the checkout.
-            .filter(|name| !name.is_empty())
-        else {
-            return false;
-        };
-        let Some(checkout) = parent
-            .parent()
-            .and_then(|beside| beside.canonicalize().ok())
-            .map(|beside| beside.join(name))
-        else {
-            return false;
-        };
-        self.registered().is_ok_and(|registered| {
-            registered.iter().any(|entry| {
-                entry
-                    .folder
-                    .canonicalize()
-                    .as_ref()
-                    .unwrap_or(&entry.folder)
-                    == &checkout
+        registered
+            .iter()
+            .filter(|entry| !entry.bare)
+            .filter_map(|entry| {
+                let checkout = Self::resolved(&entry.folder);
+                let mut name = checkout.file_name()?.to_os_string();
+                name.push(".worktrees");
+                Some(checkout.with_file_name(name))
             })
+            .collect()
+    }
+
+    /// Whether `folder`, or a folder above it, is directly in the old sibling folder of a
+    /// registered checkout, `<checkout>.worktrees`, where worktrees were once made. Git forgets
+    /// a worktree whose folder is gone once it prunes, and then no registration says a session
+    /// there belonged to this repository. It says only where the session was: what is there
+    /// now is checked before the session is opened.
+    fn is_in_a_sibling_folder(&self, folder: &Path) -> bool {
+        let siblings = self.sibling_folders();
+        folder.ancestors().any(|ancestor| {
+            ancestor
+                .parent()
+                .is_some_and(|parent| siblings.contains(&Self::resolved(parent)))
         })
     }
 
@@ -260,13 +257,42 @@ impl Repository {
         Some(folder.with_file_name(name))
     }
 
+    /// `to` as a path from the folder `from`, both absolute, or `None` when they share no root, as
+    /// on two drives.
+    fn relative(from: &Path, to: &Path) -> Option<PathBuf> {
+        let from: Vec<_> = from.components().collect();
+        let to: Vec<_> = to.components().collect();
+        let shared = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+        if shared == 0 {
+            return None;
+        }
+        let mut path = PathBuf::new();
+        for _ in &from[shared..] {
+            path.push("..");
+        }
+        for part in &to[shared..] {
+            path.push(part);
+        }
+        Some(path)
+    }
+
     /// Write the files of the worktree whose registration is `administrative` from its own
-    /// index into a folder beside `folder`, and move that to `folder` once whole, with its
-    /// `.git` file written last. The registration is only read, except that Git repairs the path
-    /// it holds for the folder, which is the one it has. What this made is removed when a step
-    /// fails.
+    /// index into a folder beside `folder`, and move that to `folder` once whole. Its `.git`
+    /// file is written last, in the form the registration's own `gitdir` has, relative or
+    /// absolute, so the two point at each other and nothing needs repairing: Git's own repair
+    /// would also write to every other worktree whose folder is there. The registration is only
+    /// read. What this made is removed when a step fails.
     fn rebuild(&self, folder: &Path, administrative: &Path) -> Result<(), Cause> {
         let sibling = Self::restoring(folder).ok_or("the folder has no name")?;
+        let administrative = administrative.canonicalize()?;
+        let named = fs::read_to_string(administrative.join("gitdir"))?;
+        let relative = Path::new(named.trim_end()).is_relative();
+        let pointer = if relative {
+            Self::relative(&Self::resolved(folder), &administrative)
+        } else {
+            None
+        }
+        .unwrap_or_else(|| administrative.clone());
         // What an earlier run left when it was cut off is TJ's own, and never the worktree.
         match fs::remove_dir_all(&sibling) {
             Ok(()) => {}
@@ -290,22 +316,30 @@ impl Repository {
             .printed()?;
             fs::write(
                 sibling.join(".git"),
-                format!("gitdir: {}\n", administrative.display()),
+                format!("gitdir: {}\n", pointer.display()),
             )?;
+            // The folder is the worktree Git registers before it is put in its place.
+            let mut git = Command::new("git");
+            git.arg("-C").arg(&sibling);
+            let named =
+                Answer::ask(git, &["rev-parse", "--path-format=absolute", "--git-dir"])?.line()?;
+            if Self::resolved(Path::new(&named)) != administrative {
+                return Err(format!("git finds {named}, not {}", administrative.display()).into());
+            }
+            let here = Self::resolved(folder);
+            if !self
+                .registered()?
+                .iter()
+                .any(|entry| Self::resolved(&entry.folder) == here)
+            {
+                return Err("git does not list the folder as a worktree".into());
+            }
             fs::rename(&sibling, folder)?;
             Ok(())
         })();
         if let Err(error) = built {
             let _ = fs::remove_dir_all(&sibling);
             return Err(error);
-        }
-        let repaired = self
-            .checkout
-            .git_changing(&["worktree", "repair", &folder.to_string_lossy()])
-            .and_then(Answer::printed);
-        if let Err(error) = repaired {
-            let _ = fs::remove_dir_all(folder);
-            return Err(Box::new(error));
         }
         Ok(())
     }
@@ -323,7 +357,8 @@ impl Repository {
     }
 
     /// Whether `folder` is directly under the `.worktrees` folder of the repository's primary
-    /// checkout or of the checkout this was discovered from, where TJ places worktrees.
+    /// checkout or of the checkout this was discovered from, or in the sibling folder of a
+    /// registered checkout, `<checkout>.worktrees`, where TJ places worktrees.
     fn is_placed(&self, registered: &[Registered], folder: &Path) -> bool {
         let Some(parent) = folder.parent() else {
             return false;
@@ -334,6 +369,10 @@ impl Repository {
             .into_iter()
             .chain([self.checkout.root()])
             .any(|checkout| Self::resolved(&checkout.join(".worktrees")) == parent)
+            || self
+                .sibling_folders()
+                .iter()
+                .any(|siblings| siblings == parent)
     }
 }
 

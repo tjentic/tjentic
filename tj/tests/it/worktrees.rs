@@ -192,7 +192,6 @@ fn only_a_registered_worktree_or_a_folder_under_worktrees_is_recreated() {
     for elsewhere in [
         primary.join("vendor/lib"),
         primary.join(".worktrees/nested/deeper"),
-        primary.parent().unwrap().join("primary.worktrees/old"),
         primary.parent().unwrap().join("unrelated"),
     ] {
         assert_eq!(repository.restore(&elsewhere).unwrap(), None);
@@ -216,6 +215,14 @@ fn only_a_registered_worktree_or_a_folder_under_worktrees_is_recreated() {
     assert_eq!(
         repository.recreate(&placed, "feature").unwrap(),
         Recreation::Local("feature".to_owned())
+    );
+    // The old sibling folder of a checkout is one TJ placed worktrees in too.
+    git(&primary, &["branch", "older"]);
+    let siblings = primary.parent().unwrap().join("primary.worktrees");
+    std::fs::create_dir(&siblings).unwrap();
+    assert_eq!(
+        repository.recreate(&siblings.join("old"), "older").unwrap(),
+        Recreation::Local("older".to_owned())
     );
 }
 
@@ -629,6 +636,9 @@ fn a_registration_with_a_relative_path_is_found_and_restored() {
         Some(Recreation::Restored)
     );
     assert_eq!(branch_of(&repository, &folder).as_deref(), Some("relative"));
+    // Its `.git` file is in the form the registration has, so the two point at each other.
+    let pointer = std::fs::read_to_string(folder.join(".git")).unwrap();
+    assert!(pointer.starts_with("gitdir: ../"), "{pointer}");
 }
 
 #[test]
@@ -679,4 +689,34 @@ fn nothing_is_made_where_the_folder_that_would_hold_it_is_missing() {
     let error = repository.recreate(&forgotten, "forgotten").unwrap_err();
     assert!(matches!(error, RecreateError::NoParent(_)), "{error}");
     assert!(!primary.join(".worktrees").exists());
+}
+
+#[test]
+fn restoring_one_worktree_leaves_another_stale_registration_and_its_folder_untouched() {
+    let tmp = tempfile::tempdir().unwrap();
+    let primary = repository(tmp.path());
+    let restored = primary.join(".worktrees/restored");
+    let stale = primary.join(".worktrees/stale");
+    add(&primary, &restored, "restored");
+    add(&primary, &stale, "stale");
+    std::fs::remove_dir_all(&restored).unwrap();
+    std::fs::remove_dir_all(&stale).unwrap();
+    // Git still registers `stale`, and its path holds an unrelated plain folder now.
+    std::fs::create_dir(&stale).unwrap();
+    std::fs::write(stale.join("mine"), "not a worktree").unwrap();
+    let repository = Repository::discover(&primary).unwrap();
+    assert_eq!(
+        repository.restore(&restored).unwrap(),
+        Some(Recreation::Restored)
+    );
+    // Git's own repair would have written a `.git` file into it.
+    assert!(!stale.join(".git").exists());
+    assert_eq!(
+        std::fs::read_to_string(stale.join("mine")).unwrap(),
+        "not a worktree"
+    );
+    assert_eq!(
+        branch_of(&repository, &restored).as_deref(),
+        Some("restored")
+    );
 }

@@ -990,6 +990,12 @@ impl Session {
         self.worktree.as_deref()
     }
 
+    /// The folder the session ran in as a checkout: its worktree root where one is recorded, and
+    /// otherwise its directory.
+    pub fn root(&self) -> &Path {
+        self.worktree().unwrap_or_else(|| self.cwd())
+    }
+
     /// The terminal tab.
     pub fn terminal(&self) -> Option<&Terminal> {
         self.terminal.as_ref()

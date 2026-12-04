@@ -293,14 +293,15 @@ class Lease:
                         _Signals(list(self.signals.received), leaving=False),
                         self.tty is not None and self.tty.hung_up(),
                     )
-                # A call that blocks is left to finish: the thread is a daemon.
-                confirming.join(timeout=_JOIN)
                 if process.poll() is None:
                     process.terminate()
                     try:
                         process.wait(timeout=2)
                     except subprocess.TimeoutExpired:
                         process.kill()
+                # A call that blocks is left to finish: the thread is a daemon. A signal
+                # that arrives while waiting for it finds the client already stopped.
+                confirming.join(timeout=_JOIN)
 
     def _confirm(
         self, process: subprocess.Popen[bytes], leaving: threading.Event

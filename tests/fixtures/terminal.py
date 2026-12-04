@@ -13,7 +13,8 @@ terminal hang up.
 
 `launch LISTENER SETTLE LINGER CONDITION CLIENT` holds a lease as `tj claude` does,
 through the stand-in `LISTENER`, running `CLIENT`, Python source, as its host. With a
-`LINGER` above 0 seconds it then writes `exited` and stays in the lease that long, as
+`LINGER` above 0 seconds it writes `reaped` as soon as the host has exited, and `exited`
+once the host's block of the lease is done, and stays in the lease that long, as
 `tj codex` does while it binds a new thread. `CONDITION` is one of:
 
 - `usual`, nothing unusual;
@@ -106,6 +107,8 @@ def launch(
     ):
         with held.terminal([sys.executable, "-c", client], environment) as process:
             status = process.wait()
+            if float(linger) > 0:
+                (here / "reaped").write_text(str(status), encoding="utf-8")
         if float(linger) > 0:
             (here / "exited").write_text(str(status), encoding="utf-8")
             time.sleep(float(linger))

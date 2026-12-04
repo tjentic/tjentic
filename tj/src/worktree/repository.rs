@@ -184,19 +184,22 @@ impl Repository {
 
     /// Run `git worktree add` with `arguments`, never forced, so Git's own refusals stand: a
     /// branch another worktree holds, even in the middle of a rebase or bisect. Git keeps the
-    /// registration of a folder deleted by hand, so it is pruned first when there is one; that
-    /// also forgets every other worktree whose folder is gone and that is not locked.
+    /// registration of a folder deleted by hand, so that one registration, and no other, is
+    /// removed first when there is one: other missing worktrees may still be recreated.
     fn add(
         &self,
         folder: &Path,
         arguments: &[String],
         recreation: Recreation,
-        registered: bool,
+        stale: Option<&Registered>,
     ) -> Result<Recreation, RecreateError> {
         let git = |error| Self::failed(folder, error);
-        if registered {
+        if let Some(stale) = stale {
+            // Git names the registration by the path it recorded, which may reach the folder
+            // through a symlink the caller's path does not.
+            let path = stale.folder.to_string_lossy();
             self.checkout
-                .git_changing(&["worktree", "prune"])
+                .git_changing(&["worktree", "remove", "--force", "--", &path])
                 .and_then(Answer::printed)
                 .map_err(git)?;
         }
@@ -342,7 +345,7 @@ impl Worktrees for Repository {
                 arguments.map(str::to_owned).to_vec(),
             )
         };
-        self.add(folder, &arguments, recreation, own.is_some())
+        self.add(folder, &arguments, recreation, own)
     }
 
     fn repository_of(&self, folder: &Path) -> Option<PathBuf> {

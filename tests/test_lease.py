@@ -241,7 +241,10 @@ def test_a_hangup_while_the_start_is_being_recorded_does_not_change_a_clean_quit
     # The client quit, and the store is slow to take the record of its start. The tab
     # then closes: what was seen as the client quit is what ends the launch.
     running = launch(QUITS_SOON, linger=10, blocks=("started",))
-    time.sleep(4)
+    wait_for(running.marker.parent / "reaped")
+    # Past the moment the exit is seen, and within the second the lease waits for the
+    # record.
+    time.sleep(0.3)
     running.hang_up()
     assert running.recorded() == "quit"
 

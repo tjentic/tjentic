@@ -11,9 +11,9 @@ use thiserror::Error;
 use super::{
     Handle, Launch, LaunchState, Recovery, Session, Stop, Tab,
     ports::{
-        Checkout, Checkouts, Clock, ConversationError, Conversations, Folder, InspectError,
-        Opening, ProcessTableError, Processes, RecordError, Records, RecreateError, Recreation,
-        TabError, Tabs, Worktrees,
+        CheckError, Checkout, Checkouts, Clock, ConversationError, Conversations, Folder,
+        InspectError, OpenError, Opening, ProcessTableError, Processes, RecordError, Records,
+        RecreateError, Recreation, Tabs, Worktrees,
     },
 };
 
@@ -31,7 +31,7 @@ pub struct Patience {
 pub enum ReopenError {
     /// The terminal can't be driven.
     #[error(transparent)]
-    Tab(#[from] TabError),
+    Tab(#[from] CheckError),
     /// The recorded sessions could not be read.
     #[error(transparent)]
     Records(#[from] RecordError),
@@ -101,7 +101,7 @@ pub enum NotOpened {
     NoDirectory(PathBuf),
     /// The terminal refused the tab.
     #[error("Kitty could not open its tab")]
-    Tab(#[source] TabError),
+    Tab(#[source] OpenError),
     /// The tab opened and the session was not picked up.
     #[error("it was not picked up: {0}")]
     NotPickedUp(Saw),

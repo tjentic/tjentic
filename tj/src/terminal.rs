@@ -9,7 +9,7 @@ use thiserror::Error;
 
 use crate::{
     child::ChildExt,
-    domain::session::ports::{Cause, Opening, TabError, Tabs},
+    domain::session::ports::{Cause, CheckError, OpenError, Opening, Tabs},
 };
 
 /// How long Kitty may take to answer one remote-control command.
@@ -111,11 +111,9 @@ impl Kitty {
         }
     }
 
-    /// The window to drive.
-    fn target(&self) -> Result<&Target, TabError> {
-        self.target
-            .as_ref()
-            .map_err(|missing| TabError::NoTerminal(missing.clone()))
+    /// The window to drive, or why there is none.
+    fn target(&self) -> Result<&Target, &str> {
+        self.target.as_ref().map_err(String::as_str)
     }
 
     /// Run `kitten @ --to <socket>` with `arguments`, and what it printed.
@@ -141,11 +139,13 @@ impl Kitty {
 }
 
 impl Tabs for Kitty {
-    fn check(&self) -> Result<(), TabError> {
-        let target = self.target()?;
-        let listing = Self::remote(target, &["ls".to_owned()]).map_err(TabError::Unreachable)?;
+    fn check(&self) -> Result<(), CheckError> {
+        let target = self
+            .target()
+            .map_err(|missing| CheckError::NoTerminal(missing.to_owned()))?;
+        let listing = Self::remote(target, &["ls".to_owned()]).map_err(CheckError::Unreachable)?;
         let windows: Vec<ListedOs> =
-            serde_json::from_slice(&listing).map_err(|e| TabError::Unreachable(Box::new(e)))?;
+            serde_json::from_slice(&listing).map_err(|e| CheckError::Unreachable(Box::new(e)))?;
         let listed = windows
             .iter()
             .flat_map(|os| &os.tabs)
@@ -154,14 +154,16 @@ impl Tabs for Kitty {
         if listed {
             Ok(())
         } else {
-            Err(TabError::WindowGone {
+            Err(CheckError::WindowGone {
                 window: target.window.get(),
             })
         }
     }
 
-    fn open(&self, opening: &Opening) -> Result<(), TabError> {
-        let target = self.target()?;
+    fn open(&self, opening: &Opening) -> Result<(), OpenError> {
+        let target = self
+            .target()
+            .map_err(|missing| OpenError::NoTerminal(missing.to_owned()))?;
         let mut arguments: Vec<String> = [
             "launch",
             "--type=tab",
@@ -188,7 +190,7 @@ impl Tabs for Kitty {
         }
         arguments.push("--".to_owned());
         arguments.extend(opening.command.iter().cloned());
-        let printed = Self::remote(target, &arguments).map_err(TabError::Launch)?;
+        let printed = Self::remote(target, &arguments).map_err(OpenError::Launch)?;
         // Kitty prints the new window's number, and nothing else, once it has opened the tab.
         if String::from_utf8_lossy(&printed)
             .trim()
@@ -197,7 +199,7 @@ impl Tabs for Kitty {
         {
             Ok(())
         } else {
-            Err(TabError::Launch(
+            Err(OpenError::Launch(
                 "Kitty did not report the new window".into(),
             ))
         }

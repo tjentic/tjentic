@@ -324,7 +324,7 @@ fn git(directory: &Path, args: &[&str]) {
 }
 
 #[test]
-fn a_registration_that_is_locked_is_refused_and_one_that_is_not_is_pruned_and_reused() {
+fn a_registration_that_is_locked_is_refused_and_one_that_is_not_is_removed_and_reused() {
     let tmp = tempfile::tempdir().unwrap();
     let primary = repository(tmp.path());
     let folder = primary.join(".worktrees/topic");
@@ -340,6 +340,31 @@ fn a_registration_that_is_locked_is_refused_and_one_that_is_not_is_pruned_and_re
         repository.recreate(&folder, "topic").unwrap(),
         Recreation::Local("topic".to_owned())
     );
+}
+
+#[test]
+fn two_missing_worktrees_outside_worktrees_are_both_recreated_in_one_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let primary = repository(tmp.path());
+    // Registered worktrees elsewhere, as under a temporary folder a reboot clears.
+    let first = plain(tmp.path()).join("elsewhere-a");
+    let second = plain(tmp.path()).join("elsewhere-b");
+    add(&primary, &first, "first");
+    add(&primary, &second, "second");
+    std::fs::remove_dir_all(&first).unwrap();
+    std::fs::remove_dir_all(&second).unwrap();
+    let repository = Repository::discover(&primary).unwrap();
+    assert_eq!(
+        repository.recreate(&first, "first").unwrap(),
+        Recreation::Local("first".to_owned())
+    );
+    // Recreating the first left the second's registration for its own turn.
+    assert_eq!(
+        repository.recreate(&second, "second").unwrap(),
+        Recreation::Local("second".to_owned())
+    );
+    assert_eq!(branch_of(&repository, &first).as_deref(), Some("first"));
+    assert_eq!(branch_of(&repository, &second).as_deref(), Some("second"));
 }
 
 #[test]

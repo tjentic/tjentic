@@ -1019,13 +1019,14 @@ fn the_recorded_branch_is_the_last_launchs_and_never_an_older_ones() {
     assert!(printed.contains("no branch was recorded"), "{printed}");
 }
 
-#[test]
-fn a_launch_from_before_the_mark_was_recorded_still_records_its_branch() {
-    // Its client has no mark, but the launch ended as any started one does.
+/// A session whose only launch has no start mark, as before TJ recorded one, and that ended as
+/// `launch` says: it is refused on another branch, and made again from its branch when its
+/// folder is deleted.
+fn an_unmarked_launch_records_its_branch(launch: Launch) {
     let mut rig = Rig::new();
     rig.marks_started = false;
     let folder = rig.worktree("topic");
-    let session = rig.session(&folder, Launch::Ended("hangup"), None);
+    let session = rig.session(&folder, launch, None);
     git(&folder, &["switch", "--quiet", "-c", "elsewhere"]);
     let printed = reported(&rig.recover());
     assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
@@ -1044,10 +1045,17 @@ fn a_launch_from_before_the_mark_was_recorded_still_records_its_branch() {
 }
 
 #[test]
-fn a_session_a_process_outside_tj_has_open_is_listed_as_open_and_given_no_tab() {
-    let mut rig = Rig::new();
-    let (_, outside) = rig.in_worktree("outside", Launch::Ended("hangup"), None);
-    let (_, other) = rig.in_worktree("other", Launch::Ended("hangup"), None);
+fn a_launch_from_before_the_mark_was_recorded_still_records_its_branch() {
+    an_unmarked_launch_records_its_branch(Launch::Ended("hangup"));
+}
+
+#[test]
+fn a_lost_launch_with_no_ending_and_no_mark_still_records_its_branch() {
+    an_unmarked_launch_records_its_branch(Launch::Lost);
+}
+
+/// Record a process of Claude's own that has `session` open.
+fn claude_has_open(rig: &mut Rig, session: &str) {
     // Claude announces the session in a record of its own process, which started before it.
     let process = rig.bench.process();
     let recorded = std::time::SystemTime::now()
@@ -1059,14 +1067,39 @@ fn a_session_a_process_outside_tj_has_open_is_listed_as_open_and_given_no_tab() 
     fs::create_dir_all(&records).unwrap();
     fs::write(
         records.join(format!("{process}.json")),
-        serde_json::json!({"pid": process, "sessionId": outside, "startedAt": recorded})
+        serde_json::json!({"pid": process, "sessionId": session, "startedAt": recorded})
             .to_string(),
     )
     .unwrap();
+}
+
+#[test]
+fn a_session_a_process_outside_tj_has_open_is_listed_as_open_and_given_no_tab() {
+    let mut rig = Rig::new();
+    let (_, outside) = rig.in_worktree("outside", Launch::Ended("hangup"), None);
+    let (_, other) = rig.in_worktree("other", Launch::Ended("hangup"), None);
+    claude_has_open(&mut rig, &outside);
     let printed = succeeded(&rig.recover());
     assert_eq!(rig.opened(), set(&[&other]), "{printed}");
     assert!(
         printed.contains(&format!("Already open   claude:{outside}")),
+        "{printed}"
+    );
+}
+
+#[test]
+fn a_session_open_outside_tj_alone_is_not_followed_by_a_claim_that_none_stopped() {
+    let mut rig = Rig::new();
+    let (_, outside) = rig.in_worktree("outside", Launch::Ended("hangup"), None);
+    claude_has_open(&mut rig, &outside);
+    let printed = succeeded(&rig.recover());
+    assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
+    assert!(
+        printed.contains(&format!("Already open   claude:{outside}")),
+        "{printed}"
+    );
+    assert!(
+        !printed.contains("No session of this repository"),
         "{printed}"
     );
 }

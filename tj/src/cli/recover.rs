@@ -233,7 +233,7 @@ impl Report {
                 skipped.why.to_string_full()
             ));
         }
-        if self.outcomes.is_empty() && self.skipped.is_empty() {
+        if self.outcomes.is_empty() && self.skipped.is_empty() && self.running.is_empty() {
             lines.push("No session of this repository stopped while open.".to_owned());
         }
         for other in &self.elsewhere {

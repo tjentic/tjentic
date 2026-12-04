@@ -205,9 +205,9 @@ pub trait Worktrees {
     fn repository_of(&self, folder: &Path) -> Option<PathBuf>;
 }
 
-/// A tab could not be opened.
+/// The terminal window cannot be driven, so no tab is opened.
 #[derive(Debug, Error)]
-pub enum TabError {
+pub enum CheckError {
     /// TJ is not running in a terminal it can open tabs in.
     #[error("not running in a Kitty window: {0}")]
     NoTerminal(String),
@@ -220,6 +220,14 @@ pub enum TabError {
     /// Kitty could not be reached, or did not list its windows.
     #[error("cannot reach Kitty")]
     Unreachable(#[source] Cause),
+}
+
+/// A tab could not be opened.
+#[derive(Debug, Error)]
+pub enum OpenError {
+    /// TJ is not running in a terminal it can open tabs in.
+    #[error("not running in a Kitty window: {0}")]
+    NoTerminal(String),
     /// The terminal refused or failed to open the tab.
     #[error("Kitty could not open the tab")]
     Launch(#[source] Cause),
@@ -241,10 +249,10 @@ pub struct Opening {
 /// The terminal window TJ runs in.
 pub trait Tabs {
     /// Check that the window can be driven, before anything opens.
-    fn check(&self) -> Result<(), TabError>;
+    fn check(&self) -> Result<(), CheckError>;
 
     /// Open a tab and return without waiting for what runs in it.
-    fn open(&self, opening: &Opening) -> Result<(), TabError>;
+    fn open(&self, opening: &Opening) -> Result<(), OpenError>;
 }
 
 /// Time passing, for what waits for something to happen.

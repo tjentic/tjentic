@@ -28,7 +28,7 @@ It is for Tommy, whose sessions get a publisher's merge only once its pin merges
 ## 2. Goals
 
 1. TJ decides by code, with no model, whether a pull request into its repository's default branch only moves tjentic pins: each commit it adds to that branch moves pins and nothing else.
-2. A pin move replaces one commit of a tjentic repository with another of the same repository, wherever Renovate's pin group moves one: a plugin's pin, in both marketplace manifests to the same commit, and a tjentic action, reusable workflow or tool ref in a workflow or action. The design lists each exact form.
+2. A pin move replaces one commit of a tjentic repository with another of the same repository, wherever Renovate's pin group moves one: a plugin's pin in either marketplace manifest, and a tjentic action, reusable workflow or tool ref in a workflow or action. The design lists each exact form.
 3. A pin-only head passes when each new commit is on the first-parent line of its repository's default branch and descends from the commit it replaces. Its `review` says it was checked by code with no model, and lists the moved pins.
 4. A pin-only head fails, naming the pin, when a new commit is off that line or a plugin's two manifests disagree, even when the pin moves back.
 5. Every other pull request gets the normal `tj review`: one with any other change, one into another branch, and one moving a pin back to a commit on that line, such as a revert.

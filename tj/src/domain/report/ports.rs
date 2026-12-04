@@ -22,10 +22,14 @@ pub enum ListError {
 }
 
 /// The durable record of reports, numbered in the order they were recorded.
+#[expect(
+    async_fn_in_trait,
+    reason = "TJ runs tokio's single-threaded runtime, so no caller needs a Send future"
+)]
 pub trait Reports {
     /// Record a failure and return its number.
-    fn record(&mut self, failure: &Failure) -> Result<Id<Report>, RecordError>;
+    async fn record(&self, failure: &Failure) -> Result<Id<Report>, RecordError>;
 
     /// Every report, oldest first.
-    fn list(&mut self) -> Result<Vec<Report>, ListError>;
+    async fn list(&self) -> Result<Vec<Report>, ListError>;
 }

@@ -43,17 +43,21 @@ pub enum RecordReceiptError {
 }
 
 /// The durable record of messages and of which ones their sessions have been given.
+#[expect(
+    async_fn_in_trait,
+    reason = "TJ runs tokio's single-threaded runtime, so no caller needs a Send future"
+)]
 pub trait Messages {
     /// Store a message. Sending the same message again stores nothing new.
-    fn send(&mut self, message: &Message) -> Result<(), SendError>;
+    async fn send(&self, message: &Message) -> Result<(), SendError>;
 
     /// The session's messages without a receipt, in the order they were first sent.
-    fn pending(&mut self, session: Handle) -> Result<Vec<Message>, PendingError>;
+    async fn pending(&self, session: Handle) -> Result<Vec<Message>, PendingError>;
 
     /// Record that the session's driver delivered the message, so it is not pending again.
     /// Recording it again changes nothing.
-    fn record_receipt(
-        &mut self,
+    async fn record_receipt(
+        &self,
         session: Handle,
         id: TypedUuid<Message>,
     ) -> Result<(), RecordReceiptError>;

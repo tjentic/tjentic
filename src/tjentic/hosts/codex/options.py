@@ -15,8 +15,10 @@ def interactive_options(watch: Watch, directory: Path) -> list[str]:
         "-c",
         "mcp_servers.tj_watch.command=" + json.dumps(sys.executable),
         "-c",
+        # The runtime's socket is found from XDG_RUNTIME_DIR, else TMPDIR, so the tool
+        # server's `register` must see the ones the launcher's `ensure` saw.
         'mcp_servers.tj_watch.env_vars=["PATH","GH_CONFIG_DIR",'
-        '"GH_TOKEN","GITHUB_TOKEN","XDG_CONFIG_HOME",'
+        '"GH_TOKEN","GITHUB_TOKEN","XDG_CONFIG_HOME","XDG_RUNTIME_DIR","TMPDIR",'
         '"AZURE_DEVOPS_EXT_PAT","AZURE_CONFIG_DIR"]',
         # Codex allows a tool 60 seconds by default; creating an item can wait for
         # another caller's create, then for each tracker request's own timeout.

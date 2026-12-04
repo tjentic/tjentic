@@ -13,6 +13,7 @@ mod schema;
 /// Native sessions, TJ launches and tracker links.
 pub mod sessions;
 mod stored;
+pub mod worker;
 
 use std::{
     error::Error,

@@ -5,7 +5,6 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use diesel::{Insertable, NullableExpressionMethods, Queryable, Selectable, sqlite::Sqlite};
-use easy_ext::ext;
 use newtype_uuid::TypedUuid;
 use thiserror::Error;
 use uuid::Uuid;
@@ -268,7 +267,7 @@ impl PlaceColumns {
 }
 
 /// A wrapper process stored as PID, start-time and boot columns.
-struct WrapperColumns {
+pub(in crate::sqlite) struct WrapperColumns {
     pid: Option<i64>,
     started_at: Option<DateTime<Utc>>,
     boot: Option<Boot>,
@@ -299,6 +298,31 @@ impl WrapperColumns {
             boot,
         })
     }
+
+    /// The boot as its columns store it: the boot's ID and the start ticks. Ticks beyond
+    /// `i64`, which no machine runs long enough to reach, are stored without a boot, so the
+    /// start time identifies the wrapper instead.
+    pub(in crate::sqlite) fn boot_columns(&self) -> (Option<String>, Option<i64>) {
+        self.boot
+            .and_then(|boot| Some((boot.id().to_string(), i64::try_from(boot.ticks()).ok()?)))
+            .map_or((None, None), |(id, ticks)| (Some(id), Some(ticks)))
+    }
+}
+
+impl From<Option<Wrapper>> for WrapperColumns {
+    fn from(wrapper: Option<Wrapper>) -> Self {
+        Self {
+            pid: wrapper.map(|wrapper| i64::from(wrapper.pid())),
+            started_at: wrapper.map(Wrapper::started_at),
+            boot: wrapper.and_then(Wrapper::boot),
+        }
+    }
+}
+
+impl From<Wrapper> for WrapperColumns {
+    fn from(wrapper: Wrapper) -> Self {
+        Self::from(Some(wrapper))
+    }
 }
 
 impl TryFrom<WrapperColumns> for Option<Wrapper> {
@@ -314,19 +338,6 @@ impl TryFrom<WrapperColumns> for Option<Wrapper> {
             (None, None) if columns.boot.is_none() => Ok(None),
             _ => Err(ReadError::invalid("wrapper", WrapperError)),
         }
-    }
-}
-
-/// Wrappers as the store's columns hold them.
-#[ext(WrapperExt)]
-pub(in crate::sqlite) impl Wrapper {
-    /// This wrapper's boot as its columns store it: the boot's ID and the start ticks. Ticks
-    /// beyond `i64`, which no machine runs long enough to reach, are stored without a boot, so
-    /// the start time identifies the wrapper instead.
-    fn boot_columns(&self) -> (Option<String>, Option<i64>) {
-        self.boot()
-            .and_then(|boot| Some((boot.id().to_string(), i64::try_from(boot.ticks()).ok()?)))
-            .map_or((None, None), |(id, ticks)| (Some(id), Some(ticks)))
     }
 }
 
@@ -631,9 +642,8 @@ impl<'a> TryFrom<&'a session::Session> for NewSession<'a> {
     fn try_from(session: &'a session::Session) -> Result<Self, Self::Error> {
         let handle = session.id();
         let state = StateColumns::from(session.state());
-        let (wrapper_boot_id, wrapper_start_ticks) = session
-            .wrapper()
-            .map_or((None, None), |wrapper| wrapper.boot_columns());
+        let wrapper = WrapperColumns::from(session.wrapper());
+        let (wrapper_boot_id, wrapper_start_ticks) = wrapper.boot_columns();
         Ok(Self {
             host: handle.host().as_str(),
             native_id: handle.native_id().to_string(),
@@ -641,8 +651,8 @@ impl<'a> TryFrom<&'a session::Session> for NewSession<'a> {
             worktree: session.worktree().map(Path::text).transpose()?,
             terminal_kind: session.terminal().map(Terminal::kind),
             terminal_id: session.terminal().and_then(Terminal::id),
-            wrapper_pid: session.wrapper().map(|w| i64::from(w.pid())),
-            wrapper_started_at: session.wrapper().map(|w| w.started_at().stamp()),
+            wrapper_pid: wrapper.pid,
+            wrapper_started_at: wrapper.started_at.map(|t| t.stamp()),
             wrapper_boot_id,
             wrapper_start_ticks,
             title: session.title().map(Title::as_str),
@@ -690,7 +700,8 @@ impl<'a> NewLaunch<'a> {
     ) -> Result<Self, PathEncodingError> {
         let placement = launch.placement();
         let state = LaunchStateColumns::from(launch.state());
-        let (wrapper_boot_id, wrapper_start_ticks) = launch.wrapper().boot_columns();
+        let (wrapper_boot_id, wrapper_start_ticks) =
+            WrapperColumns::from(launch.wrapper()).boot_columns();
         Ok(Self {
             launch_id: launch.id().to_string(),
             host: placement.host.as_str(),

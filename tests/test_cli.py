@@ -1454,6 +1454,29 @@ def test_session_command_without_a_host_does_not_start_the_listener(
     assert not state.exists()
 
 
+def test_watch_fails_when_the_runtime_cannot_be_reached(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    for variable in ("CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "TJ_HOST"):
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setenv("CODEX_THREAD_ID", str(uuid4()))
+    for variable in ("XDG_STATE_HOME", "LOCALAPPDATA", "CODEX_HOME"):
+        monkeypatch.setenv(variable, str(tmp_path / variable))
+    calls: list[str] = []
+
+    def call(watch: Watch, command: str, *arguments: object, **options: object) -> str:
+        calls.append(command)
+        raise TjenticError("the runtime folder is open to other users")
+
+    monkeypatch.setattr(Watch, "call", call)
+
+    assert main(["watch", "--once"]) == 1
+    assert "open to other users" in capsys.readouterr().err
+    assert calls == ["ensure"]
+
+
 REFUSAL = (
     "A delegation needs --lane L1..L6 and --reason. "
     "Choose the lane with agent:lanes; TJ sets the model and effort."

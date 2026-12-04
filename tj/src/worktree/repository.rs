@@ -6,7 +6,7 @@ use std::{
 use chrono::{DateTime, Utc};
 use thiserror::Error;
 
-use super::{Answer, GitError, Worktree, checked_out_branch};
+use super::{Answer, GitError, PathExt as _, Worktree};
 use crate::{
     domain::session::ports::{
         Checkout, Folder, Identity, InspectError, RecreateError, Recreation, Worktrees,
@@ -255,10 +255,13 @@ impl Worktrees for Repository {
         if !same_folder || tree.common_dir().ok().as_ref() != Some(&self.common) {
             return Ok(Folder::Other);
         }
-        let branch = checked_out_branch(tree.root()).map_err(|source| InspectError {
-            folder: folder.to_path_buf(),
-            source: Box::new(source),
-        })?;
+        let branch = tree
+            .root()
+            .checked_out_branch()
+            .map_err(|source| InspectError {
+                folder: folder.to_path_buf(),
+                source: Box::new(source),
+            })?;
         let created_at = fs::metadata(tree.git_dir())
             .and_then(|metadata| metadata.created())
             .ok()

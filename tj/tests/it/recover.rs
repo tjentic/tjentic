@@ -137,15 +137,21 @@ impl Rig {
     /// filesystem doesn't say when its Git folder was created.
     fn record_checkout(&self, folder: &Path, starter: Option<&str>) -> Option<()> {
         let git_dir = git(folder, &["rev-parse", "--absolute-git-dir"]);
+        let common_dir = git(
+            folder,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        );
         let created = fs::metadata(&git_dir).ok()?.created().ok()?;
         let created = DateTime::<Utc>::from(created).to_rfc3339_opts(SecondsFormat::AutoSi, true);
         sql_query(
-            "INSERT INTO worktrees(path, git_dir, git_dir_created_at, starter, seen_at) \
-             VALUES (?, ?, ?, (SELECT id FROM sessions WHERE native_id = ?), '2026-12-03T00:00:00Z')",
+            "INSERT INTO worktrees(path, git_dir, git_dir_created_at, common_dir, starter, seen_at) \
+             VALUES (?, ?, ?, ?, (SELECT id FROM sessions WHERE native_id = ?), \
+             '2026-12-03T00:00:00Z')",
         )
         .bind::<Text, _>(folder.to_str().unwrap())
         .bind::<Text, _>(git_dir)
         .bind::<Text, _>(created)
+        .bind::<Text, _>(common_dir)
         .bind::<diesel::sql_types::Nullable<Text>, _>(starter)
         .execute(&mut self.bench.db())
         .unwrap();
@@ -579,8 +585,9 @@ fn a_session_that_checked_out_its_own_branch_reopens_on_it() {
     );
     // Seen checking it out, it reopens there.
     sql_query(
-        "INSERT INTO worktrees(path, git_dir, git_dir_created_at, branch, seen_at) \
-         VALUES (?, '/git/dir', '2026-12-03T00:00:00Z', 'own-branch', '2026-12-03T00:00:00Z')",
+        "INSERT INTO worktrees(path, git_dir, git_dir_created_at, common_dir, branch, seen_at) \
+         VALUES (?, '/git/dir', '2026-12-03T00:00:00Z', '/git', 'own-branch', \
+         '2026-12-03T00:00:00Z')",
     )
     .bind::<Text, _>(folder.to_str().unwrap())
     .execute(&mut rig.bench.db())

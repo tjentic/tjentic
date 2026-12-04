@@ -345,6 +345,7 @@ Proposed 3 Dec 2026.
 | 3 Dec 2026 | Whether a tab may bind again after its item closes is O18 |
 | 4 Dec 2026 | Tommy accepted O7, O10, O11, O13, O14 and O18. A tab binds once in its life. |
 | 4 Dec 2026 | Cut to the rules, at Tommy's request. Each later step's mechanism, evidence and cases moved to that step's section of the core design, and the Rust checklist answers to its checklist. TJ's L4 review at `0c64d59` found six blocking defects, which became cases there or plan gaps: a refusal's route that works, a declined offer of a separate item, ownership through step 8's schema change, the full list of withheld commands, compound commands at step 5, and Git hooks and config in the sandbox. |
+| 4 Dec 2026 | From step 8 the binding's check, which counts closed items, holds for every caller, and the live-row index only backs it up. Until step 8, a refusal for an item row the Python handoff can't offer names a new tab in that row's worktree, whose wait binds it. |
 </details>
 
 Code read: `main` at `92fefe7` and step 1 at `7be96b4`, 3 Dec 2026. Not verified when written: none of the native cases for core steps 3 to 9 has run. What each step's section marks ✔ was checked by this design's reviewers, on Codex 0.172.0 for Codex, and each step's section lists what is unverified.

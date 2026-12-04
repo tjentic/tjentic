@@ -192,7 +192,7 @@ stateDiagram-v2
 | Tommy ticks some boxes, others stay open | The next comment has fresh boxes for what's left |
 | Tommy ticks "Allow another round" | The cap grows by one |
 
-- **The cap** is `review-rounds` in the base's `.tjentic/config.toml`, 3 if absent. The base decides, so a pull request can't raise its own cap.
+- **The cap** is 3. It becomes a setting in the `[review]` table at the Rust-only switch, when every repository's settings change once, as the [Rust-only design](../rust-only/design.md)'s R10 decides.
 - **Desktop approval** (`tj approve`) replaces ticking later: step 6, its own design.
 
 ---
@@ -258,10 +258,10 @@ Integration tests in `tj/tests/it/review.rs`, whose fake `gh` gains comment page
 | Decision | Answer |
 | --- | --- |
 | Crates | The existing `tj-listener` package. No new dependency |
-| Modules | `domain::review::record`: the record and its rules, pure. `github::pull::record`: its JSON, the blocks, listing comments and permissions. `worktree::Detached::since` and `worktree::Hunks`: the change since `P` and its line ranges. `headless`: verdicts and recommendations. `project::review`: `review-rounds`. `cli::review`: lock, record, next step |
+| Modules | `domain::review::record`: the record and its rules, pure. `github::pull::record`: its JSON, the blocks, listing comments and permissions. `worktree::Detached::since` and `worktree::Hunks`: the change since `P` and its line ranges. `headless`: verdicts and recommendations. `cli::review`: lock, record, next step |
 | Names | `Record`, `Tracked` (a finding with an ID; a `Finding` is one review's output), `FindingId`, `Standing` (`Open`, `Fixed`, `Waived`, `Filed`), `Verdict`, `Recommendation`, `Decisions`, `Next` (`Wait`, `Again`, `Recount`, `Proceed`), `Cap`, `Hunks` |
 | Wiring | `Record::next` picks the step before any fetch. `Wait`, `Again` and `Recount` go to `service::conclude`, with no checkout. `Proceed` fetches; an empty change goes to `service::conclude` as a carry, anything else to `service::review` |
-| Values | `FindingId::parse` (`R<round>-<n>`, both at least 1), `Cap::new` (at least 1), `Hunks::covers(file, line)` |
+| Values | `FindingId::parse` (`R<round>-<n>`, both at least 1), `Cap::new` (at least 1; 3 until the setting arrives), `Hunks::covers(file, line)` |
 | Aggregate | `Record`, keyed by the pull request. `Tracked` changes only through `Record`'s methods. `Record::restore` checks the invariants of a record read from GitHub: unique IDs, round at least 1, `failing` at most the round |
 | Events | None: the record is state passed from comment to comment |
 | State | `Standing`, as the diagram in [section 5](#5-the-reviewers-answer). Any other move is a `TransitionError` |

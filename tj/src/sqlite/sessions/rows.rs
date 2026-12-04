@@ -323,7 +323,7 @@ pub(in crate::sqlite) impl Wrapper {
     /// This wrapper's boot as its columns store it: the boot's ID and the start ticks. Ticks
     /// beyond `i64`, which no machine runs long enough to reach, are stored without a boot, so
     /// the start time identifies the wrapper instead.
-    fn boot_columns(self) -> (Option<String>, Option<i64>) {
+    fn boot_columns(&self) -> (Option<String>, Option<i64>) {
         self.boot()
             .and_then(|boot| Some((boot.id().to_string(), i64::try_from(boot.ticks()).ok()?)))
             .map_or((None, None), |(id, ticks)| (Some(id), Some(ticks)))
@@ -633,7 +633,7 @@ impl<'a> TryFrom<&'a session::Session> for NewSession<'a> {
         let state = StateColumns::from(session.state());
         let (wrapper_boot_id, wrapper_start_ticks) = session
             .wrapper()
-            .map_or((None, None), Wrapper::boot_columns);
+            .map_or((None, None), |wrapper| wrapper.boot_columns());
         Ok(Self {
             host: handle.host().as_str(),
             native_id: handle.native_id().to_string(),

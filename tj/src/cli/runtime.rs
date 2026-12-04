@@ -12,7 +12,7 @@ use tj_listener::{
         PROTOCOL,
         endpoint::Endpoint,
         link::{Connector, Link},
-        listener::{GreetingError, ListenError, Listener, Peer, ReceiptError},
+        listener::{GreetingError, ListenError, Listener, Lost, Peer, ReceiptError},
     },
     sqlite::{Store, worker::Worker},
 };
@@ -168,11 +168,18 @@ impl Service {
                 _ = &mut poller_ended => break,
                 _ = tick.tick() => {
                     while sessions.try_join_next().is_some() {}
-                    if !listener.reachable() {
-                        eprintln!(
-                            "{} is gone; leaving it to the next runtime",
-                            endpoint.socket().as_path().display()
-                        );
+                    if let Some(lost) = listener.lost() {
+                        match lost {
+                            Lost::Socket => eprintln!(
+                                "{} is gone; leaving it to the next runtime",
+                                endpoint.socket().as_path().display()
+                            ),
+                            Lost::State => eprintln!(
+                                "the state folder {} was replaced; leaving it to the next runtime",
+                                state.display()
+                            ),
+                        }
+                        // Either way the next runtime binds this path, so the file is left to it.
                         forsaken = true;
                         break;
                     }

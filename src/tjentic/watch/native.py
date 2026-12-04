@@ -50,15 +50,15 @@ class Watch:
     def ensure(self) -> None:
         """Connect to the background runtime, starting it when none answers.
 
-        A session runs without it when it can't be reached, and only its pull-request
-        waits go unpolled until it can.
+        A session runs without it when that fails, whatever the cause. The warning gives
+        the cause: the runtime, or the store or install later commands need too.
         """
         try:
             self.call("ensure", capture=True)
         except TjenticError as error:
             print(
-                f"tj: the background runtime didn't answer as this build expects, "
-                f"so pull-request waits may not be polled until it does: {error}",
+                f"tj: tj-listener ensure failed, so pull-request waits may not be "
+                f"polled until it succeeds: {error}",
                 file=sys.stderr,
             )
 

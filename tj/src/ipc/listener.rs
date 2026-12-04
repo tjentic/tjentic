@@ -23,6 +23,15 @@ use crate::domain::{
     session::{Handle, HandleError},
 };
 
+/// Why sessions can no longer reach a listener.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lost {
+    /// Its socket file is gone.
+    Socket,
+    /// Its state folder was replaced, so its lock file is no longer the one it holds.
+    State,
+}
+
 /// The runtime's socket, open while it holds the lock. Dropping it removes the socket file and
 /// then releases the lock, so no other runtime can bind before the file is gone.
 pub struct Listener {
@@ -112,26 +121,26 @@ impl Listener {
         })
     }
 
-    /// Whether sessions can still reach this listener for its state folder: on Unix, whether its
-    /// socket file is still there, which the end of a login session can remove with the runtime's
-    /// folder, and its lock file is still the one it holds, which a state folder deleted and made
-    /// again replaces. A named pipe has no file, so on Windows it always is.
-    pub fn reachable(&self) -> bool {
+    /// Why sessions can no longer reach this listener for its state folder, if they can't. On
+    /// Unix its socket file can go, as when a login session's end removes the runtime's folder,
+    /// and its lock file can stop being the one it holds, as when the state folder is deleted
+    /// and made again. A named pipe has no file, so on Windows it is never lost.
+    pub fn lost(&self) -> Option<Lost> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
 
-            let same = |held: &std::fs::Metadata, named: &std::fs::Metadata| {
-                (held.dev(), held.ino()) == (named.dev(), named.ino())
-            };
-            self.path.as_path().exists()
-                && match (self.lock.metadata(), std::fs::metadata(&self.lock_path)) {
-                    (Ok(held), Ok(named)) => same(&held, &named),
-                    _ => false,
-                }
+            if !self.path.as_path().exists() {
+                return Some(Lost::Socket);
+            }
+            let held = self.lock.metadata().ok()?;
+            let named = std::fs::metadata(&self.lock_path);
+            let same =
+                named.is_ok_and(|named| (held.dev(), held.ino()) == (named.dev(), named.ino()));
+            (!same).then_some(Lost::State)
         }
         #[cfg(windows)]
-        true
+        None
     }
 
     /// Leave the socket's path alone when this listener drops: once its file is gone, another

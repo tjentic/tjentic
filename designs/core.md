@@ -1434,7 +1434,7 @@ The installed check is `tj-listener selection`, which prints the repository's re
 
 #### Step 2f: tokio and the runtime
 
-tokio (single-threaded), the `ipc` adapter on `interprocess`, and `tj-listener runtime` from the listener's `serve`, with the [lifecycle rules](#starting-and-stopping-the-runtime). The Python launcher is pointed at the new command in the same step.
+tokio (single-threaded), the `ipc` adapter on `interprocess`, and `tj-listener runtime` from the listener's `serve`, with the [lifecycle rules](#starting-and-stopping-the-runtime). The Python launcher is pointed at the new command in the same step. This supersedes the [self-update design](self-update.md)'s listener hand-over and its `serve` rollback command.
 
 | Case | Passes when | Tier |
 | --- | --- | --- |

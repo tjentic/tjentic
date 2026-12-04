@@ -406,6 +406,39 @@ fn finishing_a_superseded_claim_cannot_acknowledge_a_different_submission() {
 }
 
 #[test]
+fn the_runtime_holds_back_a_delivery_while_another_runtime_sends_to_that_session() {
+    let mut trial = Trial::new("codex");
+    let conversation: String =
+        dsl::sql::<Text>("SELECT thread FROM pr_decisions WHERE kind='review'")
+            .get_result(&mut trial.db)
+            .unwrap();
+    let folder = trial.root.path().join("state").join("deliveries");
+    fs::create_dir_all(&folder).unwrap();
+    // A leaving runtime's poller still sending to that session holds this.
+    let sending = fs::File::create(folder.join(format!("codex-{conversation}.lock"))).unwrap();
+    sending.lock().unwrap();
+    let mut runtime = trial.command("runtime", "ok");
+    let socket = trial.root.path().join("run");
+    fs::create_dir(&socket).unwrap();
+    let mut runtime = runtime.env("XDG_RUNTIME_DIR", &socket).spawn().unwrap();
+
+    thread::sleep(Duration::from_secs(3));
+    let held_back = trial.queue_calls();
+    sending.unlock().unwrap();
+    // The next round, at most 15 seconds on, sends it.
+    let deadline = Instant::now() + Duration::from_secs(25);
+    while trial.queue_calls() == 0 && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(100));
+    }
+    let sent = trial.queue_calls();
+    runtime.kill().unwrap();
+    runtime.wait().unwrap();
+
+    assert_eq!(held_back, 0);
+    assert_eq!(sent, 1);
+}
+
+#[test]
 fn the_runtime_stays_past_its_grace_while_a_wait_remains() {
     let trial = Trial::new("codex");
     let mut runtime = trial.command("runtime", "ok");

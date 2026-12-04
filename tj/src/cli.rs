@@ -361,6 +361,20 @@ impl Service {
     }
 
     fn deliver_to(&self, owner: &Owner) -> Result<()> {
+        // One delivery to a session at a time, across runtimes: a leaving runtime's poller may
+        // still be sending to it, and its next notice mustn't overtake that one. The lock is the
+        // system's, so a crash releases it; a delivery held back waits for a later round.
+        std::fs::create_dir_all(self.state.join("deliveries"))?;
+        let sending = self.lock_file(&format!(
+            "deliveries/{}-{}.lock",
+            owner.host().as_str(),
+            owner.thread()
+        ))?;
+        match sending.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Ok(()),
+            Err(TryLockError::Error(error)) => return Err(error.into()),
+        }
         let mut db = Store::open(&self.state)?;
         deliver(&mut db, &self.queue(), Some(owner), false)?;
         Ok(())
@@ -466,7 +480,7 @@ impl Service {
                 );
                 if let Some(error) = unreached {
                     println!(
-                        "The background runtime didn't answer as this build expects, so the wait may not be polled until a session reaches it: {error:#}"
+                        "Checking the background runtime failed, so the wait may not be polled until a session starts one: {error:#}"
                     );
                 }
                 Ok(())

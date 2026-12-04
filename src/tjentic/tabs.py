@@ -1,9 +1,11 @@
 """Name the terminal tab of a handoff: a short reference and a phrase, never a URL."""
 
+from collections.abc import Sequence
 from pathlib import Path
 
 from tjentic.references import (
     Reference,
+    Repository,
     find_references,
     is_reference,
 )
@@ -32,6 +34,16 @@ def short_reference(reference: Reference) -> str:
     return f"{reference.repository.name}#{reference.number}"
 
 
+def _without_reference(
+    phrase: str, reference: Reference, repositories: Sequence[Repository]
+) -> str:
+    """`phrase` without a leading mention of `reference`, however it is spelled."""
+    leading, _, words = phrase.partition(" ")
+    token = leading.rstrip(":")
+    named = is_reference(token) and reference in find_references(token, repositories)
+    return words if words and named else phrase
+
+
 def title_for_item(root: Path, name: str, stored: str | None) -> str:
     """The title of the tab for the item `name`, which the user named as typed.
 
@@ -40,13 +52,16 @@ def title_for_item(root: Path, name: str, stored: str | None) -> str:
     reference stands alone. Other work uses the title stored with it.
     """
     if is_reference(name):
-        references = find_references(name, github_repositories(root))
-        if len(references) == 1:
-            short = short_reference(next(iter(references)))
-        else:
+        repositories = github_repositories(root)
+        references = find_references(name, repositories)
+        if len(references) != 1:
             short = FALLBACK_TITLE if contains_url(name) else name.strip()
-        # A title that already leads with this item's reference shows it once.
-        return f"{short} {stored.removeprefix(short + ' ')}" if stored else short
+            return f"{short} {stored}" if stored else short
+        reference = next(iter(references))
+        short = short_reference(reference)
+        if not stored:
+            return short
+        return f"{short} {_without_reference(stored, reference, repositories)}"
     if stored:
         return truncate(stored)
     # An item from before titles were stored: its text, unless that holds a URL.

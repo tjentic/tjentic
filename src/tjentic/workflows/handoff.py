@@ -19,7 +19,7 @@ from tjentic.sessions import claude
 from tjentic.sessions.codex import connect
 from tjentic.tabs import title_for_item
 from tjentic.terminal import Kitty
-from tjentic.title import NEEDS_TITLE, Title
+from tjentic.title import MAX_LENGTH, MAX_WORDS, NEEDS_TITLE, Title
 from tjentic.watch.native import Watch
 from tjentic.workflows.assignment import launch_assignment
 from tjentic.workflows.checks import verify_tree, worktree
@@ -260,7 +260,8 @@ def record_decision(
                 f"You own only item {owner['name']} in {owner['worktree']}.\n"
                 f"Carry out this next action: {request['next_action']}\n"
                 "Report the result here. tj handoff 'TASK' --title 'TAB NAME' --lane "
-                "LANE --reason 'WHY' opens a task in a tab of its own, where LANE is "
+                "LANE --reason 'WHY' opens a task in a tab of its own, where TAB NAME "
+                f"is at most {MAX_WORDS} words and {MAX_LENGTH} characters and LANE is "
                 "the lane the agent:lanes skill chose, L1 to L6. TJ sets the model "
                 "and effort."
             )
@@ -543,10 +544,10 @@ async def handoff(
             else:
                 existing = find_item(db, root, name)
                 refuse_owned_work(db, args, caller, root, existing)
-                title = None
-                is_new = existing is None
+                given = None if args.title is None else Title(args.title)
                 if existing is None:
-                    title = Title(args.title or "")
+                    if given is None:
+                        raise TjenticError(NEEDS_TITLE)
                     # Cancelling this offer leaves the item nobody's work.
                     if caller and host is Host.CODEX:
                         existing = await bind(
@@ -556,7 +557,6 @@ async def handoff(
                             [],
                             command or host.command(),
                             environment=environment,
-                            title=title,
                         )
                     else:
                         directory = Path.cwd().resolve()
@@ -573,7 +573,6 @@ async def handoff(
                             directory,
                             thread=caller or "",
                             host=host,
-                            title=title,
                         )
                     with db:
                         db.execute(
@@ -582,26 +581,31 @@ async def handoff(
                         )
                 elif host != existing["host"]:
                     raise TjenticError("This item belongs to a different provider.")
-                elif (
-                    is_reference(name)
-                    and args.title is None
-                    and item_title(db, existing["id"]) is None
-                ):
-                    raise TjenticError(NEEDS_TITLE)
                 item_id = existing["id"]
-                given = None
-                if not is_new and args.title is not None:
-                    given = Title(args.title)
-                    stored_title = item_title(db, item_id)
-                    if stored_title not in (None, given.text):
-                        print(
-                            f"{name} already has the tab title {stored_title!r}, so "
-                            "--title is ignored.",
-                            file=sys.stderr,
-                            flush=True,
-                        )
+                stored_title = item_title(db, item_id)
+                if given is not None and stored_title not in (None, given.text):
+                    print(
+                        f"{name} already has the tab title {stored_title!r}, so "
+                        "--title is ignored.",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                # A tracked item, and work a handoff created, are named by a title.
+                untitled = stored_title is None and (
+                    is_reference(name)
+                    or db.execute(
+                        "SELECT 1 FROM offer_items WHERE item=?", (item_id,)
+                    ).fetchone()
+                    is not None
+                )
 
                 def decide(key: str) -> None:
+                    # An offer made before may be repeated for its receipt as it was.
+                    repeated = db.execute(
+                        "SELECT 1 FROM lane_decisions WHERE id=?", (key,)
+                    ).fetchone()
+                    if untitled and given is None and not repeated:
+                        raise TjenticError(NEEDS_TITLE)
                     record_offer(db, key, choice, root, args.next, config, host=host)
                     # With the offer, so a refused handoff leaves the item untitled.
                     if given is not None:

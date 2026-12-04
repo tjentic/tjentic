@@ -783,3 +783,37 @@ def test_a_refused_handoff_leaves_an_untitled_item_without_a_title(
 
     with database(state) as db:
         assert item_title(db, bound["id"]) is None
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_refused_first_handoff_takes_a_corrected_title_next_time(
+    tmp_path: Path, codex_handoff: tuple[Path, Path, MagicMock]
+) -> None:
+    _, config, terminal = codex_handoff
+    state = tmp_path / "state"
+    lanes = config.read_text(encoding="utf-8")
+    config.write_text("[codex]\n", encoding="utf-8")
+    task = "Review the parser"
+    with pytest.raises(TjenticError, match="lane"):
+        _run(_arguments(task, "Wrong words"), state, config, terminal)
+    config.write_text(lanes, encoding="utf-8")
+
+    with pytest.raises(TjenticError, match="--title"):
+        _run(_arguments(task, None), state, config, terminal)
+    assert _run(_arguments(task, "Parser review"), state, config, terminal) == 0
+
+    assert terminal.open_tab.call_args.args[1] == "Parser review"
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_an_offer_made_before_titles_is_repeated_without_one(
+    tmp_path: Path, codex_handoff: tuple[Path, Path, MagicMock]
+) -> None:
+    _, config, terminal = codex_handoff
+    state = tmp_path / "state"
+    assert _run(_arguments("#150", "Closeout"), state, config, terminal) == 0
+    with database(state) as db, db:
+        # As an older build left it.
+        db.execute("DELETE FROM item_titles")
+
+    assert _run(_arguments("#150", None), state, config, terminal) == 0

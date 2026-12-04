@@ -8,7 +8,6 @@ from uuid import UUID, uuid4
 from tjentic.errors import TjenticError
 from tjentic.listener import Worktree
 from tjentic.sessions.codex import connect
-from tjentic.title import Title
 from tjentic.workflows.assignment import launch_assignment
 from tjentic.workflows.checks import run_check, verify_tree, worktree
 from tjentic.workflows.delivery import deliver, deliver_to
@@ -30,7 +29,6 @@ from tjentic.workflows.store import (
     find_item,
     item,
     latest_check,
-    save_item_title,
 )
 
 
@@ -42,7 +40,6 @@ async def bind(
     command: Sequence[str],
     *,
     environment: Mapping[str, str],
-    title: Title | None = None,
 ) -> sqlite3.Row:
     async with connect(command, environment=environment) as codex:
         session = await codex.find(thread, workflow=True)
@@ -59,7 +56,6 @@ async def bind(
             tree,
             check,
             "check" if check else "assigned",
-            title=title,
         )
 
 
@@ -70,13 +66,10 @@ def bind_worktree(
     *,
     thread: str = "",
     host: str = "codex",
-    title: Title | None = None,
 ) -> sqlite3.Row:
     tree = Worktree.discover(directory)
     with db:
-        return _bind(
-            db, name, thread, directory, tree, [], "assigned", host=host, title=title
-        )
+        return _bind(db, name, thread, directory, tree, [], "assigned", host=host)
 
 
 def _bind(
@@ -89,7 +82,6 @@ def _bind(
     phase: str,
     *,
     host: str = "codex",
-    title: Title | None = None,
 ) -> sqlite3.Row:
     identity = str(uuid4())
     cursor = db.execute(
@@ -114,8 +106,6 @@ def _bind(
         "INSERT INTO worktree_ids VALUES(?,?,?)",
         (identity, tree.device, tree.inode),
     )
-    if title is not None:
-        save_item_title(db, identity, title)
     return item(db, identity)
 
 

@@ -82,7 +82,7 @@ flowchart TB
 | The same database | Handoffs, workflow items, checks, deliveries and lane decisions | The Python `tj`, from `src/tjentic/workflows/schema.sql` |
 | The same folder | The runtime's `runtime.log`, the poller's `pr-listener.lock`, the database's `workflows.sqlite3.replace.lock`, `runtime.lock`, the runtime's lock, which holds its socket's path, one `watch-*.lock` per subscribed session, and one `deliveries/<host>-<conversation>.lock` per session a review notice went to, held while it is sent, so a notice for a session waits for a later round while another runtime is still sending to it | `tj-listener` |
 | `$XDG_RUNTIME_DIR/tjentic/`, or `tjentic-<user number>/` in the temporary folder when that is unset, or in `/tmp` when the temporary folder can't hold it, mode 0700 | `runtime-<key>.sock`, the runtime's socket, where `<key>` comes from the state folder's path, so each state folder has its own runtime. On Windows the socket is the named pipe `\\.\pipe\tjentic-<user SID>-runtime-<key>`. | `tj-listener runtime` and `ensure` |
-| `~/.config/tjentic/`, or `%APPDATA%\tjentic\` | `lanes.toml`, which the Python `tj` reads for each lane's model and effort, and `config.toml`, whose `[lanes]` table `tj-listener lanes` and `tj-listener review` read | `tj`, `tj-listener lanes`, `tj-listener review` |
+| `~/.config/tjentic/`, or `%APPDATA%\tjentic\` | `lanes.toml`, where the Python `tj` reads a client's lanes in place of its built-in ones, and `config.toml`, whose `[lanes]` table `tj-listener lanes` and `tj-listener review` read | `tj`, `tj-listener lanes`, `tj-listener review` |
 | The repository | `.claude/settings.json` and `.codex/config.toml`, which select its plugins; `.tjentic/tracker.toml`, which selects its trackers; `.tjentic/config.toml`, whose `items` setting the `require-item` workflow reads in CI and whose `review` and `review-documents` settings `tj-listener review` reads at the base branch | `tj`, `tj-listener` |
 | The clone's Git folder | `tjentic/config.toml`, the personal layer's extra plugins | `tj-listener selection` |
 | `tjentic/reviews/` in the user's cache folder | One folder per running review: the new repository and the passes' state, removed when the review ends | `tj-listener review` |
@@ -142,7 +142,7 @@ The domain modules do no I/O. The adapters around them do, and the binary wires 
 
 ## Current limits
 
-- `tj-listener lanes` and `tj-listener selection` work on their own, but `tj` doesn't call them. `tj handoff` and `tj workflow` take lanes from the Python `lanes.toml`, and plugin selection from the Python `plugins` module.
+- `tj-listener lanes` and `tj-listener selection` work on their own, but `tj` doesn't call them. `tj handoff` and `tj workflow` take lanes from the Python `tj`'s built-in lanes and its `lanes.toml`, and plugin selection from the Python `plugins` module.
 - Only `tj-listener review` calls `revisions` and `domain::standards`, to brief the reviewer. A session's conventions reach the model through the plugins each client loads itself.
 - Nothing records a report outside the tests: step 3's driver and `report` tool will. `tj-listener report` lists what is recorded.
 - Nothing sends a message outside the tests. The runtime delivers a session's pending messages when the session connects naming its conversation, and records each receipt, but the Python launcher's `ensure` names none and disconnects at once. Review notices go through the listener's own outbox, not `messages`.

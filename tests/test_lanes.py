@@ -12,6 +12,7 @@ from tjentic.workflows.lanes import (
     UNRECORDED_LANE,
     Lane,
     LaneChoice,
+    lanes_file,
     record_launch,
     record_offer,
     recorded,
@@ -22,7 +23,7 @@ from tjentic.workflows.store import database
 CHOICE = LaneChoice(Lane.L4, "Specific scope.")
 # Each lane has a distinct effort so a lookup of the wrong lane cannot pass.
 PRESETS = [
-    (Host.CLAUDE, Lane.L1, claude.Model.OPUS, "xhigh"),
+    (Host.CLAUDE, Lane.L1, claude.Model.FABLE, "xhigh"),
     (Host.CLAUDE, Lane.L2, claude.Model.OPUS, "high"),
     (Host.CLAUDE, Lane.L3, claude.Model.OPUS, "medium"),
     (Host.CLAUDE, Lane.L4, claude.Model.SONNET, "low"),
@@ -86,13 +87,99 @@ def test_select_maps_each_lane_to_its_preset_for_each_host(
     assert decision.settings == ModelSettings(model, effort)
 
 
-def test_select_uses_the_claude_defaults_when_no_file_names_them(
-    db: sqlite3.Connection, tmp_path: Path
+BUILT_IN = [
+    (Host.CLAUDE, Lane.L1, claude.Model.FABLE, "xhigh"),
+    (Host.CLAUDE, Lane.L2, claude.Model.OPUS, "xhigh"),
+    (Host.CLAUDE, Lane.L3, claude.Model.OPUS, "high"),
+    (Host.CLAUDE, Lane.L4, claude.Model.SONNET, "high"),
+    (Host.CLAUDE, Lane.L5, claude.Model.SONNET, "medium"),
+    (Host.CLAUDE, Lane.L6, claude.Model.SONNET, "low"),
+    (Host.CODEX, Lane.L1, codex.Model.ASTRA, "xhigh"),
+    (Host.CODEX, Lane.L2, codex.Model.SOL, "xhigh"),
+    (Host.CODEX, Lane.L3, codex.Model.SOL, "high"),
+    (Host.CODEX, Lane.L4, codex.Model.TERRA, "high"),
+    (Host.CODEX, Lane.L5, codex.Model.LUNA, "high"),
+    (Host.CODEX, Lane.L6, codex.Model.LUNA, "medium"),
+]
+
+
+@pytest.mark.parametrize(("host", "lane", "model", "effort"), BUILT_IN)
+def test_select_uses_the_built_in_lanes_when_no_file_names_them(
+    db: sqlite3.Connection,
+    tmp_path: Path,
+    host: Host,
+    lane: Lane,
+    model: claude.Model | codex.Model,
+    effort: str,
 ) -> None:
     decision = select(
-        db, "key", CHOICE, tmp_path, "Task", tmp_path / "none.toml", host=Host.CLAUDE
+        db,
+        "key",
+        LaneChoice(lane, "Because."),
+        tmp_path,
+        "Task",
+        tmp_path / "none.toml",
+        host=host,
     )
-    assert decision.settings == ModelSettings(claude.Model.SONNET, "high")
+    assert decision.settings == ModelSettings(model, effort)
+
+
+def test_select_uses_the_built_in_codex_lanes_when_the_file_has_no_codex_table(
+    db: sqlite3.Connection, tmp_path: Path
+) -> None:
+    path = tmp_path / "lanes.toml"
+    path.write_text('[claude.L4]\neffort="low"\n', encoding="utf-8")
+    decision = select(db, "key", CHOICE, tmp_path, "Task", path, host=Host.CODEX)
+    assert decision.settings == ModelSettings(codex.Model.TERRA, "high")
+
+
+@pytest.mark.parametrize("text", ['[Codex.L1]\neffort="low"\n', "lanes = 1\n"])
+def test_select_refuses_an_unknown_table(
+    db: sqlite3.Connection, tmp_path: Path, text: str
+) -> None:
+    path = tmp_path / "lanes.toml"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(TjenticError, match="Unknown table"):
+        select(db, "key", CHOICE, tmp_path, "Task", path, host=Host.CODEX)
+
+
+def test_select_refuses_a_broken_link(db: sqlite3.Connection, tmp_path: Path) -> None:
+    path = tmp_path / "lanes.toml"
+    path.symlink_to(tmp_path / "gone.toml")
+    with pytest.raises(TjenticError, match="broken link"):
+        select(db, "key", CHOICE, tmp_path, "Task", path, host=Host.CODEX)
+
+
+def test_select_refuses_a_broken_folder_link(
+    db: sqlite3.Connection, tmp_path: Path
+) -> None:
+    folder = tmp_path / "tjentic"
+    folder.symlink_to(tmp_path / "moved")
+    with pytest.raises(TjenticError, match="broken link"):
+        select(
+            db, "key", CHOICE, tmp_path, "Task", folder / "lanes.toml", host=Host.CODEX
+        )
+
+
+def test_lanes_file_points_at_a_broken_preview_link_only_when_needed(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "tjterm").symlink_to(tmp_path / "moved")
+    assert lanes_file(tmp_path) == tmp_path / "tjterm" / "lanes.toml"
+    current = tmp_path / "tjentic" / "lanes.toml"
+    current.parent.mkdir()
+    current.write_text("", encoding="utf-8")
+    assert lanes_file(tmp_path) == current
+
+
+def test_lanes_file_keeps_a_broken_current_link_over_the_preview(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "tjentic").symlink_to(tmp_path / "moved")
+    preview = tmp_path / "tjterm" / "lanes.toml"
+    preview.parent.mkdir()
+    preview.write_text("", encoding="utf-8")
+    assert lanes_file(tmp_path) == tmp_path / "tjentic" / "lanes.toml"
 
 
 def test_select_records_nothing_until_the_launch_does(

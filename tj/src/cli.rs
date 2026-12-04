@@ -100,8 +100,8 @@ enum Action {
     /// config.toml.
     ///
     /// Only the [lanes] table of tjentic/config.toml in your settings folder is read. Until the
-    /// Rust tj replaces it, the Python tj still launches sessions on the lanes in its own
-    /// lanes.toml, which this command doesn't read.
+    /// Rust tj replaces it, the Python tj still launches sessions on its own built-in lanes,
+    /// which a client's table in its lanes.toml replaces and this command doesn't read.
     Lanes,
     /// Print the plugins this project's sessions load, and the commit the marketplace pins each
     /// to.

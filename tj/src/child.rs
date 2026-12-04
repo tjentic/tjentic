@@ -77,6 +77,8 @@ impl Group {
         let mut wrapped = CommandWrap::from(command);
         #[cfg(unix)]
         wrapped.wrap(ProcessSession);
+        // process-wrap starts the command suspended until it is in the job whichever of these
+        // comes first, as `CreationFlags`' documentation says.
         #[cfg(windows)]
         wrapped
             .wrap(JobObject)

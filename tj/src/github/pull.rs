@@ -9,7 +9,7 @@ use std::{
     fs,
     num::NonZeroU32,
     path::{Path, PathBuf},
-    sync::{Arc, atomic::AtomicBool},
+    sync::{Arc, OnceLock, atomic::AtomicBool},
 };
 
 use chrono::{DateTime, Utc};
@@ -25,7 +25,7 @@ use crate::{
         forge::{Oid, PullRef, Repository},
         item::ports::Requests,
         review::{
-            Candidate, Report, Reviewer,
+            Candidate, Report, Reviewer, Status,
             ports::{Forge, ForgeError},
         },
     },
@@ -144,12 +144,15 @@ pub enum ReadError {
 }
 
 /// A pull request: where it is, and the commits its base branch and head are at.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone)]
 pub struct Pull {
     reference: PullRef,
     base_head: Oid,
     head: Oid,
     hidden: Hidden,
+    /// The head GitHub reported after the review, once read: the comment and the terminal
+    /// say the same.
+    moved: OnceLock<Option<Oid>>,
 }
 
 /// Local folders, as text, and what GitHub shows in their place, in the order they're
@@ -287,17 +290,23 @@ impl Pull {
 
     /// The head GitHub reports now, when it isn't `reviewed`: the pull request moved on during
     /// the review. `None` also when GitHub can't say, since the review is reported either way.
+    /// GitHub is asked once; later calls give the same answer.
     pub fn moved_on(&self, reviewed: &Oid) -> Option<Oid> {
-        let path = format!(
-            "repos/{}/pulls/{}",
-            self.repository(),
-            self.reference.number()
-        );
-        // Reporting finishes even after a stop.
-        let returned: Returned = read(&[&path], Stop::Apart(&AtomicBool::new(false))).ok()?;
-        Oid::parse(&returned.head.sha)
-            .ok()
-            .filter(|head| head != reviewed)
+        self.moved
+            .get_or_init(|| {
+                let path = format!(
+                    "repos/{}/pulls/{}",
+                    self.repository(),
+                    self.reference.number()
+                );
+                // Reporting finishes even after a stop.
+                let returned: Returned =
+                    read(&[&path], Stop::Apart(&AtomicBool::new(false))).ok()?;
+                Oid::parse(&returned.head.sha)
+                    .ok()
+                    .filter(|head| head != reviewed)
+            })
+            .clone()
     }
 
     /// Set the head's `review` status.
@@ -367,7 +376,10 @@ impl Forge for Pull {
     fn finish(&self, report: &Report<'_>) -> Result<String, ForgeError> {
         let mut body = Comment::new(*report, &self.hidden).to_string();
         let reviewed = report.candidate().head();
-        if let Some(now) = self.moved_on(reviewed) {
+        // An `error` says nothing of the head, and after a stop the comment comes first.
+        if report.status() != Status::Error
+            && let Some(now) = self.moved_on(reviewed)
+        {
             body = format!(
                 "**This pull request moved on to `{}` during the review.** This review and its \
                  status are for `{}` only: the new head needs a new review.\n\n{body}",
@@ -425,28 +437,30 @@ impl str {
         format!("{fence} {line} {fence}")
     }
 
-    /// The text with `folder` replaced by `shown` wherever it is a whole folder: no name runs
-    /// into it before, and a separator or the end of the path follows it. So with `/root`
-    /// hidden, `src/root/a` and `/rootless` stay as they are. An escape such as `\n` or a
-    /// short option such as `-I` just before it doesn't run into it, since a path follows
-    /// either.
+    /// The text with `folder` replaced by `shown`. A folder of one name, such as `/root`, is
+    /// replaced only where it is a whole folder: no name runs into it before, and a separator
+    /// or the end of the path follows it, so `src/root/a` and `/rootless` stay as they are.
+    /// A longer one, such as `/home/alice`, is replaced wherever it appears, since no path
+    /// holds it by chance and what runs into it can't be told from a path.
     fn hide(&self, folder: &str, shown: &str) -> String {
+        if folder
+            .trim_end_matches(['/', '\\'])
+            .matches(['/', '\\'])
+            .count()
+            > 1
+        {
+            return self.replace(folder, shown);
+        }
         let is_name =
             |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '~' | '+' | '@');
         let mut hidden = String::with_capacity(self.len());
         let mut kept = 0;
         for (start, _) in self.match_indices(folder) {
             let end = start + folder.len();
-            let mut before = self[..start].chars().rev();
-            let starts = match (before.next(), before.next(), before.next()) {
-                (None, ..) => true,
-                (Some(c), ..) if !is_name(c) => true,
-                (Some(letter), Some('\\'), _) => letter.is_ascii_alphabetic(),
-                (Some(letter), Some('-'), third) => {
-                    letter.is_ascii_alphabetic() && third.is_none_or(|c| !is_name(c))
-                }
-                _ => false,
-            };
+            let starts = self[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !is_name(c));
             let mut after = self[end..].chars();
             // A full stop that ends a sentence ends the path; one before more of a name doesn't.
             let ends = match after.next() {
@@ -595,6 +609,7 @@ impl TryFrom<Returned> for Pull {
             base_head: commit(&returned.base.sha)?,
             head: commit(&returned.head.sha)?,
             hidden: Hidden::default(),
+            moved: OnceLock::new(),
         })
     }
 }
@@ -671,12 +686,14 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_after_an_escape_or_a_short_option_is_hidden() {
+    fn a_longer_folder_is_hidden_whatever_runs_into_it() {
         let hidden = Hidden(vec![("/home/alice".to_owned(), "~")]);
 
         assert_eq!(
-            hidden.apply(r"see:\n/home/alice/x, -I/home/alice and /home/alice..."),
-            r"see:\n~/x, -I~ and ~..."
+            hidden.apply(
+                r"+/home/alice/x \n/home/alice -isystem/home/alice _/home/alice_ @/home/alice..."
+            ),
+            r"+~/x \n~ -isystem~ _~_ @~..."
         );
     }
 

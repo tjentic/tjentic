@@ -385,7 +385,10 @@ impl Scratch {
                 }
             }
         }
-        Self::clear(&reviews);
+        Self::clear(&reviews, interrupted);
+        if interrupted.load(Ordering::SeqCst) {
+            bail!("the review was interrupted before it started");
+        }
         let folder = tempfile::Builder::new()
             .prefix("")
             .tempdir_in(&reviews)
@@ -404,18 +407,33 @@ impl Scratch {
     /// Remove each folder in `reviews` whose lock no review holds. One without a lock file is
     /// left, since a review by an older TJ may be using it. A folder that can't be removed is
     /// left for the next review.
-    fn clear(reviews: &Path) {
+    /// The lock file goes last, so a folder only partly removed is still taken for an ended
+    /// review's. Removing stops once `interrupted` is set.
+    fn clear(reviews: &Path, interrupted: &AtomicBool) {
         let Ok(entries) = fs::read_dir(reviews) else {
             return;
         };
         for folder in entries.flatten().map(|entry| entry.path()) {
-            let Ok(lock) = fs::File::open(folder.join(LOCK)) else {
+            if interrupted.load(Ordering::SeqCst) {
+                return;
+            }
+            let lock = folder.join(LOCK);
+            let Ok(held) = fs::File::open(&lock) else {
                 continue;
             };
-            if lock.try_lock().is_ok() {
-                drop(lock);
-                let _ = fs::remove_dir_all(&folder);
+            if held.try_lock().is_err() {
+                continue;
             }
+            drop(held);
+            let Ok(contents) = fs::read_dir(&folder) else {
+                continue;
+            };
+            for entry in contents.flatten().map(|entry| entry.path()) {
+                if entry != lock {
+                    let _ = fs::remove_dir_all(&entry).or_else(|_| fs::remove_file(&entry));
+                }
+            }
+            let _ = fs::remove_file(&lock).and_then(|()| fs::remove_dir(&folder));
         }
     }
 

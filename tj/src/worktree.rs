@@ -688,7 +688,9 @@ impl Detached {
     /// GitHub reported. The change from the merge base to the head is written to
     /// [`DIFF`](crate::domain::review::ports::DIFF), for passes that have no shell.
     ///
-    /// Every Git command it runs, here and later, stops when `interrupted` is set.
+    /// Every Git command it runs, here and later, stops when `interrupted` is set, except the
+    /// check after a pass that the checkout is unchanged: a stop after the last pass only stops
+    /// the filing, and its findings still need that check.
     pub fn fetch(
         url: &str,
         pull: &PullRef,

@@ -144,7 +144,7 @@ def _stop(listener: subprocess.Popen[bytes], number: int) -> None:
         try:
             listener.send_signal(signal.CTRL_BREAK_EVENT)
         except OSError:
-            # No console to send it through: stop the listener outright, as before.
+            # No console to send it through: stop the listener outright.
             listener.terminate()
     else:
         listener.send_signal(number)

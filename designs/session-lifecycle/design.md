@@ -73,7 +73,7 @@ The problem and the outcome Tommy asked for are in the [requirements](requiremen
 | Each session's work, which pull requests are its own, and how it finished | Deleting remote branches ([L7](#4-decisions)) | Azure Boards: work item state and the states of its type |
 | Watching pull requests and items | Moving an item to In Review when its pull request opens, which [`dev:work-items`](#sources) asks of agents today: deterministic, so TJ's to take over, recorded in the [plan](../../plans/migration/PLAN.md#tracker-item-creation) | Git |
 | Ending a finished session between turns | Ending a subagent, which `close_agent` does in [step 5](../core.md#65-step-5-delegation-on-codex-and-tj-open) | The process table, and logind on Linux |
-| Removing worktrees and local branches | Worktrees outside `.worktrees/`, which are reported and never removed, except, in the old `<checkout>.worktrees/` sibling folders, merged ones after the quiet hour and ones `tj recover` recreated there | Kitty's remote control |
+| Removing worktrees and local branches | Worktrees outside `.worktrees/`, which are reported and never removed, except, in the old `<checkout>.worktrees/` sibling folders, merged ones timed by [the evidence](removal.md#2-evidence-that-permits-removal) and ones `tj recover` recreated there | Kitty's remote control |
 | Completing Azure Boards items ([L8](#4-decisions)) | Tabs in tmux and Windows Terminal, a recorded gap | The store, and each session process over the runtime's socket |
 | Every form of `tj recover`, and `tj finish` and `tj status` | Sessions recorded before step 2i, which `tj recover --search` finds and only `tj recover <session id>` reopens ([L10](#4-decisions)) | Git's `HEAD` log of each worktree under `.worktrees/` |
 | TJ's `worktree`, `pull_request` and `finish` tools | Processes that escape with `setsid`, the cgroup gap the [core design](../core.md#the-terminal-process-groups-and-ending-a-session) already records | |
@@ -242,7 +242,7 @@ The acceptance cases are in [their own page](cases.md): [TJ Agents' failures as 
 | Where | How many | What step 2j does |
 | --- | --- | --- |
 | `.worktrees/` inside `~/projects/tjentic/tjentic` | 3, each with an open pull request or this design | Keeps them until their pull requests merge |
-| The old sibling folder `~/projects/tjentic/tjentic.worktrees/` | 17 | Removes those merged, after the quiet hour, and reports the rest ([open question](#8-open-questions), accepted) |
+| The old sibling folder `~/projects/tjentic/tjentic.worktrees/` | 17 | Removes those merged, timed by [the evidence](removal.md#2-evidence-that-permits-removal), and reports the rest ([open question](#8-open-questions), accepted) |
 | The old sibling folder `~/projects/tjdevkit/tjterm.worktrees/` | 4 | The same |
 | Claude Code's `.claude/worktrees/` | 3, two locked by a running Claude | Reports them; Claude Code cleans its own |
 | `~/projects/tjentic/tjentic` | 1, a linked worktree whose pull request merged | Keeps it: outside `.worktrees/`, and holding worktrees |
@@ -253,7 +253,14 @@ The acceptance cases are in [their own page](cases.md): [TJ Agents' failures as 
 1. Before 2j installs, turn on GitHub's "Automatically delete head branches" on each tjentic repository ([L7](#4-decisions)). It was off on every one of them on 4 Dec 2026, and changing it is a repository setting that needs Tommy's approval.
 2. Build and verify against scratch folders only, as `AGENTS.md` requires: `XDG_STATE_HOME`, `LOCALAPPDATA`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME` pointed at empty folders. The tests use disposable repositories and never a real worktree.
 
-**Rolling back a part that changes the store.** Just before a part's migration runs, TJ copies the database with `VACUUM INTO` to a file beside it. Rolling back means reinstalling the previous build and restoring that copy. Every row recorded since the copy is lost, except the removal journal:
+**Rolling back a part that changes the store.** Just before a part's migration runs, TJ copies the database with `VACUUM INTO` to a file beside it. Rolling back, in order:
+
+1. Close the session tabs and stop the runtime.
+2. Install the previous build pinned to its commit, so self-update doesn't move it forward ([self-update's rollback](../self-update.md#8-running-it)).
+3. Delete the SQLite journal files beside the database (`store.sqlite3-wal`, `store.sqlite3-shm` and `store.sqlite3-journal`).
+4. Copy the backup into place.
+
+Every row recorded since the copy is lost, except the removal journal:
 
 | Part | Roll back by | Lost, besides other rows recorded since |
 | --- | --- | --- |
@@ -278,7 +285,7 @@ How 2j meets them, its preview, any hold after installing and its rollback steps
 ## 8. Open questions
 
 - [ ] **Declaring the session tables stable** (owner: Tommy, before 2i's store change). `personal:migrations` allows forward migrations only once a schema is declared stable, and #330's development rule rewrites its baseline and resets an older database until then; tables you declare stable, "as #151 proposes for the session tables", migrate forward instead ([§2.8 of #330's design](https://github.com/tjentic/tjentic/blob/2bb9ae0ab281feb3614e1d226413e86d586661ee/designs/rust-only/design.md#28-the-store)). Unless they are declared stable, 2i's own change resets the rows #330's launcher has written since the switch, and each later part's resets the records 2j decides from, or a removal journal. *Recommendation:* declare stable `sessions`, `launches` and `session_links` as #330's baseline creates them, and every table a session lifecycle part adds, from the part that adds it: 2i's `finish_items`, `repositories`, `worktrees`, `session_commits`, `session_branches`, `merged_commits`, `checkout_changes`, `session_pulls` and `work_events`; 2j's `removals`, `removal_entries`, `recreations` and `branch_facts`; 2l's `item_transitions`; and 3c's `looks` ([storage, by part](checklists.md#1-rust)). Then 2i and every later part, 2j, 2k, 2l, 3b and 3c, add a forward migration in place that keeps every row. 2i retires `worktree_claims`, since its binding replaces claims, by its forward migration if the tables are declared stable, otherwise by its baseline rewrite. Until you answer, the pages that describe the parts' migrations depend on it.
-- [x] **The old sibling folder** (owner: Tommy; accepted as recommended, 2 Dec 2026). 17 worktrees here sit in `tjentic.worktrees/`, beside the clone, where `dev:branching` now forbids them. *Recommendation:* let step 2j treat `<checkout>.worktrees/` as TJ's for merged removal after the quiet hour only, so they go without anyone, and never create one there.
+- [x] **The old sibling folder** (owner: Tommy; accepted as recommended, 2 Dec 2026). 17 worktrees here sit in `tjentic.worktrees/`, beside the clone, where `dev:branching` now forbids them. *Recommendation:* let step 2j treat `<checkout>.worktrees/` as TJ's for merged removal only, timed by [the evidence](removal.md#2-evidence-that-permits-removal), so they go without anyone, and never create one there.
 - [ ] **tmux and Windows Terminal tabs** (owner: Tommy). *Recommendation:* add them to the `terminal` adapter when you use either. Until then only the bulk forms, the bare `tj recover` and `--open`, refuse outside Kitty; `tj recover <session id>` reopens in the current terminal, and `--list` and `--search` open nothing. The plan records the gap.
 - [ ] **What a launcher sees at logout and shutdown** (owner: Tommy, before 2i's launch endings merge, after #330's switch). These by-hand checks apply to the Rust launcher's endings; the [plan](../../plans/migration/PLAN.md#current-checkpoint) records the next action.
   - **Checked** by hand on 4 Dec 2026 against Kitty 0.51.1, with the Python launcher of open draft [#278](https://github.com/tjentic/tjentic/pull/278), now a reference implementation: closing one tab recorded `tab-closed`, and a clean quit of the client recorded `quit` ([evidence](https://github.com/tjentic/tjentic/pull/278#issuecomment-7400064179)).
@@ -386,7 +393,7 @@ Everything changed on 4 Dec 2026 awaits his acceptance with [#151](https://githu
 | The ancestry walk passes a Codex session's own app-server, which its launch records, and stops at any other, the shared daemon, for every form of `tj finish` | TJ's reviews of #151 | [L15](decisions.md#15-l15-tj-finish-with-no-argument) |
 | A wake launch records the daemon, ends when the daemon reports its turn ended, and is `lost` only when the daemon is gone or the boot changed; while its state can't be read it counts as running, and `tj status` shows "wake turn state unknown" | TJ's reviews of #151 | [the tab](tabs-and-work.md#11-the-tab) |
 | A worktree in an old sibling folder, or one TJ recreated, opens only while it holds the session's recorded branch or is detached at a commit recorded for it; any other checkout, primary or linked, is yours and opens whatever branch it holds | TJ's reviews of #151 | [recovery](recovery.md) |
-| A recreated sibling folder reopens, detached at a commit recorded for the session | TJ's reviews of #151 | [recovery](recovery.md) |
+| A recreated sibling folder reopens on the session's recorded branch, or detached at a commit recorded for it | TJ's reviews of #151 | [recovery](recovery.md) |
 | A session with no recorded branch or commit opens its `.worktrees/` folder as it is, with the branch reported, unless another session's records hold that folder on its current branch | TJ's reviews of #151 | [recovery](recovery.md) |
 | Which session finished changes only a removal's timing, never whether it rests on evidence | TJ's reviews of #151 | [evidence](removal.md#2-evidence-that-permits-removal) |
 | `watch_pull_request`'s closeout keeps setting the item's phase to `closed` in the Rust store's `items`; changing how ownership is released is #334's, and the question on the receipt is gone | TJ's reviews of #151 | [watching for it](tabs-and-work.md#3-watching-for-it) |
@@ -407,11 +414,17 @@ Everything changed on 4 Dec 2026 awaits his acceptance with [#151](https://githu
 | Finishing a half-done removal redoes saving history-only commits before `git worktree remove --force` | TJ's reviews of #151 | [removing](removal.md#42-finishing-a-removal-cut-off-halfway) |
 | How 2i retires `worktree_claims` is stated once, in the open question | TJ's reviews of #151 | [open questions](#8-open-questions) |
 | A call is yours only under no launcher, or under the named session's own launcher while it reports turns and has none in progress; every other call is an agent's, and `By::Agent` carries the session it is under | Tommy, on TJ's reviews of #151, for L15 | [L15](decisions.md#15-l15-tj-finish-with-no-argument) |
-| A worktree TJ recreated opens for every session whose records hold it | TJ's reviews of #151 | [recovery](recovery.md) |
+| A recreation records its head as a commit for every session whose records hold that folder, so each opens there under the strict rule until another session moves it onto its own branch | TJ's reviews of #151 | [recovery](recovery.md) |
 | The launcher, as a child subreaper, waits on what it adopts | TJ's reviews of #151, for L15 | [checklists](checklists.md#1-rust) |
 | Gate 1 times a sibling folder's merged worktree by the evidence rules | TJ's reviews of #151 | [gates](removal.md#3-gates) |
 | Each part that changes the store has an upgrade case from the part before | TJ's reviews of #151 | [cases](cases.md#2-cases-by-part) |
 | The plan's gaps link [#369](https://github.com/tjentic/tjentic/issues/369), [#370](https://github.com/tjentic/tjentic/issues/370) and [#371](https://github.com/tjentic/tjentic/issues/371) | TJ's reviews of #151 | [plan](../../plans/migration/PLAN.md#current-checkpoint) |
+| A journalled branch that no longer exists is created again at the journalled head; recreation detaches only when the name points at another commit | TJ's reviews of #151, for L6 | [recovery](recovery.md), [L6](decisions.md#6-l6-a-missing-worktree-at-tj-recover) |
+| The typed-turn hold check applies only to a held session, so `! tj finish` on a finished Claude session before step 7 returns `recorded` | Tommy, on TJ's reviews of #151, for L15 | [L15](decisions.md#15-l15-tj-finish-with-no-argument) |
+| Each part's upgrade case starts from the builds it depends on, and one shared case covers a failing and a racing migration | TJ's reviews of #151 | [cases](cases.md#2-cases-by-part) |
+| A recreated worktree's branch is deleted only at its journalled head while it has no new work | TJ's reviews of #151 | [removing](removal.md#4-removing) |
+| Rolling back closes the tabs, stops the runtime, installs the previous build pinned, deletes the SQLite journal files, then copies the backup | TJ's reviews of #151 | [running it](#7-running-it) |
+| An agent's bare `tj finish` in a real Codex sandbox finishes its session (3b), and in Claude's (step 7) | TJ's reviews of #151, for L15 | [cases](cases.md#25-step-3b-ending-finished-sessions-and-tjs-worktree-tool) |
 | New work in a recreated worktree is measured against the head it was recreated at, so one recreated detached goes again once its session stops unchanged | TJ's reviews of #151, for L6 | [evidence](removal.md) |
 | Codex can't be confined for the judged finish, recorded as a plan gap with its next step | TJ's reviews of #151 | [plan](../../plans/migration/PLAN.md#current-checkpoint) |
 | Each link stores `seen_open`, set when the item is read open as it is linked or at any later look, never cleared, and item-closed evidence is the item closed now with `seen_open` | TJ's reviews of #151 | [the work](tabs-and-work.md#2-how-tj-learns-the-work-is-finished) |

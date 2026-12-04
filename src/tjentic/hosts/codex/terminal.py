@@ -35,10 +35,20 @@ def launch(
     return asyncio.run(codex.terminal(command, session_id, environment, watch=watch))
 
 
+async def name_opened_tab(
+    command: Sequence[str],
+    session: UUID,
+    title: str,
+    environment: Mapping[str, str],
+) -> None:
+    async with codex.connect(command, environment=environment) as client:
+        await client.name(session, title)
+
+
 async def recipient(
     command: Sequence[str],
     root: Path,
-    name: str,
+    title: str,
     settings: ModelSettings,
     assignment: str,
     receiver: str | None,
@@ -64,7 +74,7 @@ async def recipient(
             opened = await client.create(root, settings.model, effort=settings.effort)
             session = opened.session
             # An empty Codex thread becomes durable when it receives a name.
-            await client.name(session.id, name[:64])
+            await client.name(session.id, title)
             model = opened.settings.model
         await client.inject_handoff(session.id)
         history = await client.transcript(session.id)

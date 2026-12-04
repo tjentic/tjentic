@@ -20,11 +20,13 @@ from tjentic.watch.native import Watch
 class Lease:
     """A recorded TJ terminal: where its host starts and what TJ last saw of it.
 
+    `title` is the one TJ gave the session's tab, kept from the launch that gave it.
     The terminal marks `started` once its native process exists.
     """
 
     launch: str
     directory: Path
+    title: str | None = None
     started: bool = False
 
     @contextmanager
@@ -100,6 +102,7 @@ def lease(
     *,
     directory: Path | None = None,
     codex: Sequence[str] | None = None,
+    title: str | None = None,
 ) -> Iterator[Lease]:
     """Record this terminal before the native host starts; end it when the host exits.
 
@@ -124,8 +127,13 @@ def lease(
         arguments.extend(["--session", str(session)])
     if directory is not None:
         arguments.extend(["--cwd", str(directory)])
+    if title is not None:
+        arguments.append(f"--title={title}")
     opened = json.loads(watch.call(*arguments, capture=True))
-    held = Lease(launch, Path(opened["directory"]))
+    recorded = opened["session"]
+    held = Lease(
+        launch, Path(opened["directory"]), recorded["title"] if recorded else None
+    )
     try:
         with _orderly_exit():
             yield held

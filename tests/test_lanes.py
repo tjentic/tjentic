@@ -22,7 +22,7 @@ from tjentic.workflows.store import database
 CHOICE = LaneChoice(Lane.L4, "Specific scope.")
 # Each lane has a distinct effort so a lookup of the wrong lane cannot pass.
 PRESETS = [
-    (Host.CLAUDE, Lane.L1, claude.Model.OPUS, "xhigh"),
+    (Host.CLAUDE, Lane.L1, claude.Model.FABLE, "xhigh"),
     (Host.CLAUDE, Lane.L2, claude.Model.OPUS, "high"),
     (Host.CLAUDE, Lane.L3, claude.Model.OPUS, "medium"),
     (Host.CLAUDE, Lane.L4, claude.Model.SONNET, "low"),

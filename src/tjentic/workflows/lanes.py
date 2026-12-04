@@ -41,7 +41,7 @@ _TIERS = {
     "L6": codex.Model.LUNA,
 }
 _CLAUDE_LANES = {
-    "L1": ModelSettings(claude.Model.OPUS, "xhigh"),
+    "L1": ModelSettings(claude.Model.FABLE, "xhigh"),
     "L2": ModelSettings(claude.Model.OPUS, "xhigh"),
     "L3": ModelSettings(claude.Model.OPUS, "high"),
     "L4": ModelSettings(claude.Model.SONNET, "high"),

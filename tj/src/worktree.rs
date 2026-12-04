@@ -288,19 +288,44 @@ impl Answer {
     }
 }
 
-fn rev_parse(directory: &Path, option: &'static str) -> Result<String, GitError> {
+fn rev_parse(
+    directory: &Path,
+    option: &'static str,
+    stop: Option<&AtomicBool>,
+) -> Result<String, GitError> {
     let mut git = Command::new("git");
     git.arg("-C").arg(directory);
-    Answer::ask(git, &["rev-parse", option])?.line()
+    let arguments = ["rev-parse", option];
+    match stop {
+        Some(stop) => Answer::ask_until(git, &arguments, LOCAL_TIMEOUT, stop),
+        None => Answer::ask(git, &arguments),
+    }?
+    .line()
 }
 
 impl Worktree {
     /// Resolve the same binding from the root or any subdirectory of a linked checkout.
     pub fn discover(directory: &Path) -> Result<Self, DiscoverError> {
-        let root =
-            PathBuf::from(rev_parse(directory, "--show-toplevel").map_err(DiscoverError::Root)?);
+        Self::find(directory, None)
+    }
+
+    /// As [`Self::discover`], with each query, these and later ones, in Git's own process
+    /// group, under [`LOCAL_TIMEOUT`], stopped once `stop` is set.
+    pub(crate) fn discover_until(
+        directory: &Path,
+        stop: Arc<AtomicBool>,
+    ) -> Result<Self, DiscoverError> {
+        Self::find(directory, Some(stop))
+    }
+
+    fn find(directory: &Path, stop: Option<Arc<AtomicBool>>) -> Result<Self, DiscoverError> {
+        let root = PathBuf::from(
+            rev_parse(directory, "--show-toplevel", stop.as_deref())
+                .map_err(DiscoverError::Root)?,
+        );
         let git_dir = PathBuf::from(
-            rev_parse(directory, "--absolute-git-dir").map_err(DiscoverError::Directory)?,
+            rev_parse(directory, "--absolute-git-dir", stop.as_deref())
+                .map_err(DiscoverError::Directory)?,
         );
         let (device, inode) =
             match file_id::get_file_id(&git_dir).map_err(DiscoverError::Identity)? {
@@ -326,16 +351,8 @@ impl Worktree {
             git_dir: git_dir.components().collect(),
             device,
             inode,
-            stop: None,
+            stop,
         })
-    }
-
-    /// This worktree, with each query in Git's own process group, under [`LOCAL_TIMEOUT`],
-    /// stopped once `stop` is set.
-    #[must_use]
-    pub(crate) fn stopped_by(mut self, stop: Arc<AtomicBool>) -> Self {
-        self.stop = Some(stop);
-        self
     }
 
     /// Return the directory where the item is registered.
@@ -357,7 +374,8 @@ impl Worktree {
     /// Read the commit currently checked out in this worktree.
     pub fn head(&self) -> Result<Oid, HeadError> {
         Ok(Oid::parse(
-            &rev_parse(&self.root, "HEAD^{commit}").map_err(HeadError::Git)?,
+            &rev_parse(&self.root, "HEAD^{commit}", self.stop.as_deref())
+                .map_err(HeadError::Git)?,
         )?)
     }
 
@@ -820,15 +838,14 @@ impl Detached {
             source,
         })?;
         let mut detached = Self {
-            repository: Worktree::discover(folder)
-                .map_err(FetchError::Open)?
-                .stopped_by(Arc::clone(interrupted)),
+            repository: Worktree::discover_until(folder, Arc::clone(interrupted))
+                .map_err(|source| stopped(FetchError::Open(source)))?,
             head: head.clone(),
             baseline: Vec::new(),
             interrupted: Arc::clone(interrupted),
         };
         // Line endings or a filter can show files as changed before any pass runs.
-        detached.baseline = detached.status().map_err(checkout)?;
+        detached.baseline = detached.status(interrupted).map_err(checkout)?;
         Ok((candidate, detached))
     }
 
@@ -1041,8 +1058,8 @@ impl Detached {
         Answer::ask_until(git, arguments, NETWORK_TIMEOUT, interrupted)
     }
 
-    /// Every changed, added and ignored file.
-    fn status(&self) -> Result<Vec<u8>, GitError> {
+    /// Every changed, added and ignored file, stopped once `stop` is set.
+    fn status(&self, stop: &AtomicBool) -> Result<Vec<u8>, GitError> {
         Self::run(
             self.root(),
             &[
@@ -1051,7 +1068,7 @@ impl Detached {
                 "--untracked-files=all",
                 "--ignored",
             ],
-            &self.interrupted,
+            stop,
         )
         .and_then(Answer::printed)
     }
@@ -1070,10 +1087,13 @@ impl Detached {
 impl Checkout for Detached {
     fn require_unchanged(&self) -> Result<(), CheckoutError> {
         let unread = |source: GitError| CheckoutError::Unreadable(source.into());
-        let head = Self::run(self.root(), &["rev-parse", "HEAD"], &self.interrupted)
+        // Not stopped: a stop after the last pass only stops the filing, so its findings
+        // still need this check.
+        let never = AtomicBool::new(false);
+        let head = Self::run(self.root(), &["rev-parse", "HEAD"], &never)
             .and_then(Answer::line)
             .map_err(unread)?;
-        let status = self.status().map_err(unread)?;
+        let status = self.status(&never).map_err(unread)?;
         if !head.eq_ignore_ascii_case(self.head.as_str()) || status != self.baseline {
             return Err(CheckoutError::Changed);
         }

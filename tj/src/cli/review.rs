@@ -109,7 +109,7 @@ impl Review {
         let named = Named::parse(&self.pull_request)?;
         let pull = Pull::read(&named, clone.root(), &interrupted)?;
         let state = state.context("--state is required for tj review")?;
-        let scratch = Scratch::make()?;
+        let scratch = Scratch::make(&interrupted)?;
         let (candidate, checkout) = Detached::fetch(
             &pull.clone_url(),
             pull.reference(),
@@ -357,8 +357,9 @@ struct Scratch {
 }
 
 impl Scratch {
-    /// A new folder, after removing each one an ended review left.
-    fn make() -> Result<Self> {
+    /// A new folder, after removing each one an ended review left. Waiting for another review
+    /// to make its folder ends once `interrupted` is set.
+    fn make(interrupted: &AtomicBool) -> Result<Self> {
         let reviews = dirs::cache_dir()
             .context("cannot find your cache folder")?
             .join("tjentic")
@@ -370,9 +371,20 @@ impl Scratch {
         let all = reviews.join(LOCK);
         let claim =
             fs::File::create(&all).with_context(|| format!("cannot make {}", all.display()))?;
-        claim
-            .lock()
-            .with_context(|| format!("cannot lock {}", all.display()))?;
+        loop {
+            match claim.try_lock() {
+                Ok(()) => break,
+                Err(fs::TryLockError::WouldBlock) => {
+                    if interrupted.load(Ordering::SeqCst) {
+                        bail!("the review was interrupted before it started");
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(fs::TryLockError::Error(error)) => {
+                    return Err(error).with_context(|| format!("cannot lock {}", all.display()));
+                }
+            }
+        }
         Self::clear(&reviews);
         let folder = tempfile::Builder::new()
             .prefix("")

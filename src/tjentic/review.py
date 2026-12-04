@@ -122,7 +122,14 @@ def run(
         )
         for number in early:
             _stop(started[0], number)
-        code = started[0].wait()
+        # On Windows an untimed wait holds off the handler until the listener exits, so
+        # the wait comes in slices that let a Ctrl-C through.
+        while True:
+            try:
+                code = started[0].wait(timeout=0.1)
+            except subprocess.TimeoutExpired:
+                continue
+            break
     finally:
         for number, handler in previous.items():
             signal.signal(number, handler)

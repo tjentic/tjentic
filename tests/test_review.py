@@ -178,23 +178,13 @@ def _stoppable(tmp_path: Path) -> tuple[Path, Path, Path]:
 
 
 def _wait_for(path: Path) -> None:
-    """Wait for the stand-in listener to write `path`, failing the test after 30
-    seconds. The stand-in's own output is in the test's captured output."""
-    deadline = time.monotonic() + 30
-    while not path.exists():
-        if time.monotonic() > deadline:
-            pytest.fail(f"the stand-in listener never wrote {path.name}")
+    """Wait for the stand-in listener to write `path`, failing the test after about
+    30 seconds. The stand-in's own output is in the test's captured output."""
+    for _ in range(600):
+        if path.exists():
+            return
         time.sleep(0.05)
-
-
-def test_wait_for_fails_once_its_deadline_passes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    clock = iter([0.0, 31.0])
-    monkeypatch.setattr(time, "monotonic", lambda: next(clock))
-
-    with pytest.raises(pytest.fail.Exception, match="never wrote ready"):
-        _wait_for(tmp_path / "ready")
+    pytest.fail(f"the stand-in listener never wrote {path.name}")
 
 
 @pytest.mark.parametrize("stop", [signal.SIGINT, signal.SIGTERM])

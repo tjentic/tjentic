@@ -19,7 +19,7 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use self::comment::Comment;
-use super::api::{RequestError, api, read, read_in};
+use super::api::{RequestError, Stop, api, read, read_in};
 use crate::{
     domain::{
         forge::{Oid, PullRef, Repository},
@@ -212,12 +212,10 @@ impl Pull {
     /// Read the pull request `named` from GitHub, refusing one of another repository than
     /// the one the clone at `clone` belongs to, after any rename.
     pub fn read(named: &Named, clone: &Path, interrupted: &AtomicBool) -> Result<Self, ReadError> {
-        let own: Hosted =
-            read_in(clone, &["repos/{owner}/{repo}"], interrupted).map_err(|source| {
-                ReadError::Clone {
-                    clone: clone.display().to_string(),
-                    source: source.into(),
-                }
+        let own: Hosted = read_in(clone, &["repos/{owner}/{repo}"], Stop::Apart(interrupted))
+            .map_err(|source| ReadError::Clone {
+                clone: clone.display().to_string(),
+                source: source.into(),
             })?;
         let own = Repository::parse(&own.full_name)
             .map_err(|_| ReadError::Unusable("the clone's repository has no owner/name"))?;
@@ -232,7 +230,8 @@ impl Pull {
             source: source.into(),
         };
         let path = format!("repos/{repository}/pulls/{}", asked.number());
-        let returned: Returned = read_in(clone, &[&path], interrupted).map_err(request)?;
+        let returned: Returned =
+            read_in(clone, &[&path], Stop::Apart(interrupted)).map_err(request)?;
         let base = returned.base.branch.clone();
         let mut pull = Self::try_from(returned)?;
         // A pull request's own `base.sha` can stay where its base branch was long after the
@@ -243,10 +242,12 @@ impl Pull {
             utf8_percent_encode(&base, BRANCH)
         );
         let branch: Branch =
-            read_in(clone, &[&path], interrupted).map_err(|source| ReadError::Branch {
-                branch: base,
-                pull: asked.clone(),
-                source: source.into(),
+            read_in(clone, &[&path], Stop::Apart(interrupted)).map_err(|source| {
+                ReadError::Branch {
+                    branch: base,
+                    pull: asked.clone(),
+                    source: source.into(),
+                }
             })?;
         pull.base_head = Oid::parse(&branch.object.sha)
             .map_err(|_| ReadError::Unusable("a commit isn't a full object ID"))?;
@@ -293,7 +294,7 @@ impl Pull {
             self.reference.number()
         );
         // Reporting finishes even after a stop.
-        let returned: Returned = read(&[&path], &AtomicBool::new(false)).ok()?;
+        let returned: Returned = read(&[&path], Stop::Apart(&AtomicBool::new(false))).ok()?;
         Oid::parse(&returned.head.sha)
             .ok()
             .filter(|head| head != reviewed)
@@ -323,7 +324,7 @@ impl Pull {
         }
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         // Posting finishes even after a stop, so the status never stays pending.
-        api(&args, None, &AtomicBool::new(false))
+        api(&args, None, Stop::Apart(&AtomicBool::new(false)))
             .map_err(RequestError::Exchange)?
             .success::<serde::de::IgnoredAny>()
             .map(drop)
@@ -339,7 +340,7 @@ impl Pull {
         let posted: Posted = api(
             &[&path, "-F", "body=@-"],
             Some(body),
-            &AtomicBool::new(false),
+            Stop::Apart(&AtomicBool::new(false)),
         )
         .map_err(RequestError::Exchange)?
         .success()?;
@@ -426,7 +427,9 @@ impl str {
 
     /// The text with `folder` replaced by `shown` wherever it is a whole folder: no name runs
     /// into it before, and a separator or the end of the path follows it. So with `/root`
-    /// hidden, `src/root/a` and `/rootless` stay as they are.
+    /// hidden, `src/root/a` and `/rootless` stay as they are. An escape such as `\n` or a
+    /// short option such as `-I` just before it doesn't run into it, since a path follows
+    /// either.
     fn hide(&self, folder: &str, shown: &str) -> String {
         let is_name =
             |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '~' | '+' | '@');
@@ -434,14 +437,20 @@ impl str {
         let mut kept = 0;
         for (start, _) in self.match_indices(folder) {
             let end = start + folder.len();
-            let starts = self[..start]
-                .chars()
-                .next_back()
-                .is_none_or(|c| !is_name(c));
+            let mut before = self[..start].chars().rev();
+            let starts = match (before.next(), before.next(), before.next()) {
+                (None, ..) => true,
+                (Some(c), ..) if !is_name(c) => true,
+                (Some(letter), Some('\\'), _) => letter.is_ascii_alphabetic(),
+                (Some(letter), Some('-'), third) => {
+                    letter.is_ascii_alphabetic() && third.is_none_or(|c| !is_name(c))
+                }
+                _ => false,
+            };
             let mut after = self[end..].chars();
             // A full stop that ends a sentence ends the path; one before more of a name doesn't.
             let ends = match after.next() {
-                Some('.') => after.next().is_none_or(|c| !is_name(c)),
+                Some('.') => after.next().is_none_or(|c| !c.is_alphanumeric()),
                 next => next.is_none_or(|c| !is_name(c)),
             };
             if starts && ends {
@@ -658,6 +667,16 @@ mod tests {
         assert_eq!(
             hidden.apply("/root/a.rs, (/root) and /root. Not src/root/b.rs, /rootless or /root.d"),
             "~/a.rs, (~) and ~. Not src/root/b.rs, /rootless or /root.d"
+        );
+    }
+
+    #[test]
+    fn a_folder_after_an_escape_or_a_short_option_is_hidden() {
+        let hidden = Hidden(vec![("/home/alice".to_owned(), "~")]);
+
+        assert_eq!(
+            hidden.apply(r"see:\n/home/alice/x, -I/home/alice and /home/alice..."),
+            r"see:\n~/x, -I~ and ~..."
         );
     }
 

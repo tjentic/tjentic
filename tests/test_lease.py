@@ -6,6 +6,7 @@ with a stand-in client and stand-in `busctl` and `systemctl` on an otherwise emp
 """
 
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -16,6 +17,8 @@ from pathlib import Path
 from typing import Protocol
 
 import pytest
+
+from tjentic.sessions import lease
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "linux", reason="hangups and logind are Linux's"
@@ -183,6 +186,26 @@ def launch(tmp_path: Path) -> Iterator[Start]:
         except subprocess.TimeoutExpired:
             terminal.kill()
             terminal.wait()
+
+
+def test_a_hung_up_terminal_says_so_when_asked_without_polling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # As on macOS, where `poll` reports nothing for a terminal.
+    if sys.platform != "win32":  # Always, as the module skips others; mypy needs it.
+        master, device = os.openpty()
+        terminal = lease._Terminal(device, None)
+        try:
+            assert not terminal.hung_up()
+            os.close(master)
+
+            def refuse() -> None:
+                raise AssertionError("polled the terminal")
+
+            monkeypatch.setattr(select, "poll", refuse)
+            assert terminal.hung_up()
+        finally:
+            os.close(device)
 
 
 def test_quit_ends_with_quit(launch: Start) -> None:

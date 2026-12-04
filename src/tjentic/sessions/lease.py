@@ -1,5 +1,6 @@
 """A managed terminal's lease on its native session, held in TJ's session store."""
 
+import errno
 import json
 import os
 import select
@@ -20,6 +21,9 @@ import psutil
 
 from tjentic.hosts.host import Host
 from tjentic.watch.native import Watch
+
+if sys.platform != "win32":
+    import termios
 
 # How long a hung-up launch waits to see whether its terminal process runs on, as it
 # does when only its tab closed. A terminal that quits, as at a logout, is gone well
@@ -54,9 +58,17 @@ class _Terminal:
     owner: psutil.Process | None
 
     def hung_up(self) -> bool:
-        """Whether the terminal has hung up, which polling it reports at once."""
+        """Whether the terminal has hung up. A hung-up terminal refuses to report its
+        settings with `EIO`, as a revoked one does on macOS, where `poll` reports
+        nothing for a terminal. On Linux, polling it reports the hangup too.
+        """
         hung_up = False
         if sys.platform != "win32":
+            try:
+                termios.tcgetattr(self.device)
+            except termios.error as error:
+                hung_up = error.args[0] in {errno.EIO, errno.ENXIO}
+        if not hung_up and sys.platform == "linux":
             poller = select.poll()
             poller.register(self.device, 0)
             hung_up = any(event & select.POLLHUP for _, event in poller.poll(0))

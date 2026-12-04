@@ -322,7 +322,7 @@ def refuse_owned_run(
 ) -> None:
     """Refuse a session's `workflow run` of work it already owns.
 
-    The run opens a new session for the task, so it is a handoff with no successor.
+    The run opens a new session for the task, so it is a handoff.
     """
     require_session_id(caller, environment, "tj workflow run")
     if caller is None:

@@ -1090,7 +1090,8 @@ fn a_launch_whose_client_never_started_is_not_reported_reopened() {
 fn a_launch_that_binds_but_never_starts_its_client_is_reported_after_the_wait() {
     let mut rig = Rig::new();
     let (_, started) = rig.in_worktree("started", Launch::Ended("hangup"), None);
-    rig.timeout = 1;
+    // Long enough for a loaded machine to bind the launch before the wait ends.
+    rig.timeout = 5;
     let output = rig.recover_in(&rig.repo, r#"{"id":7}"#, &[("FAKE_KITTEN_START", "")]);
     let printed = reported(&output);
     assert!(

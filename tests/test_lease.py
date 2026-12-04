@@ -116,6 +116,7 @@ class Start(Protocol):
         *,
         mode: str = ...,
         name: str = ...,
+        linger: float = ...,
         role: str = ...,
         answers: dict[str, str] | None = ...,
         missing: tuple[str, ...] = ...,
@@ -132,6 +133,7 @@ def launch(tmp_path: Path) -> Iterator[Start]:
         *,
         mode: str = "close",
         name: str = "kitty",
+        linger: float = 0,
         role: str = "leader",
         answers: dict[str, str] | None = None,
         missing: tuple[str, ...] = (),
@@ -176,6 +178,7 @@ def launch(tmp_path: Path) -> Iterator[Start]:
                 "launch",
                 str(listener),
                 SETTLE,
+                str(linger),
                 client.format(marker=str(marker)),
             ],
             stdin=subprocess.PIPE,
@@ -226,6 +229,15 @@ def test_a_failure_to_record_the_start_leaves_the_client_running(
     # The client was not ended for it: it ran on and quit by itself.
     assert running.recorded() == "quit"
     assert running.commands() == ["open", "started", "end"]
+
+
+def test_a_hangup_after_the_client_quit_still_ends_quit(launch: Start) -> None:
+    # The launcher stays in the lease after its client exits, as `tj codex` does while
+    # it binds a new thread, and the tab closes then.
+    running = launch(QUITS, linger=10)
+    wait_for(running.marker.parent / "exited")
+    running.hang_up()
+    assert running.recorded() == "quit"
 
 
 def test_hangup_with_the_terminal_running_ends_tab_closed(launch: Start) -> None:

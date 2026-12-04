@@ -591,7 +591,7 @@ impl Pull {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Returned, Side};
+    use super::super::Returned;
     use std::{fs, rc::Rc, time::Instant};
 
     use super::*;
@@ -708,18 +708,7 @@ mod tests {
     }
 
     fn pull(address: &str) -> Pull {
-        Pull::try_from(Returned {
-            html_url: address.to_owned(),
-            base: Side {
-                branch: "main".to_owned(),
-                sha: "a".repeat(40),
-            },
-            head: Side {
-                branch: "feature".to_owned(),
-                sha: "b".repeat(40),
-            },
-        })
-        .unwrap()
+        Pull::try_from(Returned::open(address)).unwrap()
     }
 
     #[test]

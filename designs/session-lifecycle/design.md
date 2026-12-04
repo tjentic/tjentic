@@ -235,7 +235,7 @@ Tommy read the decisions on 2 Dec 2026.
 | An agent tidies up after its merge, as `dev:pull-requests` says | Moving back to the default branch counts as holding nothing; deleting the branch or the worktree leaves TJ less to do. The clause is proposed for removal once 2j ships ([delivery](#9-delivery)). |
 | A judged finish ends unfinished work, or the transcript steers the review | Only Unfinished sessions with no pull request, no item and nothing left are judged, and Judged isn't recorded if a newer look changed the session's work, or if the session's turn count, `turn_seq`, has changed since the review's inputs were taken, or a turn is in progress. The review is confined more tightly than the [review gate](../review-gate/design.md#22-the-reviewer)'s passes, which keep Read, Grep and Glob: no tools at all, inputs on standard input, no settings, hooks, MCP servers or tokens, the transcript treated as untrusted; any answer but `done` keeps the session. Codex isn't used until it can be confined. A wrong call is undone with `tj recover <session id>`, and the gates still guard the worktree. |
 | A Codex session's turns reach a second vendor | Judging a Codex session sends its last turns to Claude. TJ does it only when you opt in with `[judge] codex = "claude"` in TJ's user config; otherwise Codex sessions aren't judged until Codex can be confined ([L14](#4-decisions)). |
-| An agent finishes itself with `tj finish` | Every `tj finish` makes the `finish` tool's checks. `--abandon` needs a session ID and is refused whenever any running TJ launcher is among its parent processes, as it is for every command an agent runs, whenever a `codex app-server` process is among them, which covers the daemon's wake turns, and whenever a parent that exists can't be read. This stops a mistake, not a deliberate escape such as `setsid` ([L15](#4-decisions)). The guard covers only sessions TJ launched: an agent in a plain `claude` or `codex` session has no TJ launcher among its parent processes, so nothing refuses its `--abandon`. TJ governs the sessions it launches, and this is a known gap. |
+| An agent finishes itself with `tj finish` | Every `tj finish` makes the `finish` tool's checks. `--abandon` needs a session ID and is refused whenever any running TJ launcher is among its parent processes, as it is for every command an agent runs, whenever a `codex app-server` process is among them, which covers the daemon's wake turns, and whenever a parent that exists can't be read. This stops a mistake, not a deliberate escape, such as a process outside the launcher's tree run through `systemd-run`; `setsid` alone changes a process's session, not its parent, so under the launcher's subreaper it stays a descendant ([L15](#4-decisions)). The guard covers only sessions TJ launched: an agent in a plain `claude` or `codex` session has no TJ launcher among its parent processes, so nothing refuses its `--abandon`. TJ governs the sessions it launches, and this is a known gap. |
 | `tj recover` opens many tabs | It opens the sessions under the folder you run it in: one project's from that project's folder, every project's from `~` |
 
 ---
@@ -266,7 +266,7 @@ The acceptance cases are in [their own page](cases.md): [TJ Agents' failures as 
 1. Before 2j installs, turn on GitHub's "Automatically delete head branches" on each tjentic repository ([L7](#4-decisions)). It was off on every one of them on 4 Dec 2026, and changing it is a repository setting that needs Tommy's approval.
 2. Build and verify against scratch folders only, as `AGENTS.md` requires: `XDG_STATE_HOME`, `LOCALAPPDATA`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME` pointed at empty folders. The tests use disposable repositories and never a real worktree.
 
-**Rolling back a part that changes the store.** Just before a part's migration runs, TJ copies the database with `VACUUM INTO` to a file beside it. Rolling back means reinstalling the previous build and restoring that copy. Every row recorded since the copy is lost:
+**Rolling back a part that changes the store.** Just before a part's migration runs, TJ copies the database with `VACUUM INTO` to a file beside it. Rolling back means reinstalling the previous build and restoring that copy. Every row recorded since the copy is lost, except the removal journal:
 
 | Part | Roll back by | Lost, besides other rows recorded since |
 | --- | --- | --- |
@@ -276,6 +276,8 @@ The acceptance cases are in [their own page](cases.md): [TJ Agents' failures as 
 | 3b | Reinstalling the build before 3b, and restoring the copy taken before 3b's migration | Turn facts recorded since |
 | 3c | Reinstalling the build before 3c, and restoring the copy taken before 3c's migration | Judgements and their withdrawals recorded since |
 | 2j | The two guarantees below | No worktree; the rest is designed with 2j's own build |
+
+**No rollback loses the removal journal.** Rolling back any part installed after 2j keeps every row of the removal journal (`removals` and `removal_entries`) written since that part's copy, so no worktree's saved refs and heads are lost. This is a guarantee; each part's build designs how it keeps them.
 
 **Installing 2j** gives two guarantees:
 
@@ -346,7 +348,7 @@ The Rust and Diesel checklist answers are in [their own page](checklists.md#1-ru
 
 ### 11.1 Awaiting Tommy's acceptance
 
-Everything changed on 4 Dec 2026 awaits his acceptance with [#151](https://github.com/tjentic/tjentic/pull/151), one change per row, so each can be checked off. This is the one list; the core design's steps link here rather than restating it.
+Everything changed on 4 Dec 2026 awaits his acceptance with [#151](https://github.com/tjentic/tjentic/pull/151), one change per row, so each can be checked off. The [requirements](requirements.md) were written after this design, so Tommy accepts them first, then this design, checked against them. This is the one list; the core design's steps link here rather than restating it.
 
 | Change | Decision or source | Where it's written |
 | --- | --- | --- |
@@ -394,6 +396,12 @@ Everything changed on 4 Dec 2026 awaits his acceptance with [#151](https://githu
 | Each part's tables and columns are added to TJ's fresh database after #330's switch; `repositories` and `branch_facts` among them | TJ's reviews of #151 | [checklists](checklists.md#1-rust) |
 | Declaring `sessions` and `launches` stable from #330's baseline, 2i included, so every part migrates forward and keeps every row: recommended | TJ's reviews of #151 | [open questions](#8-open-questions) |
 | A `VACUUM INTO` copy before each part's migration, and a rollback for each part that changes the store | TJ's reviews of #151 | [running it](#7-running-it) |
+| Rolling back any part installed after 2j keeps every removal journal row written since its copy, so no worktree's saved refs and heads are lost | TJ's reviews of #151 | [running it](#7-running-it) |
+| The ancestry walk stops at `codex app-server` for every form of `tj finish`, so no session is found through the shared Codex daemon | TJ's reviews of #151 | [L15](decisions.md#15-l15-tj-finish-with-no-argument) |
+| A wake launch records its watching runtime, and is `lost` when that runtime is gone or the boot changed; gate 5 counts it as ended | TJ's reviews of #151 | [the tab](tabs-and-work.md#11-the-tab) |
+| A linked worktree outside `.worktrees/` opens only while it holds the session's recorded branch; a primary checkout opens as before | TJ's reviews of #151 | [recovery](recovery.md) |
+| Each link stores `seen_open`, never cleared, and item-closed evidence is the item closed now with `seen_open` | TJ's reviews of #151 | [the work](tabs-and-work.md#2-how-tj-learns-the-work-is-finished) |
+| `tj finish` from the agent, in a turn you typed, releases the hold | TJ's reviews of #151, for L15 | [L15](decisions.md#15-l15-tj-finish-with-no-argument) |
 | An ended launch stores a `LaunchEnding`, a client or a wake ending | TJ's reviews of #151 | [checklists](checklists.md#1-rust) |
 | 2i retires `Claim` and `worktree_claims` by its forward migration, since its binding replaces claims; #330's switch keeps them until then | TJ's reviews of #151 | [checklists](checklists.md#1-rust) |
 | 3b adds the turn columns its driver writes, and 3c only reads them | TJ's reviews of #151 | [L14](decisions.md#14-l14-a-judged-finish-when-no-fact-decides), [checklists](checklists.md#1-rust) |

@@ -578,7 +578,7 @@ The listener's store stays. It uses one SQLite database, a busy timeout and imme
 | Change | Design |
 | --- | --- |
 | New tables | `reports`, `children` (each subagent and its state), `threads` (each conversation TJ drives, the tool set TJ gave it, the revision of conventions its instructions hold and whether its history shows it), `loaded` (each open session's generation of each plugin), `copies` (each Codex copy TJ wrote), `approvals` (each pull request head you approved with `tj approve`), `pins` (the marketplace commit TJ last read, and each plugin's pinned commit in it), and `messages` with `receipts` |
-| Who migrates | Today the listener applies Python's `schema.sql` and its own baseline, and replaces a database from any older schema rather than upgrading it ([importer removal design](remove-agent-store/design.md)). At cutover `tj` becomes the only runner: Python's files move into `tj/` and the `user_version` record continues, as the [Diesel migrations convention](https://github.com/tjentic/rust-standards/blob/263f0415132214dea3b9444e835e6e10d102e045/plugins/diesel/skills/conventions/migrations/SKILL.md) asks when another runner already owns the history. |
+| Who migrates | *Superseded on 4 Dec 2026 by the [Rust-only design](rust-only/design.md): `tj` has its own database file and one baseline, and never runs Python's migrations.* Today the listener applies Python's `schema.sql` and its own baseline, and replaces a database from any older schema rather than upgrading it ([importer removal design](remove-agent-store/design.md)). At cutover `tj` becomes the only runner: Python's files move into `tj/` and the `user_version` record continues, as the [Diesel migrations convention](https://github.com/tjentic/rust-standards/blob/263f0415132214dea3b9444e835e6e10d102e045/plugins/diesel/skills/conventions/migrations/SKILL.md) asks when another runner already owns the history. |
 | Two processes starting at once | A process migrates inside an immediate transaction. If that fails because another process applied the same migration a moment earlier, it runs the migrations again and carries on, as the Diesel migrations convention asks. |
 | Delivery | A new revision or a message is a row. A session records a receipt when its driver has delivered it, and a reconnecting session receives only rows without its receipt. The listener's pull-request waits already work this way. Delivery is at least once: a crash between delivering and recording the receipt can repeat one notice, which is harmless, and nothing is lost. |
 
@@ -1305,12 +1305,12 @@ Every step's pull request is reviewed with the Rust standards as a primary dimen
 | 5 | Delegation on Codex and `tj open`, after the design of when TJ delegates ([D6](#decisions-before-building)) | 3 |
 | 6 | Claude driver, headless | 4b |
 | 7 | Claude's own screen, Claude delegation and the ACP subagent view | 5, 6 |
-| 8 | Cutover to one `tj` | 7 |
+| 8 | Cutover to one `tj`, built first as the [Rust-only design](rust-only/design.md) | 2f |
 | 9 | TJ's own view for your main Claude conversation | 8 |
 
 TJ's own view for your main Claude conversation (option C) is step 9, inside the core ([decision D5](#decisions-before-building)): the core is done only when it passes the switch criteria.
 
-**Running the Rust sessions before cutover.** Until step 8 the Python `tj` stays on your path, and the Rust binary is installed beside it as `tj-listener`. Each Rust step adds its commands there: `tj-listener codex` from step 3 and `tj-listener claude` from step 6. The Python `tj codex` and `tj claude` keep working unchanged, so you choose in each tab which one to run. Both use the one store, which both already migrate. The native rig runs the Rust commands by those names, and step 8 renames the binary to `tj` and removes Python's.
+**Running the Rust sessions before cutover.** *Superseded on 4 Dec 2026 by the [Rust-only design](rust-only/design.md): Rust never shares Python's store, and the cutover comes before steps 3 to 7.* Until step 8 the Python `tj` stays on your path, and the Rust binary is installed beside it as `tj-listener`. Each Rust step adds its commands there: `tj-listener codex` from step 3 and `tj-listener claude` from step 6. The Python `tj codex` and `tj claude` keep working unchanged, so you choose in each tab which one to run. Both use the one store, which both already migrate. The native rig runs the Rust commands by those names, and step 8 renames the binary to `tj` and removes Python's.
 
 ### 6.1 Step 1: package, rulesets, merge policy and CI
 
@@ -1616,6 +1616,8 @@ TJ's pin pull request and its merge under the marketplace's own `.tjentic/config
 | Resume after a pin moved | Your main conversation runs a turn on pin A and you close it. The pin moves to B. `tj claude --resume <id>` shows the conversation, and its first request's system prompt carries B's conventions and none of A's. The same holds for a conversation first started by plain `claude`, whose recorded prompt has no TJ text. | Native, `tmux` |
 
 ### 6.8 Step 8: cutover to one `tj`
+
+*Moved ahead of steps 3 to 7 on 4 Dec 2026 and built as the [Rust-only design](rust-only/design.md). Its cases below stay acceptance cases, except that `tj` no longer runs the migrations Python ran.*
 
 The Rust `tj` replaces the Python package; publishers drop their SessionStart hooks and the bundled hook launcher.
 

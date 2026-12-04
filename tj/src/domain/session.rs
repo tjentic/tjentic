@@ -1100,9 +1100,11 @@ mod tests {
     fn a_tab_is_decided_by_the_newest_launch_that_started() {
         let session = Session::begin(handle(), &launch("a", 1, None), at(0));
         let mut hung_up = launch("a", 1, None);
-        hung_up.end(Ending::HungUp, at(1)).unwrap();
+        hung_up.end(Ending::Recorded(Cause::HungUp), at(1)).unwrap();
         let mut never_started = launch("b", 2, None);
-        never_started.end(Ending::NotStarted, at(2)).unwrap();
+        never_started
+            .end(Ending::Recorded(Cause::NotStarted), at(2))
+            .unwrap();
         let none = Table(HashMap::new());
         assert_eq!(
             session
@@ -1289,7 +1291,7 @@ mod tests {
         started.mark_client_started(at(1)).unwrap();
         started.mark_client_started(at(5)).unwrap();
         assert_eq!(started.client_started_at(), Some(at(1)));
-        started.end(Ending::Quit, at(6)).unwrap();
+        started.end(Ending::Recorded(Cause::Quit), at(6)).unwrap();
         assert_eq!(
             started.mark_client_started(at(7)),
             Err(LaunchEnded(launch_id("a")))

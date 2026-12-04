@@ -27,11 +27,12 @@ lane unless the design or task already decides each part of it, its shape and
 where it lives.
 TJ saves the lane, model, effort and reason before launch.
 TJ's defaults for each rung live in its code, so TJ needs no configuration file.
-To change a rung, set it under `[claude.L1]` through `[claude.L6]` or
-`[codex.L1]` through `[codex.L6]` in `~/.config/tjentic/lanes.toml` (or under
-`$XDG_CONFIG_HOME` or `%APPDATA%`). A rung the file leaves out keeps its
-default. A section can set `effort` and a preferred `tier`: `opus`, `sonnet` or
-`fable` for Claude, and `astra`, `sol`, `terra` or `luna` for Codex.
+To change a client's rungs, set every rung from L1 to L6 under `[claude.L1]`
+through `[claude.L6]` or `[codex.L1]` through `[codex.L6]` in
+`~/.config/tjentic/lanes.toml` (or under `$XDG_CONFIG_HOME` or `%APPDATA%`). A
+client whose table the file leaves out keeps its defaults. Each section sets
+`effort` and can set a preferred `tier`: `opus`, `sonnet` or `fable` for
+Claude, and `astra`, `sol`, `terra` or `luna` for Codex.
 TJ reads Codex's current model catalog before each new launch.
 Within the requested family it chooses the newest model. Existing items retry
 with their recorded lane, model and effort.

@@ -776,7 +776,7 @@ def test_a_refused_handoff_leaves_an_untitled_item_without_a_title(
     state = tmp_path / "state"
     with database(state) as db:
         bound = bind_worktree(db, "parser-work", repo, thread="", host=Host.CODEX)
-    config.write_text('[codex.L1]\neffort = "bogus"\n', encoding="utf-8")
+    config.write_text("[codex]\n", encoding="utf-8")
 
     with pytest.raises(TjenticError, match="lane"):
         _run(_arguments("parser-work", "Parser review"), state, config, terminal)
@@ -792,7 +792,7 @@ def test_a_refused_first_handoff_takes_a_corrected_title_next_time(
     _, config, terminal = codex_handoff
     state = tmp_path / "state"
     lanes = config.read_text(encoding="utf-8")
-    config.write_text('[codex.L1]\neffort = "bogus"\n', encoding="utf-8")
+    config.write_text("[codex]\n", encoding="utf-8")
     task = "Review the parser"
     with pytest.raises(TjenticError, match="lane"):
         _run(_arguments(task, "Wrong words"), state, config, terminal)

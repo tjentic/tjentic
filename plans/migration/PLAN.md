@@ -87,7 +87,7 @@ Tommy hasn't read [PR #39](https://github.com/tjentic/tjentic/pull/39)'s changes
 | Gap left by step 2a | Closes in |
 | --- | --- |
 | The listener's `owner::Host` still duplicates `client::Client` | Step 3, where `domain::session` gains its `Driver` (the design names no step; proposed with step 2a) |
-| The Python `tj` still reads `lanes.toml` as overrides of its built-in lanes, and nothing moves it into the `[lanes]` table of `config.toml`. A `lanes.toml` can name a model with `tier`, which the new reader refuses. | Step 8, cutover |
+| The Python `tj` still reads `lanes.toml` as overrides of its built-in lanes, and nothing moves it into the `[lanes]` table of `config.toml`. A `lanes.toml` can name a model with `tier`, and Python ignores a table such as `L7`; the new reader refuses both. | Step 8, cutover |
 | Python's `folders.config` accepts a relative `XDG_CONFIG_HOME` or `APPDATA`, which `tj-listener` ignores | Step 8, cutover |
 | Nothing yet resolves a model family to a release | Steps 3 and 6, each with its driver |
 | `describe`, behind the `worktree` command, panics on a closed pipe as `lanes` did, and the other commands that print with `println!` or `eprintln!` can too | No step yet: a follow-up |

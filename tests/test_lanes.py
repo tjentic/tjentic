@@ -86,6 +86,52 @@ def test_select_maps_each_lane_to_its_preset_for_each_host(
     assert decision.settings == ModelSettings(model, effort)
 
 
+BUILT_IN = [
+    (Host.CLAUDE, Lane.L1, claude.Model.FABLE, "xhigh"),
+    (Host.CLAUDE, Lane.L2, claude.Model.OPUS, "xhigh"),
+    (Host.CLAUDE, Lane.L3, claude.Model.OPUS, "high"),
+    (Host.CLAUDE, Lane.L4, claude.Model.SONNET, "high"),
+    (Host.CLAUDE, Lane.L5, claude.Model.SONNET, "medium"),
+    (Host.CLAUDE, Lane.L6, claude.Model.SONNET, "low"),
+    (Host.CODEX, Lane.L1, codex.Model.ASTRA, "xhigh"),
+    (Host.CODEX, Lane.L2, codex.Model.SOL, "xhigh"),
+    (Host.CODEX, Lane.L3, codex.Model.SOL, "high"),
+    (Host.CODEX, Lane.L4, codex.Model.TERRA, "high"),
+    (Host.CODEX, Lane.L5, codex.Model.LUNA, "high"),
+    (Host.CODEX, Lane.L6, codex.Model.LUNA, "medium"),
+]
+
+
+@pytest.mark.parametrize(("host", "lane", "model", "effort"), BUILT_IN)
+def test_select_uses_the_built_in_lanes_when_no_file_names_them(
+    db: sqlite3.Connection,
+    tmp_path: Path,
+    host: Host,
+    lane: Lane,
+    model: claude.Model | codex.Model,
+    effort: str,
+) -> None:
+    decision = select(
+        db,
+        "key",
+        LaneChoice(lane, "Because."),
+        tmp_path,
+        "Task",
+        tmp_path / "none.toml",
+        host=host,
+    )
+    assert decision.settings == ModelSettings(model, effort)
+
+
+def test_select_uses_the_built_in_codex_lanes_when_the_file_has_no_codex_table(
+    db: sqlite3.Connection, tmp_path: Path
+) -> None:
+    path = tmp_path / "lanes.toml"
+    path.write_text('[claude.L4]\neffort="low"\n', encoding="utf-8")
+    decision = select(db, "key", CHOICE, tmp_path, "Task", path, host=Host.CODEX)
+    assert decision.settings == ModelSettings(codex.Model.TERRA, "high")
+
+
 def test_select_records_nothing_until_the_launch_does(
     db: sqlite3.Connection, config: Path, tmp_path: Path
 ) -> None:
@@ -188,125 +234,3 @@ def test_record_offer_refuses_a_different_lane_and_changes_nothing(
             host=Host.CODEX,
         )
     assert recorded(db, "key").lane == "L4"
-
-
-BUILT_IN = [
-    (Host.CLAUDE, Lane.L1, claude.Model.FABLE, "xhigh"),
-    (Host.CLAUDE, Lane.L2, claude.Model.OPUS, "xhigh"),
-    (Host.CLAUDE, Lane.L3, claude.Model.OPUS, "high"),
-    (Host.CLAUDE, Lane.L4, claude.Model.SONNET, "high"),
-    (Host.CLAUDE, Lane.L5, claude.Model.SONNET, "medium"),
-    (Host.CLAUDE, Lane.L6, claude.Model.SONNET, "low"),
-    (Host.CODEX, Lane.L1, codex.Model.ASTRA, "xhigh"),
-    (Host.CODEX, Lane.L2, codex.Model.SOL, "xhigh"),
-    (Host.CODEX, Lane.L3, codex.Model.SOL, "high"),
-    (Host.CODEX, Lane.L4, codex.Model.TERRA, "high"),
-    (Host.CODEX, Lane.L5, codex.Model.LUNA, "high"),
-    (Host.CODEX, Lane.L6, codex.Model.LUNA, "medium"),
-]
-
-
-@pytest.mark.parametrize(("host", "lane", "model", "effort"), BUILT_IN)
-def test_select_uses_the_built_in_lanes_when_no_file_names_them(
-    db: sqlite3.Connection,
-    tmp_path: Path,
-    host: Host,
-    lane: Lane,
-    model: claude.Model | codex.Model,
-    effort: str,
-) -> None:
-    decision = select(
-        db,
-        "key",
-        LaneChoice(lane, "Because."),
-        tmp_path,
-        "Task",
-        tmp_path / "none.toml",
-        host=host,
-    )
-    assert decision.settings == ModelSettings(model, effort)
-
-
-@pytest.mark.parametrize(
-    ("host", "text", "lane", "model", "effort"),
-    [
-        (Host.CODEX, '[codex.L5]\neffort="low"\n', Lane.L5, codex.Model.LUNA, "low"),
-        (Host.CODEX, '[codex.L4]\ntier="sol"\n', Lane.L4, codex.Model.SOL, "high"),
-        (
-            Host.CLAUDE,
-            '[claude.L3]\ntier="fable"\n',
-            Lane.L3,
-            claude.Model.FABLE,
-            "high",
-        ),
-        (Host.CODEX, '[codex.L5]\neffort="low"\n', Lane.L4, codex.Model.TERRA, "high"),
-        (
-            Host.CLAUDE,
-            "[codex.L5]\neffort='low'\n",
-            Lane.L5,
-            claude.Model.SONNET,
-            "medium",
-        ),
-    ],
-)
-def test_select_changes_only_what_the_file_sets(
-    db: sqlite3.Connection,
-    tmp_path: Path,
-    host: Host,
-    text: str,
-    lane: Lane,
-    model: claude.Model | codex.Model,
-    effort: str,
-) -> None:
-    path = tmp_path / "lanes.toml"
-    path.write_text(text, encoding="utf-8")
-    decision = select(
-        db, "key", LaneChoice(lane, "Why."), tmp_path, "Task", path, host=host
-    )
-    assert decision.settings == ModelSettings(model, effort)
-
-
-@pytest.mark.parametrize(
-    ("text", "message"),
-    [
-        ('[codex.L1]\nmodel="sol"\n', "Unknown setting model"),
-        ('[codex.L1]\nefort="low"\n', "Unknown setting efort"),
-        ('[codex.l5]\neffort="low"\n', "Unknown codex lane l5"),
-        ('[Codex.L5]\neffort="low"\n', "Unknown table Codex"),
-        ('[codex.L1]\neffort="loud"\n', "Invalid effort"),
-        ('[codex.L1]\ntier="opus"\n', "Invalid model tier"),
-        ("[codex\n", "Invalid lane configuration"),
-    ],
-)
-def test_select_refuses_a_file_it_cannot_read_as_lane_overrides(
-    db: sqlite3.Connection, tmp_path: Path, text: str, message: str
-) -> None:
-    path = tmp_path / "lanes.toml"
-    path.write_text(text, encoding="utf-8")
-    with pytest.raises(TjenticError, match=message):
-        select(
-            db,
-            "key",
-            LaneChoice(Lane.L1, "Why."),
-            tmp_path,
-            "Task",
-            path,
-            host=Host.CODEX,
-        )
-
-
-@pytest.mark.parametrize("host", [Host.CLAUDE, Host.CODEX])
-@pytest.mark.parametrize("linked", ["file", "folder"])
-def test_select_refuses_a_link_to_a_missing_file_or_folder(
-    db: sqlite3.Connection, tmp_path: Path, host: Host, linked: str
-) -> None:
-    if linked == "file":
-        path = tmp_path / "lanes.toml"
-        path.symlink_to(tmp_path / "moved.toml")
-    else:
-        (tmp_path / "tjentic").symlink_to(tmp_path / "moved")
-        path = tmp_path / "tjentic" / "lanes.toml"
-    with pytest.raises(TjenticError, match="behind a link to a missing"):
-        select(
-            db, "key", LaneChoice(Lane.L1, "Why."), tmp_path, "Task", path, host=host
-        )

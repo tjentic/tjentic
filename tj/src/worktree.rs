@@ -288,12 +288,22 @@ impl Answer {
     }
 }
 
-/// Folders inside a Git checkout.
-#[ext(PathExt)]
-pub impl Path {
+mod sealed {
+    /// Keeps [`super::PathExt`] to the types this crate implements it for, so it can grow.
+    pub trait Sealed {}
+
+    impl Sealed for std::path::Path {}
+}
+
+/// Folders inside a Git checkout. Exported, so it is sealed rather than written with `#[ext]`.
+pub trait PathExt: sealed::Sealed {
     /// The branch checked out in the checkout holding this folder, by its name under
     /// `refs/heads/`, or `None` when its `HEAD` is detached. The full ref is read because
     /// `--short` answers `heads/<name>` when a tag shares the branch's name.
+    fn checked_out_branch(&self) -> Result<Option<String>, GitError>;
+}
+
+impl PathExt for Path {
     fn checked_out_branch(&self) -> Result<Option<String>, GitError> {
         let mut git = Command::new("git");
         git.arg("-C").arg(self);

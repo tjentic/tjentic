@@ -1464,7 +1464,7 @@ Process groups on `process-wrap`, ending a session's children, the runtime's rea
 
 #### Step 2h: HTTP on tokio, the marketplace at launch, and plugin revisions
 
-*Built as stage 4 of the [Rust-only design](rust-only/design.md), without the switch to `reqwest`, which moves to step 4a. Its layout below, `revisions/<plugin>/<commit>/` and `plugins/cache/tj/`, and the "Staged outside the plugin" case's path are that stage's to redesign within the Rust-only design's guarantees, which keep state folders sharing one `CODEX_HOME` apart.*
+*To be built as stage 4 of the [Rust-only design](rust-only/design.md), without the switch to `reqwest`, which moves to step 4a. Its layout below, `revisions/<plugin>/<commit>/` and `plugins/cache/tj/`, and the "Staged outside the plugin" case's path are that stage's to redesign within the Rust-only design's guarantees, which keep state folders sharing one `CODEX_HOME` apart.*
 
 The switch from `ureq` to `reqwest`, and what a session needs at launch:
 

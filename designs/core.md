@@ -1379,7 +1379,7 @@ The installed check is `tj-listener selection`, which prints the repository's re
 | Partial clones | TJ never fetches while it selects. A commit's settings file that the clone hasn't fetched is refused, with the `git show` command that fetches it. |
 | A bad file in the past | Where the branch left the default branch, a settings file that doesn't parse or isn't a regular file counts as enabling nothing, and TJ says so. Bad files on the default branch or in the checkout are refused. |
 | What a file enables | Claude: a plugin set to `true`. Codex: a listed plugin unless `enabled = false`, or `[plugins._default]` turns off the ones that don't say, as Codex 0.172.0 reads it. |
-| Replaced marketplaces | `tjentic-project`, `tjentic-rust`, `tjentic-python` and `tjentic-learning` are left out and named. Any other marketplace than `tjentic` is refused. |
+| Replaced marketplaces | `tjentic-project`, `tjentic-rust`, `tjentic-python` and `tjentic-learning` are left out and named. Any other marketplace than `tjentic` is refused. *The [Rust-only design](rust-only/design.md) leaves such a plugin out and names it instead (R16).* |
 | The two clients | Their lists must be the same |
 | Your personal layer | `plugins = ["work@tjentic"]` in `tjentic/config.toml` in the clone's Git folder (usually `.git/`), which every worktree shares and Git never commits. It adds to both clients' lists, and takes no replaced marketplace. |
 

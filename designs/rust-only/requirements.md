@@ -63,14 +63,14 @@ Tommy, who starts every session through `tj` and learns Rust from the core, and 
 
 1. A fresh clone without Python or uv installs `tj` on Linux and Windows, and `tj claude` and `tj codex` start with the selected plugins at their pins.
 2. `tj handoff` opens a tab on the stated lane, and [PR #11](https://github.com/tjentic/tjentic/pull/11)'s routing cases pass.
-3. No `tj-listener`, Python package or Python test remains; Python is named only as the `python` standards plugin.
+3. No `tj-listener`, Python package or Python test remains; Python is named only as the `python` standards plugin and the replaced `tjentic-python` marketplace.
 4. Rust starts on a fresh database of its own tables, and never opens, moves or changes Python's database or the old `tjterm` folders.
 5. #331's case: a stale first plugin record still starts on the pins, or refuses naming the plugin.
 6. A pull-request notice reaches a Codex session and a Claude session with no Python on the machine.
-7. No command takes a folder, profile or interpreter as a flag.
+7. No command takes a state or settings folder, client profile or interpreter as a flag.
 8. Every shim the audit found is gone, each listed in the pull request.
 9. Every command but `tj claude` and `tj codex` runs, and is tested, from both clients.
-10. Designs are reviewed on L1 with the design procedure, critical code on L2, other code and documents on L4; a mix gets its most capable lane, and the review names the kind and lane.
+10. Designs are reviewed on L1 with the design procedure, or TJ's default until one exists, critical code on L2, other code and documents on L4; a mix gets its most capable lane, and the review names the kind and lane.
 
 ---
 

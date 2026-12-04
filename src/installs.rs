@@ -1,12 +1,14 @@
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
+    process::Command,
 };
 
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::domain::plugin::Revision;
+use crate::{domain::plugin::Revision, worktree::REPOSITORY_VARIABLES};
 
 /// The plugin copies Claude Code installed, as its own record in the profile lists them.
 #[derive(Debug, Default)]
@@ -37,7 +39,7 @@ pub enum ReadError {
 
 #[derive(Deserialize)]
 struct File {
-    plugins: std::collections::BTreeMap<String, Vec<Entry>>,
+    plugins: BTreeMap<String, Vec<Entry>>,
 }
 
 #[derive(Deserialize)]
@@ -92,4 +94,129 @@ impl Claude {
                 && path.canonicalize().is_ok_and(|path| path == folder)
         })
     }
+}
+
+/// The marketplace manifest, relative to its copy.
+const MANIFEST: &str = ".claude-plugin/marketplace.json";
+
+/// The repositories the tjentic marketplace may be registered from.
+const SOURCES: [&str; 2] = [
+    "https://github.com/tjentic/marketplace.git",
+    "https://github.com/tjentic/marketplace",
+];
+
+/// Claude's copy of the tjentic marketplace could not be found or trusted.
+#[derive(Debug, Error)]
+pub enum MarketplaceError {
+    /// Claude's record of its marketplaces could not be read.
+    #[error("cannot read {}", .path.display())]
+    Read {
+        /// The record.
+        path: PathBuf,
+        /// Why.
+        #[source]
+        source: std::io::Error,
+    },
+    /// The record isn't the one Claude writes.
+    #[error("{} isn't Claude's record of its marketplaces", .path.display())]
+    Shape {
+        /// The record.
+        path: PathBuf,
+        /// Why.
+        #[source]
+        source: serde_json::Error,
+    },
+    /// Claude has no marketplace named tjentic.
+    #[error("Claude has no tjentic marketplace in {}: add tjentic/marketplace to it", .profile.display())]
+    Unregistered {
+        /// The Claude profile.
+        profile: PathBuf,
+    },
+    /// Claude's tjentic marketplace comes from another repository.
+    #[error("Claude's tjentic marketplace comes from {source_text}, not tjentic/marketplace")]
+    Source {
+        /// Where it comes from, as Claude records it.
+        source_text: String,
+    },
+    /// The copy's manifest isn't the one its commit holds.
+    #[error("{} isn't as tjentic/marketplace committed it: update the marketplace in Claude", .path.display())]
+    Modified {
+        /// The manifest.
+        path: PathBuf,
+    },
+    /// Git could not be run.
+    #[error("cannot run git to check {}", .path.display())]
+    Git {
+        /// The manifest.
+        path: PathBuf,
+        /// Why.
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Known {
+    source: serde_json::Value,
+    install_location: PathBuf,
+}
+
+/// The copy of the tjentic marketplace Claude registered in its `profile`, once its source is
+/// tjentic/marketplace and its manifest is the one its checked-out commit holds, as Claude's
+/// own update leaves it.
+pub fn marketplace(profile: &Path) -> Result<PathBuf, MarketplaceError> {
+    let path = profile.join("plugins").join("known_marketplaces.json");
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(MarketplaceError::Unregistered {
+                profile: profile.to_path_buf(),
+            });
+        }
+        Err(source) => return Err(MarketplaceError::Read { path, source }),
+    };
+    let mut known: BTreeMap<String, Known> =
+        serde_json::from_str(&text).map_err(|source| MarketplaceError::Shape { path, source })?;
+    let found = known
+        .remove("tjentic")
+        .ok_or_else(|| MarketplaceError::Unregistered {
+            profile: profile.to_path_buf(),
+        })?;
+    let source = &found.source;
+    let trusted = match source["source"].as_str() {
+        Some("git" | "url") => source["url"]
+            .as_str()
+            .is_some_and(|url| SOURCES.contains(&url)),
+        Some("github") => source["repo"].as_str() == Some("tjentic/marketplace"),
+        _ => false,
+    };
+    if !trusted {
+        return Err(MarketplaceError::Source {
+            source_text: source.to_string(),
+        });
+    }
+    let manifest = found.install_location.join(MANIFEST);
+    for check in [
+        &["ls-files", "--error-unmatch", "--", MANIFEST][..],
+        &["diff", "--no-ext-diff", "--quiet", "HEAD", "--", MANIFEST][..],
+    ] {
+        let mut git = Command::new("git");
+        for variable in REPOSITORY_VARIABLES {
+            git.env_remove(variable);
+        }
+        let output = git
+            .arg("-C")
+            .arg(&found.install_location)
+            .args(check)
+            .output()
+            .map_err(|source| MarketplaceError::Git {
+                path: manifest.clone(),
+                source,
+            })?;
+        if !output.status.success() {
+            return Err(MarketplaceError::Modified { path: manifest });
+        }
+    }
+    Ok(found.install_location)
 }

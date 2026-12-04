@@ -109,6 +109,7 @@ enum Action {
     #[command(subcommand)]
     Sessions(sessions::Command),
     /// Create tracker items once, in the tracker the project selects.
+    #[command(name = "item")]
     Items(items::Items),
     /// Print each lane's model and effort for each client, after the [lanes] table of your
     /// config.toml.

@@ -233,7 +233,7 @@ impl CreateError {
             ),
             // The attempt was sent, so the tracker may hold an item the request has not recorded.
             Self::Unresolved { request, .. } | Self::Scope { request, .. } => Some(format!(
-                "Check the tracker. Run `tj items resolve {request} --created <ref>` if the item exists, or `tj items resolve {request} --absent` after confirming the original write created nothing."
+                "Check the tracker. Run `tj item resolve {request} --created <ref>` if the item exists, or `tj item resolve {request} --absent` after confirming the original write created nothing."
             )),
             Self::Search { .. } => {
                 Some("Repeat the same request once the tracker can be reached.".to_owned())

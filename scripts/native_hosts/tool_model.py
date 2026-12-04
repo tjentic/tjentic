@@ -11,12 +11,12 @@ from typing import override
 from uuid import uuid4
 
 import pexpect
-from verify_native_recovery import ask
-from verify_native_startup import Capture, Handler
 
 from native_hosts.claude import model as claude
 from native_hosts.codex import model as codex
 from native_hosts.registry import Fixture
+from verify_native_recovery import ask
+from verify_native_startup import Capture, Handler
 
 RESPONSES = {"/v1/messages": claude.events, "/v1/responses": codex.events}
 

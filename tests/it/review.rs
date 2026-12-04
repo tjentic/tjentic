@@ -49,6 +49,10 @@ fn git(directory: &Path, args: &[&str]) -> String {
 }
 
 fn commit(directory: &Path, files: &[(&str, &str)], message: &str) -> String {
+    commit_files(directory, files, message)
+}
+
+fn commit_files(directory: &Path, files: &[(&str, &str)], message: &str) -> String {
     for (name, text) in files {
         let path = directory.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -208,9 +212,85 @@ impl Forge {
         self.write_pull();
     }
 
-    /// A plugin tree with `files`, as `--plugin` passes it. `name` is the plugin's identity,
-    /// in the `tjentic` marketplace unless it names another.
+    /// A plugin the clone loads, pinned at `commit` in Claude's tjentic marketplace and
+    /// installed there with `files`, as `--plugin` passes it. `name` is the plugin's identity,
+    /// in the `tjentic` marketplace unless it names another, which is only installed.
     fn plugin(&self, name: &str, commit: char, files: &[(&str, &str)]) -> String {
+        if !name.contains('@') {
+            self.pin(name, commit, &[]);
+            self.select(name);
+        }
+        self.installed(name, commit, files)
+    }
+
+    /// Pin `name` at `commit` in Claude's copy of the tjentic marketplace, depending on
+    /// `dependencies`, and commit the manifest, as Claude's update leaves it.
+    fn pin(&self, name: &str, commit: char, dependencies: &[&str]) {
+        let copy = self.path().join("marketplace");
+        let manifest = copy.join(".claude-plugin").join("marketplace.json");
+        if !manifest.exists() {
+            fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+            git(&copy, &["init", "--quiet"]);
+            fs::write(&manifest, r#"{"name": "tjentic", "plugins": []}"#).unwrap();
+            let known = self
+                .path()
+                .join("claude")
+                .join("plugins")
+                .join("known_marketplaces.json");
+            fs::create_dir_all(known.parent().unwrap()).unwrap();
+            fs::write(
+                known,
+                json!({"tjentic": {
+                    "source": {"source": "git", "url": "https://github.com/tjentic/marketplace.git"},
+                    "installLocation": copy,
+                }})
+                .to_string(),
+            )
+            .unwrap();
+        }
+        let mut published: Value =
+            serde_json::from_str(&fs::read_to_string(&manifest).unwrap()).unwrap();
+        let plugins = published["plugins"].as_array_mut().unwrap();
+        plugins.retain(|plugin| plugin["name"] != name);
+        plugins.push(json!({
+            "name": name,
+            "source": {"source": "url", "url": format!("https://example/{name}.git"), "sha": commit.to_string().repeat(40)},
+            "dependencies": dependencies,
+        }));
+        commit_files(
+            &copy,
+            &[(".claude-plugin/marketplace.json", &published.to_string())],
+            "Pin",
+        );
+    }
+
+    /// Have the clone's sessions load `name` of the tjentic marketplace, through its personal
+    /// layer.
+    fn select(&self, name: &str) {
+        let personal = self
+            .path()
+            .join("clone")
+            .join(".git")
+            .join("tjentic")
+            .join("config.toml");
+        fs::create_dir_all(personal.parent().unwrap()).unwrap();
+        let mut selected: Vec<String> = fs::read_to_string(&personal)
+            .unwrap_or_default()
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_owned)
+            .collect();
+        let identity = format!("{name}@tjentic");
+        if !selected.contains(&identity) {
+            selected.push(identity);
+        }
+        let quoted: Vec<String> = selected.iter().map(|each| format!("{each:?}")).collect();
+        fs::write(personal, format!("plugins = [{}]\n", quoted.join(", "))).unwrap();
+    }
+
+    /// A copy Claude installed of `name` at `commit`, with `files`, as `--plugin` passes it.
+    fn installed(&self, name: &str, commit: char, files: &[(&str, &str)]) -> String {
         let identity = if name.contains('@') {
             name.to_owned()
         } else {
@@ -644,6 +724,11 @@ fn a_procedure_the_repository_does_not_select_or_hold_is_refused_before_any_stat
         "{}",
         stderr(&output)
     );
+    assert_eq!(forge.statuses(), Vec::<Value>::new());
+    assert_eq!(forge.calls(), Vec::<Value>::new());
+    // In a clone that loads no plugin of the tjentic marketplace.
+    let mut forge = Forge::new();
+    forge.configure("review = \"dev:review\"\n");
     let theirs = forge.plugin("dev@team", 'b', &[("skills/tasks/review/SKILL.md", "Go.")]);
     let output = forge.review(&["--plugin", &theirs]);
     assert_eq!(code(&output), 2);
@@ -659,46 +744,16 @@ fn a_procedure_the_repository_does_not_select_or_hold_is_refused_before_any_stat
 #[test]
 fn a_review_without_every_plugin_the_clone_loads_is_refused_before_any_status() {
     let forge = Forge::new();
-    // The clone's personal layer selects diesel, which needs rust.
-    let personal = forge
-        .path()
-        .join("clone")
-        .join(".git")
-        .join("tjentic")
-        .join("config.toml");
-    fs::create_dir_all(personal.parent().unwrap()).unwrap();
-    fs::write(&personal, "plugins = [\"diesel@tjentic\"]\n").unwrap();
-    let manifest = forge
-        .path()
-        .join("marketplace")
-        .join(".claude-plugin")
-        .join("marketplace.json");
-    fs::create_dir_all(manifest.parent().unwrap()).unwrap();
-    let entry = |name: &str, digit: char, dependencies: &str| {
-        format!(
-            r#"{{"name": "{name}", "source": {{"source": "url", "url": "https://example/{name}.git", "sha": "{}"}}, "dependencies": [{dependencies}]}}"#,
-            digit.to_string().repeat(40)
-        )
-    };
-    fs::write(
-        &manifest,
-        format!(
-            r#"{{"name": "tjentic", "plugins": [{}, {}]}}"#,
-            entry("diesel", '2', r#""rust""#),
-            entry("rust", '6', "")
-        ),
-    )
-    .unwrap();
-    let marketplace = forge.path().join("marketplace");
-    let marketplace = marketplace.to_str().unwrap();
-    let diesel = forge.plugin(
+    // The clone selects diesel, which needs rust.
+    forge.pin("diesel", '2', &["rust"]);
+    forge.pin("rust", '6', &[]);
+    forge.select("diesel");
+    let diesel = forge.installed(
         "diesel",
         '2',
         &[("skills/conventions/d/SKILL.md", "Diesel.")],
     );
-    let rust = forge.plugin("rust", '6', &[("skills/conventions/r/SKILL.md", "Rust.")]);
-
-    let unknown = forge.review(&["--plugin", &diesel]);
+    let rust = forge.installed("rust", '6', &[("skills/conventions/r/SKILL.md", "Rust.")]);
     // A plugin of another marketplace the clone also enables is left out, not refused.
     let settings = forge
         .path()
@@ -711,98 +766,113 @@ fn a_review_without_every_plugin_the_clone_loads_is_refused_before_any_status() 
         r#"{"enabledPlugins": {"design@claude-plugins-official": true}}"#,
     )
     .unwrap();
-    let short = forge.review(&["--marketplace", marketplace, "--plugin", &diesel]);
-    let whole = forge.review(&[
-        "--marketplace",
-        marketplace,
-        "--plugin",
-        &diesel,
-        "--plugin",
-        &rust,
-    ]);
+    let refused = |args: &[&str], reason: &str| {
+        let output = forge.review(args);
+        assert_eq!(code(&output), 2, "{}", stderr(&output));
+        assert!(stderr(&output).contains(reason), "{}", stderr(&output));
+    };
 
-    assert_eq!(code(&unknown), 2);
-    assert!(
-        stderr(&unknown).contains("pass --marketplace"),
-        "{}",
-        stderr(&unknown)
-    );
-    assert_eq!(code(&short), 2);
-    assert!(
-        stderr(&short).contains("rust is missing"),
-        "{}",
-        stderr(&short)
-    );
-    let stale = forge.plugin("rust", '7', &[("skills/conventions/r/SKILL.md", "Old.")]);
-    let old = forge.review(&[
-        "--marketplace",
-        marketplace,
-        "--plugin",
-        &diesel,
-        "--plugin",
-        &stale,
-    ]);
-    assert_eq!(code(&old), 2);
-    assert!(
-        stderr(&old).contains(&format!(
+    refused(&["--plugin", &diesel], "rust is missing");
+    let stale = forge.installed("rust", '7', &[("skills/conventions/r/SKILL.md", "Old.")]);
+    refused(
+        &["--plugin", &diesel, "--plugin", &stale],
+        &format!(
             "rust is at {}, not its pin {}",
             "7".repeat(40),
             "6".repeat(40)
-        )),
-        "{}",
-        stderr(&old)
-    );
-    assert_eq!(code(&whole), 0, "{}", stderr(&whole));
-    // The clone's plugin of another marketplace is named, though no --plugin gave it.
-    assert!(
-        forge.comments()[0].contains(
-            "Not reviewed against, being from another marketplace: ` design@claude-plugins-official `."
         ),
-        "{}",
-        forge.comments()[0]
     );
-    // A folder Claude didn't install at the pin, and a plugin given twice, are refused.
     let empty = forge.path().join("empty");
     fs::create_dir_all(&empty).unwrap();
     let substitute = format!("rust@tjentic={}={}", "6".repeat(40), empty.display());
-    let swapped = forge.review(&[
-        "--marketplace",
-        marketplace,
-        "--plugin",
-        &diesel,
-        "--plugin",
-        &substitute,
-    ]);
-    assert_eq!(code(&swapped), 2);
-    assert!(
-        stderr(&swapped).contains(&format!(
+    refused(
+        &["--plugin", &diesel, "--plugin", &substitute],
+        &format!(
             "rust's folder isn't the copy Claude installed at {}",
             "6".repeat(40)
-        )),
-        "{}",
-        stderr(&swapped)
+        ),
     );
-    let twice = forge.review(&[
-        "--marketplace",
-        marketplace,
-        "--plugin",
-        &diesel,
-        "--plugin",
-        &rust,
-        "--plugin",
-        &rust,
-    ]);
-    assert_eq!(code(&twice), 2);
-    assert!(
-        stderr(&twice).contains("rust is given twice"),
-        "{}",
-        stderr(&twice)
+    refused(
+        &["--plugin", &diesel, "--plugin", &rust, "--plugin", &rust],
+        "rust is given twice",
     );
+    let extra = forge.installed(
+        "python",
+        '9',
+        &[("skills/conventions/p/SKILL.md", "Python.")],
+    );
+    refused(
+        &["--plugin", &diesel, "--plugin", &rust, "--plugin", &extra],
+        "python isn't a plugin this clone's sessions load",
+    );
+    refused(
+        &["--plugin", "rust@tjentic=not-a-commit=x"],
+        "--plugin rust@tjentic=not-a-commit=x is refused",
+    );
+    // A pin in a manifest Claude's update didn't leave is refused.
+    let manifest = forge
+        .path()
+        .join("marketplace")
+        .join(".claude-plugin")
+        .join("marketplace.json");
+    let published = fs::read_to_string(&manifest).unwrap();
+    fs::write(
+        &manifest,
+        published.replace(&"6".repeat(40), &"7".repeat(40)),
+    )
+    .unwrap();
+    refused(
+        &["--plugin", &diesel, "--plugin", &stale],
+        "isn't as tjentic/marketplace committed it",
+    );
+    fs::write(&manifest, &published).unwrap();
+    assert_eq!(forge.statuses(), Vec::<Value>::new());
+
+    let whole = forge.review(&["--plugin", &diesel, "--plugin", &rust]);
+
+    assert_eq!(code(&whole), 0, "{}", stderr(&whole));
     let comment = &forge.comments()[0];
     assert!(
         comment.contains("Conventions: `diesel` at `222222222222`, `rust` at `666666666666`."),
         "{comment}"
     );
+    // The clone's plugin of another marketplace is named, though no --plugin gave it.
+    assert!(
+        comment.contains(
+            "Not reviewed against, being from another marketplace: ` design@claude-plugins-official `."
+        ),
+        "{comment}"
+    );
+}
+
+#[test]
+fn a_marketplace_registered_from_another_repository_is_refused() {
+    let forge = Forge::new();
+    let dev = forge.plugin("dev", 'a', &[("skills/conventions/x/SKILL.md", "Rule.")]);
+    let known = forge
+        .path()
+        .join("claude")
+        .join("plugins")
+        .join("known_marketplaces.json");
+    let text = fs::read_to_string(&known).unwrap();
+    fs::write(
+        &known,
+        text.replace(
+            "github.com/tjentic/marketplace",
+            "github.com/someone/marketplace",
+        ),
+    )
+    .unwrap();
+
+    let output = forge.review(&["--plugin", &dev]);
+
+    assert_eq!(code(&output), 2);
+    assert!(
+        stderr(&output).contains("not tjentic/marketplace"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(forge.statuses(), Vec::<Value>::new());
 }
 
 #[test]
@@ -830,6 +900,13 @@ fn a_plugin_of_another_marketplace_is_named_and_not_applied() {
         "{comment}"
     );
 
+    // In a clone that loads no plugin of the tjentic marketplace.
+    let forge = Forge::new();
+    let theirs = forge.plugin(
+        "my_tool@team",
+        'b',
+        &[("skills/conventions/y/SKILL.md", "Two.")],
+    );
     let output = forge.review(&["--plugin", &theirs]);
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     let comment = forge.comments().pop().unwrap();
@@ -1331,9 +1408,9 @@ fn an_unapproved_server_files_nothing() {
         "{comment}"
     );
     // Why, which names this machine's settings, is for your terminal alone.
-    assert!(!comment.contains("tj items allow"), "{comment}");
+    assert!(!comment.contains("tj item allow"), "{comment}");
     assert!(
-        stderr(&output).contains("tj items allow"),
+        stderr(&output).contains("tj item allow"),
         "{}",
         stderr(&output)
     );

@@ -1,4 +1,4 @@
-//! Listener integration tests against native subprocesses and real `SQLite` databases.
+//! Integration tests of `tj` against native subprocesses and real `SQLite` databases.
 
 #[cfg(test)]
 mod azure;

@@ -16,6 +16,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from compression import zstd
+
 from native_hosts.installation import refuse_tracking_tj
 from native_hosts.process import run, scratch
 from native_hosts.registry import Client, Fixture

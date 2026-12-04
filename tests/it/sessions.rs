@@ -796,6 +796,42 @@ fn recovery_lists_claude_when_codex_history_is_unavailable() {
 }
 
 #[test]
+fn the_default_listing_never_resumes_and_prints_titles_without_control_characters() {
+    let bench = Bench::new();
+    let work = workspace(&bench, "gone");
+    bench.transcript(CLAUDE, &work, "Fix\u{1b}[31m the\u{7}\nparser");
+    fs::remove_dir(&work).unwrap();
+    let broken = json!([bench.path("missing-codex")]).to_string();
+    let claude_profile = bench.path("claude");
+
+    let output = bench.run(
+        bench.root.path(),
+        &[
+            "recover",
+            "--all",
+            "--claude-profile",
+            claude_profile.to_str().unwrap(),
+            "--codex",
+            &broken,
+        ],
+    );
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let listing = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(
+        !listing.contains('\u{1b}') && !listing.contains('\u{7}'),
+        "{listing:?}"
+    );
+    assert!(listing.contains("Fix [31m the parser"), "{listing:?}");
+    assert!(listing.contains(CLAUDE), "{listing:?}");
+    assert!(listing.contains("[directory missing]"), "{listing:?}");
+    assert!(
+        listing.contains("can't resume a session yet"),
+        "{listing:?}"
+    );
+}
+
+#[test]
 fn a_closing_launch_keeps_its_open_marker_and_an_ended_one_drops_it() {
     use newtype_uuid::TypedUuid;
     use tj::{domain::session::LaunchState, sqlite::Store};

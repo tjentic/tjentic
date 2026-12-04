@@ -1,4 +1,4 @@
-//! `tj items` against a GitHub CLI stand-in, as TJ's CLI and injected tools run it.
+//! `tj item` against a GitHub CLI stand-in, as TJ's CLI and injected tools run it.
 
 use std::{
     env,
@@ -71,7 +71,7 @@ impl Project {
         command
             .arg("--state")
             .arg(self.root.path().join("state"))
-            .arg("items")
+            .arg("item")
             .arg("--config")
             .arg(self.root.path().join("config"))
             .args(args)

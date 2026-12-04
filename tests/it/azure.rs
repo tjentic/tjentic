@@ -948,11 +948,11 @@ fn an_unapproved_server_is_refused_and_an_approved_one_still_needs_a_credential(
     .unwrap();
     let state = root.path().join("state");
     let config = root.path().join("config");
-    let listener = |args: &[&str]| {
+    let tj = |args: &[&str]| {
         std::process::Command::new(env!("CARGO_BIN_EXE_tj"))
             .arg("--state")
             .arg(&state)
-            .arg("items")
+            .arg("item")
             .arg("--config")
             .arg(&config)
             .args(args)
@@ -977,15 +977,15 @@ fn an_unapproved_server_is_refused_and_an_approved_one_still_needs_a_credential(
         directory,
     ];
     // The project names a server the user has not approved: refused before anything else.
-    let refused = listener(&create);
+    let refused = tj(&create);
     let error = String::from_utf8_lossy(&refused.stderr);
     assert!(!refused.status.success(), "{error}");
     assert!(
-        error.contains(&format!("run `tj items allow \"{url}\"` once")),
+        error.contains(&format!("run `tj item allow \"{url}\"` once")),
         "{error}"
     );
     assert!(!state.join("store.sqlite3").exists());
-    let allowed = listener(&["allow", &format!("{url}/")]);
+    let allowed = tj(&["allow", &format!("{url}/")]);
     assert!(
         allowed.status.success(),
         "{}",
@@ -999,7 +999,7 @@ fn an_unapproved_server_is_refused_and_an_approved_one_still_needs_a_credential(
             .contains(&format!("\"{url}\"")),
     );
     // Approved, the request goes on to need a credential.
-    let output = listener(&create);
+    let output = tj(&create);
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{error}");
     assert!(

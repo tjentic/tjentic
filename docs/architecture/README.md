@@ -101,6 +101,7 @@ The crate is `tj`, at the repository's root. Each library module and each `domai
 | `revisions` | A plugin revision's tree on disk, and the conventions and task skills read from it |
 | `headless`, `headless::claude` | Claude's headless mode as a review runs it: one confined pass under a deadline, and in `headless::claude` the second pass's brief, its settled decisions and the diff's path |
 | `config` | The user's `config.toml` and its `[lanes]` table |
+| `installs` | Claude Code's records of the plugin copies it installed and of its marketplaces, which `tj review` checks each `--plugin` folder and the tjentic marketplace's pins against |
 | `folders` | TJ's default state and configuration folders and Claude Code's profile, from the platform's variables and the home folder, and folders created for their user alone |
 | `worktree`, `workspace` | A Git worktree, its filesystem identity and its default branch's files, the review's repository (`worktree::Detached`), and a project's worktrees |
 | `processes`, `child`, `escape`, `excerpt` | The process table, child processes run to completion or stopped when asked, text made safe for the terminal, and excerpts for error messages |

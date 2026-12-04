@@ -1,6 +1,6 @@
 # Open and recover sessions
 
-This page describes the `tj` installed from `main`. The `rust-only` branch is rebuilding TJ in Rust and doesn't have every command here yet; [how TJentic is built](../architecture/README.md) says what its `tj` does.
+On the `rust-only` branch, which is rebuilding TJ in Rust, this page is rewritten stage by stage. It gives the store, `store.sqlite3`, and the commands as this branch builds them, and describes the rest as the `tj` installed from `main` does it; [how TJentic is built](../architecture/README.md) says what this branch's `tj` has so far.
 
 ## Install TJentic
 

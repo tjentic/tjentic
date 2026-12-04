@@ -65,8 +65,12 @@ jobs:
       - name: Check the scripts
         if: runner.os == 'Linux'
         working-directory: scripts
+        # The versions the removed uv.lock held.
+        env:
+          RUFF: ruff==0.17.6
+          PYTEST: pytest==9.2.0
         run: |
           set -euo pipefail
-          uvx ruff@0.14.0 format --isolated --check .
-          uvx ruff@0.14.0 check --isolated --target-version py312 .
-          uv run --no-project --python 3.14 --with pytest python -m pytest -q -c /dev/null --rootdir . -p no:cacheprovider tests
+          uvx --from "$RUFF" ruff format --check .
+          uvx --from "$RUFF" ruff check .
+          uv run --no-project --python 3.14 --with "$PYTEST" python -m pytest -q -c /dev/null --rootdir . -p no:cacheprovider tests

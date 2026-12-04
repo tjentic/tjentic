@@ -11,7 +11,7 @@ use tempfile::TempDir;
 use super::Reaper;
 
 /// Run `tj` with `arguments` against `state`, with `environment` added.
-fn listener(state: &Path, arguments: &[&str], environment: &[(&str, &Path)]) -> Command {
+fn tj(state: &Path, arguments: &[&str], environment: &[(&str, &Path)]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
     command.arg("--state").arg(state).args(arguments);
     for (name, value) in environment {
@@ -46,7 +46,7 @@ fn two_sessions_starting_at_once_share_one_runtime() {
 
     let sessions: Vec<_> = (0..2)
         .map(|_| {
-            listener(&state, &["ensure"], &[("XDG_RUNTIME_DIR", &runtime)])
+            tj(&state, &["ensure"], &[("XDG_RUNTIME_DIR", &runtime)])
                 .spawn()
                 .unwrap()
         })
@@ -267,7 +267,7 @@ mod unix {
         let state = root.path().join("state");
         let user = fs::metadata(root.path()).unwrap().uid();
 
-        let ensured = listener(&state, &["ensure"], &[("TMPDIR", &temp)])
+        let ensured = tj(&state, &["ensure"], &[("TMPDIR", &temp)])
             .env_remove("XDG_RUNTIME_DIR")
             .output()
             .unwrap();
@@ -295,7 +295,7 @@ mod unix {
         fs::create_dir_all(&folder).unwrap();
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
 
-        let refused = listener(
+        let refused = tj(
             &root.path().join("state"),
             &["ensure"],
             &[("TMPDIR", &temp)],
@@ -539,7 +539,7 @@ mod unix {
         fs::create_dir(&second).unwrap();
 
         let ensured = [&first, &second].map(|runtime| {
-            listener(&state, &["ensure"], &[("XDG_RUNTIME_DIR", runtime)])
+            tj(&state, &["ensure"], &[("XDG_RUNTIME_DIR", runtime)])
                 .output()
                 .unwrap()
         });

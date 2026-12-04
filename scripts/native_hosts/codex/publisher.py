@@ -2,11 +2,12 @@
 
 from pathlib import Path
 
-from native_hosts.registry import Commands
 from tjentic.hosts.codex import plugins
 from tjentic.hosts.codex.server import codex_server
 from tjentic.plugins.startup import as_rows, native_matcher
 from tjentic.plugins.worktree import session_selection
+
+from native_hosts.registry import Commands
 
 
 def selection(project: Path, env: dict[str, str]) -> list[str]:

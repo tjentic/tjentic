@@ -70,7 +70,7 @@ impl Service {
     /// Connect to this state folder's runtime, starting one when none answers, and check that it
     /// speaks this build's protocol. A runtime whose program was replaced retires first.
     pub(super) fn ensure(&self) -> Result<()> {
-        let program = std::env::current_exe().context("cannot find tj-listener's own program")?;
+        let program = Upgrade::installed()?;
         // The runtime gets the state folder absolute but not canonical: on Windows the canonical
         // form is a `\\?\` path, which the Python preflight the poller runs can't open.
         let state = std::path::absolute(&self.state)
@@ -236,15 +236,20 @@ struct Upgrade {
 }
 
 impl Upgrade {
+    /// Where this process's program is installed, even once an update has replaced the file,
+    /// which Linux then names with " (deleted)".
+    fn installed() -> Result<PathBuf> {
+        let program = std::env::current_exe().context("cannot find tj-listener's own program")?;
+        Ok(program
+            .to_str()
+            .and_then(|path| path.strip_suffix(" (deleted)"))
+            .map_or(program.clone(), PathBuf::from))
+    }
+
     /// The program this runtime runs. On Linux its identity comes from `/proc/self/exe`, which
     /// stays the file this process started from even when an update replaced it before this ran.
     fn new() -> Result<Self> {
-        let program = std::env::current_exe().context("cannot find tj-listener's own program")?;
-        // Once an update replaced the file, Linux names it with " (deleted)".
-        let program = program
-            .to_str()
-            .and_then(|path| path.strip_suffix(" (deleted)"))
-            .map_or(program.clone(), PathBuf::from);
+        let program = Self::installed()?;
         #[cfg(target_os = "linux")]
         let started_as = file_id::get_file_id("/proc/self/exe").ok();
         #[cfg(not(target_os = "linux"))]

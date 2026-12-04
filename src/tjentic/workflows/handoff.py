@@ -588,13 +588,12 @@ async def handoff(
                     and item_title(db, existing["id"]) is None
                 ):
                     raise TjenticError(NEEDS_TITLE)
+                item_id = existing["id"]
+                given = None
                 if not is_new and args.title is not None:
                     given = Title(args.title)
-                    stored_title = item_title(db, existing["id"])
-                    if stored_title is None:
-                        with db:
-                            save_item_title(db, existing["id"], given)
-                    elif stored_title != given.text:
+                    stored_title = item_title(db, item_id)
+                    if stored_title not in (None, given.text):
                         print(
                             f"{name} already has the tab title {stored_title!r}, so "
                             "--title is ignored.",
@@ -604,6 +603,9 @@ async def handoff(
 
                 def decide(key: str) -> None:
                     record_offer(db, key, choice, root, args.next, config, host=host)
+                    # With the offer, so a refused handoff leaves the item untitled.
+                    if given is not None:
+                        save_item_title(db, item_id, given)
 
                 request = offer(
                     db,

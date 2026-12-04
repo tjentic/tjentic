@@ -38,6 +38,13 @@ def test_every_spelling_of_an_item_gets_the_same_tab_title(
     assert title_for_item(root, name, stored) == "tjentic#150 Closeout and tj recover"
 
 
+@pytest.mark.parametrize("stored", ["C#12 pattern matching", "#142 regression fix"])
+def test_an_items_title_keeps_words_that_only_look_like_a_reference(
+    root: Path, stored: str
+) -> None:
+    assert title_for_item(root, "#150", stored) == f"tjentic#150 {stored}"
+
+
 def test_an_item_stored_without_a_title_shows_its_reference_alone(root: Path) -> None:
     assert (
         title_for_item(root, "https://github.com/tjentic/tjentic/issues/150", None)

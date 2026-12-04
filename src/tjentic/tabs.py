@@ -7,7 +7,7 @@ from tjentic.references import (
     find_references,
     is_reference,
 )
-from tjentic.title import KITTY_RESERVED, contains_url, phrase_of
+from tjentic.title import KITTY_RESERVED, contains_url
 from tjentic.tracker import github_repositories
 
 MAX_LENGTH = 70
@@ -45,7 +45,8 @@ def title_for_item(root: Path, name: str, stored: str | None) -> str:
             short = short_reference(next(iter(references)))
         else:
             short = FALLBACK_TITLE if contains_url(name) else name.strip()
-        return f"{short} {phrase_of(stored)}" if stored else short
+        # A title that already leads with this item's reference shows it once.
+        return f"{short} {stored.removeprefix(short + ' ')}" if stored else short
     if stored:
         return truncate(stored)
     # An item from before titles were stored: its text, unless that holds a URL.

@@ -33,7 +33,7 @@ def test_title_refuses_the_value_kitty_reads_as_the_senders_tab() -> None:
     "title",
     [
         "Closeout and tj recover",
-        "tjentic#150 Closeout and tj recover",
+        "C#12 pattern matching",
         "x" * 32,
         "one two three four five six",
     ],

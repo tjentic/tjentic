@@ -21,6 +21,7 @@ from tjentic.hosts.codex.plugins import launch_options
 from tjentic.hosts.host import Host
 from tjentic.sessions.launch import ModelSettings as ModelSettings
 from tjentic.sessions.lease import Lease, lease
+from tjentic.title import MAX_LENGTH, MAX_WORDS
 from tjentic.watch.native import Watch
 
 _log = logging.getLogger(__name__)
@@ -453,9 +454,9 @@ _HANDOFF_HINT = (
     "This TJ-enabled terminal supports task handoff: tj handoff 'TASK' --title "
     "'TAB NAME' --lane LANE --reason 'WHY' opens work in a tab of its own, as does "
     "tj handoff ITEM --next 'ACTION' --title 'TAB NAME' --lane LANE --reason 'WHY' "
-    "for a tracked item no session owns. TAB NAME says what the work is in a few "
-    "words, at most 6; TJ puts a tracked item's reference before it. LANE is the "
-    "agent:lanes skill's choice, L1 to L6: run it "
+    "for a tracked item no session owns. TAB NAME says what the work is in at most "
+    f"{MAX_WORDS} words and {MAX_LENGTH} characters; TJ puts a tracked item's "
+    "reference before it. LANE is the agent:lanes skill's choice, L1 to L6: run it "
     "first. TJ sets the model and effort. An accepted receipt transfers only ITEM. "
     "For an interrupted offer use tj handoff --retry TRANSFER_ID."
 )

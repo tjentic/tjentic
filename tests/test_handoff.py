@@ -766,3 +766,20 @@ def test_a_tracked_item_is_named_by_its_reference_and_the_callers_words(
     )
 
     assert terminal.open_tab.call_args.args[1] == "tjentic#150 Closeout and tj recover"
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_refused_handoff_leaves_an_untitled_item_without_a_title(
+    tmp_path: Path, codex_handoff: tuple[Path, Path, MagicMock]
+) -> None:
+    repo, config, terminal = codex_handoff
+    state = tmp_path / "state"
+    with database(state) as db:
+        bound = bind_worktree(db, "parser-work", repo, thread="", host=Host.CODEX)
+    config.write_text("[codex]\n", encoding="utf-8")
+
+    with pytest.raises(TjenticError, match="lane"):
+        _run(_arguments("parser-work", "Parser review"), state, config, terminal)
+
+    with database(state) as db:
+        assert item_title(db, bound["id"]) is None

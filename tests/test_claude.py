@@ -94,6 +94,7 @@ def test_launch_resumes_in_the_recorded_directory_with_tools_and_identity(
     assert arguments[:2] == ["--resume" if session_id else "--session-id", caller]
     assert arguments[arguments.index("--system-prompt-snapshot") + 1] == "off"
     assert arguments[arguments.index("--append-system-prompt") + 1] == HANDOFF_HINT
+    assert "at most 6 words and 32 characters" in HANDOFF_HINT
     assert NO_VENDOR_FEEDBACK in arguments
     assert NO_STATUS in arguments
     # TJ gave this terminal's tab no title, so it names no session.

@@ -29,11 +29,11 @@ flowchart TB
     Tj -->|5 sessions, recovery,<br>items, ensure the runtime| Listener
     Listener -->|6 reads and writes| Store
     Listener -->|7 creates items, posts a review's<br>comment and status| Forge
-    Watcher -->|8 reads each waited issue's<br>linked pull requests| Forge
-    Watcher -->|9 notices| Client
-    Client -->|10 installs the pinned plugins,<br>when tj plugins update asks| Market
-    Listener -->|11 runs a review's two<br>headless passes| Client
-    Listener -->|12 ensure and register connect over<br>a local socket, starting it if none answers| Watcher
+    Listener -->|8 ensure and register connect over<br>a local socket, starting it if none answers| Watcher
+    Watcher -->|9 reads each waited issue's<br>linked pull requests| Forge
+    Watcher -->|10 notices| Client
+    Client -->|11 installs the pinned plugins,<br>when tj plugins update asks| Market
+    Listener -->|12 runs a review's two<br>headless passes| Client
 
     classDef inside fill:#1F6FEB,stroke:#0B3D91,color:#FFFFFF
     classDef outside fill:#F2CC60,stroke:#9A6700,color:#1F2328
@@ -45,14 +45,14 @@ flowchart TB
 | 2 | `tj claude` starts Claude Code's own screen with `--mcp-config` for TJ's tool server, `--plugin-dir` for TJ's monitor plugin, `--disallowedTools=SendFeedback`, `--disallowedTools=Bash(gh api *statuses*)` and an appended system prompt. `tj codex` starts Codex's terminal with TJ's tool server as an MCP server. For a new session it first reads Codex's configuration through `codex app-server` and adds TJ's text to the developer instructions; for a resumed one it adds the text to the thread through `codex app-server`. `tj handoff` and `tj workflow` drive `codex app-server` over standard input and output to start and message threads. |
 | 3 | The client calls `create_item` and `watch_pull_request` on the tool server, which runs as `python -m tjentic.watch.tools`. |
 | 4 | The tool server runs `tj-listener items` to create an item and `tj-listener register` to record a wait on a linked pull request. |
-| 5 | `tj` runs `tj-listener` subcommands: `sessions` to record a launch and lease its native session, `recover` to find saved conversations, `worktree` for a worktree's identity, `review` to review a pull request, and `ensure`, before every session starts or resumes, which connects to the background runtime over a local socket and starts it when none answers ([the runtime](#the-runtime)). `register` does the same after it records a wait. |
+| 5 | `tj` runs `tj-listener` subcommands: `sessions` to record a launch and lease its native session, `recover` to find saved conversations, `worktree` for a worktree's identity, `review` to review a pull request, and `ensure`, before every session starts or resumes, which reaches the background runtime (8). |
 | 6 | Both programs use one SQLite database, as [where state lives](#where-state-lives) says. |
 | 7 | GitHub issues are created through the developer's own `gh`, and Azure Boards work items through its REST API. `tj-listener review` reads the pull request and posts its comment and `review` status through the same `gh`, files each finding outside the change that doesn't block as an item the same way `tj item create` does, as far as it can, and fetches its base and head with `git` over HTTPS. |
-| 8 | The runtime reads each waited issue's closing pull requests through `gh`, when a session connects, then after 15 seconds and at doubling intervals up to two minutes while waits remain. |
-| 9 | For Claude, the monitor plugin runs `tj watch`, which prints each notice as a line of JSON into the conversation. For Codex, the runtime runs `codex queue` to add the notice to the thread. |
-| 10 | `tj plugins update` installs the plugins the checkout selects, at the marketplace's pins, with each client's own plugin commands. `tj claude` and `tj codex` refuse to launch when an installed copy doesn't match its pin. |
-| 11 | `tj-listener review` runs Claude's `claude -p` twice in a new repository holding only the pull request's commits: `/code-review`, then TJ's brief with the selected conventions. Claude gets only Read, Grep and Glob, and loads no settings, hooks or MCP servers. Codex is refused until it can be confined the same way. |
-| 12 | `ensure` and `register` connect to the runtime over its local socket, and start it when none answers; the runtime polls the waits in the same database ([the runtime](#the-runtime)). |
+| 8 | `ensure`, before every session starts or resumes, and `register`, after it records a wait, connect to the runtime over its local socket and start it when none answers ([the runtime](#the-runtime)). |
+| 9 | The runtime reads each waited issue's closing pull requests through `gh`, when a session connects, then after 15 seconds and at doubling intervals up to two minutes while waits remain. |
+| 10 | For Claude, the monitor plugin runs `tj watch`, which prints each notice as a line of JSON into the conversation. For Codex, the runtime runs `codex queue` to add the notice to the thread. |
+| 11 | `tj plugins update` installs the plugins the checkout selects, at the marketplace's pins, with each client's own plugin commands. `tj claude` and `tj codex` refuse to launch when an installed copy doesn't match its pin. |
+| 12 | `tj-listener review` runs Claude's `claude -p` twice in a new repository holding only the pull request's commits: `/code-review`, then TJ's brief with the selected conventions. Claude gets only Read, Grep and Glob, and loads no settings, hooks or MCP servers. Codex is refused until it can be confined the same way. |
 
 ---
 

@@ -23,7 +23,7 @@ const KEYS: Uuid = Uuid::from_u128(0x6f7c_2a4e_8b1d_4f3a_9c5e_7d2b_1a0f_3e64);
 
 /// A socket's path, short enough for the platform to bind: a file on Unix, `\\.\pipe\…` on
 /// Windows.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SocketPath(PathBuf);
 
 /// The path is longer than the platform lets a socket have.

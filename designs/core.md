@@ -617,7 +617,7 @@ The [Rust design checklist](https://github.com/tjentic/rust-standards/blob/263f0
 | `standards::Conventions` | The conventions ordered by plugin and name, and no task text. The marketplace pins each plugin once, so each comes from one revision. | `Conventions::new(conventions)`, from any number of revisions' `Convention`s | None |
 | `revisions::Folder` (2c) | The folder holding each revision's tree at `<plugin>/<commit>/`, which 2h fills under `$XDG_STATE_HOME/tjentic/revisions/` | `Folder::new(&Path)` | None |
 | `message::Body` | At least one character that isn't whitespace, so a blank message is refused | `Body::new(String)` | `EmptyBody` |
-| `ipc::SocketPath` (2f) | Shorter than the platform's limit: 108 bytes on Linux, including the closing zero byte | `SocketPath::new(PathBuf)` | `PathTooLong { path, limit }` |
+| `ipc::endpoint::SocketPath` (2f) | Shorter than the platform's limit: 108 bytes on Linux, including the closing zero byte | `SocketPath::new(PathBuf)` | `PathTooLong { path, limit }` |
 | `session::Group` (2g) | A process group's leader and the leader's start time | `Group::new(leader, started)` | None |
 
 **Entities.** Each has private fields read through getters, and an ID typed by the entity, so two kinds of ID can't be swapped.

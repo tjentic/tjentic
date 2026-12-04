@@ -2,6 +2,7 @@ import os
 import subprocess
 import sys
 
+import pytest
 from fake_install import posix
 
 HOLD = "from tjentic.terminal import wait_for_key; wait_for_key(); print('closed')"
@@ -33,6 +34,9 @@ def test_a_tab_keeps_its_error_on_screen_until_a_key_is_pressed() -> None:
         os.close(tab)
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="Windows reports the null device as a terminal"
+)
 def test_nothing_waits_when_there_is_no_terminal_to_press_a_key_on() -> None:
     done = subprocess.run(
         [sys.executable, "-c", HOLD],

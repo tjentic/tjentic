@@ -1,16 +1,17 @@
-# `tj status` on a terminal: one live screen of every tab
+# `tj dashboard`: one live screen of every tab
 
 | Fact | Value |
 | --- | --- |
 | Status | Proposed, 4 Dec 2026 |
 | Level | Brief. It adds a command and one crate, and reverts cleanly (B1). Nothing else depends on it yet (B2). It writes nothing (B3) and gates nothing (B5). It adds a module under `tj/`, which [the vision](../VISION.md#5-how-work-happens) floors at full. Tommy lowered this change to brief on 4 Dec 2026: "ship v1 quickly with a brief design". |
 | Item | [#319](https://github.com/tjentic/tjentic/issues/319) |
-| Data | [#318](https://github.com/tjentic/tjentic/issues/318) defines what `tj status` knows about each session, its `--json` form and its event stream. This page only draws that data and refreshes it. It adds no store reads, no GitHub queries and no state rules of its own. |
+| Data | [#318](https://github.com/tjentic/tjentic/issues/318) defines `tj status` and what it knows about each session. The dashboard is a separate command that draws that data and refreshes it, and changes nothing about `tj status`. It adds no store reads, no GitHub queries and no state rules of its own. |
 | Code read | `main` at `f2ac792`, 4 Dec 2026 |
 
 ### In 30 seconds
 
-- Run `tj status` in a terminal of its own, Kitty or Windows Terminal, and it fills the screen. It shows one box for each TJ session under the folder you started it in, so run from `~` it shows every project.
+- The dashboard is a tab that's always there. When a TJ session starts and no dashboard is running, TJ opens one as the first tab of the window. Tommy clicks it to see every other tab, and never has to type anything to open it.
+- It shows one box for each TJ session under your home folder, so every project. `tj dashboard` opens it by hand, from a folder, showing only the sessions under that folder, or jumps to the one already open.
 - The boxes are grouped by project, and each box's colour shows its state. Whatever needs you comes first: the group with your most urgent box is at the top, and inside each group the boxes are sorted the same way.
 - Each box shows the tab's title, its item, its state, its pull requests, one line on what it needs from you, how long since it last moved, and whether `tj recover` from that folder would reopen it.
 - The screen redraws itself. It uses #318's events where they exist and re-reads #318's model on a short interval where they don't. `q` quits.
@@ -24,14 +25,14 @@ From [#319](https://github.com/tjentic/tjentic/issues/319), with the form Tommy 
 
 | # | Requirement |
 | --- | --- |
-| R1 | Tommy opens a full-screen terminal view in a tab of its own, on Linux (Kitty) and Windows (Windows Terminal). |
-| R2 | It shows every TJ session under the folder it was started in, the folder included. Started from his home folder, it shows every project, organisation and repository. |
+| R1 | A full-screen terminal view in a tab of its own, on Linux (Kitty) and Windows (Windows Terminal), that is already open when Tommy has sessions running. He doesn't type a command to reach it, and there is only ever one. |
+| R2 | It shows every TJ session under his home folder: every project, organisation and repository. Opened by hand from a folder, it shows the sessions under that folder. |
 | R3 | It shows one box per tab, grouped by project, with the box's colour showing its state: running, waiting for Tommy, idle, stopped, or finished and safe to close. The state is also written as a word, so the colour is never the only way to read it. |
 | R4 | Each box shows the tab's title, its item as a full URL, its state, its pull requests, what it needs from Tommy in one line, the time since it last moved, and whether `tj recover` from that folder would reopen it. For each pull request: draft or ready, CI, the `tj review` result with its counts, and whether it has decisions for Tommy. Each pull request appears as a full URL. |
 | R5 | Whatever needs Tommy sorts first, across all projects. |
 | R6 | It updates as things change, without a reload. |
 | R7 | It stays readable with 20 tabs, and on a narrow terminal. |
-| R8 | It shows the same data as `tj status --json`, because it reads the same model. |
+| R8 | It shows the same data as `tj status`, because it reads the same model. |
 
 Out of scope for v1: acting from the view (focusing a tab, opening a pull request, approving), filtering to one project, and subagents. [#319](https://github.com/tjentic/tjentic/issues/319) leaves these open.
 
@@ -41,7 +42,7 @@ Out of scope for v1: acting from the view (focusing a tab, opening a pull reques
 
 A full-screen Kitty tab, 182 columns, drawn by ratatui from sample data in a throwaway spike. The projects and tabs are made up.
 
-![tj status with sample data: a red "Needs you" strip with three tabs, then boxes grouped by project](status-view.png)
+![tj dashboard with sample data: a red "Needs you" strip with three tabs, then boxes grouped by project](dashboard.png)
 
 | State | Colour | Mark |
 | --- | --- | --- |
@@ -58,22 +59,29 @@ A full-screen Kitty tab, 182 columns, drawn by ratatui from sample data in a thr
 - **Keys.** `q` or `Esc` quits, and `r` refreshes now.
 - **Staleness.** When a refresh fails, as when `gh` is signed out, the screen keeps the last data, and the header says what failed and when TJ last looked. Unknown is never shown as finished or as fine.
 
-## 3. Refresh
+## 3. Opening it
 
-- The view subscribes to the runtime's `tj status` events once #318 provides them, and redraws on each.
+- **With a session.** Each time `tj claude`, `tj codex`, `tj recover` or `tj handoff` opens a session, TJ checks whether a dashboard is running, and opens one if not. It reaches the terminal the same way the launcher opens a handoff's tab ([`terminal.py`](../src/tjentic/terminal.py)). In Kitty it opens as the first tab (`launch --type=tab --location=first`), titled `dashboard`. A closed dashboard stays closed until the next session starts.
+- **Only one.** A running dashboard holds a lock in TJ's state folder. TJ checks the lock before opening a tab, so it never opens a second one. `tj dashboard` with a dashboard already running switches to it in Kitty (`focus-tab`, matched by a tab variable TJ sets).
+- **Windows Terminal** can't place a new tab first or switch to an existing one from outside. There the dashboard opens as the last tab, and `tj dashboard` with one running says so and opens nothing. The plan records the gap.
+- **Not in a terminal TJ knows,** as over SSH, TJ opens nothing, and `tj dashboard` runs in the current tab.
+
+## 4. Refresh
+
+- The view subscribes to the runtime's session events once #318 provides them, and redraws on each.
 - Until then, it re-reads #318's model every 2 seconds for local state (TJ's store). It reads the pull-request fields at the interval #318 sets for its GitHub reads, so the view adds no GitHub traffic of its own.
 - Time-since-moved ticks every second from the timestamps already read, with no extra reads.
 
-## 4. Design
+## 5. Design
 
 | Question | Answer |
 | --- | --- |
-| Command | `tj status` with no flags, at a terminal. `--json`, and output that isn't a terminal, print #318's one-shot form. The Python `tj` hands `status` over to `tj-listener status`, as it does for `review`, until [core step 8](core.md#68-step-8-cutover-to-one-tj). |
-| Modules | `cli::status` is the command, shared with #318. Its `view` submodule draws the screen from #318's model and owns the order, the colours and the keys. It is the only code that uses the TUI crate. |
+| Command | `tj dashboard`, a new command of its own, with no flags in v1: it opens the dashboard tab or switches to it, as [Opening it](#3-opening-it) says. The session launchers open the same tab. `tj status` stays as #318 defines it. The Python `tj` hands `dashboard` over to `tj-listener dashboard`, as it does for `review`, until [core step 8](core.md#68-step-8-cutover-to-one-tj). |
+| Modules | `cli::dashboard` is the command. It reads #318's model through the function `tj status` uses, draws the screen, and owns the order, the colours and the keys. It is the only code that uses the TUI crate. |
 | Domain types | None of its own. The view reads #318's session-status type. It adds a private `Urgency` order on #318's state enum, which lives in the view because the order is about the screen, not about the session. |
 | Errors | The terminal's setup and teardown errors go to the binary edge through `anyhow`, like the other commands. A raw-mode terminal is always restored, on error and on Ctrl+C, through ratatui's `init`/`restore`, which installs a panic hook. |
 | Concurrency | One thread. A crossterm `poll` with a 250 ms timeout waits on keys, resizes and the next tick. When #318's events arrive, they come through the runtime client that step 2f already has. |
-| Tests | Unit tests draw sample models into ratatui's `TestBackend` and assert: the strip lists every waiting tab across projects, longest wait first, and stays on screen while the boxes scroll; each state has its word and colour; a 40-column terminal gives one box per row; a failed refresh keeps the data and says so; every pull request and item is a full URL. The `run` check takes a screenshot in Kitty of the installed `tj status` for the pull request. |
+| Tests | Unit tests draw sample models into ratatui's `TestBackend` and assert: the strip lists every waiting tab across projects, longest wait first, and stays on screen while the boxes scroll; each state has its word and colour; a 40-column terminal gives one box per row; a failed refresh keeps the data and says so; every pull request and item is a full URL. The `run` check takes a screenshot in Kitty of the installed `tj dashboard` for the pull request. |
 
 ### Crate choice
 
@@ -88,14 +96,16 @@ The view needs a terminal library to draw bordered boxes in a grid that reflows 
 
 ratatui is taken with its default `crossterm` backend only, and no other features.
 
-## 5. Steps
+## 6. Steps
 
 1. **v1, today:** the view on #318's model, with the polling refresh. The pull request shows a before-and-after summary and a screenshot.
 2. Redraw on #318's events once the runtime sends them.
 3. Acting from the view, filtering to one project and subagents, as Tommy decides on [#319](https://github.com/tjentic/tjentic/issues/319).
 
-## 6. Change log
+## 7. Change log
 
 | Date | Change |
 | --- | --- |
 | 4 Dec 2026 | Proposed |
+| 4 Dec 2026 | Moved from `tj status` to its own command, `tj dashboard`, at Tommy's word: `tj status` is #318's interface, and the dashboard is its own thing. |
+| 4 Dec 2026 | TJ opens the dashboard as the first tab when a session starts, so Tommy never types a command to reach it, at his word. |

@@ -3,7 +3,7 @@
 | Fact | Value |
 | --- | --- |
 | Part of | The [session lifecycle design](design.md), whose status, decisions and change log cover this page |
-| Built in | Step [2k](../core.md#step-2k-tj-recover-reopens-sessions-by-work-tab-or-id), whose first pull requests restore in place and may merge before 2j; recreation with 2j's `tj-listener sessions recreate`; names with [#310](https://github.com/tjentic/tjentic/issues/310); the Rust launchers of steps 3b and 7; the tools of step [3b](../core.md#step-3b-ending-finished-sessions-and-tjs-worktree-tool) |
+| Built in | Step [2k](../core.md#step-2k-tj-recover-reopens-sessions-by-work-tab-or-id), whose restoring in place may come before 2j; recreation with 2j; each planned in [#330](https://github.com/tjentic/tjentic/issues/330)'s stages; names with [#310](https://github.com/tjentic/tjentic/issues/310); the Rust launchers of steps 3b and 7; the tools of step [3b](../core.md#step-3b-ending-finished-sessions-and-tjs-worktree-tool) |
 | Cases | [Step 2k's cases](cases.md#23-step-2k-tj-recover-reopens-sessions-by-work-tab-or-id) |
 
 ### In 30 seconds
@@ -65,12 +65,12 @@ Both bulk forms leave out unknown sessions, subagents and sessions already runni
 **Step 4, each recorded worktree.** One line per condition; restoring in place comes with 2k's first pull requests, and recreating with 2j ([delivery](design.md#9-delivery)).
 
 - **Opened as it is:** a folder under `.worktrees/` on a branch the session had there, either the one its last launch recorded when it bound, which no look overwrites, or one TJ saw it check out there itself (`session_branches`). A session that switched or created a branch in its own worktree therefore reopens on it.
-- **Opened, the branch reported:** a launch bound before the upgrade has no recorded branch, so its folder is opened as it is, and a branch other than the one TJ first read there is reported. A folder outside `.worktrees/` is opened as recorded whatever branch it holds, and a changed branch is reported.
-- **Detached, opened as it is:** a folder under `.worktrees/` with a detached `HEAD` at a commit the session had there, recorded as its branches are: when its launch bound, or when TJ saw it there (`session_branches`), or at a commit the session made (`session_commits`). When `sessions recreate` recreates a worktree detached, it records that commit for the session the same way, so the next `tj recover` opens it again.
+- **Opened, the branch reported:** a folder outside `.worktrees/` is opened as recorded whatever branch it holds, and a changed branch is reported.
+- **Detached, opened as it is:** a folder under `.worktrees/` with a detached `HEAD` at a commit the session had there, recorded as its branches are: when its launch bound, or when TJ saw it there (`session_branches`), or at a commit the session made (`session_commits`). When 2j recreates a worktree detached, it records that commit for the session the same way, so the next `tj recover` opens it again.
 - **Not opened, reported:** a folder under `.worktrees/` that now holds a branch the session never had there, or any other detached `HEAD`, or that isn't a worktree of the repository any more.
 - **Restored in place:** a missing worktree Git still registers comes back from that registration and its index, keeping its branch or detached `HEAD` and any rebase, and is then checked as if it had never gone. A restore is built beside the folder and renamed into place, so one cut off leaves no half-written worktree. TJ never removes a registration to recreate a worktree.
 - **Not restored, reported:** a registered one that is locked, whose index is mid-merge, or whose folder was moved with `mv` into `.worktrees/` or `<checkout>.worktrees/`, found by its `.git` file.
-- **Recreated from the journal (2j):** a missing worktree TJ removed comes back at the same path ([L6](design.md#4-decisions)) through `tj-listener sessions recreate`, from its journal's branch and head, fetching `refs/pull/<n>/head` if the commit is gone. If the branch's name now names another commit, as the default branch does after a later merge, it is recreated detached at the journalled head, the session opens there, and the report says so.
+- **Recreated from the journal (2j):** a missing worktree TJ removed comes back at the same path ([L6](design.md#4-decisions)) from its journal's branch and head, fetching `refs/pull/<n>/head` if the commit is gone. If the branch's name now names another commit, as the default branch does after a later merge, it is recreated detached at the journalled head, the session opens there, and the report says so.
 - **Recreated from a branch (2j, and [#307](https://github.com/tjentic/tjentic/issues/307)):** any other missing worktree TJ recorded as a checkout of its repository comes from the branch of the most recent launch there, of any session, the local branch first and then the remote. If that branch now names another commit, it is reported and not opened.
 - **Nothing made, reported:** a missing folder TJ has no record of as a checkout of its repository, as with a clone under `.worktrees/`, since TJ can't tell which repository it was; and one with nothing to recreate from. Until 2j, every missing worktree Git no longer registers is reported this way.
 - **Always:** each worktree restored or recreated is reported, and TJ never moves an existing branch.
@@ -78,22 +78,12 @@ Both bulk forms leave out unknown sessions, subagents and sessions already runni
 **Step 6, a confirmed launch.** The launch records two times, kept apart:
 
 - **Spawned** (`client_started_at`): when the launcher started the client, after the standards check, Codex's `acquire` included.
-- **Confirmed** (`client_confirmed_at`): written by `tj-listener sessions started`, which the Python `Lease._confirm` calls only once the client has run a few seconds. Binding confirms nothing.
-- A client that exits before then has its spawn time recorded with its ending, through `sessions end --client-started-at`, and is never confirmed.
+- **Confirmed** (`client_confirmed_at`): written by the launcher only once the client has run a few seconds. Binding confirms nothing.
+- A client that exits before then has its spawn time recorded with its ending, and is never confirmed.
 
-The command each tab runs is the installed launcher for its client: `tj recover <session id>` until the Rust driver for that client exists, `tj-listener codex resume <session>` from step 3b, and `tj-listener claude` from step 7.
+The command each tab runs is `tj recover <session id>`, which starts the client through [#330](https://github.com/tjentic/tjentic/issues/330)'s launcher, and from steps 3b and 7 through each client's driver.
 
 Outside Kitty, both bulk forms refuse and name what they found. tmux and Windows Terminal are a recorded gap.
-
-**Until cutover.** The Python `tj recover` hands each form to `tj-listener recover`, with TJ's state folder ([`cli.py`](../../src/tjentic/cli.py)):
-
-- **How it decides:** from the arguments you typed, before it adds its own `--limit` for the listener.
-- **Passed through as typed:** the bare form, `--open`, `--list`, `--search`, `--limit` and `--json`. `tj-listener recover` runs in the same current folder, which sets the scope.
-- **Refused by both parsers:** the shipped `--all`, and `--resume`.
-- **One session:** Python asks `tj-listener recover --resolve <session>` which session it is. `--resolve` takes an ID, and from #310 a tab name too, failing with the matches when several have the name.
-- **Its missing worktree:** in 2k, Python then runs `tj-listener sessions restore <session>`, which restores a missing worktree Git still registers in the listener, with the same in-place restore `--open` uses ([#287](https://github.com/tjentic/tjentic/pull/287)), before the Python launcher opens the session. From 2j, a worktree Git has forgotten is recreated by `tj-listener sessions recreate <session>`.
-- **When the listener reopens:** only when it is given no session, no `--search`, no `--resolve` and no listing option (`--list`, `--limit` or `--json`). Its positional query becomes `--search`.
-- **One cutover:** 2k changes both parsers together.
 
 ---
 
@@ -106,7 +96,7 @@ From [step 3b](../core.md#step-3b-ending-finished-sessions-and-tjs-worktree-tool
 - **TJ's `pull_request` tool** pushes the session's branch, checks the body, opens the pull request, links its item and records it for the session ([L12](design.md#4-decisions)). From then on `gh pr create` is disallowed in the clients, like `gh pr merge`, with the same gap.
 - **`git worktree add` is disallowed** in the clients, like `gh pr merge`. It is a guardrail, not a lock: `git -C` and scripts get round it, and the plan records the gap.
 - **A worktree made by hand** has no starter until a session launches there, so it is removed only with merged evidence after a quiet hour, or unused after a quiet day. While it holds unpublished work, `tj status` lists it as belonging to no session.
-- **The handoff** creates its recipient's worktree through the same operation from [step 8](../core.md#68-step-8-cutover-to-one-tj). It never opens the recipient in the sender's worktree when that worktree holds another branch: today's case.
+- **The handoff** creates its recipient's worktree through the same operation, from step 3b. It never opens the recipient in the sender's worktree when that worktree holds another branch: today's case.
 
 ---
 

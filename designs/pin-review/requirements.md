@@ -80,8 +80,9 @@ It is for Tommy, whose sessions get a publisher's merge only once its pin merges
 ## 7. Links
 
 - Replaces, in the review gate: [requirement 5](../review-gate/requirements.md#1-requirements)'s bypass and the [acceptance case](../review-gate/requirements.md#2-acceptance) that a pin pull request merges without a review; the design's [rulesets and Renovate](../review-gate/design.md#26-the-rulesets-and-renovate), [decision D8](../review-gate/design.md#3-decisions) and [Tommy's decision 4](../review-gate/design.md#9-decided-by-tommy). Adds to [requirement 2](../review-gate/requirements.md#1-requirements): a pin-only pull request is checked by code.
+- Serves the vision's [principles](../../VISION.md) that nothing is kept current by hand and that deterministic work is TJ's code. Changes the vision's line that the marketplace is "one repository for TJ to watch": TJ also watches each repository with a pin pull request.
 - Changes the core design's [live updates and pins](../core.md#34-live-updates-and-pins): TJ watches more than the marketplace, and Renovate's fallback needs TJ running.
-- Fits the Rust-only [review lanes](../rust-only/design.md#29-review-lanes) ([#363](https://github.com/tjentic/tjentic/issues/363)), whose requirements make new features a [non-goal](../rust-only/requirements.md#4-non-goals). The plan's [core rebuild](../../plans/migration/PLAN.md#core-rebuild) and its decision D7.
+- Fits the Rust-only [review lanes](../rust-only/design.md#29-review-lanes) ([#363](https://github.com/tjentic/tjentic/issues/363)), whose requirements make new features a [non-goal](../rust-only/requirements.md#4-non-goals). Leaves the plan's [core rebuild](../../plans/migration/PLAN.md#core-rebuild) and its decision D7 unchanged: Renovate still moves the pins until TJ does.
 
 ---
 

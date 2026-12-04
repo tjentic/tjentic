@@ -662,6 +662,16 @@ def test_a_command_that_launches_a_session_refuses_a_delegation_with_no_lane(
     assert not (private_state / "xdg_state_home").exists()
 
 
+def test_a_handoff_cannot_name_a_successor(
+    private_state: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # 3 December 2026: a full context is compacted in its tab, never handed on.
+    with pytest.raises(SystemExit, match="2"):
+        main(["handoff", "#150", "--successor", *LANE])
+    assert "unrecognized arguments: --successor" in capsys.readouterr().err
+    assert not (private_state / "xdg_state_home").exists()
+
+
 # asyncio uses a local socket pair to wake its event loop.
 @pytest.mark.allow_hosts(["127.0.0.1"])
 @pytest.mark.parametrize("flag", ["--retry", "--cancel"])

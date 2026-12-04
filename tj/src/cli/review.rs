@@ -23,8 +23,10 @@ use tj_listener::{
         client::Client,
         forge::Repository,
         lane::Lane,
-        plugin::{Name, Pin, Revision},
-        review::{Procedure, Skill, Standards, Status, service},
+        review::{
+            Procedure, Skill, Standards, Status,
+            service::{self, ReviewError},
+        },
         standards::Conventions,
     },
     escape::StrExt,
@@ -32,7 +34,10 @@ use tj_listener::{
         issues::Issues,
         pull::{self, Named, Pull, filing::Target},
     },
-    headless::{Pass, claude::Claude},
+    headless::{
+        Pass,
+        claude::{self, Claude},
+    },
     processes::Table,
     project,
     revisions::Tree,
@@ -51,10 +56,11 @@ pub(super) struct Review {
     /// The client that reviews
     #[arg(long, value_parser = Client::parse)]
     host: Client,
-    /// A plugin a session in this clone loads, as NAME=COMMIT=FOLDER. Until the Rust tj reads
-    /// its own trees (core step 2h), the launcher passes each plugin it checked.
-    #[arg(long = "plugin", value_name = "NAME=COMMIT=FOLDER", value_parser = parse_tree)]
-    plugins: Vec<Tree>,
+    /// A plugin a session in this clone loads, as IDENTITY=COMMIT=FOLDER, such as
+    /// rust@tjentic=<commit>=<folder>. Until the Rust tj reads its own trees (core step 2h),
+    /// the launcher passes each plugin it checked.
+    #[arg(long = "plugin", value_name = "IDENTITY=COMMIT=FOLDER")]
+    plugins: Vec<String>,
     /// How many seconds each pass may run
     #[arg(long, hide = true, default_value_t = 30 * 60)]
     pass_seconds: u64,
@@ -62,17 +68,6 @@ pub(super) struct Review {
     /// for filing findings outside the change (`tj` passes it).
     #[arg(long)]
     config: PathBuf,
-}
-
-/// `name=commit=folder`: a plugin revision and where its tree is.
-fn parse_tree(text: &str) -> Result<Tree> {
-    let mut parts = text.splitn(3, '=');
-    let (Some(name), Some(commit), Some(folder)) = (parts.next(), parts.next(), parts.next())
-    else {
-        bail!("expected NAME=COMMIT=FOLDER");
-    };
-    let revision = Revision::new(Name::parse(name)?, Pin::parse(commit)?);
-    Ok(Tree::new(revision, &PathBuf::from(folder)))
 }
 
 impl Review {
@@ -107,13 +102,14 @@ impl Review {
         let named = Named::parse(&self.pull_request)?;
         let pull = Pull::read(&named, clone.root(), &interrupted)?;
         let state = state.context("--state is required for tj review")?;
-        let scratch = scratch()?;
+        let scratch = Scratch::make(&interrupted)?;
         let (candidate, checkout) = Detached::fetch(
             &pull.clone_url(),
             pull.reference(),
             pull.base_head(),
             pull.head(),
             &scratch.path().join("checkout"),
+            Path::new(claude::DIFF),
             &interrupted,
         )?;
         // After the fetch, so the checkout's folder exists in both spellings, as written and
@@ -198,6 +194,29 @@ impl Review {
                 places.join(", ").for_terminal()
             );
         }
+        // The comment didn't reach GitHub, so the terminal is the only place left for its
+        // findings.
+        if let Err(ReviewError::Finish { source, .. }) = &concluded
+            && let Some(report) = source.report()
+        {
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "tj review could not post its comment, which said:\n\n{}\n",
+                report.for_terminal()
+            );
+        }
+        // Even when posting failed, since only the terminal says what the client said.
+        let unfinished = match &concluded {
+            Ok(concluded) => concluded.cause.as_deref(),
+            Err(error) => error.unfinished(),
+        };
+        if let Some(cause) = unfinished {
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "tj review did not finish: {}",
+                cause.for_terminal()
+            );
+        }
         let concluded = concluded?;
         // The checkout goes before its folder.
         drop(checkout);
@@ -209,6 +228,15 @@ impl Review {
             concluded.verdict.for_terminal(),
             concluded.comment.for_terminal()
         );
+        if let Some(now) = pull.moved_on(candidate.head()) {
+            let _ = writeln!(
+                std::io::stdout().lock(),
+                "The pull request moved on to {} during the review. This status is for {} \
+                 only: the new head needs a new review.",
+                now.as_str(),
+                candidate.head().as_str()
+            );
+        }
         Ok(ExitCode::from(concluded.status.exit_code()))
     }
 
@@ -269,25 +297,28 @@ impl Review {
 
     /// The selected plugins, their conventions and the procedure `skill` names.
     fn standards(&self, skill: Option<&Skill>) -> Result<Standards> {
-        let mut trees: Vec<&Tree> = self.plugins.iter().collect();
+        // TJ reads only its own marketplace's plugins, each of a name of its own; the
+        // comment names the others.
+        let mut trees: Vec<Tree> = Vec::new();
+        let mut skipped: Vec<String> = Vec::new();
+        for text in &self.plugins {
+            match Tree::parse(text) {
+                Ok(tree) => trees.push(tree),
+                Err(error) if error.is_other_marketplace() => {
+                    skipped.push(text.split('=').next().unwrap_or_default().to_owned());
+                }
+                Err(error) => {
+                    return Err(error).with_context(|| format!("--plugin {text} is refused"));
+                }
+            }
+        }
         trees.sort_by(|left, right| {
             left.revision()
                 .plugin()
                 .as_str()
                 .cmp(right.revision().plugin().as_str())
         });
-        // Until the core reads its own trees (step 2h), the launcher passes plugins by name
-        // alone, so two marketplaces' plugins of one name can't be told apart.
-        if let Some(pair) = trees
-            .windows(2)
-            .find(|pair| pair[0].revision().plugin() == pair[1].revision().plugin())
-        {
-            bail!(
-                "this clone selects two plugins named {}, from different marketplaces; tj \
-                 review can't tell their conventions apart yet",
-                pair[0].revision().plugin()
-            );
-        }
+        skipped.sort();
         let mut conventions = Vec::new();
         for tree in &trees {
             conventions.extend(tree.conventions()?);
@@ -298,6 +329,15 @@ impl Review {
                     .iter()
                     .find(|tree| tree.revision().plugin() == skill.plugin())
                 else {
+                    let from_elsewhere = skipped.iter().any(|identity| {
+                        identity.split('@').next() == Some(skill.plugin().as_str())
+                    });
+                    if from_elsewhere {
+                        bail!(
+                            "{} names the review procedure {skill}, but its plugin comes from another marketplace, and TJ applies only the tjentic marketplace's plugins for now",
+                            project::review::FILE
+                        );
+                    }
                     bail!(
                         "{} names the review procedure {skill}, but this repository doesn't select the {} plugin",
                         project::review::FILE,
@@ -317,25 +357,108 @@ impl Review {
             trees.iter().map(|tree| tree.revision().clone()).collect(),
             Conventions::new(conventions),
             procedure,
-        ))
+        )
+        .with_skipped(skipped))
     }
 }
 
-/// A new folder for this review's checkout, files and TJ state, removed when dropped. It is in
-/// the user's cache, since a checkout can be large.
-fn scratch() -> Result<tempfile::TempDir> {
-    let reviews = dirs::cache_dir()
-        .context("cannot find your cache folder")?
-        .join("tjentic")
-        .join("reviews");
-    fs::create_dir_all(&reviews).with_context(|| format!("cannot make {}", reviews.display()))?;
-    let scratch = tempfile::Builder::new()
-        .prefix("")
-        .tempdir_in(&reviews)
-        .with_context(|| format!("cannot make a folder in {}", reviews.display()))?;
-    fs::create_dir(scratch.path().join("state"))
-        .context("cannot make the review's state folder")?;
-    Ok(scratch)
+/// The file a review holds locked in its folder while it runs, and in the folder of all reviews
+/// while it removes ended reviews' folders and makes its own.
+const LOCK: &str = "lock";
+
+/// This review's folder, for its checkout, files and TJ state, removed when dropped. It is in
+/// the user's cache, since a checkout can be large. It holds a locked file while the review
+/// runs, so a later review can tell a folder that a killed review left behind.
+struct Scratch {
+    /// Closed before the folder is removed, which Windows needs.
+    _lock: fs::File,
+    folder: tempfile::TempDir,
+}
+
+impl Scratch {
+    /// A new folder, after removing each one an ended review left. Waiting for another review
+    /// to make its folder ends once `interrupted` is set.
+    fn make(interrupted: &AtomicBool) -> Result<Self> {
+        let reviews = dirs::cache_dir()
+            .context("cannot find your cache folder")?
+            .join("tjentic")
+            .join("reviews");
+        fs::create_dir_all(&reviews)
+            .with_context(|| format!("cannot make {}", reviews.display()))?;
+        // One review at a time clears and makes its folder, so none removes a folder another
+        // has made but not yet locked.
+        let all = reviews.join(LOCK);
+        let claim =
+            fs::File::create(&all).with_context(|| format!("cannot make {}", all.display()))?;
+        loop {
+            match claim.try_lock() {
+                Ok(()) => break,
+                Err(fs::TryLockError::WouldBlock) => {
+                    if interrupted.load(Ordering::SeqCst) {
+                        bail!("the review was interrupted before it started");
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(fs::TryLockError::Error(error)) => {
+                    return Err(error).with_context(|| format!("cannot lock {}", all.display()));
+                }
+            }
+        }
+        Self::clear(&reviews, interrupted);
+        if interrupted.load(Ordering::SeqCst) {
+            bail!("the review was interrupted before it started");
+        }
+        let folder = tempfile::Builder::new()
+            .prefix("")
+            .tempdir_in(&reviews)
+            .with_context(|| format!("cannot make a folder in {}", reviews.display()))?;
+        let lock = fs::File::create(folder.path().join(LOCK))
+            .and_then(|lock| lock.lock().map(|()| lock))
+            .context("cannot lock the review's folder")?;
+        fs::create_dir(folder.path().join("state"))
+            .context("cannot make the review's state folder")?;
+        Ok(Self {
+            _lock: lock,
+            folder,
+        })
+    }
+
+    /// Remove each folder in `reviews` whose lock no review holds. One without a lock file is
+    /// left, since a review by an older TJ may be using it. A folder that can't be removed is
+    /// left for the next review.
+    /// The lock file goes last, so a folder only partly removed is still taken for an ended
+    /// review's. Removing stops once `interrupted` is set.
+    fn clear(reviews: &Path, interrupted: &AtomicBool) {
+        let Ok(entries) = fs::read_dir(reviews) else {
+            return;
+        };
+        for folder in entries.flatten().map(|entry| entry.path()) {
+            if interrupted.load(Ordering::SeqCst) {
+                return;
+            }
+            let lock = folder.join(LOCK);
+            let Ok(held) = fs::File::open(&lock) else {
+                continue;
+            };
+            if held.try_lock().is_err() {
+                continue;
+            }
+            drop(held);
+            let Ok(contents) = fs::read_dir(&folder) else {
+                continue;
+            };
+            for entry in contents.flatten().map(|entry| entry.path()) {
+                if entry != lock {
+                    let _ = fs::remove_dir_all(&entry).or_else(|_| fs::remove_file(&entry));
+                }
+            }
+            let _ = fs::remove_file(&lock).and_then(|()| fs::remove_dir(&folder));
+        }
+    }
+
+    fn path(&self) -> &Path {
+        self.folder.path()
+    }
 }
 
 /// The issues of `repository`, whose requests stop once `interrupted` is set, or nowhere when it
@@ -344,31 +467,5 @@ fn issues(repository: &Repository, more: &str, interrupted: &Arc<AtomicBool>) ->
     Target::Issues {
         issues: Issues::new(repository.clone()).stopped_by(Arc::clone(interrupted)),
         more: more.to_owned(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use tj_listener::domain::forge::Oid;
-
-    use super::*;
-
-    #[test]
-    fn a_plugin_is_a_name_a_commit_and_a_folder() {
-        let commit = "a".repeat(40);
-        let tree = parse_tree(&format!("dev={commit}=/x/y=z")).unwrap();
-        assert_eq!(tree.revision().plugin().as_str(), "dev");
-        assert_eq!(
-            tree.revision().pin().commit(),
-            &Oid::parse(&commit).unwrap()
-        );
-        for text in [
-            "dev",
-            &format!("dev={commit}"),
-            "dev=abc=/x",
-            &format!("Dev={commit}=/x"),
-        ] {
-            assert!(parse_tree(text).is_err(), "{text}");
-        }
     }
 }

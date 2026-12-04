@@ -775,6 +775,203 @@ fn an_upgraded_database_has_the_shape_of_a_new_one() {
     assert_eq!(shape(&mut sql(&upgraded)), shape(&mut sql(&built)));
 }
 
+/// Each table's CHECK constraints as `SQLite` stores them in its `CREATE TABLE` text, without
+/// whitespace, so a column the upgrade added compares equal to the same column in a new table.
+fn checks(db: &mut SqliteConnection) -> Vec<String> {
+    let tables: Vec<(String, String)> = dsl::sql::<(Text, Text)>(
+        "SELECT name, sql FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'",
+    )
+    .load(db)
+    .unwrap();
+    let mut found = Vec::new();
+    for (table, text) in tables {
+        let mut rest = text.as_str();
+        while let Some(at) = rest.find("CHECK") {
+            rest = &rest[at + "CHECK".len()..];
+            let opened = rest
+                .find('(')
+                .expect("a CHECK is followed by its condition");
+            let mut depth = 0;
+            let mut condition = String::new();
+            for (offset, character) in rest[opened..].char_indices() {
+                depth += match character {
+                    '(' => 1,
+                    ')' => -1,
+                    _ => 0,
+                };
+                if !character.is_whitespace() {
+                    condition.push(character);
+                }
+                if depth == 0 {
+                    rest = &rest[opened + offset + 1..];
+                    break;
+                }
+            }
+            found.push(format!("{table}: {condition}"));
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn an_upgraded_database_has_the_check_constraints_of_a_new_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let upgraded = tmp.path().join("upgraded");
+    let built = tmp.path().join("built");
+    drop(version_7(&upgraded));
+    assert!(init(&upgraded).status.success());
+    assert!(init(&built).status.success());
+    let built_checks = checks(&mut sql(&built));
+    assert!(
+        built_checks
+            .iter()
+            .any(|check| check.starts_with("work_events: "))
+    );
+    assert_eq!(checks(&mut sql(&upgraded)), built_checks);
+}
+
+/// Rows that meet every constraint, and the same rows with one value that breaks a CHECK version
+/// 8 added. The test turns foreign keys off, so no row needs another.
+const NEW_CHECKS: &[(&str, &str, &str)] = &[
+    (
+        "INSERT INTO sessions(host,native_id,cwd,wrapper_pid,wrapper_started_at,started_at,
+                              wrapper_boot_id,wrapper_start_ticks)",
+        "VALUES('claude','c1','/w',1,'t','t','boot',7)",
+        "VALUES('claude','c1','/w',1,'t','t','boot',NULL)",
+    ),
+    (
+        "INSERT INTO sessions(host,native_id,cwd,started_at,wrapper_boot_id,wrapper_start_ticks)",
+        "VALUES('claude','c2','/w','t',NULL,NULL)",
+        "VALUES('claude','c2','/w','t','boot',7)",
+    ),
+    (
+        "INSERT INTO sessions(host,native_id,cwd,started_at,work)",
+        "VALUES('claude','c3','/w','t','unfinished')",
+        "VALUES('claude','c3','/w','t','done')",
+    ),
+    (
+        "INSERT INTO sessions(host,native_id,cwd,started_at,work,outcome,outcome_head,finished_at)",
+        "VALUES('claude','c4','/w','t','finished','merged','abc','t')",
+        "VALUES('claude','c4','/w','t','finished',NULL,NULL,NULL)",
+    ),
+    (
+        "INSERT INTO sessions(host,native_id,cwd,started_at,work,outcome,outcome_head,finished_at)",
+        "VALUES('claude','c5','/w','t','finished','merged','abc','t')",
+        "VALUES('claude','c5','/w','t','finished','abandoned',NULL,'t')",
+    ),
+    (
+        "INSERT INTO sessions(host,native_id,cwd,started_at,work,outcome,outcome_item,finished_at)",
+        "VALUES('claude','c6','/w','t','finished','item-closed',1,'t')",
+        "VALUES('claude','c6','/w','t','finished','item-closed',NULL,'t')",
+    ),
+    (
+        "INSERT INTO sessions(host,native_id,cwd,started_at,work,outcome,outcome_head,finished_at)",
+        "VALUES('claude','c7','/w','t','finished','merged','abc','t')",
+        "VALUES('claude','c7','/w','t','finished','merged',NULL,'t')",
+    ),
+    (
+        "INSERT INTO sessions(host,native_id,cwd,started_at,work,outcome,declarer,finished_at)",
+        "VALUES('claude','c8','/w','t','finished','declared','you','t')",
+        "VALUES('claude','c8','/w','t','finished','declared',NULL,'t')",
+    ),
+    (
+        "INSERT INTO sessions(host,native_id,cwd,started_at,work,outcome,declarer,finished_at)",
+        "VALUES('claude','c9','/w','t','finished','declared','agent','t')",
+        "VALUES('claude','c9','/w','t','finished','declared','tj','t')",
+    ),
+    (
+        "INSERT INTO sessions(host,native_id,cwd,started_at,work,outcome,outcome_head,summary,
+                              finished_at)",
+        "VALUES('claude','c10','/w','t','finished','merged','abc',NULL,'t')",
+        "VALUES('claude','c10','/w','t','finished','merged','abc','done','t')",
+    ),
+    (
+        "INSERT INTO sessions(host,native_id,cwd,started_at,work,outcome,outcome_head,finished_at)",
+        "VALUES('claude','c11','/w','t','finished','merged','abc','t')",
+        "VALUES('claude','c11','/w','t','finished','merged','abc',NULL)",
+    ),
+    (
+        "INSERT INTO session_links(session,reference,role,linked_at,item_was_open)",
+        "VALUES(90,1,'owner','t',1)",
+        "VALUES(90,1,'owner','t',2)",
+    ),
+    (
+        "INSERT INTO launches(launch_id,host,cwd,wrapper_pid,wrapper_started_at,created_at,
+                              wrapper_boot_id,wrapper_start_ticks)",
+        "VALUES('l1','claude','/w',1,'t','t','boot',7)",
+        "VALUES('l1','claude','/w',1,'t','t',NULL,7)",
+    ),
+    (
+        "INSERT INTO launches(launch_id,host,cwd,wrapper_pid,wrapper_started_at,created_at,cutover)",
+        "VALUES('l2','claude','/w',1,'t','t',1)",
+        "VALUES('l2','claude','/w',1,'t','t',2)",
+    ),
+    (
+        "INSERT INTO worktrees(path,git_dir,git_dir_created_at,common_dir,seen_at,head_log_at,
+                               head_log_oid)",
+        "VALUES('/w','/w/.git','t','/w/.git','t','t','abc')",
+        "VALUES('/w','/w/.git','t','/w/.git','t','t',NULL)",
+    ),
+    (
+        "INSERT INTO session_commits(session,checkout,oid,committed_at,shared,recorded_at)",
+        "VALUES(90,1,'abc','t',0,'t')",
+        "VALUES(90,1,'abc','t',2,'t')",
+    ),
+    (
+        "INSERT INTO session_pulls(session,repository,number,link,oid,linked_at)",
+        "VALUES(90,'paper/widget',1,'pull-request',NULL,'t')",
+        "VALUES(90,'paper/widget',0,'pull-request',NULL,'t')",
+    ),
+    (
+        "INSERT INTO session_pulls(session,repository,number,link,oid,linked_at)",
+        "VALUES(90,'paper/widget',2,'watch-pull-request',NULL,'t')",
+        "VALUES(90,'paper/widget',2,'merged',NULL,'t')",
+    ),
+    (
+        "INSERT INTO session_pulls(session,repository,number,link,oid,linked_at)",
+        "VALUES(90,'paper/widget',3,'corroborated','abc','t')",
+        "VALUES(90,'paper/widget',3,'corroborated',NULL,'t')",
+    ),
+    (
+        "INSERT INTO work_events(session,kind,recorded_at)",
+        "VALUES(90,'reopened','t')",
+        "VALUES(90,'closed','t')",
+    ),
+    (
+        "INSERT INTO work_events(session,kind,recorded_at,session_received_at)",
+        "VALUES(90,'finished','t','t')",
+        "VALUES(90,'reopened','t','t')",
+    ),
+];
+
+#[test]
+fn each_check_version_8_added_refuses_a_row_that_breaks_it_on_a_new_and_an_upgraded_database() {
+    let tmp = tempfile::tempdir().unwrap();
+    let upgraded = tmp.path().join("upgraded");
+    let built = tmp.path().join("built");
+    drop(version_7(&upgraded));
+    assert!(init(&upgraded).status.success());
+    assert!(init(&built).status.success());
+    for root in [&upgraded, &built] {
+        let mut db = sql(root);
+        db.batch_execute("PRAGMA foreign_keys=OFF").unwrap();
+        for (insert, valid, broken) in NEW_CHECKS {
+            db.batch_execute(&format!(
+                "SAVEPOINT row; {insert} {valid}; ROLLBACK TO row; RELEASE row"
+            ))
+            .unwrap_or_else(|error| panic!("{insert} {valid} in {}: {error}", root.display()));
+            let refused = db
+                .batch_execute(&format!("{insert} {broken}"))
+                .expect_err(&format!("{insert} {broken} in {}", root.display()));
+            assert!(
+                refused.to_string().contains("CHECK constraint failed"),
+                "{insert} {broken}: {refused}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_failed_upgrade_leaves_version_7_as_it_was() {
     let tmp = tempfile::tempdir().unwrap();

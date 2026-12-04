@@ -9,6 +9,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use clap::{Args, Subcommand};
+use easy_ext::ext;
 use newtype_uuid::{GenericUuid, TypedUuid};
 use serde_json::json;
 use tj_listener::{
@@ -23,7 +24,7 @@ use tj_listener::{
     history::{Conversation, claude, codex::AppServer},
     processes::Table,
     sqlite::Store,
-    worktree::{Worktree, checked_out_branch, git::Git},
+    worktree::{PathExt, Worktree, git::Git},
 };
 use uuid::Uuid;
 
@@ -128,11 +129,16 @@ pub(crate) struct Open {
     profiles: Profiles,
 }
 
-/// The branch a launch's folder holds, for recording as it binds. A folder outside any checkout
-/// has none, and a branch Git can't tell is left unrecorded rather than refusing the launch.
-fn folder_branch(placement: &Placement) -> Option<String> {
-    placement.worktree.as_ref()?;
-    checked_out_branch(&placement.cwd).ok().flatten()
+/// Placements as a launch records them.
+#[ext(PlacementExt)]
+impl Placement {
+    /// The branch this launch's folder holds, for recording as it binds. A folder outside any
+    /// checkout has none, and a branch Git can't tell is left unrecorded rather than refusing
+    /// the launch.
+    fn folder_branch(&self) -> Option<String> {
+        self.worktree.as_ref()?;
+        self.cwd.checked_out_branch().ok().flatten()
+    }
 }
 
 /// Snapshot the changes in the checkout a launch is in, as it binds or ends, before the store
@@ -256,7 +262,7 @@ pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<
                 wrapper,
                 now,
             );
-            let branch = handle.and_then(|_| folder_branch(launch.placement()));
+            let branch = handle.and_then(|_| launch.placement().folder_branch());
             take_snapshot(&mut store, launch.placement(), now);
             let opened = store.open_launch(launch, handle, branch, &Table, now)?;
             json!({
@@ -275,7 +281,7 @@ pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<
             let bound = store.bind_launch(
                 launch,
                 Handle::new(placement.host, session),
-                folder_branch(placement),
+                placement.folder_branch(),
                 &Table,
             )?;
             json!({"session": json::Session::from(&bound)})

@@ -5,6 +5,7 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use diesel::{Insertable, NullableExpressionMethods, Queryable, Selectable, sqlite::Sqlite};
+use easy_ext::ext;
 use newtype_uuid::TypedUuid;
 use thiserror::Error;
 use uuid::Uuid;
@@ -316,14 +317,17 @@ impl TryFrom<WrapperColumns> for Option<Wrapper> {
     }
 }
 
-/// A wrapper's boot as its columns store it: the boot's ID and the start ticks. Ticks beyond
-/// `i64`, which no machine runs long enough to reach, are stored without a boot, so the start
-/// time identifies the wrapper instead.
-pub(in crate::sqlite) fn boot_columns(wrapper: Option<Wrapper>) -> (Option<String>, Option<i64>) {
-    wrapper
-        .and_then(Wrapper::boot)
-        .and_then(|boot| Some((boot.id().to_string(), i64::try_from(boot.ticks()).ok()?)))
-        .map_or((None, None), |(id, ticks)| (Some(id), Some(ticks)))
+/// Wrappers as the store's columns hold them.
+#[ext(WrapperExt)]
+pub(in crate::sqlite) impl Wrapper {
+    /// This wrapper's boot as its columns store it: the boot's ID and the start ticks. Ticks
+    /// beyond `i64`, which no machine runs long enough to reach, are stored without a boot, so
+    /// the start time identifies the wrapper instead.
+    fn boot_columns(&self) -> (Option<String>, Option<i64>) {
+        self.boot()
+            .and_then(|boot| Some((boot.id().to_string(), i64::try_from(boot.ticks()).ok()?)))
+            .map_or((None, None), |(id, ticks)| (Some(id), Some(ticks)))
+    }
 }
 
 /// A row of `sessions`.
@@ -633,7 +637,9 @@ impl<'a> TryFrom<&'a session::Session> for NewSession<'a> {
     fn try_from(session: &'a session::Session) -> Result<Self, Self::Error> {
         let handle = session.id();
         let state = StateColumns::from(session.state());
-        let (wrapper_boot_id, wrapper_start_ticks) = boot_columns(session.wrapper());
+        let (wrapper_boot_id, wrapper_start_ticks) = session
+            .wrapper()
+            .map_or((None, None), |wrapper| wrapper.boot_columns());
         Ok(Self {
             host: handle.host().as_str(),
             native_id: handle.native_id().to_string(),
@@ -690,7 +696,7 @@ impl<'a> NewLaunch<'a> {
     ) -> Result<Self, PathEncodingError> {
         let placement = launch.placement();
         let state = LaunchStateColumns::from(launch.state());
-        let (wrapper_boot_id, wrapper_start_ticks) = boot_columns(Some(launch.wrapper()));
+        let (wrapper_boot_id, wrapper_start_ticks) = launch.wrapper().boot_columns();
         Ok(Self {
             launch_id: launch.id().to_string(),
             host: placement.host.as_str(),

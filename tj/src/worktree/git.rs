@@ -10,7 +10,7 @@ use std::{
 
 use chrono::{DateTime, Utc};
 
-use super::{Answer, GitError, Worktree, checked_out_branch};
+use super::{Answer, GitError, PathExt as _, Worktree};
 use crate::domain::{
     forge::{self, Oid},
     session::work::{
@@ -292,7 +292,7 @@ impl Worktrees for Git {
                 io::ErrorKind::NotFound => WorktreeError::Gone(path.to_path_buf()),
                 _ => WorktreeError::File(tree.git_dir().to_path_buf(), e),
             })?;
-        let branch = checked_out_branch(path)?;
+        let branch = path.checked_out_branch()?;
         let head = git(path, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?
             .found()?
             .map(|line| parse_oid(&String::from_utf8_lossy(&line)))

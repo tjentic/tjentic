@@ -3,9 +3,11 @@
 //! the clone's `owner/name`; `pull`, the pull request's address, its base branch's tip and its
 //! head on three lines, and optionally a fourth, the stale `base.sha` the pull request reports;
 //! `base-branch`, the base branch's name, `main` if absent, and `base-branch-path`, how its
-//! reference's API path must spell it; and `refuse-comments`, which makes GitHub refuse each
-//! comment, `refuse-issues`, which makes it refuse each new issue, and `no-issues`, which turns
-//! the repository's Issues off. Each comment, status and new issue is appended to `log` there
+//! reference's API path must spell it; `no-base-branch`, which makes that reference missing;
+//! `state`, `closed` or `merged` for a pull request that isn't open; `pushed`, a head the pull
+//! request moves on to after its first read; and `refuse-comments`, which makes GitHub refuse
+//! each comment, `refuse-issues`, which makes it refuse each new issue, and `no-issues`, which
+//! turns the repository's Issues off. Each comment, status and new issue is appended to `log` there
 //! as one JSON line, and each new issue to `open-issues`, which lists the open issues.
 
 use std::{
@@ -79,6 +81,9 @@ fn main() {
         fs::read_to_string(folder.join(name)).unwrap_or_else(|_| "main".to_owned())
     };
     let branch = setting("base-branch");
+    if path.contains("/git/ref/heads/") && folder.join("no-base-branch").exists() {
+        reply("404 Not Found", "{\"message\":\"Not Found\"}");
+    }
     if path.ends_with(&format!("/git/ref/heads/{}", setting("base-branch-path"))) {
         reply(
             "200 OK",
@@ -107,10 +112,19 @@ fn main() {
         );
     }
     if path.ends_with("/pulls/7") {
+        let state = fs::read_to_string(folder.join("state")).unwrap_or_else(|_| "open".to_owned());
+        let merged = state == "merged";
+        let state = if merged { "closed" } else { state.as_str() };
+        let read = folder.join("pull-read");
+        let head = match fs::read_to_string(folder.join("pushed")) {
+            Ok(pushed) if read.exists() => pushed,
+            _ => head.to_owned(),
+        };
+        fs::write(read, "").unwrap();
         reply(
             "200 OK",
             &format!(
-                "{{\"html_url\":{},\"base\":{{\"ref\":{},\"sha\":\"{reported}\"}},\"head\":{{\"ref\":\"feature\",\"sha\":\"{head}\"}}}}",
+                "{{\"html_url\":{},\"state\":\"{state}\",\"merged\":{merged},\"base\":{{\"ref\":{},\"sha\":\"{reported}\"}},\"head\":{{\"ref\":\"feature\",\"sha\":\"{head}\"}}}}",
                 quote(url),
                 quote(&branch)
             ),

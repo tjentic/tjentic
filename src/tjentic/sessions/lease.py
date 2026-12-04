@@ -205,18 +205,37 @@ class _Signals:
         return self.received[0] if self.received else None
 
 
+@dataclass(frozen=True, slots=True)
+class _Exit:
+    """What the launcher had seen when its host exited on its own: the host's status,
+    the signals received by then and whether the terminal had hung up.
+    """
+
+    status: int
+    signals: _Signals
+    hung_up: bool
+
+
 @dataclass(slots=True)
 class Lease:
     """A recorded TJ terminal: where its host starts and what TJ last saw of it.
 
-    The terminal marks `started` once its native process exists, and keeps `status`, the
-    host's exit status, when the host exited on its own.
+    The terminal marks `started` once its native process exists. When the host exits on
+    its own, it keeps what the launcher had seen at that moment, so whatever arrives
+    while TJ finishes up, such as binding a new Codex thread, can't change the ending.
     """
 
     launch: str
     directory: Path
+    signals: _Signals = field(repr=False)
+    tty: _Terminal | None = field(repr=False)
     started: bool = False
-    status: int | None = None
+    exit: _Exit | None = None
+
+    @property
+    def status(self) -> int | None:
+        """The host's exit status, when it exited on its own."""
+        return None if self.exit is None else self.exit.status
 
     @contextmanager
     def terminal(
@@ -235,12 +254,15 @@ class Lease:
                     except subprocess.TimeoutExpired:
                         process.kill()
                 else:
-                    self.status = process.returncode
+                    self.exit = _Exit(
+                        process.returncode,
+                        _Signals(list(self.signals.received), leaving=False),
+                        self.tty is not None and self.tty.hung_up(),
+                    )
 
-    def ending(
-        self, signals: _Signals, terminal: _Terminal | None, *, settle: float
-    ) -> Ending:
-        """Decide how this launch ended, from what this process saw itself.
+    def ending(self, *, settle: float) -> Ending:
+        """Decide how this launch ended, from what this process saw itself: what it had
+        seen when the host exited, if the host exited on its own.
 
         Only a quit with the terminal still up, or a hangup of this launch's own
         terminal that its Kitty process outlived while nothing was stopping, is a close.
@@ -250,14 +272,20 @@ class Lease:
         """
         if not self.started:
             return Ending.NOT_STARTED
+        if self.exit is None:
+            signals = self.signals
+            hung_up = self.tty is not None and self.tty.hung_up()
+        else:
+            signals, hung_up = self.exit.signals, self.exit.hung_up
         if signals.first not in {None, _HANGUP}:
             return Ending.TERMINATED
-        if signals.hung_up or (terminal is not None and terminal.hung_up()):
+        if signals.hung_up or hung_up:
+            # A terminate signal already decides it, so it skips the settle wait.
             closed = (
-                terminal is not None
-                and terminal.hung_up()
-                and terminal.outlives(settle)
+                hung_up
                 and not signals.terminated
+                and self.tty is not None
+                and self.tty.outlives(settle)
                 and not _stopping()
             )
             return Ending.TAB_CLOSED if closed else Ending.HANGUP
@@ -344,14 +372,14 @@ def lease(
     if directory is not None:
         arguments.extend(["--cwd", str(directory)])
     opened = json.loads(watch.call(*arguments, capture=True))
-    held = Lease(launch, Path(opened["directory"]))
     with _terminal() as terminal, _orderly_exit() as signals:
+        held = Lease(launch, Path(opened["directory"]), signals, terminal)
         try:
             yield held
         finally:
             signals.leaving = False
             # A terminal refused before its host started must not count as managing it.
-            ending = held.ending(signals, terminal, settle=settle)
+            ending = held.ending(settle=settle)
             watch.call(
                 "sessions",
                 "end",

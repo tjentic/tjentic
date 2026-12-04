@@ -35,6 +35,7 @@ fn git(directory: &Path, args: &[&str]) -> String {
             "user.email=test@example.invalid",
         ])
         .args(["-c", "init.defaultBranch=main", "-c", "core.autocrlf=false"])
+        .args(["-c", "core.longpaths=true"])
         .args(args)
         .current_dir(directory)
         .output()
@@ -207,16 +208,22 @@ impl Forge {
         self.write_pull();
     }
 
-    /// A plugin tree with `files`, as `--plugin` passes it.
+    /// A plugin tree with `files`, as `--plugin` passes it. `name` is the plugin's identity,
+    /// in the `tjentic` marketplace unless it names another.
     fn plugin(&self, name: &str, commit: char, files: &[(&str, &str)]) -> String {
-        let folder = self.path().join("plugins").join(name);
+        let identity = if name.contains('@') {
+            name.to_owned()
+        } else {
+            format!("{name}@tjentic")
+        };
+        let folder = self.path().join("plugins").join(name.replace('@', "-"));
         for (file, text) in files {
             let path = folder.join(file);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
         }
         format!(
-            "{name}={}={}",
+            "{identity}={}={}",
             commit.to_string().repeat(40),
             folder.display()
         )
@@ -394,7 +401,11 @@ fn the_review_runs_in_a_new_checkout_of_the_head_from_another_worktree() {
     // Windows has no variable for the cache folder, so only Unix's is the test's own.
     if cfg!(unix) {
         let reviews = forge.path().join("cache/tjentic/reviews");
-        assert_eq!(fs::read_dir(reviews).unwrap().count(), 0);
+        let folders = fs::read_dir(reviews)
+            .unwrap()
+            .filter(|entry| entry.as_ref().unwrap().path().is_dir())
+            .count();
+        assert_eq!(folders, 0);
     }
     let clone = forge.path().join("clone");
     assert_eq!(git(&clone, &["worktree", "list"]).lines().count(), 2);
@@ -609,26 +620,47 @@ fn a_procedure_the_repository_does_not_select_or_hold_is_refused_before_any_stat
         "{}",
         stderr(&output)
     );
-    assert_eq!(forge.statuses(), Vec::<Value>::new());
-    assert_eq!(forge.calls(), Vec::<Value>::new());
-}
-
-#[test]
-fn two_selected_plugins_of_one_name_are_refused_before_pending() {
-    let forge = Forge::new();
-    let first = forge.plugin("dev", 'a', &[("skills/conventions/x/SKILL.md", "One.")]);
-    let second = forge.plugin("dev", 'b', &[("skills/conventions/x/SKILL.md", "One.")]);
-
-    let output = forge.review(&["--plugin", &first, "--plugin", &second]);
-
+    let theirs = forge.plugin("dev@team", 'b', &[("skills/tasks/review/SKILL.md", "Go.")]);
+    let output = forge.review(&["--plugin", &theirs]);
     assert_eq!(code(&output), 2);
     assert!(
-        stderr(&output).contains("selects two plugins named dev"),
+        stderr(&output).contains("its plugin comes from another marketplace"),
         "{}",
         stderr(&output)
     );
     assert_eq!(forge.statuses(), Vec::<Value>::new());
     assert_eq!(forge.calls(), Vec::<Value>::new());
+}
+
+#[test]
+fn a_plugin_of_another_marketplace_is_named_and_not_applied() {
+    let forge = Forge::new();
+    let ours = forge.plugin("dev", 'a', &[("skills/conventions/x/SKILL.md", "One.")]);
+    let theirs = forge.plugin(
+        "my_tool@team",
+        'b',
+        &[("skills/conventions/y/SKILL.md", "Two.")],
+    );
+
+    let output = forge.review(&["--plugin", &ours, "--plugin", &theirs]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let brief = forge.calls()[1]["stdin"].as_str().unwrap().to_owned();
+    assert!(brief.contains("One.") && !brief.contains("Two."), "{brief}");
+    let comment = &forge.comments()[0];
+    assert!(
+        comment.contains("Conventions: `dev` at `aaaaaaaaaaaa`."),
+        "{comment}"
+    );
+    assert!(
+        comment.contains("Not reviewed against, being from another marketplace: ` my_tool@team `."),
+        "{comment}"
+    );
+
+    let output = forge.review(&["--plugin", &theirs]);
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let comment = forge.comments().pop().unwrap();
+    assert!(comment.contains("Conventions: none applied."), "{comment}");
 }
 
 #[test]
@@ -1519,6 +1551,7 @@ fn a_pass_without_a_trustworthy_result_fails_closed_with_an_error_status() {
         ("native", "write"),
         ("native", "silent"),
         ("native", "blank"),
+        ("native", "plain"),
         ("findings.json", r#"{"findings":[],"gaps":[]}"#),
         (
             "findings.json",
@@ -1554,9 +1587,50 @@ fn a_failed_claude_pass_says_its_result_not_its_json() {
     assert_eq!(code(&output), 2, "{}", stderr(&output));
     let last = forge.statuses().pop().unwrap();
     let description = last["description"].as_str().unwrap();
+    // What the client said can name its account or settings, so only the terminal shows it,
+    // and its own result wins over a warning on standard error.
     assert!(
         description.starts_with("Review did not finish: claude failed (exit ")
-            && description.ends_with(" 1): Credit balance is too low"),
+            && description.ends_with(" 1)"),
+        "{description}"
+    );
+    let [comment] = forge.comments().try_into().unwrap();
+    assert!(!comment.contains("Credit balance"), "{comment}");
+    assert!(
+        stderr(&output).contains(" 1): Credit balance is too low"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+/// A pass that exits while something it left keeps its output open is lost, not read as an
+/// empty answer.
+#[cfg(unix)]
+#[test]
+fn a_pass_whose_output_stays_open_is_lost() {
+    let forge = Forge::new();
+    forge.answer("native", "linger");
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    let last = forge.statuses().pop().unwrap();
+    let description = last["description"].as_str().unwrap();
+    assert_eq!(description, "Review did not finish: lost track of claude");
+}
+
+#[test]
+fn a_failed_result_under_the_subtype_success_says_it_is_an_error() {
+    let forge = Forge::new();
+    forge.answer("native", "error");
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    let last = forge.statuses().pop().unwrap();
+    let description = last["description"].as_str().unwrap();
+    assert!(
+        description.starts_with("Review did not finish: claude failed (is_error)"),
         "{description}"
     );
 }
@@ -1866,6 +1940,209 @@ fn a_review_that_cannot_comment_never_sets_its_verdict() {
 }
 
 #[test]
+fn a_comment_github_refuses_keeps_its_findings_on_the_terminal() {
+    let forge = Forge::new();
+    forge.answer("findings.json", &findings(&[DEFECT]));
+    fs::write(forge.path().join("gh/refuse-comments"), "").unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2);
+    let said = stderr(&output);
+    assert!(
+        said.contains("could not post its comment, which said"),
+        "{said}"
+    );
+    assert!(said.contains("x is wrong."), "{said}");
+}
+
+#[test]
+fn a_closed_or_merged_pull_request_is_refused_before_any_status() {
+    for state in ["closed", "merged"] {
+        let forge = Forge::new();
+        fs::write(forge.path().join("gh/state"), state).unwrap();
+
+        let output = forge.review(&[]);
+
+        assert_eq!(code(&output), 2);
+        assert!(
+            stderr(&output).contains(&format!("pull request {PULL} is {state}")),
+            "{}",
+            stderr(&output)
+        );
+        assert_eq!(forge.statuses(), Vec::<Value>::new());
+        assert_eq!(forge.calls(), Vec::<Value>::new());
+    }
+}
+
+#[test]
+fn a_base_branch_github_cannot_read_is_named_as_the_base_branch() {
+    let forge = Forge::new();
+    fs::write(forge.path().join("gh/no-base-branch"), "").unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2);
+    assert!(
+        stderr(&output).contains(&format!(
+            "could not read the tip of main, the base branch of pull request {PULL}"
+        )),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn a_push_during_the_review_is_said_in_the_output_and_the_comment() {
+    let forge = Forge::new();
+    let pushed = "c".repeat(40);
+    fs::write(forge.path().join("gh/pushed"), &pushed).unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains(&format!("moved on to {pushed} during the review")),
+        "{}",
+        stdout(&output)
+    );
+    let [comment] = forge.comments().try_into().unwrap();
+    assert!(
+        comment.contains(&format!("moved on to `{pushed}` during the review")),
+        "{comment}"
+    );
+    assert_eq!(forge.statuses().last().unwrap()["commit"], forge.head);
+}
+
+// Windows has no variable for the cache folder, so only Unix's is the test's own.
+#[cfg(unix)]
+#[test]
+fn a_folder_a_killed_review_left_is_removed_and_a_running_review_s_kept() {
+    let forge = Forge::new();
+    let reviews = forge.path().join("cache/tjentic/reviews");
+    let killed = reviews.join("killed");
+    let running = reviews.join("running");
+    let older = reviews.join("older");
+    for folder in [&killed, &running, &older] {
+        fs::create_dir_all(folder.join("checkout")).unwrap();
+    }
+    fs::write(killed.join("lock"), "").unwrap();
+    let held = fs::File::create(running.join("lock")).unwrap();
+    held.lock().unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(!killed.exists());
+    assert!(running.exists());
+    assert!(
+        older.exists(),
+        "a folder without a lock may be an older TJ's"
+    );
+    let left: Vec<_> = fs::read_dir(&reviews)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left.len(), 3, "{left:?}");
+}
+
+#[test]
+fn a_path_longer_than_windows_allows_by_default_is_reviewed() {
+    let mut forge = Forge::new();
+    let deep = format!("{}/long.py", ["folder"; 50].join("/"));
+
+    forge.publish(&[(&deep, "z = 1\n")]);
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+}
+
+/// A `git` ahead of the real one on the review's `PATH` that hangs, with a helper it started,
+/// on the first command naming `step`, after writing the helper's process ID to `started`.
+#[cfg(unix)]
+fn hanging_git(forge: &Forge, step: &str, started: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let real = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    let real = String::from_utf8(real.stdout).unwrap().trim().to_owned();
+    let script = forge.path().join("bin/git");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\ncase \" $* \" in *\" {step} \"*) sleep 60 & echo $! > '{}'; wait;; esac\nexec '{real}' \"$@\"\n",
+            started.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stop_during_a_git_step_stops_git_and_what_it_started() {
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
+
+    for step in ["fetch", "checkout"] {
+        let forge = Forge::new();
+        let started = forge.path().join("started");
+        hanging_git(&forge, step, &started);
+        let child = forge
+            .command(&["7", "--host", "claude"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_mins(1);
+        let helper = loop {
+            match fs::read_to_string(&started) {
+                Ok(pid) if pid.ends_with('\n') => break pid.trim().to_owned(),
+                _ => {
+                    assert!(Instant::now() < deadline, "git never reached {step}");
+                    thread::sleep(Duration::from_millis(50));
+                }
+            }
+        };
+        let stopped = Instant::now();
+        let pid = child.id().to_string();
+        assert!(
+            Command::new("kill")
+                .args(["-TERM", &pid])
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        let output = child.wait_with_output().unwrap();
+
+        assert!(stopped.elapsed() < Duration::from_secs(30), "{step}");
+        assert_eq!(code(&output), 2, "{}", stderr(&output));
+        assert!(
+            stderr(&output).contains("the review was stopped"),
+            "{}",
+            stderr(&output)
+        );
+        assert_eq!(forge.statuses(), Vec::<Value>::new());
+        let gone = Instant::now() + Duration::from_secs(10);
+        while Command::new("kill")
+            .args(["-0", &helper])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+        {
+            assert!(Instant::now() < gone, "git's helper outlived the {step}");
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+#[test]
 fn a_rename_out_of_code_is_not_documentation_only() {
     let mut forge = Forge::new();
     forge.configure("review = \"dev:review\"\nreview-documents = \"documentation:review\"\n");
@@ -1955,6 +2232,8 @@ fn a_hook_s_repository_variables_reach_neither_the_review_nor_the_reviewer() {
     git(&clone, &["checkout", "--quiet", "-b", "wip"]);
     let secret = commit(&clone, &[("secret.txt", "a local secret\n")], "Not pushed");
     let index = forge.path().join("hook-index");
+    let shallow = forge.path().join("hook-shallow");
+    fs::write(&shallow, "not a commit\n").unwrap();
 
     // As a pre-commit hook or `git rebase --exec` would export them.
     let output = forge
@@ -1964,6 +2243,8 @@ fn a_hook_s_repository_variables_reach_neither_the_review_nor_the_reviewer() {
             "GIT_ALTERNATE_OBJECT_DIRECTORIES",
             clone.join(".git/objects"),
         )
+        // A shallow file Git can't read fails any query that reads a commit.
+        .env("GIT_SHALLOW_FILE", &shallow)
         .output()
         .unwrap();
 

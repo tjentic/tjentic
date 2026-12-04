@@ -26,6 +26,7 @@ What an audit of `main` at `f2ac792` found on 4 Dec 2026:
   - Two copies of the same ideas, kept because Python's strings and tables use the old ones.
   - Shims for older builds, added after the rule against them had merged.
   - The runtime's message delivery has no Rust session to deliver to.
+- **Some commands only reach one client.** `tj handoff` works from Claude and Codex, but `tj workflow run` can only start and drive a Codex agent.
 - **Python kept growing after the rebuild was decided:** 2,601 lines added in 15 pull requests after 30 Nov 2026, against the plan's "core first".
 - **Sessions ran on old rules.** From 1 to 4 Dec 2026, sessions loaded plugin copies older than the marketplace's pins, because the Python launcher relies on Claude's own plugin records ([#331](https://github.com/tjentic/tjentic/issues/331)). Nothing noticed.
 - **The cause was a decision presented as a detail.** The core design's "Running the Rust sessions before cutover" kept both programs on one store. It was not among the decisions put to Tommy.
@@ -41,7 +42,7 @@ What an audit of `main` at `f2ac792` found on 4 Dec 2026:
 2. Rust owns all of TJ's data and settings: its own database, its own lanes, its own plugin copies.
 3. No Rust code exists because of the Python: no flag, format, table, command, type or shim that only Python needed.
 4. Every session starts on exactly the marketplace's pinned plugins, or refuses to start and names the plugin that isn't.
-5. Every `tj` command finds its own folders and client profiles, and prints its output and errors the same way.
+5. Every `tj` command first resolves the session it runs in: the client, the conversation and the worktree. It then runs that client's side of the command. A command means the same from Claude and from Codex, and none works for one client only. Each finds its own folders and profiles, and prints its output and errors the same way.
 6. One switch: the change that makes Rust start sessions also deletes the Python.
 
 ## Non-goals
@@ -68,6 +69,7 @@ What an audit of `main` at `f2ac792` found on 4 Dec 2026:
 6. A pull-request notice reaches both a Codex session and a Claude session with no Python on the machine.
 7. No `tj` command takes a state folder, settings folder, client profile or interpreter as a flag.
 8. Every shim the audit found is gone, each listed in the pull request.
+9. Every command except `tj claude` and `tj codex` runs from a Claude session and from a Codex session, and the tests run each one from both.
 
 ## Blast radius and proposed level
 

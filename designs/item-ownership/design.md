@@ -13,7 +13,7 @@
 ### In 30 seconds
 
 - **Nothing moves an item between tabs.** `--successor` is gone. A session can't hand off its own item, and a shell can't take it. A full context is compacted where it is, with the tab's item in the text each client rebuilds afterwards. A closed tab is resumed with `tj recover --resume`.
-- **A tab owns one item in its life.** Every `create_item` says whether its item is this tab's or separate, and a pull-request wait or merge binds a tab that owns nothing. After that the tab files only separate work, and TJ refuses its wait or merge for any other item. New work after its item closes goes to a new tab.
+- **A tab's session owns one item in its life.** Every `create_item` says whether its item is this tab's or separate, and a pull-request wait or merge binds a tab that owns nothing. After that the tab files only separate work, and TJ refuses its wait or merge for any other item. New work after its item closes goes to a new tab.
 - **A subagent writes only where its item's work needs.** It may read anywhere. A write outside its item's worktree and tool folders fails or asks a person, and it gets no tool or command that creates separate work.
 - **Tabs sync by short messages, rarely.** A tab sends another a one-line TJ message, addressed by the item that tab owns. It arrives at the recipient's next turn.
 - **The rule leaves the text.** The invariant's own wording moved in step 1 into the vision and TJ's refusals. Guidance that TJ doesn't enforce yet stays until the step that enforces it.
@@ -54,8 +54,8 @@ A tab is the terminal that shows a session. Ownership follows the tab's main thr
 The rules:
 
 - **One item per session, in its life** ([O18](#3-decisions)). A session binds once. A session whose item has closed binds no other, so new work after a merge goes to a tab of its own, as Tommy's test for separate work says.
-  - Until step 8 the Rust binding call checks this in its own transaction, counting the session's live and closed items. An item the session has offered, and not yet seen accepted, doesn't count.
-  - From step 8 the Python routes are gone, so the check holds for every caller, and a store index on live rows backs it up. Until then the Python handoff gives a new task's item to its sender while the offer is open, and Python's `tj workflow run`, `tj workflow start --thread` and `tj handoff --to` bind with no check, so an index would break their writes. The plan records the Python gap.
+  - The Rust binding call checks this in its own transaction, counting the session's live and closed items. An item the session has offered, and not yet seen accepted, doesn't count. SQLite runs one writer at a time, so the check needs no index.
+  - Until step 8 the Python handoff gives a new task's item to its sender while the offer is open, and Python's `tj workflow run`, `tj workflow start --thread` and `tj handoff --to` bind with no check. The plan records the gap. From step 8 those routes are gone, so the check holds for every caller. A session they left with two live items keeps both and binds no third, which is why there is no unique index: it would reject that session at the cutover.
 - **Bound at the first of:**
   - an accepted handoff;
   - a `tj workflow run`;
@@ -106,7 +106,7 @@ TJ reads no context use. Reading Claude's transcripts or Codex's `token_count` e
 
 A pull-request wait or merge is refused on evidence that the pull request is other work, so a step's pull request that closes nothing still merges.
 - Each refusal applies to the tabs its row names.
-- A refusal names the route of every row that matches, since each is its own reason and clearing one leaves the others. Each route it names works from that tab when run.
+- A refusal names the route of every row that matches, since each is its own reason and clearing one leaves the others. Each route it names works when run, by that tab or, where the route is Tommy's, by him.
 - The rows apply to the item a call would bind and to every issue it would attach.
 - Until a tab has `message_tab`, a refusal that would name it names the owning tab and its item instead, as `tj status` shows them: Claude's screen sends from step 7, and tabs the Python `tj` opens from step 8.
 - An allowed wait or merge from an untracked tab gives ITEM the issue's reference ([O17](#3-decisions)), as the second table says.
@@ -122,7 +122,7 @@ A pull-request wait or merge is refused on evidence that the pull request is oth
 | It closes an issue other than ITEM's | A tab whose item is tracked | Removing that issue's closing keyword or splitting the pull request, and a tab of its own for the issue | Work with its own tracker item is separate work ([requirement 5](requirements.md#3-requirements)) |
 | It closes issues of more than one item | A tab whose item is untracked, or that owns nothing | Splitting the pull request, and a tab of its own for each issue that isn't this tab's | A tab owns one item ([requirement 1](requirements.md#3-requirements)) |
 
-"A tab of its own" is `tj handoff REFERENCE` where the handoff can offer that item. Until step 8 the Python handoff offers only a row its caller owns, or a new row in its own worktree. So for an existing row it doesn't own, or one in another worktree, the refusal names a new tab in the row's worktree instead, whose wait binds the row ([2.1](#21-ownership)). From step 8 the handoff offers any unowned live row.
+"A tab of its own" is `tj handoff REFERENCE` where the handoff can offer that item. Until step 8 the Python handoff offers only a row its caller owns, or a new row in its own worktree. So for an existing row it doesn't own, or one in another worktree, the refusal names a step for Tommy instead: he opens a tab in the row's worktree, whose wait binds the row ([2.1](#21-ownership)). An agent can't open that tab, since `tj codex` and `tj claude` from its shell ask him. From step 8 the handoff offers any unowned live row.
 
 What an allowed call does:
 
@@ -237,7 +237,7 @@ There is no O16: where an agent learns its lane without standards is an open que
 
 | Risk | What is done about it |
 | --- | --- |
-| The Python handoff and `tj workflow run` give a session a second item until step 8 | Until then the one-item rule is a check in the Rust binding, not an index that would break Python's writes ([2.1](#21-ownership)). The plan records the gap. |
+| The Python handoff and `tj workflow run` give a session a second item until step 8 | The one-item rule is a check in the Rust binding, which those routes bypass until step 8 removes them ([2.1](#21-ownership)). The plan records the gap. |
 | The confinement refuses legitimate work, such as a commit or a cache, or misses a route out, such as a socket, a clone, a Git hook or a compound command | Each step's cases name what must keep working and what must be refused, on Linux and Windows. What a step can't close goes in the plan with its next step before the step merges. |
 | An offer an older build saved still moves an item when its recipient accepts it | Its sender can't rerun it ([2.2](#22-nothing-moves-an-item-built-in-step-1)). None was outstanding on the maintainer's machine, TJ's only installation, when step 1 was built on 3 Dec 2026. |
 | Running sessions keep the old hint, which names `--successor`, until they restart | The flag is refused as unknown, and the next attempt meets the ownership refusal, which says what to do |
@@ -292,7 +292,7 @@ Core steps 3 and 8 each change the schema, so each replaces the database after c
 | [Core 5](../core.md#65-step-5-delegation-on-codex-and-tj-open) | Codex `delegate`'s confinement, withheld tools and commands, and "part of ITEM"; native subagents off | Waits for that step and #105's design |
 | [Core 6](../core.md#66-step-6-claude-driver-headless) | Claude headless: the item in `appendSystemPrompt`, O10's write confinement and the withheld commands | Waits for core step 6 |
 | [Core 7](../core.md#67-step-7-claudes-own-screen-claude-delegation-and-the-acp-subagent-view) | Claude's screen and Claude delegation: `create_item`'s `item`, the merge gate, the item at launch, subagent confinement and sending tab messages | Waits for core step 7 |
-| [Core 8](../core.md#68-step-8-cutover-to-one-tj) | Handoff in Rust, so every tab gets every gate: the one-item index, O8 with its failed acceptance, the handoff naming its item and offering any unowned row, the caller found by process, `--from` removed and the hint replaced by the tool's schema; release once O7's answer is built | Waits for core step 8 |
+| [Core 8](../core.md#68-step-8-cutover-to-one-tj) | Handoff in Rust, so every tab gets every gate: the one-item check for every caller, O8 with its failed acceptance, the handoff naming its item and offering any unowned row, the caller found by process, `--from` removed and the hint replaced by the tool's schema; release once O7's answer is built | Waits for core step 8 |
 | [Core 9](../core.md#69-step-9-tjs-own-view-for-your-main-claude-conversation) | Claude's main conversation: the item after compaction, and write confinement | Waits for core step 9 |
 
 ---
@@ -345,7 +345,7 @@ Proposed 3 Dec 2026.
 | 3 Dec 2026 | Whether a tab may bind again after its item closes is O18 |
 | 4 Dec 2026 | Tommy accepted O7, O10, O11, O13, O14 and O18. A tab binds once in its life. |
 | 4 Dec 2026 | Cut to the rules, at Tommy's request. Each later step's mechanism, evidence and cases moved to that step's section of the core design, and the Rust checklist answers to its checklist. TJ's L4 review at `0c64d59` found six blocking defects, which became cases there or plan gaps: a refusal's route that works, a declined offer of a separate item, ownership through step 8's schema change, the full list of withheld commands, compound commands at step 5, and Git hooks and config in the sandbox. |
-| 4 Dec 2026 | From step 8 the binding's check, which counts closed items, holds for every caller, and the live-row index only backs it up. Until step 8, a refusal for an item row the Python handoff can't offer names a new tab in that row's worktree, whose wait binds it. |
+| 4 Dec 2026 | The binding's check, which counts closed items, holds for every caller from step 8, and step 8 adds no unique index, which would reject a session the Python routes left with two live items. Until step 8, a refusal for an item row the Python handoff can't offer names a step for Tommy: a tab in that row's worktree, whose wait binds it. |
 </details>
 
 Code read: `main` at `92fefe7` and step 1 at `7be96b4`, 3 Dec 2026. Not verified when written: none of the native cases for core steps 3 to 9 has run. What each step's section marks ✔ was checked by this design's reviewers, on Codex 0.172.0 for Codex, and each step's section lists what is unverified.

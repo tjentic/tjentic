@@ -73,18 +73,17 @@ class LaneDecision:
     input_hash: str
 
 
+def refuse_broken_links(*paths: Path) -> None:
+    """Refuse when any path, or a folder above it, is a link to nothing."""
+    for path in paths:
+        for part in (path, *path.parents):
+            if part.is_symlink() and not part.exists():
+                raise TjenticError(f"{part} is a broken link: fix or remove it.")
+
+
 def _presets(path: Path, provider: Host) -> dict[str, ModelSettings]:
     defaults = _CLAUDE_LANES if provider is Host.CLAUDE else _CODEX_LANES
-    broken = next(
-        (
-            part
-            for part in (path, *path.parents)
-            if part.is_symlink() and not part.exists()
-        ),
-        None,
-    )
-    if broken is not None:
-        raise TjenticError(f"{broken} is a broken link: fix or remove it.")
+    refuse_broken_links(path)
     try:
         with path.open("rb") as stream:
             doc = tomllib.load(stream)

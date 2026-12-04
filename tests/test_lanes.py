@@ -15,6 +15,7 @@ from tjentic.workflows.lanes import (
     record_launch,
     record_offer,
     recorded,
+    refuse_broken_links,
     select,
 )
 from tjentic.workflows.store import database
@@ -157,6 +158,14 @@ def test_select_refuses_a_broken_folder_link(
     with pytest.raises(TjenticError, match="broken link"):
         select(
             db, "key", CHOICE, tmp_path, "Task", folder / "lanes.toml", host=Host.CODEX
+        )
+
+
+def test_refuse_broken_links_checks_every_candidate(tmp_path: Path) -> None:
+    (tmp_path / "tjterm").symlink_to(tmp_path / "moved")
+    with pytest.raises(TjenticError, match="broken link"):
+        refuse_broken_links(
+            tmp_path / "tjentic" / "lanes.toml", tmp_path / "tjterm" / "lanes.toml"
         )
 
 

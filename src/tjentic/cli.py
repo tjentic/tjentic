@@ -24,7 +24,12 @@ from tjentic.update import Installation, require_current
 from tjentic.update.check import refusal
 from tjentic.update.installation import InstallationError
 from tjentic.watch.native import Watch
-from tjentic.workflows.lanes import MISSING_LANE, Lane, LaneChoice
+from tjentic.workflows.lanes import (
+    MISSING_LANE,
+    Lane,
+    LaneChoice,
+    refuse_broken_links,
+)
 
 
 def _display(value: str) -> str:
@@ -34,11 +39,7 @@ def _display(value: str) -> str:
 def _product_file(parent: Path, name: str) -> Path:
     current = parent / "tjentic" / name
     previous = parent / "tjterm" / name
-    if (
-        not current.exists()
-        and not current.is_symlink()
-        and (previous.is_file() or previous.is_symlink())
-    ):
+    if not current.exists() and previous.is_file():
         return previous
     return current
 
@@ -415,6 +416,10 @@ def main(
 
             from tjentic.workflows.runner import workflow
 
+            refuse_broken_links(
+                config.parent / "tjentic" / "lanes.toml",
+                config.parent / "tjterm" / "lanes.toml",
+            )
             lanes = _product_file(config.parent, "lanes.toml")
             try:
                 if args.command == "handoff":

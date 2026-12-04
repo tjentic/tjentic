@@ -4,6 +4,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import tomllib
 from contextlib import suppress
@@ -29,7 +30,7 @@ from tjentic.sessions.codex import (
     TerminalLaunch,
     receipt,
 )
-from tjentic.watch.native import Watch
+from tjentic.watch.native import ListenerTimeoutError, Watch
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
@@ -415,6 +416,58 @@ def test_a_detached_server_does_not_share_the_callers_console(tmp_path: Path) ->
             return list(json.loads(listed.read_text()))
 
     assert os.getpid() not in asyncio.run(console_sharers())
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the listener stand-in is a script")
+@pytest.mark.parametrize("how", ["timeout", "stop"])
+def test_a_listener_call_that_times_out_or_is_stopped_is_killed_with_its_children(
+    how: str, tmp_path: Path
+) -> None:
+    pids = tmp_path / "pids"
+    listener = tmp_path / "listener"
+    # A listener that starts a child and then never answers.
+    listener.write_text(
+        f"#!{sys.executable}\n"
+        "import os, subprocess, sys, time\n"
+        "sleeper = [sys.executable, '-c', 'import time; time.sleep(60)']\n"
+        "child = subprocess.Popen(sleeper)\n"
+        f"open({str(pids)!r}, 'w').write(f'{{os.getpid()}} {{child.pid}}')\n"
+        "time.sleep(60)\n",
+        encoding="utf-8",
+    )
+    listener.chmod(0o755)
+    watch = Watch(
+        Host.CODEX,
+        tmp_path / "state",
+        tmp_path / "profile",
+        listener,
+        tmp_path / "config",
+    )
+    stop = threading.Event()
+    timer = threading.Timer(0.7, stop.set)
+    timer.start()
+    try:
+        with pytest.raises(ListenerTimeoutError, match=r"in time|stopped waiting"):
+            watch.call(
+                "sessions",
+                detached=True,
+                timeout=0.7 if how == "timeout" else None,
+                stop=stop if how == "stop" else None,
+            )
+    finally:
+        timer.cancel()
+    listener_pid, child_pid = (int(pid) for pid in pids.read_text().split())
+    try:
+        for _ in range(100):
+            if gone(listener_pid) and gone(child_pid):
+                break
+            time.sleep(0.05)
+        assert gone(listener_pid)
+        assert gone(child_pid)
+    finally:
+        for pid in (listener_pid, child_pid):
+            with suppress(psutil.NoSuchProcess):
+                psutil.Process(pid).kill()
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])

@@ -6,13 +6,15 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import TextIO
+from typing import TextIO, TypedDict, Unpack
 from unittest.mock import MagicMock
 from uuid import uuid4
 
+import psutil
 import pytest
 from fake_install import Rig, posix
 
@@ -29,6 +31,17 @@ from tjentic.workflows.store import database
 FIRST = "019a0000-0000-7000-8000-000000000001"
 SECOND = "019a0000-0000-7000-8000-000000000002"
 FAKE = Path(__file__).parent / "fixtures" / "codex.py"
+
+
+class CallOptions(TypedDict, total=False):
+    """What `Watch.call` takes besides its arguments."""
+
+    capture: bool
+    detached: bool
+    timeout: float | None
+    stop: threading.Event | None
+
+
 # Windows has no hangup signal, and its type stubs say so.
 SIGHUP = getattr(signal, "SIGHUP", signal.SIGTERM)
 
@@ -384,7 +397,7 @@ def run_new_codex(
     exited: list[bool] = []
     call = Watch.call
 
-    def spy(self: Watch, *args: str, **options: bool) -> str:
+    def spy(self: Watch, *args: str, **options: Unpack[CallOptions]) -> str:
         if args[:2] != ("sessions", "bind"):
             return call(self, *args, **options)
         exited.append(scenario.with_suffix(".exited").exists())
@@ -534,7 +547,7 @@ def test_a_bind_that_fails_in_the_last_look_still_names_the_other_threads(
     )
     call = Watch.call
 
-    def busy(self: Watch, *args: str, **options: bool) -> str:
+    def busy(self: Watch, *args: str, **options: Unpack[CallOptions]) -> str:
         if args[:2] == ("sessions", "bind"):
             raise TjenticError("the store is busy")
         return call(self, *args, **options)
@@ -624,6 +637,149 @@ def test_a_look_that_hangs_without_a_signal_is_cut_off_at_its_limit(
     assert "could not record the new Codex thread: it ran out of time" in error
 
 
+def hanging_listener(tmp_path: Path) -> tuple[Path, Path, Path]:
+    """A stand-in listener that never answers, and the child it starts. Returns it,
+    the file that says it was called and the file with the process IDs of both.
+    """
+    listener, called, pids = (
+        tmp_path / "listener",
+        tmp_path / "called",
+        tmp_path / "pids",
+    )
+    listener.write_text(
+        f"#!{sys.executable}\n"
+        "import os, subprocess, sys, time\n"
+        "sleeper = [sys.executable, '-c', 'import time; time.sleep(60)']\n"
+        "child = subprocess.Popen(sleeper)\n"
+        f"open({str(pids)!r}, 'w').write(f'{{os.getpid()}} {{child.pid}}')\n"
+        f"open({str(called)!r}, 'w').write('called')\n"
+        "time.sleep(60)\n",
+        encoding="utf-8",
+    )
+    listener.chmod(0o755)
+    return listener, called, pids
+
+
+def wait_until_gone(pids: Path) -> bool:
+    """Whether every process in `pids` ends within about five seconds."""
+    for _ in range(100):
+        alive = [
+            pid
+            for pid in map(int, pids.read_text(encoding="utf-8").split())
+            if psutil.pid_exists(pid)
+            and psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+        ]
+        if not alive:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in listener is a script")
+def test_a_bind_that_hangs_is_killed_with_its_children_within_its_timeout(
+    session_id: str, tmp_path: Path, private_state: Path
+) -> None:
+    project = project_folder(tmp_path)
+    listener, _, pids = hanging_listener(tmp_path)
+    scenario = running_codex_scenario(tmp_path, project, session_id, delay=0)
+    # No signal comes: only the bind's own timeout can end the wait.
+    with start_launcher(
+        scenario, project, interval=60, bind_listener=listener, bind_timeout=1
+    ) as process:
+        try:
+            _, error = process.communicate(timeout=20)
+        finally:
+            process.kill()
+    assert process.returncode == 0
+    assert "couldn't confirm whether the new Codex thread was recorded" in error
+    assert wait_until_gone(pids)
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_bind_that_succeeds_after_the_look_limit_is_not_called_a_timeout(
+    session_id: str, tmp_path: Path, private_state: Path
+) -> None:
+    project = project_folder(tmp_path)
+    scenario = running_codex_scenario(tmp_path, project, session_id, delay=0)
+    binding = tmp_path / "binding"
+    # The look's limit is a second, and its bind takes three and then works.
+    with start_launcher(
+        scenario,
+        project,
+        interval=60,
+        bind_marker=binding,
+        bind_delay=3,
+        look_limit=1,
+    ) as process:
+        try:
+            _, error = process.communicate(timeout=20)
+        finally:
+            process.kill()
+    assert process.returncode == 0
+    assert launches(private_state) == [(session_id, "quit")]
+    assert "ran out of time" not in error
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM is POSIX's")
+def test_a_signal_after_the_look_limit_still_gets_its_deadline(
+    session_id: str, tmp_path: Path, private_state: Path
+) -> None:
+    project = project_folder(tmp_path)
+    listener, called, pids = hanging_listener(tmp_path)
+    scenario = running_codex_scenario(tmp_path, project, session_id, delay=0)
+    # The look's limit is a second and its bind would wait a minute. A hangup that comes
+    # after the limit must still end the launch within the signal's deadline.
+    with start_launcher(
+        scenario,
+        project,
+        interval=60,
+        look_limit=1,
+        bind_listener=listener,
+        bind_timeout=60,
+    ) as process:
+        try:
+            wait_for_file(called)
+            time.sleep(2.5)
+            process.send_signal(signal.SIGTERM)
+            for _ in range(int((codex._SIGNAL_LOOK + 4) / 0.1)):
+                try:
+                    if launches(private_state)[0][1] is not None:
+                        break
+                except sqlite3.OperationalError:
+                    pass
+                time.sleep(0.1)
+            assert launches(private_state) == [(None, "quit")]
+            # The abandoned bind's listener was killed, so nothing keeps the launcher.
+            process.wait(timeout=10)
+        finally:
+            process.kill()
+    assert wait_until_gone(pids)
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGINT to a child is POSIX's")
+def test_ctrl_c_while_the_last_look_is_listing_says_the_thread_was_not_recorded(
+    session_id: str, tmp_path: Path, private_state: Path
+) -> None:
+    project = project_folder(tmp_path)
+    scenario = running_codex_scenario(
+        tmp_path, project, session_id, delay=0, list_failures=["stall"]
+    )
+    with start_launcher(scenario, project, interval=60) as process:
+        try:
+            # The server has the listing, which it never answers, so nothing is found.
+            wait_for_file(scenario.with_suffix(".lists"), empty=True)
+            process.send_signal(signal.SIGINT)
+            _, error = process.communicate(timeout=30)
+        finally:
+            process.kill()
+    assert "could not record the new Codex thread: it was interrupted" in error
+    # The look was cancelled, which killed its server.
+    assert wait_until_gone(scenario.with_suffix(".pids"))
+
+
 @pytest.mark.allow_hosts(["127.0.0.1"])
 def test_a_bind_the_listener_timed_out_on_is_reported_as_unconfirmed(
     session_id: str,
@@ -660,7 +816,7 @@ def refusing_binds(monkeypatch: pytest.MonkeyPatch, scenario: Path) -> None:
     """Make every bind fail as a busy store does, after letting Codex exit."""
     call = Watch.call
 
-    def busy(self: Watch, *args: str, **options: bool) -> str:
+    def busy(self: Watch, *args: str, **options: Unpack[CallOptions]) -> str:
         if args[:2] == ("sessions", "bind"):
             scenario.with_suffix(".release").touch()
             raise TjenticError("the store is busy")
@@ -765,14 +921,17 @@ def start_launcher(
     bind_delay: float = 1.5,
     bind_fails: bool = False,
     look_limit: float | None = None,
+    bind_listener: Path | None = None,
+    bind_timeout: float | None = None,
     group: bool = False,
     stderr: TextIO | int = subprocess.PIPE,
 ) -> subprocess.Popen[str]:
     """A `tj codex` launcher in its own process. `bind_marker` slows its bind by
     `bind_delay` seconds, or makes it fail with `bind_fails`. `look_limit` sets how
-    long a look may run without a signal. `group` puts it in a session of its own, so
-    a signal to its group misses the test. `stderr` is where its stderr, which its
-    Codex shares, goes.
+    long a look may run without a signal. `bind_listener` is a stand-in listener that
+    its binds run, and `bind_timeout` how long they may take. `group` puts it in a
+    session of its own, so a signal to its group misses the test. `stderr` is where
+    its stderr, which its Codex shares, goes.
     """
     slow = (
         "from pathlib import Path; from tjentic.watch.native import Watch\n"
@@ -789,11 +948,24 @@ def start_launcher(
         if bind_marker
         else ""
     )
+    if bind_listener:
+        slow = (
+            "import dataclasses; from pathlib import Path\n"
+            "from tjentic.watch.native import Watch\n"
+            "call = Watch.call\n"
+            "def stand_in(self, *args, **options):\n"
+            "    if args[:2] == ('sessions', 'bind'):\n"
+            f"        stand_in_listener = Path({str(bind_listener)!r})\n"
+            "        self = dataclasses.replace(self, listener=stand_in_listener)\n"
+            "    return call(self, *args, **options)\n"
+            "Watch.call = stand_in\n"
+        )
     launcher = (
         "import sys, time; import tjentic.sessions.codex as codex\n"
         "from tjentic.cli import main\n"
         f"codex._BIND_INTERVAL = {interval}\n"
         f"{f'codex._LOOK_LIMIT = {look_limit}' + chr(10) if look_limit else ''}"
+        f"{f'codex._BIND_TIMEOUT = {bind_timeout}' + chr(10) if bind_timeout else ''}"
         f"{slow}"
         "sys.exit(main(['codex'], codex_command=[sys.executable, *sys.argv[1:]]))"
     )

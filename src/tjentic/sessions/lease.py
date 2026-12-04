@@ -341,10 +341,15 @@ class Lease:
         return Ending.QUIT if self.status == 0 else Ending.CRASHED
 
     def bind(
-        self, watch: Watch, session: UUID, *, timeout: float | None = None
+        self,
+        watch: Watch,
+        session: UUID,
+        *,
+        timeout: float | None = None,
+        stop: threading.Event | None = None,
     ) -> None:
         """Record the native session this terminal started, once its host named it. The
-        listener gets `timeout` seconds to answer.
+        listener gets `timeout` seconds to answer, and is killed once `stop` is set.
         """
         watch.call(
             "sessions",
@@ -356,6 +361,7 @@ class Lease:
             capture=True,
             detached=True,
             timeout=timeout,
+            stop=stop,
         )
         self.session = session
 

@@ -7,10 +7,10 @@ says in turn: "error" fails it, "die" exits the server, "stall" never answers an
 "slow" answers after 1.5 seconds, while any other answer or a listing past the end of
 the list is real. The listings are counted across servers, and `after_release` is
 the answer to every listing once `.release` exists, as it does when a bind was tried.
-A terminal with `announce_stop` says so on stderr when it is terminated. A server
-that has listed threads takes `server_exit_delay` seconds to exit once its input
-closes. A terminal sends its parent `signal_parent`, a signal number, just before it
-exits.
+A server writes its process ID to `.pids` when it gets a listing. A terminal with
+`announce_stop` says so on stderr when it is terminated. A server that has listed
+threads takes `server_exit_delay` seconds to exit once its input closes. A terminal
+sends its parent `signal_parent`, a signal number, just before it exits.
 """
 
 import json
@@ -100,6 +100,8 @@ def main() -> int:
             earlier = len(counted.read_text().splitlines()) if counted.exists() else 0
             with counted.open("a", encoding="utf-8") as stream:
                 print(method, file=stream)
+            with scenario.with_suffix(".pids").open("a", encoding="utf-8") as stream:
+                print(os.getpid(), file=stream)
             plan = config.get("list_failures", [])
             answer = plan[earlier] if earlier < len(plan) else "ok"
             if scenario.with_suffix(".release").exists():

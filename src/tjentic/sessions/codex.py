@@ -6,6 +6,7 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
@@ -42,6 +43,9 @@ _SIGNAL_LOOK = 3.0
 # How long a look may run without a signal before it is cancelled, which kills its
 # app server, so a hung one can't hold the launcher.
 _LOOK_LIMIT = 30.0
+# How long a `sessions bind` may take, signal or not. The listener waits at most 10
+# seconds for a busy store, so this is above that.
+_BIND_TIMEOUT = 15.0
 
 
 class Model(StrEnum):
@@ -781,19 +785,24 @@ class _Lookup:
         return threads
 
     async def record(self, thread: UUID) -> None:
-        """Bind off the event loop, with the time a signal's deadline leaves. A cancel
-        that finds the bind under way, because Codex exited, lets it finish, so the
-        session is recorded before the last look. After a signal a cancel is the
-        deadline: the bind goes on without us. Every bind stays in `unsure` until it
-        ends with a known outcome, so a bind that is abandoned or that the listener's
-        own timeout killed is reported as unconfirmed. Binding again is a retry.
+        """Bind off the event loop, in at most `_BIND_TIMEOUT` seconds, or what a
+        signal's deadline leaves if that is less. A cancel that finds the bind under
+        way, because Codex exited, lets it finish, so the session is recorded before
+        the last look, and a bind that finishes then ends the look as done. After a
+        signal a cancel is the deadline, and the bind is abandoned: its listener is
+        killed, so no thread is left waiting on it. Every bind stays in `unsure` until
+        it ends with a known outcome, so a bind that was abandoned or that timed out is
+        reported as unconfirmed. Binding again is a retry.
         """
+        stop = threading.Event()
+        left = self.held.signals.time_left(_SIGNAL_LOOK)
         bind = asyncio.ensure_future(
             asyncio.to_thread(
                 self.held.bind,
                 self.watch,
                 thread,
-                timeout=self.held.signals.time_left(_SIGNAL_LOOK),
+                timeout=_BIND_TIMEOUT if left is None else min(_BIND_TIMEOUT, left),
+                stop=stop,
             )
         )
         self.unsure.add(bind)
@@ -801,9 +810,19 @@ class _Lookup:
         try:
             await asyncio.shield(bind)
         except asyncio.CancelledError:
-            if not bind.done() and self.held.signals.first_at is None:
-                # A signal's deadline cancels this wait again.
-                await asyncio.wait({bind})
+            try:
+                if not bind.done() and self.held.signals.first_at is None:
+                    # A signal's deadline cancels this wait again.
+                    await asyncio.wait({bind})
+            finally:
+                if not bind.done():
+                    stop.set()
+            if bind.done() and not bind.cancelled() and bind.exception() is None:
+                # The bind finished after all, so the look has what it came for.
+                task = asyncio.current_task()
+                if task is not None:
+                    task.uncancel()
+                return
             raise
 
     def _settled(self, bind: asyncio.Task[None]) -> None:
@@ -870,22 +889,32 @@ class _Lookup:
 
     async def within_deadline(self, task: asyncio.Task[None]) -> bool:
         """Wait for `task`, but only until `_SIGNAL_LOOK` seconds after a signal, or
-        `_LOOK_LIMIT` seconds if none comes. At that time cancel it, which kills an app
-        server it holds, and say whether it finished.
+        `_LOOK_LIMIT` seconds if none comes, though a signal that comes while a
+        cancelled `task` is still ending applies its deadline too. At the deadline
+        cancel `task`, which kills an app server it holds, and say whether it finished.
+        If this is cancelled itself, as by a Ctrl+C, `task` is cancelled too and given
+        a second to end.
         """
         hung = asyncio.create_task(self.signalled.wait())
         try:
             await asyncio.wait(
                 {task, hung}, timeout=_LOOK_LIMIT, return_when=asyncio.FIRST_COMPLETED
             )
-            if not task.done() and hung.done():
+            if not task.done() and not hung.done():
+                task.cancel()
+                await asyncio.wait({task, hung}, return_when=asyncio.FIRST_COMPLETED)
+            if not task.done():
                 await asyncio.wait(
                     {task}, timeout=self.held.signals.time_left(_SIGNAL_LOOK)
                 )
-            if not task.done():
-                task.cancel()
-                await asyncio.wait({task})
+                if not task.done():
+                    task.cancel()
+                    await asyncio.wait({task})
             return not task.cancelled()
+        except asyncio.CancelledError:
+            task.cancel()
+            await asyncio.wait({task}, timeout=1)
+            raise
         finally:
             hung.cancel()
 
@@ -894,13 +923,20 @@ class _Lookup:
         and name the others. Once a signal arrives all of that, with each look's app
         server, ends within `_SIGNAL_LOOK` seconds of it, and anything unfinished is
         cancelled. A bind already under way isn't waited for, so a locked database
-        can't hold the deadline.
+        can't hold the deadline. A Ctrl+C that cuts the last look short is noted before
+        it goes on, so `report` says what was and wasn't recorded.
         """
         looking.cancel()
         if await self.within_deadline(looking):
             self.retrieve(looking)
         last = asyncio.create_task(self.bind_new_thread())
-        if await self.within_deadline(last):
+        try:
+            finished = await self.within_deadline(last)
+        except asyncio.CancelledError:
+            if not last.done() or last.cancelled():
+                self.could_not_look("it was interrupted")
+            raise
+        if finished:
             self.retrieve(last)
         else:
             self.could_not_look("it ran out of time")

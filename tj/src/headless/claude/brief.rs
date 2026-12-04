@@ -85,8 +85,9 @@ impl fmt::Display for Quote<'_> {
 /// the characters that could break or hide text escaped, so the reviewer can use it as it is
 /// except for `＠`. Those are the characters of Unicode's "other" group (control, format,
 /// such as tag characters, private-use, surrogate and unassigned), every separator but the
-/// space, and a mark that starts the path. A mark after another character stays, as in a
-/// decomposed `é` or an emoji's variation selector.
+/// space, a mark that starts the path, and the rest of Unicode's default-ignorable code points,
+/// which show nothing, such as variation selectors and Hangul fillers. A visible mark after
+/// another character stays, as in a decomposed `é`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Spelling<'a>(&'a str);
 
@@ -97,12 +98,27 @@ impl fmt::Display for Spelling<'_> {
             .chars()
             .enumerate()
             .map(|(index, c)| {
-                let hidden = match c.general_category_group() {
-                    GeneralCategoryGroup::Other => true,
-                    GeneralCategoryGroup::Separator => c != ' ',
-                    GeneralCategoryGroup::Mark => index == 0,
-                    _ => false,
-                };
+                // Default_Ignorable_Code_Point (Unicode 17's DerivedCoreProperties.txt) outside
+                // the "other" group.
+                let ignorable = matches!(
+                    c,
+                    '\u{34f}'
+                        | '\u{115f}'..='\u{1160}'
+                        | '\u{17b4}'..='\u{17b5}'
+                        | '\u{180b}'..='\u{180d}'
+                        | '\u{180f}'
+                        | '\u{3164}'
+                        | '\u{fe00}'..='\u{fe0f}'
+                        | '\u{ffa0}'
+                        | '\u{e0100}'..='\u{e01ef}'
+                );
+                let hidden = ignorable
+                    || match c.general_category_group() {
+                        GeneralCategoryGroup::Other => true,
+                        GeneralCategoryGroup::Separator => c != ' ',
+                        GeneralCategoryGroup::Mark => index == 0,
+                        _ => false,
+                    };
                 match c {
                     _ if !hidden => c.to_string(),
                     _ if c.is_control() => c.escape_debug().to_string(),
@@ -151,7 +167,9 @@ impl fmt::Display for Brief<'_> {
             f,
             "TJ is reviewing the whole change {} in this checkout, which is detached at the \
              head and holds only the pull request's commits. You have no shell: the change's \
-             diff is in {DIFF}. {WHOLE_DIFF} It touches these paths:\n{}\n\n\
+             diff is in {DIFF}. {WHOLE_DIFF} The diff names paths as Git stores them, so a \
+             path there can hold characters the list below escapes. It touches these \
+             paths:\n{}\n\n\
              TJ has already run the client's built-in reviewer on that range and resolved the \
              conventions the repository selects. Don't run either again. The built-in \
              reviewer's output follows, and its findings count from 0 in the order given.\n\n\
@@ -183,7 +201,8 @@ impl fmt::Display for Brief<'_> {
                  content. TJ wrote each one out as text, with NULs and other control bytes as \
                  escapes, a run of one as its escape and count such as \\u{{0}}×4096, and each \
                  line over 2,000 characters broken where ⏎ ends it, in the file named after \
-                 it. Read each rendering in full, as you read \
+                 it. Each ⏎ adds a line the file doesn't have, so give a line number in such a \
+                 file less the ⏎ breaks above it. Read each rendering in full, as you read \
                  the diff, and review what it holds: a file that is code or text is reviewed as \
                  such. For an image you may Read the file itself instead.\n{}",
                 // Every rendering, since the diff names none of them.
@@ -420,14 +439,15 @@ mod tests {
             "\u{301}h".to_owned(),
         ]);
         let text = Brief::new(&candidate, &hidden, "No issues.", &standards).to_string();
-        // A combining mark or a variation selector after another character is part of it.
+        // A combining mark after another character is part of it; a variation selector shows
+        // nothing, so it is escaped.
         let marked = Change::new(vec![
             "cafe\u{301}.rs".to_owned(),
             "⚠\u{fe0f}notes.md".to_owned(),
         ]);
         let listed = Brief::new(&candidate, &marked, "No issues.", &standards).to_string();
         assert!(
-            listed.contains("\n- cafe\u{301}.rs\n- ⚠\u{fe0f}notes.md\n"),
+            listed.contains("\n- cafe\u{301}.rs\n- ⚠\\u{fe0f}notes.md\n"),
             "{listed}"
         );
         assert!(

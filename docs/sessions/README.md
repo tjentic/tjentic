@@ -107,24 +107,25 @@ When a `tj claude`, `tj codex` or `tj recover --resume` terminal ends, TJ record
 | Ending | When |
 | --- | --- |
 | `quit` | The client exited with status 0 and its terminal didn't hang up. |
-| `tab-closed` | The terminal hung up, and TJ confirmed that only the tab closed (below). |
-| `hangup` | The terminal hung up, and TJ couldn't confirm that only the tab closed. |
+| `tab-closed` | The launch's own terminal hung up, and TJ confirmed that only the tab closed (below). |
+| `hangup` | TJ's launcher received a hang-up signal, or its terminal hung up, and TJ couldn't confirm that only the tab closed. |
 | `terminated` | TJ's launcher received a terminate signal, such as `SIGTERM`, first. |
 | `crashed` | The client exited with a non-zero status or was killed by a signal, and the terminal didn't hang up. |
 | `not-started` | TJ refused the launch, or the client couldn't start. |
 
 A hang-up counts as a closed tab only on Linux, and only when all of these hold:
 
-- the terminal program, such as Kitty, still runs 3 seconds after the hang-up. TJ waits those 3 seconds before recording the ending, writing nothing to the terminal;
+- the launch's own terminal reports the hang-up. A hang-up signal alone isn't enough: a crashed shell, or `kill -HUP` on the launcher, sends one while the tab stays open;
+- the terminal program is Kitty, the one terminal TJ supports, found as the parent of the shell in the tab, and it still runs 3 seconds after the hang-up. TJ waits those 3 seconds before recording the ending, writing nothing to the terminal. In any other terminal, or when TJ can't read that parent, a hang-up is `hangup`: the parent can be a helper that outlives the terminal, such as `flatpak-session-helper` or the systemd behind `systemd-run --pty`;
 - logind says the system isn't preparing to shut down and your login session isn't closing;
 - `systemctl is-system-running` doesn't say the system is stopping.
 
-TJ asks logind through `busctl` and systemd through `systemctl`, allowing each one second. When either command is missing, fails or takes longer, TJ can't confirm, and the ending is `hangup`. Quitting the terminal program, logging out and shutting down therefore record `hangup` or `terminated`, never `tab-closed`. On Windows and macOS every hang-up is `hangup`.
+TJ asks logind through `busctl` and systemd through `systemctl`, allowing each one second. When either command is missing, fails or takes longer, TJ can't confirm, and the ending is `hangup`. Quitting the terminal program, logging out and shutting down therefore record `hangup` or `terminated`, never `tab-closed`. While TJ waits, the session is still open, so resuming it straight after closing its tab is refused as already open; try again a few seconds later. On macOS every hang-up is `hangup`. On Windows TJ watches no terminal and gets no hang-up: closing a console records `terminated` when the launcher receives the console's break signal first, otherwise `quit` or `crashed` by the client's exit status, and nothing at all when Windows ends the launcher before it can record.
 
-A tab is closed when you quit the client or closed its tab, and **stopped while open** when it ended any other way: a hang-up TJ couldn't confirm, a terminate signal, a crash, or a launcher that disappeared without recording anything, as at a power cut. A stopped tab still held your work when it stopped. Launches started by a TJ build from before these endings recorded `closed` for every ending; their tab's ending is unknown.
+A tab is closed when you quit the client or closed its tab, and **stopped while open** when it ended any other way: a hang-up TJ couldn't confirm, a terminate signal, a crash, or a launcher that disappeared without recording anything, as at a power cut. A stopped tab still held your work when it stopped. A launch whose ending is `closed`, which TJ builds before schema version 8 recorded for every ending, has an unknown tab.
 
 ## When the session database changes
 
-TJ keeps sessions, tracker links and managed launches in its workflow database. When a new TJ build changes that database, its first run copies the old one beside it as `workflows.sqlite3.vN.bak`, where N is the old schema version. From version 7 on, TJ then upgrades the database in place and keeps its records. Launches that were still running when it upgraded are marked as belonging to the cutover: however their old launcher ends them, they count as stopped while open, and their sessions' work is untracked. Sessions that had already ended have unknown work. Worktree claims are gone: version 8 dropped them.
+TJ keeps sessions, tracker links and managed launches in its workflow database. When a new TJ build changes that database, its first run copies the old one beside it as `workflows.sqlite3.vN.bak`, where N is the old schema version. From version 7 on, TJ then upgrades the database in place and keeps its records. The upgrade marks every launch with no recorded ending as belonging to the cutover, whether its launcher still runs or was killed without recording one: however it ends, it counts as stopped while open. A session whose current launch is one of these has untracked work; every other session has unknown work.
 
 A database older than version 7 is replaced instead: TJ starts a new, empty one. Your conversations stay in Claude's and Codex's own history, so `tj recover` still finds them. Tracker links, pull-request waits, reports, undelivered messages, workflow items and handoffs stay only in the copy. The one exception is a database that holds only the tables TJ's Python side creates first: TJ copies it the same way but builds its own tables beside them, so its workflow items and handoffs stay and the rest start empty. To return to the previous TJ build, install it and restore that copy.

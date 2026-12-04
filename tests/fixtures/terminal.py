@@ -1,10 +1,10 @@
 """A stand-in terminal and the launch inside it, for telling how a launch ended.
 
-`terminal MODE COMMAND...` owns a pseudo-terminal, as Kitty owns a tab, and runs
-`COMMAND` in a new session on it. Once a line or the end of its input arrives, it hangs
-up: with `close` it closes the tab and runs on until the session's processes are done,
-as Kitty does when one tab closes; with `quit` it exits at once, as Kitty does when it
-quits.
+`terminal MODE NAME COMMAND...` takes the process name `NAME`, such as `kitty`, owns a
+pseudo-terminal, as Kitty owns a tab, and runs `COMMAND` in a new session on it. Once a
+line or the end of its input arrives, it hangs up: with `close` it closes the tab and
+runs on until the session's processes are done, as Kitty does when one tab closes; with
+`quit` it exits at once, as Kitty does when it quits.
 
 `leader COMMAND...` takes the terminal and becomes `COMMAND`, so `COMMAND` leads the
 session and the kernel sends it the hangup. `shell COMMAND...` takes the terminal and
@@ -33,7 +33,8 @@ from tjentic.watch.native import Watch
 assert sys.platform != "win32", "the stand-in terminal needs POSIX"
 
 
-def terminal(mode: str, command: list[str]) -> int:
+def terminal(mode: str, name: str, command: list[str]) -> int:
+    Path("/proc/self/comm").write_text(name, encoding="utf-8")
     master, device = os.openpty()
     with subprocess.Popen(
         command, stdin=device, stdout=device, stderr=device, start_new_session=True
@@ -65,7 +66,7 @@ def launch(
 def main() -> int:
     role, *arguments = sys.argv[1:]
     if role == "terminal":
-        return terminal(arguments[0], arguments[1:])
+        return terminal(arguments[0], arguments[1], arguments[2:])
     if role == "launch":
         listener, settle, client = arguments
         return launch(Path.cwd(), os.environ, listener, settle, client)

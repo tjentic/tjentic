@@ -87,8 +87,8 @@ CREATE TABLE sessions(
     wrapper_start_ticks INTEGER
         CHECK((wrapper_boot_id IS NULL) = (wrapper_start_ticks IS NULL)
               AND (wrapper_boot_id IS NULL OR wrapper_pid IS NOT NULL)),
-    -- Whether the session's work is finished, and how. Sessions recorded before endings were
-    -- are `unknown`.
+    -- Whether the session's work is finished, and how. The upgrade from version 7 makes a
+    -- session `untracked` when its current launch had no ending, and `unknown` otherwise.
     work TEXT NOT NULL DEFAULT 'untracked'
         CHECK(work IN ('unknown','untracked','unfinished','finished')),
     outcome TEXT
@@ -238,9 +238,8 @@ CREATE TABLE item_requests(
     CHECK(state <> 'complete' OR detail IS NULL)
 );
 
--- Errors TJ recorded, numbered by SQLite's row number. Nothing deletes one, so no number is
--- reused until a schema change rebuilds the database, which starts again at 1 and keeps the old
--- reports in its copy. A report can come before its session's row, so it holds the session's
+-- Errors TJ recorded, numbered by SQLite's row number. Nothing deletes one, and an upgrade keeps
+-- them, so no number is reused. A report can come before its session's row, so it holds the session's
 -- handle, not a reference to `sessions`.
 CREATE TABLE reports(
     id INTEGER PRIMARY KEY,

@@ -622,7 +622,10 @@ pub enum TakeOverError {
     #[error("session {0} is closing")]
     Closing(Handle),
     /// The previous TJ terminal for this session is still running.
-    #[error("session {session} is already open in TJ process {pid}")]
+    #[error(
+        "session {session} is already open in TJ process {pid}; if you just closed its tab, try \
+         again in a few seconds"
+    )]
     Busy {
         /// The session.
         session: Handle,

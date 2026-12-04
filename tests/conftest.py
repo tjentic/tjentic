@@ -157,7 +157,7 @@ def session_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SessionH
     that boundary. Only the client connection and Kitty are mocked.
 
     `run(arguments, caller=sender, environment=None)` runs the handoff, and
-    `arguments(name, successor=False, next_=None)` builds a handoff's arguments,
+    `arguments(name, next_=None)` builds a handoff's arguments,
     whose next action is the name unless `next_` says otherwise.
     """
     repo = tmp_path / "repo"
@@ -206,9 +206,7 @@ def session_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SessionH
             )
         )
 
-    def arguments(
-        name: str, *, successor: bool = False, next_: str | None = None
-    ) -> argparse.Namespace:
+    def arguments(name: str, *, next_: str | None = None) -> argparse.Namespace:
         return argparse.Namespace(
             item=name,
             next=next_ or name,
@@ -218,7 +216,6 @@ def session_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SessionH
             to=None,
             lane=Lane.L1,
             reason="Consequential design.",
-            successor=successor,
             title=None if is_reference(name) else "Task tab",
         )
 

@@ -15,20 +15,16 @@ from tjentic.references import (
 from tjentic.tracker import github_repositories
 
 OWN_ITEM = (
-    "This session already owns {name}, so its work stays here: use a subagent for "
-    "a part that needs a fresh context."
-)
-OWN_ITEM_SUCCESSOR = (
-    OWN_ITEM
-    + " Hand it to another session only when this session's context is spent, with "
-    "--successor; this session then stops working on it."
+    "This session already owns {name}, so its work stays in this tab: a part it "
+    "needs, such as investigation, goes to a subagent, and a full context is "
+    "compacted here. TJ never moves an item to another tab."
 )
 MISSING_SESSION = "Run {command} from the session itself; its session ID is missing."
 
 # A live item with a thread. A closed item, whose pull request merged, is finished.
-# An item that a handoff created for a task, whose offers were all cancelled or
-# declined without one accepted, never became anyone's work. Once any offer of it was
-# accepted, a later cancelled offer leaves it with its owner.
+# An item that a handoff created for a task, whose offers were all cancelled with none
+# accepted, never became anyone's work. An accepted task stays owned even when an
+# older build's later offer of it was cancelled.
 _OWNED = """
 SELECT * FROM items WHERE (thread=?1 OR (?1 IS NULL AND thread!=''))
 AND phase!='closed'

@@ -1,6 +1,6 @@
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::Command,
 };
 
@@ -10,7 +10,8 @@ use thiserror::Error;
 use super::{Answer, GitError, PathExt as _, Worktree};
 use crate::{
     domain::session::ports::{
-        Cause, Checkout, Folder, Identity, InspectError, RecreateError, Recreation, Worktrees,
+        Cause, Checkout, Folder, Identity, InspectError, RecreateError, Recreation, RestoreError,
+        Worktrees,
     },
     workspace::PathExt as _,
     workspace::{self, Workspace},
@@ -215,14 +216,15 @@ impl Repository {
     }
 
     /// The folder in the repository's `worktrees` folder that holds the registration of the
-    /// worktree at `folder`: the one whose `gitdir` file names `folder/.git`.
+    /// worktree at `folder`: the one whose `gitdir` file names `folder/.git`. A relative name is
+    /// relative to that folder, as Git reads it.
     fn administrative(&self, folder: &Path) -> Result<Option<PathBuf>, std::io::Error> {
         for entry in fs::read_dir(self.common.join("worktrees"))? {
             let administrative = entry?.path();
             let Ok(named) = fs::read_to_string(administrative.join("gitdir")) else {
                 continue;
             };
-            let named = Path::new(named.trim_end());
+            let named = Self::joined(&administrative.canonicalize()?, Path::new(named.trim_end()));
             let names_it = named.file_name().is_some_and(|name| name == ".git")
                 && named
                     .parent()
@@ -234,33 +236,78 @@ impl Repository {
         Ok(None)
     }
 
-    /// Write the files of the worktree whose registration is `administrative` into `folder`
-    /// from its own index, and make `folder` that worktree again. The registration is only read,
-    /// except that Git repairs the path it holds for the folder, which is the one it has.
-    fn rebuild(&self, folder: &Path, administrative: &Path) -> Result<(), Cause> {
-        if let Some(parent) = folder.parent() {
-            fs::create_dir_all(parent)?;
+    /// `path` as `base` reaches it: itself when it is absolute, with `..` and `.` taken out.
+    fn joined(base: &Path, path: &Path) -> PathBuf {
+        let mut joined = PathBuf::new();
+        for part in base.join(path).components() {
+            match part {
+                Component::ParentDir => {
+                    joined.pop();
+                }
+                Component::CurDir => {}
+                other => joined.push(other),
+            }
         }
-        // Fails when the folder is there, so what is removed below was made here.
-        fs::create_dir(folder)?;
-        let result = (|| -> Result<(), Cause> {
+        joined
+    }
+
+    /// The folder a worktree is written in before it is moved to its place, so a run that is
+    /// cut off leaves this and never half a worktree where one is looked for.
+    fn restoring(folder: &Path) -> Option<PathBuf> {
+        let name = folder.file_name()?.to_os_string();
+        let mut name = name;
+        name.push(".tj-restoring");
+        Some(folder.with_file_name(name))
+    }
+
+    /// Write the files of the worktree whose registration is `administrative` from its own
+    /// index into a folder beside `folder`, and move that to `folder` once whole, with its
+    /// `.git` file written last. The registration is only read, except that Git repairs the path
+    /// it holds for the folder, which is the one it has. What this made is removed when a step
+    /// fails.
+    fn rebuild(&self, folder: &Path, administrative: &Path) -> Result<(), Cause> {
+        let sibling = Self::restoring(folder).ok_or("the folder has no name")?;
+        // What an earlier run left when it was cut off is TJ's own, and never the worktree.
+        match fs::remove_dir_all(&sibling) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(Box::new(error)),
+        }
+        fs::create_dir(&sibling)?;
+        let built = (|| -> Result<(), Cause> {
+            let mut git = Command::new("git");
+            git.arg("-C").arg(&sibling);
+            Answer::ask(
+                git,
+                &[
+                    &format!("--git-dir={}", administrative.display()),
+                    &format!("--work-tree={}", sibling.display()),
+                    "checkout-index",
+                    "--all",
+                    "--force",
+                ],
+            )?
+            .printed()?;
             fs::write(
-                folder.join(".git"),
+                sibling.join(".git"),
                 format!("gitdir: {}\n", administrative.display()),
             )?;
-            self.checkout
-                .git_changing(&["worktree", "repair", &folder.to_string_lossy()])?
-                .printed()?;
-            let mut git = Command::new("git");
-            git.arg("-C").arg(folder);
-            Answer::ask(git, &["checkout-index", "--all", "--force"])?.printed()?;
+            fs::rename(&sibling, folder)?;
             Ok(())
         })();
-        if result.is_err() {
-            // What this made goes, and nothing Git registered does.
-            let _ = fs::remove_dir_all(folder);
+        if let Err(error) = built {
+            let _ = fs::remove_dir_all(&sibling);
+            return Err(error);
         }
-        result
+        let repaired = self
+            .checkout
+            .git_changing(&["worktree", "repair", &folder.to_string_lossy()])
+            .and_then(Answer::printed);
+        if let Err(error) = repaired {
+            let _ = fs::remove_dir_all(folder);
+            return Err(Box::new(error));
+        }
+        Ok(())
     }
 
     fn failed(folder: &Path, source: GitError) -> RecreateError {
@@ -268,6 +315,11 @@ impl Repository {
             folder: folder.to_path_buf(),
             source: Box::new(source),
         }
+    }
+
+    /// Whether the folder that would hold `folder` is there.
+    fn has_parent(folder: &Path) -> bool {
+        folder.parent().is_some_and(Path::is_dir)
     }
 
     /// Whether `folder` is directly under the `.worktrees` folder of the repository's primary
@@ -316,6 +368,7 @@ impl Worktrees for Repository {
             branch,
             identity: Identity {
                 git_dir: tree.git_dir().to_path_buf(),
+                common_dir: self.common.clone(),
                 created_at,
             },
         }))
@@ -325,9 +378,16 @@ impl Worktrees for Repository {
         folder.is_dir()
     }
 
-    fn restore(&self, folder: &Path) -> Result<Option<Recreation>, RecreateError> {
-        let git = |error| Self::failed(folder, error);
-        let registered = self.registered().map_err(git)?;
+    fn is_common_dir(&self, common_dir: &Path) -> bool {
+        Self::resolved(common_dir) == Self::resolved(&self.common)
+    }
+
+    fn restore(&self, folder: &Path) -> Result<Option<Recreation>, RestoreError> {
+        let failed = |source: Cause| RestoreError::Git {
+            folder: folder.to_path_buf(),
+            source,
+        };
+        let registered = self.registered().map_err(|error| failed(Box::new(error)))?;
         let here = Self::resolved(folder);
         let Some(own) = registered
             .iter()
@@ -336,12 +396,8 @@ impl Worktrees for Repository {
             return Ok(None);
         };
         if own.locked {
-            return Err(RecreateError::Locked(folder.to_path_buf()));
+            return Err(RestoreError::Locked(folder.to_path_buf()));
         }
-        let failed = |source: Cause| RecreateError::Git {
-            folder: folder.to_path_buf(),
-            source,
-        };
         let administrative = self
             .administrative(&here)
             .map_err(|error| failed(Box::new(error)))?
@@ -353,9 +409,16 @@ impl Worktrees for Repository {
             .checkout
             .git_changing(&[&git_dir, "ls-files", "--unmerged"])
             .and_then(Answer::printed)
-            .map_err(git)?;
+            .map_err(|error| failed(Box::new(error)))?;
         if !unmerged.is_empty() {
-            return Err(RecreateError::Unmerged(folder.to_path_buf()));
+            return Err(RestoreError::Unmerged(folder.to_path_buf()));
+        }
+        // A parent that is not there may be a drive that is not mounted, and nothing is made in
+        // its place.
+        if let Some(parent) = folder.parent()
+            && !Self::has_parent(folder)
+        {
+            return Err(RestoreError::NoParent(parent.to_path_buf()));
         }
         self.rebuild(folder, &administrative).map_err(failed)?;
         Ok(Some(Recreation::Restored))
@@ -367,6 +430,13 @@ impl Worktrees for Repository {
         let here = Self::resolved(folder);
         if !self.is_placed(&registered, &here) {
             return Err(RecreateError::NotItsOwn(folder.to_path_buf()));
+        }
+        // A parent that is not there may be a drive that is not mounted, and nothing is made in
+        // its place.
+        if let Some(parent) = folder.parent()
+            && !Self::has_parent(folder)
+        {
+            return Err(RecreateError::NoParent(parent.to_path_buf()));
         }
         // Whatever Git registers as holding the branch holds it, though its folder is missing or
         // locked: it may return, and a second checkout of the branch would leave the two stale.

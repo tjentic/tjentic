@@ -55,6 +55,8 @@ pub trait Records {
 pub struct Identity {
     /// The worktree's own Git folder.
     pub git_dir: PathBuf,
+    /// The Git folder of the repository it belongs to, which every worktree of it shares.
+    pub common_dir: PathBuf,
     /// When that folder was created, or `None` where the filesystem doesn't say.
     pub created_at: Option<DateTime<Utc>>,
 }
@@ -123,7 +125,34 @@ pub struct InspectError {
     pub source: Cause,
 }
 
-/// A worktree could not be recreated.
+/// A worktree's folder could not be written again where Git still registers it.
+#[derive(Debug, Error)]
+pub enum RestoreError {
+    /// Git, or the files, could not do a step, or answer the questions before it.
+    #[error("the worktree at {} could not be written again", .folder.display())]
+    Git {
+        /// The folder to write.
+        folder: PathBuf,
+        /// Why.
+        #[source]
+        source: Cause,
+    },
+    /// The folder's registration is locked, so Git keeps it.
+    #[error("the worktree registered at {} is locked", .0.display())]
+    Locked(PathBuf),
+    /// The registered worktree was in the middle of a merge or rebase: its index holds unmerged
+    /// entries, which a folder written from it would not show.
+    #[error(
+        "the worktree registered at {} was in the middle of a merge or rebase",
+        .0.display()
+    )]
+    Unmerged(PathBuf),
+    /// The folder that would hold it is not there, as when its drive is not mounted.
+    #[error("{} is not there, so the worktree is not written into it", .0.display())]
+    NoParent(PathBuf),
+}
+
+/// A worktree could not be made again where Git no longer registers it.
 #[derive(Debug, Error)]
 pub enum RecreateError {
     /// Git could not make the worktree, or could not answer the questions before it.
@@ -146,22 +175,15 @@ pub enum RecreateError {
         #[source]
         source: Cause,
     },
-    /// The folder's registered worktree was in the middle of a merge or rebase: its index holds
-    /// unmerged entries, which a folder written from it would not show.
+    /// The folder is not directly under the repository's `.worktrees` folder.
     #[error(
-        "the worktree registered at {} was in the middle of a merge or rebase",
-        .0.display()
-    )]
-    Unmerged(PathBuf),
-    /// The folder's own registration is locked, so Git keeps it.
-    #[error("the worktree registered at {} is locked", .0.display())]
-    Locked(PathBuf),
-    /// The folder is not one the repository's worktrees are made in.
-    #[error(
-        "{} is neither registered as a worktree of this repository nor directly under its .worktrees folder",
+        "{} is not directly under this repository's .worktrees folder",
         .0.display()
     )]
     NotItsOwn(PathBuf),
+    /// The folder that would hold it is not there, as when its drive is not mounted.
+    #[error("{} is not there, so the worktree is not made in it", .0.display())]
+    NoParent(PathBuf),
     /// There is no branch to recreate the worktree from.
     #[error("neither the local nor a remote branch `{0}` exists")]
     NoBranch(String),
@@ -209,7 +231,10 @@ pub trait Worktrees {
     /// index and where its registration says it is, keeping its branch or detached `HEAD` and any
     /// rebase state. `None` when Git registers no worktree there, and nothing was done. The
     /// registration is never changed, and a folder this made and could not finish is removed.
-    fn restore(&self, folder: &Path) -> Result<Option<Recreation>, RecreateError>;
+    fn restore(&self, folder: &Path) -> Result<Option<Recreation>, RestoreError>;
+
+    /// Whether `common_dir` is the Git folder of this repository.
+    fn is_common_dir(&self, common_dir: &Path) -> bool;
 
     /// Make `folder`, which Git no longer registers, a worktree again, on `branch`, which must
     /// exist locally or on a remote. A local branch is used as it is and never moved. Only a

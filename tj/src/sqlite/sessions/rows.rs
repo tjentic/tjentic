@@ -737,6 +737,7 @@ pub(in crate::sqlite) struct Checkout {
     id: Stored<Option<i64>>,
     git_dir: Stored<String>,
     git_dir_created_at: Stored<String>,
+    common_dir: Stored<String>,
     starter: Stored<Option<i64>>,
 }
 
@@ -759,6 +760,7 @@ impl Checkout {
                 .map_err(|e| ReadError::invalid("git_dir_created_at", e))?;
         Ok(Identity {
             git_dir: self.git_dir.read("git_dir")?.into(),
+            common_dir: self.common_dir.read("common_dir")?.into(),
             created_at: Some(created_at),
         })
     }

@@ -27,7 +27,18 @@ pub mod codex;
 pub struct Hosts {
     claude: claude::Profile,
     codex: Option<Vec<OsString>>,
-    server: Option<codex::AppServer>,
+    server: Server,
+}
+
+/// Codex's app server, which a failure ends for the rest of the run: asking a server that did not
+/// answer again would wait for it once more with each Codex session.
+enum Server {
+    /// Not asked yet.
+    Unused,
+    /// Started, and answering.
+    Running(codex::AppServer),
+    /// It could not start, or did not answer, and why.
+    Failed(String),
 }
 
 impl Hosts {
@@ -36,24 +47,51 @@ impl Hosts {
         Self {
             claude,
             codex,
-            server: None,
+            server: Server::Unused,
         }
     }
 
-    /// The running app server, started on first use.
+    /// The running app server, started on first use, or why there is none.
     fn server(&mut self) -> Result<&mut codex::AppServer, ConversationError> {
-        if self.server.is_none() {
+        if matches!(self.server, Server::Unused) {
             let command = self
                 .codex
                 .as_deref()
                 .ok_or_else(|| ConversationError("Codex was not given a command to ask".into()))?;
-            let server = codex::AppServer::start(command, env!("CARGO_PKG_VERSION"))
-                .map_err(|e| ConversationError(Box::new(e)))?;
-            self.server = Some(server);
+            self.server = match codex::AppServer::start(command, env!("CARGO_PKG_VERSION")) {
+                Ok(server) => Server::Running(server),
+                Err(error) => Server::Failed(Self::said(&error)),
+            };
         }
-        self.server
-            .as_mut()
-            .ok_or_else(|| ConversationError("Codex's server is not running".into()))
+        match &mut self.server {
+            Server::Running(server) => Ok(server),
+            Server::Failed(why) => Err(ConversationError(
+                format!("Codex didn't answer: {why}").into(),
+            )),
+            Server::Unused => Err(ConversationError("Codex's server is not running".into())),
+        }
+    }
+
+    /// An error with the causes under it, as one line.
+    fn said(error: &dyn std::error::Error) -> String {
+        let mut said = error.to_string();
+        let mut source = error.source();
+        while let Some(cause) = source {
+            said.push_str(": ");
+            said.push_str(&cause.to_string());
+            source = cause.source();
+        }
+        said
+    }
+
+    /// Whether Codex still has the rollout of the thread `id`. A server that fails to answer is
+    /// not asked again.
+    fn has_rollout(&mut self, id: uuid::Uuid) -> Result<bool, ConversationError> {
+        let answered = self.server()?.has_rollout(id);
+        answered.map_err(|error| {
+            self.server = Server::Failed(Self::said(&error));
+            ConversationError(Box::new(error))
+        })
     }
 }
 
@@ -65,10 +103,7 @@ impl Conversations for Hosts {
                 .claude
                 .has_turns(id)
                 .map_err(|e| ConversationError(Box::new(e))),
-            Host::Codex => self
-                .server()?
-                .has_rollout(id)
-                .map_err(|e| ConversationError(Box::new(e))),
+            Host::Codex => self.has_rollout(id),
         }
     }
 

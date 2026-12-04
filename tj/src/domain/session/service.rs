@@ -14,7 +14,7 @@ use super::{
     ports::{
         CheckError, Checkout, Checkouts, Clock, ConversationError, Conversations, Folder,
         InspectError, OpenError, Opening, ProcessTableError, Processes, RecordError, Records,
-        RecreateError, Recreation, Tabs, Worktrees,
+        RecreateError, Recreation, RestoreError, Tabs, Worktrees,
     },
 };
 
@@ -67,9 +67,16 @@ pub enum NotOpened {
     /// Its worktree is gone, and no branch was recorded to make it again from.
     #[error("its worktree is gone, and no branch was recorded to recreate it from")]
     NoBranch,
-    /// Its worktree is gone and could not be recreated.
+    /// Its worktree is gone, Git still registers it, and its folder could not be written again.
+    #[error("its worktree is gone and cannot be written again")]
+    Restore(#[source] Arc<RestoreError>),
+    /// Its worktree is gone, Git no longer registers it, and it could not be made again.
     #[error("its worktree is gone and cannot be recreated")]
     Recreate(#[source] Arc<RecreateError>),
+    /// Its worktree is gone, Git no longer registers it, and TJ has no record of which
+    /// repository it was a worktree of, so it is not made again.
+    #[error("its worktree is gone, and TJ can't tell which repository it belonged to")]
+    Unattributed,
     /// Git could not say what is in its folder.
     #[error("cannot tell what its folder holds")]
     Unreadable(#[source] InspectError),
@@ -290,12 +297,30 @@ fn root_of(session: &Session) -> &Path {
     session.worktree().unwrap_or_else(|| session.cwd())
 }
 
+/// Why a missing folder could not be made again, shared by the sessions that ran in it.
+#[derive(Clone)]
+enum Failure {
+    /// Git still registers it, and it could not be written again.
+    Restore(Arc<RestoreError>),
+    /// Git no longer registers it, and it could not be made again.
+    Recreate(Arc<RecreateError>),
+}
+
+impl Failure {
+    fn not_opened(&self) -> NotOpened {
+        match self {
+            Self::Restore(error) => NotOpened::Restore(Arc::clone(error)),
+            Self::Recreate(error) => NotOpened::Recreate(Arc::clone(error)),
+        }
+    }
+}
+
 /// What was done about a missing folder, once, for every session that ran in it.
 struct Remade {
     /// What was made of it.
     recreation: Option<Recreation>,
     /// Why that failed, though the folder may be there.
-    error: Option<Arc<RecreateError>>,
+    error: Option<Failure>,
 }
 
 /// What a form of `tj recover` chose.
@@ -561,7 +586,7 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
             .inspect(root)
             .map_err(NotOpened::Unreadable)?;
         if matches!(folder, Folder::Missing) && !remade.contains_key(root) {
-            let done = self.remake(root)?;
+            let done = self.remake(root, candidate.session.id())?;
             remade.insert(root.to_path_buf(), done);
             folder = self
                 .worktrees
@@ -572,7 +597,7 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
         if let Some(done) = remade.get(root) {
             changes.recreated.clone_from(&done.recreation);
             if let Some(error) = &done.error {
-                return Err(NotOpened::Recreate(Arc::clone(error)));
+                return Err(error.not_opened());
             }
         }
         match folder {
@@ -664,11 +689,7 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
     /// worktree Git still registers is written again as it was, whatever branch or commit it
     /// held. Otherwise it is made from the branch of the most recent launch, of any session, that
     /// started there: the first of the branches that exists.
-    fn remake(&mut self, root: &Path) -> Result<Remade, NotOpened> {
-        let failed = |error: RecreateError, recreation| Remade {
-            recreation,
-            error: Some(Arc::new(error)),
-        };
+    fn remake(&mut self, root: &Path, session: Handle) -> Result<Remade, NotOpened> {
         match self.worktrees.restore(root) {
             Ok(Some(recreation)) => {
                 return Ok(Remade {
@@ -677,9 +698,32 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
                 });
             }
             Ok(None) => {}
-            Err(error) => return Ok(failed(error, None)),
+            Err(error) => {
+                return Ok(Remade {
+                    recreation: None,
+                    error: Some(Failure::Restore(Arc::new(error))),
+                });
+            }
+        }
+        // Git has forgotten it, so only a record of this repository's own worktree there says
+        // the folder was this repository's: another repository can be checked out where this
+        // one's `.worktrees/` is, and a branch of the same name must not replace it.
+        let recorded = self
+            .records
+            .checkouts(session, root)
+            .map_err(NotOpened::Unrecorded)?;
+        if !recorded
+            .at_the_path
+            .iter()
+            .any(|checkout| self.worktrees.is_common_dir(&checkout.common_dir))
+        {
+            return Err(NotOpened::Unattributed);
         }
         let branches = self.folder_branches(root).map_err(NotOpened::Unrecorded)?;
+        let failed = |error: RecreateError, recreation| Remade {
+            recreation,
+            error: Some(Failure::Recreate(Arc::new(error))),
+        };
         let mut last = None;
         for branch in &branches {
             match self.worktrees.recreate(root, branch) {

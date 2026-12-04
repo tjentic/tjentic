@@ -158,6 +158,25 @@ impl Rig {
         Some(())
     }
 
+    /// Record that the folder was a worktree of the repository it is in, as a recorder of
+    /// worktrees would: its path and the Git folder of its repository.
+    fn recorded_in_its_repository(&self, folder: &Path) {
+        let git_dir = git(folder, &["rev-parse", "--absolute-git-dir"]);
+        let common_dir = git(
+            folder,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        );
+        sql_query(
+            "INSERT INTO worktrees(path, git_dir, git_dir_created_at, common_dir, seen_at) \
+             VALUES (?, ?, '2026-12-03T00:00:00Z', ?, '2026-12-03T00:00:00Z')",
+        )
+        .bind::<Text, _>(folder.to_str().unwrap())
+        .bind::<Text, _>(git_dir)
+        .bind::<Text, _>(common_dir)
+        .execute(&mut self.bench.db())
+        .unwrap();
+    }
+
     /// Remove the worktree at `folder` and make one at the same path again, as another piece of
     /// work would.
     fn remake(&self, folder: &Path) {
@@ -317,6 +336,19 @@ impl Rig {
         options: &[&str],
         extra: &[(&str, &str)],
     ) -> Output {
+        self.command_in(directory, lists, options, extra)
+            .output()
+            .unwrap()
+    }
+
+    /// The command [`Self::run_in`] runs.
+    fn command_in(
+        &self,
+        directory: &Path,
+        lists: &str,
+        options: &[&str],
+        extra: &[(&str, &str)],
+    ) -> Command {
         let bench = &self.bench;
         let scratch = |name: &str| {
             let folder = bench.path(name);
@@ -358,7 +390,7 @@ impl Rig {
         for (name, value) in extra {
             command.env(name, value);
         }
-        command.output().unwrap()
+        command
     }
 
     fn recover(&self) -> Output {
@@ -616,6 +648,8 @@ fn a_missing_worktree_is_recreated_from_its_branch_and_never_opened_elsewhere() 
     let on_local = rig.session(&local, Launch::Ended("hangup"), None);
     let lost = rig.worktree("lost");
     let on_lost = rig.session(&lost, Launch::Ended("hangup"), None);
+    rig.recorded_in_its_repository(&local);
+    rig.recorded_in_its_repository(&lost);
     fs::remove_dir_all(&local).unwrap();
     fs::remove_dir_all(&lost).unwrap();
     // Git has forgotten both folders. The branch is deleted behind its back.
@@ -699,8 +733,9 @@ fn a_missing_worktree_is_made_only_where_git_registers_one_or_under_worktrees() 
         printed.contains(&format!("Not opened     claude:{pruned}")),
         "{printed}"
     );
+    // Nothing recorded says that folder was this repository's.
     assert!(
-        printed.contains("neither registered as a worktree of this repository nor directly under its .worktrees folder"),
+        printed.contains("TJ can't tell which repository it belonged to"),
         "{printed}"
     );
 }
@@ -759,6 +794,7 @@ fn two_sessions_that_ran_in_one_deleted_folder_on_different_branches_recreate_it
     // Timestamps on some filesystems and in the store are only as fine as a few milliseconds.
     std::thread::sleep(Duration::from_millis(50));
     let later = rig.session(&folder, Launch::Ended("hangup"), None);
+    rig.recorded_in_its_repository(&folder);
     // Git has forgotten the folder, so it is made again, not written from its index.
     git(
         &rig.repo,
@@ -825,7 +861,33 @@ fn a_missing_folder_that_was_a_nested_repository_is_not_made_a_worktree_of_this_
         "{printed}"
     );
     assert!(
-        printed.contains("neither registered as a worktree"),
+        printed.contains("TJ can't tell which repository it belonged to"),
+        "{printed}"
+    );
+}
+
+#[test]
+fn a_deleted_clone_under_worktrees_is_never_replaced_by_a_worktree_of_the_outer_repository() {
+    let mut rig = Rig::new();
+    // The outer repository has a branch of the name the clone's session recorded, and no
+    // worktree holds it.
+    git(&rig.repo, &["branch", "feature"]);
+    let clone = rig.repo.join(".worktrees/clone");
+    init(&clone);
+    git(&clone, &["switch", "--quiet", "-c", "feature"]);
+    let session = rig.session(&clone, Launch::Ended("hangup"), None);
+    // What TJ recorded there is the clone's own repository, which is not this one.
+    rig.recorded_in_its_repository(&clone);
+    fs::remove_dir_all(&clone).unwrap();
+    let printed = reported(&rig.recover());
+    assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
+    assert!(!clone.exists(), "{printed}");
+    assert!(
+        printed.contains(&format!("Not opened     claude:{session}")),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("TJ can't tell which repository it belonged to"),
         "{printed}"
     );
 }
@@ -1135,6 +1197,7 @@ fn an_unmarked_launch_records_its_branch(launch: Launch) {
     let printed = reported(&rig.recover());
     assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
     assert!(printed.contains("holds elsewhere, not topic"), "{printed}");
+    rig.recorded_in_its_repository(&folder);
     // Deleted, it is made again from the branch the launch recorded.
     git(
         &rig.repo,
@@ -1474,4 +1537,130 @@ fn open_cannot_be_combined_with_listing_options() {
         "{}",
         stderr(&output)
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_restore_cut_off_while_it_writes_leaves_no_half_worktree_and_the_next_run_restores_it() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut rig = Rig::new();
+    fs::write(rig.repo.join("tracked"), "committed").unwrap();
+    git(&rig.repo, &["add", "tracked"]);
+    git(&rig.repo, &["commit", "--quiet", "-m", "Tracked"]);
+    let folder = rig.worktree("topic");
+    let session = rig.session(&folder, Launch::Ended("hangup"), None);
+    fs::remove_dir_all(&folder).unwrap();
+    // A `git` that stalls while the files are written, and says which process stalls.
+    let real = String::from_utf8(
+        Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let stand_in = rig.bench.path("stand-in-git");
+    fs::create_dir_all(&stand_in).unwrap();
+    let stalled = rig.bench.path("stalled");
+    let script = stand_in.join("git");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = checkout-index ]; then echo $$ > '{}'; exec sleep 60; fi\ndone\nexec {} \"$@\"\n",
+            stalled.display(),
+            real.trim()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}:{}",
+        stand_in.display(),
+        rig.kitten.display(),
+        std::env::var("PATH").unwrap()
+    );
+    let mut command = rig.command_in(
+        &rig.repo,
+        r#"{"id":7}"#,
+        &["--open", "--launcher", LAUNCHER],
+        &[("PATH", &path)],
+    );
+    let mut running = command.spawn().unwrap();
+    for _ in 0..400 {
+        if stalled.exists() && !fs::read_to_string(&stalled).unwrap().is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let stalled_pid = fs::read_to_string(&stalled).unwrap();
+    // The run is cut off, as by a power cut or a kill, while the files are being written.
+    running.kill().unwrap();
+    running.wait().unwrap();
+    Command::new("kill")
+        .arg(stalled_pid.trim())
+        .status()
+        .unwrap();
+    assert!(!folder.exists(), "half a worktree is in its place");
+    assert!(
+        rig.repo.join(".worktrees/topic.tj-restoring").exists(),
+        "the leftover is beside it"
+    );
+    // The next run finds the registration as it was, and restores the whole worktree.
+    let printed = succeeded(&rig.recover());
+    assert_eq!(rig.opened(), set(&[&session]), "{printed}");
+    assert_eq!(
+        fs::read_to_string(folder.join("tracked")).unwrap(),
+        "committed"
+    );
+    assert_eq!(git(&folder, &["ls-files", "--deleted"]), "");
+    assert!(!rig.repo.join(".worktrees/topic.tj-restoring").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_codex_server_that_did_not_answer_is_not_asked_again_for_each_session() {
+    use std::{ffi::OsString, os::unix::fs::PermissionsExt as _};
+
+    use tj_listener::{
+        domain::{
+            owner::Host,
+            session::{Handle, ports::Conversations},
+        },
+        history::{Hosts, claude},
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let starts = tmp.path().join("starts");
+    let script = tmp.path().join("codex.sh");
+    fs::write(
+        &script,
+        format!("echo started >> '{}'\nexit 1\n", starts.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o644)).unwrap();
+    let command: Vec<OsString> = vec!["sh".into(), script.into_os_string()];
+    let mut hosts = Hosts::new(
+        claude::Profile::new(tmp.path().join("claude")),
+        Some(command),
+    );
+    let sessions: Vec<Handle> = (1..=3)
+        .map(|n| {
+            Handle::new(
+                Host::Codex,
+                format!("019b0000-0000-7000-8000-{n:012}").parse().unwrap(),
+            )
+        })
+        .collect();
+    let mut said = Vec::new();
+    for session in sessions {
+        let error = hosts.is_resumable(session).unwrap_err();
+        said.push(std::error::Error::source(&error).map(ToString::to_string));
+    }
+    // It was started for the first session, and the rest were told at once.
+    assert_eq!(fs::read_to_string(&starts).unwrap().lines().count(), 1);
+    for later in &said[1..] {
+        let later = later.as_deref().unwrap();
+        assert!(later.starts_with("Codex didn't answer"), "{later}");
+    }
 }

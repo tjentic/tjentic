@@ -85,9 +85,13 @@ pub struct InspectError {
     pub source: Cause,
 }
 
-/// `path` as a shell reads it as one word, for a command a person is told to run.
+/// `path` as a shell reads it as one word, for a command a person is told to run. A Windows
+/// path holds no double quote, and its backslashes are not escapes.
 fn quoted(path: &Path) -> String {
     let text = path.to_string_lossy();
+    if cfg!(windows) {
+        return format!("\"{text}\"");
+    }
     match shlex::try_quote(&text) {
         Ok(quoted) => quoted.into_owned(),
         Err(_) => text.clone().into_owned(),

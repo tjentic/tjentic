@@ -433,7 +433,7 @@ impl Worktrees for Repository {
         // sharing its HEAD and index would let one change what the other, with the work in it,
         // reports.
         if let Some(moved) = self.moved_to(&administrative).map_err(failed)? {
-            return Err(RestoreError::Moved(moved));
+            return Err(RestoreError::Moved(moved.plain()));
         }
         // Unmerged entries mean a merge or rebase stopped on a conflict: files written from
         // such an index would hold none of the conflict.

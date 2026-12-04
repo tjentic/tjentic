@@ -456,6 +456,11 @@ fn the_repair_command_for_a_moved_worktree_is_quoted_for_a_shell() {
     let error = repository.restore(&old).unwrap_err();
     // Pasted into a shell, the path is one word, and not a command after a semicolon.
     let said = error.to_string();
-    assert!(said.contains("git worktree repair '"), "{said}");
-    assert!(said.ends_with("b c; echo'`"), "{said}");
+    let quote = if cfg!(windows) { '"' } else { '\'' };
+    assert!(
+        said.contains(&format!("git worktree repair {quote}")),
+        "{said}"
+    );
+    assert!(said.ends_with(&format!("b c; echo{quote}`")), "{said}");
+    assert!(!said.contains(r"\\?\"), "{said}");
 }

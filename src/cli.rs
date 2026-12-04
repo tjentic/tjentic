@@ -507,8 +507,13 @@ impl Service {
                 // The wait is saved either way; the runtime is only what polls it.
                 let unreached = self.ensure().err();
                 if owner.host() == Host::Claude && !self.subscribed(&owner)? {
+                    // The running program, which may not be the `tj` on PATH.
+                    let program = std::env::current_exe().map_or_else(
+                        |_| "tj".to_owned(),
+                        |path| path.to_string_lossy().shell_word(),
+                    );
                     let watch = [
-                        "tj",
+                        program.as_str(),
                         "--state",
                         &self.state.to_string_lossy().shell_word(),
                         "watch",

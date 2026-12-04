@@ -20,6 +20,8 @@ pub mod github;
 pub mod headless;
 /// Saved native conversations.
 pub mod history;
+/// The plugin copies a client installed, as its own record lists them.
+pub mod installs;
 pub mod ipc;
 /// The plugin marketplace's manifest.
 pub mod marketplace;

@@ -189,6 +189,11 @@ impl Tree {
         &self.revision
     }
 
+    /// The folder it was named at.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// The tree's folder, or why it isn't there.
     fn folder(&self) -> Result<&Path, ReadError> {
         if self.path.is_dir() {

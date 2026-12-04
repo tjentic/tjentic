@@ -518,6 +518,15 @@ impl StoreFile {
     /// database, builds the baseline and records a report of it in one transaction, so an
     /// interrupted reset leaves the old schema, which the next opener copies again.
     fn build(&self, at: DateTime<Utc>) -> Result<(), OpenError> {
+        self.build_from(baseline::MIGRATIONS, at)
+    }
+
+    /// [`Self::build`] with the `migrations` given, so a test can make one fail.
+    fn build_from(
+        &self,
+        migrations: impl diesel::migration::MigrationSource<diesel::sqlite::Sqlite>,
+        at: DateTime<Utc>,
+    ) -> Result<(), OpenError> {
         let mut connection = self.0.connect()?;
         let found = match Fit::read(&mut connection)? {
             Fit::Current => return Ok(()),
@@ -536,7 +545,7 @@ impl StoreFile {
                     tx.clear().map_err(StorageError::from)?;
                 }
                 let applied = tx
-                    .run_pending_migrations(baseline::MIGRATIONS)
+                    .run_pending_migrations(migrations)
                     .map_err(StorageError::Database)?;
                 if let (Some(found), Some(copy)) = (&found, &copy) {
                     // The newest migration the store now holds, which may sit on top of the baseline.
@@ -983,5 +992,133 @@ impl Store {
             return Err(FinishError::LostClaim);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use diesel::{
+        connection::BoxableConnection,
+        migration::{
+            self, Migration, MigrationMetadata, MigrationName, MigrationSource, MigrationVersion,
+        },
+        sql_types::BigInt,
+        sqlite::Sqlite,
+    };
+
+    use super::*;
+
+    const OLDER: &str = "20200101000000";
+    const FAILING: &str = "99991231000000";
+
+    /// A migration after the baseline that creates a table and then fails.
+    struct Failing;
+
+    impl std::fmt::Display for Failing {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(FAILING)
+        }
+    }
+
+    impl MigrationName for Failing {
+        fn version(&self) -> MigrationVersion<'_> {
+            MigrationVersion::from(FAILING)
+        }
+    }
+
+    impl MigrationMetadata for Failing {}
+
+    impl Migration<Sqlite> for Failing {
+        fn run(&self, connection: &mut dyn BoxableConnection<Sqlite>) -> migration::Result<()> {
+            connection
+                .batch_execute("CREATE TABLE half(value TEXT); INSERT INTO missing VALUES(1)")?;
+            Ok(())
+        }
+
+        fn revert(&self, _: &mut dyn BoxableConnection<Sqlite>) -> migration::Result<()> {
+            Ok(())
+        }
+
+        fn metadata(&self) -> &dyn MigrationMetadata {
+            self
+        }
+
+        fn name(&self) -> &dyn MigrationName {
+            self
+        }
+    }
+
+    /// The baseline, then [`Failing`].
+    struct BaselineThenFailing;
+
+    impl MigrationSource<Sqlite> for BaselineThenFailing {
+        fn migrations(&self) -> migration::Result<Vec<Box<dyn Migration<Sqlite>>>> {
+            let mut migrations = baseline::MIGRATIONS.migrations()?;
+            migrations.push(Box::new(Failing));
+            Ok(migrations)
+        }
+    }
+
+    fn count(connection: &mut diesel::SqliteConnection, query: &str) -> i64 {
+        sql::<BigInt>(query).get_result(connection).unwrap()
+    }
+
+    fn recorded(connection: &mut diesel::SqliteConnection) -> Vec<String> {
+        sql::<Text>("SELECT version FROM __diesel_schema_migrations ORDER BY version")
+            .load(connection)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_reset_whose_migration_fails_leaves_the_old_store_and_its_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = StoreFile::new(tmp.path());
+        let mut old = diesel::SqliteConnection::establish(file.0.to_str().unwrap()).unwrap();
+        old.batch_execute(&format!(
+            "CREATE TABLE __diesel_schema_migrations(version VARCHAR(50) PRIMARY KEY NOT NULL, run_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP);
+             INSERT INTO __diesel_schema_migrations(version) VALUES('{OLDER}');
+             CREATE TABLE deliveries(id TEXT PRIMARY KEY);
+             INSERT INTO deliveries VALUES('kept');"
+        ))
+        .unwrap();
+        drop(old);
+
+        let built = file.build_from(BaselineThenFailing, Utc::now());
+
+        assert!(matches!(built, Err(OpenError::Storage(_))), "{built:?}");
+        let mut old = diesel::SqliteConnection::establish(file.0.to_str().unwrap()).unwrap();
+        assert_eq!(recorded(&mut old), [OLDER]);
+        assert_eq!(count(&mut old, "SELECT count(*) FROM deliveries"), 1);
+        assert_eq!(
+            count(
+                &mut old,
+                "SELECT count(*) FROM sqlite_schema WHERE name IN ('half', 'items')"
+            ),
+            0
+        );
+        let copies = fs::read_dir(tmp.path())
+            .unwrap()
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with(".bak")
+            })
+            .count();
+        assert_eq!(copies, 1);
+    }
+
+    #[test]
+    fn a_fresh_store_whose_migration_fails_is_left_without_tables() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = StoreFile::new(tmp.path());
+
+        let built = file.build_from(BaselineThenFailing, Utc::now());
+
+        assert!(matches!(built, Err(OpenError::Storage(_))), "{built:?}");
+        let mut store = diesel::SqliteConnection::establish(file.0.to_str().unwrap()).unwrap();
+        assert_eq!(count(&mut store, "SELECT count(*) FROM sqlite_schema"), 0);
     }
 }

@@ -1,5 +1,7 @@
 # Create tracker items
 
+This page describes the `tj` installed from `main`. The `rust-only` branch is rebuilding TJ in Rust and doesn't have every command here yet; [how TJentic is built](../architecture/README.md) says what its `tj` does.
+
 TJ creates an issue or work item in the tracker your project selects, from a terminal or from a managed `tj claude` or `tj codex` session. The CLI and both hosts use the same request record in the local TJ workflow database.
 
 ## Select the project's tracker

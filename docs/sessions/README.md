@@ -1,5 +1,7 @@
 # Open and recover sessions
 
+This page describes the `tj` installed from `main`. The `rust-only` branch is rebuilding TJ in Rust and doesn't have every command here yet; [how TJentic is built](../architecture/README.md) says what its `tj` does.
+
 ## Install TJentic
 
 Install Git and the native CLI you intend to use (`claude` or `codex`), and TJentic from `main`, which needs uv and Python 3.12 or newer:

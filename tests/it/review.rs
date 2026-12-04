@@ -7,7 +7,7 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use url::Url;
 
@@ -222,6 +222,29 @@ impl Forge {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
         }
+        fs::create_dir_all(&folder).unwrap();
+        // Claude's record of the copy it installed, which the review checks the folder against.
+        let record = self
+            .path()
+            .join("claude")
+            .join("plugins")
+            .join("installed_plugins.json");
+        fs::create_dir_all(record.parent().unwrap()).unwrap();
+        let mut installs: Value = fs::read_to_string(&record).map_or_else(
+            |_| json!({"version": 2, "plugins": {}}),
+            |text| serde_json::from_str(&text).unwrap(),
+        );
+        let mut entries = installs["plugins"][&identity]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        entries.push(json!({
+            "scope": "user",
+            "installPath": folder,
+            "gitCommitSha": commit.to_string().repeat(40),
+        }));
+        installs["plugins"][&identity] = Value::Array(entries);
+        fs::write(&record, installs.to_string()).unwrap();
         format!(
             "{identity}={}={}",
             commit.to_string().repeat(40),
@@ -248,6 +271,7 @@ impl Forge {
             .env("FAKE_GH", self.path().join("gh"))
             .env("FAKE_REVIEWER", self.path().join("reviewer"))
             .env("XDG_CACHE_HOME", self.path().join("cache"))
+            .env("CLAUDE_CONFIG_DIR", self.path().join("claude"))
             .env(
                 if cfg!(windows) {
                     "APPDATA"
@@ -729,6 +753,51 @@ fn a_review_without_every_plugin_the_clone_loads_is_refused_before_any_status() 
         stderr(&old)
     );
     assert_eq!(code(&whole), 0, "{}", stderr(&whole));
+    // The clone's plugin of another marketplace is named, though no --plugin gave it.
+    assert!(
+        forge.comments()[0].contains(
+            "Not reviewed against, being from another marketplace: ` design@claude-plugins-official `."
+        ),
+        "{}",
+        forge.comments()[0]
+    );
+    // A folder Claude didn't install at the pin, and a plugin given twice, are refused.
+    let empty = forge.path().join("empty");
+    fs::create_dir_all(&empty).unwrap();
+    let substitute = format!("rust@tjentic={}={}", "6".repeat(40), empty.display());
+    let swapped = forge.review(&[
+        "--marketplace",
+        marketplace,
+        "--plugin",
+        &diesel,
+        "--plugin",
+        &substitute,
+    ]);
+    assert_eq!(code(&swapped), 2);
+    assert!(
+        stderr(&swapped).contains(&format!(
+            "rust's folder isn't the copy Claude installed at {}",
+            "6".repeat(40)
+        )),
+        "{}",
+        stderr(&swapped)
+    );
+    let twice = forge.review(&[
+        "--marketplace",
+        marketplace,
+        "--plugin",
+        &diesel,
+        "--plugin",
+        &rust,
+        "--plugin",
+        &rust,
+    ]);
+    assert_eq!(code(&twice), 2);
+    assert!(
+        stderr(&twice).contains("rust is given twice"),
+        "{}",
+        stderr(&twice)
+    );
     let comment = &forge.comments()[0];
     assert!(
         comment.contains("Conventions: `diesel` at `222222222222`, `rust` at `666666666666`."),

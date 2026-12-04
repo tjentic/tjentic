@@ -40,7 +40,7 @@ use tj::{
         Pass,
         claude::{self, Claude},
     },
-    marketplace,
+    installs, marketplace,
     project::{self, selection::Checkout},
     revisions::Tree,
     sqlite::Store,
@@ -49,7 +49,7 @@ use tj::{
 
 /// What keeps the `given` plugins from being the `needed` revisions: each one missing, and each
 /// given at another commit than its pin.
-fn problems(needed: impl Iterator<Item = Revision>, given: &[Revision]) -> Vec<String> {
+fn missing_or_off_pin(needed: impl Iterator<Item = Revision>, given: &[Revision]) -> Vec<String> {
     needed
         .filter_map(|revision| {
             let name = revision.plugin();
@@ -125,7 +125,7 @@ impl Review {
         let directory = std::env::current_dir().context("cannot read the current directory")?;
         let clone = Worktree::discover(&directory)
             .with_context(|| format!("{} is not in a Git clone", directory.display()))?;
-        self.refuse_unread_plugins(&clone)?;
+        let others = self.check_plugins(&clone)?;
         let named = Named::parse(&self.pull_request)?;
         let pull = Pull::read(&named, clone.root(), &interrupted)?;
         let state = state.context("TJ's state folder isn't known: pass --state")?;
@@ -173,7 +173,7 @@ impl Review {
                 None,
             ),
         };
-        let standards = self.standards(procedures.for_change(&change))?;
+        let standards = self.standards(procedures.for_change(&change), others)?;
         let ladder = config::File::locate(
             std::env::var_os(config::File::VARIABLE),
             std::env::home_dir(),
@@ -324,48 +324,75 @@ impl Review {
         }
     }
 
-    /// Refuse a review missing a plugin `clone`'s sessions load, its dependencies included, or
-    /// given one at another commit than the marketplace pins: it would pass without that
-    /// plugin's conventions, or with old ones. TJ doesn't yet read the selected plugins' trees
-    /// itself. Plugins of other marketplaces are left out of the selection, and the review names
-    /// any it is given as not reviewed against.
-    fn refuse_unread_plugins(&self, clone: &Worktree) -> Result<()> {
+    /// Refuse a review whose `--plugin` copies aren't the ones a session in `clone` loads: one
+    /// missing, its dependencies included; one at another commit than the marketplace pins;
+    /// two for one plugin; or a folder that isn't the copy Claude installed at that commit. The
+    /// review would pass without that plugin's conventions, or with others. TJ doesn't yet read
+    /// the plugins' trees itself, so it doesn't compare a copy's files with the publisher's.
+    /// Returns the plugins of other marketplaces the clone enables, which the review names as
+    /// not reviewed against.
+    fn check_plugins(&self, clone: &Worktree) -> Result<Vec<String>> {
         let selection = Checkout::new(clone.clone())
             .selection()
             .context("can't read which plugins this clone's sessions load")?;
-        if selection.names().next().is_none() {
-            return Ok(());
-        }
-        let marketplace = self.marketplace.as_deref().context(
-            "this clone selects plugins: pass --marketplace, a copy of tjentic/marketplace, so TJ \
-             knows which plugins they need and the commit each is pinned to",
-        )?;
-        let marketplace = marketplace::Folder::new(marketplace).read()?;
-        let needed = marketplace.resolve(&selection)?;
-        // Each tjentic plugin given, at the commit given; a refused one stops the review later.
-        let given: Vec<Revision> = self
+        let others: Vec<String> = selection
+            .others()
+            .map(|(identity, _)| identity.to_owned())
+            .collect();
+        let given: Vec<Tree> = self
             .plugins
             .iter()
             .filter_map(|text| Tree::parse(text).ok())
-            .map(|tree| tree.revision().clone())
             .collect();
-        let problems = problems(
-            needed
-                .iter()
-                .map(|plugin| Revision::new(plugin.name().clone(), plugin.pin().clone())),
-            &given,
-        );
+        let mut problems = Vec::new();
+        if !given.is_empty() {
+            let profile = folders::claude()
+                .context("Claude Code's profile folder isn't known: set CLAUDE_CONFIG_DIR")?;
+            let installs = installs::Claude::read(&profile)?;
+            for (index, tree) in given.iter().enumerate() {
+                let revision = tree.revision();
+                if given[..index]
+                    .iter()
+                    .any(|each| each.revision().plugin() == revision.plugin())
+                {
+                    problems.push(format!("{} is given twice", revision.plugin()));
+                } else if !installs.holds(revision, tree.path()) {
+                    problems.push(format!(
+                        "{}'s folder isn't the copy Claude installed at {}",
+                        revision.plugin(),
+                        revision.pin().commit().as_str()
+                    ));
+                }
+            }
+        }
+        if selection.names().next().is_some() {
+            let marketplace = self.marketplace.as_deref().context(
+                "this clone selects plugins: pass --marketplace, a copy of tjentic/marketplace, \
+                 so TJ knows which plugins they need and the commit each is pinned to",
+            )?;
+            let marketplace = marketplace::Folder::new(marketplace).read()?;
+            let needed = marketplace.resolve(&selection)?;
+            let revisions: Vec<Revision> =
+                given.iter().map(|tree| tree.revision().clone()).collect();
+            problems.extend(missing_or_off_pin(
+                needed
+                    .iter()
+                    .map(|plugin| Revision::new(plugin.name().clone(), plugin.pin().clone())),
+                &revisions,
+            ));
+        }
         ensure!(
             problems.is_empty(),
-            "this clone's sessions load plugins TJ can't yet read itself, so pass --plugin for \
-             each at the commit the marketplace pins: {}",
+            "TJ can't yet read this clone's plugins itself, so pass --plugin for each, as the \
+             copy Claude installed at the commit the marketplace pins: {}",
             problems.join("; ")
         );
-        Ok(())
+        Ok(others)
     }
 
-    /// The selected plugins, their conventions and the procedure `skill` names.
-    fn standards(&self, skill: Option<&Skill>) -> Result<Standards> {
+    /// The selected plugins, their conventions and the procedure `skill` names. `others` are
+    /// the clone's plugins of other marketplaces, named with any given as not reviewed against.
+    fn standards(&self, skill: Option<&Skill>, others: Vec<String>) -> Result<Standards> {
         // TJ reads only its own marketplace's plugins, each of a name of its own; the
         // comment names the others.
         let mut trees: Vec<Tree> = Vec::new();
@@ -387,7 +414,9 @@ impl Review {
                 .as_str()
                 .cmp(right.revision().plugin().as_str())
         });
+        skipped.extend(others);
         skipped.sort();
+        skipped.dedup();
         let mut conventions = Vec::new();
         for tree in &trees {
             conventions.extend(tree.conventions()?);
@@ -562,7 +591,7 @@ mod tests {
         let given = [revision("rust", '7'), revision("diesel", '2')];
 
         assert_eq!(
-            problems(needed.into_iter(), &given),
+            missing_or_off_pin(needed.into_iter(), &given),
             [
                 "dev is missing".to_owned(),
                 format!(

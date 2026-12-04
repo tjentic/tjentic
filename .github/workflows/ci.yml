@@ -59,8 +59,14 @@ jobs:
         run: |
           set -euo pipefail
           uv tool run --from "git+https://github.com/tjentic/documentation-standards.git@9be78011085c20c562461abf14b3c12cd3787a8c#subdirectory=packages/check-docs" check-docs --root .
-      # The Python scripts that stay until stage 7, which removes them, keep their tests.
-      - name: Check the scripts' tests
+      # The Python scripts that stay until stage 7, which removes them, keep their format, lint
+      # and tests. They import the removed package, so mypy can't check them; stage 2a
+      # replaces the harness that uses them.
+      - name: Check the scripts
         if: runner.os == 'Linux'
         working-directory: scripts
-        run: uv run --no-project --python 3.14 --with pytest python -m pytest -q -c /dev/null --rootdir . -p no:cacheprovider tests
+        run: |
+          set -euo pipefail
+          uvx ruff@0.14.0 format --isolated --check .
+          uvx ruff@0.14.0 check --isolated --target-version py312 .
+          uv run --no-project --python 3.14 --with pytest python -m pytest -q -c /dev/null --rootdir . -p no:cacheprovider tests

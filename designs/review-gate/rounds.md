@@ -24,7 +24,7 @@
 | --- | --- | --- |
 | The record in each comment, reading the latest one back, the round's range, the verdicts, the cap, the handover and reading its tick boxes | Review skills chosen by file pattern, blocking decided by the skill, disputes, assist mode: steps 2 and 4, on the Rust-only branch | `gh`, as today, plus reading the pull request's comments and each author's permission |
 | Pass 2's schema gaining verdicts and recommendations | `dev:review` and `personal:review`: step 3 | `git merge-tree` and `git commit-tree` in the review's own repository |
-| `review-rounds` in `.tjentic/config.toml` at the base | TJ's GitHub App, whose check run buttons replace the tick boxes later | |
+| `review-rounds` in `.tjentic/config.toml` at the base | TJ's GitHub App, whose check run buttons replace the tick boxes later. The accept command with a desktop confirmation, step 6, after [#333](https://github.com/tjentic/tjentic/issues/333): the tick boxes stay, and that command adds a way an agent can't forge | |
 
 ---
 

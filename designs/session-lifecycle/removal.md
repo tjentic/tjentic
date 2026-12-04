@@ -74,7 +74,7 @@ Every one must hold. All are checked again right before Git runs. The sweep and 
 
 The store row is the journal, so a removal cut off halfway resumes rather than repeats.
 
-1. Record `Removing`, with the head, the branch and the ignored entries that will go.
+1. Record `Removing`, with the path, the head, the branch and the ignored entries that will go. Nothing is deleted until the journal holds the path, head, branch and every saved ref of step 2, so a rollback can restore the worktree from it.
 2. **Save commits only Git's history reaches.** Some commits in the worktree's `HEAD` log or its branch's log may be reachable from no other ref and not from the merged head: work on a detached `HEAD`, or commits a reset dropped. For each newest such commit, TJ writes a ref `refs/tj/saved/<removal>/<n>`, and the record lists them. Removing the worktree and the branch deletes both logs, and Git would later prune the commits ✔.
 3. Check every gate again.
 4. Run `git worktree remove <path>`, without `--force`, so Git checks once more.

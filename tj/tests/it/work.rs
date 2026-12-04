@@ -234,21 +234,26 @@ impl World {
         self.root.path().join("state")
     }
 
-    fn tj(&self, cwd: &Path, args: &[&str]) -> Output {
+    /// `tj-listener` with `args` in `cwd`, finding the stand-ins first on `PATH`.
+    fn command(&self, cwd: &Path, args: &[&str]) -> Command {
         let path = env::join_paths(
             std::iter::once(self.bin.clone())
                 .chain(env::split_paths(&env::var_os("PATH").unwrap())),
         )
         .unwrap();
-        Command::new(env!("CARGO_BIN_EXE_tj-listener"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tj-listener"));
+        command
             .arg("--state")
             .arg(self.state())
             .args(args)
             .current_dir(cwd)
             .env("PATH", path)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .output()
-            .unwrap()
+            .env("GIT_TERMINAL_PROMPT", "0");
+        command
+    }
+
+    fn tj(&self, cwd: &Path, args: &[&str]) -> Output {
+        self.command(cwd, args).output().unwrap()
     }
 
     fn ok(&self, cwd: &Path, args: &[&str]) -> String {
@@ -2396,7 +2401,336 @@ fn a_checkout_git_stalls_on_is_unknown_once_its_reading_runs_out_of_time() {
     world.world(&["issue 7 OPEN".to_owned()]);
     let started = std::time::Instant::now();
     let status = world.status();
-    assert!(started.elapsed() < Duration::from_secs(60), "{status}");
+    assert!(started.elapsed() < Duration::from_mins(1), "{status}");
     assert!(status.contains("Git took too long to read"), "{status}");
     assert_eq!(world.work(ONE), "unfinished", "{status}");
+}
+
+/// Each session recorded with commit `oid`, by its native ID, and whether the commit is shared.
+fn commit_rows(world: &World, oid: &str) -> Vec<(String, bool)> {
+    #[derive(diesel::QueryableByName)]
+    struct Row {
+        #[diesel(sql_type = Text)]
+        native_id: String,
+        #[diesel(sql_type = diesel::sql_types::Bool)]
+        shared: bool,
+    }
+    let mut db = super::open(&world.state().join("workflows.sqlite3"));
+    sql_query(
+        "SELECT s.native_id, c.shared FROM session_commits c JOIN sessions s ON s.id = c.session \
+         WHERE c.oid = ?1 ORDER BY s.native_id",
+    )
+    .bind::<Text, _>(oid)
+    .load::<Row>(&mut db)
+    .unwrap()
+    .into_iter()
+    .map(|r| (r.native_id, r.shared))
+    .collect()
+}
+
+#[test]
+fn a_checkout_a_session_came_to_while_the_look_read_it_is_left_for_the_next_look() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    world.launch(ONE, &tree, Some(ISSUE));
+    world.world(&["issue 7 OPEN".to_owned()]);
+    compile("stall_git.rs", &world.bin.join(executable("git")));
+    // As the look starts reading the worktree, a second session opens there and commits.
+    let pid = world.wrapper().to_string();
+    let profile = world.root.path().join("claude");
+    let state = world.state();
+    let during = [
+        "--absolute-git-dir",
+        env!("CARGO_BIN_EXE_tj-listener"),
+        "--state",
+        state.to_str().unwrap(),
+        "sessions",
+        "open",
+        "--launch-id",
+        "019a0000-0000-7000-8000-0000000000cc",
+        "--host",
+        "claude",
+        "--wrapper-pid",
+        &pid,
+        "--cwd",
+        tree.to_str().unwrap(),
+        "--claude-profile",
+        profile.to_str().unwrap(),
+        "--session",
+        TWO,
+        "",
+        "git",
+        "-C",
+        tree.to_str().unwrap(),
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "--quiet",
+        "--allow-empty",
+        "-m",
+        "b",
+    ];
+    fs::write(world.bin.join("git-during"), during.join("\n")).unwrap();
+    let status = world.status();
+    assert!(
+        !world.bin.join("git-during").exists(),
+        "the second session came during the look"
+    );
+    let commit = git(&tree, &["rev-parse", "HEAD"]);
+    assert_eq!(commit_rows(&world, &commit), [], "{status}");
+    assert!(
+        status.contains(&format!(
+            "launches came to or left {} while the look read it",
+            shown(&tree)
+        )),
+        "{status}"
+    );
+    let status = world.status();
+    assert_eq!(
+        commit_rows(&world, &commit),
+        [(ONE.to_owned(), true), (TWO.to_owned(), true)],
+        "{status}"
+    );
+}
+
+#[test]
+fn a_worktree_made_again_at_its_path_leaves_what_was_done_in_the_old_one_unknown() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let base = world.main();
+    let launch = world.launch(ONE, &tree, None);
+    let commit = World::commit(&tree, "a.txt");
+    let head = World::publish(&tree, "feature/x", 5);
+    world.world(&[pull(5, "OPEN", "feature/x", &head, &base, "-", &[&commit])]);
+    world.status();
+    // It commits again after the last snapshot, then makes the worktree again before quitting.
+    World::commit(&tree, "b.txt");
+    let path = tree.to_str().unwrap();
+    git(&world.checkout(), &["worktree", "remove", "--force", path]);
+    thread::sleep(Duration::from_millis(1100));
+    git(
+        &world.checkout(),
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "other",
+            path,
+            "origin/main",
+        ],
+    );
+    world.end(&launch);
+    let merge = world.merge(&head, "squash");
+    world.world(&[pull(
+        5,
+        "MERGED",
+        "feature/x",
+        &head,
+        &base,
+        &merge,
+        &[&commit],
+    )]);
+    let status = world.status();
+    assert_ne!(world.work(ONE), "finished", "{status}");
+    assert!(
+        status.contains(&format!(
+            "the worktree TJ read at {} was removed and another made there",
+            shown(&tree)
+        )),
+        "{status}"
+    );
+}
+
+#[test]
+fn a_refused_resume_in_a_broken_checkout_holds_nothing() {
+    let mut world = World::new();
+    let launch = world.launch(ONE, &world.checkout(), Some(ISSUE));
+    world.end(&launch);
+    world.world(&["issue 7 OPEN".to_owned()]);
+    world.status();
+    let tree = world.worktree("y", "feature/y");
+    let refused = world.launch(ONE, &tree, None);
+    never_started(&world, &refused);
+    fs::write(tree.join(".git"), "gitdir: /nowhere\n").unwrap();
+    world.world(&["issue 7 CLOSED".to_owned()]);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "finished", "{status}");
+    assert!(!status.contains(&shown(&tree)), "{status}");
+}
+
+#[test]
+fn a_refused_resume_after_a_finish_reopens_nothing() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let launch = world.launch(ONE, &tree, None);
+    World::commit(&tree, "a.txt");
+    world.end(&launch);
+    assert!(world.finish(ONE, Some("done")).status.success());
+    fs::write(tree.join("later.txt"), "later\n").unwrap();
+    let refused = world.launch(ONE, &tree, None);
+    never_started(&world, &refused);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "finished", "{status}");
+    let kinds: Vec<String> = world.events(ONE).into_iter().map(|e| e.0).collect();
+    assert_eq!(kinds, ["finished"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn ctrl_c_stops_status_with_the_github_cli_it_waits_on() {
+    let mut world = World::new();
+    let launch = world.launch(ONE, &world.checkout(), Some(ISSUE));
+    world.end(&launch);
+    let before = world.work(ONE);
+    fs::write(world.bin.join("hang"), "").unwrap();
+    let mut status = world
+        .command(&world.checkout(), &["status"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let started = std::time::Instant::now();
+    let hung = loop {
+        if let Ok(pid) = fs::read_to_string(world.bin.join("hung"))
+            && !pid.is_empty()
+        {
+            break pid;
+        }
+        assert!(started.elapsed() < Duration::from_mins(1), "gh never ran");
+        thread::sleep(Duration::from_millis(50));
+    };
+    let signal = |name: &str, pid: &str| {
+        Command::new("kill")
+            .args([name, pid])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    };
+    assert!(signal("-INT", &status.id().to_string()));
+    let stopped = std::time::Instant::now();
+    let exit = loop {
+        if let Some(exit) = status.try_wait().unwrap() {
+            break exit;
+        }
+        assert!(
+            stopped.elapsed() < Duration::from_secs(30),
+            "status ignored Ctrl-C"
+        );
+        thread::sleep(Duration::from_millis(50));
+    };
+    assert!(!exit.success());
+    assert!(!signal("-0", hung.trim()), "the stand-in gh still runs");
+    assert_eq!(world.work(ONE), before);
+}
+
+#[test]
+fn a_subagent_sessions_item_is_asked_about_and_listed_through_its_parent() {
+    let mut world = World::new();
+    let checkout = world.checkout();
+    let parent = world.launch(ONE, &checkout, None);
+    let pid = world.wrapper().to_string();
+    let profile = world.root.path().join("claude");
+    let handle = format!("claude:{ONE}");
+    world.ok(
+        world.root.path(),
+        &[
+            "sessions",
+            "open",
+            "--launch-id",
+            "019a0000-0000-7000-8000-0000000000dd",
+            "--host",
+            "claude",
+            "--wrapper-pid",
+            &pid,
+            "--cwd",
+            checkout.to_str().unwrap(),
+            "--claude-profile",
+            profile.to_str().unwrap(),
+            "--parent",
+            &handle,
+            "--item",
+            ISSUE,
+            "--session",
+            TWO,
+        ],
+    );
+    world.world(&["issue 7 OPEN".to_owned()]);
+    let status = world.status();
+    assert!(world.asked("issue 7") > 0, "{status}");
+    let listed = "Open items whose sessions have all finished\n  github:github.com/paper/widget:7";
+    assert!(
+        !status.contains(listed),
+        "its parent hasn't finished: {status}"
+    );
+    world.end(&parent);
+    let output = world.finish(ONE, None);
+    let said = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{said}");
+    assert!(said.contains(listed), "{said}");
+    let status = world.status();
+    assert!(status.contains(listed), "{status}");
+}
+
+#[test]
+fn the_github_cli_runs_in_the_checkout_without_variables_naming_another_repository() {
+    let mut world = World::new();
+    let launch = world.launch(ONE, &world.checkout(), Some(ISSUE));
+    world.end(&launch);
+    let other = world.clone("other");
+    world.world(&["issue 7 OPEN".to_owned()]);
+    let output = world
+        .command(&world.checkout(), &["status"])
+        .env("GIT_DIR", other.join(".git"))
+        .env("GH_REPO", "paper/other")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let calls = fs::read_to_string(world.bin.join("calls")).unwrap();
+    assert!(!calls.contains("env "), "{calls}");
+    let top = PathBuf::from(git(&world.checkout(), &["rev-parse", "--show-toplevel"]));
+    assert!(calls.contains(&format!("cwd {}", shown(&top))), "{calls}");
+}
+
+#[test]
+fn status_says_why_unfinished_work_with_nothing_left_has_not_finished() {
+    let mut world = World::new();
+    let launch = world.launch(ONE, &world.checkout(), Some(ISSUE));
+    world.end(&launch);
+    world.world(&["issue 7 OPEN".to_owned()]);
+    let status = world.status();
+    assert!(
+        status.contains(
+            "nothing is left, but github:github.com/paper/widget:7 not closed: it finishes once \
+             every item it links has been seen open and closed, or run `tj finish` if its work \
+             is done"
+        ),
+        "{status}"
+    );
+
+    let mut world = World::new();
+    let base = world.main();
+    let launch = world.launch(ONE, &world.checkout(), None);
+    world.end(&launch);
+    world.watch(ONE, "https://github.com/paper/widget/pull/5", "watch-5");
+    git(
+        &world.checkout(),
+        &["push", "--quiet", "origin", "HEAD:refs/pull/5/head"],
+    );
+    world.world(&[pull(5, "CLOSED", "feature/x", &base, &base, "-", &[])]);
+    let status = world.status();
+    assert!(
+        status.contains(
+            "nothing is left, but its pull requests closed without merging: run `tj finish` if \
+             its work is done"
+        ),
+        "{status}"
+    );
 }

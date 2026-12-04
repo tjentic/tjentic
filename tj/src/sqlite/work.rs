@@ -36,7 +36,10 @@ use crate::domain::{
         Handle, Session,
         work::{
             self, Birth, Commit, Declarer, Folder, Link, Outcome, Pull, Summary, Tool, Worktree,
-            ports::{Basis, Change, Made, Reading, Records, SaveError, Seen, StoreError},
+            ports::{
+                Basis, Change, Occupancy, Reading, RecordedChange, RecordedCommit, Records,
+                SaveError, StoreError,
+            },
         },
     },
     tracker::Reference,
@@ -103,7 +106,7 @@ impl TryFrom<rows::Worktree> for Worktree {
 
     fn try_from(tree: rows::Worktree) -> Result<Self, ReadError> {
         let read = match (tree.head_log_at, tree.head_log_oid) {
-            (Some(at), Some(commit)) => Some(work::Read::new(
+            (Some(at), Some(commit)) => Some(work::LogPosition::new(
                 at.time("head_log_at")?,
                 commit.oid("head_log_oid")?,
             )),
@@ -125,7 +128,7 @@ impl TryFrom<rows::Worktree> for Worktree {
     }
 }
 
-impl TryFrom<rows::Commit> for Made {
+impl TryFrom<rows::Commit> for RecordedCommit {
     type Error = ReadError;
 
     fn try_from(made: rows::Commit) -> Result<Self, ReadError> {
@@ -321,7 +324,27 @@ impl Tables<'_> {
         stored.into_iter().map(Worktree::try_from).collect()
     }
 
-    /// Record a reading of one checkout.
+    /// Whether what `reading` was read from, its [`Occupancy`], is still recorded.
+    pub(super) fn current(&mut self, reading: &Reading) -> Result<bool, SaveError> {
+        let tree = &reading.worktree;
+        let git_dir = tree.folder().git_dir().text().map_err(write_failed_path)?;
+        let last_seen = worktrees::table
+            .filter(worktrees::git_dir.eq(git_dir))
+            .filter(
+                worktrees::git_dir_created_at.eq(StoredBirth(tree.folder().birth()).to_string()),
+            )
+            .select(worktrees::seen_at)
+            .first::<String>(self.0)
+            .optional()
+            .map_err(read_failed)?
+            .map(|at| at.time("seen_at"))
+            .transpose()
+            .map_err(read_failed)?;
+        let launches = self.launches().map_err(read_failed)?;
+        Ok(Occupancy::of(tree.path(), last_seen, &launches) == reading.basis)
+    }
+
+    /// Record a reading of one checkout, whatever it was read from.
     pub(super) fn record(
         &mut self,
         reading: &Reading,
@@ -569,12 +592,18 @@ impl work::ports::Store for Store {
             .map_err(read_failed)
     }
 
-    fn record(&mut self, reading: &Reading, now: DateTime<Utc>) -> Result<(), SaveError> {
-        self.connection
-            .write(write_failed, |tx| Tables(tx).record(reading, now))
+    fn record(&mut self, reading: &Reading, now: DateTime<Utc>) -> Result<bool, SaveError> {
+        self.connection.write(write_failed, |tx| {
+            let mut tables = Tables(tx);
+            if !tables.current(reading)? {
+                return Ok(false);
+            }
+            tables.record(reading, now)?;
+            Ok(true)
+        })
     }
 
-    fn commits(&mut self, session: Handle) -> Result<Vec<Made>, StoreError> {
+    fn commits(&mut self, session: Handle) -> Result<Vec<RecordedCommit>, StoreError> {
         let stored: Vec<rows::Commit> = session_commits::table
             .inner_join(
                 worktrees::table.on(worktrees::id
@@ -594,7 +623,7 @@ impl work::ports::Store for Store {
             .map_err(read_failed)?;
         stored
             .into_iter()
-            .map(Made::try_from)
+            .map(RecordedCommit::try_from)
             .collect::<Result<_, ReadError>>()
             .map_err(read_failed)
     }
@@ -615,7 +644,7 @@ impl work::ports::Store for Store {
             .map_err(read_failed)
     }
 
-    fn changes(&mut self, folder: &Folder) -> Result<Vec<Seen>, StoreError> {
+    fn changes(&mut self, folder: &Folder) -> Result<Vec<RecordedChange>, StoreError> {
         let Some(checkout) = self.connection.worktree_row(folder).map_err(read_failed)? else {
             return Ok(Vec::new());
         };
@@ -628,7 +657,7 @@ impl work::ports::Store for Store {
         stored
             .into_iter()
             .map(|seen| {
-                Ok(Seen {
+                Ok(RecordedChange {
                     seen_at: seen.seen_at.time("seen_at")?,
                     by: seen.by.session()?,
                     change: Change {

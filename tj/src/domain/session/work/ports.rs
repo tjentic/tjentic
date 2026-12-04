@@ -57,7 +57,7 @@ pub struct Change {
 
 /// A change a snapshot of a checkout recorded.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Seen {
+pub struct RecordedChange {
     /// The change.
     pub change: Change,
     /// When the snapshot that first saw it was taken.
@@ -184,11 +184,61 @@ pub struct Reading {
     /// The session alone there since the last reading, if one was, to whom the changes first
     /// seen now are dated.
     pub alone: Option<Handle>,
+    /// What it was read from: the launches there and when TJ last read it. The store records
+    /// it only while that is still recorded.
+    pub basis: Occupancy,
+}
+
+/// What a reading of one checkout credited its commits and changes from: the launches at its
+/// path and every launch of their sessions, each with its session and state, and when TJ last
+/// read it before. A launch that opened, bound or ended since, there or in a session there, or
+/// another reading recorded meanwhile, changes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Occupancy {
+    launches: Vec<(TypedUuid<Launch>, Option<Handle>, LaunchState)>,
+    last_seen: Option<DateTime<Utc>>,
+}
+
+impl Occupancy {
+    /// The occupancy of the checkout at `path`, last read at `last_seen`, from `launches`,
+    /// every launch recorded.
+    pub fn of(path: &Path, last_seen: Option<DateTime<Utc>>, launches: &[Launch]) -> Self {
+        let here = |l: &Launch| l.placement().worktree.as_deref() == Some(path);
+        let sessions: HashSet<Handle> = launches
+            .iter()
+            .filter(|l| here(l))
+            .filter_map(Launch::session)
+            .collect();
+        Self {
+            launches: states(
+                launches
+                    .iter()
+                    .filter(|l| here(l) || l.session().is_some_and(|s| sessions.contains(&s))),
+            ),
+            last_seen,
+        }
+    }
+}
+
+/// A reading of a checkout whose [`Occupancy`] changed before it could be recorded.
+#[derive(Debug, Error)]
+#[error("launches came to or left the checkout, or another reading recorded it, while Git read it")]
+pub struct StaleReading;
+
+/// Each launch's id, session and state, by id.
+fn states<'l>(
+    launches: impl Iterator<Item = &'l Launch>,
+) -> Vec<(TypedUuid<Launch>, Option<Handle>, LaunchState)> {
+    let mut found: Vec<_> = launches
+        .map(|l| (l.id(), l.session(), l.state().clone()))
+        .collect();
+    found.sort_by_key(|(id, _, _)| *id);
+    found
 }
 
 /// A commit a session made in a checkout, with where.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Made {
+pub struct RecordedCommit {
     /// The checkout.
     pub path: PathBuf,
     /// Its Git folder.
@@ -199,7 +249,7 @@ pub struct Made {
     pub recorded_at: DateTime<Utc>,
 }
 
-impl Made {
+impl RecordedCommit {
     /// Whether it was found after `since`, or with none, at all. The look that finishes work
     /// first records every commit there is, so one found after is new work.
     pub fn found_after(&self, since: Option<DateTime<Utc>>) -> bool {
@@ -212,17 +262,20 @@ pub trait Store {
     /// Every session, launch and checkout.
     fn records(&mut self) -> Result<Records, StoreError>;
 
-    /// Record a reading of one checkout taken at `now`.
-    fn record(&mut self, reading: &Reading, now: DateTime<Utc>) -> Result<(), SaveError>;
+    /// Record a reading of one checkout taken at `now`, in one transaction, if what it was
+    /// read from, its [`Occupancy`], is still recorded. Returns whether it was recorded: a
+    /// launch that came, bound or left meanwhile, or another reading of it, wins, and the next
+    /// look reads it again, so its read position and `seen_at` only move forward.
+    fn record(&mut self, reading: &Reading, now: DateTime<Utc>) -> Result<bool, SaveError>;
 
     /// The commits `session` made, wherever.
-    fn commits(&mut self, session: Handle) -> Result<Vec<Made>, StoreError>;
+    fn commits(&mut self, session: Handle) -> Result<Vec<RecordedCommit>, StoreError>;
 
     /// The branches `session` had checked out in the checkout with Git folder `folder`.
     fn branches(&mut self, session: Handle, folder: &Folder) -> Result<Vec<String>, StoreError>;
 
     /// The changes recorded in the checkout with Git folder `folder`.
-    fn changes(&mut self, folder: &Folder) -> Result<Vec<Seen>, StoreError>;
+    fn changes(&mut self, folder: &Folder) -> Result<Vec<RecordedChange>, StoreError>;
 
     /// The commits of the repository with common Git folder `common_dir` recorded merged.
     fn merged(&mut self, common_dir: &Path) -> Result<HashSet<Oid>, StoreError>;
@@ -264,16 +317,10 @@ pub struct Basis {
 impl Basis {
     /// What deciding about `session` reads of it and of `launches`, every launch recorded.
     pub fn of(session: &Session, launches: &[Launch]) -> Self {
-        let mut serving: Vec<_> = launches
-            .iter()
-            .filter(|l| l.serves(session.id()))
-            .map(|l| (l.id(), l.session(), l.state().clone()))
-            .collect();
-        serving.sort_by_key(|(id, _, _)| *id);
         Self {
             work: session.work().clone(),
             links: session.links().to_vec(),
-            launches: serving,
+            launches: states(launches.iter().filter(|l| l.serves(session.id()))),
         }
     }
 }

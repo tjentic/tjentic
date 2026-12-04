@@ -15,11 +15,7 @@ use std::{
 use chrono::{DateTime, TimeDelta, Utc};
 use thiserror::Error;
 
-use super::{
-    Handle, Launch, LaunchState, Session, SystemBoot,
-    ending::{Cause, Ending},
-    ports::Processes,
-};
+use super::{Handle, Launch, LaunchState, Session, SystemBoot, ports::Processes};
 use crate::domain::{
     forge::{Oid, RepositoryId},
     tracker::Reference,
@@ -364,18 +360,6 @@ pub enum Stay {
 }
 
 impl Launch {
-    /// Whether it ended `not-started`: its client never started, so it was never in its
-    /// checkout and is nobody's visit, first launch or starter.
-    pub fn never_started(&self) -> bool {
-        matches!(
-            self.state(),
-            LaunchState::Ended {
-                ending: Ending::Recorded(Cause::NotStarted),
-                ..
-            }
-        )
-    }
-
     /// The session it works for: its parent's, for a subagent, else its own.
     pub fn credited(&self) -> Option<Handle> {
         self.placement().parent.or(self.session())
@@ -387,7 +371,8 @@ impl Launch {
     }
 
     /// How long it stayed in its checkout. It left when it ended, or when a later launch of its
-    /// session took the session over, whether or not its wrapper still runs. A lost one left
+    /// session that started its client took the session over, whether or not its wrapper still
+    /// runs. A lost one left
     /// before `boot` began if it is of an earlier boot, since nothing from an earlier boot runs
     /// now: its wrapper's boot ID isn't this boot's, or, where the system names no boots, it
     /// was made before this boot began. One of the cutover, which its old launcher should have
@@ -407,7 +392,9 @@ impl Launch {
             launches
                 .iter()
                 .filter(|later| {
-                    later.session() == Some(session) && later.created_at() > self.created_at()
+                    later.did_start()
+                        && later.session() == Some(session)
+                        && later.created_at() > self.created_at()
                 })
                 .map(Launch::created_at)
                 .min()
@@ -444,8 +431,9 @@ impl Session {
         })
     }
 
-    /// Whether a launch of it, or of its subagent, ran after `at`: it began after then, or was
-    /// still there then, as [`Launch::stay`] tells. A lost one may have been.
+    /// Whether a launch of it, or of its subagent, that started its client ran after `at`: it
+    /// began after then, or was still there then, as [`Launch::stay`] tells. A lost one may
+    /// have been.
     pub fn ran_after(
         &self,
         at: DateTime<Utc>,
@@ -453,13 +441,16 @@ impl Session {
         processes: &impl Processes,
         boot: Option<SystemBoot>,
     ) -> bool {
-        launches.iter().filter(|l| l.serves(self.id())).any(|l| {
-            l.created_at() > at
-                || match l.stay(launches, processes, boot) {
-                    Stay::Still | Stay::Lost => true,
-                    Stay::Until(left) => left > at,
-                }
-        })
+        launches
+            .iter()
+            .filter(|l| l.did_start() && l.serves(self.id()))
+            .any(|l| {
+                l.created_at() > at
+                    || match l.stay(launches, processes, boot) {
+                        Stay::Still | Stay::Lost => true,
+                        Stay::Until(left) => left > at,
+                    }
+            })
     }
 }
 
@@ -635,12 +626,12 @@ impl Folder {
 
 /// The last `HEAD` log entry TJ read in a checkout, by its time and commit.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Read {
+pub struct LogPosition {
     at: DateTime<Utc>,
     oid: Oid,
 }
 
-impl Read {
+impl LogPosition {
     /// The entry written at `at`, moving to `oid`.
     pub fn new(at: DateTime<Utc>, oid: Oid) -> Self {
         Self { at, oid }
@@ -666,7 +657,7 @@ pub struct Worktree {
     branch: Option<String>,
     head: Option<Oid>,
     starter: Option<Handle>,
-    read: Option<Read>,
+    read: Option<LogPosition>,
     seen_at: Option<DateTime<Utc>>,
 }
 
@@ -691,7 +682,7 @@ impl Worktree {
         branch: Option<String>,
         head: Option<Oid>,
         starter: Option<Handle>,
-        read: Option<Read>,
+        read: Option<LogPosition>,
         seen_at: DateTime<Utc>,
     ) -> Self {
         Self {
@@ -739,7 +730,7 @@ impl Worktree {
     }
 
     /// The last `HEAD` log entry TJ read.
-    pub fn last_read(&self) -> Option<&Read> {
+    pub fn last_read(&self) -> Option<&LogPosition> {
         self.read.as_ref()
     }
 
@@ -809,7 +800,7 @@ impl Worktree {
         self.head = head;
         self.seen_at = Some(now);
         if let Some(last) = moves.last() {
-            self.read = Some(Read::new(last.at, last.to.clone()));
+            self.read = Some(LogPosition::new(last.at, last.to.clone()));
         }
     }
 

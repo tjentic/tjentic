@@ -46,7 +46,7 @@ flowchart TB
 | 4 | The tool server runs `tj-listener items` to create an item and `tj-listener register` to record a wait on a linked pull request. |
 | 5 | `tj` runs `tj-listener` subcommands: `sessions` to record a launch and lease its native session, `recover` to find saved conversations, `worktree` for a worktree's identity, `review` to review a pull request, and `ensure`, which starts the background watcher while any wait is outstanding. |
 | 6 | Both programs use one SQLite database, as [where state lives](#where-state-lives) says. |
-| 7 | GitHub issues are created through the developer's own `gh`, and Azure Boards work items through its REST API. `tj-listener review` reads the pull request and posts its comment and `review` status through the same `gh`, files each finding outside the change that doesn't block as an item the same way `tj item create` does, as far as it can, and fetches its base and head with `git` over HTTPS. |
+| 7 | GitHub issues are created through the developer's own `gh`, and Azure Boards work items through its REST API. `tj-listener status` and `finish` fetch the repository's remote with `git` and ask GitHub through `gh api graphql` about its sessions' pull requests, branches, commits and issues, in requests of at most 50 questions, as [how TJ decides a session's work is finished](../work/README.md#what-a-look-asks-github) says. `tj-listener review` reads the pull request and posts its comment and `review` status through the same `gh`, files each finding outside the change that doesn't block as an item the same way `tj item create` does, as far as it can, and fetches its base and head with `git` over HTTPS. |
 | 8 | The watcher reads each waited issue's closing pull requests through `gh`, at once, then after 15 seconds and at doubling intervals up to two minutes, and exits once no wait is left. |
 | 9 | For Claude, the monitor plugin runs `tj watch`, which prints each notice as a line of JSON into the conversation. For Codex, the watcher runs `codex queue` to add the notice to the thread. |
 | 10 | `tj plugins update` installs the plugins the checkout selects, at the marketplace's pins, with each client's own plugin commands. `tj claude` and `tj codex` refuse to launch when an installed copy doesn't match its pin. |
@@ -72,7 +72,7 @@ flowchart TB
 
 | Place | Holds | Read and written by |
 | --- | --- | --- |
-| `workflows.sqlite3` in `$XDG_STATE_HOME/tjentic/`, or `%LOCALAPPDATA%\tjentic\` on Windows | Native sessions, launches and how each ended, tracker links, item requests, pull-request waits, their decisions and delivery receipts, reports, and messages with their receipts | `tj-listener`, which writes them and builds their tables. It copies an older database beside it, then upgrades it in place from version 7 on and replaces anything older, or builds beside Python's tables when only those exist. `tj workflow status` reads the waits. |
+| `workflows.sqlite3` in `$XDG_STATE_HOME/tjentic/`, or `%LOCALAPPDATA%\tjentic\` on Windows | Native sessions, launches and how each ended, sessions' work with the checkouts TJ read, their commits, branches and changes, the commits found merged and the work events, tracker links, item requests, pull-request waits, their decisions and delivery receipts, reports, and messages with their receipts | `tj-listener`, which writes them and builds their tables. It copies an older database beside it, then upgrades it in place from version 7 on and replaces anything older, or builds beside Python's tables when only those exist. `tj workflow status` reads the waits. |
 | The same database | Handoffs, workflow items, checks, deliveries and lane decisions | The Python `tj`, from `src/tjentic/workflows/schema.sql` |
 | The same folder | `pr-listener.lock`, the watcher's `pr-listener.log`, and one `watch-*.lock` per subscribed session | `tj-listener` |
 | `~/.config/tjentic/`, or `%APPDATA%\tjentic\` | `lanes.toml`, which the Python `tj` reads for each lane's model and effort, and `config.toml`, whose `[lanes]` table `tj-listener lanes` and `tj-listener review` read | `tj`, `tj-listener lanes`, `tj-listener review` |
@@ -93,9 +93,10 @@ The crate is `tj-listener`, built into the Python wheel by `setuptools-rust` and
 
 | Module | Owns |
 | --- | --- |
-| `cli`, in the binary | Each subcommand: `worktree`, `recover`, `sessions`, `items`, `lanes`, `selection`, `report`, `review`, and the workflow commands `init`, `ensure`, `serve`, `reconcile`, `register` and `watch` |
+| `cli`, in the binary | Each subcommand: `worktree`, `recover`, `sessions`, `items`, `lanes`, `selection`, `report`, `review`, `status`, `finish`, and the workflow commands `init`, `ensure`, `serve`, `reconcile`, `register` and `watch` |
 | `hosts`, in the binary | Delivering a notice to each client: a JSON line for Claude's monitor, `codex queue` for Codex |
 | `domain::session`, `owner`, `id`, `slug` | Native sessions, TJ launches, how each launch ended and its tab, and tracker links |
+| `domain::session::work` | A session's work: the checkouts TJ reads with their commits, changes and starter, what is left, the outcome, and the look that reads each checkout, asks GitHub and finishes or reopens work |
 | `domain::wait`, `forge`, `delivery` | Waits on a linked pull request, GitHub identities, which `tj-listener` names in its text by their full URL, and the notices recorded for an exact session, with the text each is given |
 | `domain::item`, `tracker` | Creating a tracker item once across lost replies, restarts and concurrent callers, and provider-scoped item references |
 | `domain::client`, `lane` | The two clients, their model families and efforts, and the lanes that map onto them |
@@ -103,15 +104,15 @@ The crate is `tj-listener`, built into the Python wheel by `setuptools-rust` and
 | `domain::report` | Reports: errors recorded with their session, the `tj` and client versions, the command and its output, numbered by the store |
 | `domain::message` | Messages: text for one session, named by its sender so sending again stores nothing new, pending until the session's driver records a receipt |
 | `domain::review` | A review of a pull request's exact head: its findings and status, what the review applies and what it held, the ports for GitHub, the passes, the checkout and the backlog where findings outside the change are filed, and the use case from `pending` to the result |
-| `sqlite` | The database: its schema baseline, waits, receipts, sessions, item requests, reports and messages |
-| `github`, `azure` | GitHub Issues and closing pull requests through `gh`, a reviewed pull request's reading, comment and status in `github::pull`, with the filing of its findings outside the change in `github::pull::filing`, and Azure Boards through its REST API, with the servers the user approved |
+| `sqlite` | The database: its schema baseline, waits, receipts, sessions and their work, item requests, reports and messages |
+| `github`, `azure` | GitHub Issues and closing pull requests through `gh`, a look's questions about pull requests, branches, commits and issues in `github::pulls`, a reviewed pull request's reading, comment and status in `github::pull`, with the filing of its findings outside the change in `github::pull::filing`, and Azure Boards through its REST API, with the servers the user approved |
 | `history` | Claude's and Codex's saved conversations |
 | `project`, `project::selection`, `project::review` | `.tjentic/tracker.toml`, the `review` settings of `.tjentic/config.toml` at a commit, and the plugins selected by both clients' settings and the personal layer |
 | `marketplace` | The marketplace's manifest, read from a copy of its repository |
 | `revisions` | A plugin revision's tree on disk, and the conventions and task skills read from it |
 | `headless`, `headless::claude` | Claude's headless mode as a review runs it: one confined pass under a deadline, and in `headless::claude` the second pass's brief, its settled decisions and the diff's path |
 | `config` | The user's `config.toml` and its `[lanes]` table |
-| `worktree`, `workspace` | A Git worktree, its filesystem identity and its default branch's files, the review's repository (`worktree::Detached`), and a project's worktrees |
+| `worktree`, `workspace` | A Git worktree, its filesystem identity and its default branch's files, the review's repository (`worktree::Detached`), Git as a look reads checkouts and commits (`worktree::git`), and a project's worktrees |
 | `processes`, `child`, `escape`, `excerpt` | The process table, child processes run to completion or stopped when asked, text made safe for the terminal, and excerpts for error messages |
 
 The domain modules do no I/O. The adapters around them do, and the binary wires both together.

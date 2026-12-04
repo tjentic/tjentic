@@ -23,6 +23,11 @@
 //! Each call is appended to `calls`, followed by an `asked <value>` line for each branch or
 //! commit it asks about, `asked issue <number>` for each issue and `asked default` when it asks
 //! which commit the default branch names, which `default` answers. While `signed-out` exists, every call exits with status 4.
+//!
+//! A call run with any of `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR` or `GH_REPO` set appends
+//! `env <name>` for each, as the real CLI would follow them to another repository, and
+//! `gh repo view` appends `cwd <folder>`, the folder it ran in. While `hang` exists, a call
+//! writes its process ID to `hung` and waits ten minutes, as a call on a stalled network does.
 
 use std::{
     env, fs,
@@ -93,9 +98,20 @@ fn main() {
         .open(directory.join("calls"))
         .unwrap();
     writeln!(calls, "{}", args.first().map_or("", String::as_str)).unwrap();
+    for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GH_REPO"] {
+        if env::var_os(name).is_some() {
+            writeln!(calls, "env {name}").unwrap();
+        }
+    }
+    if directory.join("hang").exists() {
+        fs::write(directory.join("hung"), process::id().to_string()).unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(600));
+    }
     let repo = fs::read_to_string(directory.join("repo")).unwrap();
     let (here, name) = repo.trim().split_once(' ').unwrap();
     if args.first().map(String::as_str) == Some("repo") {
+        let cwd = env::current_dir().unwrap();
+        writeln!(calls, "cwd {}", cwd.display()).unwrap();
         println!(r#"{{"id":"{here}","nameWithOwner":"{name}"}}"#);
         return;
     }
@@ -106,6 +122,7 @@ fn main() {
         let mut words = during.lines();
         let status = Command::new(words.next().unwrap())
             .args(words)
+            .stdout(process::Stdio::null())
             .status()
             .unwrap();
         assert!(status.success(), "the command run during the look failed");

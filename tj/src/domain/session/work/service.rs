@@ -2,6 +2,7 @@ use std::{
     collections::{HashMap, HashSet},
     num::NonZeroU32,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 
@@ -15,8 +16,8 @@ use super::{
     Commit, Declarer, FinishError, Folder, Left, Leftover, Link, Outcome, Presence, Pull, State,
     Stay, Summary, Tool, Visit, Worktree,
     ports::{
-        Basis, Checkout, CheckoutError, Made, Reading, Records, Repository, SaveError, Store,
-        StoreError, WorktreeError, Worktrees,
+        Basis, Checkout, CheckoutError, Occupancy, Reading, RecordedCommit, Records, Repository,
+        SaveError, StaleReading, Store, StoreError, WorktreeError, Worktrees,
     },
 };
 use crate::domain::{
@@ -55,6 +56,10 @@ pub enum LookError {
     /// One session's work couldn't be recorded.
     #[error("cannot record session {0}'s work")]
     Save(Handle, #[source] SaveError),
+    /// Ctrl-C, `SIGTERM` or `SIGHUP` stopped the look. What it had recorded stays, each part
+    /// whole.
+    #[error("the look was stopped")]
+    Interrupted,
 }
 
 /// Why GitHub or the remote couldn't be asked, so that nothing finished.
@@ -85,6 +90,25 @@ pub struct Verdict {
     /// What is left of its work, for work the look checked; `None` for work it doesn't check,
     /// or whose record changed while it looked.
     pub left: Option<Left>,
+    /// Why its work, unfinished with nothing left, didn't finish.
+    pub waiting: Option<Waiting>,
+}
+
+/// Why unfinished work with nothing left didn't finish, and so what would finish it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Waiting {
+    /// Its pull requests all closed, and none merged.
+    Unmerged,
+    /// It has no pull request, and some of its items are open, or closed before a look saw them
+    /// open, which says nothing of whether its work did it.
+    Items {
+        /// Its items GitHub didn't say are closed.
+        open: Vec<Reference>,
+        /// Its items that closed before a look saw them open.
+        unseen: Vec<Reference>,
+    },
+    /// It has no pull request and no item, so only a declaration finishes it.
+    Unlinked,
 }
 
 /// What one look over a repository found.
@@ -105,36 +129,54 @@ pub struct Report {
 }
 
 impl Report {
-    /// The items this look saw open that every session of `sessions` linked to them has
+    /// The items this look saw open that every session of `sessions` holding them has
     /// finished, whichever repository each ran in.
     pub fn left_open(&self, sessions: &[&Session]) -> Vec<Reference> {
         self.seen_open
             .iter()
-            .filter(|item| {
-                sessions
-                    .iter()
-                    .filter(|s| s.links().iter().any(|l| l.item() == *item))
-                    .all(|s| matches!(s.work(), State::Finished { .. }))
-            })
+            .filter(|item| all_finished(item, sessions))
             .cloned()
             .collect()
     }
 }
 
-/// The items of `finished` not recorded closed whose linked sessions of `sessions` have all
-/// finished: what `tj finish` lists when no look could run to ask GitHub.
-pub fn recorded_open(finished: &Session, sessions: &[&Session]) -> Vec<Reference> {
-    finished
-        .links()
+/// The links `session` holds of `sessions`: its own, and those of its subagents' sessions,
+/// which count as its own.
+pub fn held_links<'s>(
+    session: &'s Session,
+    sessions: &[&'s Session],
+) -> impl Iterator<Item = &'s crate::domain::session::Link> {
+    session.links().iter().chain(
+        sessions
+            .iter()
+            .filter(move |s| s.parent() == Some(session.id()))
+            .flat_map(|s| s.links()),
+    )
+}
+
+/// Whether every session of `sessions` holding `item` has finished. A session opened with
+/// `--parent` holds none: its links are its parent's.
+fn all_finished(item: &Reference, sessions: &[&Session]) -> bool {
+    let holders: HashSet<Handle> = sessions
         .iter()
+        .filter(|s| s.links().iter().any(|l| l.item() == item))
+        .map(|s| s.parent().unwrap_or(s.id()))
+        .collect();
+    sessions
+        .iter()
+        .filter(|s| holders.contains(&s.id()))
+        .all(|s| matches!(s.work(), State::Finished { .. }))
+}
+
+/// The items `finished` holds, with its subagents' sessions, not recorded closed, whose
+/// sessions of `sessions` have all finished: what `tj finish` lists for items GitHub wasn't
+/// asked about.
+pub fn recorded_open(finished: &Session, sessions: &[&Session]) -> Vec<Reference> {
+    held_links(finished, sessions)
         .filter(|link| link.seen_open() != Some(false))
         .map(crate::domain::session::Link::item)
-        .filter(|item| {
-            sessions
-                .iter()
-                .filter(|s| s.links().iter().any(|l| l.item() == *item))
-                .all(|s| matches!(s.work(), State::Finished { .. }))
-        })
+        .unique()
+        .filter(|item| all_finished(item, sessions))
         .cloned()
         .collect()
 }
@@ -177,6 +219,10 @@ pub enum SnapshotError {
     /// What the snapshot read couldn't be recorded.
     #[error("cannot record what the snapshot read")]
     Reading(#[source] SaveError),
+    /// What the snapshot was read from changed before it could be recorded. The next snapshot
+    /// or look reads the checkout again.
+    #[error("cannot record what the snapshot read")]
+    Stale(#[source] StaleReading),
 }
 
 /// How many times a declaration is written again when a look recorded the session meanwhile.
@@ -254,6 +300,17 @@ pub fn opening(
         return Ok(None);
     };
     let mut records = store.records().map_err(SnapshotError::Records)?;
+    // The store checks the reading before it records the launch, so against what is recorded
+    // now.
+    let basis = Occupancy::of(
+        &checkout.root,
+        records
+            .worktrees
+            .iter()
+            .find(|w| *w.folder() == checkout.folder)
+            .and_then(Worktree::seen_at),
+        &records.launches,
+    );
     let mut opened = launch.clone();
     if let Some(handle) = session {
         if opened.bind(handle, branch).is_err() {
@@ -264,7 +321,7 @@ pub fn opening(
         }
     }
     records.launches.push(opened);
-    let (reading, read) = Reader::new(git, processes)
+    let (mut reading, inspection) = Reader::new(git, processes)
         .prepare(
             &records,
             &records.first_launches(),
@@ -273,9 +330,10 @@ pub fn opening(
             now,
         )
         .map_err(SnapshotError::Changes)?;
+    reading.basis = basis;
     Ok(Some(Opening {
         reading,
-        unrecorded: read.unrecorded,
+        unrecorded: inspection.unrecorded,
     }))
 }
 
@@ -301,11 +359,14 @@ pub fn snapshot(
     };
     let records = store.records().map_err(SnapshotError::Records)?;
     let reader = Reader::new(git, processes);
-    let read = reader
+    match reader
         .read(store, &records, &records.first_launches(), checkout, now)
         .map_err(SnapshotError::Reading)?
-        .map_err(SnapshotError::Changes)?;
-    Ok(read.unrecorded)
+    {
+        Ok(inspection) => Ok(inspection.unrecorded),
+        Err(Unread::Git(_, error)) => Err(SnapshotError::Changes(error)),
+        Err(_) => Err(SnapshotError::Stale(StaleReading)),
+    }
 }
 
 /// The adapters one look uses.
@@ -316,6 +377,9 @@ pub struct Look<'a, G, F, P> {
     pub forge: &'a F,
     /// The process table.
     pub processes: &'a P,
+    /// Set by Ctrl-C, `SIGTERM` or `SIGHUP`: the look stops before it records anything more,
+    /// and the adapters kill what they run.
+    pub stop: &'a AtomicBool,
 }
 
 /// Reads checkouts and records what is new in each.
@@ -341,7 +405,7 @@ struct Present {
 }
 
 /// One checkout, of any repository, as this look read it.
-struct Read {
+struct Inspection {
     checkout: Checkout,
     visits: Vec<Visit>,
     /// The unrecorded sessions launches there were credited to.
@@ -350,10 +414,29 @@ struct Read {
     starter: Option<Handle>,
 }
 
-/// A checkout Git couldn't read.
+/// Why a look has no reading of a checkout, so what was done there is unknown.
+#[derive(Debug, Error)]
+enum Unread {
+    /// Git couldn't read it.
+    #[error("Git couldn't read {}", .0.display())]
+    Git(PathBuf, #[source] CheckoutError),
+    /// It is gone, and TJ never read it, or a launch stayed after TJ last did.
+    #[error("{} is gone", .0.display())]
+    Gone(PathBuf),
+    /// The worktree TJ read there was removed, another was made at its path, and a launch
+    /// stayed in the old one after TJ last read it.
+    #[error("the worktree TJ read at {} was removed and another made there", .0.display())]
+    Replaced(PathBuf),
+    /// Launches came or left, or another reading was recorded, while Git read it. The next
+    /// look reads it again.
+    #[error("launches came to or left {} while the look read it", .0.display())]
+    Changed(PathBuf),
+}
+
+/// A checkout the look has no reading of.
 struct Unreadable {
     path: PathBuf,
-    error: CheckoutError,
+    why: Unread,
     /// The sessions it leaves unknown, or `None` for every session that was there.
     sessions: Option<HashSet<Handle>>,
 }
@@ -370,7 +453,7 @@ struct Online {
 /// What one look found, for settling each session.
 struct Facts<'f> {
     repository: &'f Repository,
-    reads: &'f [Read],
+    reads: &'f [Inspection],
     unreadable: &'f [Unreadable],
     asked: Result<&'f Online, &'f Offline>,
     launches: &'f [Launch],
@@ -435,7 +518,7 @@ impl Launch {
     /// Whether it was in `checkout`: at its path, and since Git made its folder, so a worktree
     /// made again at the same path has none of the old one's launches.
     fn was_in(&self, checkout: &Checkout) -> bool {
-        !self.never_started()
+        self.did_start()
             && self.placement().worktree.as_deref() == Some(checkout.root.as_path())
             && checkout.folder.holds(self.created_at())
     }
@@ -515,7 +598,7 @@ impl Present {
     }
 }
 
-impl Read {
+impl Inspection {
     /// Whether this checkout is in `repository`.
     fn is_in(&self, repository: &Repository) -> bool {
         self.checkout.folder.common_dir() == repository.common_dir
@@ -542,7 +625,7 @@ impl Records {
     /// When each session's first launch began. One that never started its client is none.
     fn first_launches(&self) -> HashMap<Handle, DateTime<Utc>> {
         let mut first: HashMap<Handle, DateTime<Utc>> = HashMap::new();
-        for launch in self.launches.iter().filter(|l| !l.never_started()) {
+        for launch in self.launches.iter().filter(|l| l.did_start()) {
             if let Some(session) = launch.session() {
                 first
                     .entry(session)
@@ -565,87 +648,144 @@ impl<'a, G: Worktrees, P: Processes> Reader<'a, G, P> {
         }
     }
 
-    /// Read every checkout a launch was in, in any repository, and record what is new in each,
-    /// each by its own deadline. Returns those read and those Git couldn't read. A checkout
-    /// that is gone and that TJ never read is one Git couldn't read: what it held is unknown.
+    /// Read every checkout a launch that started its client was in, in any repository, and
+    /// record what is new in each, each by its own deadline. Returns those read and those the
+    /// look has no reading of: Git couldn't read it, it changed meanwhile, or the worktree TJ
+    /// read at its path is gone, removed or made again, so what launches that stayed in it
+    /// after TJ last read it did there is unknown. Stops once `stop` is set.
     fn read_all(
         &self,
         store: &mut impl Store,
         records: &Records,
+        stop: &AtomicBool,
         now: DateTime<Utc>,
-    ) -> Result<(Vec<Read>, Vec<Unreadable>), SaveError> {
+    ) -> Result<(Vec<Inspection>, Vec<Unreadable>), LookError> {
         let paths: Vec<&Path> = records
             .launches
             .iter()
+            .filter(|l| l.did_start())
             .filter_map(|l| l.placement().worktree.as_deref())
             .sorted()
             .dedup()
             .collect();
         let first = records.first_launches();
-        let (mut reads, mut unreadable) = (Vec::new(), Vec::new());
+        let (mut inspections, mut unreadable) = (Vec::new(), Vec::new());
         for path in paths {
-            let read = match self.git.checkout(path, READING_TIME) {
-                Ok(Some(checkout)) => self.read(store, records, &first, checkout, now)?,
+            if stop.load(Ordering::SeqCst) {
+                return Err(LookError::Interrupted);
+            }
+            let checkout = match self.git.checkout(path, READING_TIME) {
+                Ok(Some(checkout)) => checkout,
                 Ok(None) => {
-                    let sessions = self.stayed_on(records, path);
-                    if sessions.as_ref().is_some_and(HashSet::is_empty) {
-                        continue;
+                    let sessions = self.stayed_on(records, path, None);
+                    if sessions.as_ref().is_none_or(|s| !s.is_empty()) {
+                        unreadable.push(Unreadable {
+                            path: path.to_path_buf(),
+                            why: Unread::Gone(path.to_path_buf()),
+                            sessions,
+                        });
                     }
+                    continue;
+                }
+                Err(error) => {
                     unreadable.push(Unreadable {
                         path: path.to_path_buf(),
-                        error: CheckoutError::Gone(path.to_path_buf()),
-                        sessions,
+                        why: Unread::Git(path.to_path_buf(), error),
+                        sessions: None,
                     });
                     continue;
                 }
-                Err(error) => Err(error),
             };
-            match read {
-                Ok(read) => reads.push(read),
-                Err(error) => unreadable.push(Unreadable {
+            if let Some(sessions) = self
+                .stayed_on(records, path, Some(&checkout.folder))
+                .filter(|s| !s.is_empty())
+            {
+                unreadable.push(Unreadable {
                     path: path.to_path_buf(),
-                    error,
+                    why: Unread::Replaced(path.to_path_buf()),
+                    sessions: Some(sessions),
+                });
+            }
+            match self
+                .read(store, records, &first, checkout, now)
+                .map_err(LookError::Reading)?
+            {
+                Ok(inspection) => inspections.push(inspection),
+                Err(why) => unreadable.push(Unreadable {
+                    path: path.to_path_buf(),
+                    why,
                     sessions: None,
                 }),
             }
         }
-        Ok((reads, unreadable))
+        Ok((inspections, unreadable))
     }
 
-    /// The sessions whose launches stayed in the checkout at `path`, now gone, after TJ last
-    /// read it, so what they did there since is unknown; `None`, every session that was there,
-    /// when TJ never read it.
-    fn stayed_on(&self, records: &Records, path: &Path) -> Option<HashSet<Handle>> {
-        let last = records
+    /// The sessions whose launches stayed in a worktree TJ read at `path` after it last read
+    /// it, when that worktree is no longer there, so what they did there since is unknown.
+    /// `there` is the Git folder at `path` now, or `None` when nothing is. A launch was in the
+    /// worktree whose folder was the last made before it began; where the file system records
+    /// no creation time, one that began after TJ last read a worktree is the next one's.
+    /// `None`, every session that was there, when nothing is there and TJ never read it.
+    fn stayed_on(
+        &self,
+        records: &Records,
+        path: &Path,
+        there: Option<&Folder>,
+    ) -> Option<HashSet<Handle>> {
+        let trees: Vec<(&Worktree, DateTime<Utc>)> = records
             .worktrees
             .iter()
             .filter(|tree| tree.path() == path)
             .filter_map(|tree| Some((tree, tree.seen_at()?)))
-            .max_by_key(|(_, at)| *at)?;
-        let (tree, seen_at) = last;
-        Some(
-            records
-                .launches
+            .sorted_by_key(|(_, at)| *at)
+            .collect();
+        if trees.is_empty() && there.is_none() {
+            return None;
+        }
+        let mut sessions = HashSet::new();
+        for (n, (tree, seen_at)) in trees.iter().enumerate() {
+            if Some(tree.folder()) == there {
+                continue;
+            }
+            let later: Vec<&Folder> = trees[n + 1..]
                 .iter()
-                .filter(|launch| {
-                    !launch.never_started()
-                        && launch.placement().worktree.as_deref() == Some(path)
-                        && tree.folder().holds(launch.created_at())
+                .map(|(later, _)| later.folder())
+                .chain(there)
+                .filter(|folder| *folder != tree.folder())
+                .collect();
+            let in_later = |launch: &Launch| {
+                later.iter().any(|folder| match folder.created_at() {
+                    Some(made) => launch.created_at() >= made,
+                    None => launch.created_at() > *seen_at,
                 })
-                .filter(
-                    |launch| match launch.stay(&records.launches, self.processes, self.boot) {
-                        Stay::Until(left) => left > seen_at,
-                        Stay::Still | Stay::Lost => true,
-                    },
-                )
-                .filter_map(Launch::credited)
-                .collect(),
-        )
+            };
+            sessions.extend(
+                records
+                    .launches
+                    .iter()
+                    .filter(|launch| {
+                        launch.did_start()
+                            && launch.placement().worktree.as_deref() == Some(path)
+                            && tree.folder().holds(launch.created_at())
+                            && !in_later(launch)
+                    })
+                    .filter(|launch| {
+                        match launch.stay(&records.launches, self.processes, self.boot) {
+                            Stay::Until(left) => left > *seen_at,
+                            Stay::Still | Stay::Lost => true,
+                        }
+                    })
+                    .filter_map(Launch::credited),
+            );
+        }
+        Some(sessions)
     }
 
     /// Read one checkout and record what is new in it: the commits and branches its `HEAD` log
     /// shows since the last reading, its starter, and its changes, dated to the session alone
-    /// there since the last reading. Returns why Git couldn't read its changes.
+    /// there since the last reading. Returns why there is no reading of it: Git couldn't read
+    /// its changes, or what it was read from changed before it could be recorded.
     fn read(
         &self,
         store: &mut impl Store,
@@ -653,13 +793,16 @@ impl<'a, G: Worktrees, P: Processes> Reader<'a, G, P> {
         first: &HashMap<Handle, DateTime<Utc>>,
         checkout: Checkout,
         now: DateTime<Utc>,
-    ) -> Result<Result<Read, CheckoutError>, SaveError> {
-        let (reading, read) = match self.prepare(records, first, None, checkout, now) {
+    ) -> Result<Result<Inspection, Unread>, SaveError> {
+        let path = checkout.root.clone();
+        let (reading, inspection) = match self.prepare(records, first, None, checkout, now) {
             Ok(prepared) => prepared,
-            Err(error) => return Ok(Err(error)),
+            Err(error) => return Ok(Err(Unread::Git(path, error))),
         };
-        store.record(&reading, now)?;
-        Ok(Ok(read))
+        if !store.record(&reading, now)? {
+            return Ok(Err(Unread::Changed(path)));
+        }
+        Ok(Ok(inspection))
     }
 
     /// What reading `checkout` finds new, to record, and how this look read it. The launch
@@ -671,7 +814,7 @@ impl<'a, G: Worktrees, P: Processes> Reader<'a, G, P> {
         opening: Option<TypedUuid<Launch>>,
         checkout: Checkout,
         now: DateTime<Utc>,
-    ) -> Result<(Reading, Read), CheckoutError> {
+    ) -> Result<(Reading, Inspection), CheckoutError> {
         let changes = self.git.changes(&checkout)?;
         let present = checkout.present(records, first, opening, self.processes, self.boot);
         let mut worktree = records
@@ -680,6 +823,7 @@ impl<'a, G: Worktrees, P: Processes> Reader<'a, G, P> {
             .find(|w| *w.folder() == checkout.folder)
             .cloned()
             .unwrap_or_else(|| Worktree::found(checkout.root.clone(), checkout.folder.clone()));
+        let basis = Occupancy::of(&checkout.root, worktree.seen_at(), &records.launches);
         let unread = worktree.unread(&checkout.moves).to_vec();
         worktree.start(&present.visits, |visit| {
             visit
@@ -691,18 +835,19 @@ impl<'a, G: Worktrees, P: Processes> Reader<'a, G, P> {
             branches: worktree.branches(&unread, &present.visits),
             changes,
             alone: present.alone(worktree.seen_at(), now),
+            basis,
             worktree: {
                 worktree.read(checkout.branch.clone(), checkout.head.clone(), &unread, now);
                 worktree
             },
         };
-        let read = Read {
+        let inspection = Inspection {
             starter: reading.worktree.starter(),
             checkout,
             visits: present.visits,
             unrecorded: present.unrecorded,
         };
-        Ok((reading, read))
+        Ok((reading, inspection))
     }
 }
 
@@ -749,9 +894,7 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
     ) -> Result<Report, LookError> {
         let records = store.records().map_err(LookError::Records)?;
         let reader = Reader::new(self.git, self.processes);
-        let (reads, unreadable) = reader
-            .read_all(store, &records, now)
-            .map_err(LookError::Reading)?;
+        let (reads, unreadable) = reader.read_all(store, &records, self.stop, now)?;
         // Its checkouts: those read in it, those recorded in it, removed or not, and those Git
         // lists for it, which it may not be able to read.
         let listed = self.git.checkouts(repository).unwrap_or_default();
@@ -772,10 +915,11 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
             .launches
             .iter()
             .filter(|l| {
-                l.placement()
-                    .worktree
-                    .as_deref()
-                    .is_some_and(|w| here.contains(w))
+                l.did_start()
+                    && l.placement()
+                        .worktree
+                        .as_deref()
+                        .is_some_and(|w| here.contains(w))
             })
             .filter_map(Launch::credited)
             .collect();
@@ -783,11 +927,16 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
             .sessions
             .into_iter()
             .partition(|s| in_repository.contains(&s.id()));
+        // The sessions of its sessions' subagents, whose items count as their parents'.
+        let (subagents, others): (Vec<Session>, Vec<Session>) = others
+            .into_iter()
+            .partition(|s| s.parent().is_some_and(|p| in_repository.contains(&p)));
         let checks: Vec<Check> = sessions
             .iter()
             .map(|s| s.check(&records.launches, self.processes, reader.boot))
             .collect();
-        let asked = self.ask(store, repository, &sessions, &checks, &reads)?;
+        let asked = self.ask(store, repository, &sessions, &checks, &subagents, &reads)?;
+        self.go_on()?;
         let facts = Facts {
             repository,
             reads: &reads,
@@ -798,10 +947,11 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
         };
         let mut verdicts = Vec::new();
         for (mut session, check) in sessions.into_iter().zip(checks) {
+            self.go_on()?;
             let id = session.id();
             let running = session.runs(&records.launches, self.processes);
             let read = Basis::of(&session, &records.launches);
-            let mut left = if check == Check::Nothing {
+            let (mut left, mut waiting) = if check == Check::Nothing {
                 // Its items' states, so later looks ask only about those not known closed.
                 match facts.asked {
                     Ok(online) if online.observe(&mut session) => {}
@@ -809,11 +959,12 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
                         verdicts.push(Verdict {
                             session,
                             left: None,
+                            waiting: None,
                         });
                         continue;
                     }
                 }
-                None
+                (None, None)
             } else {
                 self.settle(store, &facts, &mut session, check, now)?
             };
@@ -826,13 +977,36 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
                 if let Some(current) = store.session(id).map_err(|e| LookError::Session(id, e))? {
                     session = current;
                 }
-                left = None;
+                (left, waiting) = (None, None);
             }
-            verdicts.push(Verdict { session, left });
+            verdicts.push(Verdict {
+                session,
+                left,
+                waiting,
+            });
+        }
+        // Its subagents' sessions: their items' states, so later looks ask only about those not
+        // known closed, and `finish` lists those recorded open when GitHub can't be asked.
+        let mut helpers = Vec::new();
+        for mut subagent in subagents {
+            self.go_on()?;
+            let id = subagent.id();
+            let read = Basis::of(&subagent, &records.launches);
+            let running = subagent.runs(&records.launches, self.processes);
+            if let Ok(online) = &asked
+                && online.observe(&mut subagent)
+                && !store
+                    .save_work(&mut subagent, &read, running, now)
+                    .map_err(|e| LookError::Save(id, e))?
+                && let Some(current) = store.session(id).map_err(|e| LookError::Session(id, e))?
+            {
+                subagent = current;
+            }
+            helpers.push(subagent);
         }
         let mut report = match asked {
             Ok(online) => Report {
-                seen_open: online.seen_open(verdicts.iter().map(|v| &v.session)),
+                seen_open: online.seen_open(verdicts.iter().map(|v| &v.session).chain(&helpers)),
                 repository: Some(online.hosted),
                 offline: None,
                 sessions: Vec::new(),
@@ -848,7 +1022,12 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
                 seen_open: Vec::new(),
             },
         };
-        let everyone: Vec<&Session> = verdicts.iter().map(|v| &v.session).chain(&others).collect();
+        let everyone: Vec<&Session> = verdicts
+            .iter()
+            .map(|v| &v.session)
+            .chain(&helpers)
+            .chain(&others)
+            .collect();
         report.open_items = report.left_open(&everyone);
         report.sessions = verdicts;
         report.unrecorded = reads
@@ -859,19 +1038,29 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
         Ok(report)
     }
 
+    /// Whether the look may go on: not once Ctrl-C, `SIGTERM` or `SIGHUP` stopped it.
+    fn go_on(&self) -> Result<(), LookError> {
+        if self.stop.load(Ordering::SeqCst) {
+            return Err(LookError::Interrupted);
+        }
+        Ok(())
+    }
+
     /// Ask GitHub everything this look needs, after fetching the remote, about the sessions
     /// whose check needs it: never about finished work that isn't checked again, nor about a
     /// commit recorded merged. It also asks about every item of the repository's sessions not
     /// known closed, whatever their work, so an open item whose sessions have all finished is
-    /// still listed. Returns why it couldn't. A commit Git can't read is left out, and its
-    /// session's leftovers say so: one bad object never stops the look.
+    /// still listed, and about those of their subagents' sessions, which count as theirs.
+    /// Returns why it couldn't. A commit Git can't read is left out, and its session's
+    /// leftovers say so: one bad object never stops the look.
     fn ask(
         &self,
         store: &mut impl Store,
         repository: &Repository,
         sessions: &[Session],
         checks: &[Check],
-        reads: &[Read],
+        subagents: &[Session],
+        reads: &[Inspection],
     ) -> Result<Result<Online, Offline>, LookError> {
         let hosted = match self.forge.identify(&repository.root) {
             Ok(hosted) => hosted,
@@ -903,6 +1092,13 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
                     .filter_map(|link| link.item().github_issue(&hosted.name)),
             );
         }
+        question.issues.extend(
+            subagents
+                .iter()
+                .flat_map(Session::links)
+                .filter(|link| link.seen_open() != Some(false))
+                .filter_map(|link| link.item().github_issue(&hosted.name)),
+        );
         for (session, check) in sessions.iter().zip(checks).filter(|(_, c)| c.asks()) {
             let id = session.id();
             let after = |at: DateTime<Utc>| check.since().is_none_or(|since| at > since);
@@ -1007,7 +1203,8 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
     }
 
     /// Link, track, finish or reopen one session from what this look found, as `check` says.
-    /// Returns what is left of its work, if it checks any.
+    /// Returns what is left of its work, if it checks any, and why it didn't finish with
+    /// nothing left.
     fn settle(
         &self,
         store: &mut impl Store,
@@ -1015,9 +1212,9 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
         session: &mut Session,
         check: Check,
         now: DateTime<Utc>,
-    ) -> Result<Option<Left>, LookError> {
+    ) -> Result<(Option<Left>, Option<Waiting>), LookError> {
         let id = session.id();
-        let (made, elsewhere): (Vec<Made>, Vec<Made>) = store
+        let (made, elsewhere): (Vec<RecordedCommit>, Vec<RecordedCommit>) = store
             .commits(id)
             .map_err(|e| LookError::Session(id, e))?
             .into_iter()
@@ -1036,22 +1233,19 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
             session.track();
         }
         if *session.work() == State::Untracked {
-            return Ok(None);
+            return Ok((None, None));
         }
         let since = check.since();
         let mut left = Left::default();
         for unreadable in facts.unreadable.iter().filter(|u| match &u.sessions {
             Some(sessions) => sessions.contains(&session.id()),
             None => facts.launches.iter().any(|l| {
-                l.serves(session.id())
+                l.did_start()
+                    && l.serves(session.id())
                     && l.placement().worktree.as_deref() == Some(u.path.as_path())
             }),
         }) {
-            left.unknown(format!(
-                "Git couldn't read {}: {}",
-                unreadable.path.display(),
-                unreadable.error.to_string_full()
-            ));
+            left.unknown(unreadable.why.to_string_full());
         }
         facts
             .changes_left(store, id, since, &mut left)
@@ -1075,10 +1269,13 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
                     .reopen_work()
                     .expect("only finished work is read again");
             }
-        } else if let Ok(online) = facts.asked {
-            online.decide(session, &left, now);
+            return Ok((Some(left), None));
         }
-        Ok(Some(left))
+        let waiting = match facts.asked {
+            Ok(online) => online.decide(session, &left, now),
+            Err(_) => None,
+        };
+        Ok((Some(left), waiting))
     }
 
     /// Link the pull requests `watch_pull_request` recorded, and those four sources
@@ -1090,7 +1287,7 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
         store: &mut impl Store,
         repository: &Repository,
         session: &mut Session,
-        made: &[Made],
+        made: &[RecordedCommit],
         online: &Online,
         now: DateTime<Utc>,
     ) -> Result<(), LookError> {
@@ -1177,7 +1374,12 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
     /// which that repository's own look decides. With `since`, only those made after it. A
     /// commit Git no longer has is reached by nothing; a repository gone, or one Git can't
     /// read, leaves its commits unknown.
-    fn left_elsewhere(&self, made: &[Made], since: Option<DateTime<Utc>>, left: &mut Left) {
+    fn left_elsewhere(
+        &self,
+        made: &[RecordedCommit],
+        since: Option<DateTime<Utc>>,
+        left: &mut Left,
+    ) {
         let mut repositories: HashMap<&Path, Result<Option<Repository>, WorktreeError>> =
             HashMap::new();
         for m in made.iter().filter(|m| m.found_after(since)) {
@@ -1239,7 +1441,7 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
         store: &mut impl Store,
         facts: &Facts<'_>,
         session: &Session,
-        made: &[Made],
+        made: &[RecordedCommit],
         online: &Online,
         since: Option<DateTime<Utc>>,
         left: &mut Left,
@@ -1335,7 +1537,7 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
     fn commits_left(
         &self,
         repository: &Repository,
-        made: &[Made],
+        made: &[RecordedCommit],
         online: &Online,
         since: Option<DateTime<Utc>>,
         left: &mut Left,
@@ -1511,12 +1713,12 @@ impl Online {
 
     /// Finish `session`'s work if an outcome holds: its pull requests all merged or closed, at
     /// least one merged, or with none, each of its items closed after its link; either with
-    /// nothing left.
-    fn decide(&self, session: &mut Session, left: &Left, now: DateTime<Utc>) {
+    /// nothing left. Returns why unfinished work with nothing left didn't finish.
+    fn decide(&self, session: &mut Session, left: &Left, now: DateTime<Utc>) -> Option<Waiting> {
         let states = self.states(session);
         self.observe(session);
         if *session.work() != State::Unfinished || !left.is_nothing() {
-            return;
+            return None;
         }
         let outcome = if session.pulls().is_empty() {
             let all_closed = !states.is_empty()
@@ -1558,10 +1760,32 @@ impl Online {
                     })
             })
         };
-        if let Some(outcome) = outcome {
-            session
-                .finish(outcome, left, now)
-                .expect("unfinished work with nothing left finishes");
+        let Some(outcome) = outcome else {
+            return Some(Self::waiting(session, &states));
+        };
+        session
+            .finish(outcome, left, now)
+            .expect("unfinished work with nothing left finishes");
+        None
+    }
+
+    /// Why `session`, unfinished with nothing left, has no outcome, from its items' `states`.
+    fn waiting(session: &Session, states: &[(Reference, Option<bool>)]) -> Waiting {
+        if !session.pulls().is_empty() {
+            // Nothing left means none is open and every one is this repository's.
+            return Waiting::Unmerged;
         }
+        if states.is_empty() {
+            return Waiting::Unlinked;
+        }
+        let (mut open, mut unseen) = (Vec::new(), Vec::new());
+        for (link, (item, state)) in session.links().iter().zip(states) {
+            match state {
+                Some(false) if link.was_open() != Some(true) => unseen.push(item.clone()),
+                Some(false) => {}
+                Some(true) | None => open.push(item.clone()),
+            }
+        }
+        Waiting::Items { open, unseen }
     }
 }

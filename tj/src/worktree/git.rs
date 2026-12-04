@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     str,
-    sync::atomic::AtomicBool,
+    sync::{Arc, atomic::AtomicBool},
     thread,
     time::{Duration, Instant},
 };
@@ -40,9 +40,27 @@ const IN_PROGRESS: [(&str, &str); 6] = [
     ("BISECT_LOG", "a bisect"),
 ];
 
-/// The `git` command on `PATH`.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Git;
+/// The `git` command on `PATH`. Each command that may wait on a network, a stalled file system
+/// or a large checkout is killed with what it started once its stop flag is set.
+#[derive(Debug, Clone, Default)]
+pub struct Git {
+    stop: Arc<AtomicBool>,
+}
+
+impl Git {
+    /// Git whose commands are killed once `stop` is set, as by Ctrl-C.
+    pub fn stopped_by(stop: Arc<AtomicBool>) -> Self {
+        Self { stop }
+    }
+}
+
+/// When a command reading a checkout must stop: at its reading's deadline, or once `stop` is
+/// set.
+#[derive(Clone, Copy)]
+struct Until<'s> {
+    deadline: Instant,
+    stop: &'s AtomicBool,
+}
 
 impl From<GitError> for WorktreeError {
     fn from(error: GitError) -> Self {
@@ -90,21 +108,21 @@ impl Path {
         command
     }
 
-    /// Run `git` with `arguments` in this folder, stopped with what it started at `deadline`.
-    fn git_by(&self, arguments: &[&str], deadline: Instant) -> Result<Answer, CheckoutError> {
+    /// Run `git` with `arguments` in this folder, stopped with what it started as `until` says.
+    fn git_by(&self, arguments: &[&str], until: Until<'_>) -> Result<Answer, CheckoutError> {
         let mut command = self.git_command();
         command.args(arguments);
-        self.run_by(command, arguments.join(" "), None, deadline)
+        self.run_by(command, arguments.join(" "), None, until)
     }
 
     /// Run `command`, Git in this folder, as `label` says, writing `input` to it, stopped with
-    /// what it started at `deadline`.
+    /// what it started as `until` says.
     fn run_by(
         &self,
         command: Command,
         label: String,
         input: Option<Vec<u8>>,
-        deadline: Instant,
+        until: Until<'_>,
     ) -> Result<Answer, CheckoutError> {
         let mut command = Answer::prepare(command, &[]);
         command
@@ -123,8 +141,8 @@ impl Path {
         });
         let output = child
             .output_until(
-                deadline.saturating_duration_since(Instant::now()),
-                &AtomicBool::new(false),
+                until.deadline.saturating_duration_since(Instant::now()),
+                until.stop,
             )
             .map_err(GitError::Execute)?
             .ok_or_else(|| CheckoutError::Late(self.to_path_buf()))?;
@@ -142,7 +160,7 @@ impl Path {
     /// The object names of the contents of `files`, relative to this checkout, as they are now,
     /// in their order, by one Git process. Each path goes to it C-quoted, which Git unquotes to
     /// exactly that path, whatever quotes, carriage returns or line breaks it holds.
-    fn hash_all(&self, files: &[&Path], deadline: Instant) -> Result<Vec<String>, CheckoutError> {
+    fn hash_all(&self, files: &[&Path], until: Until<'_>) -> Result<Vec<String>, CheckoutError> {
         if files.is_empty() {
             return Ok(Vec::new());
         }
@@ -155,7 +173,7 @@ impl Path {
         command.args(["hash-object", "--no-filters", "--stdin-paths"]);
         let label = "hash-object --no-filters --stdin-paths".to_owned();
         let printed = self
-            .run_by(command, label, Some(input), deadline)?
+            .run_by(command, label, Some(input), until)?
             .printed()?
             .text()?;
         let hashed: Vec<String> = printed.lines().map(str::to_owned).collect();
@@ -179,10 +197,10 @@ impl Path {
     }
 
     /// The branch checked out in this checkout, by its name under `refs/heads/`, or `None` when
-    /// its `HEAD` is detached, by `deadline`.
-    fn branch_by(&self, deadline: Instant) -> Result<Option<String>, CheckoutError> {
+    /// its `HEAD` is detached, within `until`.
+    fn branch_by(&self, until: Until<'_>) -> Result<Option<String>, CheckoutError> {
         let Some(printed) = self
-            .git_by(&["symbolic-ref", "--quiet", "HEAD"], deadline)?
+            .git_by(&["symbolic-ref", "--quiet", "HEAD"], until)?
             .found()?
         else {
             return Ok(None);
@@ -200,7 +218,7 @@ impl Path {
     fn head_log(
         &self,
         branch: Option<String>,
-        deadline: Instant,
+        until: Until<'_>,
     ) -> Result<Vec<HeadMove>, CheckoutError> {
         let printed = self
             .git_by(
@@ -214,7 +232,7 @@ impl Path {
                     "HEAD",
                     "--",
                 ],
-                deadline,
+                until,
             )?
             .printed()?;
         let mut moves = Vec::new();
@@ -431,10 +449,8 @@ impl Git {
 
     /// The changes a hidden index flag keeps from `git status`: entries marked skip-worktree or
     /// assume-unchanged whose file is present.
-    fn hidden(root: &Path, deadline: Instant) -> Result<Vec<Listed>, CheckoutError> {
-        let printed = root
-            .git_by(&["ls-files", "-v", "-z"], deadline)?
-            .printed()?;
+    fn hidden(root: &Path, until: Until<'_>) -> Result<Vec<Listed>, CheckoutError> {
+        let printed = root.git_by(&["ls-files", "-v", "-z"], until)?.printed()?;
         Ok(printed
             .split(|&b| b == 0)
             .filter_map(|entry| {
@@ -488,7 +504,10 @@ impl Worktrees for Git {
     }
 
     fn checkout(&self, path: &Path, time: Duration) -> Result<Option<Checkout>, CheckoutError> {
-        let deadline = Instant::now() + time;
+        let until = Until {
+            deadline: Instant::now() + time,
+            stop: &self.stop,
+        };
         if !path.is_dir() {
             return Ok(None);
         }
@@ -500,7 +519,7 @@ impl Worktrees for Git {
                 "--show-toplevel",
                 "--absolute-git-dir",
             ],
-            deadline,
+            until,
         )?;
         // Git says "not a repository" for a broken `.git` file too, so the folders decide.
         if !answer.output.status.success() && !path.ancestors().any(|f| f.join(".git").exists()) {
@@ -533,17 +552,17 @@ impl Worktrees for Git {
             #[cfg(not(unix))]
             Err(error) => return Err(CheckoutError::File(git_dir.clone(), error)),
         };
-        let branch = path.branch_by(deadline)?;
+        let branch = path.branch_by(until)?;
         let head = path
             .git_by(
                 &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
-                deadline,
+                until,
             )?
             .found()?
             .map(|line| String::from_utf8_lossy(&line).oid())
             .transpose()?;
         let moves = if head.is_some() {
-            path.head_log(branch.clone(), deadline)?
+            path.head_log(branch.clone(), until)?
         } else {
             Vec::new()
         };
@@ -553,7 +572,7 @@ impl Worktrees for Git {
             branch,
             head,
             moves,
-            deadline,
+            deadline: until.deadline,
         }))
     }
 
@@ -571,7 +590,11 @@ impl Worktrees for Git {
     }
 
     fn changes(&self, read: &Checkout) -> Result<Vec<Change>, CheckoutError> {
-        let (checkout, deadline) = (read.root.as_path(), read.deadline);
+        let checkout = read.root.as_path();
+        let until = Until {
+            deadline: read.deadline,
+            stop: &self.stop,
+        };
         let printed = checkout
             .git_by(
                 &[
@@ -581,11 +604,11 @@ impl Worktrees for Git {
                     "--untracked-files=all",
                     "--ignore-submodules=none",
                 ],
-                deadline,
+                until,
             )?
             .printed()?;
         let mut paths = printed.status_paths();
-        paths.extend(Self::hidden(checkout, deadline)?);
+        paths.extend(Self::hidden(checkout, until)?);
         paths.sort_by(|a, b| a.path.cmp(&b.path));
         paths.dedup_by(|a, b| a.path == b.path);
         let files: Vec<&Path> = paths
@@ -596,7 +619,7 @@ impl Worktrees for Git {
         let mut hashed: HashMap<&Path, String> = files
             .iter()
             .copied()
-            .zip(checkout.hash_all(&files, deadline)?)
+            .zip(checkout.hash_all(&files, until)?)
             .collect();
         let mut changes = Vec::with_capacity(paths.len());
         for listed in &paths {
@@ -649,13 +672,7 @@ impl Worktrees for Git {
             .arg("-C")
             .arg(&repository.root)
             .env("GIT_TERMINAL_PROMPT", "0");
-        Answer::ask_until(
-            command,
-            &arguments,
-            NETWORK_TIMEOUT,
-            &AtomicBool::new(false),
-        )?
-        .printed()?;
+        Answer::ask_until(command, &arguments, NETWORK_TIMEOUT, &self.stop)?.printed()?;
         Ok(())
     }
 
@@ -783,7 +800,7 @@ mod tests {
     fn a_reading_past_its_deadline_is_stopped_as_late() {
         let here = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         assert!(matches!(
-            Git.checkout(here, Duration::ZERO),
+            Git::default().checkout(here, Duration::ZERO),
             Err(CheckoutError::Late(_))
         ));
     }

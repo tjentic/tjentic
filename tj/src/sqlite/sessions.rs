@@ -28,7 +28,7 @@ use crate::domain::{
         Wrapper,
         ending::Ending,
         ports::Processes,
-        work::ports::{Reading, SaveError},
+        work::ports::{Reading, SaveError, StaleReading},
     },
     tracker::Reference,
 };
@@ -507,6 +507,15 @@ impl Store {
                         launch: existing,
                         session: bound,
                     });
+                }
+                // The snapshot counts the launches there as recorded before this one, so it is
+                // checked before this launch is.
+                if let Some(reading) = opening
+                    && !tables.current(reading).map_err(OpenError::Snapshot)?
+                {
+                    return Err(OpenError::Snapshot(SaveError::Conflict(Box::new(
+                        StaleReading,
+                    ))));
                 }
                 let Some(handle) = session else {
                     tables.insert_launch(&launch).map_err(OpenError::Write)?;

@@ -9,7 +9,7 @@ use std::{
     num::NonZeroU32,
     path::Path,
     process::{Command, Stdio},
-    sync::atomic::AtomicBool,
+    sync::{Arc, atomic::AtomicBool},
     thread,
 };
 
@@ -24,7 +24,7 @@ use crate::{
         Oid, Repository, RepositoryId, State,
         ports::{Answer, Hosted, Observed, Pulls, PullsError, Question},
     },
-    worktree::NETWORK_TIMEOUT,
+    worktree::{NETWORK_TIMEOUT, REPOSITORY_VARIABLES},
 };
 
 /// The fields read of every pull request.
@@ -39,9 +39,12 @@ const PAGE: &str = "first:100,orderBy:{field:CREATED_AT,direction:DESC}";
 /// GitHub's limit on the nodes one query may request, which this keeps well within.
 const ALIASES: usize = 50;
 
-/// The GitHub CLI, signed in as you.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Forge;
+/// The GitHub CLI, signed in as you. A call is killed with what it started once its stop flag
+/// is set.
+#[derive(Debug, Clone, Default)]
+pub struct Forge {
+    stop: Arc<AtomicBool>,
+}
 
 /// What `gh` printed, and whether it exited with success.
 struct Printed {
@@ -51,16 +54,30 @@ struct Printed {
 }
 
 impl Forge {
+    /// The GitHub CLI, its calls killed once `stop` is set, as by Ctrl-C.
+    pub fn stopped_by(stop: Arc<AtomicBool>) -> Self {
+        Self { stop }
+    }
+
     /// Run `gh` with `arguments` in `folder`, writing `input` to it, killed with what it
-    /// started if it hasn't answered within [`NETWORK_TIMEOUT`].
-    fn gh(folder: Option<&Path>, arguments: &[String], input: &str) -> Result<Printed, PullsError> {
+    /// started if it hasn't answered within [`NETWORK_TIMEOUT`] or once the stop flag is set.
+    /// It runs without the variables that point Git, or the CLI, at another repository, so
+    /// `folder` alone decides which repository it is.
+    fn gh(
+        &self,
+        folder: Option<&Path>,
+        arguments: &[String],
+        input: &str,
+    ) -> Result<Printed, PullsError> {
         let mut command = Command::new("gh");
         if let Some(folder) = folder {
             command.current_dir(folder);
         }
+        for variable in REPOSITORY_VARIABLES.iter().chain(&["GH_REPO"]) {
+            command.env_remove(variable);
+        }
         command
             .args(arguments)
-            .env_remove("GH_REPO")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -72,7 +89,7 @@ impl Forge {
             thread::spawn(move || stdin.write_all(&input))
         });
         let output = child
-            .output_until(NETWORK_TIMEOUT, &AtomicBool::new(false))
+            .output_until(NETWORK_TIMEOUT, &self.stop)
             .map_err(PullsError::Run)?
             .ok_or(PullsError::Timeout {
                 minutes: NETWORK_TIMEOUT.as_secs() / 60,
@@ -390,7 +407,7 @@ impl Question {
 
 impl Pulls for Forge {
     fn identify(&self, checkout: &Path) -> Result<Hosted, PullsError> {
-        let printed = Self::gh(
+        let printed = self.gh(
             Some(checkout),
             &[
                 "repo".into(),
@@ -432,7 +449,7 @@ impl Pulls for Forge {
             for (n, commit) in part.commits.iter().enumerate() {
                 arguments.extend(["-f".into(), format!("c{n}={commit}")]);
             }
-            let printed = Self::gh(None, &arguments, &part.query())?;
+            let printed = self.gh(None, &arguments, &part.query())?;
             whole.absorb(part.answer(&repository.id, &printed)?);
         }
         Ok(whole)

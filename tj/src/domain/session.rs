@@ -20,7 +20,7 @@ use super::{
     slug::{self, Slug},
     tracker::Reference,
 };
-use ending::{Ending, Stop, Tab};
+use ending::{Cause, Ending, Stop, Tab};
 use ports::{ProcessTableError, Processes};
 
 /// A native conversation: `host:uuid`, where the host assigned the UUID.
@@ -590,6 +590,18 @@ impl Launch {
     /// checkout or its `HEAD` was detached.
     pub fn branch(&self) -> Option<&str> {
         self.branch.as_deref()
+    }
+
+    /// Whether the launch's client counts as started: unless it ended `not-started`. One lost
+    /// in a crash has no ending, so it doesn't say it never started.
+    pub fn did_start(&self) -> bool {
+        !matches!(
+            self.state,
+            LaunchState::Ended {
+                ending: Ending::Recorded(Cause::NotStarted),
+                ..
+            }
+        )
     }
 
     /// Whether the launch was still unended when TJ began recording endings, so its old launcher

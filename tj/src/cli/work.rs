@@ -1,14 +1,23 @@
 //! `tj-listener finish` and `tj-listener status`: a session's work declared finished, and what
 //! is finished, unfinished and left open. Both look at the repository first.
 
-use std::{fmt::Write as _, num::NonZeroU32, path::Path};
+use std::{
+    fmt::Write as _,
+    num::NonZeroU32,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use super::log;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use clap::Args;
 use display_full_error::DisplayFullErrorExt;
 use easy_ext::ext;
+use itertools::Itertools as _;
 use tj_listener::{
     domain::forge::{PullRef, ports::Hosted},
     domain::session::{
@@ -16,7 +25,9 @@ use tj_listener::{
         work::{
             FinishError, Left, Link, Outcome, Pull, State, Summary,
             ports::Store as _,
-            service::{DeclareError, Look, Report, declare, recorded_open},
+            service::{
+                DeclareError, Look, LookError, Report, Waiting, declare, held_links, recorded_open,
+            },
         },
     },
     domain::tracker::Reference,
@@ -36,12 +47,43 @@ pub(crate) struct Finish {
     summary: Option<String>,
 }
 
-/// A look with the installed adapters.
-const LOOK: Look<'static, Git, Forge, Table> = Look {
-    git: &Git,
-    forge: &Forge,
-    processes: &Table,
-};
+/// The installed adapters for a look, each stopped, with the look, by Ctrl-C, `SIGTERM` or
+/// `SIGHUP`, which kill the Git and GitHub CLI processes it runs.
+struct Adapters {
+    git: Git,
+    forge: Forge,
+    stop: Arc<AtomicBool>,
+}
+
+impl Adapters {
+    /// The adapters, with Ctrl-C, `SIGTERM` and `SIGHUP` setting their stop flag.
+    fn stoppable() -> Result<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))
+            .context("cannot handle Ctrl-C")?;
+        Ok(Self {
+            git: Git::stopped_by(Arc::clone(&stop)),
+            forge: Forge::stopped_by(Arc::clone(&stop)),
+            stop,
+        })
+    }
+
+    /// A look with them.
+    fn look(&self) -> Look<'_, Git, Forge, Table> {
+        Look {
+            git: &self.git,
+            forge: &self.forge,
+            processes: &Table,
+            stop: &self.stop,
+        }
+    }
+
+    /// Whether Ctrl-C, `SIGTERM` or `SIGHUP` stopped the command.
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+}
 
 impl Finish {
     pub(crate) fn run(&self, state: &Path, now: DateTime<Utc>) -> Result<()> {
@@ -53,9 +95,13 @@ impl Finish {
             .with_context(|| format!("session {handle} is not recorded"))?;
         let finished_before = matches!(session.work(), State::Finished { .. });
         // Record what is new in its checkouts first, so its commits are its own before it
-        // finishes. A look that can't run doesn't stop your declaration.
+        // finishes. A look that can't run doesn't stop your declaration; a stop does.
+        let adapters = Adapters::stoppable()?;
         let folder = session.worktree().unwrap_or(session.cwd()).to_path_buf();
-        let report = look_first(&mut store, &folder, now)?;
+        let report = look_first(&adapters, &mut store, &folder, now)?;
+        if adapters.stopped() {
+            bail!(LookError::Interrupted);
+        }
         if let Some(report) = &report {
             log_unrecorded(state, now, &report.unrecorded);
         }
@@ -85,11 +131,11 @@ impl Finish {
             Err(error) => return Err(error.into()),
         };
         // Without GitHub's answer, the items not recorded closed.
-        let items = if let Some(report) = report.as_ref().filter(|r| r.offline.is_none()) {
-            report.open_after(&mut store, &finished)?
-        } else {
-            let sessions = store.records()?.sessions;
-            recorded_open(&finished, &sessions.iter().collect::<Vec<_>>())
+        let sessions = store.records()?.sessions;
+        let everyone: Vec<&Session> = sessions.iter().collect();
+        let items = match report.as_ref().filter(|r| r.offline.is_none()) {
+            Some(report) => report.open_after(&finished, &everyone),
+            None => recorded_open(&finished, &everyone),
         };
         if !items.is_empty() {
             println!("Open items whose sessions have all finished");
@@ -102,17 +148,24 @@ impl Finish {
 }
 
 /// Look over the repository of `folder` before a declaration, through the common Git folder TJ
-/// recorded for it when `folder` is gone. Says why when no look ran, since a look that can't run
-/// doesn't stop the declaration.
-fn look_first(store: &mut Store, folder: &Path, now: DateTime<Utc>) -> Result<Option<Report>> {
+/// recorded for the checkout it last read there when `folder` is gone. Says why when no look
+/// ran, since a look that can't run doesn't stop the declaration.
+fn look_first(
+    adapters: &Adapters,
+    store: &mut Store,
+    folder: &Path,
+    now: DateTime<Utc>,
+) -> Result<Option<Report>> {
+    let look = adapters.look();
     let looked = if folder.is_dir() {
-        LOOK.run(store, folder, now)
+        look.run(store, folder, now)
     } else {
         let common_dir = store
             .records()?
             .worktrees
             .iter()
-            .find(|tree| tree.path() == folder)
+            .filter(|tree| tree.path() == folder)
+            .max_by_key(|tree| tree.seen_at())
             .map(|tree| tree.folder().common_dir().to_path_buf());
         let Some(common_dir) = common_dir else {
             eprintln!(
@@ -121,7 +174,7 @@ fn look_first(store: &mut Store, folder: &Path, now: DateTime<Utc>) -> Result<Op
             );
             return Ok(None);
         };
-        LOOK.run_in(store, &common_dir, now)
+        look.run_in(store, &common_dir, now)
     };
     if let Ok(Report {
         offline: Some(reason),
@@ -148,7 +201,8 @@ fn look_first(store: &mut Store, folder: &Path, now: DateTime<Utc>) -> Result<Op
 /// repository of the current folder.
 pub(crate) fn status(state: &Path, folder: &Path, now: DateTime<Utc>) -> Result<()> {
     let mut store = Store::open(state, &Table)?;
-    let report = LOOK.run(&mut store, folder, now)?;
+    let adapters = Adapters::stoppable()?;
+    let report = adapters.look().run(&mut store, folder, now)?;
     log_unrecorded(state, now, &report.unrecorded);
     print!("{}", report.render());
     Ok(())
@@ -243,16 +297,27 @@ impl Shown<'_> {
 /// Looks' reports as `status` and `finish` print them.
 #[ext(ReportExt)]
 impl Report {
-    /// The items of `finished` that this look saw open and whose linked sessions have now all
-    /// finished.
-    fn open_after(&self, store: &mut Store, finished: &Session) -> Result<Vec<Reference>> {
-        let sessions = store.records()?.sessions;
-        let everyone: Vec<&Session> = sessions.iter().collect();
-        Ok(self
-            .left_open(&everyone)
+    /// The items `finished` holds whose sessions of `everyone` have now all finished: those
+    /// of this repository this look saw open, and those of elsewhere, which it didn't ask about,
+    /// not recorded closed.
+    fn open_after(&self, finished: &Session, everyone: &[&Session]) -> Vec<Reference> {
+        let held: Vec<&Reference> = held_links(finished, everyone)
+            .map(tj_listener::domain::session::Link::item)
+            .collect();
+        let here = |item: &Reference| {
+            self.repository
+                .as_ref()
+                .is_some_and(|hosted| item.github_issue(&hosted.name).is_some())
+        };
+        self.left_open(everyone)
             .into_iter()
-            .filter(|item| finished.links().iter().any(|l| l.item() == item))
-            .collect())
+            .filter(|item| held.contains(&item))
+            .chain(
+                recorded_open(finished, everyone)
+                    .into_iter()
+                    .filter(|item| !here(item)),
+            )
+            .collect()
     }
 
     /// What is finished, what is unfinished and what is left, and items left open.
@@ -298,6 +363,8 @@ impl Report {
                     .as_ref()
                     .map(|l| shown.left(l))
                     .unwrap_or_default()
+                    .into_iter()
+                    .chain(verdict.waiting.as_ref().map(waiting))
                 {
                     let _ = writeln!(text, "    {line}");
                 }
@@ -311,4 +378,40 @@ impl Report {
         }
         text
     }
+}
+
+/// Why unfinished work with nothing left didn't finish, and what to do.
+fn waiting(waiting: &Waiting) -> String {
+    let declare = "run `tj finish` if its work is done";
+    match waiting {
+        Waiting::Unmerged => {
+            format!("nothing is left, but its pull requests closed without merging: {declare}")
+        }
+        Waiting::Items { open, unseen } => {
+            let mut reasons = Vec::new();
+            if !open.is_empty() {
+                reasons.push(format!("{} not closed", names(open)));
+            }
+            if !unseen.is_empty() {
+                reasons.push(format!(
+                    "{} closed before a look saw it open",
+                    names(unseen)
+                ));
+            }
+            format!(
+                "nothing is left, but {}: it finishes once every item it links has been seen \
+                 open and closed, or {declare}",
+                reasons.join(", and ")
+            )
+        }
+        Waiting::Unlinked => format!(
+            "nothing is left, but it links no pull request or item, so nothing finishes it: \
+             {declare}"
+        ),
+    }
+}
+
+/// Items, by name, joined.
+fn names(items: &[Reference]) -> String {
+    items.iter().join(", ")
 }

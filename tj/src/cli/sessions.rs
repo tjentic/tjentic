@@ -162,7 +162,7 @@ impl Snapshots<'_> {
         let Some(path) = placement.worktree.as_deref() else {
             return;
         };
-        match snapshot(&Git, &Table, store, path, now) {
+        match snapshot(&Git::default(), &Table, store, path, now) {
             Ok(unrecorded) => log_unrecorded(self.state, now, &unrecorded),
             Err(error) => self.failed(path, now, &error.to_string_full()),
         }
@@ -181,7 +181,7 @@ impl Snapshots<'_> {
         now: DateTime<Utc>,
     ) -> Option<Opening> {
         let path = launch.placement().worktree.as_deref()?;
-        opening(&Git, &Table, store, launch, session, branch, now)
+        opening(&Git::default(), &Table, store, launch, session, branch, now)
             .inspect_err(|error| self.failed(path, now, &error.to_string_full()))
             .ok()
             .flatten()

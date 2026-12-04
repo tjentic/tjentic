@@ -36,8 +36,8 @@ pub(crate) struct Profiles {
     /// The Claude Code profile directory [default: `$CLAUDE_CONFIG_DIR`, or `~/.claude`]
     #[arg(long)]
     claude_profile: Option<PathBuf>,
-    /// The Codex command as a JSON array [default: `["codex"]`; Codex history is skipped, saying
-    /// so, when that isn't on PATH]
+    /// The Codex command as a JSON array [default: `["codex"]`; Codex history is skipped when
+    /// that isn't on PATH]
     #[arg(long)]
     codex: Option<String>,
 }
@@ -56,8 +56,8 @@ impl Profiles {
         let Some(command) = &self.codex else {
             return match AppServer::start(&[OsString::from("codex")], env!("CARGO_PKG_VERSION")) {
                 Ok(server) => Ok(Some(server)),
+                // The caller says what it does without Codex's history.
                 Err(ServerError::Start(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-                    eprintln!("Codex history is skipped: `codex` isn't on PATH.");
                     Ok(None)
                 }
                 Err(error) => Err(error.into()),

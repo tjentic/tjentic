@@ -394,10 +394,11 @@ impl Versions {
 
     /// The default branch's plugins and the ones this branch added itself, so that a branch's
     /// removal takes effect only once merged. The plugins of replaced marketplaces go into
-    /// `replaced`.
+    /// `replaced`, and those of other marketplaces into `others`.
     fn selection(
         &self,
         replaced: &mut BTreeMap<String, Location>,
+        others: &mut BTreeMap<String, Location>,
     ) -> Result<Selection, SelectError> {
         let added = self
             .checkout
@@ -411,6 +412,11 @@ impl Versions {
                     if Marketplace::REPLACED.contains(&marketplace.as_str()) =>
                 {
                     replaced
+                        .entry(identity.clone())
+                        .or_insert_with(|| location.clone());
+                }
+                Err(NameError::OtherMarketplace { .. }) => {
+                    others
                         .entry(identity.clone())
                         .or_insert_with(|| location.clone());
                 }
@@ -431,6 +437,7 @@ impl Versions {
 pub struct Selection {
     names: BTreeMap<Name, Location>,
     replaced: BTreeMap<String, Location>,
+    others: BTreeMap<String, Location>,
     unread: Vec<Location>,
 }
 
@@ -470,6 +477,7 @@ impl Selection {
         Self {
             names,
             replaced: BTreeMap::new(),
+            others: BTreeMap::new(),
             unread: Vec::new(),
         }
     }
@@ -482,8 +490,9 @@ impl Selection {
         personal: Option<&Listing>,
     ) -> Result<Self, SelectError> {
         let mut replaced = BTreeMap::new();
-        let ours = claude.selection(&mut replaced)?;
-        let theirs = codex.selection(&mut replaced)?;
+        let mut others = BTreeMap::new();
+        let ours = claude.selection(&mut replaced, &mut others)?;
+        let theirs = codex.selection(&mut replaced, &mut others)?;
         ours.check_within(&theirs, codex)?;
         theirs.check_within(&ours, claude)?;
         let personal = personal
@@ -501,6 +510,7 @@ impl Selection {
             .collect::<Result<Vec<_>, _>>()?;
         let mut selection = Self::new(ours.names.into_iter().chain(personal));
         selection.replaced = replaced;
+        selection.others = others;
         selection.unread = [&claude.unread[..], &codex.unread[..]].concat();
         Ok(selection)
     }
@@ -541,6 +551,15 @@ impl Selection {
     /// and the file that still enables it.
     pub fn replaced(&self) -> impl Iterator<Item = (&str, &Location)> {
         self.replaced
+            .iter()
+            .map(|(identity, location)| (identity.as_str(), location))
+    }
+
+    /// What was left out because it comes from another marketplace, which loads as each client
+    /// decides and which TJ's pins don't cover: each `plugin@marketplace` and the file that
+    /// enables it.
+    pub fn others(&self) -> impl Iterator<Item = (&str, &Location)> {
+        self.others
             .iter()
             .map(|(identity, location)| (identity.as_str(), location))
     }
@@ -959,26 +978,42 @@ mod tests {
     }
 
     #[test]
-    fn another_marketplaces_plugin_is_refused_with_its_file() {
+    fn another_marketplaces_plugin_is_left_out_and_named_with_its_file() {
+        let foreign = ["design@claude-plugins-official", "rust@tjentic"];
+        let claude = uncommitted("claude", &foreign);
+        let codex = uncommitted("codex", &["rust@tjentic"]);
+
+        let selection = Selection::from_settings(&claude, &codex, None).unwrap();
+
+        assert_eq!(
+            selection.names().map(Name::as_str).collect::<Vec<_>>(),
+            ["rust"]
+        );
+        assert_eq!(
+            selection.others().collect::<Vec<_>>(),
+            [(
+                "design@claude-plugins-official",
+                &Location::new("claude".into())
+            )]
+        );
+    }
+
+    #[test]
+    fn a_personal_plugin_of_another_marketplace_is_refused_with_its_file() {
         let empty = |file| uncommitted(file, &[]);
-        let foreign = ["design@claude-plugins-official"];
+        // A replaced marketplace is tolerated in committed history only.
         let personal = listing("personal", &["rust@tjentic-rust"]);
 
-        for (claude, personal, file) in [
-            (uncommitted("claude", &foreign), None, "claude"),
-            // A replaced marketplace is tolerated in committed history only.
-            (empty("claude"), Some(&personal), "personal"),
-        ] {
-            let error = Selection::from_settings(&claude, &empty("codex"), personal).unwrap_err();
+        let error = Selection::from_settings(&empty("claude"), &empty("codex"), Some(&personal))
+            .unwrap_err();
 
-            assert!(
-                matches!(
-                    &error,
-                    SelectError::Name { location, source: NameError::OtherMarketplace { .. } }
-                        if *location == Location::new(file.into())
-                ),
-                "{error:?}"
-            );
-        }
+        assert!(
+            matches!(
+                &error,
+                SelectError::Name { location, source: NameError::OtherMarketplace { .. } }
+                    if *location == Location::new("personal".into())
+            ),
+            "{error:?}"
+        );
     }
 }

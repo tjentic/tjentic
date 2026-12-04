@@ -70,9 +70,19 @@ impl<F: Fn(&str) -> Option<OsString>> Environment<F> {
         Some(base?.join("tjentic"))
     }
 
+    /// Claude Code takes `CLAUDE_CONFIG_DIR` as given, so a relative one is resolved against
+    /// the current folder and a leading `~/` against the home folder, as a shell would.
     fn claude(&self) -> Option<PathBuf> {
-        self.folder("CLAUDE_CONFIG_DIR")
-            .or_else(|| Some(self.home()?.join(".claude")))
+        match (self.variable)("CLAUDE_CONFIG_DIR").filter(|value| !value.is_empty()) {
+            Some(value) => {
+                let value = PathBuf::from(value);
+                match value.strip_prefix("~") {
+                    Ok(rest) => Some(self.home()?.join(rest)),
+                    Err(_) => std::path::absolute(&value).ok(),
+                }
+            }
+            None => Some(self.home()?.join(".claude")),
+        }
     }
 
     /// The absolute folder the variable `name` names, ignoring an empty or relative one as the
@@ -159,6 +169,20 @@ mod tests {
             Some(PathBuf::from("/home/me/.config/tjentic"))
         );
         assert_eq!(unset.claude(), Some(PathBuf::from("/home/me/.claude")));
+        let tilde = environment(
+            false,
+            &[("CLAUDE_CONFIG_DIR", "~/profiles/work")],
+            "/home/me",
+        );
+        assert_eq!(
+            tilde.claude(),
+            Some(PathBuf::from("/home/me/profiles/work"))
+        );
+        let relative = environment(false, &[("CLAUDE_CONFIG_DIR", "work")], "/home/me");
+        assert_eq!(
+            relative.claude(),
+            Some(env::current_dir().unwrap().join("work"))
+        );
     }
 
     #[cfg(windows)]

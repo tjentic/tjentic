@@ -675,6 +675,18 @@ fn a_review_without_every_plugin_the_clone_loads_is_refused_before_any_status() 
     let rust = forge.plugin("rust", '6', &[("skills/conventions/r/SKILL.md", "Rust.")]);
 
     let unknown = forge.review(&["--plugin", &diesel]);
+    // A plugin of another marketplace the clone also enables is left out, not refused.
+    let settings = forge
+        .path()
+        .join("other")
+        .join(".claude")
+        .join("settings.json");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    fs::write(
+        &settings,
+        r#"{"enabledPlugins": {"design@claude-plugins-official": true}}"#,
+    )
+    .unwrap();
     let short = forge.review(&["--marketplace", marketplace, "--plugin", &diesel]);
     let whole = forge.review(&[
         "--marketplace",
@@ -693,9 +705,28 @@ fn a_review_without_every_plugin_the_clone_loads_is_refused_before_any_status() 
     );
     assert_eq!(code(&short), 2);
     assert!(
-        stderr(&short).contains("load rust, which TJ can't yet read itself"),
+        stderr(&short).contains("rust is missing"),
         "{}",
         stderr(&short)
+    );
+    let stale = forge.plugin("rust", '7', &[("skills/conventions/r/SKILL.md", "Old.")]);
+    let old = forge.review(&[
+        "--marketplace",
+        marketplace,
+        "--plugin",
+        &diesel,
+        "--plugin",
+        &stale,
+    ]);
+    assert_eq!(code(&old), 2);
+    assert!(
+        stderr(&old).contains(&format!(
+            "rust is at {}, not its pin {}",
+            "7".repeat(40),
+            "6".repeat(40)
+        )),
+        "{}",
+        stderr(&old)
     );
     assert_eq!(code(&whole), 0, "{}", stderr(&whole));
     let comment = &forge.comments()[0];

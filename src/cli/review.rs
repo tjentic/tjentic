@@ -23,7 +23,7 @@ use tj::{
         client::Client,
         forge::Repository,
         lane::Lane,
-        plugin::Name,
+        plugin::Revision,
         review::{
             Procedure, Skill, Standards, Status,
             service::{self, ReviewError},
@@ -47,11 +47,22 @@ use tj::{
     worktree::{Detached, Worktree},
 };
 
-/// The plugins `needed` names that `passed` lacks, by name.
-fn missing<'a>(needed: impl Iterator<Item = &'a Name>, passed: &[&str]) -> Vec<&'a str> {
+/// What keeps the `given` plugins from being the `needed` revisions: each one missing, and each
+/// given at another commit than its pin.
+fn problems(needed: impl Iterator<Item = Revision>, given: &[Revision]) -> Vec<String> {
     needed
-        .map(Name::as_str)
-        .filter(|name| !passed.contains(name))
+        .filter_map(|revision| {
+            let name = revision.plugin();
+            match given.iter().find(|each| each.plugin() == name) {
+                None => Some(format!("{name} is missing")),
+                Some(each) if each.pin() != revision.pin() => Some(format!(
+                    "{name} is at {}, not its pin {}",
+                    each.pin().commit().as_str(),
+                    revision.pin().commit().as_str()
+                )),
+                Some(_) => None,
+            }
+        })
         .collect()
 }
 
@@ -313,45 +324,42 @@ impl Review {
         }
     }
 
-    /// Refuse a review missing a plugin `clone` selects or one of their dependencies, which would
-    /// pass without that plugin's conventions: TJ doesn't yet read the selected plugins' trees
-    /// itself. A selection TJ can't read, such as one naming another marketplace's plugin, is
-    /// reported and reviewed with the plugins given.
+    /// Refuse a review missing a plugin `clone`'s sessions load, its dependencies included, or
+    /// given one at another commit than the marketplace pins: it would pass without that
+    /// plugin's conventions, or with old ones. TJ doesn't yet read the selected plugins' trees
+    /// itself. Plugins of other marketplaces are left out of the selection, and the review names
+    /// any it is given as not reviewed against.
     fn refuse_unread_plugins(&self, clone: &Worktree) -> Result<()> {
-        let selection = match Checkout::new(clone.clone()).selection() {
-            Ok(selection) => selection,
-            Err(error) if !self.plugins.is_empty() => {
-                let note = format!(
-                    "can't read which plugins this clone selects, so the review applies the --plugin ones: {:#}",
-                    anyhow::Error::new(error)
-                );
-                writeln!(std::io::stderr().lock(), "{}", note.for_terminal())
-                    .context("cannot print a note")?;
-                return Ok(());
-            }
-            Err(error) => {
-                return Err(error).context("can't read which plugins this clone selects");
-            }
-        };
+        let selection = Checkout::new(clone.clone())
+            .selection()
+            .context("can't read which plugins this clone's sessions load")?;
         if selection.names().next().is_none() {
             return Ok(());
         }
         let marketplace = self.marketplace.as_deref().context(
             "this clone selects plugins: pass --marketplace, a copy of tjentic/marketplace, so TJ \
-             knows which plugins they need",
+             knows which plugins they need and the commit each is pinned to",
         )?;
         let marketplace = marketplace::Folder::new(marketplace).read()?;
         let needed = marketplace.resolve(&selection)?;
-        let passed: Vec<&str> = self
+        // Each tjentic plugin given, at the commit given; a refused one stops the review later.
+        let given: Vec<Revision> = self
             .plugins
             .iter()
-            .filter_map(|text| text.split('=').next()?.strip_suffix("@tjentic"))
+            .filter_map(|text| Tree::parse(text).ok())
+            .map(|tree| tree.revision().clone())
             .collect();
-        let missing = missing(needed.iter().map(|plugin| plugin.name()), &passed);
+        let problems = problems(
+            needed
+                .iter()
+                .map(|plugin| Revision::new(plugin.name().clone(), plugin.pin().clone())),
+            &given,
+        );
         ensure!(
-            missing.is_empty(),
-            "this clone's sessions load {}, which TJ can't yet read itself: pass --plugin for each",
-            missing.join(", ")
+            problems.is_empty(),
+            "this clone's sessions load plugins TJ can't yet read itself, so pass --plugin for \
+             each at the commit the marketplace pins: {}",
+            problems.join("; ")
         );
         Ok(())
     }
@@ -528,5 +536,41 @@ fn issues(repository: &Repository, more: &str, interrupted: &Arc<AtomicBool>) ->
     Target::Issues {
         issues: Issues::new(repository.clone()).stopped_by(Arc::clone(interrupted)),
         more: more.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tj::domain::plugin::{Name, Pin};
+
+    use super::*;
+
+    fn revision(name: &str, digit: char) -> Revision {
+        Revision::new(
+            Name::parse(name).unwrap(),
+            Pin::parse(&digit.to_string().repeat(40)).unwrap(),
+        )
+    }
+
+    #[test]
+    fn a_missing_plugin_and_one_off_its_pin_are_each_named() {
+        let needed = [
+            revision("dev", '1'),
+            revision("rust", '6'),
+            revision("diesel", '2'),
+        ];
+        let given = [revision("rust", '7'), revision("diesel", '2')];
+
+        assert_eq!(
+            problems(needed.into_iter(), &given),
+            [
+                "dev is missing".to_owned(),
+                format!(
+                    "rust is at {}, not its pin {}",
+                    "7".repeat(40),
+                    "6".repeat(40)
+                ),
+            ]
+        );
     }
 }

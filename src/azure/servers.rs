@@ -11,7 +11,10 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use url::{Host, Url};
 
-use crate::domain::tracker::{Collection, CollectionError};
+use crate::{
+    domain::tracker::{Collection, CollectionError},
+    folders::PathExt as _,
+};
 
 /// The comment `tj items allow` writes above the list.
 const HEADER: &str = "# Azure DevOps Server collections approved to receive your Azure credential.\n\
@@ -243,7 +246,7 @@ impl Approvals {
             source,
         };
         if let Some(folder) = self.file.parent() {
-            fs::create_dir_all(folder).map_err(unwritten)?;
+            folder.create_private().map_err(unwritten)?;
         }
         let lock = self.file.with_extension("lock");
         let _held = File::options()

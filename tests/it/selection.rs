@@ -647,8 +647,6 @@ fn a_refusal_after_an_unreadable_old_file_names_that_file() {
         ),
         // Both add a plugin that the marketplace doesn't list.
         ("dev@tjentic", "gone@tjentic", "no plugin gone"),
-        // Only Claude counts a plugin of another marketplace as the branch's own.
-        ("x@other", "x@other", "invalid plugin in"),
     ] {
         let profile = Profile::new();
         let main = profile.repository("project");

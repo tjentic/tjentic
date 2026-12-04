@@ -169,7 +169,7 @@ pub(crate) fn run(state: &Path, args: &Recover, directory: &Path) -> Result<()> 
     });
     match codex {
         Ok(Some(found)) => conversations.extend(found),
-        Ok(None) => eprintln!("tj: Codex is not installed; listing Claude conversations only."),
+        Ok(None) => eprintln!("tj: `codex` isn't on PATH; listing Claude conversations only."),
         Err(error) => {
             eprintln!("tj: Codex history is unavailable ({error:#}); listing Claude only.");
         }

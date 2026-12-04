@@ -288,20 +288,24 @@ impl Answer {
     }
 }
 
-/// The branch checked out in the checkout holding `directory`, by its name under `refs/heads/`,
-/// or `None` when its `HEAD` is detached. The full ref is read because `--short` answers
-/// `heads/<name>` when a tag shares the branch's name.
-pub fn checked_out_branch(directory: &Path) -> Result<Option<String>, GitError> {
-    let mut git = Command::new("git");
-    git.arg("-C").arg(directory);
-    let Some(printed) = Answer::ask(git, &["symbolic-ref", "--quiet", "HEAD"])?.found()? else {
-        return Ok(None);
-    };
-    let reference = String::from_utf8(printed).map_err(GitError::Encoding)?;
-    Ok(reference
-        .trim_end()
-        .strip_prefix("refs/heads/")
-        .map(str::to_owned))
+/// Folders inside a Git checkout.
+#[ext(PathExt)]
+pub impl Path {
+    /// The branch checked out in the checkout holding this folder, by its name under
+    /// `refs/heads/`, or `None` when its `HEAD` is detached. The full ref is read because
+    /// `--short` answers `heads/<name>` when a tag shares the branch's name.
+    fn checked_out_branch(&self) -> Result<Option<String>, GitError> {
+        let mut git = Command::new("git");
+        git.arg("-C").arg(self);
+        let Some(printed) = Answer::ask(git, &["symbolic-ref", "--quiet", "HEAD"])?.found()? else {
+            return Ok(None);
+        };
+        let reference = String::from_utf8(printed).map_err(GitError::Encoding)?;
+        Ok(reference
+            .trim_end()
+            .strip_prefix("refs/heads/")
+            .map(str::to_owned))
+    }
 }
 
 fn rev_parse(

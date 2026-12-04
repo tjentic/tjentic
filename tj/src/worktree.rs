@@ -845,10 +845,13 @@ impl Detached {
         .and_then(Answer::printed)
         .map_err(checkout)?;
         // Attributes come from the merge base, so a `.gitattributes` the pull request adds
-        // can't mark its own changes binary and hide them from the diff.
+        // can't mark its own changes binary and hide them from the diff. Paths past the
+        // brief's list are named as they are, not in octal.
         let printed = Self::run(
             folder,
             &[
+                "-c",
+                "core.quotePath=false",
                 "--attr-source",
                 candidate.merge_base().as_str(),
                 "diff",
@@ -1146,39 +1149,43 @@ impl [u8] {
     /// count, and no line over [`RENDERED_WIDTH`].
     fn escaped(&self) -> String {
         let text = String::from_utf8_lossy(self);
-        let mut rendered = String::with_capacity(text.len());
-        let mut width = 0;
-        let mut chars = text.chars().peekable();
-        while let Some(c) = chars.next() {
-            if c == '\n' {
-                rendered.push('\n');
-                width = 0;
-                continue;
-            }
-            let piece = if c.is_control() && c != '\t' {
-                let mut count = 1;
-                while chars.next_if_eq(&c).is_some() {
-                    count += 1;
-                }
-                let escape = c.escape_default().to_string();
-                if count > RUN {
-                    format!("{escape}×{count}")
+        let line = |line: &str| {
+            let mut pieces = Vec::new();
+            let mut chars = line.chars().peekable();
+            while let Some(c) = chars.next() {
+                pieces.push(if c.is_control() && c != '\t' {
+                    let mut count = 1;
+                    while chars.next_if_eq(&c).is_some() {
+                        count += 1;
+                    }
+                    let escape = c.escape_default().to_string();
+                    if count > RUN {
+                        format!("{escape}×{count}")
+                    } else {
+                        escape.repeat(count)
+                    }
                 } else {
-                    escape.repeat(count)
-                }
-            } else {
-                c.to_string()
-            };
-            let size = piece.chars().count();
-            // Room is kept for the `⏎` that ends a broken line.
-            if width > 0 && width + size >= RENDERED_WIDTH {
-                rendered.push_str("⏎\n");
-                width = 0;
+                    c.to_string()
+                });
             }
-            rendered.push_str(&piece);
-            width += size;
-        }
-        rendered
+            let sizes: Vec<usize> = pieces.iter().map(|piece| piece.chars().count()).collect();
+            if sizes.iter().sum::<usize>() <= RENDERED_WIDTH {
+                return pieces.concat();
+            }
+            let mut rendered = String::new();
+            let mut width = 0;
+            for (piece, size) in pieces.iter().zip(sizes) {
+                // Room is kept for the `⏎` that ends a broken line.
+                if width > 0 && width + size >= RENDERED_WIDTH {
+                    rendered.push_str("⏎\n");
+                    width = 0;
+                }
+                rendered.push_str(piece);
+                width += size;
+            }
+            rendered
+        };
+        text.split('\n').map(line).collect::<Vec<_>>().join("\n")
     }
 }
 
@@ -1204,5 +1211,7 @@ mod tests {
                 .all(|line| line.chars().count() <= RENDERED_WIDTH)
         );
         assert_eq!(lines[2], "x".repeat(7));
+        let full = "x".repeat(RENDERED_WIDTH);
+        assert_eq!(full.as_bytes().escaped(), full);
     }
 }

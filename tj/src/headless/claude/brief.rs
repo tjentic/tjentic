@@ -52,17 +52,20 @@ impl<'a> Brief<'a> {
         }
     }
 
-    /// The changed path that the brief spells `spelled`, when that differs from the path and
-    /// no changed path is `spelled` itself.
+    /// The changed path that the brief spells `spelled`, when that differs from the path, no
+    /// changed path is `spelled` itself and no other changed path is spelled the same.
     pub(super) fn path(&self, spelled: &str) -> Option<String> {
         let paths = self.change.paths();
         if paths.iter().any(|path| path == spelled) {
             return None;
         }
-        paths
+        let mut matching = paths
             .iter()
-            .find(|path| Spelling(path).to_string() == spelled)
-            .cloned()
+            .filter(|path| Spelling(path).to_string() == spelled);
+        match (matching.next(), matching.next()) {
+            (Some(path), None) => Some(path.clone()),
+            _ => None,
+        }
     }
 }
 
@@ -408,6 +411,10 @@ mod tests {
         let both = Change::new(vec!["x@.bin".to_owned(), "x＠.bin".to_owned()]);
         let brief = Brief::new(&candidate, &both, "No issues.", &standards);
         assert_eq!(brief.path("x＠.bin"), None);
+        // Two paths spelled alike are neither of them.
+        let alike = Change::new(vec!["a\t@".to_owned(), "a\\t@".to_owned()]);
+        let brief = Brief::new(&candidate, &alike, "No issues.", &standards);
+        assert_eq!(brief.path("a\\t＠"), None);
         let hidden = Change::new(vec![
             "a\u{202e}b\u{2028}c\u{e0041}d\u{ad}e\u{61c}f it's \\\"g\"\u{a0}\u{301}".to_owned(),
             "\u{301}h".to_owned(),

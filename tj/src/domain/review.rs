@@ -88,23 +88,6 @@ pub enum Severity {
     Low,
 }
 
-/// The material impact that makes a finding `CRITICAL` or `HIGH`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Display)]
-pub enum Impact {
-    /// Data is lost or corrupted.
-    #[strum(serialize = "lost or corrupted data")]
-    Data,
-    /// A security failure, or a secret or credential exposed.
-    #[strum(serialize = "a security or credential exposure")]
-    Security,
-    /// A pull request merges, or is refused, when it shouldn't be.
-    #[strum(serialize = "a wrong merge decision")]
-    Merge,
-    /// A command fails for real users.
-    #[strum(serialize = "a broken command for real users")]
-    Command,
-}
-
 impl Severity {
     /// Whether a finding this serious fails the review, whatever its kind.
     fn blocks(self) -> bool {
@@ -183,7 +166,6 @@ pub struct Finding {
     native: Option<u32>,
     scope: Scope,
     exposes: bool,
-    impact: Option<Impact>,
     filed: Option<Filed>,
 }
 
@@ -213,31 +195,8 @@ impl Finding {
             native,
             scope: Scope::Change,
             exposes: false,
-            impact: None,
             filed: None,
         })
-    }
-
-    /// This finding, with the material `impact` the reviewer named for it. A `CRITICAL` or
-    /// `HIGH` finding with none is at most `MEDIUM`, since only a material impact makes a
-    /// finding that serious.
-    #[must_use]
-    pub(crate) fn impacting(self, impact: Option<Impact>) -> Self {
-        let severity = if impact.is_none() && self.severity.blocks() {
-            Severity::Medium
-        } else {
-            self.severity
-        };
-        Self {
-            severity,
-            impact,
-            ..self
-        }
-    }
-
-    /// The material impact the reviewer named for it.
-    pub(crate) fn impact(&self) -> Option<Impact> {
-        self.impact
     }
 
     /// This finding, in `scope`, and exposing a secret, credential or private file when
@@ -258,17 +217,13 @@ impl Finding {
     }
 
     /// What makes a later review's finding the same item: its file as the reviewer named it,
-    /// and the convention it breaks, without its plugin and in lower case, or else its kind. A
-    /// reviewer words a finding afresh each run, so its text can't.
-    pub(crate) fn subject(&self) -> (&str, String) {
-        let rule = self.convention.as_deref().map_or_else(
-            || self.kind.to_string(),
-            |convention| {
-                let name = convention.rsplit(':').next().unwrap_or(convention);
-                name.trim().to_lowercase()
-            },
-        );
-        (&self.location.file, rule)
+    /// and the convention it breaks, `<plugin>:<name>`, or none. A reviewer words a finding
+    /// afresh each run, and may rate its kind afresh, so neither can.
+    pub(crate) fn subject(&self) -> (&str, &str) {
+        (
+            &self.location.file,
+            self.convention.as_deref().unwrap_or_default(),
+        )
     }
 
     /// Whether TJ files it: it doesn't block, and the change didn't bring it.
@@ -1108,14 +1063,10 @@ impl fmt::Display for Brief<'_> {
              the changed behaviour. Return every finding that remains. Give each a kind: \
              \"defect\" for a correctness, security or data defect, \"standards\" for a \
              convention the change breaks, naming it, and \"preference\" for anything else. \
-             Rate its severity CRITICAL, HIGH, MEDIUM or LOW. \
-             Rate a finding CRITICAL or HIGH only when it has a material impact, and name it \
-             in \"impact\": \"data\" for lost or corrupted data, \"security\" for a security \
-             or credential exposure, \"merge\" for a wrong merge decision, or \"command\" for a \
-             broken command for real users. Where you can name none, rate it MEDIUM at most, \
-             with a null impact. A built-in finding rated important that you keep is at least \
-             HIGH, so keep one only when it has such an impact, and otherwise dismiss it with \
-             the reason. Set \"scope\" to \"change\" when the \
+             Set \"convention\" to the name in the tag of the convention a finding breaks, or \
+             null when it breaks none of them. \
+             Rate its severity CRITICAL, HIGH, MEDIUM or LOW; a built-in finding rated \
+             important that you keep is at least HIGH. Set \"scope\" to \"change\" when the \
              pull request's change brings the problem or makes it worse, and to \"outside\" \
              when it was there before and the change doesn't worsen it. Set \"exposes\" to \
              true when the finding could expose a secret, credential or private file. Every \
@@ -1188,7 +1139,7 @@ mod tests {
     }
 
     #[test]
-    fn a_finding_s_subject_names_its_convention_without_the_plugin() {
+    fn a_finding_s_subject_names_its_whole_convention_or_none() {
         let finding = |convention: Option<&str>| {
             Finding::new(
                 Location::new("app.py".to_owned(), Some(3)).unwrap(),
@@ -1201,10 +1152,12 @@ mod tests {
             )
             .unwrap()
         };
-        let spelled = finding(Some("python:Errors")).subject().1;
-        assert_eq!(spelled, "errors");
-        assert_eq!(finding(Some("errors")).subject().1, spelled);
-        assert_eq!(finding(None).subject(), ("app.py", "standards".to_owned()));
+        assert_eq!(finding(Some("python:errors")).subject().1, "python:errors");
+        assert_ne!(
+            finding(Some("rust:errors")).subject(),
+            finding(Some("python:errors")).subject()
+        );
+        assert_eq!(finding(None).subject(), ("app.py", ""));
     }
 
     #[test]

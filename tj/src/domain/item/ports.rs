@@ -196,6 +196,9 @@ pub trait Requests {
     /// Wait until no other caller holds the requests.
     fn exclusive(&self) -> Result<Self::Guard, StoreError>;
 
+    /// Hold the requests now, or `None` while another caller holds them.
+    fn try_exclusive(&self) -> Result<Option<Self::Guard>, StoreError>;
+
     /// The recorded request with this id.
     fn request(&mut self, id: TypedUuid<Request>) -> Result<Option<Request>, StoreError>;
 

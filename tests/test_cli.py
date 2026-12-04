@@ -547,7 +547,9 @@ def wait_for_file(path: Path) -> None:
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
 @pytest.mark.skipif(sys.platform == "win32", reason="SIGHUP is POSIX's")
-@pytest.mark.parametrize("hangup", [SIGHUP, signal.SIGTERM])
+@pytest.mark.parametrize(
+    "hangup", [SIGHUP, signal.SIGTERM], ids=["hangup", "terminate"]
+)
 def test_a_signal_binds_the_thread_and_names_the_others_before_the_launcher_exits(
     hangup: signal.Signals, session_id: str, tmp_path: Path, private_state: Path
 ) -> None:

@@ -9,7 +9,7 @@ use std::{
     fs,
     num::NonZeroU32,
     path::{Path, PathBuf},
-    sync::{Arc, atomic::AtomicBool},
+    sync::{Arc, OnceLock, atomic::AtomicBool},
 };
 
 use chrono::{DateTime, Utc};
@@ -19,13 +19,13 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use self::comment::Comment;
-use super::api::{RequestError, api, read_in};
+use super::api::{RequestError, Stop, api, read, read_in};
 use crate::{
     domain::{
         forge::{Oid, PullRef, Repository},
         item::ports::Requests,
         review::{
-            Candidate, Report, Reviewer,
+            Candidate, Report, Reviewer, Status,
             ports::{Forge, ForgeError},
         },
     },
@@ -110,6 +110,26 @@ pub enum ReadError {
         #[source]
         source: Box<dyn Error + Send + Sync>,
     },
+    /// GitHub could not return the tip of the pull request's base branch.
+    #[error("could not read the tip of {branch}, the base branch of pull request {pull}")]
+    Branch {
+        /// The base branch.
+        branch: String,
+        /// The pull request.
+        pull: PullRef,
+        /// Why.
+        #[source]
+        source: Box<dyn Error + Send + Sync>,
+    },
+    /// The pull request is closed or merged, so its status would mark a head that no longer
+    /// waits for a merge.
+    #[error("pull request {pull} is {state}: tj review reviews only an open pull request")]
+    NotOpen {
+        /// The pull request.
+        pull: PullRef,
+        /// `closed` or `merged`.
+        state: &'static str,
+    },
     /// GitHub returned something other than a pull request with commits.
     #[error("GitHub returned an unusable pull request: {0}")]
     Unusable(&'static str),
@@ -124,12 +144,15 @@ pub enum ReadError {
 }
 
 /// A pull request: where it is, and the commits its base branch and head are at.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone)]
 pub struct Pull {
     reference: PullRef,
     base_head: Oid,
     head: Oid,
     hidden: Hidden,
+    /// The head GitHub reported after the review, once read: the comment and the terminal
+    /// say the same.
+    moved: OnceLock<Option<Oid>>,
 }
 
 /// Local folders, as text, and what GitHub shows in their place, in the order they're
@@ -144,7 +167,7 @@ impl Hidden {
         self.0
             .iter()
             .fold(text.to_owned(), |text, (folder, shown)| {
-                text.replace(folder, shown)
+                text.hide(folder, shown)
             })
     }
 }
@@ -153,11 +176,15 @@ impl Pull {
     /// This pull request, posting `shown` in place of `folder` wherever the review's comment
     /// or status would name it, as the reviewer or an error can. The comment and the status
     /// are public, and a local path shows your user name and folders. Hide a folder before
-    /// one that holds it.
+    /// one that holds it. A root folder, such as `/`, is never hidden.
     #[must_use]
     pub fn hiding(mut self, folder: &Path, shown: &'static str) -> Self {
         let canonical = fs::canonicalize(folder).ok();
-        for folder in [Some(folder), canonical.as_deref()].into_iter().flatten() {
+        for folder in [Some(folder), canonical.as_deref()]
+            .into_iter()
+            .flatten()
+            .filter(|folder| folder.parent().is_some())
+        {
             let text = folder.display().to_string();
             // Windows paths can reach the text with either separator, and with each backslash
             // doubled inside JSON, as the built-in reviewer's output is.
@@ -188,12 +215,10 @@ impl Pull {
     /// Read the pull request `named` from GitHub, refusing one of another repository than
     /// the one the clone at `clone` belongs to, after any rename.
     pub fn read(named: &Named, clone: &Path, interrupted: &AtomicBool) -> Result<Self, ReadError> {
-        let own: Hosted =
-            read_in(clone, &["repos/{owner}/{repo}"], interrupted).map_err(|source| {
-                ReadError::Clone {
-                    clone: clone.display().to_string(),
-                    source: source.into(),
-                }
+        let own: Hosted = read_in(clone, &["repos/{owner}/{repo}"], Stop::Apart(interrupted))
+            .map_err(|source| ReadError::Clone {
+                clone: clone.display().to_string(),
+                source: source.into(),
             })?;
         let own = Repository::parse(&own.full_name)
             .map_err(|_| ReadError::Unusable("the clone's repository has no owner/name"))?;
@@ -208,17 +233,27 @@ impl Pull {
             source: source.into(),
         };
         let path = format!("repos/{repository}/pulls/{}", asked.number());
-        let mut returned: Returned = read_in(clone, &[&path], interrupted).map_err(request)?;
+        let returned: Returned =
+            read_in(clone, &[&path], Stop::Apart(interrupted)).map_err(request)?;
+        let base = returned.base.branch.clone();
+        let mut pull = Self::try_from(returned)?;
         // A pull request's own `base.sha` can stay where its base branch was long after the
         // branch moves, even across pushes to the head (seen on #189). The review would then
         // cover base commits the head has merged since, so it takes the branch's tip.
         let path = format!(
             "repos/{repository}/git/ref/heads/{}",
-            utf8_percent_encode(&returned.base.branch, BRANCH)
+            utf8_percent_encode(&base, BRANCH)
         );
-        let branch: Branch = read_in(clone, &[&path], interrupted).map_err(request)?;
-        returned.base.sha = branch.object.sha;
-        let pull = Self::try_from(returned)?;
+        let branch: Branch =
+            read_in(clone, &[&path], Stop::Apart(interrupted)).map_err(|source| {
+                ReadError::Branch {
+                    branch: base,
+                    pull: asked.clone(),
+                    source: source.into(),
+                }
+            })?;
+        pull.base_head = Oid::parse(&branch.object.sha)
+            .map_err(|_| ReadError::Unusable("a commit isn't a full object ID"))?;
         if !pull.repository().is(&own) {
             return Err(ReadError::Elsewhere {
                 pull: pull.repository().clone(),
@@ -253,6 +288,27 @@ impl Pull {
         format!("https://github.com/{}.git", self.repository())
     }
 
+    /// The head GitHub reports now, when it isn't `reviewed`: the pull request moved on during
+    /// the review. `None` also when GitHub can't say, since the review is reported either way.
+    /// GitHub is asked once; later calls give the same answer.
+    pub fn moved_on(&self, reviewed: &Oid) -> Option<Oid> {
+        self.moved
+            .get_or_init(|| {
+                let path = format!(
+                    "repos/{}/pulls/{}",
+                    self.repository(),
+                    self.reference.number()
+                );
+                // Reporting finishes even after a stop.
+                let returned: Returned =
+                    read(&[&path], Stop::Apart(&AtomicBool::new(false))).ok()?;
+                Oid::parse(&returned.head.sha)
+                    .ok()
+                    .filter(|head| head != reviewed)
+            })
+            .clone()
+    }
+
     /// Set the head's `review` status.
     fn set(
         &self,
@@ -277,7 +333,7 @@ impl Pull {
         }
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         // Posting finishes even after a stop, so the status never stays pending.
-        api(&args, None, &AtomicBool::new(false))
+        api(&args, None, Stop::Apart(&AtomicBool::new(false)))
             .map_err(RequestError::Exchange)?
             .success::<serde::de::IgnoredAny>()
             .map(drop)
@@ -293,7 +349,7 @@ impl Pull {
         let posted: Posted = api(
             &[&path, "-F", "body=@-"],
             Some(body),
-            &AtomicBool::new(false),
+            Stop::Apart(&AtomicBool::new(false)),
         )
         .map_err(RequestError::Exchange)?
         .success()?;
@@ -318,9 +374,22 @@ impl Forge for Pull {
     }
 
     fn finish(&self, report: &Report<'_>) -> Result<String, ForgeError> {
-        let comment = self
-            .comment(&Comment::new(*report, &self.hidden).to_string())
-            .map_err(|source| ForgeError::new("post the review comment", source.into()))?;
+        let mut body = Comment::new(*report, &self.hidden).to_string();
+        let reviewed = report.candidate().head();
+        // An `error` says nothing of the head, and after a stop the comment comes first.
+        if report.status() != Status::Error
+            && let Some(now) = self.moved_on(reviewed)
+        {
+            body = format!(
+                "**This pull request moved on to `{}` during the review.** This review and its \
+                 status are for `{}` only: the new head needs a new review.\n\n{body}",
+                now.as_str(),
+                reviewed.as_str()
+            );
+        }
+        let comment = self.comment(&body).map_err(|source| {
+            ForgeError::new("post the review comment", source.into()).unposted(body.clone())
+        })?;
         self.set(
             report.candidate().head(),
             &report.status().to_string(),
@@ -366,6 +435,46 @@ impl str {
         let fence = "`".repeat(longest + 1);
         // The spaces let the text start or end with a backtick; Markdown strips one each side.
         format!("{fence} {line} {fence}")
+    }
+
+    /// The text with `folder` replaced by `shown`. A folder of one name, such as `/root`, is
+    /// replaced only where it is a whole folder: no name runs into it before, and a separator
+    /// or the end of the path follows it, so `src/root/a` and `/rootless` stay as they are.
+    /// A longer one, such as `/home/alice`, is replaced wherever it appears, since no path
+    /// holds it by chance and what runs into it can't be told from a path.
+    fn hide(&self, folder: &str, shown: &str) -> String {
+        if folder
+            .trim_end_matches(['/', '\\'])
+            .matches(['/', '\\'])
+            .count()
+            > 1
+        {
+            return self.replace(folder, shown);
+        }
+        let is_name =
+            |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '~' | '+' | '@');
+        let mut hidden = String::with_capacity(self.len());
+        let mut kept = 0;
+        for (start, _) in self.match_indices(folder) {
+            let end = start + folder.len();
+            let starts = self[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !is_name(c));
+            let mut after = self[end..].chars();
+            // A full stop that ends a sentence ends the path; one before more of a name doesn't.
+            let ends = match after.next() {
+                Some('.') => after.next().is_none_or(|c| !c.is_alphanumeric()),
+                next => next.is_none_or(|c| !is_name(c)),
+            };
+            if starts && ends {
+                hidden.push_str(&self[kept..start]);
+                hidden.push_str(shown);
+                kept = end;
+            }
+        }
+        hidden.push_str(&self[kept..]);
+        hidden
     }
 
     /// The text in a table cell.
@@ -420,8 +529,38 @@ const BRANCH: &AsciiSet = &NON_ALPHANUMERIC
 #[derive(Deserialize)]
 struct Returned {
     html_url: String,
+    state: State,
+    merged: bool,
     base: Side,
     head: Side,
+}
+
+#[cfg(test)]
+impl Returned {
+    /// An open pull request at `address`, from base `a…` to head `b…`.
+    fn open(address: &str) -> Self {
+        Self {
+            html_url: address.to_owned(),
+            state: State::Open,
+            merged: false,
+            base: Side {
+                branch: "main".to_owned(),
+                sha: "a".repeat(40),
+            },
+            head: Side {
+                branch: "feature".to_owned(),
+                sha: "b".repeat(40),
+            },
+        }
+    }
+}
+
+/// Whether a pull request is open, as GitHub says it.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum State {
+    Open,
+    Closed,
 }
 
 /// One side of a pull request.
@@ -456,6 +595,12 @@ impl TryFrom<Returned> for Pull {
     fn try_from(returned: Returned) -> Result<Self, ReadError> {
         let address = PullRef::parse(&returned.html_url)
             .map_err(|_| ReadError::Unusable("its address isn't a pull request's"))?;
+        if let State::Closed = returned.state {
+            return Err(ReadError::NotOpen {
+                pull: address,
+                state: if returned.merged { "merged" } else { "closed" },
+            });
+        }
         let commit = |sha: &str| {
             Oid::parse(sha).map_err(|_| ReadError::Unusable("a commit isn't a full object ID"))
         };
@@ -464,6 +609,7 @@ impl TryFrom<Returned> for Pull {
             base_head: commit(&returned.base.sha)?,
             head: commit(&returned.head.sha)?,
             hidden: Hidden::default(),
+            moved: OnceLock::new(),
         })
     }
 }
@@ -516,17 +662,7 @@ mod tests {
 
     #[test]
     fn a_windows_folder_is_hidden_in_each_spelling_it_reaches_text_in() {
-        let returned = Returned {
-            html_url: "https://github.com/O/R/pull/3".to_owned(),
-            base: Side {
-                branch: "main".to_owned(),
-                sha: "a".repeat(40),
-            },
-            head: Side {
-                branch: "feature".to_owned(),
-                sha: "b".repeat(40),
-            },
-        };
+        let returned = Returned::open("https://github.com/O/R/pull/3");
         let pull = Pull::try_from(returned)
             .unwrap()
             .hiding(Path::new(r"C:\Users\alice\checkout"), "<checkout>");
@@ -540,9 +676,59 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_is_hidden_only_where_a_path_names_it_whole() {
+        let hidden = Hidden(vec![("/root".to_owned(), "~")]);
+
+        assert_eq!(
+            hidden.apply("/root/a.rs, (/root) and /root. Not src/root/b.rs, /rootless or /root.d"),
+            "~/a.rs, (~) and ~. Not src/root/b.rs, /rootless or /root.d"
+        );
+    }
+
+    #[test]
+    fn a_longer_folder_is_hidden_whatever_runs_into_it() {
+        let hidden = Hidden(vec![("/home/alice".to_owned(), "~")]);
+
+        assert_eq!(
+            hidden.apply(
+                r"+/home/alice/x \n/home/alice -isystem/home/alice _/home/alice_ @/home/alice..."
+            ),
+            r"+~/x \n~ -isystem~ _~_ @~..."
+        );
+    }
+
+    #[test]
+    fn a_root_folder_is_never_hidden() {
+        let pull = Pull::try_from(Returned::open("https://github.com/O/R/pull/3"))
+            .unwrap()
+            .hiding(Path::new("/"), "~");
+
+        assert_eq!(pull.hidden.apply("/a/b"), "/a/b");
+    }
+
+    #[test]
+    fn a_closed_or_merged_pull_request_is_not_reviewed() {
+        for (merged, state) in [(false, "closed"), (true, "merged")] {
+            let error = Pull::try_from(Returned {
+                state: State::Closed,
+                merged,
+                ..Returned::open("https://github.com/O/R/pull/3")
+            })
+            .unwrap_err();
+
+            assert!(
+                matches!(error, ReadError::NotOpen { state: said, .. } if said == state),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
     fn a_returned_pull_request_needs_its_address_and_full_commits() {
         let returned = |url: &str, sha: &str| Returned {
             html_url: url.to_owned(),
+            state: State::Open,
+            merged: false,
             base: Side {
                 branch: "main".to_owned(),
                 sha: "a".repeat(40),

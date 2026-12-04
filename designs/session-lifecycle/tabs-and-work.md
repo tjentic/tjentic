@@ -60,7 +60,7 @@ Where TJ can't see all four facts:
 
 | Work | Meaning |
 | --- | --- |
-| Unknown | A conversation in a client's history that TJ's store doesn't hold, as every conversation from before [#330](https://github.com/tjentic/tjentic/issues/330)'s switch is. `tj recover --search` finds it and `tj recover <session id>` reopens it, and neither bulk form of `tj recover` reopens it ([L10](design.md#4-decisions)). |
+| Unknown | A conversation in a client's history that TJ's store doesn't hold, as every conversation from before [#330](https://github.com/tjentic/tjentic/issues/330)'s switch is, or a session TJ recorded before 2i's tables existed, such as one launched between the switch and 2i. `tj recover --search` finds it and `tj recover <session id>` reopens it, and neither bulk form of `tj recover` reopens it ([L10](design.md#4-decisions)). |
 | Untracked | Since step 2i, with no work of its own |
 | Unfinished | It has work of its own, and no outcome in [how TJ learns the work is finished](#2-how-tj-learns-the-work-is-finished) holds |
 | Finished | An outcome holds, recorded with when and its evidence |
@@ -97,7 +97,7 @@ A session TJ records as another's subagent counts as its parent: it is never a s
 | --- | --- |
 | A session gains work of its own at any time, and is then unfinished. It never goes back to untracked. Unknown work stays unknown, whatever TJ records, until `tj recover <session id>` tracks the session ([L10](design.md#4-decisions)). | A question that turns into a change is then work to come back to |
 | A worktree is identified by Git's folder for it, `.git/worktrees/<id>`, and that folder's creation time. One made again at the path of an old one is a new worktree, with a new starter. | Git makes that folder afresh for a new worktree, and Rust's `Metadata::created` reads its creation time on Linux and Windows (✔ on ext4 here). The `HEAD` log can't be the identity: Git expires its entries, and `git reflog expire --all` in the primary checkout emptied a linked worktree's log ✔ (by the reviewer). |
-| A launch in a worktree TJ is removing, or has kept as stuck, is refused, saying so. A worktree kept for any other reason, such as changed files, takes a launch. | Removal and a new session must never meet in one folder, and a stuck removal may resume at the next start. A kept worktree is one TJ decided not to remove. |
+| A launch whose folder is a worktree TJ is removing, or has kept as stuck, is refused, saying so: when it opens, before the client starts, and again when it binds. A worktree kept for any other reason, such as changed files, takes a launch. | Removal and a new session must never meet in one folder, and a stuck removal may resume at the next start. A kept worktree is one TJ decided not to remove. |
 
 Given up: a session started in a worktree and then abandoned stays unfinished until `tj finish <session id>`, run from any tab once its own is closed, or `tj finish <session id> --abandon`, run from a plain terminal, if it left work, or from step 3c a judgement.
 
@@ -136,7 +136,7 @@ Listed:
 
 How TJ dates a change in a checkout outside `.worktrees/`:
 
-- **Snapshots.** TJ records each change, by path and the hash of its content, when any launch there binds or ends, at every look, and before the runtime exits.
+- **Snapshots.** TJ records each change, by path and the hash of its content, when any launch there opens, before its client starts, when one binds or ends, at every look, and before the runtime exits.
 - **Dating.** Between two consecutive snapshots the same sessions were there throughout, so each change is dated to the pair that first saw it.
 - **Undated.** A change first seen by a snapshot that also finds a launch there gone with no ending, or by the first snapshot after the runtime was down, isn't counted, because TJ can't tell when it appeared.
 - **Not the session's.** Commits on a remote, and changes not dated to a time alone, are yours or another session's, and are listed as such, not counted.

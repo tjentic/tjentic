@@ -95,7 +95,7 @@ Each layer has one `config.toml`. A narrower layer overrides a wider one key by 
 
 | Layer | File | Committed | Holds |
 | --- | --- | --- | --- |
-| The repository | `.tjentic/config.toml` | Yes | Shared settings, and merge authority: `merge = "agents"` or `"people"`, set only here; whether each pull request must link an issue: `items = "required"` or `"optional"`, the default; and the procedures `tj review` follows: `review` and `review-documents` |
+| The repository | `.tjentic/config.toml` | Yes | Shared settings, and merge authority: `merge = "agents"` or `"people"`, set only here; whether each pull request must link an issue: `items = "required"` or `"optional"`, the default; and the procedures `tj review` follows: `review` and `review-documents`, which a `[review]` table replaces after the [Rust-only switch](designs/rust-only/design.md) (Tommy, 4 Dec 2026) |
 | Your clone | `.git/tjentic/config.toml` | No; every worktree of the clone shares it | Personal plugin names and other personal settings |
 | You | `~/.config/tjentic/config.toml` | No | Settings that follow you, such as lanes. Never plugins. |
 

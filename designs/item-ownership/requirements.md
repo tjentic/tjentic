@@ -40,7 +40,7 @@ Every rule against this is text an agent has to remember, and TJ's own refusal r
 
 | # | Requirement |
 | --- | --- |
-| 1 | A tab owns at most one item in its life, and an item has at most one owning tab. TJ knows a tab's item from the moment the tab has one. New work after a tab's item closes goes to a new tab (Tommy, 4 Dec 2026). |
+| 1 | A tab's session owns at most one item in its life, and an item has at most one owning tab. TJ knows a tab's item from the moment the tab has one. New work after a tab's item closes goes to a new tab (Tommy, 4 Dec 2026). |
 | 2 | No command, option or tool moves an item from its tab to another. A closed tab's item continues when that tab's session resumes. Only a person, never an agent, releases an item from a tab whose session can't be resumed. |
 | 3 | When a tab's context fills, it is compacted in the same tab. The tab's item and the repository's standards are in front of the model after every compaction. |
 | 4 | A subagent works only on part of its tab's item. It may read anywhere, but writes only to that item's worktree and the folders its tools need, never to another item's worktree or repository. It creates no tracker item, pull request, handoff or further subagent. |

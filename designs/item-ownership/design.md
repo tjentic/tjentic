@@ -46,7 +46,7 @@ A tab is the terminal that shows a session. Ownership follows the tab's main thr
 
 | In a tab | What happens to its item |
 | --- | --- |
-| Codex `/new`, or `/fork` or `/resume` to a thread that owns nothing | The binding, live or closed, moves to the new main thread in the same tab, with the item's pull-request waits, its pending tab messages and the tab's separate-item filings, so none is stranded and the new thread can't take back an item the tab filed as separate |
+| Codex `/new`, or `/fork` or `/resume` to a thread that owns nothing | The binding, live or closed, moves to the new main thread in the same tab, with the item's pull-request waits and its pending tab messages, so neither is stranded. The tab's separate-item filings move too, whether or not it owns an item, so the new thread can't take back an item the tab filed as separate. |
 | Codex `/resume` to a thread that owns another item | Each thread keeps its own item. The one the tab left is like a closed tab's. |
 | A Codex fork the tab doesn't show | Owns nothing |
 | Claude `/clear` on its own screen | Claude starts a session TJ doesn't see until step 9. The old session keeps the item, and the tab could bind a second: a gap the plan records. |
@@ -55,7 +55,7 @@ The rules:
 
 - **One item per session, in its life** ([O18](#3-decisions)). A session binds once. A session whose item has closed binds no other, so new work after a merge goes to a tab of its own, as Tommy's test for separate work says.
   - Until step 8 the Rust binding call checks this in its own transaction, counting the session's live and closed items. An item the session has offered, and not yet seen accepted, doesn't count.
-  - From step 8 a store index holds it for every caller. Until then the Python handoff gives a new task's item to its sender while the offer is open, and Python's `tj workflow run`, `tj workflow start --thread` and `tj handoff --to` bind with no check, so an index would break their writes. The plan records the Python gap.
+  - From step 8 the Python routes are gone, so the check holds for every caller, and a store index on live rows backs it up. Until then the Python handoff gives a new task's item to its sender while the offer is open, and Python's `tj workflow run`, `tj workflow start --thread` and `tj handoff --to` bind with no check, so an index would break their writes. The plan records the Python gap.
 - **Bound at the first of:**
   - an accepted handoff;
   - a `tj workflow run`;
@@ -122,7 +122,7 @@ A pull-request wait or merge is refused on evidence that the pull request is oth
 | It closes an issue other than ITEM's | A tab whose item is tracked | Removing that issue's closing keyword or splitting the pull request, and a tab of its own for the issue | Work with its own tracker item is separate work ([requirement 5](requirements.md#3-requirements)) |
 | It closes issues of more than one item | A tab whose item is untracked, or that owns nothing | Splitting the pull request, and a tab of its own for each issue that isn't this tab's | A tab owns one item ([requirement 1](requirements.md#3-requirements)) |
 
-"A tab of its own" is `tj handoff REFERENCE` where the handoff can offer that item. Until step 8 the Python handoff offers only a row its caller owns, or a new row in its own worktree, so for an existing row it doesn't own, or one in another worktree, the refusal names a route that works there. [Core step 3](../core.md#63-step-3-codex-driver-and-relay) chooses it, and from step 8 the handoff offers any unowned live row.
+"A tab of its own" is `tj handoff REFERENCE` where the handoff can offer that item. Until step 8 the Python handoff offers only a row its caller owns, or a new row in its own worktree. So for an existing row it doesn't own, or one in another worktree, the refusal names a new tab in the row's worktree instead, whose wait binds the row ([2.1](#21-ownership)). From step 8 the handoff offers any unowned live row.
 
 What an allowed call does:
 
@@ -262,7 +262,7 @@ Step 1's cases are built. Each later case is in the core design's section for th
 | 3 | Step 3 for Codex, steps 6 and 7 for Claude, step 9 for the main conversation: the item after compaction |
 | 4 | Step 3: the main thread's writes |
 | 5 | Step 5 for Codex, steps 6 and 7 for Claude: a subagent stays in its item's worktree |
-| 6 | Steps 5 and 6: a subagent creates no separate work, and its withheld commands are refused inside compound commands. Step 8: the handoff tool is withheld. |
+| 6 | Step 5 for Codex, steps 6 and 7 for Claude: a subagent creates no separate work, and its withheld commands are refused inside compound commands. Step 8: the handoff tool is withheld. |
 | 7 | Step 3 for Codex, step 7 for Claude, where the #260 incident happened, step 8 for every tab: separate items |
 | 8 | Step 3: an untracked item takes its reference once |
 | 9 | Step 3 for Codex, step 7 for Claude: the evidence gates, and the refusal's route works |
@@ -278,7 +278,7 @@ Step 1's cases are built. Each later case is in the core design's section for th
 
 Nothing to set up. Each step ships in TJ's own build, and a running session gets it at its next launch.
 
-Core steps 3 and 8 each change the schema, so each replaces the database after copying it beside itself, as every schema change does ([when the session database is replaced](../../docs/sessions/README.md#when-the-session-database-is-replaced)). Step 3's starts ownership empty, and each live session binds again at its next binding call. Step 8's must carry the ownership records forward, and its case says what survives. Rollback for either is reverting the step's pull request and restoring the `.vN.bak` copy, because an older build refuses the newer database.
+Core steps 3 and 8 each change the schema, so each replaces the database after copying it beside itself, as every schema change does ([when the session database is replaced](../../docs/sessions/README.md#when-the-session-database-is-replaced)). Step 3's ships with that step's first schema change, not alone. It starts ownership empty: live waits and sessions stay in the copy, each live session binds again at its next binding call, and an item that closed before it isn't counted against its session. Step 8's must carry the ownership records forward, and its case says what survives. Rollback for either is reverting the step's pull request and restoring the `.vN.bak` copy, because an older build refuses the newer database.
 
 ---
 
@@ -347,4 +347,4 @@ Proposed 3 Dec 2026.
 | 4 Dec 2026 | Cut to the rules, at Tommy's request. Each later step's mechanism, evidence and cases moved to that step's section of the core design, and the Rust checklist answers to its checklist. TJ's L4 review at `0c64d59` found six blocking defects, which became cases there or plan gaps: a refusal's route that works, a declined offer of a separate item, ownership through step 8's schema change, the full list of withheld commands, compound commands at step 5, and Git hooks and config in the sandbox. |
 </details>
 
-Not verified when written: none of the native cases for core steps 3 to 9 has run. What each step's section marks ✔ was checked by this design's reviewers, on Codex 0.172.0 for Codex, and each step's section lists what is unverified.
+Code read: `main` at `92fefe7` and step 1 at `7be96b4`, 3 Dec 2026. Not verified when written: none of the native cases for core steps 3 to 9 has run. What each step's section marks ✔ was checked by this design's reviewers, on Codex 0.172.0 for Codex, and each step's section lists what is unverified.

@@ -5,16 +5,40 @@ use chrono::{DateTime, Utc};
 use diesel::{RunQueryDsl, sql_query};
 use tj_listener::{
     domain::{
+        id::Id,
         report::{
-            Failure,
-            ports::{ListError, Reports},
+            Failure, Report,
+            ports::{ListError, RecordError, Reports},
         },
         session::Handle,
     },
-    sqlite::Store,
+    sqlite::{Store, worker::Worker},
 };
 
-use super::{THREAD, sql};
+use super::{THREAD, sql, tokio};
+
+/// The store's thread, awaited from a synchronous test.
+struct Opened {
+    worker: Worker,
+    tokio: tokio::runtime::Runtime,
+}
+
+fn open(root: &Path) -> Opened {
+    Opened {
+        worker: Worker::spawn(Store::open(root, &Table).unwrap()).unwrap(),
+        tokio: tokio(),
+    }
+}
+
+impl Opened {
+    fn record(&self, failure: &Failure) -> Result<Id<Report>, RecordError> {
+        self.tokio.block_on(self.worker.record(failure))
+    }
+
+    fn list(&self) -> Result<Vec<Report>, ListError> {
+        self.tokio.block_on(self.worker.list())
+    }
+}
 
 fn report(root: &Path) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_tj-listener"))
@@ -58,7 +82,7 @@ fn outside_session() -> Failure {
 fn a_recorded_report_holds_everything_and_is_listed_by_number() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let mut store = Store::open(root, &Table).unwrap();
+    let store = open(root);
     let empty = report(root);
     assert!(empty.status.success());
     assert_eq!(String::from_utf8(empty.stdout).unwrap(), "No reports.\n");
@@ -68,7 +92,7 @@ fn a_recorded_report_holds_everything_and_is_listed_by_number() {
     assert_eq!((first.get(), second.get()), (1, 2));
 
     // Another connection reads both back whole, in the order they were recorded.
-    let listed = Store::open(root, &Table).unwrap().list().unwrap();
+    let listed = open(root).list().unwrap();
     assert_eq!(listed.len(), 2);
     assert_eq!(listed[0].id(), first);
     assert_eq!(listed[0].failure(), &in_session());
@@ -109,7 +133,7 @@ output:
 fn a_damaged_report_is_an_error_naming_its_column_not_a_panic() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let mut store = Store::open(root, &Table).unwrap();
+    let store = open(root);
     store.record(&in_session()).unwrap();
     sql_query("UPDATE reports SET native_id='not-a-uuid'")
         .execute(&mut sql(root))
@@ -130,7 +154,7 @@ fn a_damaged_report_is_an_error_naming_its_column_not_a_panic() {
 fn a_report_number_below_1_is_an_error_naming_the_row_not_a_panic() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let mut store = Store::open(root, &Table).unwrap();
+    let store = open(root);
     store.record(&in_session()).unwrap();
     for number in [0, -4] {
         sql_query("UPDATE reports SET id=?")

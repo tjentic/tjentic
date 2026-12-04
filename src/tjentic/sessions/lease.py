@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from types import FrameType
+from typing import NoReturn
 from uuid import UUID, uuid4
 
 import psutil
@@ -190,13 +191,20 @@ def _stopping() -> bool:
     return False
 
 
+def _leave_for(signum: int) -> NoReturn:
+    if signum == signal.SIGINT:
+        raise KeyboardInterrupt
+    raise SystemExit(128 + signum)
+
+
 @dataclass(slots=True)
 class _Signals:
-    """The hangup and terminate signals that reached this process, in the order they
-    came.
+    """The hangup, terminate and interrupt signals that reached this process, in the
+    order they came.
 
-    The first one ends the launch by raising `SystemExit` while `leaving` holds, which
-    starts once the launch can record its ending. Before then, and once the launch is
+    The first one ends the launch while `leaving` holds, which starts once the launch
+    can record its ending: an interrupt, a Ctrl+C, by raising `KeyboardInterrupt` as
+    Python does, any other by raising `SystemExit`. Before then, and once the launch is
     ending, they are only remembered, so recording the ending isn't cut short.
     """
 
@@ -207,13 +215,13 @@ class _Signals:
         del frame
         self.received.append(signum)
         if self.leaving and len(self.received) == 1:
-            raise SystemExit(128 + signum)
+            _leave_for(signum)
 
     def leave(self) -> None:
         """Let the first signal end the launch, as one that already came does now."""
         self.leaving = True
         if self.received:
-            raise SystemExit(128 + self.received[0])
+            _leave_for(self.received[0])
 
     @property
     def hung_up(self) -> bool:
@@ -333,8 +341,8 @@ type _Handler = Callable[[int, FrameType | None], object] | int | signal.Handler
 
 @contextmanager
 def _orderly_exit() -> Iterator[_Signals]:
-    """Turn a closed tab or a terminate request into an exit that still ends the launch,
-    and remember which signals arrived until the ending is recorded.
+    """Turn a closed tab, a terminate request or a Ctrl+C into an exit that still ends
+    the launch, and remember which signals arrived until the ending is recorded.
 
     Otherwise the launch would look still open, and a later resume could not tell that
     this terminal was what last held the session.
@@ -346,6 +354,10 @@ def _orderly_exit() -> Iterator[_Signals]:
             number = getattr(signal, name, None)
             if isinstance(number, int):
                 previous[number] = signal.signal(number, signals.handle)
+        # A Ctrl+C reaches the client too, which can exit first, so it is remembered,
+        # unless something else already handles it, such as a shell that ignores it.
+        if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
+            previous[signal.SIGINT] = signal.signal(signal.SIGINT, signals.handle)
     try:
         yield signals
     finally:

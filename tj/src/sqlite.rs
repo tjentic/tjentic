@@ -15,6 +15,7 @@ pub mod sessions;
 mod stored;
 /// Sessions' work, the checkouts TJ reads and the work events outbox.
 mod work;
+pub mod worker;
 
 use std::{
     error::Error,

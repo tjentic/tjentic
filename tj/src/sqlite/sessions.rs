@@ -32,7 +32,7 @@ use crate::domain::{
     },
     tracker::Reference,
 };
-use rows::{HandleColumns, LaunchStateColumns, NewLaunch, NewSession, WrapperExt};
+use rows::{HandleColumns, LaunchStateColumns, NewLaunch, NewSession, WrapperColumns};
 
 /// Stored paths must be UTF-8 so every TJ component reads the same text.
 #[derive(Debug, Error)]
@@ -459,7 +459,7 @@ impl Tables<'_> {
             let Ok(Some(wrapper)) = Wrapper::new(pid, started, None).identified(processes) else {
                 continue;
             };
-            let (Some(boot_id), Some(ticks)) = wrapper.boot_columns() else {
+            let (Some(boot_id), Some(ticks)) = WrapperColumns::from(wrapper).boot_columns() else {
                 continue;
             };
             diesel::update(launches::table)

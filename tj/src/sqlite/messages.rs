@@ -13,6 +13,7 @@ use super::{
     ReadError, SqliteConnectionExt, Store,
     schema::{messages, receipts},
     stored::Stored,
+    worker::Worker,
 };
 use crate::domain::{
     message::{
@@ -71,8 +72,8 @@ impl<'a> From<&'a Message> for NewMessage<'a> {
     }
 }
 
-impl Messages for Store {
-    fn send(&mut self, message: &Message) -> Result<(), SendError> {
+impl Store {
+    pub(super) fn send_message(&mut self, message: &Message) -> Result<(), SendError> {
         let id = message.id().to_string();
         self.connection.write(
             |e| SendError::Unavailable(Box::new(e)),
@@ -99,7 +100,10 @@ impl Messages for Store {
         )
     }
 
-    fn pending(&mut self, session: Handle) -> Result<Vec<Message>, PendingError> {
+    pub(super) fn pending_messages(
+        &mut self,
+        session: Handle,
+    ) -> Result<Vec<Message>, PendingError> {
         messages::table
             .filter(messages::host.eq(session.host().as_str()))
             .filter(messages::native_id.eq(session.native_id().to_string()))
@@ -115,7 +119,7 @@ impl Messages for Store {
             .collect()
     }
 
-    fn record_receipt(
+    pub(super) fn record_receipt(
         &mut self,
         session: Handle,
         id: TypedUuid<Message>,
@@ -143,5 +147,30 @@ impl Messages for Store {
                 Ok(())
             },
         )
+    }
+}
+
+impl Messages for Worker {
+    async fn send(&self, message: &Message) -> Result<(), SendError> {
+        let message = message.clone();
+        self.run(move |store| store.send_message(&message))
+            .await
+            .map_err(|e| SendError::Unavailable(Box::new(e)))?
+    }
+
+    async fn pending(&self, session: Handle) -> Result<Vec<Message>, PendingError> {
+        self.run(move |store| store.pending_messages(session))
+            .await
+            .map_err(|e| PendingError::Unavailable(Box::new(e)))?
+    }
+
+    async fn record_receipt(
+        &self,
+        session: Handle,
+        id: TypedUuid<Message>,
+    ) -> Result<(), RecordReceiptError> {
+        self.run(move |store| store.record_receipt(session, id))
+            .await
+            .map_err(|e| RecordReceiptError::Unavailable(Box::new(e)))?
     }
 }

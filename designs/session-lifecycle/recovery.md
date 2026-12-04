@@ -1,0 +1,127 @@
+# Session lifecycle: `tj recover`, and where worktrees come from
+
+| Fact | Value |
+| --- | --- |
+| Part of | The [session lifecycle design](../session-lifecycle.md), whose status, decisions and change log cover this page |
+| Built in | Step [2k](../core.md#step-2k-tj-recover-reopens-sessions-by-work-tab-or-id), after 2j's `tj-listener sessions recreate`; the Rust launchers of steps 3b and 7; the tools of step [3b](../core.md#step-3b-ending-finished-sessions-and-tjs-worktree-tool) |
+| Cases | [Step 2k's cases](cases.md#23-step-2k-tj-recover-reopens-sessions-by-work-tab-or-id) |
+
+### In 30 seconds
+
+- `tj recover` reopens every unfinished session under the current folder, and `tj recover --open` every such session whose tab stopped while open, at once, each in its recorded worktree, in new tabs of the current Kitty window, grouped by project. Run from `~`, that is every project's ([L13](../session-lifecycle.md#4-decisions)).
+- `tj recover <session id>` reopens one session, finished or not, and `tj recover --list` lists the unfinished work without opening anything.
+- A missing worktree is restored or recreated at its recorded path, and a session is never opened in another session's worktree or in the wrong folder.
+- From step 3b, TJ's `worktree` and `pull_request` tools record where a session works and which pull requests are its own.
+
+---
+
+## 1. `tj recover`
+
+From [step 2k](../core.md#step-2k-tj-recover-reopens-sessions-by-work-tab-or-id). `tj recover` has two bulk forms, one for each fact in [a session's tab and its work](tabs-and-work.md#1-a-sessions-tab-and-its-work) ([L2](../session-lifecycle.md#4-decisions)), and the forms of [L13](../session-lifecycle.md#4-decisions) for one session and for listing.
+
+**Scope.** Every form but `tj recover <session id>` covers the sessions whose recorded worktree is the current folder or a folder below it. A worktree elsewhere counts with its repository: when a checkout of a repository is the current folder or below it, every worktree of that repository counts, wherever it is, old sibling `<checkout>.worktrees/` folders included. So a run from a project's folder, or from any of its checkouts, covers that project and its worktrees; a run from `~` covers every project; a run from a folder that holds no session finds nothing. No form refuses outside a repository, and there is no `--project` or `--all`: both are refused as unknown options ([L13](../session-lifecycle.md#4-decisions)).
+
+| Form | What it does | For |
+| --- | --- | --- |
+| `tj recover` | Reopens every session in scope whose work is unfinished, whatever its tab, each in its own tab. One whose tab you closed comes back until its work is finished. | The outcome asked on 1 Dec 2026: no unfinished work is forgotten |
+| `tj recover --open` | Reopens every session in scope whose tab stopped while open, whatever its work, except work already finished. Untracked sessions, such as a question asked in the primary checkout, come back too. | After a shutdown, a crash or a terminal that quit: your tabs as they were |
+| `tj recover <session id>` | Reopens that one session in its recorded worktree, in the current terminal: a Claude session or a Codex thread, finished or untracked too | Picking one session up |
+| `tj recover --list` | Lists the unfinished work in scope, each session with its ID, name, tab and work, grouped by project, and opens nothing. `--limit` and `--json` shape it. | Seeing what the bare form would reopen |
+| `tj recover --search TEXT` | Searches the text of the conversations in scope, finished and unknown too, as `tj recover <text>` does today, and opens nothing | Finding an earlier conversation |
+
+Both bulk forms leave out unknown sessions, subagents and sessions already running, so running both reopens each session once. A finished session is reopened only by `tj recover <session id>`.
+
+**One session.** `tj recover <session id>` tries the argument as a session ID first. A tab name may also match, once [#310](https://github.com/tjentic/tjentic/issues/310) makes a session's name its tab title. When several sessions have that name, it lists them, with their IDs, and opens none. When nothing matches, it says so and opens nothing. A session recorded before step 2i is tracked from then on ([L10](../session-lifecycle.md#4-decisions)). A missing worktree is restored or recreated first, as in step 4 below.
+
+**One cutover.** `--resume` is gone, with no alias, so `tj recover --resume` is refused as an unknown option. Text search moves from the bare argument to `--search`. Whenever TJ shows how to reopen a session, it prints its ID: the hint under a list, a handoff's message and the command each reopened tab runs.
+
+| Step | What `tj recover` does, in either bulk form | Why |
+| --- | --- | --- |
+| 1 | Finds the sessions in scope and groups them by repository, a repository being identified by its common Git folder. Then it takes each repository's lock in turn: only one `tj recover` reopens a repository's sessions at a time, so no session opens twice. A repository whose lock another run holds is reported and skipped, and the others go on. `tj recover <session id>` works from any folder. | You asked for "at a repository's root"; Tommy widened that on 4 Dec 2026 to the current folder and below ([L13](../session-lifecycle.md#4-decisions)). The checkout you call the root here, `~/projects/tjentic/tjentic`, is itself a linked worktree. |
+| 2 | Asks the forge about each repository's sessions ([watching for it](tabs-and-work.md#3-watching-for-it)), for up to 10 seconds a repository. If it can't, it uses what it last knew for that repository and says so. `--list` does the same. | Work finished while the machine was off isn't reopened |
+| 3 | Chooses each repository's sessions that the form reopens and whose last launch's TJ process isn't running, checked as a [lost launch](tabs-and-work.md#11-the-tab) is. Subagents are left out, and handoff recipients included. `tj handoff --successor` is gone. For a pair an older build recorded, a retired predecessor is left out while its recorded successor runs or is itself reopened, so the pair never comes back twice; otherwise the predecessor's own work decides, and nothing it left is dropped. | Subagents come back with their parent, through `resume_agent`. A session already running is never opened twice. |
+| 4 | Checks each recorded worktree, a repository at a time, as `tj recover <session id>` does for its one session. A folder under `.worktrees/` that now holds a branch the session never had there, neither the one its last launch recorded when it bound, which no look overwrites, nor one TJ saw it check out there itself (`session_branches`), or that isn't a worktree of the repository any more, isn't opened, and the session is reported. A session that switched or created a branch in its own worktree therefore reopens on it. A launch bound before the upgrade has no recorded branch, so its folder is opened as it is, and a branch other than the one TJ first read there is reported. A folder elsewhere is opened as recorded, whatever branch it now holds, and a changed branch is reported. A missing one is recreated at the same path ([L6](../session-lifecycle.md#4-decisions)), through `tj-listener sessions recreate`: one TJ removed from its journal's branch and head, fetching `refs/pull/<n>/head` if the commit is gone. One Git still registers is restored in place from that registration and its index, keeping its branch or detached `HEAD` and any rebase, and is then checked as if it had never gone; TJ never removes a registration to recreate a worktree, and one that is locked, whose index is mid-merge, or whose folder was moved with `mv` into `.worktrees/` or `<checkout>.worktrees/`, found by its `.git` file, is reported, not restored. Any other that TJ recorded as a checkout of its repository comes from the branch of the most recent launch there, of any session, the local branch first and then the remote; without that record TJ can't tell which repository the folder was, as with a clone under `.worktrees/`, so it reports it and makes nothing. Each worktree restored or recreated is reported. A restore is built beside the folder and renamed into place, so one cut off leaves no half-written worktree. TJ never moves an existing branch. If the branch's name now names another commit, as the default branch does after a later merge, a worktree TJ removed is recreated detached at the head its journal recorded, the session opens there, and the report says so; any other such worktree is reported and not opened, as is one with nothing to recreate from. | A session is never opened in another session's worktree or in the wrong folder, a failure the plan already records. Clients find a conversation by its folder, so it can't be opened in another one either. Switching branch in your own checkout is normal and changes nothing. |
+| 5 | Opens every tab at once in the current Kitty window, grouped by project: `kitten @ --to $KITTY_LISTEN_ON launch --type=tab --match window_id:$KITTY_WINDOW_ID --cwd <worktree> --tab-title <title> --var tj_session=<session> --keep-focus --env <name>=<value>… -- <command>`, where the command carries TJ's hidden `--pause-on-error` option, and `--env` forwards the variables today's terminal adapter forwards: `PATH`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `LOCALAPPDATA` and `APPDATA`, so a reopened tab uses the same state and client folders, scratch ones in a test, as the `tj recover` that opened it. First it checks that `kitten @ ls` lists that window. | Opening N sessions takes about one startup, not N. TJ Agents trusted inherited terminal variables without checking them. |
+| 6 | Reports, grouped by project, a session as reopened only once its launch records that the client started: the launcher marks the launch started after the standards check and the client's own start, Codex's `acquire` included, not at bind. It waits 30 seconds for that, and otherwise says what it saw. Before it opens any tab, `tj recover` runs the same self-update as resuming one session, so every tab finds `tj` current and the wait never includes a build. | A tab that opened, or a launch that bound, is not a session picked up |
+
+The command each tab runs is the installed launcher for its client: `tj recover <session id>` until the Rust driver for that client exists, `tj-listener codex resume <session>` from step 3b, and `tj-listener claude` from step 7.
+
+Outside Kitty, both bulk forms refuse and name what they found. tmux and Windows Terminal are a recorded gap.
+
+**Until cutover.** The Python `tj recover` hands each form to `tj-listener recover`, with TJ's state folder, deciding from the arguments you typed before it adds its own `--limit` for the listener ([`cli.py`](../../src/tjentic/cli.py)). The bare form, `--open`, `--list`, `--search`, `--limit` and `--json` pass through as you typed them, and `tj-listener recover` runs in the same current folder, which sets the scope. The shipped `--all` is removed from both parsers, so either refuses it. For `tj recover <session>`, Python asks `tj-listener recover --resolve <session>` which session it is: `--resolve` tries an ID, then tab names, and fails listing the matches when several have the name. A missing worktree is then recreated through `tj-listener sessions recreate <session>`, which ships with 2j, before the Python launcher opens the session. `tj-listener recover` reopens only when it is given no session, no `--search`, no `--resolve` and no listing option (`--list`, `--limit` or `--json`). Its positional query becomes `--search`, and `--resolve` takes a name as well as an ID. 2k changes both parsers in one cutover.
+
+---
+
+## 2. Where a session's worktree and pull requests come from
+
+From [step 3b](../core.md#step-3b-ending-finished-sessions-and-tjs-worktree-tool).
+
+- **TJ's `worktree` tool** creates `.worktrees/<name>` on a new `<type>/<name>` branch from the freshly fetched default branch, or on an existing branch to continue its pull request, and records the session that called it as the worktree's starter, in it from then on. `dev:branching`'s location and naming rules thereby become TJ's code, as the [vision](../../VISION.md#3-principles) asks of deterministic work.
+- **A session launched in a worktree under `.worktrees/`** is its starter if it is the first session there, from step 2i ([the work](tabs-and-work.md#12-the-work)).
+- **TJ's `pull_request` tool** pushes the session's branch, checks the body, opens the pull request, links its item and records it for the session ([L12](../session-lifecycle.md#4-decisions)). From then on `gh pr create` is disallowed in the clients, like `gh pr merge`, with the same gap.
+- **`git worktree add` is disallowed** in the clients, like `gh pr merge`. It is a guardrail, not a lock: `git -C` and scripts get round it, and the plan records the gap.
+- **A worktree made by hand** has no starter until a session launches there, so it is removed only with merged evidence after a quiet hour, or unused after a quiet day. While it holds unpublished work, `tj status` lists it as belonging to no session.
+- **The handoff** creates its recipient's worktree through the same operation from [step 8](../core.md#68-step-8-cutover-to-one-tj). It never opens the recipient in the sender's worktree when that worktree holds another branch: today's case.
+
+---
+
+## 3. What you see
+
+```text
+~$ tj recover
+tjentic/tjentic (~/projects/tjentic/tjentic)
+  Asked GitHub about 5 sessions.
+  Reopened      claude 7f3a…  docs/150-session-lifecycle    .worktrees/150-session-lifecycle
+  Already open  codex  019d…  feature/61-self-update        .worktrees/core-step-2a
+  Recreated     codex  01a2…  fix/42-resume-saved-sessions  .worktrees/fix-42-resume-saved-sessions
+                from origin/fix/42-resume-saved-sessions; changes not committed before it was deleted are gone
+  Not opened    claude 9c1e8d7f-6a5b-4c3d-2e1f-0a9b8c7d6e5f  its worktree and branch are both gone
+  Finished      2 sessions whose pull requests merged while TJ wasn't running; their worktrees were removed
+tj-agents/python (~/projects/tj-agents/python)
+  Asked GitHub about 1 session.
+  Reopened      codex  4e2f…  docs/12-imports               .worktrees/12-imports
+tjentic/documentation-standards (~/projects/tjentic/documentation-standards)
+  Skipped       another tj recover (pid 52110) is reopening this repository's sessions
+```
+
+```text
+~/projects/tjentic/tjentic$ tj recover --open
+tjentic/tjentic (~/projects/tjentic/tjentic)
+  Asked GitHub about 7 sessions.
+  Reopened      claude 3b9d…  main                          ~/projects/tjentic/tjentic        stopped while open: Kitty quit
+  Reopened      claude 7f3a…  docs/150-session-lifecycle    .worktrees/150-session-lifecycle  stopped while open: lost
+  Left closed   codex  5d1c2b3a-4f5e-6d7c-8b9a-0f1e2d3c4b5a  you closed its tab at 14:02; tj recover reopens it, because its work is unfinished
+```
+
+```text
+~/projects/tjentic/tjentic$ tj recover --list
+Unfinished work
+tjentic/tjentic (~/projects/tjentic/tjentic)
+  Asked GitHub about 5 sessions.
+  claude 7f3a2c1e-5b9d-4e0a-8c6f-2d1b3a4e5f60  150-session-lifecycle  running             pull request #151 open
+  codex  01a2b3c4-d5e6-7f80-9a1b-2c3d4e5f6a7b  42-resume-saved        you closed its tab  2 commits not pushed; its worktree is gone and comes back when reopened
+Reopen one with: tj recover SESSION_ID
+```
+
+```text
+$ tj recover lanes-docs
+2 sessions are named lanes-docs. Reopen one by its ID:
+  claude 9c1e8d7f-6a5b-4c3d-2e1f-0a9b8c7d6e5f  .worktrees/lanes-docs        stopped while open
+  codex  5d1c2b3a-4f5e-6d7c-8b9a-0f1e2d3c4b5a  .worktrees/lanes-docs-codex  finished
+```
+
+```text
+$ tj status
+Finished
+  codex 01a2…  Merged https://github.com/tjentic/tjentic/pull/143 at 4b1e0c2, linked by its commit 9f2c1d0
+               "Step 2c is merged. Nothing else is open."
+               Saved refs/tj/saved/5c0e…/1 (a commit only its HEAD log reached)
+Kept worktrees
+  .worktrees/store-schema             3 files changed, 1 untracked
+  .worktrees/lanes-docs               nvim (pid 41022) is working in it
+  .worktrees/notes                    ignored .env is neither a cache nor disposable
+  ../tjentic.worktrees/readme-layout  old sibling folder, not merged; goes once merged and quiet
+  .claude/worktrees/agent-3f1c        outside .worktrees/, not TJ's to remove
+Open items whose sessions have all finished
+  #131  https://github.com/tjentic/tjentic/issues/131
+```

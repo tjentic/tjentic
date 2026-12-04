@@ -21,6 +21,8 @@ mod reports;
 #[cfg(test)]
 mod review;
 #[cfg(test)]
+mod runtime;
+#[cfg(test)]
 mod selection;
 #[cfg(test)]
 mod sessions;
@@ -32,8 +34,29 @@ mod work;
 mod write_outcomes;
 
 use diesel::{Connection, sqlite::SqliteConnection};
-use std::{path::Path, time::Duration};
+use std::{path::Path, process::Command, time::Duration};
 use url::Url;
+
+/// Ends, when a test ends however it ends, every runtime it started under `root`: they are
+/// detached, so nothing else would.
+struct Reaper<'a>(&'a Path);
+
+impl Drop for Reaper<'_> {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        let _ = Command::new("pkill").arg("-f").arg(self.0).status();
+        // Windows has no `pkill`; this PowerShell leaves itself out, since its own command line
+        // names the folder too.
+        #[cfg(windows)]
+        let _ = Command::new("powershell")
+            .args(["-NoProfile", "-Command"])
+            .arg(format!(
+                "Get-CimInstance Win32_Process | Where-Object {{ $_.ProcessId -ne $PID -and $_.CommandLine -like '*{}*' }} | Invoke-CimMethod -MethodName Terminate | Out-Null",
+                self.0.display()
+            ))
+            .status();
+    }
+}
 
 const THREAD: &str = "019a0000-0000-7000-8000-000000000001";
 const NEXT: &str = "019a0000-0000-7000-8000-000000000002";
@@ -41,6 +64,14 @@ const ISSUE: &str = "https://github.com/paper/widget/issues/7";
 const PR: &str = "https://github.com/paper/widget/pull/17";
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const MERGE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+/// A single-threaded tokio runtime, to await the store's thread from a synchronous test.
+fn tokio() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("start tokio")
+}
 
 fn sql(path: &Path) -> SqliteConnection {
     open(&path.join("workflows.sqlite3"))

@@ -2165,7 +2165,7 @@ fn an_ending_is_recorded_when_its_snapshot_fails_and_the_failure_is_logged() {
     .get_result(&mut db)
     .unwrap();
     assert!(ended.is_some());
-    let log = fs::read_to_string(world.state().join("pr-listener.log")).unwrap();
+    let log = fs::read_to_string(world.state().join("runtime.log")).unwrap();
     assert!(
         log.contains(&format!(
             "Couldn't snapshot the changes in {}",
@@ -2276,7 +2276,7 @@ fn every_changed_file_is_hashed_by_one_git_process() {
     // One process for each of three readings.
     let processes = fs::read_to_string(&hashes).unwrap().lines().count();
     assert!(processes <= 3, "{processes} hash-object processes");
-    let log = fs::read_to_string(world.state().join("pr-listener.log")).unwrap_or_default();
+    let log = fs::read_to_string(world.state().join("runtime.log")).unwrap_or_default();
     assert!(!log.contains("Couldn't snapshot"), "{log}");
 }
 
@@ -2566,7 +2566,7 @@ fn paths_that_arent_utf8_are_each_recorded_apart() {
     }
     let launch = world.launch(ONE, &tree, None);
     world.end(&launch);
-    let log = fs::read_to_string(world.state().join("pr-listener.log")).unwrap_or_default();
+    let log = fs::read_to_string(world.state().join("runtime.log")).unwrap_or_default();
     assert!(!log.contains("Couldn't snapshot"), "{log}");
     let mut db = super::open(&world.state().join("workflows.sqlite3"));
     let paths: Vec<String> = dsl::sql::<Text>("SELECT path FROM checkout_changes ORDER BY path")

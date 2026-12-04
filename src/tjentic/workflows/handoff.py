@@ -290,7 +290,8 @@ async def open_recipient(
     environment: Mapping[str, str],
     *,
     choice: LaneChoice | None = None,
-) -> None:
+) -> str:
+    """Open the recipient's tab and return its title, which also names its session."""
     identity = request["id"]
     row = item(db, request["item"])
     root = verify_tree(db, row)
@@ -351,6 +352,7 @@ async def open_recipient(
                 "tjentic.workflows.recipient",
                 str(state),
                 identity,
+                title,
                 *command,
                 *launch.arguments,
             ],
@@ -364,6 +366,7 @@ async def open_recipient(
         with db:
             db.execute("DELETE FROM recipient_launches WHERE transfer=?", (identity,))
         raise
+    return title
 
 
 def rebind_watch(db: sqlite3.Connection, key: str, profile: Path | None) -> None:
@@ -627,7 +630,7 @@ async def handoff(
                             pass
                         if terminal is None:
                             raise TjenticError("Run `tj handoff` in a Kitty terminal.")
-                        await open_recipient(
+                        tab = await open_recipient(
                             db,
                             state,
                             command or host.command(),
@@ -639,7 +642,7 @@ async def handoff(
                             choice=choice,
                         )
                         print(
-                            f"Opened the recipient tab for {name}. "
+                            f"Opened the recipient tab {tab!r} for {name}. "
                             "Waiting for the assignment to reach it."
                         )
                         return 0

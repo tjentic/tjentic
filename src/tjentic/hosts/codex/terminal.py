@@ -38,7 +38,7 @@ def launch(
 async def recipient(
     command: Sequence[str],
     root: Path,
-    name: str,
+    title: str,
     settings: ModelSettings,
     assignment: str,
     receiver: str | None,
@@ -63,9 +63,9 @@ async def recipient(
         else:
             opened = await client.create(root, settings.model, effort=settings.effort)
             session = opened.session
-            # An empty Codex thread becomes durable when it receives a name.
-            await client.name(session.id, name[:64])
             model = opened.settings.model
+        # The tab's name. An empty Codex thread also becomes durable once named.
+        await client.name(session.id, title)
         await client.inject_handoff(session.id)
         history = await client.transcript(session.id)
         invocation = await client.terminal_launch(

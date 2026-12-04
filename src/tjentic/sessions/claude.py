@@ -37,10 +37,14 @@ class SavedSession:
     transcript: Path
 
 
-def arguments(session: UUID, *, resume: bool) -> list[str]:
+def arguments(session: UUID, *, resume: bool, title: str | None) -> list[str]:
+    """`title` is the one TJ gave the session's tab, if it gave one."""
     return [
         "--resume" if resume else "--session-id",
         str(session),
+        # The session list and cross-session messages show the tab's name.
+        # The `=` form keeps a title that starts with `-` a value.
+        *([f"--name={title}"] if title else []),
         # Rebuild the prompt even when Claude originally opened the conversation.
         "--system-prompt-snapshot",
         "off",
@@ -67,7 +71,7 @@ def launch(
         with held.terminal(
             [
                 *command,
-                *arguments(identity, resume=session_id is not None),
+                *arguments(identity, resume=session_id is not None, title=held.title),
                 *options(watch, directory, identity),
             ],
             Host.CLAUDE.child_environment(environment, identity),

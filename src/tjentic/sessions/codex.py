@@ -492,6 +492,8 @@ async def terminal(
                         "open, run codex app-server daemon stop once no other "
                         "Codex work is running, then retry."
                     ) from error
+                if held.title:
+                    await codex.name(identity, held.title)
                 await codex.inject_handoff(identity)
                 args = ["resume"]
             else:

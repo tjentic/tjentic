@@ -34,7 +34,7 @@ def history_path(location: Path, identity: UUID, root: Path) -> Path | None:
 async def recipient(
     command: Sequence[str],
     root: Path,
-    name: str,
+    title: str,
     settings: ModelSettings,
     assignment: str,
     receiver: str | None,
@@ -58,7 +58,7 @@ async def recipient(
         settings,
         (
             *options(watch, directory, identity),
-            *claude.arguments(identity, resume=saved is not None),
+            *claude.arguments(identity, resume=saved is not None, title=title),
             "--model",
             settings.model,
             "--effort",

@@ -36,7 +36,7 @@ class Terminal(Protocol):
         self,
         command: Sequence[str],
         root: Path,
-        name: str,
+        title: str,
         settings: ModelSettings,
         assignment: str,
         receiver: str | None,

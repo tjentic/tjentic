@@ -264,6 +264,16 @@ PR #143 also shipped code no caller needs, against personal's proportionate-impl
 | After an update run by a command that starts no session, such as `tj review`, the old runtime polls with the old build until a session connects and retires it | Not planned: the next session retires it, and the update itself starts no runtime |
 | A `serve` from a build before the runtime, asked by that build's update to hand over, starts `serve`, which this build doesn't have, and exits; waits are polled again once the next session starts the runtime | Nothing: the next session closes it, and the runtime's poller waits for any such `serve` that is still polling |
 
+### Session names
+
+[#310](https://github.com/tjentic/tjentic/issues/310): a handoff passes one title to Kitty's tab, Claude's `--name` and Codex's `thread/name/set`, and records it so a resume through TJ passes it again. Seen on Claude Code 2.1.336: `ListAgents` showed the title exactly, with its `#`, `=`, apostrophe and `…`. Seen on codex-cli 0.172: a thread name of 200 characters read back unchanged.
+
+| Gap left | Closes in |
+| --- | --- |
+| A tab TJ doesn't open (`tj claude`, `tj codex`) has no TJ title, so its client names the session itself, such as the folder name with a suffix, which the user can't find among Kitty's tabs | [#310](https://github.com/tjentic/tjentic/issues/310), which stays open: how TJ titles such a tab is not yet designed |
+| TJ can't focus a session's tab when an agent needs the user there | [#310](https://github.com/tjentic/tjentic/issues/310) |
+| A tab an older build opened recorded no title, so resuming its session names nothing | Nothing; it passes as those sessions end |
+
 ### Full control of Claude and Codex
 
 **Decided 29 November 2026.** TJentic replaces its launcher-only session layer with a driver it owns for each client. A ✔ marks a control point checked that day on Claude Code 2.1.332 and Codex 0.172.0, with throwaway profiles and a loopback model.

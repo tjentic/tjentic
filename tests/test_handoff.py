@@ -6,7 +6,7 @@ import subprocess
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 from uuid import UUID
 
 import pytest
@@ -124,12 +124,15 @@ def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
     assert terminal.open_tab.call_count == (2 if fail_first else 1)
     command = terminal.open_tab.call_args.args[2]
     assert command[2] == "tjentic.workflows.recipient"
-    assert command[5] == "codex"
+    assert command[5:7] == ["Parser review", "codex"]
     assert command.count("--no-daemon") == 1
     assert any(arg.startswith("mcp_servers.tj_watch.command=") for arg in command)
     assert command[-2:] == ["resume", str(RECEIVER)]
     host.create.assert_awaited_once()
-    host.name.assert_awaited_once_with(RECEIVER, "Parser review")
+    # A retry names the recipient it reuses again, in case the first attempt
+    # stopped before naming it.
+    named = call(RECEIVER, "Parser review")
+    assert host.name.await_args_list == [named] * (2 if fail_first else 1)
     assert terminal.open_tab.call_args.args[1] == "Parser review"
     prompt = host.terminal_launch.await_args.args[3]
     assert prompt.endswith(f"Assignment:\n{task}")
@@ -149,7 +152,7 @@ def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
         with monkeypatch.context() as child:
             child.chdir(tmp_path)
             with pytest.raises(TjenticError, match=r"standards\.toml"):
-                run_recipient(state, identity, ["must-not-run"], {})
+                run_recipient(state, identity, "Tab", ["must-not-run"], {})
         with database(state) as db:
             pending = transfer(db, identity)
             assert pending["state"] == "offered"
@@ -170,7 +173,7 @@ def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
         )
     with pytest.raises(TjenticError, match="closed before submitting"):
         run_recipient(
-            state, identity, [sys.executable, "-c", "raise SystemExit(1)"], {}
+            state, identity, "Tab", [sys.executable, "-c", "raise SystemExit(1)"], {}
         )
     with database(state) as db:
         pending = transfer(db, identity)
@@ -207,6 +210,7 @@ def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
         run_recipient(
             state,
             identity,
+            "Tab",
             [sys.executable, "-c", script, str(history), json.dumps(message)],
             {},
         )
@@ -632,3 +636,54 @@ def test_a_title_given_for_an_existing_untitled_item_is_stored(
     assert _run(_arguments(task, "Parser review"), state, config, terminal) == 0
 
     assert terminal.open_tab.call_args.args[1] == "Parser review"
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.parametrize("host", Host)
+@pytest.mark.parametrize("requested", [False, True])
+def test_a_handoff_names_the_recipient_session_exactly_as_its_tab(
+    tmp_path: Path,
+    codex_handoff: tuple[Path, Path, MagicMock],
+    capsys: pytest.CaptureFixture[str],
+    host: Host,
+    requested: bool,
+) -> None:
+    repo, config, terminal = codex_handoff
+    state = tmp_path / "state"
+    profile = tmp_path / "claude"
+    args = _arguments(
+        "Review the parser",
+        "-Review the parser's errors, = signs and every caller that reads them",
+    )
+    if requested:
+        args.to = RECEIVER
+        saved = profile / "projects" / "saved" / f"{RECEIVER}.jsonl"
+        saved.parent.mkdir(parents=True)
+        record = {"type": "user", "sessionId": str(RECEIVER), "cwd": str(repo)}
+        saved.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    server = sys.modules["tjentic.sessions.codex"].connect
+    client = server.return_value.__aenter__.return_value
+
+    asyncio.run(
+        handoff(
+            args,
+            ["codex"],
+            state,
+            None,
+            config,
+            terminal,
+            None,
+            host,
+            environment={"CLAUDE_CONFIG_DIR": str(profile)},
+        )
+    )
+
+    _, tab, command, _ = terminal.open_tab.call_args.args
+    assert tab == args.title
+    assert command[5] == tab
+    assert repr(tab) in capsys.readouterr().out
+    if host is Host.CLAUDE:
+        assert [a for a in command if a.startswith("--name")] == [f"--name={tab}"]
+        assert ("--resume" in command) is requested
+    else:
+        client.name.assert_awaited_once_with(RECEIVER, tab)

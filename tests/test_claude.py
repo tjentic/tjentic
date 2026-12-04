@@ -21,6 +21,7 @@ from tjentic.sessions.claude import (
 )
 from tjentic.sessions.history import SubmittedPrompt
 from tjentic.sessions.launch import ModelSettings, RecipientLaunch
+from tjentic.sessions.lease import lease
 from tjentic.watch.native import Watch
 from tjentic.workflows.recipient import run as run_recipient
 from tjentic.workflows.runner import bind_worktree
@@ -95,6 +96,8 @@ def test_launch_resumes_in_the_recorded_directory_with_tools_and_identity(
     assert arguments[arguments.index("--append-system-prompt") + 1] == HANDOFF_HINT
     assert NO_VENDOR_FEEDBACK in arguments
     assert NO_STATUS in arguments
+    # TJ gave this terminal's tab no title, so it names no session.
+    assert not any(argument.startswith("--name") for argument in arguments)
     config = json.loads(arguments[arguments.index("--mcp-config") + 1])
     server = config["mcpServers"]["tj_watch"]
     assert server["alwaysLoad"] is True
@@ -105,6 +108,26 @@ def test_launch_resumes_in_the_recorded_directory_with_tools_and_identity(
             " JOIN sessions s ON s.id=l.session"
         ).fetchall()
     assert rows == [(caller, str(recorded), "closed")]
+
+
+def test_resume_names_the_session_as_the_tab_tj_opened_for_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+    private_state: Path,
+) -> None:
+    identity = uuid4()
+    save_transcript(private_state, identity, tmp_path)
+    monkeypatch.chdir(tmp_path)
+    inherited = environment(private_state)
+    watch = managed(tmp_path, private_state)
+    title = "-tjentic#310 A tab's name = the session's…"
+    with lease(watch, identity, inherited, directory=tmp_path, title=title):
+        pass
+    script = "import json, sys; print(json.dumps(sys.argv[1:]))"
+    assert launch([sys.executable, "-c", script], identity, inherited, watch=watch) == 0
+    arguments = json.loads(capfd.readouterr().out)
+    assert f"--name={title}" in arguments
 
 
 def test_missing_claude_executable_ends_its_lease_as_not_started(
@@ -300,6 +323,7 @@ Path(sys.argv[3]).write_bytes(b"still running")
         run_recipient(
             state,
             handoff,
+            "Parser review",
             [sys.executable, "-c", script, str(history), data, str(marker)],
             {"CLAUDE_CONFIG_DIR": str(profile)},
         )

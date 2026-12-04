@@ -12,6 +12,7 @@ use easy_ext::ext;
 use serde::Serialize;
 use serde_json::json;
 use tj_listener::{
+    clock::System,
     domain::session::{
         Handle, Recovery, Session,
         ports::Recreation,
@@ -166,36 +167,36 @@ impl Outcome {
     /// The lines this outcome prints.
     fn lines(&self) -> Vec<String> {
         let who = format!("{}  {}", self.session, self.folder.display());
-        match &self.result {
-            Ok(opened) => {
-                let mut lines = Vec::new();
-                match &opened.recreated {
-                    Some(recreation) => {
-                        let from = match recreation {
-                            Recreation::Local(branch) => format!("the local branch {branch}"),
-                            Recreation::Remote(branch) => branch.clone(),
-                        };
-                        lines.push(format!("Recreated      {who}"));
-                        lines.push(format!(
-                            "               from {from}; changes not committed before it was deleted are gone"
-                        ));
-                    }
-                    None => lines.push(format!(
-                        "Reopened       {who}  stopped while open: {}",
-                        self.stop
-                    )),
-                }
-                if let Some(switched) = &opened.switched {
-                    lines.push(format!(
-                        "               its branch was {}; it holds {} now",
-                        switched.recorded,
-                        switched.now.as_deref().unwrap_or("a detached HEAD")
-                    ));
-                }
-                lines
-            }
-            Err(error) => vec![format!("Not opened     {who}  {}", error.to_string_full())],
+        let head = match (&self.result, &self.changes.recreated) {
+            (Ok(()), None) => format!("Reopened       {who}  stopped while open: {}", self.stop),
+            (Ok(()), Some(_)) => format!("Recreated      {who}"),
+            (Err(error), _) => format!("Not opened     {who}  {}", error.to_string_full()),
+        };
+        let mut lines = vec![head];
+        // What was done to the folder holds, however its tab fared.
+        if let Some(recreation) = &self.changes.recreated {
+            let from = match recreation {
+                Recreation::Local(branch) => format!("the local branch {branch}"),
+                Recreation::Remote(branch) => branch.clone(),
+            };
+            lines.push(format!(
+                "               its worktree was made again from {from}; changes not committed before it was deleted are gone"
+            ));
         }
+        if let Some(switched) = &self.changes.switched {
+            lines.push(format!(
+                "               its branch was {}; it holds {} now",
+                switched.recorded,
+                switched.now.as_deref().unwrap_or("a detached HEAD")
+            ));
+        }
+        if self.changes.branch_not_recorded {
+            lines.push(
+                "               no branch was recorded for it, so its worktree was taken as it is"
+                    .to_owned(),
+            );
+        }
+        lines
     }
 }
 
@@ -248,7 +249,7 @@ fn reopen(state: &Path, launcher: &str, wait: Duration, directory: &Path) -> Res
         timeout: wait,
         poll: POLL,
     };
-    let report = Reopener::new(&mut store, &repository, &kitty, &Table).reopen(
+    let report = Reopener::new(&mut store, &repository, &kitty, &Table, &System).reopen(
         Recovery::Open,
         launcher,
         patience,

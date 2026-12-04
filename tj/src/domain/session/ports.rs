@@ -1,6 +1,7 @@
 use std::{
     error::Error,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 use chrono::{DateTime, Utc};
@@ -43,6 +44,40 @@ pub trait Records {
 
     /// The branches TJ saw a session check out in the checkout at `folder`, newest first.
     fn branches(&mut self, session: Handle, folder: &Path) -> Result<Vec<String>, RecordError>;
+
+    /// The worktrees TJ recorded at `folder`.
+    fn checkouts(&mut self, session: Handle, folder: &Path) -> Result<Checkouts, RecordError>;
+}
+
+/// A worktree's own Git folder, `.git/worktrees/<id>`, and when it was created. A worktree made
+/// again at the same path has a new creation time, though it may reuse the folder's name.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Identity {
+    /// The worktree's own Git folder.
+    pub git_dir: PathBuf,
+    /// When that folder was created, or `None` where the filesystem doesn't say.
+    pub created_at: Option<DateTime<Utc>>,
+}
+
+impl Identity {
+    /// Whether both name the same worktree: the same Git folder, made at the same time when both
+    /// know it.
+    pub fn is_same_as(&self, other: &Self) -> bool {
+        self.git_dir == other.git_dir
+            && match (self.created_at, other.created_at) {
+                (Some(this), Some(that)) => this == that,
+                _ => true,
+            }
+    }
+}
+
+/// The worktrees TJ recorded at one folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Checkouts {
+    /// Those the session started in, checked branches out in or committed in.
+    pub linked: Vec<Identity>,
+    /// All of them, whoever used them.
+    pub at_the_path: Vec<Identity>,
 }
 
 /// What Git says about the folder a session ran in.
@@ -50,10 +85,19 @@ pub trait Records {
 pub enum Folder {
     /// Nothing is there.
     Missing,
-    /// A worktree of the repository, holding this branch, or no branch when `HEAD` is detached.
-    Worktree(Option<String>),
+    /// A worktree of the repository.
+    Worktree(Checkout),
     /// Something else is there: a folder that is not a worktree of the repository.
     Other,
+}
+
+/// A worktree of the repository, as it is now.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Checkout {
+    /// The branch it holds, or `None` when `HEAD` is detached.
+    pub branch: Option<String>,
+    /// Which worktree it is.
+    pub identity: Identity,
 }
 
 /// Where a recreated worktree's branch came from.
@@ -65,27 +109,44 @@ pub enum Recreation {
     Remote(String),
 }
 
-/// The repository's worktrees could not be read or recreated.
+/// What is at a folder could not be read.
 #[derive(Debug, Error)]
-pub enum WorktreeError {
-    /// Git could not answer.
-    #[error("git could not read the worktree at {}", .folder.display())]
+#[error("git could not read the worktree at {}", .folder.display())]
+pub struct InspectError {
+    /// The folder asked about.
+    pub folder: PathBuf,
+    /// Why.
+    #[source]
+    pub source: Cause,
+}
+
+/// A worktree could not be recreated.
+#[derive(Debug, Error)]
+pub enum RecreateError {
+    /// Git could not make the worktree, or could not answer the questions before it.
+    #[error("git could not make the worktree at {}", .folder.display())]
     Git {
-        /// The folder asked about.
+        /// The folder to make.
         folder: PathBuf,
         /// Why.
         #[source]
         source: Cause,
     },
+    /// The folder is not one the repository's worktrees are made in.
+    #[error(
+        "{} is neither registered as a worktree of this repository nor directly under its .worktrees folder",
+        .0.display()
+    )]
+    NotItsOwn(PathBuf),
     /// There is no branch to recreate the worktree from.
     #[error("neither the local nor a remote branch `{0}` exists")]
     NoBranch(String),
-    /// The branch is checked out in a worktree that exists.
-    #[error("branch `{branch}` is checked out in {}", .at.display())]
+    /// Another registered worktree holds the branch, whether or not its folder is there now.
+    #[error("branch `{branch}` is held by the worktree registered at {}", .at.display())]
     CheckedOut {
         /// The branch.
         branch: String,
-        /// The worktree holding it.
+        /// The worktree registered as holding it.
         at: PathBuf,
     },
     /// Remotes more than one have the branch, and none is `origin`.
@@ -99,11 +160,15 @@ pub trait Worktrees {
     fn contains(&self, folder: &Path) -> bool;
 
     /// What is at `folder`.
-    fn inspect(&self, folder: &Path) -> Result<Folder, WorktreeError>;
+    fn inspect(&self, folder: &Path) -> Result<Folder, InspectError>;
+
+    /// Whether a folder is there.
+    fn is_dir(&self, folder: &Path) -> bool;
 
     /// Make `folder` a worktree again, on `branch`, which must exist locally or on a remote. A
-    /// local branch is used as it is and never moved.
-    fn recreate(&self, folder: &Path, branch: &str) -> Result<Recreation, WorktreeError>;
+    /// local branch is used as it is and never moved. Only a folder the repository registers a
+    /// worktree at, or directly under its `.worktrees` folder, is made.
+    fn recreate(&self, folder: &Path, branch: &str) -> Result<Recreation, RecreateError>;
 
     /// The checkout of the repository that holds `folder`, even a folder that is gone, or `None`
     /// when no folder above it is in a repository.
@@ -147,4 +212,13 @@ pub trait Tabs {
 
     /// Open a tab and return without waiting for what runs in it.
     fn open(&self, opening: &Opening) -> Result<(), TabError>;
+}
+
+/// Time passing, for what waits for something to happen.
+pub trait Clock {
+    /// The time now.
+    fn now(&self) -> Instant;
+
+    /// Wait for `time`.
+    fn sleep(&self, time: Duration);
 }

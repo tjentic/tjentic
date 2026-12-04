@@ -469,7 +469,7 @@ impl Launch {
     }
 
     /// Record the native session this launch started, and `branch`, the branch its folder holds
-    /// now, for step 2k's `tj recover` to compare with the folder's branch. Recording the same
+    /// now, for `tj recover --open` to compare with the folder's branch. Recording the same
     /// session again is a retry and succeeds, keeping the branch recorded first.
     pub fn bind(&mut self, session: Handle, branch: Option<String>) -> Result<(), BindError> {
         if session.host() != self.placement.host {
@@ -655,8 +655,8 @@ pub enum AdoptError {
 #[error("tracker item {0} is linked more than once")]
 pub struct LinkedTwice(pub Reference);
 
-/// Whether a session's work is finished, as the store records it. The work module of step 2i's
-/// second part replaces this with the state that carries each outcome and its evidence.
+/// Whether a session's work is finished, as the store records it. Only the store's upgrade and
+/// its stored values set it: nothing in TJ yet records a session's work, or its outcome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Work {
     /// Recorded before TJ recorded work, and ended before then: never reopened by itself.
@@ -685,9 +685,7 @@ impl Work {
 /// Which sessions a form of `tj recover` reopens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Recovery {
-    /// Every session whose tab stopped while open, whatever its work, except finished work.
-    /// `tj recover` without `--open`, which reopens unfinished work whatever its tab, adds its
-    /// own variant once the work states exist.
+    /// Every session whose tab stopped while open, except one with finished or unknown work.
     Open,
 }
 

@@ -112,8 +112,7 @@ pub enum Tab {
     Open,
     /// Closed on purpose.
     Closed(Closer),
-    /// Stopped while it was open: nobody closed it, so step 2k's `tj recover --open` is to
-    /// reopen it.
+    /// Stopped while it was open: nobody closed it, so `tj recover --open` reopens it.
     Stopped(Stop),
     /// Ended before TJ recorded how.
     Unknown,

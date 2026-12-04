@@ -2,8 +2,7 @@ use std::{
     collections::BTreeMap,
     fmt,
     path::{Path, PathBuf},
-    thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use newtype_uuid::TypedUuid;
@@ -12,8 +11,8 @@ use thiserror::Error;
 use super::{
     Handle, Launch, LaunchState, Recovery, Session, Stop, Tab,
     ports::{
-        Folder, Opening, ProcessTableError, Processes, RecordError, Records, Recreation, TabError,
-        Tabs, WorktreeError, Worktrees,
+        Checkout, Checkouts, Clock, Folder, InspectError, Opening, ProcessTableError, Processes,
+        RecordError, Records, RecreateError, Recreation, TabError, Tabs, Worktrees,
     },
 };
 
@@ -71,21 +70,34 @@ pub enum NotOpened {
     NoBranch,
     /// Its worktree is gone and could not be recreated.
     #[error("its worktree is gone and cannot be recreated")]
-    Recreate(#[source] WorktreeError),
+    Recreate(#[source] RecreateError),
     /// Git could not say what is in its folder.
     #[error("cannot tell what its folder holds")]
-    Unreadable(#[source] WorktreeError),
+    Unreadable(#[source] InspectError),
+    /// What TJ recorded about its folder could not be read.
+    #[error("cannot read what TJ recorded about its folder")]
+    Unrecorded(#[source] RecordError),
     /// Its folder under `.worktrees/` is no worktree of the repository now.
     #[error("its folder is no worktree of this repository now")]
     NotAWorktree,
+    /// Its folder under `.worktrees/` is another worktree than the one the session ran in.
+    #[error("its folder was made again since the session ran there: it is another worktree now")]
+    MadeAgain,
     /// Its worktree under `.worktrees/` holds a branch it never had there.
-    #[error("its worktree holds {}, not {}", .found.as_deref().unwrap_or("a detached HEAD"), .expected.join(" or "))]
+    #[error(
+        "its worktree holds {}, not {} (TJ records only the branch a launch bound on, not branches a session switched to)",
+        .found.as_deref().unwrap_or("a detached HEAD"),
+        .expected.join(" or ")
+    )]
     OtherBranch {
         /// The branch there now, or `None` for a detached `HEAD`.
         found: Option<String>,
         /// The branches the session had there.
         expected: Vec<String>,
     },
+    /// The worktree is there, and the directory the session ran in, inside it, is not.
+    #[error("the directory it ran in, {}, is missing from its worktree", .0.display())]
+    NoDirectory(PathBuf),
     /// The terminal refused the tab.
     #[error("Kitty could not open its tab")]
     Tab(#[source] TabError),
@@ -103,13 +115,15 @@ pub struct Switched {
     pub now: Option<String>,
 }
 
-/// A session whose tab was opened.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Opened {
+/// What reopening a session did to its folder, whether or not its tab then opened.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Changes {
     /// How its worktree was made again, when it had to be.
     pub recreated: Option<Recreation>,
     /// The branch its folder outside `.worktrees/` holds now, when it isn't the one recorded.
     pub switched: Option<Switched>,
+    /// Its worktree is there and no branch was recorded for the session, so it opens as it is.
+    pub branch_not_recorded: bool,
 }
 
 /// What became of one session `tj recover` chose.
@@ -121,8 +135,10 @@ pub struct Outcome {
     pub folder: PathBuf,
     /// Why its tab counted as stopped while open.
     pub stop: Stop,
+    /// What was done to its folder, which holds however the tab fared.
+    pub changes: Changes,
     /// Whether it was reopened.
-    pub result: Result<Opened, NotOpened>,
+    pub result: Result<(), NotOpened>,
 }
 
 /// Sessions of another repository that the same form would reopen there.
@@ -241,22 +257,30 @@ struct Waiting {
 }
 
 /// Reopens the sessions a form of `tj recover` chooses, each in a tab of the terminal's window.
-pub struct Reopener<'a, R, W, T, P> {
+pub struct Reopener<'a, R, W, T, P, C> {
     records: &'a mut R,
     worktrees: &'a W,
     tabs: &'a T,
     processes: &'a P,
+    clock: &'a C,
 }
 
-impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes> Reopener<'a, R, W, T, P> {
+impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock> Reopener<'a, R, W, T, P, C> {
     /// Reopen from what `records` holds, checking folders with `worktrees`, opening tabs with
-    /// `tabs` and telling what still runs with `processes`.
-    pub fn new(records: &'a mut R, worktrees: &'a W, tabs: &'a T, processes: &'a P) -> Self {
+    /// `tabs`, telling what still runs with `processes` and waiting by `clock`.
+    pub fn new(
+        records: &'a mut R,
+        worktrees: &'a W,
+        tabs: &'a T,
+        processes: &'a P,
+        clock: &'a C,
+    ) -> Self {
         Self {
             records,
             worktrees,
             tabs,
             processes,
+            clock,
         }
     }
 
@@ -286,26 +310,25 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes> Reopener<'a, R, W, T, 
         let mut outcomes = Vec::with_capacity(candidates.len());
         let mut waiting = Vec::new();
         for candidate in &candidates {
-            let result = self
-                .prepare(candidate)
-                .and_then(|opened| {
-                    self.tabs
-                        .open(&candidate.opening(launcher))
-                        .map(|()| opened)
-                        .map_err(NotOpened::Tab)
-                })
-                .inspect(|_| {
-                    waiting.push(Waiting {
-                        outcome: outcomes.len(),
-                        session: candidate.session.id(),
-                        replaces: candidate.latest(),
-                        bound: false,
-                    });
+            let mut changes = Changes::default();
+            let result = self.prepare(candidate, &mut changes).and_then(|()| {
+                self.tabs
+                    .open(&candidate.opening(launcher))
+                    .map_err(NotOpened::Tab)
+            });
+            if result.is_ok() {
+                waiting.push(Waiting {
+                    outcome: outcomes.len(),
+                    session: candidate.session.id(),
+                    replaces: candidate.latest(),
+                    bound: false,
                 });
+            }
             outcomes.push(Outcome {
                 session: candidate.session.id(),
                 folder: candidate.session.cwd().to_path_buf(),
                 stop: candidate.stop,
+                changes,
                 result,
             });
         }
@@ -369,45 +392,98 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes> Reopener<'a, R, W, T, 
         })
     }
 
-    /// Check the session's worktree, and recreate it when it is gone, so it can be opened. A
-    /// session is never opened in a folder that isn't its own.
-    fn prepare(&mut self, candidate: &Candidate) -> Result<Opened, NotOpened> {
+    /// Check the session's worktree, and recreate it when it is gone, so it can be opened, and
+    /// note in `changes` what was done. A session is never opened in a folder that isn't its own,
+    /// or in a directory that isn't there.
+    fn prepare(&mut self, candidate: &Candidate, changes: &mut Changes) -> Result<(), NotOpened> {
         let root = candidate.root();
         let branches = candidate.branches();
-        let found = self
+        match self
             .worktrees
             .inspect(root)
-            .map_err(NotOpened::Unreadable)?;
-        let mut opened = Opened {
-            recreated: None,
-            switched: None,
-        };
-        match found {
-            Folder::Missing => {
-                opened.recreated = Some(self.recreate(root, &branches)?);
-            }
+            .map_err(NotOpened::Unreadable)?
+        {
+            Folder::Missing => changes.recreated = Some(self.recreate(root, &branches)?),
             Folder::Other if candidate.is_placed() => return Err(NotOpened::NotAWorktree),
             Folder::Other => {}
-            Folder::Worktree(held) => {
-                let holds_one_of_its = held.as_ref().is_some_and(|b| branches.contains(b));
-                if branches.is_empty() || holds_one_of_its {
-                    return Ok(opened);
-                }
-                if candidate.is_placed() {
-                    return Err(NotOpened::OtherBranch {
-                        found: held,
-                        expected: branches,
-                    });
-                }
-                // A folder outside `.worktrees/` is yours too, and switching branch there is
-                // normal: it opens as recorded, and the change is reported.
-                opened.switched = candidate.recorded_branch().map(|recorded| Switched {
-                    recorded: recorded.to_owned(),
-                    now: held,
-                });
+            Folder::Worktree(checkout) => {
+                self.check_worktree(candidate, &checkout, &branches, changes)?;
             }
         }
-        Ok(opened)
+        // The worktree holds what Git tracks. A directory the session ran in below its root may
+        // have been untracked, or removed since.
+        let directory = candidate.session.cwd();
+        if directory != root && !self.worktrees.is_dir(directory) {
+            return Err(NotOpened::NoDirectory(directory.to_path_buf()));
+        }
+        Ok(())
+    }
+
+    /// Check that the worktree there is the one the session ran in.
+    fn check_worktree(
+        &mut self,
+        candidate: &Candidate,
+        checkout: &Checkout,
+        branches: &[String],
+        changes: &mut Changes,
+    ) -> Result<(), NotOpened> {
+        if branches.is_empty() {
+            // Nothing says which branch the session had, so what the folder is is all there is
+            // to check, and then it opens as it is.
+            if candidate.is_placed() {
+                self.confirm_identity(candidate, checkout)?;
+            }
+            changes.branch_not_recorded = true;
+            return Ok(());
+        }
+        if checkout
+            .branch
+            .as_ref()
+            .is_some_and(|held| branches.contains(held))
+        {
+            return Ok(());
+        }
+        if candidate.is_placed() {
+            return Err(NotOpened::OtherBranch {
+                found: checkout.branch.clone(),
+                expected: branches.to_vec(),
+            });
+        }
+        // A folder outside `.worktrees/` is yours too, and switching branch there is normal: it
+        // opens as recorded, and the change is reported.
+        changes.switched = candidate.recorded_branch().map(|recorded| Switched {
+            recorded: recorded.to_owned(),
+            now: checkout.branch.clone(),
+        });
+        Ok(())
+    }
+
+    /// Refuse a folder under `.worktrees/` that is a worktree TJ recorded the session did not use
+    /// there: the folder may have been made again for other work at the same path. What TJ has
+    /// recorded for the session decides when it has anything, and otherwise what it recorded at
+    /// the path. With nothing recorded, the folder is taken as it is.
+    fn confirm_identity(
+        &mut self,
+        candidate: &Candidate,
+        checkout: &Checkout,
+    ) -> Result<(), NotOpened> {
+        let Checkouts {
+            linked,
+            at_the_path,
+        } = self
+            .records
+            .checkouts(candidate.session.id(), candidate.root())
+            .map_err(NotOpened::Unrecorded)?;
+        let now = &checkout.identity;
+        let differs = if linked.is_empty() {
+            at_the_path.iter().any(|recorded| !recorded.is_same_as(now))
+        } else {
+            !linked.iter().any(|recorded| recorded.is_same_as(now))
+        };
+        if differs {
+            return Err(NotOpened::MadeAgain);
+        }
+        Ok(())
     }
 
     /// Make the worktree at `root` again from the first of `branches` that exists.
@@ -416,7 +492,7 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes> Reopener<'a, R, W, T, 
         for branch in branches {
             match self.worktrees.recreate(root, branch) {
                 Ok(recreation) => return Ok(recreation),
-                Err(error @ WorktreeError::NoBranch(_)) => last = Some(error),
+                Err(error @ RecreateError::NoBranch(_)) => last = Some(error),
                 Err(error) => return Err(NotOpened::Recreate(error)),
             }
         }
@@ -433,7 +509,7 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes> Reopener<'a, R, W, T, 
         mut waiting: Vec<Waiting>,
         patience: Patience,
     ) -> Result<(), ReopenError> {
-        let deadline = Instant::now() + patience.timeout;
+        let deadline = self.clock.now() + patience.timeout;
         loop {
             let mut pending = Vec::new();
             for mut tab in waiting {
@@ -458,7 +534,7 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes> Reopener<'a, R, W, T, 
             if waiting.is_empty() {
                 return Ok(());
             }
-            if Instant::now() >= deadline {
+            if self.clock.now() >= deadline {
                 for tab in waiting {
                     let saw = if tab.bound {
                         Saw::BoundNotStarted
@@ -469,7 +545,7 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes> Reopener<'a, R, W, T, 
                 }
                 return Ok(());
             }
-            thread::sleep(patience.poll);
+            self.clock.sleep(patience.poll);
         }
     }
 }

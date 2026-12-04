@@ -5,6 +5,8 @@
 pub mod azure;
 /// Child processes the tracker adapters run to completion.
 mod child;
+/// The system clock, for what waits.
+pub mod clock;
 pub mod config;
 /// Values and transitions shared by the native adapters.
 pub mod domain;

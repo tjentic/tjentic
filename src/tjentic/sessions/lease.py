@@ -1,6 +1,7 @@
 """A managed terminal's lease on its native session, held in TJ's session store."""
 
 import json
+import logging
 import os
 import select
 import signal
@@ -18,13 +19,19 @@ from uuid import UUID, uuid4
 
 import psutil
 
+from tjentic.errors import TjenticError
 from tjentic.hosts.host import Host
 from tjentic.watch.native import Watch
+
+_log = logging.getLogger(__name__)
 
 # How long a hung-up launch waits to see whether its terminal process runs on, as it
 # does when only its tab closed. A terminal that quits, as at a logout, is gone well
 # within it.
 _SETTLE = 3.0
+# How long a client must run without exiting before its launch counts as started. A
+# client that fails at once, as one refusing a session does, never picked a session up.
+_CONFIRM = 3.0
 # How long each question to logind and systemd may take.
 _QUERY_TIMEOUT = 1.0
 # Windows has no hangup signal, and its type stubs say so.
@@ -196,9 +203,10 @@ class _Signals:
 class Lease:
     """A recorded TJ terminal: where its host starts and what TJ last saw of it.
 
-    The terminal marks `started` once its native process exists, and records that in the
-    store too, which is what `tj recover` waits for. It keeps `status`, the host's exit
-    status, when the host exited on its own.
+    The terminal marks `started` once its native process exists. Once that process has
+    run for a few seconds without exiting it records that in the store too, which is
+    what `tj recover` waits for; a store that cannot take the record never ends the
+    session. It keeps `status`, the host's exit status, when the host exited on its own.
     """
 
     launch: str
@@ -214,14 +222,18 @@ class Lease:
         """Start the host under this lease and reap it before releasing the session."""
         with subprocess.Popen(command, cwd=self.directory, env=environment) as process:
             self.started = True
+            leaving = threading.Event()
+            # The launch has passed its standards check, and Codex's `acquire` where it
+            # has one: only the client's own start is left to fail.
+            confirming = threading.Thread(
+                target=self._confirm, args=(process, leaving), daemon=True
+            )
+            confirming.start()
             try:
-                # The launch has passed its standards check, and Codex's `acquire` where
-                # it has one: only the client's own start is left to fail.
-                self.watch.call(
-                    "sessions", "started", "--launch-id", self.launch, capture=True
-                )
                 yield process
             finally:
+                leaving.set()
+                confirming.join()
                 if process.poll() is None:
                     process.terminate()
                     try:
@@ -230,6 +242,20 @@ class Lease:
                         process.kill()
                 else:
                     self.status = process.returncode
+
+    def _confirm(
+        self, process: subprocess.Popen[bytes], leaving: threading.Event
+    ) -> None:
+        """Record that the client started, once it has run on for a few seconds."""
+        if leaving.wait(_CONFIRM) or process.poll() is not None:
+            return
+        try:
+            self.watch.call(
+                "sessions", "started", "--launch-id", self.launch, capture=True
+            )
+        except (OSError, TjenticError) as error:
+            # The session runs; only `tj recover` cannot confirm it did.
+            _log.warning("Could not record that %s started: %s", self.launch, error)
 
     def ending(
         self, signals: _Signals, terminal: _Terminal | None, *, settle: float

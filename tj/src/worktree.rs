@@ -457,6 +457,14 @@ impl Worktree {
         Answer::ask(git, arguments)
     }
 
+    /// Run a command that changes the repository, with Git's ordinary settings: unlike
+    /// [`Self::git`], it may fetch what a partial clone lacks.
+    fn git_changing(&self, arguments: &[&str]) -> Result<Answer, GitError> {
+        let mut git = Command::new("git");
+        git.arg("-C").arg(&self.root);
+        Answer::ask(git, arguments)
+    }
+
     /// The commit that `revision` names, if it names one.
     fn commit(&self, revision: &str) -> Result<Option<Oid>, QueryError> {
         let revision = format!("{revision}^{{commit}}");

@@ -19,8 +19,8 @@ use thiserror::Error;
 use super::{
     DateTimeExt, ReadError, SqliteConnectionExt, StorageError, Store,
     schema::{
-        launches, session_branches, session_links, session_resumes, sessions, tracker_references,
-        worktrees,
+        launches, session_branches, session_commits, session_links, session_resumes, sessions,
+        tracker_references, worktrees,
     },
     stored::Stored,
 };
@@ -29,7 +29,7 @@ use crate::domain::{
         self, AdoptError, Handle, Launch, LaunchEnded, Link, Resume, Role, Session, TakeOverError,
         Wrapper,
         ending::Ending,
-        ports::{Processes, RecordError, Records},
+        ports::{Checkouts, Identity, Processes, RecordError, Records},
     },
     tracker::Reference,
 };
@@ -296,6 +296,65 @@ impl Tables<'_> {
             .order_by(session_branches::first_seen_at.desc())
             .select(session_branches::branch)
             .load(self.0)?)
+    }
+
+    /// The worktrees recorded at `folder`: all of them, and those `handle` started in, checked
+    /// branches out in or committed in.
+    fn checkouts_at(&mut self, handle: Handle, folder: &Path) -> Result<Checkouts, ReadError> {
+        let Ok(folder) = folder.text() else {
+            return Ok(Checkouts::default());
+        };
+        let rows: Vec<(Option<i64>, String, String, Option<i64>)> = worktrees::table
+            .filter(worktrees::path.eq(folder))
+            .select((
+                worktrees::id,
+                worktrees::git_dir,
+                worktrees::git_dir_created_at,
+                worktrees::starter,
+            ))
+            .load(self.0)?;
+        if rows.is_empty() {
+            return Ok(Checkouts::default());
+        }
+        let (host, native_id) = Some(handle).columns();
+        let session: Option<Option<i64>> = sessions::table
+            .filter(sessions::host.nullable().eq(host))
+            .filter(sessions::native_id.nullable().eq(native_id))
+            .select(sessions::id)
+            .first(self.0)
+            .optional()?;
+        let session = session.flatten();
+        let mut used: Vec<i64> = Vec::new();
+        if let Some(session) = session {
+            used.extend(
+                session_branches::table
+                    .filter(session_branches::session.eq(session))
+                    .select(session_branches::checkout)
+                    .load::<i64>(self.0)?,
+            );
+            used.extend(
+                session_commits::table
+                    .filter(session_commits::session.eq(session))
+                    .select(session_commits::checkout)
+                    .load::<i64>(self.0)?,
+            );
+        }
+        let mut found = Checkouts::default();
+        for (id, git_dir, created_at, starter) in rows {
+            let created_at = DateTime::parse_from_rfc3339(&created_at)
+                .map(|time| time.with_timezone(&Utc))
+                .map_err(|e| ReadError::invalid("git_dir_created_at", e))?;
+            let identity = Identity {
+                git_dir: git_dir.into(),
+                created_at: Some(created_at),
+            };
+            if session.is_some() && (starter == session || id.is_some_and(|id| used.contains(&id)))
+            {
+                found.linked.push(identity.clone());
+            }
+            found.at_the_path.push(identity);
+        }
+        Ok(found)
     }
 
     /// Record a session and its links, replacing its stored values.
@@ -770,6 +829,14 @@ impl Store {
             Tables(tx).branches_seen(handle, folder)
         })
     }
+
+    /// The worktrees recorded at `folder`: all of them, and those `handle` started in, checked
+    /// branches out in or committed in.
+    pub fn checkouts_at(&mut self, handle: Handle, folder: &Path) -> Result<Checkouts, ReadError> {
+        self.connection.read(ReadError::from, |tx| {
+            Tables(tx).checkouts_at(handle, folder)
+        })
+    }
 }
 
 impl Records for Store {
@@ -784,6 +851,11 @@ impl Records for Store {
 
     fn branches(&mut self, session: Handle, folder: &Path) -> Result<Vec<String>, RecordError> {
         self.branches_seen(session, folder)
+            .map_err(|e| RecordError(Box::new(e)))
+    }
+
+    fn checkouts(&mut self, session: Handle, folder: &Path) -> Result<Checkouts, RecordError> {
+        self.checkouts_at(session, folder)
             .map_err(|e| RecordError(Box::new(e)))
     }
 }

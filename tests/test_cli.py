@@ -288,8 +288,9 @@ def test_new_codex_terminal_records_only_the_thread_it_created(
     assert marker == f"TJ managed launch {launch}"
     expected = sessions[expected_index] if expected_index is not None else None
     assert launches(private_state) == [(expected, "quit")]
-    # The client started, so a `tj recover` that opened this tab reports it reopened.
-    assert started_launches(private_state) == [True]
+    # The stand-in client exits at once, before it counts as started, so `tj recover`
+    # would not report this tab reopened. `test_lease` covers a client that runs on.
+    assert started_launches(private_state) == [False]
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
@@ -551,6 +552,44 @@ def test_failed_start_in_a_tj_tab_waits_for_a_key(
     assert status == 1
     assert capsys.readouterr().err.startswith("tj: ")
     assert wait.call_count == waits
+
+
+def _fails_with(outcome: int | Exception) -> Callable[..., int]:
+    def recover(*_: object) -> int:
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    return recover
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.parametrize(
+    ("outcome", "status", "waits"),
+    [
+        (0, 0, 0),
+        (3, 3, 1),
+        (RuntimeError("the client is gone"), 1, 1),
+        (KeyError(), 1, 1),
+    ],
+    ids=["quits", "exits-with-an-error", "unexpected-error", "error-with-no-message"],
+)
+def test_a_tj_tab_waits_for_a_key_when_its_client_fails_however_it_fails(
+    outcome: int | Exception,
+    status: int,
+    waits: int,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    wait = MagicMock()
+    monkeypatch.setattr("tjentic.cli.wait_for_key", wait)
+    monkeypatch.setattr("tjentic.cli.recover", _fails_with(outcome))
+    monkeypatch.chdir(tmp_path)
+    assert main(["recover", "--resume", FIRST, "--pause-on-error"]) == status
+    assert wait.call_count == waits
+    if isinstance(outcome, Exception):
+        assert capsys.readouterr().err.startswith("tj: ")
 
 
 @pytest.mark.parametrize(

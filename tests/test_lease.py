@@ -26,13 +26,15 @@ TERMINAL = Path(__file__).parent / "fixtures" / "terminal.py"
 SETTLE = "0.5"
 
 # A listener that answers `sessions open`, writes the ending `sessions end` records and
-# keeps the name of each command it runs.
+# keeps the name of each command it runs, failing the ones it is told to.
 LISTENER = """#!{python}
 import json, os, sys
 from pathlib import Path
 arguments = sys.argv[sys.argv.index("sessions") + 1 :]
 with Path({calls!r}).open("a") as calls:
     calls.write(arguments[0] + "\\n")
+if arguments[0] in {refuses!r}:
+    sys.exit("TJ listener refused.")
 if arguments[0] == "open":
     print(json.dumps({{"directory": os.getcwd()}}))
 elif arguments[0] == "end":
@@ -62,6 +64,8 @@ QUITS = STARTED + "sys.exit(0)"
 FAILS = STARTED + "sys.exit(3)"
 KILLED = STARTED + "import signal; os.kill(os.getpid(), signal.SIGKILL)"
 RUNS = STARTED + "import time; time.sleep(60)"
+# Runs past the few seconds after which a client counts as started, then quits.
+LINGERS = STARTED + "import time; time.sleep(4.5)"
 # As Claude Code does, exit with status 0 once the terminal hangs up.
 EXITS_ON_HANGUP = (
     STARTED + "import select; p = select.poll(); p.register(0, 0)\n"
@@ -114,6 +118,7 @@ class Start(Protocol):
         role: str = ...,
         answers: dict[str, str] | None = ...,
         missing: tuple[str, ...] = ...,
+        refuses: tuple[str, ...] = ...,
     ) -> Launch: ...
 
 
@@ -128,6 +133,7 @@ def launch(tmp_path: Path) -> Iterator[Start]:
         role: str = "leader",
         answers: dict[str, str] | None = None,
         missing: tuple[str, ...] = (),
+        refuses: tuple[str, ...] = (),
     ) -> Launch:
         marker, ending = tmp_path / "started", tmp_path / "ending"
         calls = tmp_path / "calls"
@@ -136,7 +142,10 @@ def launch(tmp_path: Path) -> Iterator[Start]:
         listener = tools / "tj-listener"
         listener.write_text(
             LISTENER.format(
-                python=sys.executable, ending=str(ending), calls=str(calls)
+                python=sys.executable,
+                ending=str(ending),
+                calls=str(calls),
+                refuses=refuses,
             ),
             encoding="utf-8",
         )
@@ -190,11 +199,29 @@ def test_quit_ends_with_quit(launch: Start) -> None:
     assert launch(QUITS).recorded() == "quit"
 
 
-def test_the_launch_marks_its_client_started_after_it_starts_and_before_it_ends(
+def test_the_launch_marks_its_client_started_once_it_has_run_on_and_before_it_ends(
     launch: Start,
 ) -> None:
-    running = launch(QUITS)
+    running = launch(LINGERS)
+    assert running.recorded() == "quit"
+    assert running.commands() == ["open", "started", "end"]
+
+
+@pytest.mark.parametrize("client", [QUITS, FAILS], ids=["quits", "fails"])
+def test_a_client_that_exits_at_once_is_never_marked_started(
+    launch: Start, client: str
+) -> None:
+    running = launch(client)
     running.recorded()
+    assert running.commands() == ["open", "end"]
+
+
+def test_a_failure_to_record_the_start_leaves_the_client_running(
+    launch: Start,
+) -> None:
+    running = launch(LINGERS, refuses=("started",))
+    # The client was not ended for it: it ran on and quit by itself.
+    assert running.recorded() == "quit"
     assert running.commands() == ["open", "started", "end"]
 
 

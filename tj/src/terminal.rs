@@ -5,6 +5,7 @@ use std::{
 };
 
 use serde::Deserialize;
+use thiserror::Error;
 
 use crate::{
     child::ChildExt,
@@ -30,12 +31,17 @@ const FORWARDED: [&str; 7] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Window(u32);
 
+/// `KITTY_WINDOW_ID` names no window.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("KITTY_WINDOW_ID is `{0}`, not a window number")]
+pub struct WindowError(String);
+
 impl Window {
     /// The window an environment variable names, or why it names none.
-    pub fn parse(text: &str) -> Result<Self, String> {
+    pub fn parse(text: &str) -> Result<Self, WindowError> {
         text.parse()
             .map(Self)
-            .map_err(|_| format!("KITTY_WINDOW_ID is `{text}`, not a window number"))
+            .map_err(|_| WindowError(text.to_owned()))
     }
 
     /// The window's number.
@@ -91,7 +97,7 @@ impl Kitty {
                     .map_err(|_| "KITTY_WINDOW_ID is not set".to_owned())?;
                 Ok(Target {
                     socket,
-                    window: Window::parse(&window)?,
+                    window: Window::parse(&window).map_err(|error| error.to_string())?,
                 })
             });
         let environment = FORWARDED
@@ -200,7 +206,11 @@ mod tests {
     fn a_window_is_a_number() {
         assert_eq!(Window::parse("7").unwrap().get(), 7);
         for bad in ["", "-1", "seven", "7 ", "window_id:7"] {
-            assert!(Window::parse(bad).is_err(), "{bad}");
+            assert_eq!(
+                Window::parse(bad).unwrap_err(),
+                WindowError(bad.to_owned()),
+                "{bad}"
+            );
         }
     }
 

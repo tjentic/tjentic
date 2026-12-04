@@ -97,6 +97,22 @@ def recover(
     return NATIVE[host].launch(command, args.resume, environment, watch=watch)
 
 
+def _held(run: Callable[[], int]) -> int:
+    """Run what a tab TJ opened runs, and keep its last words on screen if it fails.
+
+    The tab has no shell behind it, so it closes with its program. Anything that goes
+    wrong is shown and waited on, not only the errors TJ expects.
+    """
+    try:
+        status = run()
+    except Exception as error:  # noqa: BLE001 - the tab closes on any failure
+        print(f"tj: {_display(str(error) or type(error).__name__)}", file=sys.stderr)
+        status = 1
+    if status != 0:
+        wait_for_key()
+    return status
+
+
 def sessions(
     operation: Sequence[str],
     codex_command: Sequence[str] | None,
@@ -529,6 +545,10 @@ def main(
             return sessions(args.operation, codex_command, workflow_state, os.environ)
         if args.command == "item":
             return items(args.operation, workflow_state, config, Path.cwd())
+        if args.pause_on_error:
+            return _held(
+                lambda: recover(args, codex_command, workflow_state, os.environ)
+            )
         return recover(args, codex_command, workflow_state, os.environ)
     except (OSError, TjenticError) as error:
         print(f"tj: {_display(str(error))}", file=sys.stderr)

@@ -32,6 +32,7 @@ DISALLOW_STATUS = "--disallowedTools=Bash(gh api *statuses*)"
 class Model(StrEnum):
     OPUS = "opus"
     SONNET = "sonnet"
+    FABLE = "fable"
 
 
 @dataclass(frozen=True, slots=True)

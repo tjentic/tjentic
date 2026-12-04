@@ -1348,7 +1348,7 @@ Only `domain::client` (the `Client` and `Family` enums, `Effort` and each client
 
 It stays small enough to read in one sitting, and covers enums whose members answer facts, derive macros, newtypes with a checked constructor, one error enum per fallible operation, `TryFrom` at an adapter's edge, and unit tests beside the code.
 
-The installed check is `tj-listener lanes`, which prints the ladder after the `[lanes]` table of your `config.toml`. It reads no other file: until [#330](https://github.com/tjentic/tjentic/issues/330)'s switch the Python `tj` launches sessions on the lanes in its own `lanes.toml`, and the command's help says so.
+The installed check is `tj-listener lanes`, which prints the ladder after the `[lanes]` table of your `config.toml`. It reads no other file: until [#330](https://github.com/tjentic/tjentic/issues/330)'s switch the Python `tj` launches sessions on its own built-in lanes, which a client's table in its `lanes.toml` replaces, and the command's help says so.
 
 A lane names a model family only, and TJ always uses the newest release of it: Claude has `opus`, `sonnet`, `haiku` and `fable`, and Codex has `astra`, `sol`, `terra` and `luna`. No release or version can be named or pinned, and there is no `tier` setting. Source: Tommy, 2026-11-30.
 
@@ -1372,7 +1372,7 @@ The file is `tjentic/config.toml` in `XDG_CONFIG_HOME`, or else `~/.config`; on 
 | An unreadable file | A `config.toml` that exists and can't be read is refused, naming it. So is a file in place of a folder above it, naming that file. | Integration, real file |
 | A broken link | A `config.toml`, or any folder above it, that is a symbolic link to a missing target is refused, naming the link, rather than giving the defaults; a linked folder whose target exists but holds no file gives the defaults | Integration, real links, Unix |
 | Control characters | A key or value in the file holding escape sequences, lone carriage returns, `DEL` or C1 controls, as TOML escapes or raw, reaches the terminal escaped, in TJ's messages, the TOML library's and its excerpt of the file. The line endings of a CRLF file and its tabs are printed as they are. | Unit, and integration for the file |
-| What is read | `tj-listener lanes --help` says that only the `[lanes]` table of `config.toml` is read and that the Python `tj` launches from `lanes.toml` | Integration |
+| What is read | `tj-listener lanes --help` says that only the `[lanes]` table of `config.toml` is read and that the Python `tj` launches from its built-in lanes and a client's table in `lanes.toml` | Integration |
 | Equal settings | Overrides that end at the built-in settings leave a ladder equal to the default one | Unit |
 | No file | Without a `config.toml`, the command prints every default | Integration |
 | Other settings | Tables outside `[lanes]` change nothing | Integration, real file |

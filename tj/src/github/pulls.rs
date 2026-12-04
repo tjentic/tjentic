@@ -261,10 +261,11 @@ fn identified(count: usize, printed: &Printed) -> Result<Vec<Option<RepositoryId
     if !printed.succeeded && reply.errors.is_empty() {
         return Err(PullsError::Unavailable(printed.stderr.clone()));
     }
-    // A name GitHub has no record of is `NOT_FOUND` at its field, beside the rest.
+    // A name GitHub has no record of, or won't show, as for an organisation the sign-in isn't
+    // authorised for, is an error at its own field, beside the rest: not this repository.
+    // Only an error at no name's field fails the answer.
     if let Some(other) = reply.errors.iter().find(|e| {
-        e.kind.as_deref() != Some("NOT_FOUND")
-            || !matches!(e.path.as_slice(), [alias] if alias.as_str().is_some_and(|a| a.starts_with('r')))
+        !matches!(e.path.as_slice(), [alias] if alias.as_str().is_some_and(|a| a.starts_with('r')))
     }) {
         return Err(malformed(&other.message));
     }
@@ -571,7 +572,7 @@ mod tests {
     }
 
     #[test]
-    fn a_name_github_resolves_to_a_repository_gives_its_id_and_one_it_cant_gives_none() {
+    fn a_name_github_resolves_to_a_repository_gives_its_id_and_one_it_cant_or_wont_gives_none() {
         let names = [
             Repository::parse("paper/old-widget").unwrap(),
             Repository::parse("paper/gone").unwrap(),
@@ -586,8 +587,16 @@ mod tests {
         });
         let ids = identified(2, &printed(&reply, false)).unwrap();
         assert_eq!(ids, [Some(here()), None]);
-        let other = json!({"errors": [{"type": "FORBIDDEN", "path": ["r0"], "message": "no"}]});
-        assert!(identified(1, &printed(&other, false)).is_err());
+        let refused = json!({
+            "data": {"r0": null, "r1": {"id": HERE}},
+            "errors": [{"type": "FORBIDDEN", "path": ["r0"], "message": "SAML"}],
+        });
+        assert_eq!(
+            identified(2, &printed(&refused, false)).unwrap(),
+            [None, Some(here())]
+        );
+        let whole = json!({"errors": [{"type": "RATE_LIMITED", "message": "slow down"}]});
+        assert!(identified(1, &printed(&whole, false)).is_err());
     }
 
     #[test]

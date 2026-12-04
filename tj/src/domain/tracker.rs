@@ -390,6 +390,15 @@ impl Reference {
         &self.native_id
     }
 
+    /// The GitHub repository it is an issue of, by the name it was linked under.
+    pub fn github_repository(&self) -> Option<forge::Repository> {
+        if self.provider.as_str() != Provider::GITHUB {
+            return None;
+        }
+        let name = self.scope.as_str().strip_prefix("github.com/")?;
+        forge::Repository::parse(name).ok()
+    }
+
     /// Its number, when it is an issue of the GitHub repository `repository`.
     pub fn github_issue(&self, repository: &forge::Repository) -> Option<NonZeroU32> {
         let scope = format!("github.com/{repository}");

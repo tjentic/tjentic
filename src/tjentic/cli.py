@@ -17,7 +17,7 @@ from tjentic.errors import TjenticError
 from tjentic.git_environment import forget_git_location
 from tjentic.hosts.host import Host
 from tjentic.hosts.terminal import NATIVE
-from tjentic.listener import listener_path
+from tjentic.listener import listener_path, run_until_stopped
 from tjentic.references import is_reference
 from tjentic.sessions.lease import profiles
 from tjentic.title import Title
@@ -111,8 +111,10 @@ def work(args: argparse.Namespace, state: Path, environment: Mapping[str, str]) 
     if args.command == "finish":
         native.append(args.session)
         if args.summary is not None:
-            native.extend(["--summary", args.summary])
-    return subprocess.run(native, env=environment, check=False).returncode
+            # One argument, so a summary starting with `-` isn't read as an option.
+            native.append(f"--summary={args.summary}")
+    # A look stops the `git` and `gh` it started when stopped, so it gets the stop.
+    return run_until_stopped(native, None, environment)
 
 
 def items(operation: Sequence[str], state: Path, config: Path, directory: Path) -> int:

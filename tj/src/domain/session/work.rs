@@ -361,14 +361,10 @@ pub enum Stay {
 }
 
 impl Launch {
-    /// The session it works for: its parent's, for a subagent, else its own.
-    pub fn credited(&self) -> Option<Handle> {
-        self.placement().parent.or(self.session())
-    }
-
-    /// Whether this is a launch of `session`, or of its subagent.
-    pub fn serves(&self, session: Handle) -> bool {
-        self.session() == Some(session) || self.placement().parent == Some(session)
+    /// The session it runs: its own, or, before it bound one, the session that opened it with
+    /// `--parent`. [`Lineage::credits`] gives the main session it works for.
+    pub fn runs_for(&self) -> Option<Handle> {
+        self.session().or(self.placement().parent)
     }
 
     /// How long it stayed in its checkout. It left when it ended, or when a later launch of its
@@ -432,11 +428,12 @@ impl Session {
         })
     }
 
-    /// Whether a launch of it, or of its subagent, that started its client ran after `at`: it
-    /// began after then, or was still there then, as [`Launch::stay`] tells. A lost one may
-    /// have been.
+    /// Whether a launch of it, or of a subagent of its `lineage` however deep, that started its
+    /// client ran after `at`: it began after then, or was still there then, as
+    /// [`Launch::stay`] tells. A lost one may have been.
     pub fn ran_after(
         &self,
+        lineage: &Lineage,
         at: DateTime<Utc>,
         launches: &[Launch],
         processes: &impl Processes,
@@ -444,7 +441,7 @@ impl Session {
     ) -> bool {
         launches
             .iter()
-            .filter(|l| l.did_start() && l.serves(self.id()))
+            .filter(|l| l.did_start() && lineage.credits(l) == Some(self.id()))
             .any(|l| {
                 l.created_at() > at
                     || match l.stay(launches, processes, boot) {
@@ -456,22 +453,31 @@ impl Session {
 }
 
 /// Who opened whom with `--parent`, among the recorded sessions: a subagent's session belongs
-/// to the main session at the top of its line, whose work its links and watched pull requests
-/// count toward.
+/// to the main session at the top of its line, whose work its links, watched pull requests and
+/// launches count toward. A `--parent` that names no recorded session, as an earlier build
+/// allowed, ends the line: the session it opened is a main session.
 #[derive(Debug, Default)]
 pub struct Lineage {
     parents: HashMap<Handle, Handle>,
 }
 
 impl Lineage {
-    /// The lineage of `sessions`.
+    /// The lineage of `sessions`, as far as their parents are among them.
     pub fn of<'s>(sessions: impl IntoIterator<Item = &'s Session>) -> Self {
+        let sessions: Vec<&Session> = sessions.into_iter().collect();
+        let recorded: HashSet<Handle> = sessions.iter().map(|s| s.id()).collect();
         Self {
             parents: sessions
-                .into_iter()
+                .iter()
                 .filter_map(|s| Some((s.id(), s.parent()?)))
+                .filter(|(_, parent)| recorded.contains(parent))
                 .collect(),
         }
+    }
+
+    /// The main session `launch` works for: that of the session it runs, however deep.
+    pub fn credits(&self, launch: &Launch) -> Option<Handle> {
+        launch.runs_for().map(|h| self.main(h))
     }
 
     /// The main session `session` belongs to: its furthest ancestor through `--parent`, itself

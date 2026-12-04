@@ -127,13 +127,15 @@ pub trait Worktrees {
     fn named(&self, repository: &Repository) -> Result<Vec<forge::Repository>, WorktreeError>;
 
     /// Fetch the remote that is the GitHub repository known by `names`, its name now first,
-    /// pruning branches it no longer has, and the heads GitHub holds for `pulls`. A remote
-    /// whose URL names another GitHub repository is never fetched in its place.
+    /// pruning branches it no longer has, the heads GitHub holds for `pulls`, and `commits` by
+    /// object name. A remote whose URL names another GitHub repository is never fetched in its
+    /// place.
     fn fetch(
         &self,
         repository: &Repository,
         names: &[forge::Repository],
         pulls: &[NonZeroU32],
+        commits: &[Oid],
     ) -> Result<(), WorktreeError>;
 
     /// The default branch of the remote that is the GitHub repository known by `names`, as
@@ -298,8 +300,9 @@ pub trait Store {
     /// One session, as now recorded.
     fn session(&mut self, handle: Handle) -> Result<Option<Session>, StoreError>;
 
-    /// Record `session`'s work, pull requests and item states, and the events it raised, in one
-    /// transaction, if what the caller decided from is still recorded: the [`Basis`] it read.
+    /// Record `session`'s work, pull requests and item states, its `crew`'s item states, and
+    /// the events it raised, in one transaction, if what the caller decided from is still
+    /// recorded: the [`Basis`] it read. A subagent's session is never recorded on its own.
     /// Returns whether it was recorded: anything recorded meanwhile, a declaration, another
     /// look's result, a new link or a launch of the session, wins, and the next look decides
     /// again. A `Finished` event raised while no launch of it is `running` is marked taken by
@@ -307,6 +310,7 @@ pub trait Store {
     fn save_work(
         &mut self,
         session: &mut Session,
+        crew: &[&Session],
         read: &Basis,
         running: bool,
         now: DateTime<Utc>,
@@ -331,13 +335,16 @@ impl Basis {
             .copied()
             .sorted_by_key(|s| s.id().to_string())
             .collect();
+        let ids: HashSet<Handle> = std::iter::once(session.id())
+            .chain(crew.iter().map(|s| s.id()))
+            .collect();
         Self {
             work: session.work().clone(),
             links: session.held_links(&crew).cloned().collect(),
             launches: states(
                 launches
                     .iter()
-                    .filter(|l| l.serves(session.id()) || crew.iter().any(|c| l.serves(c.id()))),
+                    .filter(|l| l.runs_for().is_some_and(|h| ids.contains(&h))),
             ),
         }
     }

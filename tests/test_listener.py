@@ -79,7 +79,8 @@ def test_installed_status_and_finish_reach_the_listener_with_tjs_state(
 
     session = f"claude:{uuid4()}"
     finish = subprocess.run(
-        [tj, "finish", session, "--summary", "Done"],
+        # A summary may start with `-`.
+        [tj, "finish", session, "--summary", "- Done"],
         cwd=repository,
         capture_output=True,
         text=True,

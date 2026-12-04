@@ -11,7 +11,10 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     str,
-    sync::{Arc, atomic::AtomicBool},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -87,6 +90,9 @@ struct Listed {
     stored: String,
     /// The path byte for byte, relative to the checkout.
     path: PathBuf,
+    /// For a submodule, what `git status` says of it: its state and the commit the index
+    /// records for it.
+    submodule: Option<String>,
 }
 
 /// Folders Git reads.
@@ -190,59 +196,71 @@ impl Path {
         Ok(hashed)
     }
 
-    /// The state of the repository in this folder, a submodule or one inside a checkout: its
-    /// `HEAD`, or `none` before its first commit, and the Git object name of its `git status`
-    /// with the content of each file it lists, so it changes whenever its commit or its
-    /// changes do.
-    fn nested_state(&self, until: Until<'_>) -> Result<String, CheckoutError> {
-        let head = self
-            .git_by(&["rev-parse", "--verify", "--quiet", "HEAD"], until)?
-            .found()?
-            .map_or_else(
-                || "none".to_owned(),
-                |head| String::from_utf8_lossy(&head).trim().to_owned(),
-            );
-        let status = self
-            .git_by(
-                &[
-                    "status",
-                    "--porcelain=v2",
-                    "-z",
-                    "--untracked-files=all",
-                    "--ignore-submodules=none",
-                ],
-                until,
-            )?
-            .printed()?;
-        // `git status` names a changed file, not what it holds, so each file's content too.
-        let files: Vec<PathBuf> = status
-            .status_paths()
-            .into_iter()
-            .map(|listed| listed.path)
-            .filter(|path| {
-                fs::symlink_metadata(self.join(path)).is_ok_and(|m| m.file_type().is_file())
-            })
-            .collect();
-        let named: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
-        let mut listing = status;
-        for name in self.hash_all(&named, until)? {
-            listing.extend_from_slice(name.as_bytes());
+    /// What the files of a repository in this folder, inside a checkout, are now: each one's
+    /// name relative to it, kind, size and modification time, in order of name, without its
+    /// Git folders. Git never runs in it: its configuration, such as `core.fsmonitor` or a
+    /// filter, is anyone's.
+    fn files_now(&self, until: Until<'_>) -> Result<Vec<u8>, CheckoutError> {
+        let mut entries: Vec<(PathBuf, String)> = Vec::new();
+        let mut folders = vec![PathBuf::new()];
+        while let Some(folder) = folders.pop() {
+            if Instant::now() >= until.deadline || until.stop.load(Ordering::SeqCst) {
+                return Err(CheckoutError::Late(self.to_path_buf()));
+            }
+            let at = self.join(&folder);
+            let listed =
+                fs::read_dir(&at).map_err(|e| CheckoutError::File(at.clone(), e.into()))?;
+            for entry in listed {
+                let entry = entry.map_err(|e| CheckoutError::File(at.clone(), e.into()))?;
+                if entry.file_name() == ".git" {
+                    continue;
+                }
+                let name = folder.join(entry.file_name());
+                let metadata = fs::symlink_metadata(entry.path())
+                    .map_err(|e| CheckoutError::File(entry.path(), e.into()))?;
+                let kind = metadata.file_type();
+                let modified = metadata
+                    .modified()
+                    .ok()
+                    .map(|at| DateTime::<Utc>::from(at).to_rfc3339());
+                if kind.is_dir() {
+                    folders.push(name.clone());
+                }
+                let shape = if kind.is_dir() {
+                    "folder"
+                } else if kind.is_symlink() {
+                    "link"
+                } else {
+                    "file"
+                };
+                entries.push((
+                    name,
+                    format!(
+                        "{shape} {} {}",
+                        metadata.len(),
+                        modified.unwrap_or_default()
+                    ),
+                ));
+            }
+        }
+        entries.sort();
+        let mut listing = Vec::new();
+        for (name, what) in entries {
+            listing.extend_from_slice(&name.raw().c_quoted());
+            listing.push(b' ');
+            listing.extend_from_slice(what.as_bytes());
             listing.push(0);
         }
+        Ok(listing)
+    }
+
+    /// The Git object name of `bytes`, hashed by Git in this checkout.
+    fn hash_bytes(&self, bytes: Vec<u8>, until: Until<'_>) -> Result<String, CheckoutError> {
         let mut command = self.git_command();
-        command.args(["hash-object", "--stdin"]);
-        let hashed = self
-            .run_by(
-                command,
-                "hash-object --stdin".to_owned(),
-                Some(listing),
-                until,
-            )?
-            .printed()?;
-        Ok(format!(
-            "repository:{head}:{}",
-            String::from_utf8_lossy(&hashed).trim()
-        ))
+        command.args(["hash-object", "--no-filters", "--stdin"]);
+        let label = "hash-object --no-filters --stdin".to_owned();
+        let hashed = self.run_by(command, label, Some(bytes), until)?.printed()?;
+        Ok(String::from_utf8_lossy(&hashed).trim().to_owned())
     }
 
     /// This path's bytes: on Windows, where Git lists paths as UTF-8, as UTF-8.
@@ -351,7 +369,11 @@ impl [u8] {
         let path = PathBuf::from(std::ffi::OsStr::from_bytes(self));
         #[cfg(not(unix))]
         let path = PathBuf::from(String::from_utf8_lossy(self).into_owned());
-        Listed { stored, path }
+        Listed {
+            stored,
+            path,
+            submodule: None,
+        }
     }
 
     /// The paths `git status --porcelain=v2 -z` lists.
@@ -366,8 +388,22 @@ impl [u8] {
                 Some(b'?' | b'!') => 2,
                 _ => continue,
             };
-            if let Some(path) = record.splitn(fields, |&b| b == b' ').nth(fields - 1) {
-                paths.push(path.listed());
+            let parts: Vec<&[u8]> = record.splitn(fields, |&b| b == b' ').collect();
+            if let Some(path) = parts.get(fields - 1) {
+                let mut listed = path.listed();
+                // An ordinary or renamed entry: `<kind> <XY> <sub> <modes> <hH> <hI> …`, where
+                // `<sub>` starts with `S` for a submodule.
+                if matches!(record.first(), Some(b'1' | b'2'))
+                    && let (Some(sub), Some(index)) = (parts.get(2), parts.get(7))
+                    && sub.first() == Some(&b'S')
+                {
+                    listed.submodule = Some(format!(
+                        "submodule:{}:{}",
+                        String::from_utf8_lossy(sub),
+                        String::from_utf8_lossy(index)
+                    ));
+                }
+                paths.push(listed);
             }
             if record.first() == Some(&b'2') {
                 // A rename's original path follows as its own record.
@@ -728,9 +764,16 @@ impl Worktrees for Git {
                         .map_err(|e| CheckoutError::File(entry.clone(), e.into()))?;
                     format!("link:{}", target.to_string_lossy())
                 }
-                // A submodule or a repository inside it, by its `HEAD` and its own changes.
-                (None, Some(_)) if entry.join(".git").exists() => entry.nested_state(until)?,
-                (None, Some(_)) => "folder".to_owned(),
+                (None, Some(_)) => match &listed.submodule {
+                    // A submodule, by what `git status` says of it.
+                    Some(state) => state.clone(),
+                    // A repository inside it, by its files, read without running Git there.
+                    None if entry.join(".git").exists() => format!(
+                        "repository:{}",
+                        checkout.hash_bytes(entry.files_now(until)?, until)?
+                    ),
+                    None => "folder".to_owned(),
+                },
             };
             changes.push(Change {
                 path: listed.stored.clone(),
@@ -763,6 +806,7 @@ impl Worktrees for Git {
         repository: &Repository,
         names: &[forge::Repository],
         pulls: &[NonZeroU32],
+        commits: &[Oid],
     ) -> Result<(), WorktreeError> {
         let remote = self.remote(repository, names)?;
         let heads: Vec<String> = pulls
@@ -779,6 +823,7 @@ impl Worktrees for Git {
             remote.as_str(),
         ];
         arguments.extend(heads.iter().map(String::as_str));
+        arguments.extend(commits.iter().map(Oid::as_str));
         // Bounded, so a stalled remote stops the look rather than holding it.
         let mut command = Command::new("git");
         command
@@ -906,6 +951,30 @@ impl Worktrees for Git {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_submodule_is_known_by_its_state_and_the_commit_its_index_records() {
+        let index = "b".repeat(40);
+        let printed = format!(
+            "1 .M SC.. 160000 160000 160000 {} {index} lib\01 .M N... 100644 100644 100644 {} {index} a.txt\0? new.txt\0",
+            "a".repeat(40),
+            "a".repeat(40),
+        );
+        let listed = printed.as_bytes().status_paths();
+        let shown: Vec<(&str, Option<&str>)> = listed
+            .iter()
+            .map(|l| (l.stored.as_str(), l.submodule.as_deref()))
+            .collect();
+        let state = format!("submodule:SC..:{index}");
+        assert_eq!(
+            shown,
+            [
+                ("lib", Some(state.as_str())),
+                ("a.txt", None),
+                ("new.txt", None)
+            ]
+        );
+    }
 
     #[test]
     fn a_path_goes_to_git_c_quoted() {

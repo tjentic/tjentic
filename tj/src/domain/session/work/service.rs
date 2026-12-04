@@ -233,7 +233,7 @@ pub fn declare(
             now,
         )?;
         if store
-            .save_work(&mut found, &read, running, now)
+            .save_work(&mut found, &crew, &read, running, now)
             .map_err(|e| DeclareError::Save(session, e))?
         {
             return Ok(found);
@@ -430,6 +430,9 @@ struct Unreadable {
 /// What GitHub and the fetched remote said, once both answered.
 struct Online {
     hosted: Hosted,
+    /// Every name GitHub gave the repository's ID: its name now first, then those a remote, a
+    /// watched pull request or a linked issue named it by, as before a rename.
+    names: Vec<forge::Repository>,
     answer: Answer,
     default: Option<Oid>,
     /// The commits known merged: recorded by earlier looks, or found by this one.
@@ -523,13 +526,16 @@ impl Session {
     /// work a merge finished is checked for changes in any case.
     fn check(
         &self,
+        lineage: &Lineage,
         launches: &[Launch],
         processes: &impl Processes,
         boot: Option<SystemBoot>,
     ) -> Check {
         match self.work() {
             State::Untracked | State::Unfinished => Check::Whole,
-            State::Finished { at, .. } if self.ran_after(*at, launches, processes, boot) => {
+            State::Finished { at, .. }
+                if self.ran_after(lineage, *at, launches, processes, boot) =>
+            {
                 Check::Since(*at)
             }
             State::Finished {
@@ -593,14 +599,13 @@ fn present(
     let (mut lost, mut unrecorded) = (false, Vec::new());
     let (mut visits, mut began) = (Vec::new(), HashSet::new());
     for launch in launches.iter().filter(|l| l.was_in(root, folder)) {
-        let credited = launch.credited();
-        if let Some(handle) = credited.filter(|h| !recorded.contains(h)) {
+        // A subagent's launch, however deep, counts as its main session's.
+        let session = lineage.credits(launch);
+        if let Some(handle) = session.filter(|h| !recorded.contains(h)) {
             unrecorded.push(handle);
             continue;
         }
-        // A subagent's launch, however deep, counts as its main session's.
-        let session = credited.map(|h| lineage.main(h));
-        let subagent = launch.placement().parent.is_some();
+        let subagent = session != launch.session();
         // A launch opening now hasn't started its client, so it starts nothing yet.
         if let Some(handle) = session
             && opening != Some(launch.id())
@@ -689,8 +694,7 @@ impl Records {
         self.launches
             .iter()
             .filter(|l| l.was_in(root, folder))
-            .filter_map(Launch::credited)
-            .map(|h| lineage.main(h))
+            .filter_map(|l| lineage.credits(l))
             .collect()
     }
 
@@ -741,10 +745,13 @@ impl<'a, G: Worktrees, P: Processes> Reader<'a, G, P> {
             .dedup()
             .collect();
         let first = records.first_launches();
+        let lineage = Lineage::of(&records.sessions);
         let checked: HashSet<Handle> = records
             .sessions
             .iter()
-            .filter(|s| s.check(&records.launches, self.processes, self.boot) != Check::Nothing)
+            .filter(|s| {
+                s.check(&lineage, &records.launches, self.processes, self.boot) != Check::Nothing
+            })
             .map(Session::id)
             .collect();
         let (mut inspections, mut unreadable) = (Vec::new(), Vec::new());
@@ -956,8 +963,7 @@ impl<'a, G: Worktrees, P: Processes> Reader<'a, G, P> {
                             Stay::Still | Stay::Lost => true,
                         }
                     })
-                    .filter_map(Launch::credited)
-                    .map(|h| lineage.main(h)),
+                    .filter_map(|l| lineage.credits(l)),
             );
         }
         Some(sessions)
@@ -1113,9 +1119,8 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
                         .as_deref()
                         .is_some_and(|w| here.contains(w))
             })
-            .filter_map(Launch::credited)
-            .chain(named)
-            .map(|h| lineage.main(h))
+            .filter_map(|l| lineage.credits(l))
+            .chain(named.map(|h| lineage.main(h)))
             .collect();
         let (sessions, others): (Vec<Session>, Vec<Session>) = records
             .sessions
@@ -1128,7 +1133,7 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
             .partition(|s| in_repository.contains(&lineage.main(s.id())));
         let checks: Vec<Check> = sessions
             .iter()
-            .map(|s| s.check(&records.launches, self.processes, reader.boot))
+            .map(|s| s.check(&lineage, &records.launches, self.processes, reader.boot))
             .collect();
         let asked = self.ask(
             store,
@@ -1142,28 +1147,18 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
             &reads,
         )?;
         self.go_on()?;
-        // Its subagents' sessions first: their items' states, so their parents decide from them,
-        // later looks ask only about those not known closed, and `finish` lists those recorded
-        // open when GitHub can't be asked.
-        let mut helpers = Vec::new();
-        for mut subagent in subagents {
-            let id = subagent.id();
-            let read = Basis::of(&subagent, &[], &records.launches);
-            let running = subagent.runs(&records.launches, self.processes);
-            if let Ok(online) = &asked
-                && online.observe(&mut subagent)
-            {
-                self.go_on()?;
-                if !store
-                    .save_work(&mut subagent, &read, running, now)
-                    .map_err(|e| LookError::Save(id, e))?
-                    && let Some(current) =
-                        store.session(id).map_err(|e| LookError::Session(id, e))?
-                {
-                    subagent = current;
-                }
+        // Its subagents' sessions' items' states, so their main sessions decide from them. They
+        // are recorded with their main session's, so later looks ask only about those not known
+        // closed, and `finish` lists those recorded open when GitHub can't be asked.
+        let recorded = Crews {
+            subagents: &subagents,
+            lineage: &lineage,
+        };
+        let mut helpers = subagents.clone();
+        if let Ok(online) = &asked {
+            for subagent in &mut helpers {
+                online.observe(subagent);
             }
-            helpers.push(subagent);
         }
         let facts = Facts {
             repository,
@@ -1183,27 +1178,20 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
             let id = session.id();
             let crew = facts.crew(id);
             let running = session.runs(&records.launches, self.processes);
-            let read = Basis::of(&session, &crew, &records.launches);
+            // What is recorded, before its crew's items' states were observed.
+            let read = Basis::of(&session, &recorded.of(id), &records.launches);
             let pulls = session.pulls().len();
             let (mut left, mut waiting) = if check == Check::Nothing {
                 // Its items' states, so later looks ask only about those not known closed.
-                match facts.asked {
-                    Ok(online) if online.observe(&mut session) => {}
-                    _ => {
-                        verdicts.push(Verdict {
-                            session,
-                            left: None,
-                            waiting: None,
-                        });
-                        continue;
-                    }
+                if let Ok(online) = facts.asked {
+                    online.observe(&mut session);
                 }
                 (None, None)
             } else {
                 self.settle(store, &facts, &mut session, check, now)?
             };
             // Nothing to write when nothing it is recorded with changed: its work, its items'
-            // states and its pull requests.
+            // states and its crew's, and its pull requests.
             if Basis::of(&session, &crew, &records.launches) == read
                 && session.pulls().len() == pulls
             {
@@ -1216,7 +1204,7 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
             }
             self.go_on()?;
             let saved = store
-                .save_work(&mut session, &read, running, now)
+                .save_work(&mut session, &crew, &read, running, now)
                 .map_err(|e| LookError::Save(id, e))?;
             if !saved {
                 // Something it was decided from changed while this look ran: a declaration, another
@@ -1300,14 +1288,31 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
             Ok(hosted) => hosted,
             Err(error) => return Ok(Err(Offline::Identify(error))),
         };
-        // A remote may name the repository by a name it had before a rename.
-        let others: Vec<forge::Repository> = match self.git.named(repository) {
-            Ok(named) => named
-                .into_iter()
-                .filter(|name| !name.is(&hosted.name))
-                .collect(),
+        let crew = |id: Handle| crews.of(id);
+        // The pull requests each checked session watches, with its crew's.
+        let mut watches: HashMap<Handle, Vec<PullRef>> = HashMap::new();
+        for (session, _) in sessions.iter().zip(checks).filter(|(_, c)| c.asks()) {
+            let id = session.id();
+            let found = watched(store, id, &crew(id)).map_err(|e| LookError::Session(id, e))?;
+            watches.insert(id, found);
+        }
+        // A remote, a watched pull request or a linked issue may name the repository by a name
+        // it had before a rename: GitHub tells by its ID, in one request.
+        let named = match self.git.named(repository) {
+            Ok(named) => named,
             Err(error) => return Ok(Err(Offline::Fetch(error))),
         };
+        let others: Vec<forge::Repository> = named
+            .into_iter()
+            .chain(watches.values().flatten().map(|w| w.repository().clone()))
+            .chain(sessions.iter().flat_map(|s| {
+                s.held_links(&crew(s.id()))
+                    .filter_map(|link| link.item().github_repository())
+                    .collect::<Vec<_>>()
+            }))
+            .filter(|name| !name.is(&hosted.name))
+            .unique_by(|name| name.to_string().to_ascii_lowercase())
+            .collect();
         let mut names = vec![hosted.name.clone()];
         if !others.is_empty() {
             match self.forge.known_as(&hosted, &others) {
@@ -1315,7 +1320,9 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
                 Err(error) => return Ok(Err(Offline::Ask(error))),
             }
         }
-        if let Err(error) = self.git.fetch(repository, &names, &[]) {
+        let issue = |item: &Reference| names.iter().find_map(|name| item.github_issue(name));
+        let here = |name: &forge::Repository| names.iter().any(|n| name.is(n));
+        if let Err(error) = self.git.fetch(repository, &names, &[], &[]) {
             return Ok(Err(Offline::Fetch(error)));
         }
         let default = match self.git.default_head(repository, &names) {
@@ -1332,13 +1339,12 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
             default_head: default.is_none(),
             ..Question::default()
         };
-        let crew = |id: Handle| crews.of(id);
         for (session, check) in sessions.iter().zip(checks) {
             question.issues.extend(
                 session
                     .held_links(&crew(session.id()))
                     .filter(|link| check.asks() || link.seen_open() != Some(false))
-                    .filter_map(|link| link.item().github_issue(&hosted.name)),
+                    .filter_map(|link| issue(link.item())),
             );
         }
         for (session, check) in sessions.iter().zip(checks).filter(|(_, c)| c.asks()) {
@@ -1352,8 +1358,8 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
                 question.numbers.push(pull.number());
             }
             let recorded = |e| LookError::Session(id, e);
-            for watched in watched(store, id, &crew(id)).map_err(recorded)? {
-                if watched.repository().is(&hosted.name)
+            for watched in watches.get(&id).into_iter().flatten() {
+                if here(watched.repository())
                     && let Some(number) = NonZeroU32::new(watched.number())
                 {
                     question.numbers.push(number);
@@ -1405,8 +1411,23 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
         // Without the remote's `HEAD`, the default branch is the one GitHub names.
         let default = default.or_else(|| answer.default_head.clone());
         let numbers: Vec<NonZeroU32> = answer.pulls().iter().map(|p| p.number).collect();
+        // A merge commit too, as a pull request may have merged since the fetch above. One the
+        // remote won't give leaves its pull request's link unknown, not the whole look.
+        let merges: Vec<Oid> = answer
+            .pulls()
+            .iter()
+            .filter_map(|p| match &p.state {
+                forge::State::Merged { commit, .. } => Some(commit.clone()),
+                forge::State::Open | forge::State::Closed => None,
+            })
+            .unique()
+            .collect();
         if !numbers.is_empty()
-            && let Err(error) = self.git.fetch(repository, &names, &numbers)
+            && self
+                .git
+                .fetch(repository, &names, &numbers, &merges)
+                .is_err()
+            && let Err(error) = self.git.fetch(repository, &names, &numbers, &[])
         {
             return Ok(Err(Offline::PullHeads(error)));
         }
@@ -1433,6 +1454,7 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
         merged.extend(found);
         Ok(Ok(Online {
             hosted,
+            names,
             answer,
             default,
             merged,
@@ -1463,11 +1485,12 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
             .into_iter()
             .partition(|m| m.folder.common_dir() == facts.repository.common_dir);
         let crew = facts.crew(id);
-        if check.asks()
-            && let Ok(online) = facts.asked
-        {
-            self.link(store, facts.repository, session, &crew, &made, online, now)?;
-        }
+        let unlinked = match facts.asked {
+            Ok(online) if check.asks() => {
+                self.link(store, facts.repository, session, &crew, &made, online, now)?
+            }
+            _ => Vec::new(),
+        };
         session.track_if_work();
         if crew.iter().any(|s| !s.links().is_empty()) {
             session.track();
@@ -1484,11 +1507,14 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
         }
         let since = check.since();
         let mut left = Left::default();
+        for fact in unlinked {
+            left.unknown(fact);
+        }
         for unreadable in facts.unreadable.iter().filter(|u| match &u.sessions {
             Some(sessions) => sessions.contains(&session.id()),
             None => facts.launches.iter().any(|l| {
                 l.did_start()
-                    && l.credited().map(|h| facts.crews.lineage.main(h)) == Some(session.id())
+                    && facts.crews.lineage.credits(l) == Some(session.id())
                     && l.placement().worktree.as_deref() == Some(u.path.as_path())
             }),
         }) {
@@ -1531,7 +1557,9 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
     /// sessions, `crew`, and those four sources
     /// corroborate: from the repository itself, from a branch the session had checked out in a
     /// worktree under `.worktrees/`, carrying an own commit it made there alone that the base
-    /// didn't hold before the pull request merged, as the fetched head shows.
+    /// didn't hold before the pull request merged, as the fetched head shows. Returns the
+    /// pull requests it couldn't tell about, as unknown facts: one whose merge commit Git
+    /// doesn't have.
     #[allow(clippy::too_many_arguments)]
     fn link(
         &self,
@@ -1542,15 +1570,16 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
         made: &[RecordedCommit],
         online: &Online,
         now: DateTime<Utc>,
-    ) -> Result<(), LookError> {
+    ) -> Result<Vec<String>, LookError> {
         let id = session.id();
+        let mut unknown = Vec::new();
         let recorded = |e| LookError::Session(id, e);
         // A link dates from its evidence, not from the look that made it, so a look that
         // couldn't link it before a finish never makes it new since. TJ records no time for a
         // watch, so a watched pull request counts from the session's start.
         let started = session.started_at();
         for watched in watched(store, id, crew).map_err(recorded)? {
-            if watched.repository().is(&online.hosted.name)
+            if online.is_here(watched.repository())
                 && let Some(number) = NonZeroU32::new(watched.number())
             {
                 session.link_pull(Pull::new(
@@ -1585,40 +1614,58 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
                     if pull.origin.as_ref() != Some(&online.hosted.id) || pull.branch != branch {
                         continue;
                     }
-                    if let Some(commit) = self.brought(repository, pull, &own) {
-                        let at = recorded_at(&commit).unwrap_or(now);
-                        session.link_pull(Pull::new(
-                            online.hosted.id.clone(),
-                            pull.number,
-                            Link::Corroborated { commit },
-                            at,
-                        ));
+                    match self.brought(repository, pull, &own) {
+                        Ok(Some(commit)) => {
+                            let at = recorded_at(&commit).unwrap_or(now);
+                            session.link_pull(Pull::new(
+                                online.hosted.id.clone(),
+                                pull.number,
+                                Link::Corroborated { commit },
+                                at,
+                            ));
+                        }
+                        Ok(None) => {}
+                        Err(merge) => unknown.push(format!(
+                            "pull request #{} merged as {merge}, which couldn't be fetched",
+                            pull.number
+                        )),
                     }
                 }
             }
         }
-        Ok(())
+        Ok(unknown)
     }
 
     /// The first of `own` that `pull` brings: its fetched head holds it, and its base didn't
     /// before it merged. A merged pull request's base is the first parent of its merge commit,
     /// the base as it merged; an open or closed one's is its base now. Both hold at least what
-    /// the base held when the pull request was opened. A fact Git can't read links nothing.
-    fn brought(&self, repository: &Repository, pull: &Observed, own: &[&Commit]) -> Option<Oid> {
+    /// the base held when the pull request was opened. A fact Git can't read links nothing,
+    /// but a merge commit Git can't read is the error: whether the pull request is the
+    /// session's is unknown.
+    fn brought(
+        &self,
+        repository: &Repository,
+        pull: &Observed,
+        own: &[&Commit],
+    ) -> Result<Option<Oid>, Oid> {
         let base = match &pull.state {
             forge::State::Merged { commit, .. } => {
-                self.git.first_parent(repository, commit).ok()??
+                match self.git.first_parent(repository, commit) {
+                    Ok(Some(base)) => base,
+                    Ok(None) => return Ok(None),
+                    Err(_) => return Err(commit.clone()),
+                }
             }
             forge::State::Open | forge::State::Closed => pull.base.clone(),
         };
-        own.iter().find_map(|commit| {
+        Ok(own.iter().find_map(|commit| {
             let carried = self
                 .git
                 .contains(repository, &pull.head, commit.oid())
                 .ok()?;
             let held = self.git.contains(repository, &base, commit.oid()).ok()?;
             (carried && !held).then(|| commit.oid().clone())
-        })
+        }))
     }
 
     /// Add to `left` the commits this look can't check because they are in another
@@ -1723,7 +1770,7 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
             }
         }
         for watched in watched(store, id, crew).map_err(recorded)? {
-            if !watched.repository().is(&online.hosted.name) {
+            if !online.is_here(watched.repository()) {
                 left.unknown(format!(
                     "{watched} is in another repository, which this look doesn't read"
                 ));
@@ -1927,12 +1974,22 @@ impl Online {
             .map(crate::domain::session::Link::item)
             .unique()
             .filter(|item| {
-                item.github_issue(&self.hosted.name)
+                self.issue(item)
                     .and_then(|number| self.answer.issues.get(&number))
                     .is_some_and(|state| open.is_none_or(|open| *state == open))
             })
             .cloned()
             .collect()
+    }
+
+    /// Whether `name` is the repository's, by any name GitHub gave its ID.
+    fn is_here(&self, name: &forge::Repository) -> bool {
+        self.names.iter().any(|n| name.is(n))
+    }
+
+    /// The number of `item`, when it is an issue of the repository under any of its names.
+    fn issue(&self, item: &Reference) -> Option<NonZeroU32> {
+        self.names.iter().find_map(|name| item.github_issue(name))
     }
 
     /// Each of `links`' items' states as GitHub answered, `None` for one it wasn't asked.
@@ -1943,9 +2000,8 @@ impl Online {
         links
             .into_iter()
             .map(|link| {
-                let open = link
-                    .item()
-                    .github_issue(&self.hosted.name)
+                let open = self
+                    .issue(link.item())
                     .and_then(|number| self.answer.issues.get(&number).copied());
                 (link.item().clone(), open)
             })

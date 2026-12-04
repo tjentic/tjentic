@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from tjentic import cli
 from tjentic.cli import main
 from tjentic.errors import TjenticError
 from tjentic.hosts.host import Host
@@ -155,12 +156,13 @@ def test_review_takes_the_session_s_client_and_needs_one_outside_a_session(
         )
 
 
-def _stoppable(tmp_path: Path) -> tuple[Path, Path, Path]:
-    """A `tj-listener` that says it's ready, then records a SIGINT or SIGTERM and dies
-    of it."""
+def _stoppable(tmp_path: Path, *also: signal.Signals) -> tuple[Path, Path, Path]:
+    """A `tj-listener` that says it's ready, then records a SIGINT, a SIGTERM or one of
+    `also` and dies of it."""
     script = tmp_path / "tj-listener"
     ready = tmp_path / "ready"
     stopped = tmp_path / "stopped"
+    handled = "".join(f"signal.signal({int(number)}, stop)\n" for number in also)
     script.write_text(
         f"#!{sys.executable}\n"
         "import os, signal, sys, time\n"
@@ -169,6 +171,7 @@ def _stoppable(tmp_path: Path) -> tuple[Path, Path, Path]:
         "    os.kill(os.getpid(), signal.SIGKILL)\n"
         "signal.signal(signal.SIGINT, stop)\n"
         "signal.signal(signal.SIGTERM, stop)\n"
+        f"{handled}"
         f"open({str(ready)!r}, 'w').close()\n"
         "time.sleep(60)\n",
         encoding="utf-8",
@@ -212,6 +215,26 @@ def test_review_hands_a_stop_to_the_listener_and_exits_2_when_it_is_killed(
     assert stopped.exists()
     assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
     assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+
+
+@pytest.mark.parametrize("stop", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
+def test_status_hands_a_stop_to_the_listener_and_waits_for_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop: signal.Signals
+) -> None:
+    # `tj status` and `tj finish` reach the listener as `tj review` does.
+    script, ready, stopped = _stoppable(tmp_path, signal.SIGHUP)
+    monkeypatch.setattr(cli, "listener_path", lambda: script)
+
+    def terminate() -> None:
+        _wait_for(ready)
+        os.kill(os.getpid(), stop)
+
+    threading.Thread(target=terminate, daemon=True).start()
+    code = cli.work(argparse.Namespace(command="status"), tmp_path, {})
+
+    assert code == -signal.SIGKILL
+    assert stopped.exists()
+    assert signal.getsignal(signal.SIGHUP) is signal.SIG_DFL
 
 
 def test_a_stop_while_the_listener_starts_still_reaches_it(

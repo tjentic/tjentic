@@ -181,6 +181,14 @@ impl World {
 
     /// Merge `head` into GitHub's `main` as `how` does, returning the merge commit.
     fn merge(&self, head: &str, how: &str) -> String {
+        let (merger, merge) = self.merged_unpushed(head, how);
+        git(&merger, &["push", "--quiet", "origin", "HEAD:main"]);
+        merge
+    }
+
+    /// Merge `head` as GitHub would, in a clone of it, not yet pushed: the clone, and the
+    /// commit its `HEAD` is.
+    fn merged_unpushed(&self, head: &str, how: &str) -> (PathBuf, String) {
         let merger = self.root.path().join(format!("merger-{}", &head[..7]));
         if !merger.exists() {
             git(
@@ -221,8 +229,8 @@ impl World {
             }
             _ => unreachable!("the tests merge only by squash, merge commit or rebase"),
         }
-        git(&merger, &["push", "--quiet", "origin", "HEAD:main"]);
-        git(&merger, &["rev-parse", "HEAD"])
+        let merge = git(&merger, &["rev-parse", "HEAD"]);
+        (merger, merge)
     }
 
     /// Replace what GitHub knows.
@@ -1262,7 +1270,7 @@ fn a_finish_recorded_while_a_look_ran_wins_over_the_look() {
             now,
         )
         .unwrap();
-    assert!(!store.save_work(&mut looked, &read, true, now).unwrap());
+    assert!(!store.save_work(&mut looked, &[], &read, true, now).unwrap());
     let status = world.status();
     assert!(status.contains("Declared by you: \"Done\""), "{status}");
     assert_eq!(world.events(ONE).len(), 1, "one finish is recorded");
@@ -1445,6 +1453,96 @@ fn a_repository_inside_a_worktree_changed_after_a_finish_is_new_work() {
     fs::write(inner.join("notes.txt"), "one\ntwo\n").unwrap();
     world.end(&again);
     let status = world.status();
+    assert_eq!(world.work(ONE), "unfinished", "{status}");
+}
+
+#[test]
+fn a_pull_request_merged_while_a_look_asks_github_is_linked_by_its_merge_commit() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let base = world.main();
+    let launch = world.launch(ONE, &tree, None);
+    let commit = World::commit(&tree, "a.txt");
+    let head = World::publish(&tree, "feature/x", 5);
+    world.end(&launch);
+    // It merges after the look fetched the default branch, while it asks GitHub.
+    let (merger, merge) = world.merged_unpushed(&head, "merge");
+    fs::write(
+        world.bin.join("during"),
+        format!(
+            "git\n-C\n{}\npush\n--quiet\norigin\nHEAD:main\n",
+            merger.display()
+        ),
+    )
+    .unwrap();
+    world.world(&[pull(
+        5,
+        "MERGED",
+        "feature/x",
+        &head,
+        &base,
+        &merge,
+        &[&commit],
+    )]);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "finished", "{status}");
+    assert!(status.contains("Merged at"), "{status}");
+}
+
+#[test]
+fn a_pull_request_whose_merge_commit_cant_be_fetched_holds_its_session() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let base = world.main();
+    let launch = world.launch(ONE, &tree, None);
+    let commit = World::commit(&tree, "a.txt");
+    let head = World::publish(&tree, "feature/x", 5);
+    world.end(&launch);
+    // GitHub names a merge commit the remote doesn't give.
+    let (_, merge) = world.merged_unpushed(&head, "merge");
+    world.world(&[pull(
+        5,
+        "MERGED",
+        "feature/x",
+        &head,
+        &base,
+        &merge,
+        &[&commit],
+    )]);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "unfinished", "{status}");
+    assert!(
+        status.contains(&format!(
+            "unknown: pull request #5 merged as {merge}, which couldn't be fetched"
+        )),
+        "{status}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn git_never_runs_in_a_repository_inside_a_worktree() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let inner = tree.join("inner");
+    git(&tree, &["init", "--quiet", "inner"]);
+    // Its configuration is anyone's: Git would run this on `git status` there.
+    let marker = world.root.path().join("ran");
+    git(
+        &inner,
+        &[
+            "config",
+            "core.fsmonitor",
+            &format!("touch '{}'; false", marker.display()),
+        ],
+    );
+    fs::write(inner.join("notes.txt"), "one\n").unwrap();
+    let launch = world.launch(ONE, &tree, None);
+    fs::write(inner.join("notes.txt"), "one\ntwo\n").unwrap();
+    world.end(&launch);
+    world.world(&[]);
+    let status = world.status();
+    assert!(!marker.exists(), "{status}");
     assert_eq!(world.work(ONE), "unfinished", "{status}");
 }
 
@@ -2823,7 +2921,7 @@ fn a_subagent_of_a_subagent_counts_toward_the_main_session() {
     let tree = world.worktree("x", "feature/x");
     let main = world.launch(ONE, &checkout, None);
     let helper = subagent(&mut world, &checkout, Some(ISSUE));
-    let grandchild = "019a0000-0000-7000-8000-00000000f003";
+    let grandchild = GRANDCHILD;
     let deeper = opened_by(
         &mut world,
         TWO,
@@ -2853,6 +2951,156 @@ fn a_subagent_of_a_subagent_counts_toward_the_main_session() {
     world.end(&again);
     let status = world.status();
     assert_eq!(world.work(ONE), "unfinished", "{status}");
+}
+
+const GRANDCHILD: &str = "019a0000-0000-7000-8000-00000000f003";
+
+#[test]
+fn a_subagent_of_a_subagent_running_again_has_the_main_session_checked() {
+    let mut world = World::new();
+    let checkout = world.checkout();
+    let tree = world.worktree("x", "feature/x");
+    let main = world.launch(ONE, &checkout, None);
+    let helper = subagent(&mut world, &checkout, None);
+    let deeper = opened_by(
+        &mut world,
+        TWO,
+        GRANDCHILD,
+        "019a0000-0000-7000-8000-0000000000ee",
+        &tree,
+        None,
+    );
+    world.end(&deeper);
+    world.end(&helper);
+    world.end(&main);
+    world.world(&[]);
+    assert!(world.finish(ONE, None).status.success());
+    // Only the subagent's subagent runs again, and commits.
+    let again = opened_by(
+        &mut world,
+        TWO,
+        GRANDCHILD,
+        "019a0000-0000-7000-8000-0000000000ef",
+        &tree,
+        None,
+    );
+    World::commit(&tree, "a.txt");
+    world.end(&again);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "unfinished", "{status}");
+}
+
+/// Whether each item `native_id`'s session links was seen open, as recorded.
+fn seen_open(world: &World, native_id: &str) -> Vec<Option<bool>> {
+    #[derive(diesel::QueryableByName)]
+    struct Row {
+        #[diesel(sql_type = diesel::sql_types::Nullable<diesel::sql_types::Bool>)]
+        item_was_open: Option<bool>,
+    }
+    let mut db = super::open(&world.state().join("workflows.sqlite3"));
+    sql_query(
+        "SELECT l.item_was_open FROM session_links l JOIN sessions s ON s.id = l.session \
+         WHERE s.native_id = ?1",
+    )
+    .bind::<Text, _>(native_id)
+    .load::<Row>(&mut db)
+    .unwrap()
+    .into_iter()
+    .map(|r| r.item_was_open)
+    .collect()
+}
+
+#[test]
+fn a_subagents_items_are_recorded_with_its_main_sessions_however_deep() {
+    let mut world = World::new();
+    let checkout = world.checkout();
+    let main = world.launch(ONE, &checkout, None);
+    let helper = subagent(&mut world, &checkout, Some(ISSUE));
+    let deeper = opened_by(
+        &mut world,
+        TWO,
+        GRANDCHILD,
+        "019a0000-0000-7000-8000-0000000000ee",
+        &checkout,
+        Some(SECOND_ISSUE),
+    );
+    world.end(&deeper);
+    world.end(&helper);
+    world.end(&main);
+    world.world(&["issue 7 OPEN".to_owned(), "issue 8 OPEN".to_owned()]);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "unfinished", "{status}");
+    assert_eq!(seen_open(&world, TWO), [Some(true)], "{status}");
+    assert_eq!(seen_open(&world, GRANDCHILD), [Some(true)], "{status}");
+    world.world(&["issue 7 CLOSED".to_owned(), "issue 8 CLOSED".to_owned()]);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "finished", "{status}");
+}
+
+#[test]
+fn a_session_whose_parent_isnt_recorded_is_its_own_main_session() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let launch = world.launch(ONE, &tree, None);
+    // An earlier build recorded any `--parent`.
+    let unrecorded = format!("codex:{TWO}");
+    let mut db = super::open(&world.state().join("workflows.sqlite3"));
+    sql_query("UPDATE sessions SET parent = ?1 WHERE native_id = ?2")
+        .bind::<Text, _>(&unrecorded)
+        .bind::<Text, _>(ONE)
+        .execute(&mut db)
+        .unwrap();
+    sql_query("UPDATE launches SET parent = ?1 WHERE launch_id = ?2")
+        .bind::<Text, _>(&unrecorded)
+        .bind::<Text, _>(&launch)
+        .execute(&mut db)
+        .unwrap();
+    let commit = World::commit(&tree, "a.txt");
+    world.end(&launch);
+    world.world(&[]);
+    let output = world.tj(&tree, &["status"]);
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{said}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(world.work(ONE), "unfinished", "{said}");
+    assert_eq!(
+        commit_rows(&world, &commit),
+        [(ONE.to_owned(), false)],
+        "{said}"
+    );
+}
+
+#[test]
+fn an_issue_linked_under_the_repositorys_name_before_a_rename_finishes_its_session() {
+    let mut world = World::new();
+    let checkout = world.checkout();
+    let launch = world.launch(
+        ONE,
+        &checkout,
+        Some("https://github.com/paper/old-widget/issues/7"),
+    );
+    world.end(&launch);
+    fs::write(
+        world.bin.join("renamed"),
+        format!("paper/old-widget {REPOSITORY}\n"),
+    )
+    .unwrap();
+    world.world(&["issue 7 OPEN".to_owned()]);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "unfinished", "{status}");
+    assert!(status.contains("not closed"), "{status}");
+    world.world(&["issue 7 CLOSED".to_owned()]);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "finished", "{status}");
+    assert!(status.contains("Item closed"), "{status}");
+    let calls = fs::read_to_string(world.bin.join("calls")).unwrap();
+    assert!(
+        calls.contains("asked repository paper/old-widget"),
+        "{calls}"
+    );
 }
 
 #[test]

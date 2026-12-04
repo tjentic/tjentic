@@ -473,6 +473,7 @@ impl Tables<'_> {
     fn save_work(
         &mut self,
         session: &mut Session,
+        crew: &[&Session],
         read: &Basis,
         running: bool,
         now: DateTime<Utc>,
@@ -482,22 +483,22 @@ impl Tables<'_> {
             .sessions(sessions::table.filter(sessions::id.eq(row)).into_boxed())
             .map_err(read_failed)?;
         // Only what its basis reads: its crew and their launches, and its own.
-        let crew = self.crew_of(session.id()).map_err(read_failed)?;
+        let recorded = self.crew_of(session.id()).map_err(read_failed)?;
         let mut rows = vec![row];
-        for subagent in &crew {
+        for subagent in &recorded {
             rows.push(self.0.session_row(subagent.id())?);
         }
         let parents: Vec<String> = std::iter::once(session.id())
-            .chain(crew.iter().map(Session::id))
+            .chain(recorded.iter().map(Session::id))
             .map(|h| h.to_string())
             .collect();
         let launches = self
             .launches_serving(&rows, &parents)
             .map_err(read_failed)?;
-        let crew: Vec<&Session> = crew.iter().collect();
+        let recorded: Vec<&Session> = recorded.iter().collect();
         if stored
             .first()
-            .map(|s| Basis::of(s, &crew, &launches))
+            .map(|s| Basis::of(s, &recorded, &launches))
             .as_ref()
             != Some(read)
         {
@@ -543,19 +544,28 @@ impl Tables<'_> {
             ))
             .execute(self.0)
             .map_err(write_failed)?;
-        for link in session.links().iter().filter(|l| l.seen_open().is_some()) {
-            let reference = self.0.reference_id(link.item()).map_err(write_failed)?;
-            diesel::update(
-                session_links::table
-                    .filter(session_links::session.eq(row))
-                    .filter(session_links::reference.eq(reference)),
-            )
-            .set((
-                session_links::item_was_open.eq(link.was_open()),
-                session_links::item_open.eq(link.seen_open()),
-            ))
-            .execute(self.0)
-            .map_err(write_failed)?;
+        // Its items' states, and its crew's: a subagent's session is recorded only with its
+        // main session's.
+        for holder in std::iter::once(&*session).chain(crew.iter().copied()) {
+            let holder_row = if holder.id() == session.id() {
+                row
+            } else {
+                self.0.session_row(holder.id())?
+            };
+            for link in holder.links().iter().filter(|l| l.seen_open().is_some()) {
+                let reference = self.0.reference_id(link.item()).map_err(write_failed)?;
+                diesel::update(
+                    session_links::table
+                        .filter(session_links::session.eq(holder_row))
+                        .filter(session_links::reference.eq(reference)),
+                )
+                .set((
+                    session_links::item_was_open.eq(link.was_open()),
+                    session_links::item_open.eq(link.seen_open()),
+                ))
+                .execute(self.0)
+                .map_err(write_failed)?;
+            }
         }
         for pull in session.pulls() {
             let (link, commit) = match pull.link() {
@@ -749,12 +759,13 @@ impl work::ports::Store for Store {
     fn save_work(
         &mut self,
         session: &mut Session,
+        crew: &[&Session],
         read: &Basis,
         running: bool,
         now: DateTime<Utc>,
     ) -> Result<bool, SaveError> {
         self.connection.write(write_failed, |tx| {
-            Tables(tx).save_work(session, read, running, now)
+            Tables(tx).save_work(session, crew, read, running, now)
         })
     }
 }

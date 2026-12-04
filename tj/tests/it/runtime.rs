@@ -358,6 +358,23 @@ mod unix {
     }
 
     #[test]
+    fn a_runtime_whose_install_was_removed_retires_for_a_session_of_another() {
+        let rig = Rig::new();
+        let program = rig.installed();
+        let tokio = tokio();
+        let old = tokio
+            .block_on(rig.connector_from(&program, 30).connect(None))
+            .unwrap()
+            .process();
+
+        fs::remove_file(&program).unwrap();
+        let other = tokio.block_on(rig.connector().connect(None)).unwrap();
+
+        assert_ne!(other.process(), old);
+        assert!(gone_within(old, Duration::from_secs(5)));
+    }
+
+    #[test]
     fn a_replaced_runtime_retires_for_a_greeting_it_cannot_read() {
         use std::{
             io::{BufRead, BufReader, Write},
@@ -506,9 +523,29 @@ mod unix {
 
         let state = rig.state();
         fs::rename(&state, state.with_file_name("state-before")).unwrap();
-        fs::create_dir(&state).unwrap();
+        // The runtime's poller may make it first, opening the store.
+        fs::create_dir_all(&state).unwrap();
 
         assert!(gone_within(first, Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn a_runtime_whose_state_folder_is_removed_leaves_and_removes_its_socket() {
+        let rig = Rig::new();
+        let tokio = tokio();
+        let first = tokio
+            .block_on(rig.connector().connect(None))
+            .unwrap()
+            .process();
+
+        // The poller's first round opens the store, which would make the folder again; the next
+        // is 15 seconds on.
+        thread::sleep(Duration::from_secs(3));
+        let state = rig.state();
+        fs::rename(&state, state.with_file_name("state-before")).unwrap();
+
+        assert!(gone_within(first, Duration::from_secs(5)));
+        assert!(!rig.endpoint.socket().as_path().exists());
     }
 
     #[test]

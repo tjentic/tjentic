@@ -215,6 +215,11 @@ impl Service {
                             forsaken = true;
                             break;
                         }
+                        // No runtime serves a folder that isn't there, so the socket goes too.
+                        Some(Lost::Removed) => {
+                            eprintln!("the state folder {} was removed; leaving", state.display());
+                            break;
+                        }
                     }
                     if presence.idle_for().is_some_and(|idle| idle >= grace) {
                         let none_waiting =
@@ -322,12 +327,15 @@ impl Upgrade {
         })
     }
 
-    /// A file is still at the path and isn't the one this runtime started from. A missing file
-    /// isn't an upgrade: no runtime could be started from it.
+    /// The file at the program's path isn't the one this runtime started from: another replaced
+    /// it, or none is there, as when the install it ran from was removed along with the Python
+    /// its poller runs. It is asked when a session greets, and that session's install can start
+    /// a runtime of its own.
     fn happened(&self) -> bool {
         match (&self.started_as, file_id::get_file_id(&self.program)) {
             (Some(started), Ok(now)) => *started != now,
-            _ => false,
+            (Some(_), Err(_)) => true,
+            (None, _) => false,
         }
     }
 }

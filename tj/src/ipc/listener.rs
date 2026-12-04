@@ -30,6 +30,8 @@ pub enum Lost {
     Socket,
     /// Its state folder was replaced, so its lock file is no longer the one it holds.
     State,
+    /// Its state folder was removed, and its lock file with it.
+    Removed,
 }
 
 /// The runtime's socket, open while it holds the lock. Dropping it removes the socket file and
@@ -170,10 +172,14 @@ impl Listener {
                 return Some(Lost::Socket);
             }
             let held = self.lock.metadata().ok()?;
-            let named = std::fs::metadata(&self.lock_path);
-            let same =
-                named.is_ok_and(|named| (held.dev(), held.ino()) == (named.dev(), named.ino()));
-            (!same).then_some(Lost::State)
+            match std::fs::metadata(&self.lock_path) {
+                Ok(named) if (held.dev(), held.ino()) == (named.dev(), named.ino()) => None,
+                Ok(_) => Some(Lost::State),
+                Err(_) if self.lock_path.parent().is_some_and(std::path::Path::exists) => {
+                    Some(Lost::State)
+                }
+                Err(_) => Some(Lost::Removed),
+            }
         }
         #[cfg(windows)]
         None

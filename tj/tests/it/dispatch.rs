@@ -458,3 +458,112 @@ fn the_runtime_stays_past_its_grace_while_a_wait_remains() {
 
     assert!(stayed, "{}", String::from_utf8_lossy(&exit.stderr));
 }
+
+/// `register` saves the wait, then starts the runtime that polls it; when the runtime can't be
+/// reached it still succeeds, saying so.
+#[cfg(unix)]
+#[test]
+fn register_starts_the_runtime_or_says_the_saved_wait_may_not_be_polled() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let trial = Trial::new("codex");
+    let root = trial.root.path();
+    let repo = root.join("repo");
+    fs::create_dir(&repo).unwrap();
+    let git = |arguments: &[&str]| {
+        let output = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(arguments)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "start"]);
+    let head = git(&["rev-parse", "HEAD"]).trim().to_owned();
+    let links = json!({"totalCount": 1, "nodes": [{"url": PR, "headRefOid": head, "state": "OPEN", "mergeCommit": null}]});
+    fs::write(
+        root.join("forge.json"),
+        json!({"data":{"repository":{"issue":{"closedByPullRequestsReferences":links}}}})
+            .to_string(),
+    )
+    .unwrap();
+    // The fixtures first, then the real `git`.
+    let path = format!("{}:{}", root.display(), env::var("PATH").unwrap());
+    let user = fs::metadata(root).unwrap().uid();
+    let register = |item: &str, environment: &[(&str, &Path)]| {
+        let mut command = trial.command("register", "ok");
+        command
+            .env("PATH", &path)
+            .env_remove("XDG_RUNTIME_DIR")
+            .args([
+                "--host",
+                "codex",
+                "--profile",
+                root.to_str().unwrap(),
+                "--thread",
+                "019a0000-0000-7000-8000-0000000000aa",
+                "--item",
+                item,
+                "--issue",
+                ISSUE,
+                "--directory",
+                repo.to_str().unwrap(),
+            ]);
+        for (name, value) in environment {
+            command.env(name, value);
+        }
+        command.output().unwrap()
+    };
+    let starts = || {
+        fs::read_to_string(root.join("state").join("runtime.log"))
+            .unwrap_or_default()
+            .matches(" started on ")
+            .count()
+    };
+
+    // A runtime folder others can open is refused, so no runtime can be reached.
+    let open = root.join("open");
+    let refused = open.join(format!("tjentic-{user}"));
+    fs::create_dir_all(&refused).unwrap();
+    fs::set_permissions(&refused, fs::Permissions::from_mode(0o755)).unwrap();
+    let warned = register("gadget", &[("TMPDIR", &open)]);
+    let private = root.join("private");
+    fs::create_dir(&private).unwrap();
+    let started = register("gizmo", &[("TMPDIR", &private)]);
+    let _ = Command::new("pkill").arg("-f").arg(root).status();
+
+    let text = |output: &Output| String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(
+        warned.status.success(),
+        "{}",
+        String::from_utf8_lossy(&warned.stderr)
+    );
+    assert!(
+        text(&warned).contains("Registered gadget"),
+        "{}",
+        text(&warned)
+    );
+    assert!(
+        text(&warned).contains("may not be polled"),
+        "{}",
+        text(&warned)
+    );
+    assert!(
+        started.status.success(),
+        "{}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+    assert!(
+        !text(&started).contains("may not be polled"),
+        "{}",
+        text(&started)
+    );
+    assert_eq!(starts(), 1);
+}

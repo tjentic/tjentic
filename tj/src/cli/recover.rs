@@ -15,7 +15,6 @@ use tj_listener::{
     clock::System,
     domain::session::{
         Handle, Recovery, Session,
-        ports::Recreation,
         service::{Outcome, Patience, Reopener, Report, Skip},
     },
     escape::StrExt as _,
@@ -167,23 +166,18 @@ impl Outcome {
     /// The lines this outcome prints.
     fn lines(&self) -> Vec<String> {
         let who = format!("{}  {}", self.session, self.folder.display());
-        let head = match (&self.result, &self.changes.recreated) {
-            (Ok(()), None) => format!("Reopened       {who}  stopped while open: {}", self.stop),
-            (Ok(()), Some(_)) => format!("Recreated      {who}"),
+        let head = match (&self.result, self.changes.restored) {
+            (Ok(()), false) => format!("Reopened       {who}  stopped while open: {}", self.stop),
+            (Ok(()), true) => format!("Restored       {who}"),
             (Err(error), _) => format!("Not opened     {who}  {}", error.to_string_full()),
         };
         let mut lines = vec![head];
         // What was done to the folder holds, however its tab fared.
-        if let Some(recreation) = &self.changes.recreated {
-            lines.push(match recreation {
-                Recreation::Local(branch) => format!(
-                    "               its worktree was made again from the local branch {branch}; changes not committed before it was deleted are gone"
-                ),
-                Recreation::Remote(branch) => format!(
-                    "               its worktree was made again from {branch}; changes not committed before it was deleted are gone"
-                ),
-                Recreation::Restored => "               its worktree was written again where Git still registers it, from its own index, on what it held; changes not staged before it was deleted are gone".to_owned(),
-            });
+        if self.changes.restored {
+            lines.push(
+                "               its worktree was written again where Git still registers it, from its own index, on what it held; changes not staged before it was deleted are gone"
+                    .to_owned(),
+            );
         }
         if let Some(switched) = &self.changes.switched {
             lines.push(format!(

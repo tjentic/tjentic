@@ -1,4 +1,4 @@
-/// A repository's worktrees, where sessions ran and which `tj recover` recreates.
+/// A repository's worktrees, where sessions ran and which `tj recover` restores.
 pub mod repository;
 
 use crate::{

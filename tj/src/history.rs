@@ -4,6 +4,7 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
+use display_full_error::DisplayFullErrorExt as _;
 use thiserror::Error;
 
 use crate::{
@@ -60,7 +61,7 @@ impl Hosts {
                 .ok_or_else(|| ConversationError("Codex was not given a command to ask".into()))?;
             self.server = match codex::AppServer::start(command, env!("CARGO_PKG_VERSION")) {
                 Ok(server) => Server::Running(server),
-                Err(error) => Server::Failed(Self::said(&error)),
+                Err(error) => Server::Failed(error.to_string_full()),
             };
         }
         match &mut self.server {
@@ -72,18 +73,6 @@ impl Hosts {
         }
     }
 
-    /// An error with the causes under it, as one line.
-    fn said(error: &dyn std::error::Error) -> String {
-        let mut said = error.to_string();
-        let mut source = error.source();
-        while let Some(cause) = source {
-            said.push_str(": ");
-            said.push_str(&cause.to_string());
-            source = cause.source();
-        }
-        said
-    }
-
     /// Whether Codex still has the rollout of the thread `id`. A server that fails to answer is
     /// not asked again.
     fn has_rollout(&mut self, id: uuid::Uuid) -> Result<bool, ConversationError> {
@@ -92,7 +81,7 @@ impl Hosts {
             // A reply to this one request, as a rejection or one that is not as described, says
             // nothing of the next: only a server that cannot be reached is not asked again.
             if error.is_unresponsive() {
-                self.server = Server::Failed(Self::said(&error));
+                self.server = Server::Failed(error.to_string_full());
             }
             ConversationError(Box::new(error))
         })

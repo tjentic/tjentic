@@ -442,6 +442,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "dunce"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
+
+[[package]]
 name = "dyn-clone"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1169,6 +1175,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
+name = "pathdiff"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df94ce210e5bc13cb6651479fa48d14f601d9858cfe0467f43ae157023b938d3"
+
+[[package]]
 name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1847,6 +1859,7 @@ dependencies = [
  "diesel",
  "dirs",
  "display_full_error",
+ "dunce",
  "easy-ext",
  "enum-map",
  "file-id",
@@ -1856,6 +1869,7 @@ dependencies = [
  "libsqlite3-sys",
  "newtype-uuid",
  "nix 0.32.0",
+ "pathdiff",
  "percent-encoding",
  "petgraph",
  "process-wrap",

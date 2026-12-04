@@ -1,17 +1,16 @@
 use std::{
     fs,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     process::Command,
 };
 
-use chrono::{DateTime, Utc};
+use easy_ext::ext;
 use thiserror::Error;
 
 use super::{Answer, GitError, PathExt as _, Worktree};
 use crate::{
     domain::session::ports::{
-        Cause, Checkout, Folder, Identity, InspectError, RecreateError, Recreation, RestoreError,
-        Worktrees,
+        Cause, Checkout, Folder, InspectError, Restoration, RestoreError, Worktrees,
     },
     workspace::PathExt as _,
     workspace::{self, Registered, Workspace},
@@ -23,7 +22,7 @@ pub enum DiscoverError {
     /// The folder is not in a checkout.
     #[error("{} is not in a Git repository", .0.display())]
     Outside(PathBuf),
-    /// The checkout cannot be read.
+    /// The checkout cannot be read, as when Git refuses it as not the user's own.
     #[error("cannot read the repository's checkout")]
     Checkout(#[source] super::DiscoverError),
     /// Git cannot list the repository's worktrees.
@@ -51,6 +50,44 @@ pub struct OpenLock {
     _file: fs::File,
 }
 
+/// Paths in and beside a repository's folders.
+#[ext(PathExt)]
+impl Path {
+    /// This path with the symlinks in its existing part resolved, so a folder that is gone can
+    /// be compared with the registration Git kept for it.
+    fn resolved(&self) -> PathBuf {
+        self.resolve().unwrap_or_else(|| self.to_path_buf())
+    }
+
+    /// This path without the `\\?\` prefix Windows gives a resolved one, which Git can't use.
+    fn plain(&self) -> PathBuf {
+        dunce::simplified(self).to_path_buf()
+    }
+
+    /// Whether the folder that would hold this one is there.
+    fn has_parent(&self) -> bool {
+        self.parent().is_some_and(Path::is_dir)
+    }
+
+    /// The folder a worktree is written in before it is moved here, beside it, so a run that is
+    /// cut off leaves that and never half a worktree where one is looked for.
+    fn restoring(&self) -> Option<PathBuf> {
+        let mut name = self.file_name()?.to_os_string();
+        name.push(RESTORING);
+        Some(self.with_file_name(name))
+    }
+
+    /// Whether this folder is what an earlier restore left when it was cut off.
+    fn is_restoring(&self) -> bool {
+        self.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with(RESTORING))
+    }
+}
+
+/// What a folder written for a restore is named after: the worktree's folder, and this.
+const RESTORING: &str = ".tj-restoring";
+
 /// A repository, by one of its checkouts and every worktree Git registers for it.
 #[derive(Debug)]
 pub struct Repository {
@@ -62,10 +99,8 @@ pub struct Repository {
 impl Repository {
     /// The repository of the checkout holding `directory`, or `Outside` when it holds none.
     pub fn discover(directory: &Path) -> Result<Self, DiscoverError> {
-        let checkout = Worktree::discover(directory).map_err(|error| match error {
-            super::DiscoverError::Root(_) => DiscoverError::Outside(directory.to_path_buf()),
-            other => DiscoverError::Checkout(other),
-        })?;
+        let checkout =
+            Worktree::discover(directory).map_err(|error| Self::refused(error, directory))?;
         let common = checkout.common_dir().map_err(DiscoverError::Common)?;
         let workspace = Workspace::discover(directory).map_err(DiscoverError::Listing)?;
         Ok(Self {
@@ -73,6 +108,19 @@ impl Repository {
             common,
             workspace,
         })
+    }
+
+    /// Why Git found no checkout in `directory`: only a folder in no repository is `Outside`,
+    /// and any other refusal, as for a repository it will not trust, is Git's own to report.
+    fn refused(error: super::DiscoverError, directory: &Path) -> DiscoverError {
+        match &error {
+            super::DiscoverError::Root(GitError::Rejected { message, .. })
+                if message.contains("not a git repository") =>
+            {
+                DiscoverError::Outside(directory.to_path_buf())
+            }
+            _ => DiscoverError::Checkout(error),
+        }
     }
 
     /// The registered worktrees, as Git lists them.
@@ -110,8 +158,8 @@ impl Repository {
         }
     }
 
-    /// The folders beside a registered checkout where worktrees were once made,
-    /// `<checkout>.worktrees`, as the checkout's name and the folder beside it that holds them.
+    /// The folders `<checkout>.worktrees` beside each registered checkout, where worktrees were
+    /// once made.
     fn sibling_folders(&self) -> Vec<PathBuf> {
         let Ok(registered) = self.registered() else {
             return Vec::new();
@@ -120,11 +168,24 @@ impl Repository {
             .iter()
             .filter(|entry| !entry.bare)
             .filter_map(|entry| {
-                let checkout = Self::resolved(&entry.folder);
+                let checkout = entry.folder.resolved();
                 let mut name = checkout.file_name()?.to_os_string();
                 name.push(".worktrees");
                 Some(checkout.with_file_name(name))
             })
+            .collect()
+    }
+
+    /// The folders TJ places worktrees in: `.worktrees` in the primary checkout and in the one
+    /// this was discovered from, and the sibling folders.
+    fn placement_folders(&self, registered: &[Registered]) -> Vec<PathBuf> {
+        registered
+            .first()
+            .map(|primary| primary.folder.as_path())
+            .into_iter()
+            .chain([self.checkout.root()])
+            .map(|checkout| checkout.join(".worktrees").resolved())
+            .chain(self.sibling_folders())
             .collect()
     }
 
@@ -138,78 +199,8 @@ impl Repository {
         folder.ancestors().any(|ancestor| {
             ancestor
                 .parent()
-                .is_some_and(|parent| siblings.contains(&Self::resolved(parent)))
+                .is_some_and(|parent| siblings.contains(&parent.resolved()))
         })
-    }
-
-    /// Whether the local branch exists.
-    fn has_local(&self, branch: &str) -> Result<bool, GitError> {
-        let reference = format!("refs/heads/{branch}");
-        Ok(self
-            .checkout
-            .git(&["show-ref", "--verify", "--quiet", &reference])?
-            .found()?
-            .is_some())
-    }
-
-    /// The remote to make a missing local branch from: `origin` when it has the branch, else the
-    /// only remote that does.
-    fn remote_with(&self, branch: &str) -> Result<Option<String>, RecreateError> {
-        let git = |error| Self::failed(self.checkout.root(), error);
-        let remotes = self
-            .checkout
-            .git(&["remote"])
-            .and_then(Answer::printed)
-            .map_err(git)?;
-        let mut having = Vec::new();
-        for remote in String::from_utf8_lossy(&remotes).lines() {
-            let reference = format!("refs/remotes/{remote}/{branch}");
-            let found = self
-                .checkout
-                .git(&["show-ref", "--verify", "--quiet", &reference])
-                .and_then(Answer::found)
-                .map_err(git)?;
-            if found.is_some() {
-                having.push(remote.to_owned());
-            }
-        }
-        match having.as_slice() {
-            [] => Ok(None),
-            [only] => Ok(Some(only.clone())),
-            _ if having.iter().any(|remote| remote == "origin") => Ok(Some("origin".to_owned())),
-            _ => Err(RecreateError::Ambiguous(branch.to_owned())),
-        }
-    }
-
-    /// `path` with the symlinks in its existing part resolved, so a folder that is gone can be
-    /// compared with the registration Git kept for it.
-    fn resolved(path: &Path) -> PathBuf {
-        path.resolve().unwrap_or_else(|| path.to_path_buf())
-    }
-
-    /// Run `git worktree add` with `arguments`, never forced, so Git's own refusals stand: a
-    /// branch another worktree holds, even in the middle of a rebase or bisect.
-    fn add(
-        &self,
-        folder: &Path,
-        arguments: &[String],
-        recreation: Recreation,
-    ) -> Result<Recreation, RecreateError> {
-        let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
-        match self
-            .checkout
-            .git_changing(&arguments)
-            .and_then(Answer::printed)
-        {
-            Ok(_) => Ok(recreation),
-            // A hook can refuse after Git made the folder, which is then there to be told of.
-            Err(error) if folder.exists() => Err(RecreateError::Created {
-                folder: folder.to_path_buf(),
-                recreation,
-                source: Box::new(error),
-            }),
-            Err(error) => Err(Self::failed(folder, error)),
-        }
     }
 
     /// The folder in the repository's `worktrees` folder that holds the registration of the
@@ -221,11 +212,11 @@ impl Repository {
             let Ok(named) = fs::read_to_string(administrative.join("gitdir")) else {
                 continue;
             };
-            let named = Self::joined(&administrative.canonicalize()?, Path::new(named.trim_end()));
+            let named = administrative.join(named.trim_end());
             let names_it = named.file_name().is_some_and(|name| name == ".git")
                 && named
                     .parent()
-                    .is_some_and(|parent| Self::resolved(parent) == folder);
+                    .is_some_and(|parent| parent.resolved() == folder);
             if names_it {
                 return Ok(Some(administrative));
             }
@@ -233,55 +224,33 @@ impl Repository {
         Ok(None)
     }
 
-    /// `path` as `base` reaches it: itself when it is absolute, with `..` and `.` taken out.
-    fn joined(base: &Path, path: &Path) -> PathBuf {
-        let mut joined = PathBuf::new();
-        for part in base.join(path).components() {
-            match part {
-                Component::ParentDir => {
-                    joined.pop();
+    /// Where the worktree registered in `administrative` was moved by hand, when a folder where
+    /// TJ places worktrees holds a `.git` file that names it. A move anywhere else can't be
+    /// found.
+    fn moved_to(&self, administrative: &Path) -> Result<Option<PathBuf>, Cause> {
+        let wanted = administrative.resolved();
+        for placement in self.placement_folders(&self.registered()?) {
+            let Ok(children) = fs::read_dir(&placement) else {
+                continue;
+            };
+            for child in children {
+                let child = child?.path();
+                // A folder an earlier restore left names the registration too, and is not a move.
+                if child.is_restoring() {
+                    continue;
                 }
-                Component::CurDir => {}
-                other => joined.push(other),
+                let Ok(pointer) = fs::read_to_string(child.join(".git")) else {
+                    continue;
+                };
+                let Some(named) = pointer.trim_end().strip_prefix("gitdir: ") else {
+                    continue;
+                };
+                if child.join(named).resolved() == wanted {
+                    return Ok(Some(child));
+                }
             }
         }
-        joined
-    }
-
-    /// The folder a worktree is written in before it is moved to its place, so a run that is
-    /// cut off leaves this and never half a worktree where one is looked for.
-    fn restoring(folder: &Path) -> Option<PathBuf> {
-        let name = folder.file_name()?.to_os_string();
-        let mut name = name;
-        name.push(".tj-restoring");
-        Some(folder.with_file_name(name))
-    }
-
-    /// `path` without the `\\?\` prefix Windows gives a resolved one, which Git can't use.
-    fn plain(path: &Path) -> PathBuf {
-        match path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
-            Some(text) if !text.starts_with("UNC\\") => PathBuf::from(text),
-            _ => path.to_path_buf(),
-        }
-    }
-
-    /// `to` as a path from the folder `from`, both absolute, or `None` when they share no root, as
-    /// on two drives.
-    fn relative(from: &Path, to: &Path) -> Option<PathBuf> {
-        let from: Vec<_> = from.components().collect();
-        let to: Vec<_> = to.components().collect();
-        let shared = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
-        if shared == 0 {
-            return None;
-        }
-        let mut path = PathBuf::new();
-        for _ in &from[shared..] {
-            path.push("..");
-        }
-        for part in &to[shared..] {
-            path.push(part);
-        }
-        Some(path)
+        Ok(None)
     }
 
     /// Write the files of the worktree whose registration is `administrative` from its own
@@ -291,15 +260,14 @@ impl Repository {
     /// would also write to every other worktree whose folder is there. The registration is only
     /// read. What this made is removed when a step fails.
     fn rebuild(&self, folder: &Path, administrative: &Path) -> Result<(), Cause> {
-        let sibling = Self::restoring(folder).ok_or("the folder has no name")?;
+        let sibling = folder.restoring().ok_or("the folder has no name")?;
         // Resolved, as `folder` is below, to compare and take the one from the other; Git is given
         // the plain form of it.
         let resolved = administrative.canonicalize()?;
-        let administrative = Self::plain(&resolved);
+        let administrative = resolved.plain();
         let named = fs::read_to_string(administrative.join("gitdir"))?;
-        let relative = Path::new(named.trim_end()).is_relative();
-        let pointer = if relative {
-            Self::relative(&Self::resolved(folder), &resolved)
+        let pointer = if Path::new(named.trim_end()).is_relative() {
+            pathdiff::diff_paths(&resolved, folder.resolved())
         } else {
             None
         }
@@ -335,14 +303,14 @@ impl Repository {
             git.arg("-C").arg(&sibling);
             let named =
                 Answer::ask(git, &["rev-parse", "--path-format=absolute", "--git-dir"])?.line()?;
-            if Self::resolved(Path::new(&named)) != resolved {
+            if Path::new(&named).resolved() != resolved {
                 return Err(format!("git finds {named}, not {}", administrative.display()).into());
             }
-            let here = Self::resolved(folder);
+            let here = folder.resolved();
             if !self
                 .registered()?
                 .iter()
-                .any(|entry| Self::resolved(&entry.folder) == here)
+                .any(|entry| entry.folder.resolved() == here)
             {
                 return Err("git does not list the folder as a worktree".into());
             }
@@ -354,37 +322,6 @@ impl Repository {
             return Err(error);
         }
         Ok(())
-    }
-
-    fn failed(folder: &Path, source: GitError) -> RecreateError {
-        RecreateError::Git {
-            folder: folder.to_path_buf(),
-            source: Box::new(source),
-        }
-    }
-
-    /// Whether the folder that would hold `folder` is there.
-    fn has_parent(folder: &Path) -> bool {
-        folder.parent().is_some_and(Path::is_dir)
-    }
-
-    /// Whether `folder` is directly under the `.worktrees` folder of the repository's primary
-    /// checkout or of the checkout this was discovered from, or in the sibling folder of a
-    /// registered checkout, `<checkout>.worktrees`, where TJ places worktrees.
-    fn is_placed(&self, registered: &[Registered], folder: &Path) -> bool {
-        let Some(parent) = folder.parent() else {
-            return false;
-        };
-        registered
-            .first()
-            .map(|primary| primary.folder.as_path())
-            .into_iter()
-            .chain([self.checkout.root()])
-            .any(|checkout| Self::resolved(&checkout.join(".worktrees")) == parent)
-            || self
-                .sibling_folders()
-                .iter()
-                .any(|siblings| siblings == parent)
     }
 }
 
@@ -411,40 +348,25 @@ impl Worktrees for Repository {
                 folder: folder.to_path_buf(),
                 source: Box::new(source),
             })?;
-        let created_at = fs::metadata(tree.git_dir())
-            .and_then(|metadata| metadata.created())
-            .ok()
-            .map(DateTime::<Utc>::from);
-        Ok(Folder::Worktree(Checkout {
-            branch,
-            identity: Identity {
-                git_dir: tree.git_dir().to_path_buf(),
-                common_dir: self.common.clone(),
-                created_at,
-            },
-        }))
+        Ok(Folder::Worktree(Checkout { branch }))
     }
 
     fn is_dir(&self, folder: &Path) -> bool {
         folder.is_dir()
     }
 
-    fn is_common_dir(&self, common_dir: &Path) -> bool {
-        Self::resolved(common_dir) == Self::resolved(&self.common)
-    }
-
-    fn restore(&self, folder: &Path) -> Result<Option<Recreation>, RestoreError> {
+    fn restore(&self, folder: &Path) -> Result<Restoration, RestoreError> {
         let failed = |source: Cause| RestoreError::Git {
             folder: folder.to_path_buf(),
             source,
         };
         let registered = self.registered().map_err(|error| failed(Box::new(error)))?;
-        let here = Self::resolved(folder);
+        let here = folder.resolved();
         let Some(own) = registered
             .iter()
-            .find(|entry| Self::resolved(&entry.folder) == here)
+            .find(|entry| entry.folder.resolved() == here)
         else {
-            return Ok(None);
+            return Ok(Restoration::Forgotten);
         };
         if own.locked {
             return Err(RestoreError::Locked(folder.to_path_buf()));
@@ -453,6 +375,12 @@ impl Worktrees for Repository {
             .administrative(&here)
             .map_err(|error| failed(Box::new(error)))?
             .ok_or_else(|| failed("no registration names its folder".into()))?;
+        // A worktree moved by hand is still registered at its old path, and a second folder
+        // sharing its HEAD and index would let one change what the other, with the work in it,
+        // reports.
+        if let Some(moved) = self.moved_to(&administrative).map_err(failed)? {
+            return Err(RestoreError::Moved(moved));
+        }
         // Unmerged entries mean a merge or rebase stopped on a conflict: files written from
         // such an index would hold none of the conflict.
         let git_dir = format!("--git-dir={}", administrative.display());
@@ -467,79 +395,12 @@ impl Worktrees for Repository {
         // A parent that is not there may be a drive that is not mounted, and nothing is made in
         // its place.
         if let Some(parent) = folder.parent()
-            && !Self::has_parent(folder)
+            && !folder.has_parent()
         {
             return Err(RestoreError::NoParent(parent.to_path_buf()));
         }
         self.rebuild(folder, &administrative).map_err(failed)?;
-        Ok(Some(Recreation::Restored))
-    }
-
-    fn recreate(&self, folder: &Path, branch: &str) -> Result<Recreation, RecreateError> {
-        let git = |error| Self::failed(folder, error);
-        let registered = self.registered().map_err(git)?;
-        let here = Self::resolved(folder);
-        if !self.is_placed(&registered, &here) {
-            return Err(RecreateError::NotItsOwn(folder.to_path_buf()));
-        }
-        // A parent that is not there may be a drive that is not mounted, and nothing is made in
-        // its place.
-        if let Some(parent) = folder.parent()
-            && !Self::has_parent(folder)
-        {
-            return Err(RecreateError::NoParent(parent.to_path_buf()));
-        }
-        // Whatever Git registers as holding the branch holds it, though its folder is missing or
-        // locked: it may return, and a second checkout of the branch would leave the two stale.
-        let held = registered.iter().find(|entry| {
-            entry.branch.as_deref() == Some(branch) && Self::resolved(&entry.folder) != here
-        });
-        if let Some(entry) = held {
-            return Err(RecreateError::CheckedOut {
-                branch: branch.to_owned(),
-                at: entry.folder.clone(),
-            });
-        }
-        // Git would read a name that starts with a dash as an option.
-        if branch.starts_with('-') {
-            return Err(RecreateError::NoBranch(branch.to_owned()));
-        }
-        let named = self
-            .checkout
-            .git(&["check-ref-format", "--branch", branch])
-            .and_then(Answer::found)
-            .map_err(git)?;
-        if named.is_none() {
-            return Err(RecreateError::NoBranch(branch.to_owned()));
-        }
-        let folder_argument = folder.to_string_lossy().into_owned();
-        let (recreation, arguments) = if self.has_local(branch).map_err(git)? {
-            let arguments = ["worktree", "add", "--", &folder_argument, branch];
-            (
-                Recreation::Local(branch.to_owned()),
-                arguments.map(str::to_owned).to_vec(),
-            )
-        } else {
-            let Some(remote) = self.remote_with(branch)? else {
-                return Err(RecreateError::NoBranch(branch.to_owned()));
-            };
-            let start = format!("refs/remotes/{remote}/{branch}");
-            let arguments = [
-                "worktree",
-                "add",
-                "--track",
-                "-b",
-                branch,
-                "--",
-                &folder_argument,
-                &start,
-            ];
-            (
-                Recreation::Remote(format!("{remote}/{branch}")),
-                arguments.map(str::to_owned).to_vec(),
-            )
-        };
-        self.add(folder, &arguments, recreation)
+        Ok(Restoration::Restored)
     }
 
     fn repository_of(&self, folder: &Path) -> Option<PathBuf> {
@@ -555,8 +416,42 @@ impl Worktrees for Repository {
         let listed = Self::listed(&checkout).ok()?;
         let main = listed
             .into_iter()
-            .find(|entry| !entry.bare && Self::resolved(&entry.folder) != Self::resolved(&common))
+            .find(|entry| !entry.bare && entry.folder.resolved() != common.resolved())
             .map(|entry| entry.folder);
         Some(main.unwrap_or_else(|| checkout.root().to_path_buf()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_folder_in_no_repository_is_outside_and_any_other_refusal_keeps_gits_words() {
+        let rejected = |message: &str| {
+            super::super::DiscoverError::Root(GitError::Rejected {
+                command: "rev-parse --show-toplevel".to_owned(),
+                message: message.to_owned(),
+            })
+        };
+        let folder = Path::new("/work/project");
+        let outside = Repository::refused(
+            rejected("fatal: not a git repository (or any of the parent directories): .git"),
+            folder,
+        );
+        assert!(matches!(outside, DiscoverError::Outside(_)), "{outside}");
+        let dubious = Repository::refused(
+            rejected("fatal: detected dubious ownership in repository at '/work/project'"),
+            folder,
+        );
+        let DiscoverError::Checkout(refused) = dubious else {
+            panic!("{dubious:?}");
+        };
+        assert!(
+            std::error::Error::source(&refused)
+                .unwrap()
+                .to_string()
+                .contains("dubious ownership")
+        );
     }
 }

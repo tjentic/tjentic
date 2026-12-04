@@ -1,26 +1,12 @@
 import os
 import subprocess
 import sys
-import time
 
 import pytest
 from fake_install import posix
+from pty_tab import wait_until_keys_are_read_singly
 
 HOLD = "from tjentic.terminal import wait_for_key; wait_for_key(); print('closed')"
-
-
-def wait_until_keys_are_read_singly(terminal: int) -> None:
-    """Wait until the program has left line mode, when a key it reads is not lost to the
-    line discipline, and not before: the prompt is printed first.
-    """
-    import termios
-
-    for _ in range(400):
-        flags = termios.tcgetattr(terminal)[3]  # type: ignore[attr-defined,unused-ignore]
-        if not flags & termios.ICANON:  # type: ignore[attr-defined,unused-ignore]
-            return
-        time.sleep(0.025)
-    raise AssertionError("the program never left line mode")
 
 
 @posix

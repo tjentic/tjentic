@@ -12,9 +12,9 @@ use thiserror::Error;
 use super::{
     Handle, Launch, LaunchState, Recovery, Session, Stop, Tab,
     ports::{
-        CheckError, Checkout, Checkouts, Clock, ConversationError, Conversations, Folder,
-        InspectError, OpenError, Opening, ProcessTableError, Processes, RecordError, Records,
-        RecreateError, Recreation, RestoreError, Tabs, Worktrees,
+        CheckError, Checkout, Clock, ConversationError, Conversations, Folder, InspectError,
+        OpenError, Opening, ProcessTableError, Processes, RecordError, Records, Restoration,
+        RestoreError, Tabs, Worktrees,
     },
 };
 
@@ -64,31 +64,19 @@ impl fmt::Display for Saw {
 /// A session that was not reopened, and why.
 #[derive(Debug, Error)]
 pub enum NotOpened {
-    /// Its worktree is gone, and no branch was recorded to make it again from.
-    #[error("its worktree is gone, and no branch was recorded to recreate it from")]
-    NoBranch,
     /// Its worktree is gone, Git still registers it, and its folder could not be written again.
     #[error("its worktree is gone and cannot be written again")]
     Restore(#[source] Arc<RestoreError>),
-    /// Its worktree is gone, Git no longer registers it, and it could not be made again.
-    #[error("its worktree is gone and cannot be recreated")]
-    Recreate(#[source] Arc<RecreateError>),
-    /// Its worktree is gone, Git no longer registers it, and TJ has no record of which
-    /// repository it was a worktree of, so it is not made again.
-    #[error("its worktree is gone, and TJ can't tell which repository it belonged to")]
-    Unattributed,
+    /// Its worktree is gone and Git no longer registers it.
+    #[error("its worktree is gone, and Git no longer registers it, so TJ can't restore it")]
+    Forgotten,
     /// Git could not say what is in its folder.
     #[error("cannot tell what its folder holds")]
     Unreadable(#[source] InspectError),
-    /// What TJ recorded about its folder could not be read.
-    #[error("cannot read what TJ recorded about its folder")]
-    Unrecorded(#[source] RecordError),
-    /// Its folder under `.worktrees/` is no worktree of the repository now.
+    /// Its folder under `.worktrees/` or `<checkout>.worktrees/` is no worktree of the repository
+    /// now.
     #[error("its folder is no worktree of this repository now")]
     NotAWorktree,
-    /// Its folder under `.worktrees/` is another worktree than the one the session ran in.
-    #[error("its folder was made again since the session ran there: it is another worktree now")]
-    MadeAgain,
     /// Its worktree under `.worktrees/` holds a branch it never had there.
     #[error(
         "its worktree holds {}, not {} (TJ records only the branch a launch bound on, not branches a session switched to)",
@@ -122,9 +110,6 @@ pub enum Skip {
     /// before the first prompt, or the host removed the transcript.
     #[error("nothing to resume: the host holds no conversation with a turn in it")]
     NoConversation,
-    /// Its last attempt to resume it ended before the client started.
-    #[error("nothing to resume: its last attempt ended before its client started")]
-    AttemptFailed,
     /// Whether the host holds its conversation could not be read.
     #[error("cannot tell whether the host still has its conversation")]
     Unreadable(#[source] ConversationError),
@@ -153,8 +138,8 @@ pub struct Switched {
 /// What reopening a session did to its folder, whether or not its tab then opened.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Changes {
-    /// How its worktree was made again, when it had to be.
-    pub recreated: Option<Recreation>,
+    /// Its worktree was gone, and its folder was written again where Git still registers it.
+    pub restored: bool,
     /// The branch its folder outside `.worktrees/` holds now, when it isn't the one recorded.
     pub switched: Option<Switched>,
     /// Its worktree is there and no branch was recorded for the session, so it opens as it is.
@@ -268,6 +253,40 @@ impl Candidate {
         branches
     }
 
+    /// Check that the worktree there is the one the session ran in.
+    fn check_worktree(
+        &self,
+        checkout: &Checkout,
+        branches: &[String],
+        changes: &mut Changes,
+    ) -> Result<(), NotOpened> {
+        if branches.is_empty() {
+            // Nothing says which branch the session had, so it opens as it is.
+            changes.branch_not_recorded = true;
+            return Ok(());
+        }
+        if checkout
+            .branch
+            .as_ref()
+            .is_some_and(|held| branches.contains(held))
+        {
+            return Ok(());
+        }
+        if self.is_placed() {
+            return Err(NotOpened::OtherBranch {
+                found: checkout.branch.clone(),
+                expected: branches.to_vec(),
+            });
+        }
+        // A folder outside `.worktrees/` is yours too, and switching branch there is normal: it
+        // opens as recorded, and the change is reported.
+        changes.switched = self.recorded_branch().map(|recorded| Switched {
+            recorded: recorded.to_owned(),
+            now: checkout.branch.clone(),
+        });
+        Ok(())
+    }
+
     /// The newest launch, which a new tab must replace.
     fn latest(&self) -> Option<TypedUuid<Launch>> {
         self.launches.first().map(Launch::id)
@@ -296,30 +315,14 @@ impl Candidate {
     }
 }
 
-/// Why a missing folder could not be made again, shared by the sessions that ran in it.
-#[derive(Clone)]
-enum Failure {
-    /// Git still registers it, and it could not be written again.
-    Restore(Arc<RestoreError>),
-    /// Git no longer registers it, and it could not be made again.
-    Recreate(Arc<RecreateError>),
-}
-
-impl Failure {
-    fn not_opened(&self) -> NotOpened {
-        match self {
-            Self::Restore(error) => NotOpened::Restore(Arc::clone(error)),
-            Self::Recreate(error) => NotOpened::Recreate(Arc::clone(error)),
-        }
-    }
-}
-
 /// What was done about a missing folder, once, for every session that ran in it.
-struct Remade {
-    /// What was made of it.
-    recreation: Option<Recreation>,
-    /// Why that failed, though the folder may be there.
-    error: Option<Failure>,
+enum Remade {
+    /// Git still registered it, and its folder was written again.
+    Restored,
+    /// Git still registered it, and its folder could not be written again.
+    Failed(Arc<RestoreError>),
+    /// Git no longer registers it.
+    Forgotten,
 }
 
 /// What a form of `tj recover` chose.
@@ -389,7 +392,7 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
 
     /// Reopen every session of the repository that `form` chooses, all tabs at once, running
     /// `launcher`'s `recover --resume`. A session is reopened once its launch records that the client
-    /// started, within `patience`. Nothing is opened, and no worktree recreated, unless the terminal's window can
+    /// started, within `patience`. Nothing is opened, and no worktree restored, unless the terminal's window can
     /// be driven.
     pub fn reopen(
         &mut self,
@@ -432,7 +435,7 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
         }
         let mut outcomes = Vec::with_capacity(candidates.len());
         let mut waiting = Vec::new();
-        // A folder is made again once, whichever of its sessions comes first.
+        // A folder is written again once, whichever of its sessions comes first.
         let mut remade: BTreeMap<PathBuf, Remade> = BTreeMap::new();
         for candidate in &candidates {
             let mut changes = Changes::default();
@@ -482,18 +485,24 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
                 continue;
             }
             let launches = self.records.launches(session.id())?;
-            let here = self.worktrees.contains(session.cwd());
-            let stop = match session.tab(&launches, self.processes)? {
-                Some(Tab::Stopped(stop)) => stop,
-                Some(Tab::Open) if here => {
-                    running.push(Running {
-                        session: session.id(),
-                        folder: session.cwd().to_path_buf(),
-                    });
+            // Sessions that are neither stopped nor open need no look at Git.
+            let Some(tab) = session.tab(&launches, self.processes)? else {
+                continue;
+            };
+            let stop = match tab {
+                Tab::Stopped(stop) => stop,
+                Tab::Open => {
+                    if self.worktrees.contains(session.cwd()) {
+                        running.push(Running {
+                            session: session.id(),
+                            folder: session.cwd().to_path_buf(),
+                        });
+                    }
                     continue;
                 }
                 _ => continue,
             };
+            let here = self.worktrees.contains(session.cwd());
             let mut candidate = Candidate {
                 session,
                 launches,
@@ -546,21 +555,14 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
 
     /// What a session whose tab stopped is to get: a tab, or a note. A process outside TJ that
     /// has it open means it is open, as `sessions open` would say. Otherwise it cannot be
-    /// resumed when its last attempt to resume it ended before its client started, which a tab
-    /// would only repeat, or when its host holds no conversation to resume.
+    /// resumed when its host holds no conversation to resume. A launch that never started its
+    /// client, as when a shutdown cut off a reopen, is not looked at: the session is as it was.
     fn judge(&mut self, candidate: &Candidate) -> Verdict {
         let session = candidate.session.id();
         match self.hosts.is_open_outside_tj(session) {
             Ok(false) => {}
             Ok(true) => return Verdict::Running,
             Err(error) => return Verdict::Skip(Skip::Unreadable(error)),
-        }
-        if candidate
-            .launches
-            .first()
-            .is_some_and(Launch::never_started)
-        {
-            return Verdict::Skip(Skip::AttemptFailed);
         }
         match self.hosts.is_resumable(session) {
             Ok(true) => Verdict::Open,
@@ -584,28 +586,31 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
             .worktrees
             .inspect(root)
             .map_err(NotOpened::Unreadable)?;
-        if matches!(folder, Folder::Missing) && !remade.contains_key(root) {
-            let done = self.remake(root, candidate.session.id())?;
-            remade.insert(root.to_path_buf(), done);
+        let was_missing = matches!(folder, Folder::Missing);
+        if was_missing && !remade.contains_key(root) {
+            remade.insert(root.to_path_buf(), self.remake(root));
+        }
+        // Whatever was done to the folder is reported for each session that ran in it, before
+        // anything else can fail.
+        match remade.get(root) {
+            Some(Remade::Restored) => changes.restored = true,
+            Some(Remade::Failed(error)) => return Err(NotOpened::Restore(Arc::clone(error))),
+            Some(Remade::Forgotten) => return Err(NotOpened::Forgotten),
+            None => {}
+        }
+        if was_missing {
             folder = self
                 .worktrees
                 .inspect(root)
                 .map_err(NotOpened::Unreadable)?;
         }
-        // Whatever was done to the folder is reported for each session that ran in it.
-        if let Some(done) = remade.get(root) {
-            changes.recreated.clone_from(&done.recreation);
-            if let Some(error) = &done.error {
-                return Err(error.not_opened());
-            }
-        }
         match folder {
-            // Made again a moment ago and gone again, or something else's now.
+            // Written again a moment ago and gone again, or something else's now.
             Folder::Missing => return Err(NotOpened::NotAWorktree),
             Folder::Other if candidate.is_placed() => return Err(NotOpened::NotAWorktree),
             Folder::Other => {}
             Folder::Worktree(checkout) => {
-                self.check_worktree(candidate, &checkout, &branches, changes)?;
+                candidate.check_worktree(&checkout, &branches, changes)?;
             }
         }
         // The worktree holds what Git tracks. A directory the session ran in below its root may
@@ -617,158 +622,15 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
         Ok(())
     }
 
-    /// Check that the worktree there is the one the session ran in.
-    fn check_worktree(
-        &mut self,
-        candidate: &Candidate,
-        checkout: &Checkout,
-        branches: &[String],
-        changes: &mut Changes,
-    ) -> Result<(), NotOpened> {
-        if branches.is_empty() {
-            // Nothing says which branch the session had, so what the folder is is all there is
-            // to check, and then it opens as it is.
-            if candidate.is_placed() {
-                self.confirm_identity(candidate, checkout)?;
-            }
-            changes.branch_not_recorded = true;
-            return Ok(());
-        }
-        if checkout
-            .branch
-            .as_ref()
-            .is_some_and(|held| branches.contains(held))
-        {
-            return Ok(());
-        }
-        if candidate.is_placed() {
-            return Err(NotOpened::OtherBranch {
-                found: checkout.branch.clone(),
-                expected: branches.to_vec(),
-            });
-        }
-        // A folder outside `.worktrees/` is yours too, and switching branch there is normal: it
-        // opens as recorded, and the change is reported.
-        changes.switched = candidate.recorded_branch().map(|recorded| Switched {
-            recorded: recorded.to_owned(),
-            now: checkout.branch.clone(),
-        });
-        Ok(())
-    }
-
-    /// Refuse a folder under `.worktrees/` that is a worktree TJ recorded the session did not use
-    /// there: the folder may have been made again for other work at the same path. What TJ has
-    /// recorded for the session decides when it has anything, and otherwise what it recorded at
-    /// the path. With nothing recorded, the folder is taken as it is.
-    fn confirm_identity(
-        &mut self,
-        candidate: &Candidate,
-        checkout: &Checkout,
-    ) -> Result<(), NotOpened> {
-        let Checkouts {
-            linked,
-            at_the_path,
-        } = self
-            .records
-            .checkouts(candidate.session.id(), candidate.root())
-            .map_err(NotOpened::Unrecorded)?;
-        let now = &checkout.identity;
-        let differs = if linked.is_empty() {
-            at_the_path.iter().any(|recorded| !recorded.is_same_as(now))
-        } else {
-            !linked.iter().any(|recorded| recorded.is_same_as(now))
-        };
-        if differs {
-            return Err(NotOpened::MadeAgain);
-        }
-        Ok(())
-    }
-
-    /// Make the missing folder at `root` again, once for all the sessions that ran in it. A
-    /// worktree Git still registers is written again as it was, whatever branch or commit it
-    /// held. Otherwise it is made from the branch of the most recent launch, of any session, that
-    /// started there: the first of the branches that exists.
-    fn remake(&mut self, root: &Path, session: Handle) -> Result<Remade, NotOpened> {
+    /// Write the missing folder at `root` again, once for all the sessions that ran in it, where
+    /// Git still registers a worktree there: it comes back as it was, whatever branch or commit
+    /// it held, and is then judged as a folder never deleted.
+    fn remake(&self, root: &Path) -> Remade {
         match self.worktrees.restore(root) {
-            Ok(Some(recreation)) => {
-                return Ok(Remade {
-                    recreation: Some(recreation),
-                    error: None,
-                });
-            }
-            Ok(None) => {}
-            Err(error) => {
-                return Ok(Remade {
-                    recreation: None,
-                    error: Some(Failure::Restore(Arc::new(error))),
-                });
-            }
+            Ok(Restoration::Restored) => Remade::Restored,
+            Ok(Restoration::Forgotten) => Remade::Forgotten,
+            Err(error) => Remade::Failed(Arc::new(error)),
         }
-        // Git has forgotten it, so only a record of this repository's own worktree there says
-        // the folder was this repository's: another repository can be checked out where this
-        // one's `.worktrees/` is, and a branch of the same name must not replace it.
-        let recorded = self
-            .records
-            .checkouts(session, root)
-            .map_err(NotOpened::Unrecorded)?;
-        if !recorded
-            .at_the_path
-            .iter()
-            .any(|checkout| self.worktrees.is_common_dir(&checkout.common_dir))
-        {
-            return Err(NotOpened::Unattributed);
-        }
-        let branches = self.folder_branches(root).map_err(NotOpened::Unrecorded)?;
-        let failed = |error: RecreateError, recreation| Remade {
-            recreation,
-            error: Some(Failure::Recreate(Arc::new(error))),
-        };
-        let mut last = None;
-        for branch in &branches {
-            match self.worktrees.recreate(root, branch) {
-                Ok(recreation) => {
-                    return Ok(Remade {
-                        recreation: Some(recreation),
-                        error: None,
-                    });
-                }
-                Err(error @ RecreateError::NoBranch(_)) => last = Some(error),
-                Err(error) => {
-                    let made = match &error {
-                        RecreateError::Created { recreation, .. } => Some(recreation.clone()),
-                        _ => None,
-                    };
-                    return Ok(failed(error, made));
-                }
-            }
-        }
-        last.map_or(Err(NotOpened::NoBranch), |error| Ok(failed(error, None)))
-    }
-
-    /// The branches the folder at `root` had last: those TJ saw the owner of its most recent
-    /// started launch check out there, and then the one that launch recorded. The owner is
-    /// whichever session, of all TJ has recorded, ran in the folder most recently.
-    fn folder_branches(&mut self, root: &Path) -> Result<Vec<String>, RecordError> {
-        let mut latest: Option<(Handle, Launch)> = None;
-        for session in self.records.sessions()? {
-            if session.root() != root {
-                continue;
-            }
-            let launches = self.records.launches(session.id())?;
-            if let Some(launch) = launches.into_iter().find(Launch::did_start)
-                && latest
-                    .as_ref()
-                    .is_none_or(|(_, held)| launch.created_at() > held.created_at())
-            {
-                latest = Some((session.id(), launch));
-            }
-        }
-        let Some((owner, launch)) = latest else {
-            return Ok(Vec::new());
-        };
-        let mut branches = self.records.branches(owner, root)?;
-        branches.extend(launch.branch().map(str::to_owned));
-        Ok(branches)
     }
 
     /// Wait until each opened tab's launch has recorded that its client started, or `patience`

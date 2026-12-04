@@ -44,42 +44,6 @@ pub trait Records {
 
     /// The branches TJ saw a session check out in the checkout at `folder`, newest first.
     fn branches(&mut self, session: Handle, folder: &Path) -> Result<Vec<String>, RecordError>;
-
-    /// The worktrees TJ recorded at `folder`.
-    fn checkouts(&mut self, session: Handle, folder: &Path) -> Result<Checkouts, RecordError>;
-}
-
-/// A worktree's own Git folder, `.git/worktrees/<id>`, and when it was created. A worktree made
-/// again at the same path has a new creation time, though it may reuse the folder's name.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Identity {
-    /// The worktree's own Git folder.
-    pub git_dir: PathBuf,
-    /// The Git folder of the repository it belongs to, which every worktree of it shares.
-    pub common_dir: PathBuf,
-    /// When that folder was created, or `None` where the filesystem doesn't say.
-    pub created_at: Option<DateTime<Utc>>,
-}
-
-impl Identity {
-    /// Whether both name the same worktree: the same Git folder, made at the same time when both
-    /// know it.
-    pub fn is_same_as(&self, other: &Self) -> bool {
-        self.git_dir == other.git_dir
-            && match (self.created_at, other.created_at) {
-                (Some(this), Some(that)) => this == that,
-                _ => true,
-            }
-    }
-}
-
-/// The worktrees TJ recorded at one folder.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Checkouts {
-    /// Those the session started in, checked branches out in or committed in.
-    pub linked: Vec<Identity>,
-    /// All of them, whoever used them.
-    pub at_the_path: Vec<Identity>,
 }
 
 /// What Git says about the folder a session ran in.
@@ -98,20 +62,16 @@ pub enum Folder {
 pub struct Checkout {
     /// The branch it holds, or `None` when `HEAD` is detached.
     pub branch: Option<String>,
-    /// Which worktree it is.
-    pub identity: Identity,
 }
 
-/// Where a recreated worktree's branch came from.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum Recreation {
-    /// The local branch of this name.
-    Local(String),
-    /// A remote branch, such as `origin/fix/42`, which the new local branch now tracks.
-    Remote(String),
-    /// Nothing was made: Git still registered the worktree, so its folder was written again from
-    /// its own index, on the branch or commit it held when it was deleted.
+/// What became of a missing folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Restoration {
+    /// Git still registered the worktree, so its folder was written again from its own index, on
+    /// the branch or commit it held when it was deleted.
     Restored,
+    /// Git no longer registers a worktree there, so nothing was done.
+    Forgotten,
 }
 
 /// What is at a folder could not be read.
@@ -150,54 +110,9 @@ pub enum RestoreError {
     /// The folder that would hold it is not there, as when its drive is not mounted.
     #[error("{} is not there, so the worktree is not written into it", .0.display())]
     NoParent(PathBuf),
-}
-
-/// A worktree could not be made again where Git no longer registers it.
-#[derive(Debug, Error)]
-pub enum RecreateError {
-    /// Git could not make the worktree, or could not answer the questions before it.
-    #[error("git could not make the worktree at {}", .folder.display())]
-    Git {
-        /// The folder to make.
-        folder: PathBuf,
-        /// Why.
-        #[source]
-        source: Cause,
-    },
-    /// Git made the worktree, and then failed, as when a hook refused it: the folder is there.
-    #[error("git made the worktree at {} and then failed", .folder.display())]
-    Created {
-        /// The folder made.
-        folder: PathBuf,
-        /// What it was made from.
-        recreation: Recreation,
-        /// Why git failed.
-        #[source]
-        source: Cause,
-    },
-    /// The folder is not directly under the repository's `.worktrees` folder.
-    #[error(
-        "{} is not directly under this repository's .worktrees folder",
-        .0.display()
-    )]
-    NotItsOwn(PathBuf),
-    /// The folder that would hold it is not there, as when its drive is not mounted.
-    #[error("{} is not there, so the worktree is not made in it", .0.display())]
-    NoParent(PathBuf),
-    /// There is no branch to recreate the worktree from.
-    #[error("neither the local nor a remote branch `{0}` exists")]
-    NoBranch(String),
-    /// Another registered worktree holds the branch, whether or not its folder is there now.
-    #[error("branch `{branch}` is held by the worktree registered at {}", .at.display())]
-    CheckedOut {
-        /// The branch.
-        branch: String,
-        /// The worktree registered as holding it.
-        at: PathBuf,
-    },
-    /// Remotes more than one have the branch, and none is `origin`.
-    #[error("branch `{0}` is on several remotes and none is origin")]
-    Ambiguous(String),
+    /// The worktree was moved by hand, and Git still registers it at its old path.
+    #[error("it was moved to {}: run `git worktree repair {}`", .0.display(), .0.display())]
+    Moved(PathBuf),
 }
 
 /// A host's saved conversations could not be read.
@@ -229,18 +144,9 @@ pub trait Worktrees {
 
     /// Write a deleted folder of a worktree Git still registers again, from the worktree's own
     /// index and where its registration says it is, keeping its branch or detached `HEAD` and any
-    /// rebase state. `None` when Git registers no worktree there, and nothing was done. The
+    /// rebase state. `Forgotten` when Git registers no worktree there, and nothing was done. The
     /// registration is never changed, and a folder this made and could not finish is removed.
-    fn restore(&self, folder: &Path) -> Result<Option<Recreation>, RestoreError>;
-
-    /// Whether `common_dir` is the Git folder of this repository.
-    fn is_common_dir(&self, common_dir: &Path) -> bool;
-
-    /// Make `folder`, which Git no longer registers, a worktree again, on `branch`, which must
-    /// exist locally or on a remote. A local branch is used as it is and never moved. Only a
-    /// folder directly under the repository's `.worktrees` folder is made, and Git refuses a
-    /// branch that any worktree holds.
-    fn recreate(&self, folder: &Path, branch: &str) -> Result<Recreation, RecreateError>;
+    fn restore(&self, folder: &Path) -> Result<Restoration, RestoreError>;
 
     /// The checkout of the repository that holds `folder`, even a folder that is gone, or `None`
     /// when no folder above it is in a repository.

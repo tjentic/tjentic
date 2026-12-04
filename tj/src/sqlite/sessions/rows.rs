@@ -16,14 +16,14 @@ use crate::{
         owner::Host,
         session::{
             self, Boot, Handle, LaunchState, Placement, Role, Saved, SavedLaunch, State, Terminal,
-            Title, Work, Wrapper, ending::Ending, ports::Identity,
+            Title, Work, Wrapper, ending::Ending,
         },
         tracker::Reference,
     },
     sqlite::{
         DateTimeExt, ReadError,
         rows::{MissingRow, ReferenceColumns},
-        schema::{launches, session_links, sessions, worktrees},
+        schema::{launches, session_links, sessions},
         stored::Stored,
     },
 };
@@ -726,42 +726,6 @@ impl<'a> NewLaunch<'a> {
             end_reason: state.lifecycle.end_reason,
             open: state.open,
             branch: launch.branch(),
-        })
-    }
-}
-
-/// The columns of a `worktrees` row that say which checkout it is and who started in it.
-#[derive(Queryable, Selectable)]
-#[diesel(table_name = worktrees, check_for_backend(Sqlite))]
-pub(in crate::sqlite) struct Checkout {
-    id: Stored<Option<i64>>,
-    git_dir: Stored<String>,
-    git_dir_created_at: Stored<String>,
-    common_dir: Stored<String>,
-    starter: Stored<Option<i64>>,
-}
-
-impl Checkout {
-    /// The row's id.
-    pub(in crate::sqlite) fn id(&self) -> Result<Option<i64>, ReadError> {
-        self.id.checked("id").copied()
-    }
-
-    /// The session that started in the checkout.
-    pub(in crate::sqlite) fn starter(&self) -> Result<Option<i64>, ReadError> {
-        self.starter.checked("starter").copied()
-    }
-
-    /// Which worktree it is, by its Git folder and when that was made.
-    pub(in crate::sqlite) fn identity(self) -> Result<Identity, ReadError> {
-        let created_at =
-            DateTime::parse_from_rfc3339(&self.git_dir_created_at.read("git_dir_created_at")?)
-                .map(|time| time.with_timezone(&Utc))
-                .map_err(|e| ReadError::invalid("git_dir_created_at", e))?;
-        Ok(Identity {
-            git_dir: self.git_dir.read("git_dir")?.into(),
-            common_dir: self.common_dir.read("common_dir")?.into(),
-            created_at: Some(created_at),
         })
     }
 }

@@ -34,8 +34,6 @@ pub enum DiscoverError {
 pub(crate) struct Registered {
     /// Where Git says the worktree is.
     pub(crate) folder: PathBuf,
-    /// The branch it holds. A worktree in the middle of a rebase or bisect holds none here.
-    pub(crate) branch: Option<String>,
     /// Whether its registration is locked.
     pub(crate) locked: bool,
     /// A repository's main folder with no checkout.
@@ -65,15 +63,12 @@ fn parse(listing: &[u8]) -> Vec<Registered> {
         };
         let mut registered = Registered {
             folder: PathBuf::from(String::from_utf8_lossy(location).trim_end_matches(['\n', '\r'])),
-            branch: None,
             locked: false,
             bare: false,
         };
         for attribute in &entry[1..] {
             let attribute = String::from_utf8_lossy(attribute);
-            if let Some(name) = attribute.strip_prefix("branch refs/heads/") {
-                registered.branch = Some(name.to_owned());
-            } else if attribute == "locked" || attribute.starts_with("locked ") {
+            if attribute == "locked" || attribute.starts_with("locked ") {
                 registered.locked = true;
             } else if attribute == "bare" {
                 registered.bare = true;

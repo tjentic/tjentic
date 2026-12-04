@@ -11,7 +11,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use chrono::{DateTime, SecondsFormat, Utc};
 use diesel::{RunQueryDsl, sql_query, sql_types::Text};
 
 use super::sessions::Bench;
@@ -130,72 +129,6 @@ impl Rig {
             ],
         );
         folder.canonicalize().unwrap()
-    }
-
-    /// Record the worktree at `folder` as TJ's `worktrees` table holds one, as a recorder of
-    /// worktrees would, with `starter` as the session that started in it. `None` when the
-    /// filesystem doesn't say when its Git folder was created.
-    fn record_checkout(&self, folder: &Path, starter: Option<&str>) -> Option<()> {
-        let git_dir = git(folder, &["rev-parse", "--absolute-git-dir"]);
-        let common_dir = git(
-            folder,
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        );
-        let created = fs::metadata(&git_dir).ok()?.created().ok()?;
-        let created = DateTime::<Utc>::from(created).to_rfc3339_opts(SecondsFormat::AutoSi, true);
-        sql_query(
-            "INSERT INTO worktrees(path, git_dir, git_dir_created_at, common_dir, starter, seen_at) \
-             VALUES (?, ?, ?, ?, (SELECT id FROM sessions WHERE native_id = ?), \
-             '2026-12-03T00:00:00Z')",
-        )
-        .bind::<Text, _>(folder.to_str().unwrap())
-        .bind::<Text, _>(git_dir)
-        .bind::<Text, _>(created)
-        .bind::<Text, _>(common_dir)
-        .bind::<diesel::sql_types::Nullable<Text>, _>(starter)
-        .execute(&mut self.bench.db())
-        .unwrap();
-        Some(())
-    }
-
-    /// Record that the folder was a worktree of the repository it is in, as a recorder of
-    /// worktrees would: its path and the Git folder of its repository.
-    fn recorded_in_its_repository(&self, folder: &Path) {
-        let git_dir = git(folder, &["rev-parse", "--absolute-git-dir"]);
-        let common_dir = git(
-            folder,
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        );
-        sql_query(
-            "INSERT INTO worktrees(path, git_dir, git_dir_created_at, common_dir, seen_at) \
-             VALUES (?, ?, '2026-12-03T00:00:00Z', ?, '2026-12-03T00:00:00Z')",
-        )
-        .bind::<Text, _>(folder.to_str().unwrap())
-        .bind::<Text, _>(git_dir)
-        .bind::<Text, _>(common_dir)
-        .execute(&mut self.bench.db())
-        .unwrap();
-    }
-
-    /// Remove the worktree at `folder` and make one at the same path again, as another piece of
-    /// work would.
-    fn remake(&self, folder: &Path) {
-        git(
-            &self.repo,
-            &["worktree", "remove", "--force", folder.to_str().unwrap()],
-        );
-        // Timestamps on some filesystems are only as fine as a few milliseconds.
-        std::thread::sleep(Duration::from_millis(50));
-        git(
-            &self.repo,
-            &[
-                "worktree",
-                "add",
-                "--quiet",
-                "--detach",
-                folder.to_str().unwrap(),
-            ],
-        );
     }
 
     /// Record a session that ran in `folder`, with `parent` as the session that started it, and
@@ -637,45 +570,6 @@ fn a_session_that_checked_out_its_own_branch_reopens_on_it() {
 }
 
 #[test]
-fn a_missing_worktree_is_recreated_from_its_branch_and_never_opened_elsewhere() {
-    let mut rig = Rig::new();
-    let local = rig.worktree("local");
-    git(
-        &local,
-        &["commit", "--quiet", "--allow-empty", "-m", "work"],
-    );
-    let tip = git(&rig.repo, &["rev-parse", "local"]);
-    let on_local = rig.session(&local, Launch::Ended("hangup"), None);
-    let lost = rig.worktree("lost");
-    let on_lost = rig.session(&lost, Launch::Ended("hangup"), None);
-    rig.recorded_in_its_repository(&local);
-    rig.recorded_in_its_repository(&lost);
-    fs::remove_dir_all(&local).unwrap();
-    fs::remove_dir_all(&lost).unwrap();
-    // Git has forgotten both folders. The branch is deleted behind its back.
-    git(&rig.repo, &["worktree", "prune"]);
-    git(&rig.repo, &["update-ref", "-d", "refs/heads/lost"]);
-
-    let printed = reported(&rig.recover());
-
-    // The one with a branch is recreated there and opened; the one without is reported.
-    assert_eq!(rig.opened(), set(&[&on_local]), "{printed}");
-    assert_eq!(git(&local, &["branch", "--show-current"]), "local");
-    assert_eq!(git(&rig.repo, &["rev-parse", "local"]), tip);
-    assert!(printed.contains("Recreated"), "{printed}");
-    assert!(printed.contains("from the local branch local"), "{printed}");
-    assert!(!lost.exists());
-    assert!(
-        printed.contains(&format!("Not opened     claude:{on_lost}")),
-        "{printed}"
-    );
-    assert!(
-        printed.contains("neither the local nor a remote branch `lost` exists"),
-        "{printed}"
-    );
-}
-
-#[test]
 fn a_missing_worktree_is_made_only_where_git_registers_one_or_under_worktrees() {
     let mut rig = Rig::new();
     let clone = rig.bench.path("clone");
@@ -733,9 +627,9 @@ fn a_missing_worktree_is_made_only_where_git_registers_one_or_under_worktrees() 
         printed.contains(&format!("Not opened     claude:{pruned}")),
         "{printed}"
     );
-    // Nothing recorded says that folder was this repository's.
+    // Git has forgotten that folder.
     assert!(
-        printed.contains("TJ can't tell which repository it belonged to"),
+        printed.contains("Git no longer registers it, so TJ can't restore it"),
         "{printed}"
     );
 }
@@ -781,34 +675,6 @@ fn a_detached_registered_folder_comes_back_detached_and_is_refused() {
     );
     assert!(
         printed.contains("its worktree holds a detached HEAD, not topic"),
-        "{printed}"
-    );
-}
-
-#[test]
-fn two_sessions_that_ran_in_one_deleted_folder_on_different_branches_recreate_it_on_the_later() {
-    let mut rig = Rig::new();
-    let folder = rig.worktree("a");
-    let earlier = rig.session(&folder, Launch::Ended("hangup"), None);
-    git(&folder, &["switch", "--quiet", "-c", "b"]);
-    // Timestamps on some filesystems and in the store are only as fine as a few milliseconds.
-    std::thread::sleep(Duration::from_millis(50));
-    let later = rig.session(&folder, Launch::Ended("hangup"), None);
-    rig.recorded_in_its_repository(&folder);
-    // Git has forgotten the folder, so it is made again, not written from its index.
-    git(
-        &rig.repo,
-        &["worktree", "remove", "--force", folder.to_str().unwrap()],
-    );
-    let printed = reported(&rig.recover());
-    assert_eq!(git(&folder, &["branch", "--show-current"]), "b");
-    assert_eq!(rig.opened(), set(&[&later]), "{printed}");
-    assert!(
-        printed.contains(&format!("Not opened     claude:{earlier}")),
-        "{printed}"
-    );
-    assert!(
-        printed.contains("made again from the local branch b"),
         "{printed}"
     );
 }
@@ -861,7 +727,7 @@ fn a_missing_folder_that_was_a_nested_repository_is_not_made_a_worktree_of_this_
         "{printed}"
     );
     assert!(
-        printed.contains("TJ can't tell which repository it belonged to"),
+        printed.contains("Git no longer registers it, so TJ can't restore it"),
         "{printed}"
     );
 }
@@ -876,8 +742,6 @@ fn a_deleted_clone_under_worktrees_is_never_replaced_by_a_worktree_of_the_outer_
     init(&clone);
     git(&clone, &["switch", "--quiet", "-c", "feature"]);
     let session = rig.session(&clone, Launch::Ended("hangup"), None);
-    // What TJ recorded there is the clone's own repository, which is not this one.
-    rig.recorded_in_its_repository(&clone);
     fs::remove_dir_all(&clone).unwrap();
     let printed = reported(&rig.recover());
     assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
@@ -887,7 +751,7 @@ fn a_deleted_clone_under_worktrees_is_never_replaced_by_a_worktree_of_the_outer_
         "{printed}"
     );
     assert!(
-        printed.contains("TJ can't tell which repository it belonged to"),
+        printed.contains("Git no longer registers it, so TJ can't restore it"),
         "{printed}"
     );
 }
@@ -968,40 +832,6 @@ fn a_worktree_with_no_recorded_branch_opens_as_it_is_and_says_so() {
     let printed = succeeded(&rig.recover());
     assert_eq!(rig.opened(), set(&[&session]), "{printed}");
     assert!(printed.contains("no branch was recorded"), "{printed}");
-    // A folder made again for other work, with nothing recorded about it, is taken as it is.
-    rig.remake(&folder);
-    let printed = succeeded(&rig.recover());
-    assert!(printed.contains("no branch was recorded"), "{printed}");
-}
-
-#[test]
-fn a_worktree_with_no_recorded_branch_is_refused_when_it_is_not_the_one_recorded() {
-    // Whether TJ recorded the folder for the session or only at the path.
-    for linked in [false, true] {
-        let mut rig = Rig::new();
-        let folder = rig.detached_worktree("detached");
-        let session = rig.session(&folder, Launch::Ended("hangup"), None);
-        let starter = linked.then_some(session.as_str());
-        let Some(()) = rig.record_checkout(&folder, starter) else {
-            eprintln!("this filesystem doesn't say when a folder was created");
-            return;
-        };
-        // The recorded worktree still there: it opens.
-        let printed = succeeded(&rig.recover());
-        assert_eq!(rig.opened(), set(&[&session]), "{printed}");
-        // Made again at the same path, with the same Git folder name.
-        rig.remake(&folder);
-        if linked {
-            // TJ saw the new one too, for other work.
-            rig.record_checkout(&folder, None).unwrap();
-        }
-        let printed = reported(&rig.recover());
-        assert_eq!(rig.tabs().len(), 1, "linked: {linked}: {printed}");
-        assert!(
-            printed.contains("its folder was made again since the session ran there"),
-            "linked: {linked}: {printed}"
-        );
-    }
 }
 
 #[test]
@@ -1059,24 +889,29 @@ fn two_sessions_recorded_in_one_worktree_both_reopen_there() {
 }
 
 #[test]
-fn a_session_whose_last_attempt_never_started_its_client_is_listed_and_not_opened_again() {
+fn a_reopen_cut_off_before_its_client_started_leaves_the_session_as_it_was_for_the_next_run() {
     let mut rig = Rig::new();
     let folder = rig.worktree("topic");
     let session = rig.session(&folder, Launch::Ended("hangup"), None);
-    // The resume that followed failed before its client started, as `tj recover --resume` ends
-    // one: it is not tried again, whatever stopped the session before.
-    rig.relaunch(&session, 1, false, "not-started");
+    // The first run opens its tab, and a shutdown hangs the tab up before the client started:
+    // its launch ends `not-started`.
+    let cut_off = rig.recover_in(
+        &rig.repo,
+        r#"{"id":7}"#,
+        &[
+            ("FAKE_KITTEN_START", ""),
+            ("FAKE_KITTEN_END", "not-started"),
+        ],
+    );
+    assert!(!cut_off.status.success());
+    assert_eq!(rig.opened(), set(&[&session]));
+    // The launch that never started counts for nothing: the next run reopens the session.
     let printed = succeeded(&rig.recover());
-    assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
+    assert_eq!(rig.tabs().len(), 2, "{printed}");
     assert!(
-        printed.contains(&format!("Not opened     claude:{session}")),
+        printed.contains(&format!("Reopened       claude:{session}")),
         "{printed}"
     );
-    assert!(
-        printed.contains("nothing to resume: its last attempt ended before its client started"),
-        "{printed}"
-    );
-    assert_eq!(rig.calls().len(), 0, "no Kitty is needed to list it");
 }
 
 #[test]
@@ -1186,29 +1021,16 @@ fn the_recorded_branch_is_the_last_launchs_and_never_an_older_ones() {
 }
 
 /// A session whose only launch has no start mark, as before TJ recorded one, and that ended as
-/// `launch` says: it is refused on another branch, and made again from its branch when its
-/// folder is deleted.
+/// `launch` says: it is refused on another branch, so its branch was recorded.
 fn an_unmarked_launch_records_its_branch(launch: Launch) {
     let mut rig = Rig::new();
     rig.marks_started = false;
     let folder = rig.worktree("topic");
-    let session = rig.session(&folder, launch, None);
+    rig.session(&folder, launch, None);
     git(&folder, &["switch", "--quiet", "-c", "elsewhere"]);
     let printed = reported(&rig.recover());
     assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
     assert!(printed.contains("holds elsewhere, not topic"), "{printed}");
-    rig.recorded_in_its_repository(&folder);
-    // Deleted, it is made again from the branch the launch recorded.
-    git(
-        &rig.repo,
-        &["worktree", "remove", "--force", folder.to_str().unwrap()],
-    );
-    let printed = succeeded(&rig.recover());
-    assert_eq!(rig.opened(), set(&[&session]), "{printed}");
-    assert!(
-        printed.contains("made again from the local branch topic"),
-        "{printed}"
-    );
 }
 
 #[test]
@@ -1804,4 +1626,29 @@ fn a_second_open_for_the_same_repository_refuses_and_opens_nothing_twice() {
         stderr(&second)
     );
     assert_eq!(rig.tabs().len(), 1, "a session was opened twice");
+}
+
+#[test]
+fn a_worktree_moved_by_hand_is_reported_where_it_went_and_nothing_is_written_at_its_old_path() {
+    let mut rig = Rig::new();
+    let old = rig.worktree("a");
+    let session = rig.session(&old, Launch::Ended("hangup"), None);
+    // `mv .worktrees/a .worktrees/b`, with no `git worktree repair`.
+    let new = old.with_file_name("b");
+    fs::rename(&old, &new).unwrap();
+    let printed = reported(&rig.recover());
+    assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
+    assert!(!old.exists(), "{printed}");
+    assert!(
+        printed.contains(&format!("Not opened     claude:{session}")),
+        "{printed}"
+    );
+    assert!(
+        printed.contains(&format!("it was moved to {}", new.display())),
+        "{printed}"
+    );
+    assert!(
+        printed.contains(&format!("git worktree repair {}", new.display())),
+        "{printed}"
+    );
 }

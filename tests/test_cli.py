@@ -11,10 +11,10 @@ from uuid import uuid4
 
 import pytest
 from fake_install import Rig, posix
+from pty_tab import in_a_tab
 
 from tjentic import standards
 from tjentic.cli import main
-from tjentic.errors import TjenticError
 from tjentic.hosts.codex.plugins import launch_options
 from tjentic.listener import launcher_path
 from tjentic.workflows import runner
@@ -530,69 +530,53 @@ def test_recover_open_and_pause_on_error_refuse_what_they_cannot_combine_with(
         main(["recover", *options])
 
 
+@posix
 @pytest.mark.allow_hosts(["127.0.0.1"])
 @pytest.mark.parametrize(
-    ("options", "waits"), [(["--pause-on-error"], 1), ([], 0)], ids=["tab", "typed"]
+    ("options", "asks"),
+    [(["--pause-on-error"], True), ([], False)],
+    ids=["tab", "typed"],
 )
 def test_failed_start_in_a_tj_tab_waits_for_a_key(
-    options: list[str],
-    waits: int,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
+    options: list[str], asks: bool, tmp_path: Path
 ) -> None:
     scenario = tmp_path / "unknown.json"
     scenario.write_text(json.dumps({"pages": [[]]}), encoding="utf-8")
-    wait = MagicMock()
-    monkeypatch.setattr("tjentic.cli.wait_for_key", wait)
-    monkeypatch.chdir(tmp_path)
-    status = main(
-        ["recover", "--resume", FIRST, *options],
-        codex_command=[sys.executable, str(FAKE), str(scenario)],
+    # The public command, resuming a session the host does not know.
+    code = (
+        "import sys; from tjentic.cli import main; "
+        f"sys.exit(main(['recover', '--resume', {FIRST!r}, *{options!r}], "
+        f"codex_command=[{sys.executable!r}, {str(FAKE)!r}, {str(scenario)!r}]))"
     )
+    status, written, asked = in_a_tab(code, b"x", tmp_path)
     assert status == 1
-    assert capsys.readouterr().err.startswith("tj: ")
-    assert wait.call_count == waits
+    assert written.startswith("tj: ")
+    assert asked is asks
 
 
-def _fails_with(outcome: int | Exception) -> Callable[..., int]:
-    def recover(*_: object) -> int:
-        if isinstance(outcome, Exception):
-            raise outcome
-        return outcome
-
-    return recover
-
-
-@pytest.mark.allow_hosts(["127.0.0.1"])
+@posix
 @pytest.mark.parametrize(
-    ("outcome", "status", "waits", "shown"),
+    ("run", "status", "asks", "shown"),
     [
-        (0, 0, 0, ""),
-        (3, 3, 1, ""),
-        (TjenticError("the client is gone"), 1, 1, "tj: the client is gone"),
-        (RuntimeError("not expected"), 1, 1, "RuntimeError: not expected"),
-        (KeyError("x"), 1, 1, "KeyError: 'x'"),
+        ("lambda: 0", 0, False, ""),
+        ("lambda: 3", 3, True, ""),
+        ("fails", 1, True, "KeyError: 'x'"),
     ],
-    ids=["quits", "exits-with-an-error", "tj-error", "unexpected", "key-error"],
+    ids=["quits", "exits-with-an-error", "unexpected-failure"],
 )
 def test_a_tj_tab_waits_for_a_key_when_its_client_fails_however_it_fails(
-    outcome: int | Exception,
-    status: int,
-    waits: int,
-    shown: str,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
+    run: str, status: int, asks: bool, shown: str, tmp_path: Path
 ) -> None:
-    wait = MagicMock()
-    monkeypatch.setattr("tjentic.cli.wait_for_key", wait)
-    monkeypatch.setattr("tjentic.cli.recover", _fails_with(outcome))
-    monkeypatch.chdir(tmp_path)
-    assert main(["recover", "--resume", FIRST, "--pause-on-error"]) == status
-    assert wait.call_count == waits
+    code = (
+        "import sys; from tjentic.cli import _held\n"
+        "def fails():\n    raise KeyError('x')\n"
+        f"sys.exit(_held({run}))"
+    )
+    got, written, asked = in_a_tab(code, b"x", tmp_path)
+    assert got == status
+    assert asked is asks
     # An unexpected failure keeps its traceback, so it can be told what it was.
-    assert shown in capsys.readouterr().err
+    assert shown in written
 
 
 @pytest.mark.parametrize(

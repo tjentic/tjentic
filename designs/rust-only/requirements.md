@@ -14,6 +14,8 @@
 - Done when no Python remains, both clients start on exactly the pinned plugins, and every command works from both clients.
 - Out: the later core steps and new features, except review lanes by kind.
 
+---
+
 ## 1. The problem
 
 An audit of `main` at `f2ac792`, 4 Dec 2026:
@@ -97,7 +99,7 @@ Tommy, 4 Dec 2026, each recorded in the design's decisions:
 - Done-when 4 and the data non-goal leave Python's database untouched (R13).
 - Review lanes by kind join the switch (R9); every setting follows the configuration convention, [dev-standards#38](https://github.com/tjentic/dev-standards/issues/38) (R10).
 - TJ asks Codex's trust question and trusts its own pinned hooks (R14). Stages design their own mechanisms (R15).
-- `tj recover` takes #151's L13 forms: `tj recover <session id>` resumes, `--search` searches, and every `--resume` flag goes (R17).
+- `tj recover <session id>` resumes, `--search` searches, and every `--resume` flag goes (R17); #151's other L13 forms come after the switch.
 
 ---
 

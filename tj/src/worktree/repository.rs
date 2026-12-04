@@ -77,6 +77,22 @@ impl Path {
         Some(self.with_file_name(name))
     }
 
+    /// The checkout whose worktrees folder this path is in, or below, by the layout TJ places
+    /// worktrees in: `<checkout>/.worktrees/<name>` and `<checkout>.worktrees/<name>`.
+    fn layout_checkout(&self) -> Option<PathBuf> {
+        self.ancestors().find_map(|ancestor| {
+            let folder = ancestor.parent()?;
+            let name = folder.file_name()?.to_str()?;
+            if name == ".worktrees" {
+                return folder.parent().map(Path::to_path_buf);
+            }
+            let checkout = name
+                .strip_suffix(".worktrees")
+                .filter(|name| !name.is_empty())?;
+            Some(folder.with_file_name(checkout))
+        })
+    }
+
     /// Whether this folder is what an earlier restore left when it was cut off.
     fn is_restoring(&self) -> bool {
         self.file_name()
@@ -113,14 +129,20 @@ impl Repository {
     /// Why Git found no checkout in `directory`: only a folder in no repository is `Outside`,
     /// and any other refusal, as for a repository it will not trust, is Git's own to report.
     fn refused(error: super::DiscoverError, directory: &Path) -> DiscoverError {
-        match &error {
-            super::DiscoverError::Root(GitError::Rejected { message, .. })
-                if message.contains("not a git repository") =>
-            {
-                DiscoverError::Outside(directory.to_path_buf())
-            }
-            _ => DiscoverError::Checkout(error),
+        if Self::is_outside(&error) {
+            DiscoverError::Outside(directory.to_path_buf())
+        } else {
+            DiscoverError::Checkout(error)
         }
+    }
+
+    /// Whether Git found no repository, and not that it refused the one it found.
+    fn is_outside(error: &super::DiscoverError) -> bool {
+        matches!(
+            error,
+            super::DiscoverError::Root(GitError::Rejected { message, .. })
+                if message.contains("not a git repository")
+        )
     }
 
     /// The registered worktrees, as Git lists them.
@@ -334,11 +356,22 @@ impl Worktrees for Repository {
         if !folder.exists() {
             return Ok(Folder::Missing);
         }
-        let Ok(tree) = Worktree::discover(folder) else {
-            return Ok(Folder::Other);
+        // A folder in no repository is something else. Git refusing a folder, as for one it
+        // does not trust, is not an answer about it, and is reported with Git's own words.
+        let unreadable = |source: Cause| InspectError {
+            folder: folder.to_path_buf(),
+            source,
+        };
+        let tree = match Worktree::discover(folder) {
+            Ok(tree) => tree,
+            Err(error) if Self::is_outside(&error) => return Ok(Folder::Other),
+            Err(error) => return Err(unreadable(Box::new(error))),
         };
         let same_folder = tree.root().canonicalize().ok() == folder.canonicalize().ok();
-        if !same_folder || tree.common_dir().ok().as_ref() != Some(&self.common) {
+        let common = tree
+            .common_dir()
+            .map_err(|error| unreadable(Box::new(error)))?;
+        if !same_folder || common != self.common {
             return Ok(Folder::Other);
         }
         let branch = tree
@@ -404,8 +437,19 @@ impl Worktrees for Repository {
     }
 
     fn repository_of(&self, folder: &Path) -> Option<PathBuf> {
-        let nearest = folder.ancestors().find(|folder| folder.exists())?;
-        let checkout = Worktree::discover(nearest).ok()?;
+        // A folder that is gone is in its repository's layout, which says whose it was; only
+        // one in neither layout is the nearest folder above it that is there.
+        let layout = folder
+            .layout_checkout()
+            .filter(|checkout| checkout.exists());
+        let nearest = match layout {
+            Some(checkout) if !folder.exists() => checkout,
+            _ => folder
+                .ancestors()
+                .find(|folder| folder.exists())?
+                .to_path_buf(),
+        };
+        let checkout = Worktree::discover(&nearest).ok()?;
         let common = checkout.common_dir().ok()?;
         if common == self.common {
             return None;

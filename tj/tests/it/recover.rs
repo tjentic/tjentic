@@ -445,10 +445,7 @@ fn open_reopens_exactly_the_sessions_whose_tab_stopped_while_open() {
         "{printed}"
     );
     assert!(
-        printed.contains(&format!(
-            "1 session in {} would also reopen",
-            other.display()
-        )),
+        printed.contains(&format!("1 session in {} may also reopen", other.display())),
         "{printed}"
     );
     // Each tab is opened in the recorded folder of its session, with Kitty's window and no hold.
@@ -1094,7 +1091,7 @@ fn a_session_open_outside_tj_alone_is_not_followed_by_a_claim_that_none_stopped(
 }
 
 #[test]
-fn another_repositorys_session_with_nothing_to_resume_is_not_counted_as_reopening_there() {
+fn another_repositorys_sessions_are_counted_from_tjs_records_without_asking_their_hosts() {
     let mut rig = Rig::new();
     let a = rig.worktree("a");
     rig.session(&a, Launch::Ended("hangup"), None);
@@ -1106,12 +1103,16 @@ fn another_repositorys_session_with_nothing_to_resume_is_not_counted_as_reopenin
     let printed = succeeded(&rig.recover());
     assert!(
         printed.contains(&format!(
-            "1 session in {} would also reopen",
+            "1 session in {} may also reopen",
             counted.display()
         )),
         "{printed}"
     );
-    assert!(!printed.contains(&other.display().to_string()), "{printed}");
+    // Whether its host still holds its conversation is not asked: it may reopen there.
+    assert!(
+        printed.contains(&format!("1 session in {} may also reopen", other.display())),
+        "{printed}"
+    );
 }
 
 #[test]
@@ -1140,10 +1141,7 @@ fn another_repository_is_named_by_its_checkout_whose_git_folder_is_elsewhere() {
     rig.session(&other, Launch::Ended("hangup"), None);
     let printed = succeeded(&rig.recover());
     assert!(
-        printed.contains(&format!(
-            "1 session in {} would also reopen",
-            other.display()
-        )),
+        printed.contains(&format!("1 session in {} may also reopen", other.display())),
         "{printed}"
     );
     assert!(!printed.contains("separate-git-dir"), "{printed}");
@@ -1157,10 +1155,7 @@ fn an_independent_repository_cloned_under_worktrees_is_its_own_and_is_named() {
     let printed = succeeded(&rig.recover());
     assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
     assert!(
-        printed.contains(&format!(
-            "1 session in {} would also reopen",
-            clone.display()
-        )),
+        printed.contains(&format!("1 session in {} may also reopen", clone.display())),
         "{printed}"
     );
     assert!(!printed.contains("Not opened"), "{printed}");
@@ -1696,15 +1691,111 @@ fn a_session_left_as_it_is_for_its_removed_worktree_or_other_branch_is_not_a_fai
 fn a_client_that_started_and_exited_at_once_is_reported_as_started_and_then_exited() {
     let mut rig = Rig::new();
     let (_, session) = rig.in_worktree("topic", Launch::Ended("hangup"), None);
-    // The launcher marks the client started as it exits, and then ends the launch.
-    let printed =
-        reported(&rig.recover_in(&rig.repo, r#"{"id":7}"#, &[("FAKE_KITTEN_END", "quit")]));
+    // The launcher writes the start with the ending, in one call, a second after it bound the
+    // session: polls in between see a launch that has not started, never one started and not
+    // ended.
+    let printed = reported(&rig.recover_in(
+        &rig.repo,
+        r#"{"id":7}"#,
+        &[("FAKE_KITTEN_EXIT_AT_ONCE", "1"), ("FAKE_KITTEN_HOLD", "1")],
+    ));
     assert!(
         printed.contains(&format!("Not opened     claude:{session}")),
         "{printed}"
     );
     assert!(
         printed.contains("its client started, and then exited"),
+        "{printed}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn ctrl_c_while_waiting_for_the_tabs_reports_what_was_done_and_exits_130() {
+    use std::process::Stdio;
+
+    let mut rig = Rig::new();
+    let restored = rig.worktree("restored");
+    let first = rig.session(&restored, Launch::Ended("hangup"), None);
+    let (_, second) = rig.in_worktree("other", Launch::Ended("hangup"), None);
+    fs::remove_dir_all(&restored).unwrap();
+    // Its tabs open, and no launcher ever binds: TJ waits for them.
+    let running = rig
+        .command_in(
+            &rig.repo,
+            r#"{"id":7}"#,
+            &["--open", "--launcher", LAUNCHER, "--start-timeout", "30"],
+            &[("FAKE_KITTEN_BIND", "")],
+        )
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    for _ in 0..400 {
+        if rig.tabs().len() == 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(rig.tabs().len(), 2);
+    Command::new("kill")
+        .args(["-INT", &running.id().to_string()])
+        .status()
+        .unwrap();
+    let output = running.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(130), "{}", stderr(&output));
+    let printed = stdout(&output);
+    // What was done is reported: the folder written again, and each tab not seen picked up.
+    assert!(
+        printed.contains(&format!("Not opened     claude:{first}")),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("its worktree was written again where Git still registers it"),
+        "{printed}"
+    );
+    assert!(
+        printed.contains(&format!("Not opened     claude:{second}")),
+        "{printed}"
+    );
+    assert!(printed.contains("TJ was interrupted"), "{printed}");
+}
+
+#[test]
+fn a_deleted_worktree_in_another_repositorys_sibling_folder_names_that_repository() {
+    let mut rig = Rig::new();
+    let a = rig.worktree("a");
+    rig.session(&a, Launch::Ended("hangup"), None);
+    // The folder holding everything is itself a repository, as a home folder can be.
+    let root = rig.bench.root.path().to_path_buf();
+    init(&root);
+    let other = init(&rig.bench.path("other"));
+    let beside = rig.bench.path("other.worktrees/fix");
+    git(
+        &other,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "fix",
+            beside.to_str().unwrap(),
+        ],
+    );
+    let beside = beside.canonicalize().unwrap();
+    rig.session(&beside, Launch::Ended("hangup"), None);
+    fs::remove_dir_all(&beside).unwrap();
+    let printed = succeeded(&rig.recover());
+    // The layout says whose it was, not the repository enclosing both.
+    assert!(
+        printed.contains(&format!("1 session in {} may also reopen", other.display())),
+        "{printed}"
+    );
+    assert!(
+        !printed.contains(&format!(
+            "in {} may",
+            root.canonicalize().unwrap().display()
+        )),
         "{printed}"
     );
 }

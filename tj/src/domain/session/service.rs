@@ -2,7 +2,10 @@ use std::{
     collections::BTreeMap,
     fmt,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -19,7 +22,7 @@ use super::{
 };
 
 /// How long to wait for the tabs just opened to start their clients, and how often to look.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Patience {
     /// The longest to wait for every tab.
     pub timeout: Duration,
@@ -50,6 +53,8 @@ pub enum Saw {
     /// A launch recorded the session, its client started, and the launch ended before TJ saw it
     /// running.
     StartedThenEnded,
+    /// TJ was interrupted while it waited, before it saw the session picked up.
+    Interrupted,
 }
 
 impl fmt::Display for Saw {
@@ -61,6 +66,7 @@ impl fmt::Display for Saw {
             }
             Self::NeverStarted => "its launch recorded the session, but the client never started",
             Self::StartedThenEnded => "its client started, and then exited",
+            Self::Interrupted => "TJ was interrupted before it saw the session picked up",
         })
     }
 }
@@ -110,7 +116,7 @@ pub enum NotOpened {
 impl NotOpened {
     /// Whether this is a failure of `tj recover --open`, and not a session it leaves as it is: one
     /// whose worktree was removed, which Git no longer registers, or whose folder holds a branch
-    /// it never had there. Dismissing those comes with `tj finish`.
+    /// it never had there.
     pub fn is_failure(&self) -> bool {
         !matches!(self, Self::Forgotten | Self::OtherBranch { .. })
     }
@@ -149,7 +155,7 @@ pub struct Switched {
 }
 
 /// What reopening a session did to its folder, whether or not its tab then opened.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Changes {
     /// Its worktree was gone, and its folder was written again where Git still registers it.
     pub restored: bool,
@@ -174,8 +180,8 @@ pub struct Outcome {
     pub result: Result<(), NotOpened>,
 }
 
-/// Sessions of another repository that the same form would reopen there.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Sessions of another repository that the same form may reopen there.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Elsewhere {
     /// A checkout of that repository.
     pub repository: PathBuf,
@@ -184,7 +190,7 @@ pub struct Elsewhere {
 }
 
 /// A session whose launch runs, so it is not opened a second time.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Running {
     /// The session.
     pub session: Handle,
@@ -218,6 +224,8 @@ pub struct Report {
     pub skipped: Vec<Skipped>,
     /// The other repositories with sessions to reopen.
     pub elsewhere: Vec<Elsewhere>,
+    /// Whether TJ was interrupted while it waited for the tabs, so this is what it knew then.
+    pub interrupted: bool,
 }
 
 /// A session the form reopens, with what its choice rests on.
@@ -377,6 +385,7 @@ pub struct Reopener<'a, R, W, T, P, C, H> {
     processes: &'a P,
     clock: &'a C,
     hosts: &'a mut H,
+    interrupt: Option<&'a AtomicBool>,
 }
 
 impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversations>
@@ -400,7 +409,21 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
             processes,
             clock,
             hosts,
+            interrupt: None,
         }
+    }
+
+    /// Stop waiting for the tabs when `interrupt` is set, and report what is known then.
+    #[must_use]
+    pub fn interruptible(mut self, interrupt: &'a AtomicBool) -> Self {
+        self.interrupt = Some(interrupt);
+        self
+    }
+
+    /// Whether TJ was asked to stop.
+    fn interrupted(&self) -> bool {
+        self.interrupt
+            .is_some_and(|interrupt| interrupt.load(Ordering::SeqCst))
     }
 
     /// Reopen every session of the repository that `form` chooses, all tabs at once, running
@@ -427,6 +450,7 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
                 running,
                 skipped,
                 elsewhere,
+                interrupted: false,
             });
         }
         if let Err(terminal) = self.tabs.check() {
@@ -444,6 +468,7 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
                 running,
                 skipped,
                 elsewhere,
+                interrupted: false,
             });
         }
         let mut outcomes = Vec::with_capacity(candidates.len());
@@ -475,7 +500,7 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
                 result,
             });
         }
-        self.await_starts(&mut outcomes, waiting, patience);
+        let interrupted = self.await_starts(&mut outcomes, waiting, patience);
         Ok(Report {
             outcomes,
             stopped: Vec::new(),
@@ -483,6 +508,7 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
             running,
             skipped,
             elsewhere,
+            interrupted,
         })
     }
 
@@ -515,7 +541,15 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
                 }
                 _ => continue,
             };
-            let here = self.worktrees.contains(session.cwd());
+            // Another repository's sessions are only counted, from TJ's records and the process
+            // table: asking their hosts what they hold would cost a query for each, whichever
+            // repository this is run in.
+            if !self.worktrees.contains(session.cwd()) {
+                if let Some(repository) = self.worktrees.repository_of(session.root()) {
+                    *elsewhere.entry(repository).or_default() += 1;
+                }
+                continue;
+            }
             let mut candidate = Candidate {
                 session,
                 launches,
@@ -526,29 +560,22 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
                 candidate.session.id(),
                 candidate.session.cwd().to_path_buf(),
             );
-            match (here, self.judge(&candidate)) {
-                (true, Verdict::Open) => {
+            match self.judge(&candidate) {
+                Verdict::Open => {
                     candidate.seen = self
                         .records
                         .branches(candidate.session.id(), candidate.root())?;
                     candidates.push(candidate);
                 }
-                (true, Verdict::Running) => running.push(Running {
+                Verdict::Running => running.push(Running {
                     session: session_here.0,
                     folder: session_here.1,
                 }),
-                (true, Verdict::Skip(why)) => skipped.push(Skipped {
+                Verdict::Skip(why) => skipped.push(Skipped {
                     session: session_here.0,
                     folder: session_here.1,
                     why,
                 }),
-                // Another repository's sessions are counted only as it would reopen them.
-                (false, Verdict::Open) => {
-                    if let Some(repository) = self.worktrees.repository_of(candidate.root()) {
-                        *elsewhere.entry(repository).or_default() += 1;
-                    }
-                }
-                (false, _) => {}
             }
         }
         let elsewhere = elsewhere
@@ -647,7 +674,8 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
     }
 
     /// Wait until each opened tab's launch has recorded that its client started, or `patience`
-    /// runs out, and record what happened to each. Binding is not enough: a launch that binds
+    /// runs out or TJ is interrupted, and record what happened to each. Returns whether it was
+    /// interrupted. Binding is not enough: a launch that binds
     /// and then fails, as Codex does when it already holds the session, is not a session picked
     /// up.
     fn await_starts(
@@ -655,7 +683,7 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
         outcomes: &mut [Outcome],
         mut waiting: Vec<Waiting>,
         patience: Patience,
-    ) {
+    ) -> bool {
         let deadline = self.clock.now() + patience.timeout;
         loop {
             let mut pending = Vec::new();
@@ -673,8 +701,8 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
                         let ended = matches!(launch.state(), LaunchState::Ended { .. });
                         if launch.client_started_at().is_some() {
                             // A client that ran on was seen running before it ended. One that
-                            // exited at once is marked as it exits, and is not a session picked
-                            // up.
+                            // exited at once has its start written with its ending, in one
+                            // write, and is not a session picked up.
                             if ended {
                                 outcomes[tab.outcome].result =
                                     Err(NotOpened::NotPickedUp(Saw::StartedThenEnded));
@@ -694,7 +722,13 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
             }
             waiting = pending;
             if waiting.is_empty() {
-                return;
+                return false;
+            }
+            if self.interrupted() {
+                for tab in waiting {
+                    outcomes[tab.outcome].result = Err(NotOpened::NotPickedUp(Saw::Interrupted));
+                }
+                return true;
             }
             if self.clock.now() >= deadline {
                 for tab in waiting {
@@ -705,7 +739,7 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
                     };
                     outcomes[tab.outcome].result = Err(NotOpened::NotPickedUp(saw));
                 }
-                return;
+                return false;
             }
             self.clock.sleep(patience.poll);
         }

@@ -32,7 +32,9 @@ import json, os, sys, time
 from pathlib import Path
 arguments = sys.argv[sys.argv.index("sessions") + 1 :]
 with Path({calls!r}).open("a") as calls:
-    calls.write(arguments[0] + "\\n")
+    # An ending that carries the start of its client is told from one that does not.
+    started = arguments[0] == "end" and "--client-started-at" in arguments
+    calls.write(arguments[0] + (":started" if started else "") + "\\n")
 if arguments[0] in {refuses!r}:
     sys.exit("TJ listener refused.")
 if arguments[0] in {blocks!r}:
@@ -231,10 +233,10 @@ def test_a_client_that_exits_at_once_is_marked_started_as_it_exits(
     launch: Start, client: str
 ) -> None:
     # It was started, and ran for less than the few seconds that confirm it as running,
-    # so the mark is made as it exits, before the launch ends.
+    # so the start is written with the ending, in one call, and never on its own.
     running = launch(client)
     running.recorded()
-    assert running.commands() == ["open", "started", "end"]
+    assert running.commands() == ["open", "end:started"]
 
 
 def test_a_client_that_was_never_started_is_not_marked_started(
@@ -263,10 +265,10 @@ def test_a_failure_to_record_the_start_leaves_the_client_running(
     launch: Start,
 ) -> None:
     running = launch(LINGERS, refuses=("started",))
-    # The client was not ended for it: it ran on and quit by itself. The record was
-    # tried again as it exited, and refused again.
+    # The client was not ended for it: it ran on and quit by itself. The start was
+    # written with the ending.
     assert running.recorded() == "quit"
-    assert running.commands() == ["open", "started", "started", "end"]
+    assert running.commands() == ["open", "started", "end:started"]
 
 
 def test_a_hangup_after_the_client_quit_still_ends_quit(launch: Start) -> None:

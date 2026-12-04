@@ -645,11 +645,14 @@ impl Store {
         )
     }
 
-    /// Record how a launch's terminal finished, ending the session it still owns.
+    /// Record how a launch's terminal finished, ending the session it still owns. When
+    /// `client_started_at` says its client had started, and the launch has no such mark, the mark
+    /// is made in the same write, so nothing reads a started launch that has not ended.
     pub fn end_launch(
         &mut self,
         id: TypedUuid<Launch>,
         ending: &Ending,
+        client_started_at: Option<DateTime<Utc>>,
         now: DateTime<Utc>,
     ) -> Result<Ended, EndError> {
         self.connection.write(
@@ -660,6 +663,9 @@ impl Store {
                     .launch(id)
                     .map_err(EndError::Read)?
                     .ok_or_else(|| EndError::Unknown(id))?;
+                if let Some(started) = client_started_at {
+                    launch.mark_client_started(started)?;
+                }
                 launch.end(ending.clone(), now)?;
                 tables
                     .save_launch(&launch)

@@ -202,6 +202,10 @@ pub(crate) enum Command {
         /// How it ended.
         #[arg(long = "reason", value_name = "ENDING", value_parser = Ending::parse)]
         ending: Ending,
+        /// When its client started, if it did and the launcher had not yet recorded that: written
+        /// with the ending, so a launch is never seen started and not ended.
+        #[arg(long, value_name = "TIME", value_parser = parse_time)]
+        client_started_at: Option<DateTime<Utc>>,
     },
     /// Link a session to a tracker item, recording a native session found outside TJ.
     Link {
@@ -223,6 +227,11 @@ pub(crate) enum Command {
         #[arg(long)]
         item: String,
     },
+}
+
+/// A time as RFC 3339 writes it.
+fn parse_time(text: &str) -> Result<DateTime<Utc>, chrono::ParseError> {
+    DateTime::parse_from_rfc3339(text).map(|time| time.with_timezone(&Utc))
 }
 
 pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<()> {
@@ -287,8 +296,17 @@ pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<
             let started = store.start_client(TypedUuid::from_untyped_uuid(launch_id), now)?;
             json!({"launch": json::Launch::from(&started)})
         }
-        Command::End { launch_id, ending } => {
-            let ended = store.end_launch(TypedUuid::from_untyped_uuid(launch_id), &ending, now)?;
+        Command::End {
+            launch_id,
+            ending,
+            client_started_at,
+        } => {
+            let ended = store.end_launch(
+                TypedUuid::from_untyped_uuid(launch_id),
+                &ending,
+                client_started_at,
+                now,
+            )?;
             json!({
                 "launch": json::Launch::from(&ended.launch),
                 "session": ended.session.as_ref().map(json::Session::from),

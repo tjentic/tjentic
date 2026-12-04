@@ -12,6 +12,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 from types import FrameType
@@ -315,17 +316,13 @@ class Lease:
         """Record that the client started, once it has run on for a few seconds."""
         if leaving.wait(_CONFIRM) or process.poll() is not None:
             return
-        self.record_start()
-
-    def record_start(self) -> None:
-        """Record that the client started. Nothing is said when the store refuses: the
-        client owns the screen, and the session runs on.
-        """
         try:
             self.watch.call(
                 "sessions", "started", "--launch-id", self.launch, capture=True
             )
         except (OSError, TjenticError):
+            # Nothing is said: the client owns the screen. The session runs on, and the
+            # start is recorded with the ending if the client exits first.
             return
         self.marked = True
 
@@ -456,16 +453,10 @@ def lease(
             signals.leaving = False
             # A terminal refused before its host started must not count as managing it.
             ending = Ending.NOT_STARTED if held is None else held.ending(settle=settle)
+            end = ["sessions", "end", "--launch-id", launch, "--reason", ending.value]
             if held is not None and held.started and not held.marked:
                 # A client that was started and exited before it had run for a few
-                # seconds did start: only one that never was has not.
-                held.record_start()
-            watch.call(
-                "sessions",
-                "end",
-                "--launch-id",
-                launch,
-                "--reason",
-                ending.value,
-                capture=True,
-            )
+                # seconds did start: only one that never was has not. The start is
+                # written with the ending, so nothing reads it started and not ended.
+                end.extend(["--client-started-at", datetime.now(UTC).isoformat()])
+            watch.call(*end, capture=True)

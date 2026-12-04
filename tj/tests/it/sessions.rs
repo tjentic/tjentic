@@ -386,6 +386,27 @@ fn a_codex_resume_opens_in_the_directory_codex_recorded() {
 }
 
 #[test]
+fn an_ending_can_carry_the_start_of_its_client_so_no_one_reads_it_started_and_not_ended() {
+    let mut bench = Bench::new();
+    let work = workspace(&bench, "work");
+    bench.transcript(CLAUDE, &work, "Fix the parser");
+    let wrapper = bench.process();
+    stdout(&bench.open(ONE, "claude", wrapper, CLAUDE));
+    let ended = bench.ok(&[
+        "sessions",
+        "end",
+        "--launch-id",
+        ONE,
+        "--reason",
+        "quit",
+        "--client-started-at",
+        "2026-12-04T10:00:00Z",
+    ]);
+    assert_eq!(ended["launch"]["client_started_at"], "2026-12-04T10:00:00Z");
+    assert_eq!(ended["session"]["state"], "ended");
+}
+
+#[test]
 fn ending_a_terminal_keeps_the_session_resumable_and_listed() {
     let mut bench = Bench::new();
     let work = workspace(&bench, "work");

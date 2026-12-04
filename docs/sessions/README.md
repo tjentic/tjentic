@@ -61,6 +61,8 @@ Claude conversations are read from your Claude profile (`CLAUDE_CONFIG_DIR`, nor
 
 TJ does not change your hosts' trust settings. Each host applies its own decision when the session opens: Claude Code 2.1.332 resumed without asking in a directory whose trust had been revoked, and Codex 0.172.0's own `codex resume` re-trusted the directory, with or without TJ.
 
+Recovery was verified on Arch Linux with Codex 0.172.0 and Claude Code 2.1.332 from an installed wheel, after stopping every TJ, Claude and Codex process. Native recovery on Windows remains unverified; its automated tests run in CI.
+
 ## Reopen what was open
 
 After a shutdown, a crash or a terminal that quit, run `tj recover --open` in any checkout of the repository, from inside a Kitty window.
@@ -69,7 +71,7 @@ After a shutdown, a crash or a terminal that quit, run `tj recover --open` in an
 tj recover --open
 ```
 
-It reopens, all at once in new tabs of that window, every session of the repository whose last tab stopped while it was open: its terminal hung up, TJ's process was terminated, the client crashed, or the process is gone with nothing recorded. A tab you closed or quit, a session TJ ended, a subagent, a session whose work is finished, and a session already open stay as they are. A session whose work is unknown, as one recorded before TJ tracked work, is tracked once `tj recover --resume` resumes it, and is reopened from then on. The command lists the sessions it found already open, and names other repositories that have sessions to reopen, including an independent repository cloned under `.worktrees/`. A new `tj codex` session is recorded against its launch only when its terminal exits normally, so one that was open at a shutdown or a crash is neither reopened nor listed.
+It reopens, all at once in new tabs of that window, every session of the repository whose last tab stopped while it was open: its terminal hung up, TJ's process was terminated, the client crashed, or the process is gone with nothing recorded. A tab you closed or quit, a session TJ ended, a subagent, a session whose work is finished, and a session already open stay as they are. A session whose work is unknown, as one recorded before TJ tracked work, is tracked once `tj recover --resume` resumes it, and is reopened from then on. The command lists the sessions it found already open, and names other repositories that may have sessions to reopen, counted from TJ's records alone without asking their hosts, including an independent repository cloned under `.worktrees/`. A deleted worktree is placed in its repository by its folder's layout, `<checkout>/.worktrees/<name>` or `<checkout>.worktrees/<name>`. A new `tj codex` session is recorded against its launch only when its terminal exits normally, so one that was open at a shutdown or a crash is neither reopened nor listed.
 
 A session that a process outside TJ has open is listed as already open. A session is listed as `nothing to resume` and not opened when the host no longer holds its conversation, which is a Claude transcript with at least one turn or the rollout of the recorded Codex thread, as when its `tj claude` terminal stopped before the first prompt. That is not a failure, and the next run says the same; resume it by hand with `tj recover --resume` if you want to try again. A launch that ended before its client started, as when a shutdown cut off a reopen, counts for nothing: the session is as it was, and the next run reopens it.
 
@@ -88,15 +90,13 @@ TJ checks each session's worktree and directory first:
 - When no branch was recorded for the session, a folder under `.worktrees/` opens as it is, with a line saying no branch was recorded.
 - A folder elsewhere, such as the primary checkout, opens as recorded, and a changed branch is reported.
 
-A session whose worktree was removed on purpose, so Git no longer registers it, or whose folder holds a branch it never had there, is listed as not opened with its reason and its session ID. That is not a failure: the command exits with status 0 if everything else reopened. Nothing dismisses such a session yet; `tj finish` will.
+A session whose worktree was removed on purpose, so Git no longer registers it, or whose folder holds a branch it never had there, is listed as not opened with its reason and its session ID. That is not a failure: the command exits with status 0 if everything else reopened. Nothing dismisses such a session yet.
 
 A folder under `<checkout>.worktrees/`, where worktrees were once made, is checked exactly as one under `.worktrees/`, and so is a session that ran below one. Only one `tj recover --open` runs for a repository at a time, under a lock file in its Git folder (`tj-recover.lock`), and a second says another is running and opens nothing.
 
-Whatever TJ did to a session's folder is reported, whether or not its tab then opened or was picked up.
+Whatever TJ did to a session's folder is reported, whether or not its tab then opened or was picked up, and Ctrl-C while it waits for the tabs prints what it knew then and exits with status 130.
 
 Outside Kitty, or when `KITTY_WINDOW_ID` names a window Kitty doesn't list, it opens nothing, lists the stopped sessions it found with their folders, and says what is wrong with the terminal. tmux and Windows Terminal are not supported yet.
-
-Recovery was verified on Arch Linux with Codex 0.172.0 and Claude Code 2.1.332 from an installed wheel, after stopping every TJ, Claude and Codex process. Native recovery on Windows remains unverified; its automated tests run in CI.
 
 ## Link a session to a tracker item
 

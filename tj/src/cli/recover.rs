@@ -1,10 +1,15 @@
 use std::{
     collections::HashMap,
+    io::Write as _,
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use chrono::DateTime;
 use clap::Args;
 use display_full_error::DisplayFullErrorExt;
@@ -251,7 +256,7 @@ impl Report {
         }
         for other in &self.elsewhere {
             lines.push(format!(
-                "{} {} in {} would also reopen: run `tj recover --open` there.",
+                "{} {} in {} may also reopen: run `tj recover --open` there.",
                 other.sessions,
                 if other.sessions == 1 {
                     "session"
@@ -291,7 +296,14 @@ fn reopen(
         poll: POLL,
     };
     let mut hosts = profiles.hosts()?;
+    // Ctrl-C while it waits for the tabs still reports what was done: the folders written
+    // again, the tabs opened and the sessions left alone.
+    let interrupted = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&interrupted);
+    ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))
+        .context("cannot handle Ctrl-C")?;
     let report = Reopener::new(&mut store, &repository, &kitty, &Table, &System, &mut hosts)
+        .interruptible(&interrupted)
         .reopen(Recovery::Open, launcher, patience)?;
     let (lines, failed) = report.lines();
     for line in lines {
@@ -300,6 +312,11 @@ fn reopen(
     // What was found is shown first, so the sessions can be resumed by hand.
     if let Some(terminal) = report.terminal {
         return Err(terminal.into());
+    }
+    if report.interrupted {
+        // The conventional status of a process that Ctrl-C ended.
+        let _ = std::io::stdout().flush();
+        std::process::exit(130);
     }
     if failed > 0 {
         bail!("{failed} of {} sessions were not opened", report.counts().1);

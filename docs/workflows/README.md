@@ -67,9 +67,12 @@ tj handoff "Review the parser change" --title "Parser change review" --lane L4 -
 
 `--title` says what the work is in plain words, at most 6 words and 32
 characters. It names the recipient's tab and [its session](../sessions/README.md#session-names).
-For a tracked item, TJ puts the item's reference before it, as in
-`tjentic#150 Closeout and tj recover`; the tracker's own title is too long for a
-tab. TJ keeps the title with the item, so a later handoff may leave it out.
+For a GitHub item named by a reference such as `#150` or its URL, TJ puts the
+reference before it, as in `tjentic#150 Closeout and tj recover`; the tracker's
+own title is too long for a tab. Other work, an Azure Boards item included, is
+named by your words alone. TJ keeps the first title an offer records for an item,
+even if that offer is later cancelled: a later handoff may leave `--title` out,
+and a different one is ignored with a notice.
 
 Choose the lane with the `agent:lanes` skill. TJ refuses a handoff without
 `--lane` and `--reason`, and it sets the model and effort from the lane.

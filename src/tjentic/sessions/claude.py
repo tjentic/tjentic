@@ -18,7 +18,7 @@ HANDOFF_HINT = (
     "--lane LANE --reason 'WHY', or for a tracked item no session owns tj handoff "
     "ITEM --next ACTION --title 'TAB NAME' --lane LANE --reason 'WHY'. TAB NAME says "
     f"what the work is in at most {MAX_WORDS} words and {MAX_LENGTH} characters; TJ "
-    "puts a tracked item's reference before it. LANE is the agent:lanes skill's "
+    "puts a GitHub item's reference before it. LANE is the agent:lanes skill's "
     "choice, L1 to L6: run it first. TJ sets the model and effort."
 )
 

@@ -45,6 +45,6 @@ class Title:
         if len(text.split()) > MAX_WORDS or len(text) > MAX_LENGTH:
             raise TjenticError(
                 f"A tab title is at most {MAX_WORDS} words and {MAX_LENGTH} "
-                "characters. TJ puts a tracked item's reference before it."
+                "characters. TJ puts a GitHub item's reference before it."
             )
         object.__setattr__(self, "text", text)

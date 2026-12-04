@@ -56,7 +56,12 @@ def title_for_item(root: Path, name: str, stored: str | None) -> str:
         references = find_references(name, repositories)
         if len(references) != 1:
             short = FALLBACK_TITLE if contains_url(name) else name.strip()
-            return f"{short} {stored}" if stored else short
+            if not stored:
+                return short
+            # No tracker says which repository: only the same spelling is left off.
+            leading, _, words = stored.partition(" ")
+            repeated = words and leading.rstrip(":").casefold() == short.casefold()
+            return f"{short} {words if repeated else stored}"
         reference = next(iter(references))
         short = short_reference(reference)
         if not stored:

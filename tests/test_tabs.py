@@ -55,6 +55,12 @@ def test_an_items_title_keeps_words_that_only_look_like_a_reference(
     assert title_for_item(root, "#150", stored) == f"tjentic#150 {stored}"
 
 
+def test_an_items_reference_is_shown_once_without_a_tracker(tmp_path: Path) -> None:
+    title = title_for_item(tmp_path, "tjentic#150", "TJentic#150: Closeout")
+
+    assert title == "tjentic#150 Closeout"
+
+
 def test_an_item_stored_without_a_title_shows_its_reference_alone(root: Path) -> None:
     assert (
         title_for_item(root, "https://github.com/tjentic/tjentic/issues/150", None)

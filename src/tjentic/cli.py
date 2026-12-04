@@ -222,7 +222,7 @@ def main(
     transfer.add_argument(
         "--title",
         help="what the work is, in at most 6 words and 32 characters, to name its "
-        "tab and session. TJ puts a tracked item's reference before it",
+        "tab and session. TJ puts a GitHub item's reference before it",
     )
     transfer.add_argument(
         "--lane",

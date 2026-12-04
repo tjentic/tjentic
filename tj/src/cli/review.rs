@@ -96,8 +96,14 @@ impl Review {
         ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))
             .context("cannot handle Ctrl-C")?;
         let directory = std::env::current_dir().context("cannot read the current directory")?;
-        let clone = Worktree::discover_until(&directory, Arc::clone(&interrupted))
-            .with_context(|| format!("{} is not in a Git clone", directory.display()))?;
+        let clone =
+            Worktree::discover_until(&directory, Arc::clone(&interrupted)).with_context(|| {
+                if interrupted.load(Ordering::SeqCst) {
+                    "the review was stopped before it started".to_owned()
+                } else {
+                    format!("{} is not in a Git clone", directory.display())
+                }
+            })?;
         let named = Named::parse(&self.pull_request)?;
         let pull = Pull::read(&named, clone.root(), &interrupted)?;
         let state = state.context("--state is required for tj review")?;
@@ -492,5 +498,30 @@ fn issues(repository: &Repository, more: &str, interrupted: &Arc<AtomicBool>) ->
     Target::Issues {
         issues: Issues::new(repository.clone()).stopped_by(Arc::clone(interrupted)),
         more: more.to_owned(),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    #[test]
+    fn a_folder_only_partly_removed_keeps_its_lock_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let stuck = folder.path().join("checkout/sub");
+        fs::create_dir_all(&stuck).unwrap();
+        fs::write(stuck.join("file"), "").unwrap();
+        fs::write(folder.path().join(LOCK), "").unwrap();
+        fs::set_permissions(&stuck, fs::Permissions::from_mode(0o555)).unwrap();
+
+        Scratch::remove(folder.path(), None);
+        let kept = folder.path().join(LOCK).exists();
+        fs::set_permissions(&stuck, fs::Permissions::from_mode(0o755)).unwrap();
+        Scratch::remove(folder.path(), None);
+
+        assert!(kept);
+        assert!(!folder.path().exists());
     }
 }

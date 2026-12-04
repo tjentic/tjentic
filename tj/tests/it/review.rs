@@ -2124,7 +2124,8 @@ fn a_stop_during_a_git_step_stops_git_and_what_it_started() {
         time::{Duration, Instant},
     };
 
-    for step in ["fetch", "checkout"] {
+    // `--show-toplevel` first finds the developer's clone.
+    for step in ["--show-toplevel", "fetch", "checkout"] {
         let forge = Forge::new();
         let started = forge.path().join("started");
         hanging_git(&forge, step, &started);

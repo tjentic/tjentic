@@ -243,11 +243,15 @@ pub(super) enum RequestError {
 
 impl RequestError {
     /// Whether GitHub may have acted on the request: one it refused for the request's own
-    /// fault did nothing, and a reply in the wrong form came after it acted.
+    /// fault did nothing, but a server error or a `408` leaves it unknown, and a reply in the
+    /// wrong form came after it acted.
     pub(super) fn sent(&self) -> bool {
         match self {
             Self::Exchange(failure) => failure.sent(),
-            Self::Rejected(rejection) => rejection.status.is_server_error(),
+            Self::Rejected(rejection) => {
+                rejection.status.is_server_error()
+                    || rejection.status == StatusCode::REQUEST_TIMEOUT
+            }
             Self::Malformed(_) => true,
         }
     }

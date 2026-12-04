@@ -1,4 +1,4 @@
-use std::{error::Error, time::Duration};
+use std::{error::Error, fmt, time::Duration};
 
 use thiserror::Error;
 
@@ -79,6 +79,9 @@ pub enum CheckoutError {
     /// Git could not say.
     #[error("could not check the checkout")]
     Unreadable(#[source] Cause),
+    /// The user pressed Ctrl-C during the check after the first pass, and it was stopped.
+    #[error("the review was interrupted")]
+    Interrupted,
 }
 
 /// What a failed client printed about its failure.
@@ -172,9 +175,8 @@ pub trait Checkout {
     fn require_unchanged(&self, after: After) -> Result<(), CheckoutError>;
 }
 
-/// GitHub could not do what the review asked.
+/// GitHub could not do what the review asked, or didn't say whether it had.
 #[derive(Debug, Error)]
-#[error("GitHub could not {action}")]
 pub struct ForgeError {
     action: &'static str,
     #[source]
@@ -183,6 +185,16 @@ pub struct ForgeError {
     unposted: Option<String>,
     /// Whether GitHub may have posted that report all the same, as after a timeout.
     maybe_posted: bool,
+}
+
+impl fmt::Display for ForgeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.maybe_posted {
+            write!(f, "GitHub didn't confirm that it could {}", self.action)
+        } else {
+            write!(f, "GitHub could not {}", self.action)
+        }
+    }
 }
 
 impl ForgeError {

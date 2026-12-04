@@ -257,6 +257,14 @@ impl Repository {
         Some(folder.with_file_name(name))
     }
 
+    /// `path` without the `\\?\` prefix Windows gives a resolved one, which Git can't use.
+    fn plain(path: &Path) -> PathBuf {
+        match path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
+            Some(text) if !text.starts_with("UNC\\") => PathBuf::from(text),
+            _ => path.to_path_buf(),
+        }
+    }
+
     /// `to` as a path from the folder `from`, both absolute, or `None` when they share no root, as
     /// on two drives.
     fn relative(from: &Path, to: &Path) -> Option<PathBuf> {
@@ -284,11 +292,14 @@ impl Repository {
     /// read. What this made is removed when a step fails.
     fn rebuild(&self, folder: &Path, administrative: &Path) -> Result<(), Cause> {
         let sibling = Self::restoring(folder).ok_or("the folder has no name")?;
-        let administrative = administrative.canonicalize()?;
+        // Resolved, as `folder` is below, to compare and take the one from the other; Git is given
+        // the plain form of it.
+        let resolved = administrative.canonicalize()?;
+        let administrative = Self::plain(&resolved);
         let named = fs::read_to_string(administrative.join("gitdir"))?;
         let relative = Path::new(named.trim_end()).is_relative();
         let pointer = if relative {
-            Self::relative(&Self::resolved(folder), &administrative)
+            Self::relative(&Self::resolved(folder), &resolved)
         } else {
             None
         }
@@ -316,14 +327,15 @@ impl Repository {
             .printed()?;
             fs::write(
                 sibling.join(".git"),
-                format!("gitdir: {}\n", pointer.display()),
+                // Git writes forward slashes, on Windows too, and reads them.
+                format!("gitdir: {}\n", pointer.to_string_lossy().replace('\\', "/")),
             )?;
             // The folder is the worktree Git registers before it is put in its place.
             let mut git = Command::new("git");
             git.arg("-C").arg(&sibling);
             let named =
                 Answer::ask(git, &["rev-parse", "--path-format=absolute", "--git-dir"])?.line()?;
-            if Self::resolved(Path::new(&named)) != administrative {
+            if Self::resolved(Path::new(&named)) != resolved {
                 return Err(format!("git finds {named}, not {}", administrative.display()).into());
             }
             let here = Self::resolved(folder);

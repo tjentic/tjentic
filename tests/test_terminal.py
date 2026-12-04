@@ -12,7 +12,7 @@ def test_a_tab_keeps_its_error_on_screen_until_a_key_is_pressed() -> None:
     import pty
 
     # The tab's program has a pseudo-terminal for its terminal, as Kitty gives it.
-    terminal, tab = pty.openpty()
+    terminal, tab = pty.openpty()  # type: ignore[attr-defined,unused-ignore]
     try:
         with subprocess.Popen(
             [sys.executable, "-c", HOLD],

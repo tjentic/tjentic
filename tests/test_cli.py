@@ -9,6 +9,7 @@ import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import TextIO
 from unittest.mock import MagicMock
 from uuid import uuid4
 
@@ -468,7 +469,8 @@ def test_a_failed_look_is_tried_again_on_a_new_server_and_warned_of_once(
     assert run_new_codex(scenario, project, monkeypatch, interval=0.05) == [False]
     assert launches(private_state) == [(session_id, "quit")]
     failed = [row.levelno for row in caplog.records if "try again" in row.getMessage()]
-    assert failed == [logging.WARNING, logging.DEBUG]
+    # The second failure is only debug, and the first is said once Codex has stopped.
+    assert sorted(failed) == [logging.DEBUG, logging.WARNING]
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
@@ -497,8 +499,9 @@ def test_a_failed_last_look_after_a_bind_says_only_that_other_threads_went_unche
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     project = project_folder(tmp_path)
+    # Every listing after the first bind fails, however soon the rollout appeared.
     scenario = running_codex_scenario(
-        tmp_path, project, session_id, linger=60, list_failures=["ok", "error"]
+        tmp_path, project, session_id, linger=60, after_release="error"
     )
     assert run_new_codex(scenario, project, monkeypatch, interval=0.05) == [False]
     assert launches(private_state) == [(session_id, "quit")]
@@ -514,17 +517,20 @@ def start_launcher(
     bind_marker: Path | None = None,
     bind_delay: float = 1.5,
     group: bool = False,
+    stderr: TextIO | int = subprocess.PIPE,
 ) -> subprocess.Popen[str]:
     """A `tj codex` launcher in its own process; `bind_marker` slows its bind by
-    `bind_delay` seconds, and `group` puts it in a session of its own, so a signal to
-    its group misses the test.
+    `bind_delay` seconds, `group` puts it in a session of its own, so a signal to its
+    group misses the test, and `stderr` is where its stderr, which its Codex shares,
+    goes.
     """
     slow = (
         "from pathlib import Path; from tjentic.watch.native import Watch; "
         "call = Watch.call\n"
         "def hold(self, *args, **options):\n"
         "    if args[:2] == ('sessions', 'bind'):\n"
-        f"        Path({str(bind_marker)!r}).touch(); time.sleep({bind_delay})\n"
+        f"        Path({str(bind_marker)!r}).open('a').write('bind\\n')\n"
+        f"        time.sleep({bind_delay})\n"
         "    return call(self, *args, **options)\n"
         "Watch.call = hold\n"
         if bind_marker
@@ -540,7 +546,7 @@ def start_launcher(
     return subprocess.Popen(
         [sys.executable, "-c", launcher, str(FAKE), str(scenario)],
         cwd=project,
-        stderr=subprocess.PIPE,
+        stderr=stderr,
         text=True,
         start_new_session=group,
     )
@@ -711,6 +717,8 @@ def test_a_bind_slower_than_the_deadline_does_not_hold_the_ending(
             assert launches(private_state) == [(None, "quit")]
         finally:
             process.kill()
+        _, error = process.communicate()
+    assert "couldn't confirm whether the new Codex thread was recorded" in error
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
@@ -752,6 +760,56 @@ def test_a_terminate_signal_as_a_resumed_codex_exits_ends_terminated(
     )
     assert result.returncode == 128 + signal.SIGTERM, result.stderr
     assert launches(private_state) == [(session_id, "terminated")]
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM is POSIX's")
+def test_what_the_looks_found_is_said_only_after_codex_has_stopped(
+    session_id: str, tmp_path: Path, private_state: Path
+) -> None:
+    later = str(uuid4())
+    project = project_folder(tmp_path)
+    # Codex is still running when the hangup comes, and says when TJ stops it.
+    scenario = running_codex_scenario(
+        tmp_path, project, session_id, later, delay=0, linger=60, announce_stop=True
+    )
+    error_file = tmp_path / "launcher.err"
+    with (
+        error_file.open("w", encoding="utf-8") as stream,
+        start_launcher(scenario, project, interval=60, stderr=stream) as process,
+    ):
+        try:
+            wait_for_file(tmp_path / later)
+            process.send_signal(SIGHUP)
+            process.wait(timeout=codex._SIGNAL_LOOK + 10)
+        finally:
+            process.kill()
+    said = error_file.read_text(encoding="utf-8")
+    assert launches(private_state) == [(session_id, "hangup")]
+    assert said.index("codex stopped") < said.index(later)
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.skipif(sys.platform == "win32", reason="the launcher's marker is POSIX's")
+def test_codex_exiting_during_the_running_bind_waits_for_it_and_binds_once(
+    session_id: str, tmp_path: Path, private_state: Path
+) -> None:
+    project = project_folder(tmp_path)
+    scenario = running_codex_scenario(tmp_path, project, session_id, delay=0, linger=60)
+    binding = tmp_path / "binding"
+    with start_launcher(
+        scenario, project, interval=0.05, bind_marker=binding
+    ) as process:
+        try:
+            wait_for_file(binding)
+            # Codex exits while the bind is under way.
+            scenario.with_suffix(".release").touch()
+            process.communicate(timeout=30)
+        finally:
+            process.kill()
+    assert process.returncode == 0
+    assert launches(private_state) == [(session_id, "quit")]
+    assert binding.read_text(encoding="utf-8").splitlines() == ["bind"]
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])

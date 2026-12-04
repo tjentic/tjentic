@@ -5,13 +5,17 @@ Its terminal writes its rollouts after `delay` seconds, then runs on for up to
 `.exited`. Its server answers each listing of a launch's threads as `list_failures`
 says in turn: "error" fails it, "die" exits the server, "stall" never answers and
 "slow" answers after 1.5 seconds, while any other answer or a listing past the end of
-the list is real. The listings are counted across servers. A server that has listed
-threads takes `server_exit_delay` seconds to exit once its input closes. A terminal
-sends its parent `signal_parent`, a signal number, just before it exits.
+the list is real. The listings are counted across servers, and `after_release` is
+the answer to every listing once `.release` exists, as it does when a bind was tried.
+A terminal with `announce_stop` says so on stderr when it is terminated. A server
+that has listed threads takes `server_exit_delay` seconds to exit once its input
+closes. A terminal sends its parent `signal_parent`, a signal number, just before it
+exits.
 """
 
 import json
 import os
+import signal
 import sys
 import time
 from pathlib import Path
@@ -31,6 +35,13 @@ def main() -> int:
                 "inherited_thread": os.environ.get("CODEX_THREAD_ID"),
             }
             print(json.dumps(launch), file=stream)
+        if config.get("announce_stop"):
+
+            def stopped(*_: object) -> None:
+                print("codex stopped", file=sys.stderr, flush=True)
+                os._exit(143)
+
+            signal.signal(signal.SIGTERM, stopped)
         # Codex writes its rollout once the conversation has begun, not at launch.
         time.sleep(config.get("delay", 0))
         for path, roles in config.get("rollouts", {}).items():
@@ -91,6 +102,8 @@ def main() -> int:
                 print(method, file=stream)
             plan = config.get("list_failures", [])
             answer = plan[earlier] if earlier < len(plan) else "ok"
+            if scenario.with_suffix(".release").exists():
+                answer = config.get("after_release", answer)
             listed = True
             if answer == "die":
                 return 1

@@ -291,7 +291,7 @@ fn accept(
 }
 
 /// Whether `tj` was upgraded under this runtime: the file it started from has been replaced.
-struct Upgrade {
+pub(super) struct Upgrade {
     program: PathBuf,
     started_as: Option<FileId>,
 }
@@ -299,7 +299,7 @@ struct Upgrade {
 impl Upgrade {
     /// Where this process's program is installed, even once an update has replaced the file,
     /// which Linux then names with " (deleted)".
-    fn installed() -> Result<PathBuf> {
+    pub(super) fn installed() -> Result<PathBuf> {
         let program = std::env::current_exe().context("cannot find tj's own program")?;
         Ok(program
             .to_str()

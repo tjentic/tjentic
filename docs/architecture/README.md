@@ -19,7 +19,7 @@ flowchart TB
     Client[Claude Code or Codex,<br>unmodified]:::outside
     Forge[GitHub and Azure Boards]:::outside
 
-    You -->|1 tj sessions, recover, items,<br>review, register, watch| Tj
+    You -->|1 tj sessions, recover, item,<br>review, register, watch| Tj
     Tj -->|2 reads and writes| Store
     Tj -->|3 creates items, posts a review's<br>comment and status| Forge
     Tj -->|4 ensure and register connect over<br>a local socket, starting it if none answers| Runtime
@@ -33,7 +33,7 @@ flowchart TB
 
 | # | What moves |
 | --- | --- |
-| 1 | `tj` runs from a shell: `sessions` records a launch and leases its native session, `recover` finds saved conversations, `worktree` gives a worktree's identity, `items` creates an item, `register` records a wait on a linked pull request, `review` reviews a pull request, and `lanes`, `selection` and `report` print what TJ knows. |
+| 1 | `tj` runs from a shell: `sessions` records a launch and leases its native session, `recover` finds saved conversations, `worktree` gives a worktree's identity, `item` creates an item, `register` records a wait on a linked pull request, `review` reviews a pull request, and `lanes`, `selection` and `report` print what TJ knows. |
 | 2 | Every command uses one SQLite store, as [where state lives](#where-state-lives) says. |
 | 3 | GitHub issues are created through the developer's own `gh`, and Azure Boards work items through its REST API. `tj review` reads the pull request and posts its comment and `review` status through the same `gh`, files each finding outside the change that doesn't block as an item, as far as it can, and fetches its base and head with `git` over HTTPS. |
 | 4 | `ensure` and `register`, after it records a wait, connect to the runtime over its local socket and start it when none answers ([the runtime](#the-runtime)). When none can be reached they go on with a warning, but `tj watch`, which ensures the runtime first, fails, since it waits for notices only a runtime sends. |
@@ -82,7 +82,7 @@ The crate is `tj`, at the repository's root. Each library module and each `domai
 
 | Module | Owns |
 | --- | --- |
-| `cli`, in the binary | Each subcommand: `worktree`, `recover`, `sessions`, `items`, `lanes`, `selection`, `report`, `review`, and the workflow commands `init`, `ensure`, `reconcile`, `register` and `watch`, with the hidden `runtime` in `cli::runtime` |
+| `cli`, in the binary | Each subcommand: `worktree`, `recover`, `sessions`, `item`, `lanes`, `selection`, `report`, `review`, and the workflow commands `init`, `ensure`, `reconcile`, `register` and `watch`, with the hidden `runtime` in `cli::runtime` |
 | `hosts`, in the binary | Delivering a notice to each client: a JSON line for Claude's monitor, and `codex queue` for Codex once TJ checks the thread before a wake, which it doesn't yet, so a Codex notice waits |
 | `domain::session`, `owner`, `id`, `slug` | Native sessions, TJ launches, tracker links and worktree claims |
 | `domain::wait`, `forge`, `delivery` | Waits on a linked pull request, GitHub identities, which `tj` names in its text by their full URL, and the notices recorded for an exact session, with the text each is given |
@@ -114,7 +114,7 @@ The domain modules do no I/O. The adapters around them do, and the binary wires 
 
 - `tj lanes` and `tj selection` work on their own, but nothing on this branch calls them yet.
 - Only `tj review` calls `revisions` and `domain::standards`, to brief the reviewer.
-- TJ doesn't yet read the selected plugins' trees itself, so `tj review` takes a `--plugin` for each plugin of the tjentic marketplace the clone's sessions load, and `--marketplace` to find their dependencies, and refuses to review without them. Stage 4 reads them.
+- TJ doesn't yet read the selected plugins' trees itself, so `tj review` takes a `--plugin` for each plugin of the tjentic marketplace the clone's sessions load, the copy Claude installed at the pin in Claude's own copy of the marketplace, and doesn't compare its files with the publisher's.
 - Nothing records a report outside the tests and a store reset: step 3's driver and `report` tool will. `tj report` lists what is recorded.
 - Nothing sends a message outside the tests. The runtime delivers a session's pending messages when the session connects naming its conversation, and records each receipt. Review notices go through their own outbox, not `messages`.
 - The runtime's poll of pull-request waits blocks, on a thread of its own.

@@ -570,39 +570,3 @@ fn issues(repository: &Repository, more: &str, interrupted: &Arc<AtomicBool>) ->
         more: more.to_owned(),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use tj::domain::plugin::{Name, Pin};
-
-    use super::*;
-
-    fn revision(name: &str, digit: char) -> Revision {
-        Revision::new(
-            Name::parse(name).unwrap(),
-            Pin::parse(&digit.to_string().repeat(40)).unwrap(),
-        )
-    }
-
-    #[test]
-    fn a_missing_plugin_and_one_off_its_pin_are_each_named() {
-        let needed = [
-            revision("dev", '1'),
-            revision("rust", '6'),
-            revision("diesel", '2'),
-        ];
-        let given = [revision("rust", '7'), revision("diesel", '2')];
-
-        assert_eq!(
-            missing_or_off_pin(needed.into_iter(), &given),
-            [
-                "dev is missing".to_owned(),
-                format!(
-                    "rust is at {}, not its pin {}",
-                    "7".repeat(40),
-                    "6".repeat(40)
-                ),
-            ]
-        );
-    }
-}

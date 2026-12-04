@@ -99,11 +99,33 @@ impl Claude {
 /// The marketplace manifest, relative to its copy.
 const MANIFEST: &str = ".claude-plugin/marketplace.json";
 
-/// The repositories the tjentic marketplace may be registered from.
-const SOURCES: [&str; 2] = [
-    "https://github.com/tjentic/marketplace.git",
-    "https://github.com/tjentic/marketplace",
-];
+/// The repository the tjentic marketplace may be registered from, as GitHub names it.
+const REPOSITORY: &str = "tjentic/marketplace";
+
+/// Whether Claude's record of a marketplace's `source` names [`REPOSITORY`] on GitHub, by any
+/// of the addresses git takes for it: HTTPS or SSH, with or without `.git`. GitHub's names
+/// ignore case.
+fn from_repository(source: &serde_json::Value) -> bool {
+    let named = match source["source"].as_str() {
+        Some("git" | "url") => source["url"].as_str().and_then(|url| {
+            [
+                "https://github.com/",
+                "git@github.com:",
+                "ssh://git@github.com/",
+            ]
+            .iter()
+            .find_map(|prefix| url.strip_prefix(prefix))
+        }),
+        Some("github") => source["repo"].as_str(),
+        _ => None,
+    };
+    named.is_some_and(|name| {
+        let name = name.trim_end_matches('/');
+        name.strip_suffix(".git")
+            .unwrap_or(name)
+            .eq_ignore_ascii_case(REPOSITORY)
+    })
+}
 
 /// Claude's copy of the tjentic marketplace could not be found or trusted.
 #[derive(Debug, Error)]
@@ -183,17 +205,9 @@ pub fn marketplace(profile: &Path) -> Result<PathBuf, MarketplaceError> {
         .ok_or_else(|| MarketplaceError::Unregistered {
             profile: profile.to_path_buf(),
         })?;
-    let source = &found.source;
-    let trusted = match source["source"].as_str() {
-        Some("git" | "url") => source["url"]
-            .as_str()
-            .is_some_and(|url| SOURCES.contains(&url)),
-        Some("github") => source["repo"].as_str() == Some("tjentic/marketplace"),
-        _ => false,
-    };
-    if !trusted {
+    if !from_repository(&found.source) {
         return Err(MarketplaceError::Source {
-            source_text: source.to_string(),
+            source_text: found.source.to_string(),
         });
     }
     let manifest = found.install_location.join(MANIFEST);
@@ -219,4 +233,39 @@ pub fn marketplace(profile: &Path) -> Result<PathBuf, MarketplaceError> {
         }
     }
     Ok(found.install_location)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn the_marketplace_is_trusted_by_any_address_of_its_repository_and_no_other() {
+        for url in [
+            "https://github.com/tjentic/marketplace.git",
+            "https://github.com/tjentic/marketplace",
+            "https://github.com/TJentic/Marketplace/",
+            "git@github.com:tjentic/marketplace.git",
+            "ssh://git@github.com/tjentic/marketplace.git",
+        ] {
+            assert!(
+                from_repository(&json!({"source": "git", "url": url})),
+                "{url}"
+            );
+        }
+        assert!(from_repository(
+            &json!({"source": "github", "repo": "tjentic/marketplace"})
+        ));
+        for source in [
+            json!({"source": "git", "url": "https://github.com/someone/marketplace.git"}),
+            json!({"source": "git", "url": "https://example.com/tjentic/marketplace.git"}),
+            json!({"source": "git", "url": "https://github.com/tjentic/marketplace-fork"}),
+            json!({"source": "github", "repo": "tjentic/marketplace/extra"}),
+            json!({"source": "directory", "path": "/tmp/marketplace"}),
+        ] {
+            assert!(!from_repository(&source), "{source}");
+        }
+    }
 }

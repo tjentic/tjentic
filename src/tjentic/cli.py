@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import NoReturn
 from uuid import UUID
 
-from tjentic import folders, standards
+from tjentic import folders, review, standards
 from tjentic.errors import TjenticError
 from tjentic.git_environment import forget_git_location
 from tjentic.hosts.host import Host
@@ -20,7 +20,7 @@ from tjentic.hosts.terminal import NATIVE
 from tjentic.listener import listener_path
 from tjentic.references import is_reference
 from tjentic.sessions.lease import profiles
-from tjentic.tab_title import checked_title
+from tjentic.title import Title
 from tjentic.update import Installation, require_current
 from tjentic.update.check import refusal
 from tjentic.update.installation import InstallationError
@@ -145,7 +145,7 @@ def _installed(
 
 
 def _checks_first(args: argparse.Namespace) -> bool:
-    """Whether the command starts a session or writes plugin settings."""
+    """Whether the command starts a session, writes plugin settings or runs a review."""
     match args.command:
         case "claude" | "codex":
             return True
@@ -159,6 +159,8 @@ def _checks_first(args: argparse.Namespace) -> bool:
             return bool(args.operation != "status")
         case "plugins":
             return bool(args.plugins_action == "update" and not args.dry_run)
+        case "review":
+            return True
         case _:
             return False
 
@@ -177,6 +179,7 @@ def main(
     )
     commands = parser.add_subparsers(dest="command", required=True)
     standards.add_command(commands)
+    review.add_command(commands)
     recovery = commands.add_parser(
         "recover",
         help="find a saved Claude or Codex conversation or resume its exact session",
@@ -231,12 +234,6 @@ def main(
     )
     transfer.add_argument(
         "--reason", help="why the delegation has that lane. Required with --lane"
-    )
-    transfer.add_argument(
-        "--successor",
-        action="store_true",
-        help="hand over an item this session owns because its context is spent; "
-        "this session stops working on it",
     )
     transfer.add_argument(
         "--host",
@@ -314,17 +311,15 @@ def main(
             transfer.error("supply --next ACTION with the item")
         if args.item is not None and LaneChoice.stated(args.lane, args.reason) is None:
             transfer.error(MISSING_LANE)
-        if args.item is not None:
+        if args.title is not None:
+            if args.item is None:
+                transfer.error("--title goes with a task")
             if is_reference(args.item):
-                if args.title is not None:
-                    transfer.error("a tracked item's tab is named from its tracker")
-            else:
-                try:
-                    args.title = checked_title(args.title or "")
-                except TjenticError as error:
-                    transfer.error(str(error))
-        elif args.title is not None:
-            transfer.error("--title goes with a task")
+                transfer.error("a tracked item's tab is named from its tracker")
+            try:
+                Title(args.title)
+            except TjenticError as error:
+                transfer.error(str(error))
         if (args.retry or args.cancel or args.accept) and (
             args.to
             or args.next
@@ -333,7 +328,6 @@ def main(
             or args.title
             or args.lane
             or args.reason
-            or args.successor
         ):
             transfer.error("retry or cancel takes the saved transfer ID alone")
     if args.command == "recover":
@@ -363,6 +357,11 @@ def main(
         if args.command == "plugins":
             standards.run(args, Path.cwd(), os.environ)
             return 0
+        if args.command == "review":
+            workflow_state.mkdir(mode=0o700, parents=True, exist_ok=True)
+            return review.run(
+                args, Path.cwd(), os.environ, state=workflow_state, config=config
+            )
         if args.command in {"codex", "claude", "watch"}:
             owner = None
             if args.command == "watch":
@@ -486,6 +485,7 @@ def main(
         return recover(args, codex_command, workflow_state, os.environ)
     except (OSError, TjenticError) as error:
         print(f"tj: {_display(str(error))}", file=sys.stderr)
-        return 1
+        # `tj review` keeps 1 for a finding that blocks the merge.
+        return 2 if args.command == "review" else 1
     except KeyboardInterrupt:
-        return 130
+        return 2 if args.command == "review" else 130

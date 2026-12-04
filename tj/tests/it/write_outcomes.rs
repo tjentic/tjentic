@@ -5,7 +5,7 @@ use tj_listener::{
     domain::{
         item::{
             Created, Destination, Draft, Progress, Title,
-            ports::{CheckError, FindError, LinkError, SendError, Tracker},
+            ports::{CheckError, FindError, LinkError, MarkedError, SendError, Tracker},
             service::{self, CreateError, Resolution, Source, Unresolved},
         },
         tracker::{Reference, Selection},
@@ -55,6 +55,10 @@ impl Tracker for LostReply {
 
     fn find(&self, _: &Draft, _: DateTime<Utc>) -> Result<Vec<Created>, FindError> {
         Ok(self.candidates.clone())
+    }
+
+    fn open_marked(&self, _: &str) -> Result<Vec<Created>, MarkedError> {
+        Ok(Vec::new())
     }
 
     fn link_parent(&self, _: &Reference, _: &Reference) -> Result<(), LinkError> {

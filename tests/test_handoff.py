@@ -26,7 +26,13 @@ from tjentic.workflows.delivery import deliver
 from tjentic.workflows.handoff import dispatch, handoff, offer, transfer
 from tjentic.workflows.lanes import Lane, LaneChoice
 from tjentic.workflows.recipient import run as run_recipient
-from tjentic.workflows.store import database, find_item, item
+from tjentic.workflows.runner import bind_worktree
+from tjentic.workflows.store import (
+    database,
+    find_item,
+    item,
+    item_title,
+)
 
 SENDER = "019a0000-0000-7000-8000-000000000001"
 RECEIVER = UUID("019a0000-0000-7000-8000-000000000002")
@@ -74,7 +80,6 @@ def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
         to=None,
         lane=Lane.L3,
         reason="Inspect parser.",
-        successor=False,
         title="Parser review",
     )
 
@@ -323,6 +328,12 @@ def test_retry_reconciles_the_receiver_reply_and_only_moves_one_item(
         assert final["state"] == ("accepted" if accept else "declined")
         assert bool(final["action_delivery"]) is accept
         assert item(db, "X")["thread"] == (str(RECEIVER) if accept else SENDER)
+        if accept:
+            assignment = db.execute(
+                "SELECT prompt FROM deliveries WHERE id=?", (final["action_delivery"],)
+            ).fetchone()["prompt"]
+            # A new task needs a title, so the command a recipient copies names one.
+            assert "tj handoff 'TASK' --title 'TAB NAME' --lane LANE" in assignment
         assert item(db, "Y")["thread"] == SENDER
         if accept:
             assert offer(db, item(db, "X"), args, SENDER)["id"] == identity
@@ -374,8 +385,7 @@ def test_retry_after_a_failed_first_launch_uses_the_lane_recorded_with_the_offer
         to=None,
         lane=Lane.L4,
         reason="Agreed design.",
-        successor=False,
-        title=None,
+        title="Parser change",
     )
 
     async def run(args: argparse.Namespace) -> int:
@@ -469,3 +479,156 @@ def test_a_delivery_that_is_gone_is_a_tj_error(tmp_path: Path) -> None:
         pytest.raises(TjenticError, match="No delivery"),
     ):
         asyncio.run(deliver(db, ["codex"], "gone", environment={}))
+
+
+def _arguments(name: str, title: str | None) -> argparse.Namespace:
+    return argparse.Namespace(
+        item=name,
+        next="Do the work",
+        accept=None,
+        retry=None,
+        cancel=None,
+        to=None,
+        lane=Lane.L3,
+        reason="Specific scope.",
+        title=title,
+    )
+
+
+@pytest.fixture
+def codex_handoff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, Path, MagicMock]:
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    monkeypatch.chdir(repo)
+    config = tmp_path / "lanes.toml"
+    config.write_text(
+        "".join(f'[codex.L{i}]\neffort="low"\n' for i in range(1, 7)), encoding="utf-8"
+    )
+    host = AsyncMock(spec=Codex)
+    session = Session(RECEIVER, repo, "", datetime(2026, 1, 1, tzinfo=UTC))
+    host.create.return_value = OpenedSession(
+        session, ModelSettings("gpt-6.2-sol", "low")
+    )
+    host.find.return_value = session
+    host.transcript.return_value = tmp_path / "codex.jsonl"
+    host.terminal_launch.return_value = TerminalLaunch(
+        ("resume", str(RECEIVER)), ModelSettings("gpt-6.2-sol", "low")
+    )
+    connection = MagicMock()
+    connection.return_value.__aenter__.return_value = host
+    monkeypatch.setattr("tjentic.workflows.handoff.connect", connection)
+    monkeypatch.setattr("tjentic.sessions.codex.connect", connection)
+    return repo, config, MagicMock(spec=Kitty)
+
+
+def _run(
+    args: argparse.Namespace, state: Path, config: Path, terminal: MagicMock
+) -> int:
+    return asyncio.run(
+        handoff(
+            args,
+            ["codex"],
+            state,
+            None,
+            config,
+            terminal,
+            None,
+            Host.CODEX,
+            environment={},
+        )
+    )
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_an_existing_named_item_is_handed_on_without_a_title(
+    tmp_path: Path, codex_handoff: tuple[Path, Path, MagicMock]
+) -> None:
+    repo, config, terminal = codex_handoff
+    state = tmp_path / "state"
+    with database(state) as db:
+        bind_worktree(db, "parser-work", repo, thread="", host=Host.CODEX)
+
+    assert (
+        _run(
+            _arguments("parser-work", None),
+            state,
+            config,
+            terminal,
+        )
+        == 0
+    )
+
+    assert terminal.open_tab.call_args.args[1] == "parser-work"
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_new_task_without_a_title_is_refused_and_leaves_nothing(
+    tmp_path: Path, codex_handoff: tuple[Path, Path, MagicMock]
+) -> None:
+    _, config, terminal = codex_handoff
+    state = tmp_path / "state"
+
+    with pytest.raises(TjenticError, match="--title"):
+        _run(_arguments("Review the parser", None), state, config, terminal)
+
+    with database(state) as db:
+        assert db.execute("SELECT * FROM item_titles").fetchall() == []
+        assert db.execute("SELECT * FROM transfers").fetchall() == []
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_repeat_handoff_of_a_task_reuses_its_stored_title(
+    tmp_path: Path,
+    codex_handoff: tuple[Path, Path, MagicMock],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    repo, config, terminal = codex_handoff
+    state = tmp_path / "state"
+    task = "Review the parser"
+
+    assert _run(_arguments(task, "Parser review"), state, config, terminal) == 0
+    assert "--title is ignored" not in capsys.readouterr().err
+    assert _run(_arguments(task, None), state, config, terminal) == 0
+    capsys.readouterr()
+    assert _run(_arguments(task, "Other"), state, config, terminal) == 0
+    assert "--title is ignored" in capsys.readouterr().err
+
+    assert terminal.open_tab.call_args.args[1] == "Parser review"
+    with database(state) as db:
+        stored = find_item(db, repo.resolve(), task)
+        assert stored is not None
+        assert item_title(db, stored["id"]) == "Parser review"
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_retry_of_a_new_task_whose_offer_failed_uses_the_stored_title(
+    tmp_path: Path, codex_handoff: tuple[Path, Path, MagicMock]
+) -> None:
+    _, config, terminal = codex_handoff
+    state = tmp_path / "state"
+    task = "Review the parser"
+    terminal.open_tab.side_effect = TjenticError("Kitty launch failed.")
+
+    with pytest.raises(TjenticError, match="Kitty launch failed"):
+        _run(_arguments(task, "Parser review"), state, config, terminal)
+    terminal.open_tab.side_effect = None
+    assert _run(_arguments(task, None), state, config, terminal) == 0
+
+    assert terminal.open_tab.call_args.args[1] == "Parser review"
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_title_given_for_an_existing_untitled_item_is_stored(
+    tmp_path: Path, codex_handoff: tuple[Path, Path, MagicMock]
+) -> None:
+    repo, config, terminal = codex_handoff
+    state = tmp_path / "state"
+    task = "Review the parser"
+    with database(state) as db:
+        bind_worktree(db, task, repo, thread="", host=Host.CODEX)
+
+    assert _run(_arguments(task, "Parser review"), state, config, terminal) == 0
+
+    assert terminal.open_tab.call_args.args[1] == "Parser review"

@@ -598,7 +598,8 @@ def check_startup(
     directory: Path,
     plugins: Sequence[str],
     environment: Mapping[str, str],
-) -> None:
+) -> dict[str, Installation]:
+    """Check each plugin's install against its pin, and return the installs."""
     rows = _claude_rows(directory, environment)
     repository = _Repository.of(directory, environment)
     profile = HOST.profile(environment)
@@ -655,3 +656,4 @@ def check_startup(
                 tree=catalog.trees.get(identity) or catalog.trees.get(other),
                 native_metadata=_lease,
             )
+    return {identity: install for identity, (install, _) in installations.items()}

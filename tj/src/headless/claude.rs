@@ -1,0 +1,193 @@
+use serde::Deserialize;
+use thiserror::Error;
+
+use super::{Pass, Returned, Schema, unreadable};
+use crate::domain::{
+    client::{Client, Effort},
+    lane::Lane,
+    review::{
+        Candidate, Findings, Reviewer,
+        ports::{DIFF, PassError, Passes, WHOLE_DIFF},
+    },
+    standards::Conventions,
+};
+
+const PROGRAM: &str = "claude";
+/// Settings and tools for both passes.
+///
+/// No settings load: not the developer's, so their plugins stay out, and not the checkout's,
+/// since a pull request controls them and they can allow tools or start MCP servers. No MCP
+/// server starts, not even the developer's own. Hooks and auto-memory are off, so no memory
+/// folder under the developer's profile is named, and no transcript is kept.
+const ISOLATION: [&str; 10] = [
+    "--output-format",
+    "json",
+    "--no-session-persistence",
+    "--strict-mcp-config",
+    "--setting-sources",
+    "",
+    "--settings",
+    r#"{"disableAllHooks":true,"autoMemoryEnabled":false}"#,
+    "--permission-mode",
+    "dontAsk",
+];
+/// The only tools Claude has: it reads, greps and globs inside the checkout, which holds only
+/// the pull request's commits, and is refused outside it, a symlink's target included (tested
+/// 2 Dec 2026). A list of what it may use, not of what it may not, so no shell, web tool or
+/// tool a later Claude adds can reach past the checkout.
+const TOOLS: &str = "Read,Grep,Glob";
+/// The efforts `/code-review` takes as its level and `--effort` accepts. `ultra` is a review
+/// in the cloud, which a pass confined to the checkout can't run.
+const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+/// The variables by which a developer or a parent session can change the model, its effort or
+/// its thinking under `--model` and `--effort`. A pass runs without them, so it runs at the
+/// lane's setting and the comment names what ran.
+const OVERRIDES: [&str; 8] = [
+    "ANTHROPIC_MODEL",
+    "ANTHROPIC_SMALL_FAST_MODEL",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "CLAUDE_CODE_SUBAGENT_MODEL",
+    "CLAUDE_CODE_EFFORT_LEVEL",
+    "MAX_THINKING_TOKENS",
+];
+
+/// An effort Claude's built-in review doesn't take.
+#[derive(Debug, Error)]
+#[error(
+    "Claude's review takes no effort {:?}: set lane {lane}'s Claude effort to low, medium, \
+     high, xhigh or max",
+    effort.as_str()
+)]
+pub struct UnsupportedEffort {
+    lane: Lane,
+    effort: Effort,
+}
+
+/// Claude Code reviewing with one model at one effort.
+#[derive(Debug, Clone)]
+pub struct Claude {
+    pass: Pass,
+    reviewer: Reviewer,
+}
+
+impl Claude {
+    /// Claude running `model`, as Claude names it, at `effort`, the setting of `lane`.
+    ///
+    /// # Errors
+    ///
+    /// [`UnsupportedEffort`] when `/code-review` doesn't take `effort`.
+    pub fn new(
+        pass: Pass,
+        model: String,
+        effort: Effort,
+        lane: Lane,
+    ) -> Result<Self, UnsupportedEffort> {
+        if !EFFORTS.contains(&effort.as_str()) {
+            return Err(UnsupportedEffort { lane, effort });
+        }
+        Ok(Self {
+            pass,
+            reviewer: Reviewer::new(Client::Claude, lane, model, effort),
+        })
+    }
+
+    /// Run `prompt`, the arguments after `-p`, reading `input` from standard input, and return
+    /// the JSON it printed once it reports success.
+    fn ask(&self, prompt: &[&str], input: Option<&str>) -> Result<String, PassError> {
+        let mut command = self.pass.command(PROGRAM);
+        command
+            .arg("-p")
+            .args(prompt)
+            .args(["--model", self.reviewer.model()])
+            .args(["--effort", self.reviewer.effort().as_str()])
+            .args(["--tools", TOOLS])
+            .args(ISOLATION);
+        for variable in OVERRIDES {
+            command.env_remove(variable);
+        }
+        let output = self.pass.run(command, input).map_err(Outcome::explain)?;
+        let result: Outcome = serde_json::from_str(&output).map_err(unreadable("result"))?;
+        if result.subtype != "success" || result.is_error {
+            return Err(PassError::Failed {
+                program: PROGRAM.to_owned(),
+                status: result.subtype,
+                said: result.result.unwrap_or_default(),
+            });
+        }
+        Ok(output)
+    }
+}
+
+impl Passes for Claude {
+    fn reviewer(&self) -> &Reviewer {
+        &self.reviewer
+    }
+
+    fn native(&self, candidate: &Candidate) -> Result<String, PassError> {
+        let prompt = format!(
+            "/code-review {} {}\n\nYou have no shell. The change's diff is in {DIFF}; read it \
+             with the Read tool. {WHOLE_DIFF}",
+            self.reviewer.effort().as_str(),
+            candidate.range()
+        );
+        let output = self.ask(&[&prompt], None)?;
+        let result: Outcome = serde_json::from_str(&output).map_err(unreadable("review"))?;
+        result
+            .result
+            .filter(|text| !text.trim().is_empty())
+            .ok_or_else(|| unreadable("review")("the built-in review returned nothing"))
+    }
+
+    fn judge(&self, brief: &str, conventions: &Conventions) -> Result<Findings, PassError> {
+        let schema = Schema::new(conventions);
+        let output = self.ask(&["--json-schema", &schema.to_string()], Some(brief))?;
+        let structured: Structured =
+            serde_json::from_str(&output).map_err(unreadable("findings"))?;
+        let findings =
+            Findings::try_from(structured.structured_output).map_err(unreadable("findings"))?;
+        schema.check(&findings).map_err(unreadable("findings"))?;
+        Ok(findings)
+    }
+}
+
+/// How a pass ended, as `--output-format json` prints it.
+#[derive(Deserialize)]
+struct Outcome {
+    subtype: String,
+    is_error: bool,
+    result: Option<String>,
+}
+
+impl Outcome {
+    /// A failure whose last line is Claude's JSON result, saying the result's text instead.
+    fn explain(error: PassError) -> PassError {
+        let PassError::Failed {
+            program,
+            status,
+            said,
+        } = error
+        else {
+            return error;
+        };
+        let said = match serde_json::from_str::<Self>(&said) {
+            Ok(outcome) => outcome
+                .result
+                .filter(|text| !text.trim().is_empty())
+                .unwrap_or(outcome.subtype),
+            Err(_) => said,
+        };
+        PassError::Failed {
+            program,
+            status,
+            said,
+        }
+    }
+}
+
+/// A second pass's findings, as `--json-schema` adds them to the result.
+#[derive(Deserialize)]
+struct Structured {
+    structured_output: Returned,
+}

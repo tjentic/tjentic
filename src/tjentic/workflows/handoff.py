@@ -13,10 +13,12 @@ from tjentic.errors import TjenticError
 from tjentic.hosts.host import Host
 from tjentic.hosts.terminal import NATIVE
 from tjentic.listener import listener_path
+from tjentic.references import is_reference
 from tjentic.sessions import claude
 from tjentic.sessions.codex import connect
-from tjentic.tab_title import tab_title
+from tjentic.tabs import title_for_item
 from tjentic.terminal import Kitty
+from tjentic.title import Title
 from tjentic.watch.native import Watch
 from tjentic.workflows.assignment import launch_assignment
 from tjentic.workflows.checks import verify_tree, worktree
@@ -30,7 +32,7 @@ from tjentic.workflows.lanes import (
     select,
 )
 from tjentic.workflows.ownership import (
-    OWN_ITEM_SUCCESSOR,
+    OWN_ITEM,
     owned_items_named,
     require_session_id,
 )
@@ -41,16 +43,15 @@ from tjentic.workflows.store import (
     database,
     find_item,
     item,
+    item_title,
     latest_check,
+    save_item_title,
 )
 
 SHELL_MOVE = (
-    "Session {thread} owns {name}. Run this handoff from that session, or pass "
-    "--successor to take {name} from it."
-)
-SUCCESSOR = (
-    "When the recipient accepts {name}, this session no longer owns it: stop working "
-    "on it, and tell the user this tab has finished with it."
+    "Session {thread} owns {name}, so its work stays in that session's tab: TJ "
+    "never moves an item to another tab. Resume that session with "
+    "tj recover --resume {thread}."
 )
 
 
@@ -61,11 +62,11 @@ def refuse_owned_work(
     root: Path,
     existing: sqlite3.Row | None,
 ) -> None:
-    """Refuse a handoff of work its session still owns, or a shell's move of it.
+    """Refuse a handoff of work a session owns: an item stays in its owner's tab.
 
-    A session may hand off only the exact item it owns, as a successor, or rerun its
-    own unanswered offer. A shell may move an item a session owns only as a successor,
-    and only its item argument counts, so it may mention an owned item in a task's text.
+    A session may only rerun its own unanswered offer of the exact item. A shell may
+    never move an item a session owns, and only its item argument counts, so it may
+    mention an owned item in a task's text.
     """
     texts = [args.item] if caller is None else [args.item, args.next]
     for owned in owned_items_named(
@@ -77,12 +78,11 @@ def refuse_owned_work(
     ):
         exact = existing is not None and existing["id"] == owned["id"]
         if caller is None:
-            if not (exact and args.successor):
-                raise TjenticError(
-                    SHELL_MOVE.format(thread=owned["thread"], name=owned["name"])
-                )
-        elif not (exact and (args.successor or offered_by(db, owned, caller))):
-            raise TjenticError(OWN_ITEM_SUCCESSOR.format(name=owned["name"]))
+            raise TjenticError(
+                SHELL_MOVE.format(thread=owned["thread"], name=owned["name"])
+            )
+        if not (exact and offered_by(db, owned, caller)):
+            raise TjenticError(OWN_ITEM.format(name=owned["name"]))
 
 
 def transfer(db: sqlite3.Connection, identity: str) -> sqlite3.Row:
@@ -95,9 +95,14 @@ def transfer(db: sqlite3.Connection, identity: str) -> sqlite3.Row:
 
 
 def offered_by(db: sqlite3.Connection, row: sqlite3.Row, caller: str) -> bool:
-    """Whether `caller` has an unanswered offer of the item, which a rerun repeats."""
+    """Whether `caller` has an unanswered offer of a new task, which a rerun repeats.
+
+    Only a new task's item qualifies: an older build's offer of an item the caller
+    already owned would move that item to another tab.
+    """
     last: sqlite3.Row | None = db.execute(
-        "SELECT sender,state FROM transfers WHERE item=? ORDER BY rowid DESC LIMIT 1",
+        "SELECT sender,state FROM transfers WHERE item=? "
+        "AND item IN (SELECT item FROM offer_items) ORDER BY rowid DESC LIMIT 1",
         (row["id"],),
     ).fetchone()
     return last is not None and last["state"] == "offered" and last["sender"] == caller
@@ -253,11 +258,10 @@ def record_decision(
                 f"TJ assignment {action}\nTransfer {identity} accepted. "
                 f"You own only item {owner['name']} in {owner['worktree']}.\n"
                 f"Carry out this next action: {request['next_action']}\n"
-                "Report the result here. This item's work stays in this session, "
-                "with subagents for parts that need a fresh context. Hand off only "
-                "separate work, when requested, with tj handoff 'TASK' --lane LANE "
-                "--reason 'WHY', where LANE is the lane the agent:lanes skill "
-                "chose, L1 to L6. TJ sets the model and effort."
+                "Report the result here. tj handoff 'TASK' --title 'TAB NAME' --lane "
+                "LANE --reason 'WHY' opens a task in a tab of its own, where LANE is "
+                "the lane the agent:lanes skill chose, L1 to L6. TJ sets the model "
+                "and effort."
             )
             db.execute(
                 "INSERT INTO deliveries(id,thread,directory,prompt) VALUES(?,?,?,?)",
@@ -292,11 +296,8 @@ async def open_recipient(
     root = verify_tree(db, row)
     lane = select(db, identity, choice, root, request["next_action"], config, host=host)
     name = row["name"]
-    stored = db.execute(
-        "SELECT title FROM item_titles WHERE item=?", (row["id"],)
-    ).fetchone()
     title = await asyncio.to_thread(
-        tab_title, root, name, stored["title"] if stored else None
+        title_for_item, root, name, item_title(db, row["id"])
     )
     assignment = (
         f"TJ handoff {identity}\nItem: {name}\nWorktree: {root}\n\n"
@@ -510,7 +511,11 @@ async def handoff(
             else:
                 existing = find_item(db, root, name)
                 refuse_owned_work(db, args, caller, root, existing)
+                title = None
+                is_new = existing is None
                 if existing is None:
+                    if not is_reference(name):
+                        title = Title(args.title or "")
                     # Cancelling this offer leaves the item nobody's work.
                     if caller and host is Host.CODEX:
                         existing = await bind(
@@ -520,6 +525,7 @@ async def handoff(
                             [],
                             command or host.command(),
                             environment=environment,
+                            title=title,
                         )
                     else:
                         directory = Path.cwd().resolve()
@@ -536,6 +542,7 @@ async def handoff(
                             directory,
                             thread=caller or "",
                             host=host,
+                            title=title,
                         )
                     with db:
                         db.execute(
@@ -544,23 +551,30 @@ async def handoff(
                         )
                 elif host != existing["host"]:
                     raise TjenticError("This item belongs to a different provider.")
-                if args.title:
-                    with db:
-                        db.execute(
-                            "INSERT OR REPLACE INTO item_titles VALUES(?,?)",
-                            (existing["id"], args.title),
+                if not is_new and args.title is not None:
+                    given = Title(args.title)
+                    stored_title = item_title(db, existing["id"])
+                    if stored_title is None:
+                        with db:
+                            save_item_title(db, existing["id"], given)
+                    elif stored_title != given.text:
+                        print(
+                            f"{name} already has the tab title {stored_title!r}, so "
+                            "--title is ignored.",
+                            file=sys.stderr,
+                            flush=True,
                         )
+
+                def decide(key: str) -> None:
+                    record_offer(db, key, choice, root, args.next, config, host=host)
+
                 request = offer(
                     db,
                     existing,
                     args,
                     caller,
-                    decide=lambda key: record_offer(
-                        db, key, choice, root, args.next, config, host=host
-                    ),
+                    decide=decide,
                 )
-                if args.successor and caller:
-                    print(SUCCESSOR.format(name=name), file=sys.stderr, flush=True)
             identity = request["id"]
             if args.cancel:
                 sent = db.execute(

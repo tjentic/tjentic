@@ -17,7 +17,7 @@ pub(crate) struct Monitor;
 struct Event<'a> {
     id: u64,
     item: &'a str,
-    pr: &'a str,
+    pr: String,
     revision: &'a str,
     reason: &'a str,
     profile: &'a Path,
@@ -45,7 +45,7 @@ impl Transport for Monitor {
         let event = Event {
             id: notice.id().get(),
             item: notice.item().as_str(),
-            pr: notice.pr().as_str(),
+            pr: notice.pr().to_string(),
             revision: notice.revision().as_str(),
             reason: notice.reason(),
             profile: notice.owner().profile(),

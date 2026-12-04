@@ -13,6 +13,7 @@ from tjentic.hosts.codex import plugins as codex
 from tjentic.hosts.host import Host
 from tjentic.locking import exclusive
 from tjentic.plugins.catalog import Catalog, ReadFile, Settings, read_file
+from tjentic.plugins.startup import Installation
 from tjentic.plugins.worktree import session_selection
 
 
@@ -46,7 +47,7 @@ class _Adapter(Protocol):
         directory: Path,
         plugins: Sequence[str],
         environment: Mapping[str, str],
-    ) -> None: ...
+    ) -> Mapping[str, Installation]: ...
 
     HOST: Host
 
@@ -76,6 +77,16 @@ def add_command(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -
 
 def verify(host: Host, directory: Path, environment: Mapping[str, str]) -> None:
     """Guard managed launches while leaving projects without a selection alone."""
+    verified(host, directory, environment)
+
+
+def verified(
+    host: Host, directory: Path, environment: Mapping[str, str]
+) -> Mapping[str, Installation]:
+    """The install of each plugin a session in `directory` loads, checked as at launch.
+
+    A project without a selection has none.
+    """
     adapter = _ADAPTERS[host]
     selection = session_selection(directory, adapter.settings, environment)
     selection.require_native()
@@ -84,9 +95,10 @@ def verify(host: Host, directory: Path, environment: Mapping[str, str]) -> None:
         catalog = adapter.resolve(
             catalog, directory.resolve(), environment, refresh=False
         )
-        adapter.check_startup(
+        return adapter.check_startup(
             catalog, directory.resolve(), selection.plugins, environment
         )
+    return {}
 
 
 def run(

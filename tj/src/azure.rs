@@ -7,7 +7,7 @@ use std::{
     fmt, io,
     process::{Command, Stdio},
     sync::{Mutex, PoisonError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -29,7 +29,10 @@ use crate::{
     domain::{
         item::{
             Created, Destination, Draft, FieldName,
-            ports::{CheckError, FindError, LinkError, NotCreated, SendError, Tracker},
+            ports::{
+                Cause, CheckError, FindError, LinkError, MarkedError, NotCreated, SendError,
+                Tracker,
+            },
         },
         tracker::{self, Collection, CollectionError, Provider, Reference, Selection},
     },
@@ -50,6 +53,10 @@ const JSON: &str = "application/json";
 const BATCH: usize = 200;
 /// Longest the Azure CLI may take to issue a token.
 const TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
+/// Longest TJ reuses a token the Azure CLI issued. The CLI renews a token with five minutes or
+/// less left, so one it issued lasts at least this long, however long TJ waits between requests,
+/// such as a review's passes between its check and its filing.
+const TOKEN_REUSE: Duration = Duration::from_mins(4);
 
 /// A field the destination requires, with the values it accepts.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -242,7 +249,8 @@ pub struct Boards {
     area_path: Option<String>,
     fields: Vec<Field>,
     credential: Credential,
-    token: Mutex<Option<Token>>,
+    /// The Azure CLI's token, and when TJ asked for it.
+    token: Mutex<Option<(Token, Instant)>>,
     agent: Agent,
 }
 
@@ -305,6 +313,47 @@ impl Boards {
             self.destination.tracker().scope().as_str(),
             &id.to_string(),
         )
+    }
+
+    /// The states of the work item type in which a work item is finished: those in the
+    /// `Completed` or `Removed` category, whatever a custom process names them.
+    fn closed_states(&self) -> Result<Vec<String>, Cause> {
+        let url = self.endpoint(
+            true,
+            &[
+                "_apis",
+                "wit",
+                "workitemtypes",
+                &self.work_item_type,
+                "states",
+            ],
+            API_VERSION,
+        );
+        let reply = self.get(&url)?;
+        if !reply.succeeded() {
+            return Err(reply.rejection().into());
+        }
+        Ok(reply
+            .json::<States>()?
+            .value
+            .into_iter()
+            .filter(|state| matches!(state.category.as_str(), "Completed" | "Removed"))
+            .map(|state| state.name)
+            .collect())
+    }
+
+    /// The ids of the work items `wiql` selects, posted to `url`.
+    fn query(&self, url: &Url, wiql: &Wiql) -> Result<Vec<u64>, Cause> {
+        let reply = self.call(Method::POST, url, Some((JSON, wiql)))?;
+        if !reply.succeeded() {
+            return Err(reply.rejection().into());
+        }
+        Ok(reply
+            .json::<WorkItemQueryResult>()?
+            .work_items
+            .into_iter()
+            .map(|entry| entry.id)
+            .collect())
     }
 
     /// `{base}[/{project}]/{tail}?{query}`, with each segment percent-encoded.
@@ -391,16 +440,14 @@ impl Boards {
             Credential::Pat(pat) => Ok(format!("Basic {}", STANDARD.encode(format!(":{pat}")))),
             Credential::AzureCli => {
                 let mut cached = self.token.lock().unwrap_or_else(PoisonError::into_inner);
-                if cached.is_none() {
-                    *cached = Some(Token::issue()?);
+                let fresh = cached
+                    .as_ref()
+                    .is_some_and(|(_, asked)| Token::reusable(asked.elapsed()));
+                if !fresh {
+                    *cached = Some((Token::issue()?, Instant::now()));
                 }
-                Ok(format!(
-                    "Bearer {}",
-                    cached
-                        .as_ref()
-                        .expect("the token was cached above")
-                        .as_str()
-                ))
+                let (token, _) = cached.as_ref().expect("the token was cached above");
+                Ok(format!("Bearer {}", token.as_str()))
             }
         }
     }
@@ -597,19 +644,7 @@ impl Tracker for Boards {
             &format!("{API_VERSION}&timePrecision=true"),
         );
         let wiql = Wiql::created(&self.work_item_type, draft, since);
-        let reply = self
-            .call(Method::POST, &url, Some((JSON, &wiql)))
-            .map_err(|error| failed(error.into()))?;
-        if !reply.succeeded() {
-            return Err(failed(reply.rejection().into()));
-        }
-        let ids: Vec<u64> = reply
-            .json::<WorkItemQueryResult>()
-            .map_err(|error| failed(error.into()))?
-            .work_items
-            .into_iter()
-            .map(|entry| entry.id)
-            .collect();
+        let ids = self.query(&url, &wiql).map_err(failed)?;
         let mut found = Vec::new();
         for chunk in ids.chunks(BATCH) {
             let list: Vec<String> = chunk.iter().map(ToString::to_string).collect();
@@ -641,6 +676,21 @@ impl Tracker for Boards {
             }
         }
         Ok(found)
+    }
+
+    fn open_marked(&self, marker: &str) -> Result<Vec<Created>, MarkedError> {
+        let failed = |source| MarkedError {
+            tracker: TRACKER,
+            source,
+        };
+        let closed = self.closed_states().map_err(failed)?;
+        let url = self.endpoint(true, &["_apis", "wit", "wiql"], API_VERSION);
+        let ids = self
+            .query(&url, &Wiql::marked(&self.work_item_type, marker, &closed))
+            .map_err(failed)?;
+        ids.iter()
+            .map(|&id| self.item(id, None).map_err(|error| failed(error.into())))
+            .collect()
     }
 
     fn link_parent(&self, item: &Reference, parent: &Reference) -> Result<(), LinkError> {
@@ -741,6 +791,11 @@ impl fmt::Debug for Token {
 }
 
 impl Token {
+    /// Whether a token TJ asked for `age` ago may be sent again.
+    fn reusable(age: Duration) -> bool {
+        age < TOKEN_REUSE
+    }
+
     /// Ask the Azure CLI for a token. It is read from the CLI's output, never passed on a command
     /// line, and the CLI is stopped after [`TOKEN_TIMEOUT`].
     fn issue() -> Result<Self, CliError> {
@@ -981,6 +1036,27 @@ struct Wiql {
 }
 
 impl Wiql {
+    /// The work items of `work_item_type` the signed-in user created whose description holds
+    /// `marker`, in none of the `closed` states.
+    fn marked(work_item_type: &str, marker: &str, closed: &[String]) -> Self {
+        let literal = |text: &str| format!("'{}'", text.replace('\'', "''"));
+        let open = if closed.is_empty() {
+            String::new()
+        } else {
+            let names: Vec<String> = closed.iter().map(|name| literal(name)).collect();
+            format!(" AND [System.State] NOT IN ({})", names.join(", "))
+        };
+        Self {
+            query: format!(
+                "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project \
+                 AND [System.WorkItemType] = {} AND [System.Description] CONTAINS WORDS {}{open} \
+                 AND [System.CreatedBy] = @Me",
+                literal(work_item_type),
+                literal(marker)
+            ),
+        }
+    }
+
     /// The work items of `work_item_type` titled as `draft` that the signed-in user created at or
     /// after `since`.
     fn created(work_item_type: &str, draft: &Draft, since: DateTime<Utc>) -> Self {
@@ -1018,6 +1094,20 @@ struct Made {
     id: u64,
     #[serde(rename = "_links")]
     links: Option<Links>,
+}
+
+/// A work item type's states, as Azure DevOps returns them.
+#[derive(Deserialize)]
+struct States {
+    #[serde(default)]
+    value: Vec<State>,
+}
+
+/// One state, and the category, such as `Completed`, that says what it means.
+#[derive(Deserialize)]
+struct State {
+    name: String,
+    category: String,
 }
 
 /// The work items a WIQL query matched.
@@ -1580,6 +1670,30 @@ mod tests {
         );
         assert!(wiql.query.contains("[System.WorkItemType] = 'Bob''s type'"));
         assert!(wiql.query.contains("[System.Title] = 'it''s ''x'''"));
+    }
+
+    #[test]
+    fn a_marked_query_finds_open_items_by_a_word_of_their_description() {
+        let wiql = Wiql::marked(
+            "Bob's type",
+            "tjreview0a1b",
+            &["Shipped".to_owned(), "Won't do".to_owned()],
+        );
+        for expected in [
+            "[System.WorkItemType] = 'Bob''s type'",
+            "[System.Description] CONTAINS WORDS 'tjreview0a1b'",
+            "[System.State] NOT IN ('Shipped', 'Won''t do')",
+            "[System.CreatedBy] = @Me",
+        ] {
+            assert!(wiql.query.contains(expected), "{expected}: {}", wiql.query);
+        }
+    }
+
+    #[test]
+    fn a_token_is_asked_for_again_once_it_may_be_near_its_expiry() {
+        assert!(Token::reusable(Duration::from_mins(1)));
+        assert!(!Token::reusable(TOKEN_REUSE));
+        assert!(!Token::reusable(Duration::from_mins(31)));
     }
 
     #[test]

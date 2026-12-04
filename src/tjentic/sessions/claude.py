@@ -13,18 +13,17 @@ from tjentic.sessions.lease import lease
 from tjentic.watch.native import Watch
 
 HANDOFF_HINT = (
-    "A handoff is for separate work: a different item or goal. An item this session "
-    "owns stays here, with subagents; hand it on with --successor only if this "
-    "context is spent. When the user asks to hand off separate work, run "
-    "tj handoff 'TASK' --title 'TAB NAME' --lane LANE --reason 'WHY', or for a "
-    "tracked item "
-    "tj handoff ITEM --next ACTION --lane LANE --reason 'WHY'. LANE is the "
-    "agent:lanes skill's choice, L1 to L6: run it first. TJ sets the model and "
-    "effort. Continue the user's other work here."
+    "tj handoff opens work in a tab of its own: tj handoff 'TASK' --title 'TAB NAME' "
+    "--lane LANE --reason 'WHY', or for a tracked item no session owns tj handoff "
+    "ITEM --next ACTION --lane LANE --reason 'WHY'. LANE is the agent:lanes skill's "
+    "choice, L1 to L6: run it first. TJ sets the model and effort."
 )
 
 # The `=` form keeps this variadic flag from swallowing the next argument.
 DISALLOW_VENDOR_FEEDBACK = "--disallowedTools=SendFeedback"
+# Only `tj review` sets a pull request's `review` status. A guardrail, not a lock: the
+# shell holds your gh login, and only TJ's own GitHub App will close that.
+DISALLOW_STATUS = "--disallowedTools=Bash(gh api *statuses*)"
 
 
 class Model(StrEnum):
@@ -46,6 +45,7 @@ def arguments(session: UUID, *, resume: bool) -> list[str]:
         "--system-prompt-snapshot",
         "off",
         DISALLOW_VENDOR_FEEDBACK,
+        DISALLOW_STATUS,
         "--append-system-prompt",
         HANDOFF_HINT,
     ]

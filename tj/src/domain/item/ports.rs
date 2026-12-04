@@ -127,6 +127,17 @@ pub struct FindError {
     pub source: Cause,
 }
 
+/// The tracker could not be searched for an open item a caller marked.
+#[derive(Debug, Error)]
+#[error("could not search {tracker} for an open item TJ filed")]
+pub struct MarkedError {
+    /// The tracker's name, as messages show it.
+    pub tracker: &'static str,
+    /// What failed.
+    #[source]
+    pub source: Cause,
+}
+
 /// The new item could not be linked to its parent; it remains recorded and the link is retried.
 #[derive(Debug, Error)]
 #[error("could not link it to its parent in {tracker}")]
@@ -156,6 +167,10 @@ pub trait Tracker {
     /// These are candidates to inspect when the outcome of a create request is unknown.
     fn find(&self, draft: &Draft, since: DateTime<Utc>) -> Result<Vec<Created>, FindError>;
 
+    /// The open items you created whose description holds `marker`, one word of ASCII
+    /// letters and digits that a caller puts there to find its item again.
+    fn open_marked(&self, marker: &str) -> Result<Vec<Created>, MarkedError>;
+
     /// Make `parent` the parent of `item`. Succeeds when the link already exists.
     fn link_parent(&self, item: &Reference, parent: &Reference) -> Result<(), LinkError>;
 }
@@ -180,6 +195,9 @@ pub trait Requests {
 
     /// Wait until no other caller holds the requests.
     fn exclusive(&self) -> Result<Self::Guard, StoreError>;
+
+    /// Hold the requests now, or `None` while another caller holds them.
+    fn try_exclusive(&self) -> Result<Option<Self::Guard>, StoreError>;
 
     /// The recorded request with this id.
     fn request(&mut self, id: TypedUuid<Request>) -> Result<Option<Request>, StoreError>;

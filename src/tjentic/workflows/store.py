@@ -11,6 +11,7 @@ from pathlib import Path
 
 from tjentic.errors import TjenticError
 from tjentic.locking import exclusive
+from tjentic.title import Title
 
 _SCHEMA = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
 _UPDATE_COPY = re.compile(r"workflows\.sqlite3\.\d{8}T\d{6}Z\.[0-9a-f]{12}\.bak")
@@ -43,22 +44,6 @@ def database(path: Path) -> Iterator[sqlite3.Connection]:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
         db.executescript(_SCHEMA)
-        if not any(
-            column["name"] == "id" for column in db.execute("PRAGMA table_info(items)")
-        ):
-            with db:
-                db.execute("BEGIN IMMEDIATE")
-                columns = {
-                    column["name"] for column in db.execute("PRAGMA table_info(items)")
-                }
-                if "id" not in columns:
-                    upgrade = (
-                        Path(__file__)
-                        .with_name("item_ids.sql")
-                        .read_text(encoding="utf-8")
-                    )
-                    for statement in upgrade.splitlines():
-                        db.execute(statement)
         db.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS item_name_in_worktree "
             "ON items(worktree,name)"
@@ -149,6 +134,21 @@ def find_item(db: sqlite3.Connection, root: Path, name: str) -> sqlite3.Row | No
         "SELECT * FROM items WHERE worktree=? AND name=?", (str(root), name)
     ).fetchone()
     return row
+
+
+def item_title(db: sqlite3.Connection, item_id: str) -> str | None:
+    """The tab title stored with an untracked task, if it has one."""
+    row = db.execute(
+        "SELECT title FROM item_titles WHERE item=?", (item_id,)
+    ).fetchone()
+    return None if row is None else str(row["title"])
+
+
+def save_item_title(db: sqlite3.Connection, item_id: str, title: Title) -> None:
+    db.execute(
+        "INSERT OR IGNORE INTO item_titles(item,title) VALUES(?,?)",
+        (item_id, title.text),
+    )
 
 
 def latest_check(db: sqlite3.Connection, name: str) -> sqlite3.Row | None:

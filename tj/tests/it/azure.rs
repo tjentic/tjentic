@@ -47,6 +47,8 @@ enum Plan {
 struct Work {
     id: u64,
     title: String,
+    description: String,
+    state: &'static str,
     rev: u64,
     parent: Option<u64>,
 }
@@ -288,10 +290,18 @@ fn serve(stream: &TcpStream, state: &Mutex<State>, port: u16) {
                 .find(|(_, path, _)| path == "/fields/System.Title")
                 .map(|(_, _, value)| value.as_str().unwrap().to_owned())
                 .expect("a title");
+            let description = seen
+                .ops()
+                .into_iter()
+                .find(|(_, path, _)| path == "/fields/System.Description")
+                .map(|(_, _, value)| value.as_str().unwrap().to_owned())
+                .unwrap_or_default();
             let id = 100 + state.items.len() as u64;
             let work = Work {
                 id,
                 title,
+                description,
+                state: "New",
                 rev: 1,
                 parent: None,
             };
@@ -300,6 +310,36 @@ fn serve(stream: &TcpStream, state: &Mutex<State>, port: u16) {
             if !matches!(plan, Some(Plan::CreateThenDrop)) {
                 json_reply(stream, 200, &made);
             }
+        }
+        ("GET", [_, "_apis", "wit", "workitemtypes", "Task", "states"]) => json_reply(
+            stream,
+            200,
+            &json!({ "count": 3, "value": [
+                { "name": "New", "category": "Proposed" },
+                { "name": "Shipped", "category": "Completed" },
+                { "name": "Cut", "category": "Removed" },
+            ] }),
+        ),
+        ("POST", [_, "_apis", "wit", "wiql"])
+            if seen.json()["query"]
+                .as_str()
+                .unwrap()
+                .contains("CONTAINS WORDS") =>
+        {
+            let query = seen.json()["query"].as_str().unwrap().to_owned();
+            let word = literal(&query, "[System.Description] CONTAINS WORDS '");
+            let closed = query
+                .split_once("NOT IN (")
+                .map(|(_, rest)| rest.split(')').next().unwrap().to_owned())
+                .unwrap_or_default();
+            let found: Vec<Value> = state
+                .items
+                .iter()
+                .filter(|work| work.description.split_whitespace().any(|part| part == word))
+                .filter(|work| !closed.contains(&format!("'{}'", work.state)))
+                .map(|work| json!({ "id": work.id }))
+                .collect();
+            json_reply(stream, 200, &json!({ "workItems": found }));
         }
         ("POST", [_, "_apis", "wit", "wiql"]) => {
             let query = seen.json()["query"].as_str().unwrap().to_owned();
@@ -523,6 +563,48 @@ fn creates_once_and_a_repeat_returns_the_recorded_item() {
     assert_eq!(h.fake.creates(), 1);
     assert_eq!(h.fake.items(), 1);
     assert_clean(&h.fake);
+}
+
+#[test]
+fn an_open_item_is_found_by_its_marker_and_a_finished_one_is_not() {
+    let mut h = Harness::new();
+    let marked = Draft::new(
+        Title::parse("Rotate the signing key").unwrap(),
+        "Found by a review.\n\nMarker: tjreview0a1b",
+        [(
+            FieldName::parse("attribution").unwrap(),
+            "TechOps".to_owned(),
+        )],
+        None,
+    )
+    .unwrap();
+    h.create(marked).unwrap();
+    h.create(good(None)).unwrap();
+
+    let found = h.boards.open_marked("tjreview0a1b").unwrap();
+
+    let found: Vec<String> = found
+        .iter()
+        .map(|item| item.reference().to_string())
+        .collect();
+    assert_eq!(found, [h.reference(100)]);
+    let query = h
+        .fake
+        .requests()
+        .into_iter()
+        .rev()
+        .find(|seen| seen.target.contains("/wiql"))
+        .unwrap()
+        .json()["query"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        query.contains("[System.State] NOT IN ('Shipped', 'Cut')"),
+        "{query}"
+    );
+    h.fake.state().items[0].state = "Shipped";
+    assert_eq!(h.boards.open_marked("tjreview0a1b").unwrap().len(), 0);
 }
 
 #[test]

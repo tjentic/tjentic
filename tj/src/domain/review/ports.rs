@@ -1,0 +1,195 @@
+use std::{error::Error, time::Duration};
+
+use thiserror::Error;
+
+use super::{Candidate, Filed, Finding, Findings, Report, Reviewer};
+use crate::domain::standards::Conventions;
+
+/// Where a checkout holds the change's diff, relative to its root, for passes that have no
+/// shell. It is inside `.git`, so it is never part of the checkout's status.
+pub const DIFF: &str = ".git/tj-review.diff";
+
+/// Where a checkout holds a text rendering of each changed file Git shows as binary, relative
+/// to its root. It is inside `.git`, so it is never part of the checkout's status.
+pub const RENDERINGS: &str = ".git/tj-binary";
+
+/// The largest binary file TJ renders as text, in bytes. A larger one goes unread, which ends
+/// the review in `error`.
+pub const RENDERING_LIMIT: u64 = 256 * 1024;
+
+/// How a pass reads [`DIFF`], which can be longer than one read returns.
+pub const WHOLE_DIFF: &str = "Read all of it: when one Read can't return the whole file, read \
+                              it in parts with offset and limit until you reach its end.";
+
+/// What an adapter met, kept as an error's source so its own explanation survives.
+pub type Cause = Box<dyn Error + Send + Sync>;
+
+/// Why a pass gave no result TJ can trust. Each one ends the review with `error`.
+#[derive(Debug, Error)]
+pub enum PassError {
+    /// The client could not be started.
+    #[error("could not start {program}")]
+    Start {
+        /// The program TJ ran, such as `claude`.
+        program: String,
+        /// Why.
+        #[source]
+        source: Cause,
+    },
+    /// The client failed, saying `said`.
+    #[error("{program} failed ({status}): {said}")]
+    Failed {
+        /// The program TJ ran.
+        program: String,
+        /// How it ended, such as `exit status: 1`.
+        status: String,
+        /// The last line it printed about the failure.
+        said: String,
+    },
+    /// The pass ran past its deadline and was stopped, with everything it started.
+    #[error("{program} did not finish within {} seconds", .limit.as_secs())]
+    Timeout {
+        /// The program TJ ran.
+        program: String,
+        /// The deadline.
+        limit: Duration,
+    },
+    /// The user pressed Ctrl-C, and the pass was stopped.
+    #[error("the review was interrupted")]
+    Interrupted,
+    /// The client could not be waited for, so it was stopped.
+    #[error("lost track of {program}")]
+    Lost {
+        /// The program TJ ran.
+        program: String,
+        /// Why.
+        #[source]
+        source: Cause,
+    },
+    /// The client's output isn't what the pass asked for.
+    #[error("the reviewer returned unreadable {what}")]
+    Unreadable {
+        /// What it returned, such as `findings`.
+        what: &'static str,
+        /// What is wrong with it.
+        #[source]
+        source: Cause,
+    },
+}
+
+/// The checkout can't be trusted after a pass.
+#[derive(Debug, Error)]
+pub enum CheckoutError {
+    /// It moved off the head, or has a file changed or added.
+    #[error("the reviewer changed the checkout, so its result can't be trusted")]
+    Changed,
+    /// Git could not say.
+    #[error("could not check the checkout")]
+    Unreadable(#[source] Cause),
+}
+
+/// Why a review ended without a result TJ can trust.
+#[derive(Debug, Error)]
+pub enum Unfinished {
+    /// A pass failed.
+    #[error(transparent)]
+    Pass(PassError),
+    /// A pass left the checkout changed, or it couldn't be checked.
+    #[error(transparent)]
+    Checkout(CheckoutError),
+}
+
+/// A finding outside the change was not filed.
+#[derive(Debug, Error)]
+pub enum FileError {
+    /// The user pressed Ctrl-C, so TJ filed no more. A request already on its way may have
+    /// filed this finding's item, which the next review links.
+    #[error("the review was stopped before it filed every finding outside the change")]
+    Interrupted(Option<Filed>),
+    /// The tracker refused it, or couldn't be reached. TJ files no more in this review.
+    #[error("could not file a finding outside the change")]
+    Refused(#[source] Cause),
+    /// There is no tracker TJ can file in, as the reason says. This review files nothing.
+    #[error("{0}")]
+    Unavailable(String),
+}
+
+/// Where TJ files the findings outside a pull request's change.
+pub trait Backlog {
+    /// What makes findings one item: equal for each finding of this pull request on the same
+    /// file and rule, however the reviewer spelled the file.
+    fn subject(&self, finding: &Finding) -> String;
+
+    /// File `findings`, which `candidate`'s review found outside its change on one file and
+    /// rule, as one item that describes each.
+    fn file(&self, candidate: &Candidate, findings: &[&Finding]) -> Result<Filed, FileError>;
+}
+
+/// The two passes of one client.
+pub trait Passes {
+    /// Who reviews: the client, its lane, model and effort.
+    fn reviewer(&self) -> &Reviewer;
+
+    /// The client's built-in review of the whole of `candidate`, as the text it ends with.
+    fn native(&self, candidate: &Candidate) -> Result<String, PassError>;
+
+    /// The second pass, following `brief`, as findings in TJ's schema, each naming one of
+    /// `conventions` or none.
+    fn judge(&self, brief: &str, conventions: &Conventions) -> Result<Findings, PassError>;
+}
+
+/// The checkout the passes run in.
+pub trait Checkout {
+    /// Fail unless the checkout is still at the head, with nothing changed or added.
+    fn require_unchanged(&self) -> Result<(), CheckoutError>;
+}
+
+/// GitHub could not do what the review asked.
+#[derive(Debug, Error)]
+#[error("GitHub could not {action}")]
+pub struct ForgeError {
+    action: &'static str,
+    #[source]
+    source: Cause,
+    /// The report as it would have been posted, when GitHub never got it.
+    unposted: Option<String>,
+}
+
+impl ForgeError {
+    /// GitHub could not do `action`, such as `set the review status`, because of `source`.
+    pub(crate) fn new(action: &'static str, source: Cause) -> Self {
+        Self {
+            action,
+            source,
+            unposted: None,
+        }
+    }
+
+    /// The error, keeping `report`, the text GitHub never got, for the terminal.
+    #[must_use]
+    pub(crate) fn unposted(mut self, report: String) -> Self {
+        self.unposted = Some(report);
+        self
+    }
+
+    /// The report GitHub never got, as it would have been posted.
+    pub fn report(&self) -> Option<&str> {
+        self.unposted.as_deref()
+    }
+}
+
+/// The pull request on GitHub: its `review` status and TJ's comment.
+pub trait Forge {
+    /// Set `pending` on the head, saying who is reviewing.
+    fn start(&self, candidate: &Candidate, reviewer: &Reviewer) -> Result<(), ForgeError>;
+
+    /// Post the report as one comment, then set its status on the head, linked to the
+    /// comment, so a verdict is never set without its findings: if either call fails,
+    /// `pending` stays until [`Forge::abandon`] replaces it. Returns the comment's address. An
+    /// error for a comment that wasn't posted keeps its text, as [`ForgeError::report`].
+    fn finish(&self, report: &Report<'_>) -> Result<String, ForgeError>;
+
+    /// Set `error` on the head without a comment, saying `reason`, after a failure that
+    /// left the review unreported.
+    fn abandon(&self, candidate: &Candidate, reason: &str) -> Result<(), ForgeError>;
+}

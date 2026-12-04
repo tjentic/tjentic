@@ -27,12 +27,14 @@ SETTLE = 0.5
 
 # A listener that answers `sessions open` and writes the ending `sessions end` records.
 LISTENER = """#!{python}
-import json, os, sys
+import json, os, sys, time
 from pathlib import Path
 arguments = sys.argv[sys.argv.index("sessions") + 1 :]
 if arguments[0] == "open":
     print(json.dumps({{"directory": os.getcwd()}}))
 elif arguments[0] == "end":
+    Path({ending!r} + "-started").write_text("started", encoding="utf-8")
+    time.sleep({pause})
     Path({ending!r}).write_text(
         arguments[arguments.index("--reason") + 1], encoding="utf-8"
     )
@@ -116,6 +118,7 @@ class Start(Protocol):
         role: str = ...,
         answers: dict[str, str] | None = ...,
         missing: tuple[str, ...] = ...,
+        pause: float = ...,
     ) -> Launch: ...
 
 
@@ -134,13 +137,15 @@ def launch(tmp_path: Path) -> Iterator[Start]:
         role: str = "leader",
         answers: dict[str, str] | None = None,
         missing: tuple[str, ...] = (),
+        pause: float = 0,
     ) -> Launch:
         marker, ending = tmp_path / "started", tmp_path / "ending"
         tools = tmp_path / "bin"
         tools.mkdir()
         listener = tools / "tj-listener"
         listener.write_text(
-            LISTENER.format(python=sys.executable, ending=str(ending)), encoding="utf-8"
+            LISTENER.format(python=sys.executable, ending=str(ending), pause=pause),
+            encoding="utf-8",
         )
         for command in ("busctl", "systemctl"):
             if command not in missing:
@@ -310,16 +315,38 @@ def test_terminate_ends_terminated(launch: Start) -> None:
     assert running.recorded() == "terminated"
 
 
-@pytest.mark.parametrize(
-    "client", [RUNS, IGNORES_CTRL_C], ids=["client-starting", "client-running"]
-)
-def test_ctrl_c_in_the_terminal_ends_terminated(launch: Start, client: str) -> None:
-    # The terminal sends it to its foreground process group: the launcher and the
-    # client both. A starting client dies of it, maybe before TJ stops it; a running
-    # one ignores it and TJ stops it. Either way the client didn't crash.
-    running = launch(client)
+def ctrl_c(running: Launch) -> None:
+    """Press Ctrl+C: the terminal sends it to its foreground process group, the
+    launcher and every process it started.
+    """
     if sys.platform == "linux":  # Always, as the module skips others; mypy needs it.
         os.killpg(os.getpgid(running.launcher), signal.SIGINT)
+
+
+@pytest.mark.parametrize(
+    ("client", "condition"),
+    [(RUNS, "usual"), (IGNORES_CTRL_C, "usual"), (RUNS, "asyncio")],
+    ids=["client-starting", "client-running", "client-starting-in-asyncio"],
+)
+def test_ctrl_c_in_the_terminal_ends_terminated(
+    launch: Start, client: str, condition: str
+) -> None:
+    # A starting client dies of it, maybe before TJ stops it; a running one ignores it
+    # and TJ stops it. Either way the client didn't crash. In `asyncio.run` the stand-in
+    # launcher waits without awaiting, so only a client that dies ends its wait.
+    running = launch(client, condition=condition)
+    ctrl_c(running)
+    assert running.recorded() == "terminated"
+
+
+@pytest.mark.parametrize("condition", ["usual", "asyncio"])
+def test_a_second_ctrl_c_while_the_ending_is_recorded_leaves_it_recorded(
+    launch: Start, condition: str
+) -> None:
+    running = launch(RUNS, condition=condition, pause=1)
+    ctrl_c(running)
+    wait_for(running.ending.with_name("ending-started"))
+    ctrl_c(running)
     assert running.recorded() == "terminated"
 
 

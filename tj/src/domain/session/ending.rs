@@ -1,6 +1,6 @@
 use std::fmt;
 
-use strum::{IntoStaticStr, VariantArray};
+use strum::{EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
 /// How a launch ended, as its session process saw it.
@@ -15,7 +15,16 @@ pub enum Ending {
 
 /// Why a launch ended, under the name launchers give and the store keeps.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, IntoStaticStr, VariantArray, strum::VariantNames,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    EnumString,
+    IntoStaticStr,
+    VariantArray,
+    strum::VariantNames,
 )]
 #[strum(serialize_all = "kebab-case")]
 pub enum Cause {
@@ -45,17 +54,6 @@ pub enum Cause {
 )]
 pub struct UnknownName(pub String);
 
-impl Cause {
-    /// The cause with this name. Looked up in `strum`'s list, because its `EnumString` would add
-    /// a public `FromStr` and `TryFrom<&str>` that no caller needs.
-    fn named(name: &str) -> Option<Self> {
-        Self::VARIANTS
-            .iter()
-            .copied()
-            .find(|cause| <&str>::from(cause) == name)
-    }
-}
-
 impl Ending {
     /// The name every launcher recorded before endings were recorded.
     const CLOSED: &str = "closed";
@@ -63,17 +61,18 @@ impl Ending {
     /// Accept the name a launcher gives. `closed`, which launchers started before endings were
     /// recorded still send, is [`Ending::Unrecorded`]; any other unknown name is refused.
     pub fn parse(name: &str) -> Result<Self, UnknownName> {
-        match Cause::named(name) {
-            Some(cause) => Ok(Self::Recorded(cause)),
-            None if name == Self::CLOSED => Ok(Self::Unrecorded(name.to_owned())),
-            None => Err(UnknownName(name.to_owned())),
+        match name.parse() {
+            Ok(cause) => Ok(Self::Recorded(cause)),
+            Err(_) if name == Self::CLOSED => Ok(Self::Unrecorded(name.to_owned())),
+            Err(_) => Err(UnknownName(name.to_owned())),
         }
     }
 
     /// Read a stored name. An ended launch is never written again, so a name this build doesn't
     /// know is kept as [`Ending::Unrecorded`].
     pub(crate) fn read(name: &str) -> Self {
-        Cause::named(name).map_or_else(|| Self::Unrecorded(name.to_owned()), Self::Recorded)
+        name.parse()
+            .map_or_else(|_| Self::Unrecorded(name.to_owned()), Self::Recorded)
     }
 
     /// The recorded name.

@@ -23,7 +23,7 @@ pytestmark = pytest.mark.skipif(
 
 TERMINAL = Path(__file__).parent / "fixtures" / "terminal.py"
 # Long enough for the stand-in terminal to show it runs on, short enough for a test.
-SETTLE = "0.5"
+SETTLE = 0.5
 
 # A listener that answers `sessions open` and writes the ending `sessions end` records.
 LISTENER = """#!{python}
@@ -105,6 +105,8 @@ class Start(Protocol):
         mode: str = ...,
         name: str = ...,
         linger: float = ...,
+        settle: float = ...,
+        condition: str = ...,
         role: str = ...,
         answers: dict[str, str] | None = ...,
         missing: tuple[str, ...] = ...,
@@ -121,6 +123,8 @@ def launch(tmp_path: Path) -> Iterator[Start]:
         mode: str = "close",
         name: str = "kitty",
         linger: float = 0,
+        settle: float = SETTLE,
+        condition: str = "usual",
         role: str = "leader",
         answers: dict[str, str] | None = None,
         missing: tuple[str, ...] = (),
@@ -156,8 +160,9 @@ def launch(tmp_path: Path) -> Iterator[Start]:
                 TERMINAL,
                 "launch",
                 str(listener),
-                SETTLE,
+                str(settle),
                 str(linger),
+                condition,
                 client.format(marker=str(marker)),
             ],
             stdin=subprocess.PIPE,
@@ -166,7 +171,8 @@ def launch(tmp_path: Path) -> Iterator[Start]:
         )
         started.append(terminal)
         running = Launch(terminal, marker, ending)
-        wait_for(marker)
+        if condition != "early-terminate":
+            wait_for(marker)
         return running
 
     yield start
@@ -199,9 +205,13 @@ def test_hangup_with_the_terminal_running_ends_tab_closed(launch: Start) -> None
     assert running.recorded() == "tab-closed"
 
 
-def test_client_exiting_zero_on_hangup_ends_tab_closed(launch: Start) -> None:
-    # The launcher gets no hangup signal: only its terminal reports the hangup.
-    running = launch(EXITS_ON_HANGUP, role="shell")
+@pytest.mark.parametrize("condition", ["usual", "no-poll"])
+def test_client_exiting_zero_on_hangup_ends_tab_closed(
+    launch: Start, condition: str
+) -> None:
+    # The launcher gets no hangup signal: only its terminal reports the hangup, without
+    # a poll that says so too, as on macOS.
+    running = launch(EXITS_ON_HANGUP, role="shell", condition=condition)
     running.hang_up()
     assert running.recorded() == "tab-closed"
 
@@ -237,6 +247,32 @@ def test_hangup_in_a_terminal_other_than_kitty_ends_hangup(
 
 
 @pytest.mark.parametrize(
+    ("client", "role"),
+    [(RUNS, "leader"), (EXITS_ON_HANGUP, "shell")],
+    ids=["signalled", "client-exits-zero"],
+)
+def test_hangup_without_the_owner_lookup_ends_hangup(
+    launch: Start, client: str, role: str
+) -> None:
+    # As on macOS: TJ polls the terminal but can't look up the Kitty that owns it.
+    running = launch(client, role=role, condition="no-owner")
+    running.hang_up()
+    assert running.recorded() == "hangup"
+
+
+def test_a_terminate_during_the_wait_after_a_hangup_ends_terminated(
+    launch: Start,
+) -> None:
+    # As when a shutdown hangs up first and terminates next.
+    running = launch(RUNS, settle=10)
+    launcher = running.launcher
+    running.hang_up()
+    time.sleep(1)  # The launcher has the hangup and waits on the terminal.
+    os.kill(launcher, signal.SIGTERM)
+    assert running.recorded() == "terminated"
+
+
+@pytest.mark.parametrize(
     "stopping",
     [
         {"PreparingForShutdown": "b true"},
@@ -266,6 +302,17 @@ def test_terminate_ends_terminated(launch: Start) -> None:
     running = launch(RUNS)
     os.kill(running.launcher, signal.SIGTERM)
     assert running.recorded() == "terminated"
+
+
+def test_ctrl_c_while_the_client_starts_ends_terminated(launch: Start) -> None:
+    # TJ stops the client it started, so the client didn't crash.
+    running = launch(RUNS)
+    os.kill(running.launcher, signal.SIGINT)
+    assert running.recorded() == "terminated"
+
+
+def test_terminate_as_the_lease_starts_ends_not_started(launch: Start) -> None:
+    assert launch(RUNS, condition="early-terminate").recorded() == "not-started"
 
 
 @pytest.mark.parametrize("client", [FAILS, KILLED])

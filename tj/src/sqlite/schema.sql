@@ -116,6 +116,8 @@ CREATE TABLE session_links(
     role TEXT NOT NULL, linked_at TEXT NOT NULL,
     -- Whether the item was open at TJ's first look after the link, until then NULL.
     item_was_open INTEGER CHECK(item_was_open IN (0,1)),
+    -- Whether the item was open at TJ's latest look that asked about it, until then NULL.
+    item_open INTEGER CHECK(item_open IN (0,1)),
     PRIMARY KEY(session, reference)
 );
 CREATE INDEX session_links_reference ON session_links(reference);
@@ -158,6 +160,8 @@ CREATE TABLE worktrees(
     id INTEGER PRIMARY KEY,
     path TEXT NOT NULL,
     git_dir TEXT NOT NULL, git_dir_created_at TEXT NOT NULL,
+    -- Its repository's common Git folder, which outlives the worktree.
+    common_dir TEXT NOT NULL,
     branch TEXT, head TEXT,
     starter INTEGER REFERENCES sessions(id),
     -- The launch TJ's `worktree` tool made it for.
@@ -174,6 +178,8 @@ CREATE TABLE session_commits(
     checkout INTEGER NOT NULL REFERENCES worktrees(id),
     oid TEXT NOT NULL, branch TEXT, committed_at TEXT NOT NULL,
     shared INTEGER NOT NULL CHECK(shared IN (0,1)),
+    -- When the reading that found it was taken.
+    recorded_at TEXT NOT NULL,
     PRIMARY KEY(session, checkout, oid)
 );
 CREATE INDEX session_commits_checkout ON session_commits(checkout);
@@ -192,6 +198,13 @@ CREATE TABLE checkout_changes(
     seen_at TEXT NOT NULL,
     session INTEGER REFERENCES sessions(id),
     PRIMARY KEY(checkout, path, content)
+);
+-- Commits a look found merged, by their repository's common Git folder: GitHub showed each in
+-- a merged pull request whose fetched head contains it. No look asks about them again.
+CREATE TABLE merged_commits(
+    common_dir TEXT NOT NULL,
+    oid TEXT NOT NULL,
+    PRIMARY KEY(common_dir, oid)
 );
 -- A session's pull requests: recorded through one of TJ's tools, or corroborated by a commit.
 CREATE TABLE session_pulls(

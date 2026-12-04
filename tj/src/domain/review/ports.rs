@@ -2,12 +2,7 @@ use std::{error::Error, time::Duration};
 
 use thiserror::Error;
 
-use super::{Candidate, Filed, Finding, Findings, Report, Reviewer};
-use crate::domain::standards::Conventions;
-
-/// Where a checkout holds the change's diff, relative to its root, for passes that have no
-/// shell. It is inside `.git`, so it is never part of the checkout's status.
-pub const DIFF: &str = ".git/tj-review.diff";
+use super::{Candidate, Change, Filed, Finding, Findings, Report, Reviewer, Standards};
 
 /// Where a checkout holds a text rendering of each changed file Git shows as binary, relative
 /// to its root. It is inside `.git`, so it is never part of the checkout's status.
@@ -16,10 +11,6 @@ pub const RENDERINGS: &str = ".git/tj-binary";
 /// The largest binary file TJ renders as text, in bytes. A larger one goes unread, which ends
 /// the review in `error`.
 pub const RENDERING_LIMIT: u64 = 256 * 1024;
-
-/// How a pass reads [`DIFF`], which can be longer than one read returns.
-pub const WHOLE_DIFF: &str = "Read all of it: when one Read can't return the whole file, read \
-                              it in parts with offset and limit until you reach its end.";
 
 /// What an adapter met, kept as an error's source so its own explanation survives.
 pub type Cause = Box<dyn Error + Send + Sync>;
@@ -36,15 +27,17 @@ pub enum PassError {
         #[source]
         source: Cause,
     },
-    /// The client failed, saying `said`.
-    #[error("{program} failed ({status}): {said}")]
+    /// The client failed, saying `said`, which only the terminal shows: it can hold the
+    /// client's account or settings.
+    #[error("{program} failed ({status})")]
     Failed {
         /// The program TJ ran.
         program: String,
         /// How it ended, such as `exit status: 1`.
         status: String,
         /// The last line it printed about the failure.
-        said: String,
+        #[source]
+        said: Said,
     },
     /// The pass ran past its deadline and was stopped, with everything it started.
     #[error("{program} did not finish within {} seconds", .limit.as_secs())]
@@ -86,6 +79,23 @@ pub enum CheckoutError {
     /// Git could not say.
     #[error("could not check the checkout")]
     Unreadable(#[source] Cause),
+}
+
+/// What a failed client printed about its failure.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Error)]
+#[error("{0}")]
+pub struct Said(String);
+
+impl Said {
+    /// The client's own words.
+    pub fn new(text: String) -> Self {
+        Self(text)
+    }
+
+    /// The words.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 /// Why a review ended without a result TJ can trust.
@@ -133,9 +143,16 @@ pub trait Passes {
     /// The client's built-in review of the whole of `candidate`, as the text it ends with.
     fn native(&self, candidate: &Candidate) -> Result<String, PassError>;
 
-    /// The second pass, following `brief`, as findings in TJ's schema, each naming one of
-    /// `conventions` or none.
-    fn judge(&self, brief: &str, conventions: &Conventions) -> Result<Findings, PassError>;
+    /// The second pass: `candidate`, which touches `change`, checked against `standards` after
+    /// the built-in reviewer said `native`, as findings in TJ's schema, each naming one of the
+    /// conventions applied or none.
+    fn judge(
+        &self,
+        candidate: &Candidate,
+        change: &Change,
+        native: &str,
+        standards: &Standards,
+    ) -> Result<Findings, PassError>;
 }
 
 /// The checkout the passes run in.

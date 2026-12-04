@@ -29,7 +29,7 @@ from tjentic.sessions.codex import (
     TerminalLaunch,
     receipt,
 )
-from tjentic.watch.native import DETACHED_CREATION, Watch
+from tjentic.watch.native import Watch
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
@@ -368,11 +368,53 @@ def test_a_wrapper_that_exits_leaves_no_child_the_windows_sweep_listed(
             psutil.Process(child_pid).kill()
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="the flags are Windows's")
-def test_a_detached_process_gets_a_group_and_a_console_of_its_own() -> None:
-    if sys.platform == "win32":
-        flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
-        assert flags == DETACHED_CREATION
+@pytest.mark.skipif(sys.platform == "win32", reason="the listener stand-in is a script")
+@pytest.mark.parametrize("detached", [False, True])
+def test_only_a_detached_listener_call_leaves_the_callers_session(
+    detached: bool, tmp_path: Path
+) -> None:
+    if sys.platform != "win32":
+        listener = tmp_path / "listener"
+        listener.write_text(
+            f"#!{sys.executable}\nimport os\nprint(os.getsid(0))\n", encoding="utf-8"
+        )
+        listener.chmod(0o755)
+        watch = Watch(
+            Host.CODEX,
+            tmp_path / "state",
+            tmp_path / "profile",
+            listener,
+            tmp_path / "config",
+        )
+        session = int(watch.call("sessions", capture=True, detached=detached))
+        assert (session != os.getsid(0)) is detached
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.skipif(sys.platform != "win32", reason="consoles are Windows's")
+def test_a_detached_server_does_not_share_the_callers_console(tmp_path: Path) -> None:
+    listed = tmp_path / "console"
+    # The server writes the processes attached to its console, then answers
+    # `initialize` and waits for its input to close.
+    server = (
+        "import ctypes, json, sys\n"
+        "pids = (ctypes.c_uint * 64)()\n"
+        "count = ctypes.windll.kernel32.GetConsoleProcessList(pids, 64)\n"
+        f"open({str(listed)!r}, 'w').write(json.dumps(list(pids)[:count]))\n"
+        "sys.stdin.readline()\n"
+        'print(\'{"id": 1, "result": {}}\', flush=True)\n'
+        "sys.stdin.read()\n"
+    )
+
+    async def console_sharers() -> list[int]:
+        async with codex.connect(
+            [sys.executable, "-c", server],
+            environment=profile(tmp_path / "project"),
+            detach=True,
+        ):
+            return list(json.loads(listed.read_text()))
+
+    assert os.getpid() not in asyncio.run(console_sharers())
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])

@@ -453,7 +453,7 @@ def test_a_launch_of_several_threads_binds_the_first_and_names_the_rest(
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
 @pytest.mark.parametrize("failure", ["error", "die"])
-def test_a_failed_look_is_tried_again_on_a_new_server_and_warned_of_once(
+def test_a_failed_look_is_tried_again_on_a_new_server_and_forgotten_once_it_works(
     failure: str,
     session_id: str,
     tmp_path: Path,
@@ -471,9 +471,9 @@ def test_a_failed_look_is_tried_again_on_a_new_server_and_warned_of_once(
     said = [
         row.levelno for row in caplog.records if "look for the new" in row.getMessage()
     ]
-    # The first failure is queued, and a later look recorded the thread, so only the
-    # second is said, at debug.
-    assert said == [logging.DEBUG]
+    # Each failure is only debug, and the queued warning is dropped, for a later look
+    # recorded the thread.
+    assert said == [logging.DEBUG, logging.DEBUG]
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
@@ -583,17 +583,61 @@ def test_a_real_failure_survives_a_deadline_that_falls_in_the_servers_teardown(
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGINT to a child is POSIX's")
+def test_ctrl_c_during_the_last_look_still_says_what_was_found(
+    session_id: str, tmp_path: Path, private_state: Path
+) -> None:
+    later = str(uuid4())
+    project = project_folder(tmp_path)
+    scenario = running_codex_scenario(tmp_path, project, session_id, later, delay=0)
+    binding = tmp_path / "binding"
+    with start_launcher(
+        scenario, project, interval=60, bind_marker=binding, bind_delay=3
+    ) as process:
+        try:
+            # The last look has listed both threads and its bind is under way.
+            wait_for_file(binding)
+            process.send_signal(signal.SIGINT)
+            _, error = process.communicate(timeout=30)
+        finally:
+            process.kill()
+    assert f"{session_id}, {later}" in error
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in listing is POSIX's")
+def test_a_look_that_hangs_without_a_signal_is_cut_off_at_its_limit(
+    session_id: str, tmp_path: Path, private_state: Path
+) -> None:
+    project = project_folder(tmp_path)
+    scenario = running_codex_scenario(
+        tmp_path, project, session_id, delay=0, list_failures=["stall"]
+    )
+    with start_launcher(scenario, project, interval=60, look_limit=1) as process:
+        try:
+            # Without the limit the listing would hold the launcher for a minute.
+            _, error = process.communicate(timeout=15)
+        finally:
+            process.kill()
+    assert process.returncode == 0
+    assert launches(private_state) == [(None, "quit")]
+    assert "could not record the new Codex thread: it ran out of time" in error
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
 def test_a_bind_the_listener_timed_out_on_is_reported_as_unconfirmed(
     session_id: str,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     private_state: Path,
     caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
+    later = str(uuid4())
     project = project_folder(tmp_path)
     # The first bind times out, and every listing after it fails.
     scenario = running_codex_scenario(
-        tmp_path, project, session_id, linger=60, after_release="error"
+        tmp_path, project, session_id, later, linger=60, after_release="error"
     )
     run_new_codex(
         scenario,
@@ -605,6 +649,71 @@ def test_a_bind_the_listener_timed_out_on_is_reported_as_unconfirmed(
     assert launches(private_state) == [(None, "quit")]
     assert "couldn't confirm whether the new Codex thread was recorded" in caplog.text
     assert "could not record" not in caplog.text
+    error = capsys.readouterr().err
+    # The bind may have recorded the oldest, so TJ doesn't say it recorded none.
+    assert "may include it" in error
+    assert "didn't record any thread" not in error
+    assert f"{session_id}, {later}" in error
+
+
+def refusing_binds(monkeypatch: pytest.MonkeyPatch, scenario: Path) -> None:
+    """Make every bind fail as a busy store does, after letting Codex exit."""
+    call = Watch.call
+
+    def busy(self: Watch, *args: str, **options: bool) -> str:
+        if args[:2] == ("sessions", "bind"):
+            scenario.with_suffix(".release").touch()
+            raise TjenticError("the store is busy")
+        return call(self, *args, **options)
+
+    monkeypatch.setattr(Watch, "call", busy)
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_failed_last_look_still_names_the_threads_the_running_look_saw(
+    session_id: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    private_state: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    later = str(uuid4())
+    project = project_folder(tmp_path)
+    # The running look lists both threads and its bind is refused. Then every listing
+    # fails, the last look's included.
+    scenario = running_codex_scenario(
+        tmp_path, project, session_id, later, linger=60, after_release="error"
+    )
+    refusing_binds(monkeypatch, scenario)
+    monkeypatch.setattr(codex, "_BIND_INTERVAL", 0.05)
+    monkeypatch.chdir(project)
+    code = main(["codex"], codex_command=[sys.executable, str(FAKE), str(scenario)])
+    assert code == 0
+    assert launches(private_state) == [(None, "quit")]
+    error = capsys.readouterr().err
+    assert "didn't record any thread" in error
+    assert f"{session_id}, {later}" in error
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_refused_bind_is_reported_as_that_and_not_as_a_failed_look(
+    session_id: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    private_state: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    project = project_folder(tmp_path)
+    # Every listing works, and every bind is refused.
+    scenario = running_codex_scenario(tmp_path, project, session_id, linger=60)
+    refusing_binds(monkeypatch, scenario)
+    monkeypatch.setattr(codex, "_BIND_INTERVAL", 0.05)
+    monkeypatch.chdir(project)
+    code = main(["codex"], codex_command=[sys.executable, str(FAKE), str(scenario)])
+    assert code == 0
+    assert launches(private_state) == [(None, "quit")]
+    assert f"couldn't record thread {session_id}: the store is busy" in caplog.text
+    assert "couldn't look for the new Codex thread" not in caplog.text
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
@@ -655,13 +764,15 @@ def start_launcher(
     bind_marker: Path | None = None,
     bind_delay: float = 1.5,
     bind_fails: bool = False,
+    look_limit: float | None = None,
     group: bool = False,
     stderr: TextIO | int = subprocess.PIPE,
 ) -> subprocess.Popen[str]:
-    """A `tj codex` launcher in its own process; `bind_marker` slows its bind by
-    `bind_delay` seconds, or makes it fail with `bind_fails`, `group` puts it in a
-    session of its own, so a signal to its group misses the test, and `stderr` is where
-    its stderr, which its Codex shares, goes.
+    """A `tj codex` launcher in its own process. `bind_marker` slows its bind by
+    `bind_delay` seconds, or makes it fail with `bind_fails`. `look_limit` sets how
+    long a look may run without a signal. `group` puts it in a session of its own, so
+    a signal to its group misses the test. `stderr` is where its stderr, which its
+    Codex shares, goes.
     """
     slow = (
         "from pathlib import Path; from tjentic.watch.native import Watch\n"
@@ -682,6 +793,7 @@ def start_launcher(
         "import sys, time; import tjentic.sessions.codex as codex\n"
         "from tjentic.cli import main\n"
         f"codex._BIND_INTERVAL = {interval}\n"
+        f"{f'codex._LOOK_LIMIT = {look_limit}' + chr(10) if look_limit else ''}"
         f"{slow}"
         "sys.exit(main(['codex'], codex_command=[sys.executable, *sys.argv[1:]]))"
     )

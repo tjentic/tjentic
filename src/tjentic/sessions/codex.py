@@ -39,6 +39,9 @@ _LAUNCH_LABEL = "TJ managed launch"
 _BIND_INTERVAL = 3.0
 _BIND_LIMIT = 30.0
 _SIGNAL_LOOK = 3.0
+# How long a look may run without a signal before it is cancelled, which kills its
+# app server, so a hung one can't hold the launcher.
+_LOOK_LIMIT = 30.0
 
 
 class Model(StrEnum):
@@ -618,23 +621,26 @@ async def terminal(
         argv = [*command, *interactive_options(watch, directory), *selection, *args]
         child_environment = Host.CODEX.child_environment(environment)
         looking: asyncio.Task[None] | None = None
-        with held.terminal(argv, child_environment) as process:
+        try:
+            with held.terminal(argv, child_environment) as process:
+                if lookup is not None:
+                    looking = asyncio.create_task(lookup.bind_while_running())
+                try:
+                    result = await _exit_or_signal(process, signalled)
+                    if result is None and lookup is not None and looking is not None:
+                        # A signal came first: look before Codex is stopped.
+                        await lookup.finish_looking(looking)
+                        looking = None
+                finally:
+                    if looking is not None:
+                        looking.cancel()
+            if lookup is not None and looking is not None:
+                await lookup.finish_looking(looking)
+        finally:
             if lookup is not None:
-                looking = asyncio.create_task(lookup.bind_while_running())
-            try:
-                result = await _exit_or_signal(process, signalled)
-                if result is None and lookup is not None and looking is not None:
-                    # A signal came first: look before Codex is stopped.
-                    await lookup.finish_looking(looking)
-                    looking = None
-            finally:
-                if looking is not None:
-                    looking.cancel()
-        if lookup is not None and looking is not None:
-            await lookup.finish_looking(looking)
-        if lookup is not None:
-            # Codex has stopped, so what the looks found no longer lands on its screen.
-            lookup.report()
+                # Codex has stopped, so what the looks found no longer lands on its
+                # screen, and a Ctrl+C or an error still says what was recorded.
+                lookup.report()
         held.signals.leave()
     assert result is not None
     return result if result >= 0 else 128 - result
@@ -754,6 +760,7 @@ class _Lookup:
     signalled: asyncio.Event
     warnings: list[str] = field(default_factory=list)
     retrying: str | None = None
+    refused: str | None = None
     found: list[UUID] = field(default_factory=list)
     unsure: set[asyncio.Task[None]] = field(default_factory=set)
 
@@ -834,35 +841,44 @@ class _Lookup:
 
     def report(self) -> None:
         """Say what the looks found wrong. A write to a closed tab is lost."""
-        # A retry that a later look made unnecessary has nothing left to say.
-        if self.retrying is not None and self.held.session is None:
-            _log.warning("%s", self.retrying)
+        # What a later look made moot has nothing left to say.
+        if self.held.session is None:
+            for queued in (self.retrying, self.refused):
+                if queued is not None:
+                    _log.warning("%s", queued)
         for text in self.warnings:
             _log.warning("%s", text)
         others = [thread for thread in self.found if thread != self.held.session]
-        if others:
-            ids = ", ".join(map(str, others))
+        if not others:
+            return
+        ids = ", ".join(map(str, others))
+        if self.held.session is not None:
+            started = "this launch started more threads than the one TJ tracks"
+        elif self.unsure:
             started = (
-                "this launch started more threads than the one TJ tracks"
-                if self.held.session is not None
-                else "TJ didn't record any thread of this launch as its own"
+                "TJ couldn't confirm which thread of this launch it tracks, and "
+                "the threads below may include it"
             )
-            with suppress(OSError):
-                print(
-                    f"tj: {started}. Untracked: {ids}. "
-                    "tj recover --resume <id> finds them.",
-                    file=sys.stderr,
-                )
+        else:
+            started = "TJ didn't record any thread of this launch as its own"
+        with suppress(OSError):
+            print(
+                f"tj: {started}. Untracked: {ids}. "
+                "tj recover --resume <id> finds them.",
+                file=sys.stderr,
+            )
 
     async def within_deadline(self, task: asyncio.Task[None]) -> bool:
-        """Wait for `task`, but only until `_SIGNAL_LOOK` seconds after a signal. At
-        that time cancel it, which kills an app server it holds, and say whether it
-        finished.
+        """Wait for `task`, but only until `_SIGNAL_LOOK` seconds after a signal, or
+        `_LOOK_LIMIT` seconds if none comes. At that time cancel it, which kills an app
+        server it holds, and say whether it finished.
         """
         hung = asyncio.create_task(self.signalled.wait())
         try:
-            await asyncio.wait({task, hung}, return_when=asyncio.FIRST_COMPLETED)
-            if not task.done():
+            await asyncio.wait(
+                {task, hung}, timeout=_LOOK_LIMIT, return_when=asyncio.FIRST_COMPLETED
+            )
+            if not task.done() and hung.done():
                 await asyncio.wait(
                     {task}, timeout=self.held.signals.time_left(_SIGNAL_LOOK)
                 )
@@ -887,39 +903,41 @@ class _Lookup:
         if await self.within_deadline(last):
             self.retrieve(last)
         else:
-            self.could_not_look(
-                f"it took more than {_SIGNAL_LOOK:g} seconds after a signal"
-            )
+            self.could_not_look("it ran out of time")
 
     async def bind_while_running(self) -> None:
         """Bind the launch's first thread once Codex has written it.
 
         The caller cancels this when Codex exits. A look, a bind or an app server that
-        fails is replaced after the next wait. Codex owns the terminal, so the first
-        failure is only queued in `retrying`, for `report` to say after Codex has
-        stopped unless a later look recorded the thread; later failures are logged at
-        debug. The look after Codex exits is the fallback.
+        fails is replaced after the next wait. Codex owns the terminal, so a failure is
+        only queued, for `report` to say after Codex has stopped unless a later look
+        made it moot: a failed listing in `retrying`, which a working listing clears,
+        and a refused bind in `refused`, which only recording the thread clears. The
+        look after Codex exits is the fallback.
         """
         interval = _BIND_INTERVAL
-        warned = False
         # A Codex that exits within one interval never starts a second server.
         await asyncio.sleep(interval)
         while True:
+            recording: UUID | None = None
             try:
                 async with self.connect() as codex:
                     while True:
+                        recording = None
                         threads = await self.threads(codex)
+                        self.found = threads
                         if threads:
-                            await self.record(threads[0])
+                            recording = threads[0]
+                            await self.record(recording)
                             return
                         interval = min(interval * 2, _BIND_LIMIT)
                         await asyncio.sleep(interval)
             except (OSError, TjenticError) as error:
-                if warned:
-                    _log.debug("could not look for the new Codex thread: %s", error)
-                else:
+                _log.debug("a look for the new Codex thread failed: %s", error)
+                if recording is None:
                     self.retrying = f"couldn't look for the new Codex thread: {error}"
-                warned = True
+                else:
+                    self.refused = f"couldn't record thread {recording}: {error}"
             interval = min(interval * 2, _BIND_LIMIT)
             await asyncio.sleep(interval)
 

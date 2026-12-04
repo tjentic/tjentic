@@ -69,7 +69,12 @@ If a process TJ can name works inside, the removal stays `Removing` and is retri
 
 ### 4.2 Finishing a removal cut off halfway
 
-A half-deleted worktree fails Git's own check, because its tracked files are missing. While its `.git` file is still there, TJ finishes it with `git worktree remove --force`, the only use of `--force`. It does so only when every gate holds again, with deletions of tracked files allowed, and when the ignored entries present are among those the journal listed. So nothing written since the removal began is deleted, whoever restored the folder, except inside caches the journal listed, which their tools rebuild. Once Git has deleted the `.git` file, `git status` there reads the enclosing checkout instead ✔ by the reviewer, so nothing can be checked: the removal is kept as stuck, with what remains. TJ never deletes files itself, and never runs `git worktree prune`, which acts on every worktree of the repository ✔ by the reviewer. A worktree in `Removing` isn't read for work, and no launch may begin there.
+A half-deleted worktree fails Git's own check, because its tracked files are missing.
+
+- **While its `.git` file is still there,** TJ finishes it with `git worktree remove --force`, the only use of `--force`. It does so only when every gate holds again, with deletions of tracked files allowed, and when the ignored entries present are among those the journal listed. So nothing written since the removal began is deleted, whoever restored the folder, except inside caches the journal listed, which their tools rebuild.
+- **Once Git has deleted the `.git` file,** `git status` there reads the enclosing checkout instead ✔ by the reviewer, so nothing can be checked: the removal is kept as stuck, with what remains.
+- **Never by hand:** TJ never deletes files itself, and never runs `git worktree prune`, which acts on every worktree of the repository ✔ by the reviewer.
+- **While removing,** a worktree in `Removing` isn't read for work, and no launch may begin there.
 
 ---
 

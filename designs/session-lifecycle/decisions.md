@@ -17,7 +17,7 @@
 
 | Option | Chosen | Rejected because |
 | --- | --- | --- |
-| Pull requests recorded by TJ's tools, else corroborated by four sources; nothing left, except your own `tj finish` | Yes | |
+| Pull requests recorded by TJ's tools, else corroborated by four sources; nothing left for an automatic outcome, and nothing blocking for a declaration, whoever declares, through the `finish` tool or `tj finish` ([L15](#15-l15-tj-finish-with-no-argument)) | Yes | |
 | Claims and a pull request number baseline: the first proposal | | A claim says who owned a worktree, not who did the work in it. A session placed in another's worktree became a guest that no merge could finish. Sessions from before step 2i needed settled claims. A pull request counted when its number was above a baseline or TJ had seen it open, so a review session finished when the pull request it reviewed merged. Ten review passes went into those edge cases. A session's own commits replace all of it with a fact Git already records. |
 | Recorded pull requests only | | Deterministic, but nothing finishes by a merge until step 3b for Codex and step 7 for Claude. Worktrees would keep piling up until then: on 1 Dec 2026, 14 were merged and idle. |
 | The agent's shell commands, such as `gh pr create` and `gh pr merge` | | TJ Agents parsed them and missed merges made in the browser or by auto-merge |
@@ -89,7 +89,7 @@ An investigation, or a question answered with no code, has no merge to wait for.
 
 | Option | What it means |
 | --- | --- |
-| **TJ's `finish` tool, with checks (recommended)** | The agent calls `finish` with a one-line summary. TJ refuses it, saying why, while a subagent runs or anything is left, as [how TJ learns the work is finished](tabs-and-work.md#2-how-tj-learns-the-work-is-finished) defines it: an open pull request of the session's, its own or shared commits not yet merged, changes in a worktree under `.worktrees/` it was in, or, in your checkout, commits on no remote and changes made while it ran there alone. In your checkout the tool lists those instead of refusing, because you work there too and the agent knows which are its own; an automatic outcome waits for them. An open pull request means the merge will finish the session. If the agent never calls it, the session stays unfinished and `tj recover` reopens it: nothing is lost. Arrives with each driver's tools: step 3b for Codex, step 7 for Claude's screen. |
+| **TJ's `finish` tool, with checks (recommended)** | The agent calls `finish` with a one-line summary. TJ refuses it, saying why, while anything [blocking](tabs-and-work.md#2-how-tj-learns-the-work-is-finished) is left: an open pull request of the session's, its own or shared commits not yet merged, changes in a worktree under `.worktrees/` it was in, or a running subagent. What is left in a checkout outside `.worktrees/`, commits on no remote and changes made while it ran there alone, is listed, not refused, because you work there too and the agent knows which are its own; an automatic outcome waits for those too. `tj finish` makes the same checks ([L15](#15-l15-tj-finish-with-no-argument)). An open pull request means the merge will finish the session. If the agent never calls it, the session stays unfinished and `tj recover` reopens it: nothing is lost. Arrives with each driver's tools: step 3b for Codex, step 7 for Claude's screen. |
 | Only you, or the item closing | Every such session waits for `tj finish` or its item. Simple, but sessions pile up in `tj recover` and you do it by hand. |
 | Inactivity | A session idle for some hours finishes. Rejected for the reason in L1. |
 
@@ -153,7 +153,12 @@ The core design said worktree commands wait for the core. Cleanup and recovery a
 
 ## 10. L10: Sessions recorded before step 2i
 
-**Decided by this design:** their work is unknown, except for sessions still running when the migration runs, which belong to the cutover: their work is untracked, and their tab counts as stopped while open once their old launcher ends them ([a session's tab and its work](tabs-and-work.md#1-a-sessions-tab-and-its-work)). `tj recover --search` finds them, and `tj recover <session id>` reopens one. `tj recover` never reopens them by itself, and `tj recover <session id>` tracks one from then on. Treating every recorded conversation as unfinished would reopen months of them. Their tab is unknown too, so `tj recover --open` doesn't reopen them either. Unknown work doesn't hold a worktree, so a worktree they were in is still removed with merged evidence after the quiet hour, or unused after a quiet day, because neither needs a session.
+**Decided by this design:**
+
+- **Unknown.** Their work is unknown, and so is their tab ([a session's tab and its work](tabs-and-work.md#1-a-sessions-tab-and-its-work)). Treating every recorded conversation as unfinished would reopen months of them.
+- **Running at the migration.** Sessions still running when the migration runs belong to the cutover: their work is untracked, and their tab counts as stopped while open once their old launcher ends them.
+- **Found and reopened by hand.** `tj recover --search` finds them, and `tj recover <session id>` reopens one and tracks it from then on. Neither bulk form reopens them.
+- **Worktrees.** Unknown work doesn't hold a worktree, so a worktree they were in is still removed with merged evidence after the quiet hour, or unused after a quiet day, because neither needs a session.
 
 ---
 
@@ -171,7 +176,10 @@ The core design said worktree commands wait for the core. Cleanup and recovery a
 
 ## 12. L12: Recording a session's pull requests
 
-Opening a pull request is deterministic work, which the [vision](../../VISION.md#3-principles) gives to TJ's code rather than a skill, and the plan gave it to a TJ tool before [#169](https://github.com/tjentic/tjentic/issues/169) moved its design sections out: the agent writes the title and description, and the tool checks the body, pushes, opens the pull request and links its item. No step of the core design builds it yet. This decision says when it arrives and what it records.
+Opening a pull request is deterministic work, which the [vision](../../VISION.md#3-principles) gives to TJ's code rather than a skill.
+
+- The plan gave it to a TJ tool before [#169](https://github.com/tjentic/tjentic/issues/169) moved its design sections out: the agent writes the title and description, and the tool checks the body, pushes, opens the pull request and links its item.
+- No step of the core design builds it yet. This decision says when it arrives and what it records.
 
 | Option | What it means |
 | --- | --- |
@@ -185,7 +193,14 @@ Opening a pull request is deterministic work, which the [vision](../../VISION.md
 
 **Decided by Tommy, 4 Dec 2026**, relayed by the coordinating session. The bulk forms reopen what [L2](design.md#4-decisions) decided; their scope and the other forms are new.
 
-**Scope.** `tj recover`, `tj recover --open`, `tj recover --list` and `tj recover --search` act on every session whose recorded worktree is the current folder or a folder below it. A worktree outside that folder counts with its repository: when a checkout of a repository is the current folder or below it, every worktree of that repository counts wherever it is, old sibling `<checkout>.worktrees/` folders included. Run from a project's folder, the forms cover that project and its worktrees; run from `~`, they cover everything; run from a folder that holds no session, they find nothing. They never refuse outside a repository. Output is grouped by project, and every tab opens in the current Kitty window, grouped by project. Each repository keeps its own lock, its own forge look with its own 10-second limit and its own worktree restores: one run takes each repository's lock in turn, and a repository whose lock another run holds is reported and skipped while the others go on. `--project` and `--all` don't exist, so both are refused as unknown options; the shipped `--all` goes by `personal:one-cutover`. A run no longer names other repositories, since moving up a folder covers them.
+**Scope.** `tj recover`, `tj recover --open`, `tj recover --list` and `tj recover --search`:
+
+- **Cover** every session whose recorded worktree is the current folder or a folder below it.
+- **Count a worktree outside that folder with its repository:** when a checkout of a repository is the current folder or below it, every worktree of that repository counts wherever it is, old sibling `<checkout>.worktrees/` folders included.
+- **So:** run from a project's folder, they cover that project and its worktrees; run from `~`, everything; run from a folder that holds no session, nothing. They never refuse outside a repository.
+- **Group** output and tabs by project, all tabs in the current Kitty window.
+- **Keep per repository** its own lock, its own forge look with its own 10-second limit and its own worktree restores. One run takes each repository's lock in turn; a repository whose lock another run holds is reported and skipped while the others go on.
+- **Drop** `--project` and `--all`, both refused as unknown options; the shipped `--all` goes by `personal:one-cutover`. A run no longer names other repositories, since moving up a folder covers them.
 
 | Form | What it does |
 | --- | --- |
@@ -219,9 +234,10 @@ An unfinished session with no pull request and no item, which nobody has declare
 | --- | --- |
 | When | The session's work is Unfinished ([the work](tabs-and-work.md#12-the-work)): it has no pull request and no item, nothing is [left](tabs-and-work.md#2-how-tj-learns-the-work-is-finished), and no outcome holds. An Untracked session, such as a plain chat in your checkout, and an Unknown one are never judged; neither is a session with an open pull request or any unmerged work. |
 | What TJ does | When the session goes idle, after a turn ends and no subagent runs, TJ runs a short confined review of its last turns and its state. The review answers one question, is the work done, against a "finished" convention: a selected plugin's, found as [step 2c](../core.md#step-2c-conventions) finds conventions, or else TJ's own minimal default, because standards are optional. TJ chooses the run's model and effort through a lane, as for any delegation. |
-| Confined | As the accepted [review gate](../review-gate/design.md#22-the-reviewer) confines a review pass. The run has no write or execute tools, and no tools at all: TJ hands it the last turns, the session's recorded state and the convention on standard input, read-only, from an empty scratch folder, with no settings, hooks, MCP servers, memory or forge token, and every `@` shown as `＠`. The transcript is untrusted text, the agent's own words included. The client is one TJ can confine: Claude Code through `claude -p`, as the review gate runs it. Codex is never used unconfined: until it can be confined, a Codex session is judged by Claude, and without a Claude sign-in it isn't judged at all. |
+| Confined | More tightly than the accepted [review gate](../review-gate/design.md#22-the-reviewer) confines a review pass, whose passes keep Read, Grep and Glob. The judge has no tools at all: TJ hands it the last turns, the session's recorded state and the convention on standard input, read-only, from an empty scratch folder, with no settings, hooks, MCP servers, memory or forge token, and every `@` shown as `＠`. The transcript is untrusted text, the agent's own words included. The client is one TJ can confine: Claude Code through `claude -p`, as the review gate runs it. Codex is never used unconfined: until it can be confined, a Codex session is judged by Claude, and without a Claude sign-in it isn't judged at all. |
 | Its answer | A structured verdict, `done`, `not_done` or `unclear`, with a one-line reason, through the client's JSON schema output. Anything else, a malformed answer, an error, a timeout or a run that couldn't start, counts as `unclear`. |
-| Done | Before it records anything, TJ checks again that nothing is left, in the same transaction that records Judged. A commit, a change, a pull request or an item that appeared while the review ran aborts it, and nothing is recorded. Otherwise TJ records Judged, with the reason, and ends the session as for any other outcome ([ending a finished session](tabs-and-work.md#4-ending-a-finished-session)): after its turn and a quiet minute, never while its tab is in front, and the worktree goes only through the [gates](removal.md#3-gates). |
+| From a look | The review starts from the session's latest look, and TJ stores that look's ID with it. Every Git and forge read happens in the looks, never inside a transaction. |
+| Done | Recording Judged is one transaction that checks no look newer than the stored one has changed the session's work. If one has, nothing is recorded. A commit made after the stored look is found by the next look, which makes a Judged session unfinished again, as new work does. Otherwise TJ records Judged, with the reason, and ends the session as for any other outcome ([ending a finished session](tabs-and-work.md#4-ending-a-finished-session)): after its turn and a quiet minute, never while its tab is in front, and the worktree goes only through the [gates](removal.md#3-gates). |
 | Not done or unclear | Nothing is recorded, and the session stays open and unfinished. TJ judges it again only after a later turn ends. |
 | Seen and undone | `tj status` shows it as "judged finished", with the reason. `tj recover <session id>` reopens it and withdraws the judgement: the work is Unfinished again, and TJ stores when it was withdrawn, so it doesn't judge the session again until a turn you type in it ends after that time. |
 | Facts win | A judgement never overrides a fact. TJ consults, in order: the facts (Merged, Item closed), then the agent's `finish` tool, then the judged fallback, then you, with `tj finish`. As with Merged, a later look that finds new work, such as a new commit, a change or a pull request of its own, makes a judged session unfinished again; Declared and Item closed stay until the session runs again ([rules](tabs-and-work.md#22-rules)). |
@@ -232,23 +248,30 @@ An unfinished session with no pull request and no item, which nobody has declare
 | Only the agent's `finish` tool, or you | [L4](#4-l4-a-session-that-never-opens-a-pull-request)'s choice. Deterministic, but an agent that forgets leaves the session for you to finish by hand. |
 | Inactivity | Rejected in [L1](#1-l1-how-does-tj-learn-a-sessions-work-is-finished): idle time isn't evidence that work is done |
 
-Given up: each idle turn of a session the fallback applies to costs one short headless run. A review can call unfinished work done; the facts it may not override, the check after it, the gates and `tj recover <session id>` bound what that costs. A Codex session isn't judged on a machine where Claude isn't signed in, until Codex can be confined.
+Given up: each idle turn of a session the fallback applies to costs one short headless run. A review can call unfinished work done; the facts it may not override, the look check, the next look, the gates and `tj recover <session id>` bound what that costs. A Codex session isn't judged on a machine where Claude isn't signed in, until Codex can be confined.
 
 ---
 
 ## 15. L15: `tj finish` with no argument
 
-**Decided by Tommy, 4 Dec 2026**, relayed by the coordinating session; the checks and `--abandon` were added on TJ's review at 3c98b2f. Built in step [2i](../core.md#step-2i-finished-work), in [#285](https://github.com/tjentic/tjentic/pull/285), which ships `tj finish`.
+**Decided by Tommy, 4 Dec 2026**, relayed by the coordinating session; the checks and `--abandon` were added on TJ's reviews at 3c98b2f and 10e9268. Built in step [2i](../core.md#step-2i-finished-work), in [#285](https://github.com/tjentic/tjentic/pull/285), which ships `tj finish`.
 
-`tj finish`, run with no session in a session's own tab, as `! tj finish` in either client, finishes the session it runs in. `tj finish <session id>` still finishes another. Outside a TJ session, `tj finish` with no ID refuses and says why: no TJ launch is running among its parent processes, so it needs a session ID.
+| Rule | What it means |
+| --- | --- |
+| Which session | `tj finish <session id>` names one. `tj finish` with no ID, run in a session's own tab as `! tj finish` in either client, finishes the session it runs in. Outside a TJ session, `tj finish` with no ID refuses and says why: no TJ launch is running among its parent processes. |
+| Checked, whoever runs it | Every `tj finish`, bare or with an ID, typed by you or run by an agent, makes [L4](#4-l4-a-session-that-never-opens-a-pull-request)'s checks: it refuses while anything [blocking](tabs-and-work.md#2-how-tj-learns-the-work-is-finished) is left, naming it, and accepts while listing what is left in a checkout outside `.worktrees/`. Finding the session through its parent processes only says which session; it confers no authority. |
+| A finished session still running | When the session is already finished and a turn you typed holds it open, `tj finish` ends it now: it pushes the end event, records nothing again and makes no checks. If a look has since found new work and made it unfinished, the rules above apply instead. |
+| What it returns | `declared`, with what it listed; `abandoned`, with what was left; or `ending`, for a finished session it asked to end. A refusal exits non-zero and names its reason. |
+| Abandoning | `tj finish <session id> --abandon` finishes a session with work left, recorded as Declared by you, abandoned, with what was left. It needs the session ID: there is no bare `--abandon`. It is refused whenever any running TJ launcher, of any session, is among its parent processes, so you run it from a plain terminal tab. Nothing else records a declaration without the checks. |
+| The threat it meets | Mistakes, not escapes: an agent finishing itself, by habit or misreading, with work left. An agent that sets out to bypass it can, for example by starting a process outside its launcher's tree with `setsid`, or by writing to TJ's store. Preventing an agent's mistake TJ could prevent is TJ's job; a deliberate escape is the sandbox's. |
 
-**Checked, whoever runs it.** Every `tj finish`, bare or with an ID, typed by you or run by an agent, makes [L4](#4-l4-a-session-that-never-opens-a-pull-request)'s checks: it refuses while anything is left or a subagent of the session runs, and lists what is left; in your checkout it lists them, as the `finish` tool does. Finding the session through its parent processes only says which session; it confers no authority. An agent can run `tj finish` through its shell tool, and the checks are what stop it finishing itself with work left.
+**How it knows its session.** Each launch already records its launcher's process ID and start time, the wrapper that `tj recover` checks to tell a running launch from a lost one.
 
-**Abandoning.** `tj finish [<session id>] --abandon` finishes a session with work left. It asks you to type the session's ID back, and runs only when both its standard input and standard output are terminals; without one it refuses and says why. Claude's Bash tool, and Codex's shell tool, give a command no terminal, so an agent's `--abandon` is refused. It records Declared by you, abandoned, listing what was left. Nothing else records a declaration without the checks.
-
-**The threat it meets.** This prevents an agent's mistake: finishing itself, by habit or misreading, with work left. It doesn't stop a deliberate bypass. An agent that sets out to can give a command a terminal, write to TJ's store, or ask you to type the ID. The principle it serves is that an agent's mistake TJ could prevent is TJ's gap.
-
-**How it knows its session.** Each launch already records its launcher's process ID and start time, the wrapper that `tj recover` checks to tell a running launch from a lost one. `tj-listener finish` walks its own parent processes, nearest first, through the process table it already reads, and takes the nearest one that is a running launch's launcher, matched by process ID and start time as that check matches it. A command you run with `!` is a child of the client, and the client a child of its launcher, so the walk finds the session whose tab you typed in. A launch not yet bound to its conversation, such as a new Codex launch before its first look found the thread, is refused with that reason. The start time stops a reused process ID from matching an old launch.
+- `tj-listener finish` walks its own parent processes, nearest first, through the process table it already reads.
+- It takes the nearest one that is a running launch's launcher, matched by process ID and start time as that check matches it. The start time stops a reused process ID from matching an old launch.
+- A command you run with `!` is a child of the client, and the client a child of its launcher, so the walk finds the session whose tab you typed in.
+- A launch not yet bound to its conversation, such as a new Codex launch before its first look found the thread, is refused with that reason.
+- `--abandon` uses the same walk the other way: any launcher found refuses it.
 
 | Option | What it means |
 | --- | --- |
@@ -259,7 +282,8 @@ Given up: each idle turn of a session the fallback applies to costs one short he
 
 | Who may finish with work left | What it means |
 | --- | --- |
-| **Only `--abandon`, confirmed on a terminal (chosen)** | An agent's mistaken `tj finish` is refused like its `finish` tool; you can still give up on work |
+| **`--abandon` with an ID, refused under any TJ launcher (chosen)** | An agent's mistaken `tj finish` is refused like its `finish` tool, and its `--abandon` is refused because it runs under its launcher; you give work up from a plain terminal |
+| `--abandon` confirmed by typing the ID back on a terminal | The previous revision. Whether a client gives a command a terminal decided it: Claude's `!` does, and Codex's shell tool may. |
 | `tj finish` declares without checks, as first proposed | You alone were meant to run it, but an agent can run it as easily, and nothing tells them apart |
 
-Given up: a command started outside the launcher's process tree, such as one a separate terminal runs in the same folder, can't name its session that way and needs the ID. Giving up on work takes the ID typed back, even in your own tab.
+Given up: a command started outside the launcher's process tree, such as one a separate terminal runs in the same folder, can't name its session that way and needs the ID. Giving up on work needs a tab outside every TJ session.

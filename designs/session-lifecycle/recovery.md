@@ -19,7 +19,12 @@
 
 From [step 2k](../core.md#step-2k-tj-recover-reopens-sessions-by-work-tab-or-id). `tj recover` has two bulk forms, one for each fact in [a session's tab and its work](tabs-and-work.md#1-a-sessions-tab-and-its-work) ([L2](design.md#4-decisions)), and the forms of [L13](design.md#4-decisions) for one session and for listing.
 
-**Scope.** Every form but `tj recover <session id>` covers the sessions whose recorded worktree is the current folder or a folder below it. A worktree elsewhere counts with its repository: when a checkout of a repository is the current folder or below it, every worktree of that repository counts, wherever it is, old sibling `<checkout>.worktrees/` folders included. So a run from a project's folder, or from any of its checkouts, covers that project and its worktrees; a run from `~` covers every project; a run from a folder that holds no session finds nothing. No form refuses outside a repository, and there is no `--project` or `--all`: both are refused as unknown options ([L13](design.md#4-decisions)).
+**Scope.** Every form but `tj recover <session id>` ([L13](design.md#4-decisions)):
+
+- **Covers** the sessions whose recorded worktree is the current folder or a folder below it.
+- **Counts a worktree elsewhere with its repository:** when a checkout of a repository is the current folder or below it, every worktree of that repository counts, wherever it is, old sibling `<checkout>.worktrees/` folders included.
+- **So** a run from a project's folder, or from any of its checkouts, covers that project and its worktrees; a run from `~` covers every project; a run from a folder that holds no session finds nothing.
+- **Never refuses** outside a repository. There is no `--project` or `--all`: both are refused as unknown options.
 
 **Other folders.** A session in scope whose recorded folder is in no repository, such as a chat started in `~/notes`, is listed under one "Other folders" group. Its folder has no forge to ask and no worktree to restore, so the forms skip both for it: a session there is reopened if its folder exists, and reported as not reopened if the folder is gone and TJ recorded no common Git folder for it. The group shares one lock, taken like a repository's.
 
@@ -33,9 +38,18 @@ From [step 2k](../core.md#step-2k-tj-recover-reopens-sessions-by-work-tab-or-id)
 
 Both bulk forms leave out unknown sessions, subagents and sessions already running, so running both reopens each session once. A finished session is reopened only by `tj recover <session id>`.
 
-**One session.** `tj recover <session id>` takes the argument as a session ID. When nothing matches, it says so and opens nothing. Tab names come with [#310](https://github.com/tjentic/tjentic/issues/310), which makes a session's name its tab title: the store has a title column for each launch, but no launcher fills it today, so 2k matches IDs only. From #310 the ID is still tried first, then the name, and when several sessions have that name it lists them, with their IDs, and opens none. A session recorded before step 2i is tracked from then on ([L10](design.md#4-decisions)). A missing worktree is restored or recreated first, as in step 4 below.
+**One session.**
 
-**Checks for an update first.** Every form that reopens a session, the bare form, `--open` and `tj recover <session id>`, runs TJ's self-update check before it opens anything, so every tab finds `tj` current and no wait includes a build. `--list` and `--search` open nothing and don't check. This supersedes the `tj recover --resume` row of the [self-update design's commands that check first](../self-update.md#21-commands-that-check-first), which stays as built.
+- `tj recover <session id>` takes the argument as a session ID. When nothing matches, it says so and opens nothing.
+- Tab names come with [#310](https://github.com/tjentic/tjentic/issues/310), which makes a session's name its tab title. The store has a title column for each launch, but no launcher fills it today, so 2k matches IDs only. From #310 the ID is still tried first, then the name, and when several sessions have that name it lists them, with their IDs, and opens none.
+- A session recorded before step 2i is tracked from then on ([L10](design.md#4-decisions)).
+- A missing worktree is restored or recreated first, as in step 4 below.
+
+**Checks for an update first.**
+
+- Every form that reopens a session, the bare form, `--open` and `tj recover <session id>`, runs TJ's self-update check before it opens anything, so every tab finds `tj` current and no wait includes a build.
+- `--list` and `--search` open nothing and don't check.
+- This supersedes the `tj recover --resume` row of the [self-update design's commands that check first](../self-update.md#21-commands-that-check-first), which stays as built.
 
 **One cutover.** `--resume` is gone, with no alias, so `tj recover --resume` is refused as an unknown option. Text search moves from the bare argument to `--search`. Whenever TJ shows how to reopen a session, it prints its ID: the hint under a list, a handoff's message and the command each reopened tab runs.
 
@@ -64,7 +78,14 @@ The command each tab runs is the installed launcher for its client: `tj recover 
 
 Outside Kitty, both bulk forms refuse and name what they found. tmux and Windows Terminal are a recorded gap.
 
-**Until cutover.** The Python `tj recover` hands each form to `tj-listener recover`, with TJ's state folder, deciding from the arguments you typed before it adds its own `--limit` for the listener ([`cli.py`](../../src/tjentic/cli.py)). The bare form, `--open`, `--list`, `--search`, `--limit` and `--json` pass through as you typed them, and `tj-listener recover` runs in the same current folder, which sets the scope. The shipped `--all` is removed from both parsers, so either refuses it. For `tj recover <session>`, Python asks `tj-listener recover --resolve <session>` which session it is: `--resolve` takes an ID, and from #310 a tab name too, failing with the matches when several have the name. A missing worktree is then restored or recreated as step 4 says, before the Python launcher opens the session; the recreating is 2j's `tj-listener sessions recreate <session>`. `tj-listener recover` reopens only when it is given no session, no `--search`, no `--resolve` and no listing option (`--list`, `--limit` or `--json`). Its positional query becomes `--search`. 2k changes both parsers in one cutover.
+**Until cutover.** The Python `tj recover` hands each form to `tj-listener recover`, with TJ's state folder ([`cli.py`](../../src/tjentic/cli.py)):
+
+- **How it decides:** from the arguments you typed, before it adds its own `--limit` for the listener.
+- **Passed through as typed:** the bare form, `--open`, `--list`, `--search`, `--limit` and `--json`. `tj-listener recover` runs in the same current folder, which sets the scope.
+- **Refused by both parsers:** the shipped `--all`, and `--resume`.
+- **One session:** Python asks `tj-listener recover --resolve <session>` which session it is. `--resolve` takes an ID, and from #310 a tab name too, failing with the matches when several have the name. A missing worktree is then restored or recreated as step 4 says before the Python launcher opens the session; the recreating is 2j's `tj-listener sessions recreate <session>`.
+- **When the listener reopens:** only when it is given no session, no `--search`, no `--resolve` and no listing option (`--list`, `--limit` or `--json`). Its positional query becomes `--search`.
+- **One cutover:** 2k changes both parsers together.
 
 ---
 

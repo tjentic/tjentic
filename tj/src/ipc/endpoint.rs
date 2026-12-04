@@ -113,8 +113,9 @@ impl Endpoint {
     /// The endpoint of the runtime for `state`, for the user numbered `user`. The folder is
     /// `$XDG_RUNTIME_DIR/tjentic`, or `tjentic-<user>` in the temporary folder where that variable
     /// is unset, as `tmux` does, or names no folder; `/tmp` stands in for a temporary folder that
-    /// is relative, gone or too deep for a socket. Either is created for the user alone, and one that someone else
-    /// owns or others can open is refused, because anyone can create a folder in `/tmp` first.
+    /// is relative, gone, too deep for a socket or not writable. Either is created for the user
+    /// alone, and one that someone else owns or others can open is refused, because anyone can
+    /// create a folder in `/tmp` first.
     #[cfg(unix)]
     pub fn locate(
         runtime: Option<&Path>,
@@ -122,11 +123,12 @@ impl Endpoint {
         user: u32,
         state: &Path,
     ) -> Result<Self, LocateError> {
-        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+        use std::os::unix::fs::MetadataExt;
 
         let key = Self::key(state);
         let name = format!("runtime-{key}.sock");
         let private = |temp: &Path| temp.join(format!("tjentic-{user}"));
+        let tmp = private(Path::new("/tmp"));
         let folder = match runtime {
             // A runtime folder another user owns, as after `su` keeps the caller's environment,
             // counts as unset too.
@@ -146,26 +148,18 @@ impl Endpoint {
             {
                 private(temp)
             }
-            _ => private(Path::new("/tmp")),
+            _ => tmp.clone(),
         };
         let socket = SocketPath::new(folder.join(&name)).map_err(LocateError::PathTooLong)?;
-        match std::fs::DirBuilder::new().mode(0o700).create(&folder) {
-            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
-                return Err(LocateError::Create {
-                    path: folder,
-                    source: error,
-                });
+        let socket = match Self::prepare(&folder, user) {
+            Ok(()) => socket,
+            // A temporary folder this user can't write in, as another user's kept across `su`.
+            Err(LocateError::Create { .. }) if folder == private(temp) && folder != tmp => {
+                Self::prepare(&tmp, user)?;
+                SocketPath::new(tmp.join(&name)).map_err(LocateError::PathTooLong)?
             }
-            _ => {}
-        }
-        let found = std::fs::symlink_metadata(&folder).map_err(|source| LocateError::Create {
-            path: folder.clone(),
-            source,
-        })?;
-        if !found.is_dir() {
-            return Err(LocateError::NotFolder { path: folder });
-        }
-        Self::check(&folder, found.uid(), found.mode(), user)?;
+            Err(error) => return Err(error),
+        };
         Ok(Self {
             socket,
             lock: state.join("runtime.lock"),
@@ -275,6 +269,32 @@ impl Endpoint {
     fn key(state: &Path) -> String {
         let id = Uuid::new_v5(&KEYS, state.to_string_lossy().as_bytes());
         id.simple().to_string()[..16].to_owned()
+    }
+
+    /// Create `folder` for `user` alone, or accept it if it exists as such.
+    #[cfg(unix)]
+    fn prepare(folder: &Path, user: u32) -> Result<(), LocateError> {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+
+        match std::fs::DirBuilder::new().mode(0o700).create(folder) {
+            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
+                return Err(LocateError::Create {
+                    path: folder.to_path_buf(),
+                    source: error,
+                });
+            }
+            _ => {}
+        }
+        let found = std::fs::symlink_metadata(folder).map_err(|source| LocateError::Create {
+            path: folder.to_path_buf(),
+            source,
+        })?;
+        if !found.is_dir() {
+            return Err(LocateError::NotFolder {
+                path: folder.to_path_buf(),
+            });
+        }
+        Self::check(folder, found.uid(), found.mode(), user)
     }
 
     /// Refuse a folder that `user` doesn't own, or that others can open.
@@ -428,6 +448,30 @@ mod tests {
         assert_eq!(
             endpoint.socket().as_path().parent(),
             Some(temp.path().join(format!("tjentic-{user}")).as_path())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_temporary_folder_this_user_cannot_write_in_falls_back_to_tmp() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let root = tempfile::tempdir().unwrap();
+        let user = std::fs::metadata(root.path()).unwrap().uid();
+        // Root writes anywhere, so this holds for any other user.
+        if user == 0 {
+            return;
+        }
+        let closed = root.path().join("closed");
+        std::fs::create_dir(&closed).unwrap();
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+        let endpoint = Endpoint::locate(None, &closed, user, Path::new("/state"));
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        assert_eq!(
+            endpoint.unwrap().socket().as_path().parent(),
+            Some(Path::new("/tmp").join(format!("tjentic-{user}")).as_path())
         );
     }
 

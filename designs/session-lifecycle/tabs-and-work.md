@@ -21,7 +21,7 @@ From [step 2i](../core.md#step-2i-finished-work). TJ records two facts about eve
 
 ### 1.1 The tab
 
-The session process records how its launch ended, from what it saw itself: the launcher of [#330](https://github.com/tjentic/tjentic/issues/330)'s `tj claude` and `tj codex` until each client's driver grows out of it, `tj codex`'s in step 3 and `tj claude`'s in step 7, each carrying step 2i's ending cases. Each launch also records what its launcher can do: whether it takes `Finished` events and whether it reports turns. Step 3b's Codex driver does both; a Claude launch before step 7's driver does neither. A session's tab is its last started launch's.
+The session process records how its launch ended, from what it saw itself: the launcher of [#330](https://github.com/tjentic/tjentic/issues/330)'s `tj claude` and `tj codex` until each client's driver grows out of it, `tj codex`'s in step 3 and `tj claude`'s in step 7, each carrying step 2i's ending cases. Each launch also records what its launcher can do: whether it takes `Finished` events and whether it reports turns. Step 3b's Codex driver does both; a Claude launch before step 7's driver does neither. A session's tab is its last started launch's of kind `client`: a launch of kind `wake` never decides it.
 
 The launcher decides the ending from how the client exited. A signal decides it only when it arrived before the client exited, or, after a hangup, during the wait that checks it; one before the client started makes the launch `not-started`. A terminal has **hung up** when it refuses `tcgetattr` with `EIO` or `ENXIO`, on every POSIX system, or, on Linux, when polling it reports a hangup (`POLLHUP`).
 
@@ -36,6 +36,7 @@ The launcher decides the ending from how the client exited. A signal decides it 
 | TJ ended it because its work finished, or because you ran `tj finish` on it | `finished` | Closed by TJ |
 | No ending recorded, and its process is gone. On Linux TJ compares the boot's ID and the process's start in clock ticks after boot, from `/proc`, which a clock change doesn't move; on Windows, the process's creation time. Both are recorded when the launch opens, not when it binds, so a launch whose launcher was killed before it bound still reads as lost. | None: TJ derives `lost` whenever it reads the launch, and never stores it | Stopped while open |
 | The client never started, including when a signal stopped the launch before it started it | `not-started`, as today | The launch before it decides |
+| A wake turn, a launch of kind `wake`, ends | `finished` when the turn completed, `failed` when it didn't | None: a wake launch has no tab, and the session's last `client` launch decides it |
 
 | Rule | Why |
 | --- | --- |
@@ -88,7 +89,7 @@ From 2i, a new `tj codex` launch is bound to its thread while Codex runs, rather
 - **Until it is bound,** its launch counts as a session in its worktree.
 - **A launch that ends unbound** is listed by `tj recover --list` as a conversation TJ can't name, and neither bulk form reopens it, `--open` included: there is no conversation to resume. `tj recover --search` can still find the thread's text.
 
-A wake turn, which the Codex daemon runs on a session's thread when a pull request it waits on changes, is a launch of that session. TJ records it, of kind `wake`, when it starts the turn through the daemon, and ends it when the turn ends. Its commits are own or shared by the normal rules, and the removal's gate 5 sees it running.
+A wake turn, which the Codex daemon runs on a session's thread when a pull request it waits on changes, is a launch of that session. TJ records it, of kind `wake`, when it starts the turn through the daemon, and ends it when the turn ends, with an ending of its own: `finished` when the turn completed, or `failed` when it didn't. It has no tab, so it never decides the session's tab: a tab you closed stays closed for `tj recover --open` after a wake turn. Its commits are own or shared by the normal rules, and the removal's gate 5 sees it running.
 
 A session TJ records as another's subagent counts as its parent: it is never a second session in a checkout, and its commits are its parent's.
 
@@ -177,7 +178,10 @@ Not used, because each is one signal that is wrong on its own:
 ### 2.2 Rules
 
 - **A merge or a judgement counts only while the worktree still matches it.** If the worktree gains changes, commits or a new pull request before TJ starts removing it, and no other session has been in it since the finish, a session finished as Merged or Judged is unfinished again. Where another session has been in it, the change is that session's, so the first stays finished and the gates keep what is new. Declared and Item closed stay, because nothing in the worktree decides them, until the session runs again.
-- **New work is measured against what the finish recorded.** A look reopens a Declared or Abandoned session only for a commit or change that isn't in what the declaration listed or `--abandon` left, its recorded `finish_items`. So dirty files given up with `--abandon` don't undo it at the next look.
+- **New work is measured against what the finish recorded,** with one subtraction everywhere: what is left, minus the session's `finish_items`, what its declaration listed or `--abandon` left. A look uses it to decide whether a Declared or Abandoned session has new work, and `tj finish` and releasing a hold use it for their checks, so work given up with `--abandon` neither reopens the session at the next look nor blocks releasing its hold. Each item is recorded so new work can be told from it:
+  - a change, by its path and content hash, so a recorded file whose content has changed since is new work;
+  - a commit, by its ID;
+  - an open pull request, by its number.
 - **A finished session that runs again is read again.** While a launch of a finished session runs, after `tj recover <session id>` for example, every look reads the checkouts it is in. A new own commit, a new pull request of its own, or changes in a worktree only it is in, beyond what its finish recorded, make its work unfinished again, whatever its outcome, so `tj recover` reopens it after a shutdown.
 - **TJ reads each checkout's branch, head, new `HEAD` log entries, local commits and changes at every look**, and records what it finds, for every checkout of the repository that:
   - a session neither finished nor unknown is in or was in;

@@ -493,7 +493,13 @@ async def terminal(
                         "Codex work is running, then retry."
                     ) from error
                 if held.title:
-                    await codex.name(identity, held.title)
+                    try:
+                        await codex.name(identity, held.title)
+                    except TjenticError as error:
+                        # A name is no reason to keep the conversation closed.
+                        _log.warning(
+                            'the session was not named "%s": %s', held.title, error
+                        )
                 await codex.inject_handoff(identity)
                 args = ["resume"]
             else:

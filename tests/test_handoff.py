@@ -129,9 +129,9 @@ def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
     assert any(arg.startswith("mcp_servers.tj_watch.command=") for arg in command)
     assert command[-2:] == ["resume", str(RECEIVER)]
     host.create.assert_awaited_once()
-    # A new thread is named to save it, and again once its tab opens, which is
-    # when a retry's reused thread is named.
-    assert host.name.await_args_list == [call(RECEIVER, "Parser review")] * 2
+    # A retry reuses the thread, and names it again once its tab opens.
+    named = call(RECEIVER, "Parser review")
+    assert host.name.await_args_list == [named] * (2 if fail_first else 1)
     assert terminal.open_tab.call_args.args[1] == "Parser review"
     prompt = host.terminal_launch.await_args.args[3]
     assert prompt.endswith(f"Assignment:\n{task}")
@@ -685,9 +685,7 @@ def test_a_handoff_names_the_recipient_session_exactly_as_its_tab(
         assert [a for a in command if a.startswith("--name")] == [f"--name={tab}"]
         assert ("--resume" in command) is requested
     else:
-        assert client.name.await_args_list == [call(RECEIVER, tab)] * (
-            1 if requested else 2
-        )
+        client.name.assert_awaited_once_with(RECEIVER, tab)
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
@@ -723,3 +721,20 @@ def test_a_naming_failure_after_the_tab_opened_is_reported_and_not_fatal(
     assert _run(args, tmp_path / "state", config, terminal) == 0
 
     assert 'was not named "Parser review"' in capsys.readouterr().err
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_an_unconfirmed_tab_still_names_the_existing_codex_session(
+    tmp_path: Path, codex_handoff: tuple[Path, Path, MagicMock]
+) -> None:
+    _, config, terminal = codex_handoff
+    args = _arguments("Review the parser", "Parser review")
+    args.to = RECEIVER
+    server = sys.modules["tjentic.sessions.codex"].connect
+    client = server.return_value.__aenter__.return_value
+    terminal.open_tab.side_effect = subprocess.TimeoutExpired("kitten", 10)
+
+    with pytest.raises(TjenticError, match="did not confirm"):
+        _run(args, tmp_path / "state", config, terminal)
+
+    client.name.assert_awaited_once_with(RECEIVER, "Parser review")

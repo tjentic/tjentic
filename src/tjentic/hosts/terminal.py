@@ -39,7 +39,7 @@ class Terminal(Protocol):
         title: str,
         environment: Mapping[str, str],
     ) -> None:
-        """Name a recipient as its tab, once the tab is open, if its launch can't."""
+        """Name an existing recipient as its tab, if its launch arguments can't."""
         ...
 
     async def recipient(

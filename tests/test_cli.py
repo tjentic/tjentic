@@ -220,6 +220,34 @@ def test_recover_resumes_through_the_managed_terminal_in_the_recorded_directory(
     assert ended == [(1, session_id, str(recorded))] * (2 if title else 1)
 
 
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_resume_opens_codex_when_the_session_cannot_be_named(
+    session_id: str, tmp_path: Path, private_state: Path
+) -> None:
+    watch = Watch(
+        Host.CODEX,
+        workflow_state(private_state),
+        private_state / "codex",
+        listener_path(),
+        tmp_path / "config",
+    )
+    profile = {"CLAUDE_CONFIG_DIR": str(private_state / "claude")}
+    with lease(watch, UUID(session_id), profile, directory=tmp_path, title="Parser"):
+        pass
+    scenario = tmp_path / "unnamed.json"
+    result = run_recovery(
+        tmp_path,
+        scenario,
+        {"pages": [[thread(session_id, tmp_path)]], "name_error": "name refused"},
+        "--resume",
+        session_id,
+    )
+    assert result.returncode == 0, result.stderr
+    assert 'was not named "Parser"' in result.stderr
+    assert "name refused" in result.stderr
+    assert [row for row in messages(scenario) if "argv" in row]
+
+
 def launches(private: Path) -> list[tuple[str | None, str]]:
     with sqlite3.connect(workflow_state(private) / "workflows.sqlite3") as db:
         return db.execute(

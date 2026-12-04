@@ -5,6 +5,7 @@ import sqlite3
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
+from functools import partial
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -279,6 +280,24 @@ def record_decision(
         )
 
 
+async def _name_reused_session(
+    host: Host,
+    command: Sequence[str],
+    session: UUID,
+    title: str,
+    environment: Mapping[str, str],
+) -> None:
+    """Name an existing session as its tab, which is open or may be."""
+    try:
+        await NATIVE[host].name_opened_tab(command, session, title, environment)
+    except (OSError, TjenticError) as error:
+        # The handoff goes on, and a resume through TJ names the session again.
+        print(
+            f'tj: the session was not named "{title}": {error}',
+            file=sys.stderr,
+        )
+
+
 async def open_recipient(
     db: sqlite3.Connection,
     state: Path,
@@ -342,6 +361,12 @@ async def open_recipient(
                 str(launch.history_location),
             ),
         )
+    # A new session is named as it starts. An existing one waits for its tab, so a
+    # tab that never opened leaves its name alone.
+    reused = bool(request["receiver"] or request["requested_thread"])
+    naming = partial(
+        _name_reused_session, host, command, launch.session, title, environment
+    )
     try:
         terminal.open_tab(
             launch.directory,
@@ -359,6 +384,8 @@ async def open_recipient(
             identity,
         )
     except subprocess.TimeoutExpired as error:
+        if reused:
+            await naming()
         raise TjenticError(
             "Kitty did not confirm the recipient tab. Check it before retrying."
         ) from error
@@ -366,15 +393,8 @@ async def open_recipient(
         with db:
             db.execute("DELETE FROM recipient_launches WHERE transfer=?", (identity,))
         raise
-    # Only now: a tab that never opened must not rename an existing session.
-    try:
-        await NATIVE[host].name_opened_tab(command, launch.session, title, environment)
-    except (OSError, TjenticError) as error:
-        # The tab is open, so the handoff goes on; a resume through TJ names it again.
-        print(
-            f'tj: the tab opened, but its session was not named "{title}": {error}',
-            file=sys.stderr,
-        )
+    if reused:
+        await naming()
     return title
 
 

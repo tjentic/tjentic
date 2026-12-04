@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Accepted by Tommy, 4 Dec 2026 ("sound. im happy with this then"). Requirements 5 and 6 unchanged since their acceptance on 2 Dec 2026; the rest rewritten as a review system that holds no publisher's vocabulary and settles in rounds ([#308](https://github.com/tjentic/tjentic/issues/308), [#368](https://github.com/tjentic/tjentic/issues/368)). Accepted before: 2 Dec 2026, with requirement 4 changed by Tommy on 3 Dec 2026 |
+| Status | Accepted by Tommy, 4 Dec 2026 ("sound. im happy with this then"); requirement 10's accept command and step 6 added after that from his comment on #308 and his decision the same day to put `tj approve` after the Rust-only switch. Requirements 5 and 6 unchanged since their acceptance on 2 Dec 2026; the rest rewritten as a review system that holds no publisher's vocabulary and settles in rounds ([#308](https://github.com/tjentic/tjentic/issues/308), [#368](https://github.com/tjentic/tjentic/issues/368)). Accepted before: 2 Dec 2026, with requirement 4 changed by Tommy on 3 Dec 2026 |
 | Level | Full: it changes what every agent may merge in every tjentic repository (B5), and the vision sets full as the floor for TJ's gates |
 | Item | [#187](https://github.com/tjentic/tjentic/issues/187) for the gate; [#308](https://github.com/tjentic/tjentic/issues/308) and [#368](https://github.com/tjentic/tjentic/issues/368) for rounds |
 | Design | [The review gate design](design.md) |

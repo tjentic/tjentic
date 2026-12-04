@@ -2,12 +2,12 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed 3 Dec 2026. O1, O3, O4, O5 and O2's binding by `create_item` are Tommy's decisions of that day, relayed by the coordinating tab. He accepted O7, O10, O11, O13, O14 and O18 on 4 Dec 2026, and asked for this page to be cut to the rules, with each later step's mechanism in that step's design. O15 is open. O2's other calls, O6, O8, O9, O12 and O17 are this design's, for his acceptance. Step 1 is built: [#269](https://github.com/tjentic/tjentic/pull/269) and [agent-standards#34](https://github.com/tjentic/agent-standards/pull/34). |
+| Status | Accepted by Tommy, 4 Dec 2026, in a comment on [#266](https://github.com/tjentic/tjentic/pull/266). O1, O3, O4, O5 and O2's binding by `create_item` are his decisions of 3 Dec 2026, relayed by the coordinating tab. On 4 Dec 2026 he accepted O7, O10, O11, O13, O14 and O18, rejected O15's override, and asked for this page to be cut to the rules, with each later step's mechanism in that step's design. O2's other calls, O6, O8, O9, O12 and O17 are this design's. Step 1 is built: [#269](https://github.com/tjentic/tjentic/pull/269) and [agent-standards#34](https://github.com/tjentic/agent-standards/pull/34). |
 | Level | Full ([requirements](requirements.md#7-blast-radius-and-level)) |
 | Requirements | [The requirements](requirements.md). This page links them and doesn't repeat them. |
 | Item | [#265](https://github.com/tjentic/tjentic/issues/265) |
 | Scope | The rules: which tab owns which item, the gates that refuse other work, compaction in place, what a tab and its subagents may write and call, short messages between tabs, and the rule text that goes. How each core step builds them, with the evidence and acceptance cases, is in that step's section of the [core design](../core.md#6-build-order). |
-| Builds on | The [core design](../core.md), accepted 30 Nov 2026: [lanes and delegation](../core.md#35-lanes-and-delegation), [TJ's tools](../core.md#37-tjs-tools-and-errors) and [permission prompts](../core.md#38-permission-prompts-in-subagents). O10, O11 and O13 depart from it, and the core design records each since Tommy accepted them. O15 would depart from it too. |
+| Builds on | The [core design](../core.md), accepted 30 Nov 2026: [lanes and delegation](../core.md#35-lanes-and-delegation), [TJ's tools](../core.md#37-tjs-tools-and-errors) and [permission prompts](../core.md#38-permission-prompts-in-subagents). O10, O11 and O13 depart from it, and the core design records each since Tommy accepted them. |
 | Code read | `main` at `92fefe7`, and agent-standards `main` at `fbcfade`, 3 Dec 2026 |
 
 ### In 30 seconds
@@ -147,9 +147,9 @@ Every gate applies to tabs the Rust core starts, in the steps [delivery](#7-deli
 
 **A Codex main thread**, from step 3 ([O3](#3-decisions)):
 - Writes go to ITEM's worktree, or to the launch worktree while the tab owns nothing, and to what the work needs: the worktree's Git directories, the temporary folders and the toolchain caches. A commit, a build from a cold cache and a test run work without asking. The repository's other worktrees hold other items, so they aren't writable.
-- A write elsewhere fails or asks Tommy in his own terminal, and no model decides a prompt meant for him ([O15](#3-decisions)). He refuses separate work there, or allows a one-off such as an edit to his own `~/AGENTS.md`. That is the separate-work test TJ can observe.
+- A write elsewhere fails, or asks as the person's own approval settings say. TJ keeps those settings, as on Tommy's Claude tab ([O15](#3-decisions)). Under his `never` the write fails, and a one-off, such as an edit to his own `~/AGENTS.md`, is his to make. That failure is the separate-work test TJ can observe.
 - Nothing the thread runs can loosen these settings: it can't write the client's own settings or reach TJ's sockets.
-- Network access stays on, so pushing, `gh` and `tj handoff` work or ask Tommy. Separate work is handed off from this thread, and pushing is the item's own work.
+- Network access stays on, so pushing, `gh` and `tj handoff` work. Separate work is handed off from this thread, and pushing is the item's own work.
 - Claude's own screen gets this confinement from step 9.
 
 **A subagent**, started by `delegate` on Codex in step 5 and on Claude in step 7:
@@ -218,16 +218,15 @@ A tool's own description, such as `delegate`'s "part of the item this tab owns",
 | O12 | How TJ keeps tab messages short and rare | Decided, this design | One line of at most 200 characters, shown in both tabs' `tj status` | A count limit per tab: any number is arbitrary and would block a "merged" message when it matters. No limit: tabs would hold a conversation, which is one tab's work split in two. |
 | O13 | Tab messages on Claude's screen before step 9 | Decided, Tommy, 4 Dec 2026 | Delivered through the `tj watch` monitor. A tab message's text is an agent's, even as one line prefixed with its sender, so this widens the vision's exception and core D4, which allowed that monitor for notices only. Both record it. | Waiting for step 9's view: Claude tabs couldn't hear "I'm done with this PR" for six steps |
 | O14 | The two `agent:lanes` sentences TJ doesn't enforce yet ([2.8](#28-the-text-that-goes)) | Decided, Tommy, 4 Dec 2026 | Each stays until the step that enforces it, so an agent is never left with neither the text nor a refusal | Removing them now, as O5 reads: until core step 7 nothing would tell an agent where separate work goes |
-| O15 | TJ's approval settings for the threads it starts | Undecided (owner: Tommy) | Recommended: `on-request` with `approvalsReviewer: "user"` on every thread TJ starts, resumes or forks, overriding the `approval_policy`, `approvals_reviewer` and `default_permissions` in Tommy's own `config.toml`. It departs from the core's [permission prompts](../core.md#38-permission-prompts-in-subagents), where the client's own settings apply. Tommy asked, 4 Dec 2026, for it to be checked against how he runs, since it changes how often he is asked. | Keeping his settings: `never` hides an attempt at separate work, and `auto_review` lets a model approve on his behalf |
+| O15 | TJ's approval settings for the threads it starts | Decided, Tommy, 4 Dec 2026 | The person's own approval policy and reviewer, as on Tommy's Claude tab, and the core's [permission prompts](../core.md#38-permission-prompts-in-subagents) stand. TJ still sets the sandbox ([O3](#3-decisions)), so under his `never` a write outside the roots fails rather than asking. What is given up: with settings like his, an attempt at separate work fails silently rather than reaching him, and a configured `auto_review` would let a model approve a prompt. | `on-request` with `approvalsReviewer: "user"` on every thread TJ starts, overriding his settings: about 12 prompts an hour in his own sessions (below) |
 | O17 | How an untracked item takes an existing issue's reference | Decided, this design | By the wait, or the merge of the one pull request that closes it, when the evidence rows allow it. A tab that owns ITEM can wait only for ITEM (requirement 1), so its wait is ITEM's. What is given up: the reference is taken implicitly, and in a worktree two items share TJ can't tell whose the issue is. That is bounded to one issue per untracked item, and [§4](#4-what-could-go-wrong) records it until #179, when the branch is required instead. | Evidence only, a pull request built in ITEM's own unshared worktree: until #179 every handoff recipient shares its sender's worktree, so none could link an existing issue. An argument of its own on the wait, like `create_item`'s `"this-tab"`: from a tab that owns ITEM it says nothing the tab's state doesn't. Asking Tommy: TJ can't tell a person's confirmation from an agent's (O7). |
 | O18 | Whether a tab whose item has closed may bind another | Decided, Tommy, 4 Dec 2026 | No. A tab binds once in its life, so new work after a merge goes to a tab of its own, as Tommy's test for separate work says. The one-item check counts the session's closed item too, and requirement 1 reads "one item in its life". What is given up: an early pull request that closes the item by mistake leaves the rest of the work to a new tab, which the refusal names. | Rebinding after closeout: the tab carries on with new work, the 2 Dec failure |
 
-**O15 against how Tommy runs**, checked on 4 Dec 2026 as he asked:
+**O15 against how Tommy runs**, checked on 4 Dec 2026 before he decided:
 - **Today he is asked nothing.** His Codex `config.toml` sets `never`, `:danger-full-access` and `auto_review`.
 - **Under O15**, his 83 Codex sessions of 25 to 30 Nov would have asked him about 700 times. About 450 of those are estimated from the commands the sessions ran.
 - **The rate.** The 31 sessions started in a repository would have asked 338 times in 28 active hours, about 12 an hour, with a median of 6 per session and a maximum of 94.
 - **The causes.** Most were edits and commits in other repositories and worktrees, notes written to `~/Documents`, and `git worktree add`. The prompt rules added `tj handoff`, `tj plugins update`, and `tj codex` or `tj claude`, mostly with `--help`.
-- **What could go.** `--help` needs no prompt, and creating an item's worktree or updating plugins is the item's own work, so step 3 could exempt those. Most of the rest are writes this design treats as separate work, which O15 exists to show him.
 
 There is no O16: where an agent learns its lane without standards is an open question for core [§3.5](../core.md#35-lanes-and-delegation), which owns lanes, and the plan's lane gap holds it.
 
@@ -321,13 +320,13 @@ The answers are in the core design's [checklist](../core.md#26-design-checklist-
 
 ## 9. Open questions
 
-- [ ] **O15, TJ's approval settings for the threads it starts** (owner: Tommy), to be checked against how he runs Codex
+None.
 
 ---
 
 ## 10. Status and change log
 
-Proposed 3 Dec 2026.
+Accepted 4 Dec 2026.
 
 <details>
 <summary>Change log</summary>
@@ -346,6 +345,7 @@ Proposed 3 Dec 2026.
 | 4 Dec 2026 | Tommy accepted O7, O10, O11, O13, O14 and O18. A tab binds once in its life. |
 | 4 Dec 2026 | Cut to the rules, at Tommy's request. Each later step's mechanism, evidence and cases moved to that step's section of the core design, and the Rust checklist answers to its checklist. TJ's L4 review at `0c64d59` found six blocking defects, which became cases there or plan gaps: a refusal's route that works, a declined offer of a separate item, ownership through step 8's schema change, the full list of withheld commands, compound commands at step 5, and Git hooks and config in the sandbox. |
 | 4 Dec 2026 | The binding's check, which counts closed items, holds for every caller from step 8, and step 8 adds no unique index, which would reject a session the Python routes left with two live items. Until step 8, a refusal for an item row the Python handoff can't offer names a step for Tommy: a tab in that row's worktree, whose wait binds it. |
+| 4 Dec 2026 | Tommy rejected O15's override: TJ's threads keep the person's own approval settings, and the main thread's sandbox makes a write outside its roots fail under his `never`. He accepted the requirements and design. |
 </details>
 
 Code read: `main` at `92fefe7` and step 1 at `7be96b4`, 3 Dec 2026. Not verified when written: none of the native cases for core steps 3 to 9 has run. What each step's section marks ✔ was checked by this design's reviewers, on Codex 0.172.0 for Codex, and each step's section lists what is unverified.

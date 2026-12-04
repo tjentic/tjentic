@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed 3 Dec 2026. Tommy decided its substance that day, relayed by the coordinating tab: drop `--successor`, one item per tab, confined subagents, the rule text replaced by TJ's refusals, and one vision row. On 4 Dec 2026 he decided that a tab binds one item in its life, which requirement 1 and done-when 14 now say, and answered the open question on release. This page awaits his acceptance. |
+| Status | Accepted by Tommy, 4 Dec 2026, in a comment on [#266](https://github.com/tjentic/tjentic/pull/266). He decided its substance on 3 Dec 2026, relayed by the coordinating tab: drop `--successor`, one item per tab, confined subagents, the rule text replaced by TJ's refusals, and one vision row. On 4 Dec 2026 he decided that a tab binds one item in its life, which requirement 1 and done-when 14 say, that TJ keeps his own Codex approval settings, which done-when 4 says, and answered the open question on release. |
 | Level | Full: B1 no, B2, B3 and B5 yes ([blast radius](#7-blast-radius-and-level)) |
 | Item | [#265](https://github.com/tjentic/tjentic/issues/265), which also covers [#260](https://github.com/tjentic/tjentic/issues/260) |
 | Design | [The item ownership design](design.md) |
@@ -77,7 +77,7 @@ Every rule against this is text an agent has to remember, and TJ's own refusal r
 1. A handoff of an item a session owns, from that session or from a shell, is refused, and the refusal offers no route that moves the item.
 2. `tj handoff --successor` is refused, and no offer moves an item a session already owned, including one an older build saved.
 3. A tab whose context passes the client's limit is compacted in that tab. Its first request afterwards still carries the standards and names the tab's item.
-4. On Codex, a tab's own write to another repository changes nothing unless Tommy approves it in that tab, and no model approves it for him; the agent is told how to hand it off, or the plan records that the client gives TJ no way to, while its commit and a build from a cold cache still work, and `tj handoff` works or asks Tommy.
+4. On Codex, a tab's own write to another repository changes nothing unless the person's own approval settings, which TJ keeps, let them approve it; under Tommy's, which never ask, it fails. The agent is told how to hand it off, or the plan records that the client gives TJ no way to, while its commit, a build from a cold cache and `tj handoff` still work.
 5. A subagent can read another worktree or repository, but the subagent's write there changes nothing unless a person approves it. Its commit and a cold-cache build in its own worktree still work.
 6. A subagent has no tool that creates an item, a pull request, a handoff or a subagent. Its `gh issue create`, `gh pr create` and their `new` aliases, `tj handoff`, `tj item create` and `tj workflow run` are refused, alone or inside a compound command.
 7. A `create_item` that files separate work leaves it unowned. The filing tab's later pull-request wait, merge, reference or workflow run for it is refused, whether that tab owns nothing or an untracked item; `tj status` lists it until a tab takes it, and a handoff from the filing tab gives it a tab.

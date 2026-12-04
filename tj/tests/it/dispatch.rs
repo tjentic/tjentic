@@ -414,10 +414,11 @@ fn a_watch_waiting_to_write_lets_new_readers_in_between_tries() {
         .arg(trial.root.path())
         .spawn()
         .unwrap();
-    thread::sleep(Duration::from_secs(5));
-    // Another process, because `SQLite` shares a read lock among one process's connections. It
-    // waits ten seconds, by when the watch's first try has ended.
+    thread::sleep(Duration::from_secs(2));
+    // Another process, because `SQLite` shares a read lock among one process's connections.
+    let asked = Instant::now();
     let report = trial.command("report", "ok").output().unwrap();
+    let waited = asked.elapsed();
     reader.batch_execute("COMMIT").unwrap();
     let output = watch.wait_with_output().unwrap();
 
@@ -426,6 +427,8 @@ fn a_watch_waiting_to_write_lets_new_readers_in_between_tries() {
         "{}",
         String::from_utf8_lossy(&report.stderr)
     );
+    // Within the five seconds Python's readers wait.
+    assert!(waited < Duration::from_secs(5), "{waited:?}");
     assert!(
         output.status.success(),
         "{}",

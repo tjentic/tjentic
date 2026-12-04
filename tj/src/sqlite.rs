@@ -67,8 +67,10 @@ const VERSION: i64 = 7;
 
 /// How long a connection waits for another connection's lock before failing.
 const BUSY: Duration = Duration::from_secs(10);
-/// How long a store that retries leaves the database alone between tries, so that others get in.
-const RETRY_PAUSE: Duration = Duration::from_secs(1);
+/// How long each try of a store that retries waits for a lock, and how long it then leaves the
+/// database alone. A waiting commit keeps new readers out, so both are well within the five
+/// seconds Python's readers wait.
+const TRY: Duration = Duration::from_secs(1);
 
 /// Characters a path keeps percent-encoded in an `SQLite` URI: those that end its path or start
 /// an escape, and controls.
@@ -216,21 +218,13 @@ impl From<DieselError> for ReadError {
     }
 }
 
-/// What a failed storage operation says about its cause.
-#[ext(ErrorExt)]
-impl<E: Error + 'static> E {
+/// What Diesel's failures say about the database.
+#[ext(DieselErrorExt)]
+impl DieselError {
     /// Whether another connection's lock outlasted the busy timeout. Diesel reports `SQLite`'s
     /// busy result only by its message.
     fn is_locked(&self) -> bool {
-        successors(Some(self as &(dyn Error + 'static)), |&error| {
-            error.source()
-        })
-        .any(|error| {
-            matches!(
-                error.downcast_ref(),
-                Some(DieselError::DatabaseError(_, info)) if info.message() == "database is locked"
-            )
-        })
+        matches!(self, Self::DatabaseError(_, info) if info.message() == "database is locked")
     }
 }
 
@@ -535,6 +529,7 @@ impl Store {
     /// Run `operation`, and again while another connection's lock fails it, until `lock_wait` has
     /// passed. A failed try is rolled back, so this store holds no lock between tries. One long
     /// busy timeout would instead keep new readers out for as long as a commit waits.
+    /// `operation` must also release any other lock it takes before it returns.
     fn retrying<T, E: Error + 'static>(
         &mut self,
         mut operation: impl FnMut(&mut Self) -> Result<T, E>,
@@ -542,8 +537,15 @@ impl Store {
         let deadline = Instant::now() + self.lock_wait;
         loop {
             match operation(self) {
-                Err(error) if error.is_locked() && Instant::now() < deadline => {
-                    thread::sleep(RETRY_PAUSE);
+                Err(error)
+                    if Instant::now() < deadline
+                        && successors(Some(&error as &(dyn Error + 'static)), |&cause| {
+                            cause.source()
+                        })
+                        .filter_map(|cause| cause.downcast_ref())
+                        .any(DieselError::is_locked) =>
+                {
+                    thread::sleep(TRY);
                 }
                 result => return result,
             }
@@ -604,8 +606,12 @@ impl Store {
         }
         fs::create_dir_all(state).map_err(OpenError::Directory)?;
         let file = DatabaseFile::new(state);
+        let mut connection = file.0.connect()?;
+        if !lock_wait.is_zero() {
+            connection.set_busy_timeout(TRY);
+        }
         let mut store = Self {
-            connection: file.0.connect()?,
+            connection,
             file,
             lock_wait,
         };
@@ -614,15 +620,18 @@ impl Store {
             return Err(OpenError::Version(found));
         }
         if found < VERSION {
-            // Every opener checks, copies and rebuilds under this lock, one at a time.
-            let lock = fs::OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .write(true)
-                .open(state.join("workflows.sqlite3.replace.lock"))
-                .map_err(OpenError::Lock)?;
-            lock.lock().map_err(OpenError::Lock)?;
-            store.retrying(Self::build)?;
+            // Every opener checks, copies and rebuilds under this lock, one at a time. Each try
+            // takes it anew, so a watch that waits for the database holds up no other opener.
+            store.retrying(|store| {
+                let lock = fs::OpenOptions::new()
+                    .create(true)
+                    .truncate(false)
+                    .write(true)
+                    .open(state.join("workflows.sqlite3.replace.lock"))
+                    .map_err(OpenError::Lock)?;
+                lock.lock().map_err(OpenError::Lock)?;
+                store.build()
+            })?;
         }
         Ok(store)
     }

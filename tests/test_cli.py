@@ -1232,6 +1232,16 @@ def start_launcher(
     )
 
 
+def wait_for_terminal(scenario: Path) -> None:
+    """Wait up to about 20 seconds for the fake Codex's terminal to have started."""
+    log = scenario.with_suffix(".log")
+    for _ in range(400):
+        if log.exists() and '"argv"' in log.read_text(encoding="utf-8"):
+            return
+        time.sleep(0.05)
+    raise AssertionError("the terminal never started")
+
+
 def wait_for_file(path: Path, *, empty: bool = False) -> None:
     """Wait up to about 20 seconds for `path` to exist, and to hold something unless
     `empty` allows a marker.
@@ -1489,8 +1499,15 @@ def test_codex_exiting_during_the_running_bind_waits_for_it_and_binds_once(
 @pytest.mark.allow_hosts(["127.0.0.1"])
 @pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM is POSIX's")
 @pytest.mark.parametrize("resumed", [False, True], ids=["new", "resumed"])
+@pytest.mark.parametrize(
+    "sent", [signal.SIGTERM, signal.SIGINT], ids=["terminate", "interrupt"]
+)
 def test_a_signal_while_the_launch_is_set_up_stops_it_before_codex_starts(
-    resumed: bool, session_id: str, tmp_path: Path, private_state: Path
+    resumed: bool,
+    sent: signal.Signals,
+    session_id: str,
+    tmp_path: Path,
+    private_state: Path,
 ) -> None:
     recorded = tmp_path / "recorded"
     recorded.mkdir()
@@ -1501,13 +1518,14 @@ def test_a_signal_while_the_launch_is_set_up_stops_it_before_codex_starts(
     )
     command = ["codex", "--resume", session_id] if resumed else ["codex"]
     # The signal comes while the terminal's arguments are made, after the launcher
-    # began taking signals as events.
+    # began taking signals as events. A real SIGINT meets `asyncio.run`'s own handler,
+    # which the launcher chains to.
     launcher = (
         "import os, signal, sys; import tjentic.sessions.codex as codex\n"
         "from tjentic.cli import main\n"
         "options = codex.interactive_options\n"
         "def signalled(*args):\n"
-        "    os.kill(os.getpid(), signal.SIGTERM)\n"
+        f"    os.kill(os.getpid(), {int(sent)})\n"
         "    return options(*args)\n"
         "codex.interactive_options = signalled\n"
         "sys.exit(main(sys.argv[3:], codex_command=[sys.executable, *sys.argv[1:3]]))"
@@ -1520,10 +1538,38 @@ def test_a_signal_while_the_launch_is_set_up_stops_it_before_codex_starts(
         timeout=30,
         check=False,
     )
-    assert result.returncode == 128 + signal.SIGTERM, result.stderr
+    # An uncaught Ctrl+C ends the interpreter by the signal itself.
+    ended = {128 + sent, -sent} if sent == signal.SIGINT else {128 + sent}
+    assert result.returncode in ended, result.stderr
     assert launches(private_state) == [(session_id if resumed else None, "not-started")]
     # Codex's terminal never ran.
     assert not [row for row in messages(scenario) if "argv" in row]
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.skipif(sys.platform == "win32", reason="process groups are POSIX's")
+def test_a_ctrl_c_while_codex_runs_ends_terminated_even_if_codex_exits_of_it_first(
+    session_id: str, tmp_path: Path, private_state: Path
+) -> None:
+    project = project_folder(tmp_path)
+    # A Ctrl+C reaches the whole terminal: Codex exits of it at once, with status 0.
+    scenario = running_codex_scenario(
+        tmp_path, project, session_id, delay=0, linger=60, exit_on_sigint=True
+    )
+    stopping = tmp_path / "stopping"
+    # The running look is slow to stop, so Codex has long exited when TJ polls it.
+    with start_launcher(
+        scenario, project, interval=60, group=True, slow_stop=stopping
+    ) as process:
+        try:
+            wait_for_terminal(scenario)
+            # The terminal's whole group gets a real SIGINT, as at the keyboard.
+            if sys.platform != "win32":
+                os.killpg(process.pid, signal.SIGINT)
+            process.communicate(timeout=60)
+        finally:
+            process.kill()
+    assert launches(private_state) == [(None, "terminated")]
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])

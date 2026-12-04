@@ -9,10 +9,11 @@ the list is real. The listings are counted across servers, and `after_release` i
 the answer to every listing once `.release` exists, as it does when a bind was tried.
 A server whose number, from 0 with the terminal's own, is in `stall_initialize` never
 answers `initialize`. A server writes its process ID to `.pids` when it gets a
-listing. A terminal with `announce_stop` says so on stderr when it is terminated. A
-server that has listed threads takes `server_exit_delay` seconds to exit once its
-input closes. A terminal sends its parent `signal_parent`, a signal number, just
-before it exits.
+listing. A server that has listed threads leaves `.closed` when its input closes and
+takes `server_exit_delay` seconds to exit. A terminal with `announce_stop` says so on
+stderr when it is terminated, and with `exit_on_sigint` exits with status 0 on
+SIGINT. A terminal sends its parent `signal_parent`, a signal number, just before it
+exits.
 """
 
 import json
@@ -28,6 +29,9 @@ def main() -> int:
     config = json.loads(scenario.read_text(encoding="utf-8"))
     log = scenario.with_suffix(".log")
     if "app-server" not in sys.argv[2:]:
+        if config.get("exit_on_sigint"):
+            # A Ctrl+C ends it at once, cleanly, before TJ can stop it.
+            signal.signal(signal.SIGINT, lambda *_: os._exit(0))
         # The interactive terminal: record how TJ started it.
         with log.open("a", encoding="utf-8") as stream:
             launch = {

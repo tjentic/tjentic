@@ -1,4 +1,5 @@
 use std::{path::Path, process::Command};
+use tj_listener::processes::Table;
 
 use chrono::{DateTime, Utc};
 use diesel::{RunQueryDsl, sql_query};
@@ -24,7 +25,7 @@ struct Opened {
 
 fn open(root: &Path) -> Opened {
     Opened {
-        worker: Worker::spawn(Store::open(root).unwrap()).unwrap(),
+        worker: Worker::spawn(Store::open(root, &Table).unwrap()).unwrap(),
         tokio: tokio(),
     }
 }

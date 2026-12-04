@@ -104,7 +104,7 @@ def test_launch_resumes_in_the_recorded_directory_with_tools_and_identity(
             "SELECT s.native_id, s.cwd, l.end_reason FROM launches l"
             " JOIN sessions s ON s.id=l.session"
         ).fetchall()
-    assert rows == [(caller, str(recorded), "closed")]
+    assert rows == [(caller, str(recorded), "crashed")]
 
 
 def test_missing_claude_executable_ends_its_lease_as_not_started(
@@ -352,9 +352,11 @@ def test_closing_the_tab_still_records_that_the_terminal_ran(
         text=True,
         timeout=60,
         check=False,
+        # Without a terminal, nothing can show that the terminal outlived the hangup.
+        start_new_session=True,
     )
     assert HANG_UP is not None
     assert result.returncode == 128 + HANG_UP, result.stderr
     with sqlite3.connect(state / "workflows.sqlite3") as db:
         ended = db.execute("SELECT end_reason FROM launches").fetchall()
-    assert ended == [("closed",)]
+    assert ended == [("hangup",)]

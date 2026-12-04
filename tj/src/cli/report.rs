@@ -7,13 +7,14 @@ use chrono::SecondsFormat;
 use tj_listener::{
     domain::report::ports::Reports,
     escape::StrExt,
+    processes::Table,
     sqlite::{Store, worker::Worker},
 };
 
 /// Print every report in the store under `state`, oldest first, as a block of labelled lines with
 /// its output indented below them, and a blank line between blocks.
 pub(super) fn run(state: &Path) -> Result<()> {
-    let worker = Worker::spawn(Store::open(state)?)?;
+    let worker = Worker::spawn(Store::open(state, &Table)?)?;
     let reports = super::tokio()?.block_on(worker.list())?;
     // A labelled field stays on its line, so its text can't start a line that reads as a label
     // or as another report.

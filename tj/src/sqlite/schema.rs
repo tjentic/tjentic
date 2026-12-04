@@ -1,6 +1,16 @@
 // @generated automatically by Diesel CLI.
 
 diesel::table! {
+    checkout_changes (checkout, path, content) {
+        checkout -> BigInt,
+        path -> Text,
+        content -> Text,
+        seen_at -> Text,
+        session -> Nullable<BigInt>,
+    }
+}
+
+diesel::table! {
     checks (item, attempt) {
         item -> Text,
         attempt -> BigInt,
@@ -98,6 +108,18 @@ diesel::table! {
         ended_at -> Nullable<Text>,
         end_reason -> Nullable<Text>,
         open -> Bool,
+        wrapper_boot_id -> Nullable<Text>,
+        wrapper_start_ticks -> Nullable<BigInt>,
+        cutover -> Bool,
+        branch -> Nullable<Text>,
+        client_started_at -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    merged_commits (common_dir, oid) {
+        common_dir -> Text,
+        oid -> Text,
     }
 }
 
@@ -175,10 +197,44 @@ diesel::table! {
 }
 
 diesel::table! {
+    session_branches (session, checkout, branch) {
+        session -> BigInt,
+        checkout -> BigInt,
+        branch -> Text,
+        first_seen_at -> Text,
+    }
+}
+
+diesel::table! {
+    session_commits (session, checkout, oid) {
+        session -> BigInt,
+        checkout -> BigInt,
+        oid -> Text,
+        branch -> Nullable<Text>,
+        committed_at -> Text,
+        shared -> Bool,
+        recorded_at -> Text,
+    }
+}
+
+diesel::table! {
     session_links (session, reference) {
         session -> BigInt,
         reference -> BigInt,
         role -> Text,
+        linked_at -> Text,
+        item_was_open -> Nullable<Bool>,
+        item_open -> Nullable<Bool>,
+    }
+}
+
+diesel::table! {
+    session_pulls (session, repository, number) {
+        session -> BigInt,
+        repository -> Text,
+        number -> BigInt,
+        link -> Text,
+        oid -> Nullable<Text>,
         linked_at -> Text,
     }
 }
@@ -209,6 +265,15 @@ diesel::table! {
         closing_requested_at -> Nullable<Text>,
         ended_at -> Nullable<Text>,
         end_reason -> Nullable<Text>,
+        wrapper_boot_id -> Nullable<Text>,
+        wrapper_start_ticks -> Nullable<BigInt>,
+        work -> Text,
+        outcome -> Nullable<Text>,
+        outcome_item -> Nullable<BigInt>,
+        outcome_head -> Nullable<Text>,
+        declarer -> Nullable<Text>,
+        summary -> Nullable<Text>,
+        finished_at -> Nullable<Text>,
     }
 }
 
@@ -243,11 +308,13 @@ diesel::table! {
 }
 
 diesel::table! {
-    worktree_claims (path) {
-        path -> Nullable<Text>,
+    work_events (id) {
+        id -> Nullable<BigInt>,
         session -> BigInt,
-        launch_id -> Nullable<Text>,
-        claimed_at -> Text,
+        kind -> Text,
+        recorded_at -> Text,
+        session_received_at -> Nullable<Text>,
+        runtime_received_at -> Nullable<Text>,
     }
 }
 
@@ -256,6 +323,23 @@ diesel::table! {
         item -> Nullable<Text>,
         device -> Text,
         inode -> Text,
+    }
+}
+
+diesel::table! {
+    worktrees (id) {
+        id -> Nullable<BigInt>,
+        path -> Text,
+        git_dir -> Text,
+        git_dir_created_at -> Text,
+        common_dir -> Text,
+        branch -> Nullable<Text>,
+        head -> Nullable<Text>,
+        starter -> Nullable<BigInt>,
+        made_for -> Nullable<Text>,
+        head_log_at -> Nullable<Text>,
+        head_log_oid -> Nullable<Text>,
+        seen_at -> Text,
     }
 }
 
@@ -302,6 +386,8 @@ diesel::view! {
     }
 }
 
+diesel::joinable!(checkout_changes -> sessions (session));
+diesel::joinable!(checkout_changes -> worktrees (checkout));
 diesel::joinable!(checks -> deliveries (delivery));
 diesel::joinable!(checks -> items (item));
 diesel::joinable!(intakes -> deliveries (delivery));
@@ -311,16 +397,24 @@ diesel::joinable!(launches -> tracker_references (reference));
 diesel::joinable!(pr_decisions -> pr_waits (item));
 diesel::joinable!(pr_waits -> items (item));
 diesel::joinable!(recipient_launches -> transfers (transfer));
+diesel::joinable!(session_branches -> sessions (session));
+diesel::joinable!(session_branches -> worktrees (checkout));
+diesel::joinable!(session_commits -> sessions (session));
+diesel::joinable!(session_commits -> worktrees (checkout));
 diesel::joinable!(session_links -> sessions (session));
 diesel::joinable!(session_links -> tracker_references (reference));
+diesel::joinable!(session_pulls -> sessions (session));
 diesel::joinable!(session_resumes -> sessions (session));
+diesel::joinable!(sessions -> tracker_references (outcome_item));
 diesel::joinable!(terminal_offers -> transfers (id));
 diesel::joinable!(transfers -> deliveries (action_delivery));
 diesel::joinable!(transfers -> items (item));
-diesel::joinable!(worktree_claims -> sessions (session));
+diesel::joinable!(work_events -> sessions (session));
 diesel::joinable!(worktree_ids -> items (item));
+diesel::joinable!(worktrees -> sessions (starter));
 
 diesel::allow_tables_to_appear_in_same_query!(
+    checkout_changes,
     checks,
     deliveries,
     intakes,
@@ -328,20 +422,25 @@ diesel::allow_tables_to_appear_in_same_query!(
     items,
     lane_decisions,
     launches,
+    merged_commits,
     messages,
     pr_decisions,
     pr_waits,
     receipts,
     recipient_launches,
     reports,
+    session_branches,
+    session_commits,
     session_links,
+    session_pulls,
     session_resumes,
     sessions,
     terminal_offers,
     tracker_references,
     transfers,
-    worktree_claims,
+    work_events,
     worktree_ids,
+    worktrees,
     pr_deliverable,
     pr_eligible,
     pr_wait_snapshot,

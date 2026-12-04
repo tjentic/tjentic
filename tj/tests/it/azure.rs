@@ -11,6 +11,7 @@ use std::{
     },
     thread::{self, JoinHandle},
 };
+use tj_listener::processes::Table;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
@@ -465,7 +466,7 @@ impl Harness {
         )
         .unwrap();
         let state = tempfile::tempdir().unwrap();
-        let store = Store::open(state.path()).unwrap();
+        let store = Store::open(state.path(), &Table).unwrap();
         Self {
             fake,
             boards,

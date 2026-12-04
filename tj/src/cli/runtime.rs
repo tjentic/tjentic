@@ -22,6 +22,7 @@ use tj_listener::{
         link::{Connector, Link},
         listener::{AcceptError, GreetingError, ListenError, Listener, Lost, Peer, ReceiptError},
     },
+    processes,
     sqlite::{Store, worker::Worker},
 };
 use tokio::{
@@ -113,7 +114,7 @@ impl Service {
             bound => bound?,
         };
         let upgrade = Rc::new(Upgrade::new()?);
-        let worker = Rc::new(Worker::spawn(Store::open(&state)?)?);
+        let worker = Rc::new(Worker::spawn(Store::open(&state, &processes::Table)?)?);
         eprintln!(
             "runtime {} started on {}",
             std::process::id(),

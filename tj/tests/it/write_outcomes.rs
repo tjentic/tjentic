@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use tj_listener::processes::Table;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use tj_listener::{
@@ -80,7 +81,7 @@ fn a_single_identical_issue_remains_a_candidate_until_the_actual_item_is_identif
     let other = item("another-persons-issue");
     let actual = item("our-issue");
     let tracker = LostReply::new(vec![other.clone()]);
-    let mut store = Store::open(state.path()).unwrap();
+    let mut store = Store::open(state.path(), &Table).unwrap();
     let error = service::create(&mut store, &tracker, draft(), None, Utc::now).unwrap_err();
     let CreateError::Unresolved {
         request,
@@ -92,7 +93,7 @@ fn a_single_identical_issue_remains_a_candidate_until_the_actual_item_is_identif
     assert_eq!(candidates, [other]);
     drop(store);
 
-    let mut store = Store::open(state.path()).unwrap();
+    let mut store = Store::open(state.path(), &Table).unwrap();
     let pending = store.open_requests().unwrap();
     assert_eq!(pending.len(), 1);
     assert!(matches!(pending[0].progress(), Progress::Attempted { .. }));
@@ -108,11 +109,11 @@ fn an_absent_search_result_never_authorizes_a_second_post_after_restart() {
     let state = tempfile::tempdir().unwrap();
     let tracker = LostReply::new(vec![]);
     let start = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
-    let mut original = Store::open(state.path()).unwrap();
+    let mut original = Store::open(state.path(), &Table).unwrap();
     assert!(service::create(&mut original, &tracker, draft(), None, || start).is_err());
     drop(original);
 
-    let mut restarted = Store::open(state.path()).unwrap();
+    let mut restarted = Store::open(state.path(), &Table).unwrap();
     let later = || start + TimeDelta::days(30);
     let error = service::create(&mut restarted, &tracker, draft(), None, later).unwrap_err();
     let CreateError::Unresolved {

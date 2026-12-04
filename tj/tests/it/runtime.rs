@@ -79,6 +79,7 @@ mod unix {
             endpoint::Endpoint,
             link::{ConnectError, Connector, Link},
         },
+        processes::Table,
         sqlite::{Store, worker::Worker},
     };
     use tokio::time::timeout;
@@ -155,7 +156,7 @@ mod unix {
         }
 
         fn worker(&self) -> Worker {
-            Worker::spawn(Store::open(&self.state()).unwrap()).unwrap()
+            Worker::spawn(Store::open(&self.state(), &Table).unwrap()).unwrap()
         }
 
         /// A copy of `tj-listener` that the test can replace as an update does.

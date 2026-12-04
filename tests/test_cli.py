@@ -279,7 +279,7 @@ def test_new_codex_terminal_records_only_the_thread_it_created(
         (launch,) = db.execute("SELECT launch_id FROM launches").fetchone()
     assert marker == f"TJ managed launch {launch}"
     expected = sessions[expected_index] if expected_index is not None else None
-    assert launches(private_state) == [(expected, "closed")]
+    assert launches(private_state) == [(expected, "quit")]
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])

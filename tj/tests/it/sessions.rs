@@ -12,6 +12,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use tempfile::TempDir;
+use tj_listener::processes::Table;
 
 pub(crate) const CLAUDE: &str = "019a0000-0000-7000-8000-00000000c1a0";
 pub(crate) const CODEX: &str = "019a0000-0000-7000-8000-00000000c0de";
@@ -194,7 +195,7 @@ fn workspace(bench: &Bench, name: &str) -> PathBuf {
 }
 
 #[test]
-fn a_live_tj_terminal_refuses_a_second_resume_and_a_stopped_one_hands_over_its_claims() {
+fn a_live_tj_terminal_refuses_a_second_resume_and_a_stopped_one_hands_over() {
     let mut bench = Bench::new();
     let work = workspace(&bench, "work");
     bench.transcript(CLAUDE, &work, "Fix the parser");
@@ -203,17 +204,6 @@ fn a_live_tj_terminal_refuses_a_second_resume_and_a_stopped_one_hands_over_its_c
     let opened = stdout(&bench.open(ONE, "claude", first, CLAUDE));
     assert_eq!(opened["directory"], json!(work));
     assert_eq!(opened["session"]["launch_id"], ONE);
-    let claim = bench.ok(&[
-        "sessions",
-        "claim",
-        "--session",
-        &session,
-        "--launch-id",
-        ONE,
-        "--path",
-        work.to_str().unwrap(),
-    ]);
-    assert_eq!(claim["worktree"]["path"], json!(work));
     let mut link = vec![
         "sessions",
         "link",
@@ -248,20 +238,6 @@ fn a_live_tj_terminal_refuses_a_second_resume_and_a_stopped_one_hands_over_its_c
     assert_eq!(moved["session"]["launch_id"], TWO);
     assert_eq!(moved["session"]["wrapper"]["pid"], second);
     assert_eq!(moved["session"]["links"][0]["role"], "reviewer");
-    let owned = |launch: &str| {
-        bench.ok(&[
-            "sessions",
-            "claims",
-            "--session",
-            &session,
-            "--launch-id",
-            launch,
-        ])["worktrees"]
-            .as_array()
-            .unwrap()
-            .len()
-    };
-    assert_eq!((owned(ONE), owned(TWO)), (0, 1));
     assert_eq!(
         bench.count(&format!(
             "SELECT count(*) FROM session_resumes WHERE source='{ONE}' AND destination='{TWO}'"
@@ -393,7 +369,7 @@ fn ending_a_terminal_keeps_the_session_resumable_and_listed() {
     bench.transcript(CLAUDE, &work, "Fix the parser");
     let wrapper = bench.process();
     stdout(&bench.open(ONE, "claude", wrapper, CLAUDE));
-    let ended = bench.ok(&["sessions", "end", "--launch-id", ONE, "--reason", "closed"]);
+    let ended = bench.ok(&["sessions", "end", "--launch-id", ONE, "--reason", "quit"]);
     assert_eq!(ended["session"]["state"], "ended");
     let mut list = vec!["recover", "--all", "--json"];
     let profiles = bench.profiles();
@@ -420,101 +396,111 @@ fn a_terminal_stopped_by_shutdown_is_listed_as_interrupted() {
 }
 
 #[test]
-fn claims_require_the_exact_active_binding_and_resist_competitors() {
+fn claims_are_retired() {
+    let bench = Bench::new();
+    for command in ["claim", "release", "claims"] {
+        assert!(
+            bench
+                .fail(&["sessions", command, "--session", "claude:x"])
+                .contains("unrecognized subcommand")
+        );
+    }
+}
+
+#[test]
+fn ending_names_are_checked_and_the_old_closed_still_ends_a_launch() {
     let mut bench = Bench::new();
     let work = workspace(&bench, "work");
-    let other_work = workspace(&bench, "other");
-    let path = work.to_str().unwrap();
     bench.transcript(CLAUDE, &work, "Fix the parser");
-    let second = "019a0000-0000-7000-8000-0000000000b2";
-    bench.transcript(second, &other_work, "Review");
-    let one = bench.process();
-    let two = bench.process();
-    stdout(&bench.open(ONE, "claude", one, CLAUDE));
-    stdout(&bench.open(TWO, "claude", two, second));
-    let owner = format!("claude:{CLAUDE}");
-    let rival = format!("claude:{second}");
-    // Unmanaged or foreign launch bindings cannot claim for this session.
-    for launch in [None, Some(TWO)] {
-        let mut args = vec!["sessions", "claim", "--session", &owner, "--path", path];
-        if let Some(launch) = launch {
-            args.extend(["--launch-id", launch]);
-        }
-        assert!(bench.fail(&args).contains("does not match"));
-    }
-    bench.ok(&[
-        "sessions",
-        "claim",
-        "--session",
-        &owner,
-        "--launch-id",
-        ONE,
-        "--path",
-        path,
-    ]);
-    let repeat = bench.ok(&[
-        "sessions",
-        "claim",
-        "--session",
-        &owner,
-        "--launch-id",
-        ONE,
-        "--path",
-        path,
-    ]);
-    assert_eq!(repeat["worktree"]["launch_id"], ONE);
-    assert!(
-        bench
-            .fail(&[
-                "sessions",
-                "claim",
-                "--session",
-                &rival,
-                "--launch-id",
-                TWO,
-                "--path",
-                path
-            ])
-            .contains("is owned by")
+    let wrapper = bench.process();
+    stdout(&bench.open(ONE, "claude", wrapper, CLAUDE));
+    let refused = bench.fail(&["sessions", "end", "--launch-id", ONE, "--reason", "lost"]);
+    assert!(refused.contains("not a launch ending"), "{refused}");
+    assert_eq!(
+        bench.count(&format!(
+            "SELECT count(*) FROM launches WHERE launch_id='{ONE}' AND ended_at IS NULL"
+        )),
+        1
     );
-    assert!(
-        bench
-            .fail(&[
-                "sessions",
-                "release",
-                "--session",
-                &rival,
-                "--launch-id",
-                TWO,
-                "--path",
-                path
-            ])
-            .contains("is owned by")
+    let ended = bench.ok(&["sessions", "end", "--launch-id", ONE, "--reason", "closed"]);
+    assert_eq!(ended["launch"]["end_reason"], "closed");
+    bench.stop(wrapper);
+    let wrapper = bench.process();
+    stdout(&bench.open(TWO, "claude", wrapper, CLAUDE));
+    let ended = bench.ok(&[
+        "sessions",
+        "end",
+        "--launch-id",
+        TWO,
+        "--reason",
+        "tab-closed",
+    ]);
+    assert_eq!(ended["launch"]["end_reason"], "tab-closed");
+    assert_eq!(ended["session"]["end_reason"], "tab-closed");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_launch_records_its_wrappers_boot_and_is_lost_once_the_wrapper_is_killed() {
+    use tj_listener::{
+        domain::session::ending::{Stop, Tab},
+        sqlite::Store,
+    };
+    let mut bench = Bench::new();
+    let work = workspace(&bench, "work");
+    bench.transcript(CLAUDE, &work, "Fix the parser");
+    let wrapper = bench.process();
+    stdout(&bench.open(ONE, "claude", wrapper, CLAUDE));
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+    assert_eq!(
+        bench.count(&format!(
+            "SELECT count(*) FROM launches l JOIN sessions s ON s.id=l.session
+             WHERE l.wrapper_boot_id='{}' AND l.wrapper_start_ticks > 0
+             AND s.wrapper_boot_id=l.wrapper_boot_id
+             AND s.wrapper_start_ticks=l.wrapper_start_ticks",
+            boot.trim()
+        )),
+        1
     );
-    // Ending keeps ownership; only the owner releases it, even after the directory is gone.
-    bench.ok(&["sessions", "end", "--launch-id", ONE, "--reason", "closed"]);
-    fs::remove_dir(&work).unwrap();
-    bench.ok(&[
-        "sessions",
-        "release",
-        "--session",
-        &owner,
-        "--launch-id",
-        ONE,
-        "--path",
-        path,
-    ]);
-    bench.ok(&[
-        "sessions",
-        "release",
-        "--session",
-        &owner,
-        "--launch-id",
-        ONE,
-        "--path",
-        path,
-    ]);
-    assert_eq!(bench.count("SELECT count(*) FROM worktree_claims"), 0);
+    let state = bench.state();
+    let launch = || {
+        Store::open(&state, &Table)
+            .unwrap()
+            .launch(ONE.parse().unwrap())
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(launch().tab(&Table).unwrap(), Some(Tab::Open));
+    // A clock stepped by an hour since the launch bound doesn't make it look stopped.
+    sql_query(
+        "UPDATE launches SET wrapper_started_at=strftime('%Y-%m-%dT%H:%M:%SZ', \
+         wrapper_started_at, '-1 hour')",
+    )
+    .execute(&mut bench.db())
+    .unwrap();
+    assert_eq!(launch().tab(&Table).unwrap(), Some(Tab::Open));
+    // Killed outright, as at a power loss, it records nothing, and reads as lost.
+    bench.stop(wrapper);
+    assert_eq!(
+        launch().tab(&Table).unwrap(),
+        Some(Tab::Stopped(Stop::Lost))
+    );
+    assert_eq!(
+        bench.count(&format!(
+            "SELECT count(*) FROM launches WHERE launch_id='{ONE}' AND ended_at IS NULL"
+        )),
+        1
+    );
+    // A process that took its PID is not mistaken for it.
+    let reused = bench.process();
+    sql_query("UPDATE launches SET wrapper_pid=?")
+        .bind::<BigInt, _>(i64::from(reused))
+        .execute(&mut bench.db())
+        .unwrap();
+    assert_eq!(
+        launch().tab(&Table).unwrap(),
+        Some(Tab::Stopped(Stop::Lost))
+    );
 }
 
 #[test]
@@ -756,7 +742,7 @@ fn a_closing_launch_keeps_its_open_marker_and_an_ended_one_drops_it() {
     use newtype_uuid::TypedUuid;
     use tj_listener::{domain::session::LaunchState, sqlite::Store};
     let tmp = tempfile::tempdir().unwrap();
-    let mut store = Store::open(tmp.path()).unwrap();
+    let mut store = Store::open(tmp.path(), &Table).unwrap();
     let mut db = super::sql(tmp.path());
     sql_query(
         "INSERT INTO launches(launch_id,host,cwd,wrapper_pid,wrapper_started_at,created_at,
@@ -782,4 +768,85 @@ fn a_closing_launch_keeps_its_open_marker_and_an_ended_one_drops_it() {
     let ended = state(TWO);
     assert!(matches!(ended, LaunchState::Ended { .. }));
     assert!(!ended.is_open());
+}
+
+fn git(directory: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+        ])
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "init.defaultBranch=main",
+        ])
+        .args(args)
+        .current_dir(directory)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {}", stderr(&output));
+}
+
+#[test]
+fn a_launch_records_the_branch_its_folder_held_when_it_bound_and_keeps_it() {
+    let mut bench = Bench::new();
+    let work = workspace(&bench, "checkout");
+    git(&work, &["init", "--quiet"]);
+    git(
+        &work,
+        &["commit", "--quiet", "--allow-empty", "-m", "start"],
+    );
+    let state = bench.state();
+    let branch = |launch: &str| {
+        dsl::sql::<diesel::sql_types::Nullable<Text>>(
+            "SELECT branch FROM launches WHERE launch_id=",
+        )
+        .bind::<Text, _>(launch)
+        .get_result::<Option<String>>(&mut super::sql(&state))
+        .unwrap()
+    };
+    // A new Codex launch binds once its thread is known, on the branch checked out then.
+    let wrapper = bench.process();
+    let pid = wrapper.to_string();
+    let mut start = vec![
+        "sessions",
+        "open",
+        "--launch-id",
+        FRESH,
+        "--host",
+        "codex",
+        "--wrapper-pid",
+        &pid,
+        "--cwd",
+        work.to_str().unwrap(),
+    ];
+    let profiles = bench.profiles();
+    start.extend(profiles.iter().map(String::as_str));
+    bench.ok(&start);
+    assert_eq!(branch(FRESH), None);
+    git(&work, &["switch", "--quiet", "-c", "feature/widgets"]);
+    let bound = bench.ok(&["sessions", "bind", "--launch-id", FRESH, "--session", CODEX]);
+    assert_eq!(bound["session"]["launch_id"], FRESH);
+    assert_eq!(branch(FRESH).as_deref(), Some("feature/widgets"));
+    // A retried bind keeps the branch recorded first.
+    git(&work, &["switch", "--quiet", "-c", "later"]);
+    // A tag of the same name makes `--short` answer `heads/later`.
+    git(&work, &["tag", "later"]);
+    bench.ok(&["sessions", "bind", "--launch-id", FRESH, "--session", CODEX]);
+    assert_eq!(branch(FRESH).as_deref(), Some("feature/widgets"));
+    // A resume binds as it opens, and a detached `HEAD` holds no branch.
+    bench.transcript(CLAUDE, &work, "Fix widgets");
+    let claude = bench.process();
+    let opened = stdout(&bench.open(ONE, "claude", claude, CLAUDE));
+    assert_eq!(opened["launch"]["branch"], "later");
+    git(&work, &["switch", "--quiet", "--detach"]);
+    bench.stop(claude);
+    let again = bench.process();
+    stdout(&bench.open(TWO, "claude", again, CLAUDE));
+    assert_eq!(branch(TWO), None);
+    assert_eq!(branch(ONE).as_deref(), Some("later"));
 }

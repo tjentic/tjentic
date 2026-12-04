@@ -5,6 +5,8 @@ use easy_ext::ext;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use uuid::Uuid;
 
+#[cfg(target_os = "linux")]
+use crate::domain::session::Boot;
 use crate::domain::session::ports::{ProcessTableError, Processes};
 
 /// Seconds since the Unix epoch at which sysinfo saw a process start; zero means it could not
@@ -64,6 +66,44 @@ impl Processes for Table {
             _ => Ok(None),
         }
     }
+
+    #[cfg(target_os = "linux")]
+    fn boot(&self, pid: u32) -> Result<Option<Boot>, ProcessTableError> {
+        linux::boot(pid)
+    }
+}
+
+/// Linux reports each process's start in clock ticks after boot, in `/proc`, read through
+/// `procfs`.
+#[cfg(target_os = "linux")]
+mod linux {
+    use procfs::{ProcError, process::Process, sys::kernel::random};
+    use uuid::Uuid;
+
+    use crate::domain::session::{Boot, ports::ProcessTableError};
+
+    fn failed(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> ProcessTableError {
+        ProcessTableError(error.into())
+    }
+
+    /// The boot the running process `pid` started in, or `None` when no such process runs or it
+    /// has exited and waits only for its parent.
+    pub(super) fn boot(pid: u32) -> Result<Option<Boot>, ProcessTableError> {
+        let Ok(pid) = i32::try_from(pid) else {
+            return Ok(None);
+        };
+        let stat = match Process::new(pid).and_then(|process| process.stat()) {
+            Ok(stat) => stat,
+            Err(ProcError::NotFound(_)) => return Ok(None),
+            Err(error) => return Err(failed(error)),
+        };
+        if matches!(stat.state, 'Z' | 'X') {
+            return Ok(None);
+        }
+        let id = random::boot_id().map_err(failed)?;
+        let id = Uuid::parse_str(id.trim()).map_err(failed)?;
+        Ok(Some(Boot::new(id, stat.starttime)))
+    }
 }
 
 impl Table {
@@ -121,8 +161,46 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(me.is_running(&Table).unwrap());
-        let reused = Wrapper::new(me.pid(), me.started_at() - chrono::TimeDelta::minutes(5));
+        let reused = Wrapper::new(
+            me.pid(),
+            me.started_at() - chrono::TimeDelta::minutes(5),
+            None,
+        );
         assert!(!reused.is_running(&Table).unwrap());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn this_process_reports_its_boot_and_keeps_it() {
+        let me = Wrapper::running(std::process::id(), &Table)
+            .unwrap()
+            .unwrap();
+        let boot = me.boot().unwrap();
+        assert_eq!(Table.boot(std::process::id()).unwrap(), Some(boot));
+        // A start time an hour off, as after a clock step, doesn't matter once the boot matches.
+        let stepped = Wrapper::new(
+            me.pid(),
+            me.started_at() + chrono::TimeDelta::hours(1),
+            Some(boot),
+        );
+        assert!(stepped.is_running(&Table).unwrap());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_that_has_exited_has_no_boot() {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        // Unreaped, it waits only for this process as a zombie.
+        while procfs::process::Process::new(i32::try_from(pid).unwrap())
+            .and_then(|p| p.stat())
+            .is_ok_and(|stat| stat.state != 'Z')
+        {
+            std::thread::yield_now();
+        }
+        assert_eq!(Table.boot(pid).unwrap(), None);
+        child.wait().unwrap();
+        assert_eq!(Table.boot(pid).unwrap(), None);
     }
 
     #[test]

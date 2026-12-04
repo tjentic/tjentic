@@ -26,6 +26,7 @@ use tj_listener::{
         tracker::Reference,
     },
     github::issues::Issues,
+    processes::Table,
     project,
     sqlite::Store,
 };
@@ -305,7 +306,7 @@ impl Items {
                 let fields = fields.into_iter().map(|field| (field.name, field.value));
                 let draft = Draft::new(title, &description, fields, parent)?;
                 let Outcome { request, source } = service::create(
-                    &mut Store::open(state)?,
+                    &mut Store::open(state, &Table)?,
                     tracker.as_ref(),
                     draft,
                     request_id,
@@ -337,7 +338,7 @@ impl Items {
                 created,
                 absent,
             } => {
-                let mut store = Store::open(state)?;
+                let mut store = Store::open(state, &Table)?;
                 let resolution = match (created, absent) {
                     (Some(text), false) => {
                         let saved = store.request(id)?.ok_or(ResolveError::Unknown(id))?;

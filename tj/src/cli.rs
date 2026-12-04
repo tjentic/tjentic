@@ -30,6 +30,7 @@ use tj_listener::{
         wait::{Candidate, ItemName},
     },
     github::Client,
+    processes,
     sqlite::{Binding, Store},
     worktree::Worktree,
 };
@@ -91,7 +92,7 @@ enum Action {
     },
     /// Find saved Claude and Codex conversations, or resolve one exactly.
     Recover(recover::Recover),
-    /// Record and query TJ launches, native sessions, tracker links and worktree claims.
+    /// Record and query TJ launches, native sessions and tracker links.
     #[command(subcommand)]
     Sessions(sessions::Command),
     /// Create tracker items once, in the tracker the project selects.
@@ -310,7 +311,7 @@ impl Service {
             Ok(Signal::Poll) | Err(mpsc::RecvTimeoutError::Timeout) => {}
             Ok(Signal::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
         }
-        let mut db = Store::open(&self.state)?;
+        let mut db = Store::open(&self.state, &processes::Table)?;
         let held = &Mutex::new(HashSet::new());
         thread::scope(|scope| {
             let mut sending: HashMap<Owner, thread::ScopedJoinHandle<'_, ()>> = HashMap::new();
@@ -398,7 +399,7 @@ impl Service {
             }
             Err(TryLockError::Error(error)) => return Err(error.into()),
         }
-        let mut db = Store::open(&self.state)?;
+        let mut db = Store::open(&self.state, &processes::Table)?;
         deliver(&mut db, &self.queue(), Some(owner), false)?;
         Ok(())
     }
@@ -440,7 +441,7 @@ impl Service {
     }
 
     fn run(self, command: Workflow) -> Result<()> {
-        let mut db = Store::open(&self.state)?;
+        let mut db = Store::open(&self.state, &processes::Table)?;
         match command {
             Workflow::Init => Ok(()),
             Workflow::Ensure => self.ensure(),

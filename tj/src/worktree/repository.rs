@@ -1,6 +1,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    process::Command,
 };
 
 use chrono::{DateTime, Utc};
@@ -9,7 +10,7 @@ use thiserror::Error;
 use super::{Answer, GitError, PathExt as _, Worktree};
 use crate::{
     domain::session::ports::{
-        Checkout, Folder, Identity, InspectError, RecreateError, Recreation, Worktrees,
+        Cause, Checkout, Folder, Identity, InspectError, RecreateError, Recreation, Worktrees,
     },
     workspace::PathExt as _,
     workspace::{self, Workspace},
@@ -39,6 +40,8 @@ struct Registered {
     /// The branch it holds. A worktree in the middle of a rebase or bisect holds none here.
     branch: Option<String>,
     locked: bool,
+    /// A repository's main folder with no checkout.
+    bare: bool,
 }
 
 /// A repository, by one of its checkouts and every worktree Git registers for it.
@@ -65,15 +68,15 @@ impl Repository {
         })
     }
 
-    /// The shared Git folder of the repository holding `folder`, which must exist.
-    fn common_of(folder: &Path) -> Option<PathBuf> {
-        Worktree::discover(folder).ok()?.common_dir().ok()
-    }
-
     /// The registered worktrees, as Git lists them.
     fn registered(&self) -> Result<Vec<Registered>, GitError> {
-        let listing = self
-            .checkout
+        Self::listed(&self.checkout)
+    }
+
+    /// The worktrees of the repository `checkout` is in, as its Git lists them: the main one
+    /// first.
+    fn listed(checkout: &Worktree) -> Result<Vec<Registered>, GitError> {
+        let listing = checkout
             .git(&["worktree", "list", "--porcelain"])?
             .printed()?;
         let listing = String::from_utf8_lossy(&listing);
@@ -82,6 +85,7 @@ impl Repository {
             let mut folder = None;
             let mut branch = None;
             let mut locked = false;
+            let mut bare = false;
             for line in entry.lines() {
                 if let Some(path) = line.strip_prefix("worktree ") {
                     folder = Some(PathBuf::from(path));
@@ -89,6 +93,8 @@ impl Repository {
                     branch = Some(name.to_owned());
                 } else if line == "locked" || line.starts_with("locked ") {
                     locked = true;
+                } else if line == "bare" {
+                    bare = true;
                 }
             }
             if let Some(folder) = folder {
@@ -96,6 +102,7 @@ impl Repository {
                     folder,
                     branch,
                     locked,
+                    bare,
                 });
             }
         }
@@ -183,26 +190,13 @@ impl Repository {
     }
 
     /// Run `git worktree add` with `arguments`, never forced, so Git's own refusals stand: a
-    /// branch another worktree holds, even in the middle of a rebase or bisect. Git keeps the
-    /// registration of a folder deleted by hand, so that one registration, and no other, is
-    /// removed first when there is one: other missing worktrees may still be recreated.
+    /// branch another worktree holds, even in the middle of a rebase or bisect.
     fn add(
         &self,
         folder: &Path,
         arguments: &[String],
         recreation: Recreation,
-        stale: Option<&Registered>,
     ) -> Result<Recreation, RecreateError> {
-        let git = |error| Self::failed(folder, error);
-        if let Some(stale) = stale {
-            // Git names the registration by the path it recorded, which may reach the folder
-            // through a symlink the caller's path does not.
-            let path = stale.folder.to_string_lossy();
-            self.checkout
-                .git_changing(&["worktree", "remove", "--force", "--", &path])
-                .and_then(Answer::printed)
-                .map_err(git)?;
-        }
         let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
         match self
             .checkout
@@ -216,8 +210,57 @@ impl Repository {
                 recreation,
                 source: Box::new(error),
             }),
-            Err(error) => Err(git(error)),
+            Err(error) => Err(Self::failed(folder, error)),
         }
+    }
+
+    /// The folder in the repository's `worktrees` folder that holds the registration of the
+    /// worktree at `folder`: the one whose `gitdir` file names `folder/.git`.
+    fn administrative(&self, folder: &Path) -> Result<Option<PathBuf>, std::io::Error> {
+        for entry in fs::read_dir(self.common.join("worktrees"))? {
+            let administrative = entry?.path();
+            let Ok(named) = fs::read_to_string(administrative.join("gitdir")) else {
+                continue;
+            };
+            let named = Path::new(named.trim_end());
+            let names_it = named.file_name().is_some_and(|name| name == ".git")
+                && named
+                    .parent()
+                    .is_some_and(|parent| Self::resolved(parent) == folder);
+            if names_it {
+                return Ok(Some(administrative));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Write the files of the worktree whose registration is `administrative` into `folder`
+    /// from its own index, and make `folder` that worktree again. The registration is only read,
+    /// except that Git repairs the path it holds for the folder, which is the one it has.
+    fn rebuild(&self, folder: &Path, administrative: &Path) -> Result<(), Cause> {
+        if let Some(parent) = folder.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        // Fails when the folder is there, so what is removed below was made here.
+        fs::create_dir(folder)?;
+        let result = (|| -> Result<(), Cause> {
+            fs::write(
+                folder.join(".git"),
+                format!("gitdir: {}\n", administrative.display()),
+            )?;
+            self.checkout
+                .git_changing(&["worktree", "repair", &folder.to_string_lossy()])?
+                .printed()?;
+            let mut git = Command::new("git");
+            git.arg("-C").arg(folder);
+            Answer::ask(git, &["checkout-index", "--all", "--force"])?.printed()?;
+            Ok(())
+        })();
+        if result.is_err() {
+            // What this made goes, and nothing Git registered does.
+            let _ = fs::remove_dir_all(folder);
+        }
+        result
     }
 
     fn failed(folder: &Path, source: GitError) -> RecreateError {
@@ -282,18 +325,48 @@ impl Worktrees for Repository {
         folder.is_dir()
     }
 
+    fn restore(&self, folder: &Path) -> Result<Option<Recreation>, RecreateError> {
+        let git = |error| Self::failed(folder, error);
+        let registered = self.registered().map_err(git)?;
+        let here = Self::resolved(folder);
+        let Some(own) = registered
+            .iter()
+            .find(|entry| Self::resolved(&entry.folder) == here)
+        else {
+            return Ok(None);
+        };
+        if own.locked {
+            return Err(RecreateError::Locked(folder.to_path_buf()));
+        }
+        let failed = |source: Cause| RecreateError::Git {
+            folder: folder.to_path_buf(),
+            source,
+        };
+        let administrative = self
+            .administrative(&here)
+            .map_err(|error| failed(Box::new(error)))?
+            .ok_or_else(|| failed("no registration names its folder".into()))?;
+        // Unmerged entries mean a merge or rebase stopped on a conflict: files written from
+        // such an index would hold none of the conflict.
+        let git_dir = format!("--git-dir={}", administrative.display());
+        let unmerged = self
+            .checkout
+            .git_changing(&[&git_dir, "ls-files", "--unmerged"])
+            .and_then(Answer::printed)
+            .map_err(git)?;
+        if !unmerged.is_empty() {
+            return Err(RecreateError::Unmerged(folder.to_path_buf()));
+        }
+        self.rebuild(folder, &administrative).map_err(failed)?;
+        Ok(Some(Recreation::Restored))
+    }
+
     fn recreate(&self, folder: &Path, branch: &str) -> Result<Recreation, RecreateError> {
         let git = |error| Self::failed(folder, error);
         let registered = self.registered().map_err(git)?;
         let here = Self::resolved(folder);
-        let own = registered
-            .iter()
-            .find(|entry| Self::resolved(&entry.folder) == here);
-        if own.is_none() && !self.is_placed(&registered, &here) {
+        if !self.is_placed(&registered, &here) {
             return Err(RecreateError::NotItsOwn(folder.to_path_buf()));
-        }
-        if own.is_some_and(|entry| entry.locked) {
-            return Err(RecreateError::Locked(folder.to_path_buf()));
         }
         // Whatever Git registers as holding the branch holds it, though its folder is missing or
         // locked: it may return, and a second checkout of the branch would leave the two stale.
@@ -345,20 +418,24 @@ impl Worktrees for Repository {
                 arguments.map(str::to_owned).to_vec(),
             )
         };
-        self.add(folder, &arguments, recreation, own)
+        self.add(folder, &arguments, recreation)
     }
 
     fn repository_of(&self, folder: &Path) -> Option<PathBuf> {
         let nearest = folder.ancestors().find(|folder| folder.exists())?;
-        let common = Self::common_of(nearest)?;
+        let checkout = Worktree::discover(nearest).ok()?;
+        let common = checkout.common_dir().ok()?;
         if common == self.common {
             return None;
         }
-        // A repository's shared folder is its `.git`, and the checkout holding it is the folder
-        // above, unless the repository is bare.
-        Some(match common.file_name() {
-            Some(name) if name == ".git" => common.parent()?.to_path_buf(),
-            _ => common,
-        })
+        // Git lists the main checkout first. A bare repository has none, and Git lists a
+        // submodule's or a separate Git folder's checkout as that folder itself: neither is a
+        // checkout, so the first one that is stands in, and else the checkout the folder is in.
+        let listed = Self::listed(&checkout).ok()?;
+        let main = listed
+            .into_iter()
+            .find(|entry| !entry.bare && Self::resolved(&entry.folder) != Self::resolved(&common))
+            .map(|entry| entry.folder);
+        Some(main.unwrap_or_else(|| checkout.root().to_path_buf()))
     }
 }

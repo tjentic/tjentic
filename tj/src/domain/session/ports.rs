@@ -107,6 +107,9 @@ pub enum Recreation {
     Local(String),
     /// A remote branch, such as `origin/fix/42`, which the new local branch now tracks.
     Remote(String),
+    /// Nothing was made: Git still registered the worktree, so its folder was written again from
+    /// its own index, on the branch or commit it held when it was deleted.
+    Restored,
 }
 
 /// What is at a folder could not be read.
@@ -143,6 +146,13 @@ pub enum RecreateError {
         #[source]
         source: Cause,
     },
+    /// The folder's registered worktree was in the middle of a merge or rebase: its index holds
+    /// unmerged entries, which a folder written from it would not show.
+    #[error(
+        "the worktree registered at {} was in the middle of a merge or rebase",
+        .0.display()
+    )]
+    Unmerged(PathBuf),
     /// The folder's own registration is locked, so Git keeps it.
     #[error("the worktree registered at {} is locked", .0.display())]
     Locked(PathBuf),
@@ -195,9 +205,16 @@ pub trait Worktrees {
     /// Whether a folder is there.
     fn is_dir(&self, folder: &Path) -> bool;
 
-    /// Make `folder` a worktree again, on `branch`, which must exist locally or on a remote. A
-    /// local branch is used as it is and never moved. Only a folder the repository registers a
-    /// worktree at, or directly under its `.worktrees` folder, is made.
+    /// Write a deleted folder of a worktree Git still registers again, from the worktree's own
+    /// index and where its registration says it is, keeping its branch or detached `HEAD` and any
+    /// rebase state. `None` when Git registers no worktree there, and nothing was done. The
+    /// registration is never changed, and a folder this made and could not finish is removed.
+    fn restore(&self, folder: &Path) -> Result<Option<Recreation>, RecreateError>;
+
+    /// Make `folder`, which Git no longer registers, a worktree again, on `branch`, which must
+    /// exist locally or on a remote. A local branch is used as it is and never moved. Only a
+    /// folder directly under the repository's `.worktrees` folder is made, and Git refuses a
+    /// branch that any worktree holds.
     fn recreate(&self, folder: &Path, branch: &str) -> Result<Recreation, RecreateError>;
 
     /// The checkout of the repository that holds `folder`, even a folder that is gone, or `None`

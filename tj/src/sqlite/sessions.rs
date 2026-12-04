@@ -29,7 +29,7 @@ use crate::domain::{
         self, AdoptError, Handle, Launch, LaunchEnded, Link, Resume, Role, Session, TakeOverError,
         Wrapper,
         ending::Ending,
-        ports::{Checkouts, Identity, Processes, RecordError, Records},
+        ports::{Checkouts, Processes, RecordError, Records},
     },
     tracker::Reference,
 };
@@ -304,14 +304,9 @@ impl Tables<'_> {
         let Ok(folder) = folder.text() else {
             return Ok(Checkouts::default());
         };
-        let rows: Vec<(Option<i64>, String, String, Option<i64>)> = worktrees::table
+        let rows: Vec<rows::Checkout> = worktrees::table
             .filter(worktrees::path.eq(folder))
-            .select((
-                worktrees::id,
-                worktrees::git_dir,
-                worktrees::git_dir_created_at,
-                worktrees::starter,
-            ))
+            .select(rows::Checkout::as_select())
             .load(self.0)?;
         if rows.is_empty() {
             return Ok(Checkouts::default());
@@ -340,14 +335,9 @@ impl Tables<'_> {
             );
         }
         let mut found = Checkouts::default();
-        for (id, git_dir, created_at, starter) in rows {
-            let created_at = DateTime::parse_from_rfc3339(&created_at)
-                .map(|time| time.with_timezone(&Utc))
-                .map_err(|e| ReadError::invalid("git_dir_created_at", e))?;
-            let identity = Identity {
-                git_dir: git_dir.into(),
-                created_at: Some(created_at),
-            };
+        for row in rows {
+            let (id, starter) = (row.id()?, row.starter()?);
+            let identity = row.identity()?;
             if session.is_some() && (starter == session || id.is_some_and(|id| used.contains(&id)))
             {
                 found.linked.push(identity.clone());

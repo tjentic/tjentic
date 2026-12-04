@@ -116,7 +116,7 @@ The crate is `tj-listener`, built into the Python wheel by `setuptools-rust` and
 | `revisions` | A plugin revision's tree on disk, and the conventions and task skills read from it |
 | `headless`, `headless::claude` | Claude's headless mode as a review runs it: one confined pass under a deadline, and in `headless::claude` the second pass's brief, its settled decisions and the diff's path |
 | `config` | The user's `config.toml` and its `[lanes]` table |
-| `worktree`, `workspace` | A Git worktree, its filesystem identity and its default branch's files, the review's repository (`worktree::Detached`), a project's worktrees, and a repository's registered worktrees, which `tj recover --open` inspects and recreates (`worktree::repository`) |
+| `worktree`, `workspace` | A Git worktree, its filesystem identity and its default branch's files, the review's repository (`worktree::Detached`), a project's worktrees, and a repository's registered worktrees, which `tj recover --open` inspects, writes again where Git still registers them and otherwise makes again (`worktree::repository`) |
 | `terminal`, `clock` | The Kitty window TJ opens tabs in, through `kitten @`, and the system clock that the wait for reopened tabs reads |
 | `processes`, `child`, `escape`, `excerpt` | The process table, child processes run to completion or stopped when asked, text made safe for the terminal, and excerpts for error messages |
 

@@ -175,13 +175,15 @@ impl Outcome {
         let mut lines = vec![head];
         // What was done to the folder holds, however its tab fared.
         if let Some(recreation) = &self.changes.recreated {
-            let from = match recreation {
-                Recreation::Local(branch) => format!("the local branch {branch}"),
-                Recreation::Remote(branch) => branch.clone(),
-            };
-            lines.push(format!(
-                "               its worktree was made again from {from}; changes not committed before it was deleted are gone"
-            ));
+            lines.push(match recreation {
+                Recreation::Local(branch) => format!(
+                    "               its worktree was made again from the local branch {branch}; changes not committed before it was deleted are gone"
+                ),
+                Recreation::Remote(branch) => format!(
+                    "               its worktree was made again from {branch}; changes not committed before it was deleted are gone"
+                ),
+                Recreation::Restored => "               its worktree was written again where Git still registers it, from its own index, on what it held; changes not staged before it was deleted are gone".to_owned(),
+            });
         }
         if let Some(switched) = &self.changes.switched {
             lines.push(format!(
@@ -218,6 +220,14 @@ impl Report {
     /// What to print, and how many sessions were not opened.
     fn lines(&self) -> (Vec<String>, usize) {
         let mut lines: Vec<String> = self.outcomes.iter().flat_map(OutcomeExt::lines).collect();
+        for stopped in &self.stopped {
+            lines.push(format!(
+                "Stopped        {}  {}  stopped while open: {}",
+                stopped.session,
+                stopped.folder.display(),
+                stopped.stop
+            ));
+        }
         for running in &self.running {
             lines.push(format!(
                 "Already open   {}  {}",
@@ -233,7 +243,11 @@ impl Report {
                 skipped.why.to_string_full()
             ));
         }
-        if self.outcomes.is_empty() && self.skipped.is_empty() && self.running.is_empty() {
+        if self.outcomes.is_empty()
+            && self.stopped.is_empty()
+            && self.skipped.is_empty()
+            && self.running.is_empty()
+        {
             lines.push("No session of this repository stopped while open.".to_owned());
         }
         for other in &self.elsewhere {
@@ -281,6 +295,10 @@ fn reopen(
     let (lines, failed) = report.lines();
     for line in lines {
         println!("{}", line.for_terminal());
+    }
+    // What was found is shown first, so the sessions can be resumed by hand.
+    if let Some(terminal) = report.terminal {
+        return Err(terminal.into());
     }
     if failed > 0 {
         bail!("{failed} of {} sessions were not opened", report.counts().1);

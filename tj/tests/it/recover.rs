@@ -618,7 +618,8 @@ fn a_missing_worktree_is_recreated_from_its_branch_and_never_opened_elsewhere() 
     let on_lost = rig.session(&lost, Launch::Ended("hangup"), None);
     fs::remove_dir_all(&local).unwrap();
     fs::remove_dir_all(&lost).unwrap();
-    // Git still lists both folders. The branch is deleted behind its back.
+    // Git has forgotten both folders. The branch is deleted behind its back.
+    git(&rig.repo, &["worktree", "prune"]);
     git(&rig.repo, &["update-ref", "-d", "refs/heads/lost"]);
 
     let printed = reported(&rig.recover());
@@ -687,8 +688,9 @@ fn a_missing_worktree_is_made_only_where_git_registers_one_or_under_worktrees() 
     let printed = reported(&rig.recover_in(&clone, r#"{"id":7}"#, &[]));
 
     assert_eq!(rig.opened(), set(&[&kept]), "{printed}");
+    // Git still registers it, so it is written again in place.
     assert!(
-        printed.contains("from the local branch fix/42"),
+        printed.contains("written again where Git still registers it"),
         "{printed}"
     );
     assert_eq!(git(&registered, &["branch", "--show-current"]), "fix/42");
@@ -701,6 +703,108 @@ fn a_missing_worktree_is_made_only_where_git_registers_one_or_under_worktrees() 
         printed.contains("neither registered as a worktree of this repository nor directly under its .worktrees folder"),
         "{printed}"
     );
+}
+
+#[test]
+fn a_registered_folder_deleted_on_another_branch_comes_back_on_it_and_is_refused() {
+    let mut rig = Rig::new();
+    let folder = rig.worktree("topic");
+    let session = rig.session(&folder, Launch::Ended("hangup"), None);
+    // The session moved on to `topic-2`, which TJ never recorded, and the folder was deleted.
+    git(&folder, &["switch", "--quiet", "-c", "topic-2"]);
+    fs::remove_dir_all(&folder).unwrap();
+    let printed = reported(&rig.recover());
+    assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
+    // Git's registration was kept, and the folder is back on what it held, not on `topic`.
+    assert_eq!(git(&folder, &["branch", "--show-current"]), "topic-2");
+    assert!(
+        printed.contains(&format!("Not opened     claude:{session}")),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("its worktree holds topic-2, not topic"),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("written again where Git still registers it"),
+        "{printed}"
+    );
+}
+
+#[test]
+fn a_detached_registered_folder_comes_back_detached_and_is_refused() {
+    let mut rig = Rig::new();
+    let folder = rig.worktree("topic");
+    let session = rig.session(&folder, Launch::Ended("hangup"), None);
+    git(&folder, &["switch", "--quiet", "--detach"]);
+    fs::remove_dir_all(&folder).unwrap();
+    let printed = reported(&rig.recover());
+    assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
+    assert!(
+        printed.contains(&format!("Not opened     claude:{session}")),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("its worktree holds a detached HEAD, not topic"),
+        "{printed}"
+    );
+}
+
+#[test]
+fn two_sessions_that_ran_in_one_deleted_folder_on_different_branches_recreate_it_on_the_later() {
+    let mut rig = Rig::new();
+    let folder = rig.worktree("a");
+    let earlier = rig.session(&folder, Launch::Ended("hangup"), None);
+    git(&folder, &["switch", "--quiet", "-c", "b"]);
+    // Timestamps on some filesystems and in the store are only as fine as a few milliseconds.
+    std::thread::sleep(Duration::from_millis(50));
+    let later = rig.session(&folder, Launch::Ended("hangup"), None);
+    // Git has forgotten the folder, so it is made again, not written from its index.
+    git(
+        &rig.repo,
+        &["worktree", "remove", "--force", folder.to_str().unwrap()],
+    );
+    let printed = reported(&rig.recover());
+    assert_eq!(git(&folder, &["branch", "--show-current"]), "b");
+    assert_eq!(rig.opened(), set(&[&later]), "{printed}");
+    assert!(
+        printed.contains(&format!("Not opened     claude:{earlier}")),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("made again from the local branch b"),
+        "{printed}"
+    );
+}
+
+#[test]
+fn two_registered_folders_outside_worktrees_are_both_restored_in_one_run() {
+    let mut rig = Rig::new();
+    let mut elsewhere = |name: &str| {
+        let folder = rig.bench.path(name);
+        git(
+            &rig.repo,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                name,
+                folder.to_str().unwrap(),
+            ],
+        );
+        let folder = folder.canonicalize().unwrap();
+        let session = rig.session(&folder, Launch::Ended("hangup"), None);
+        (folder, session)
+    };
+    let (first, one) = elsewhere("first");
+    let (second, two) = elsewhere("second");
+    fs::remove_dir_all(&first).unwrap();
+    fs::remove_dir_all(&second).unwrap();
+    let printed = succeeded(&rig.recover());
+    assert_eq!(rig.opened(), set(&[&one, &two]), "{printed}");
+    assert_eq!(git(&first, &["branch", "--show-current"]), "first");
+    assert_eq!(git(&second, &["branch", "--show-current"]), "second");
 }
 
 #[test]
@@ -758,10 +862,10 @@ fn a_directory_missing_from_a_present_or_recreated_worktree_is_reported_and_no_t
         2,
         "{printed}"
     );
-    // The recreated worktree is reported though its tab was not opened.
+    // The restored worktree is reported though its tab was not opened.
     assert!(removed.exists());
     assert!(
-        printed.contains("its worktree was made again from the local branch removed"),
+        printed.contains("its worktree was written again where Git still registers it"),
         "{printed}"
     );
 }
@@ -785,7 +889,7 @@ fn what_was_done_to_a_folder_is_reported_whether_or_not_its_tab_is_picked_up() {
         );
     }
     assert!(
-        printed.contains("its worktree was made again from the local branch gone"),
+        printed.contains("its worktree was written again where Git still registers it"),
         "{printed}"
     );
     assert!(
@@ -1126,6 +1230,41 @@ fn another_repositorys_session_with_nothing_to_resume_is_not_counted_as_reopenin
 }
 
 #[test]
+fn another_repository_is_named_by_its_checkout_whose_git_folder_is_elsewhere() {
+    let mut rig = Rig::new();
+    let a = rig.worktree("a");
+    rig.session(&a, Launch::Ended("hangup"), None);
+    // As a submodule's is: its Git folder is not a `.git` inside its checkout.
+    let other = rig.bench.path("other");
+    fs::create_dir_all(&other).unwrap();
+    let separate = rig.bench.path("separate-git-dir");
+    git(
+        &other,
+        &[
+            "init",
+            "--quiet",
+            "--separate-git-dir",
+            separate.to_str().unwrap(),
+        ],
+    );
+    git(
+        &other,
+        &["commit", "--quiet", "--allow-empty", "-m", "start"],
+    );
+    let other = other.canonicalize().unwrap();
+    rig.session(&other, Launch::Ended("hangup"), None);
+    let printed = succeeded(&rig.recover());
+    assert!(
+        printed.contains(&format!(
+            "1 session in {} would also reopen",
+            other.display()
+        )),
+        "{printed}"
+    );
+    assert!(!printed.contains("separate-git-dir"), "{printed}");
+}
+
+#[test]
 fn an_independent_repository_cloned_under_worktrees_is_its_own_and_is_named() {
     let mut rig = Rig::new();
     let clone = init(&rig.repo.join(".worktrees/independent"));
@@ -1217,10 +1356,16 @@ fn a_launch_that_binds_but_never_starts_its_client_is_reported_after_the_wait() 
 fn nothing_opens_unless_kitty_lists_the_window_and_the_refusal_says_what_it_found() {
     let mut rig = Rig::new();
     let a = rig.worktree("a");
-    rig.session(&a, Launch::Ended("hangup"), None);
+    let session = rig.session(&a, Launch::Ended("hangup"), None);
     // A window Kitty doesn't list.
     let output = rig.recover_in(&rig.repo, r#"{"id":3}"#, &[]);
     assert!(!output.status.success());
+    // What it found is shown before the refusal, so the session can be resumed by hand.
+    assert!(
+        stdout(&output).contains(&format!("Stopped        claude:{session}  {}", a.display())),
+        "{}",
+        stdout(&output)
+    );
     assert!(
         stderr(&output).contains("Kitty lists no window 7"),
         "{}",

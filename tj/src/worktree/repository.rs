@@ -513,8 +513,8 @@ impl Worktrees for Repository {
             .find(|entry| !entry.bare && entry.folder.resolved() != common)
             .map_or_else(|| tree.root().to_path_buf(), |entry| entry.folder);
         Ok(Some(OtherRepository {
-            git_folder: common,
-            checkout,
+            git_folder: common.plain(),
+            checkout: checkout.plain(),
         }))
     }
 }

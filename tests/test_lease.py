@@ -28,15 +28,18 @@ TERMINAL = Path(__file__).parent / "fixtures" / "terminal.py"
 SETTLE = 0.5
 
 # A listener that answers `sessions open` and writes the ending `sessions end` records.
+# The command `hold` waits, as on the store's lock, until the test releases it.
 LISTENER = """#!{python}
 import json, os, sys, time
 from pathlib import Path
 arguments = sys.argv[sys.argv.index("sessions") + 1 :]
+if arguments[0] == {hold!r}:
+    Path({ending!r} + "-held").write_text(str(os.getppid()), encoding="utf-8")
+    while not Path({ending!r} + "-released").exists():
+        time.sleep(0.05)
 if arguments[0] == "open":
     print(json.dumps({{"directory": os.getcwd()}}))
 elif arguments[0] == "end":
-    Path({ending!r} + "-started").write_text("started", encoding="utf-8")
-    time.sleep({pause})
     Path({ending!r}).write_text(
         arguments[arguments.index("--reason") + 1], encoding="utf-8"
     )
@@ -106,6 +109,13 @@ class Launch:
     def recorded(self) -> str:
         return wait_for(self.ending)
 
+    def held(self) -> int:
+        """The launcher's process ID, once the listener holds the command."""
+        return int(wait_for(self.ending.with_name("ending-held")))
+
+    def release(self) -> None:
+        self.ending.with_name("ending-released").touch()
+
 
 class Start(Protocol):
     def __call__(
@@ -120,7 +130,7 @@ class Start(Protocol):
         role: str = ...,
         answers: dict[str, str] | None = ...,
         missing: tuple[str, ...] = ...,
-        pause: float = ...,
+        hold: str = ...,
     ) -> Launch: ...
 
 
@@ -139,14 +149,14 @@ def launch(tmp_path: Path) -> Iterator[Start]:
         role: str = "leader",
         answers: dict[str, str] | None = None,
         missing: tuple[str, ...] = (),
-        pause: float = 0,
+        hold: str = "",
     ) -> Launch:
         marker, ending = tmp_path / "started", tmp_path / "ending"
         tools = tmp_path / "bin"
         tools.mkdir()
         listener = tools / "tj-listener"
         listener.write_text(
-            LISTENER.format(python=sys.executable, ending=str(ending), pause=pause),
+            LISTENER.format(python=sys.executable, ending=str(ending), hold=hold),
             encoding="utf-8",
         )
         for command in ("busctl", "systemctl"):
@@ -184,7 +194,7 @@ def launch(tmp_path: Path) -> Iterator[Start]:
         )
         started.append(terminal)
         running = Launch(terminal, marker, ending)
-        if condition != "early-terminate":
+        if condition != "early-terminate" and hold != "open":
             wait_for(marker)
         return running
 
@@ -317,12 +327,17 @@ def test_terminate_ends_terminated(launch: Start) -> None:
     assert running.recorded() == "terminated"
 
 
-def ctrl_c(running: Launch) -> None:
-    """Press Ctrl+C: the terminal sends it to its foreground process group, the
-    launcher and every process it started.
+def press(launcher: int, signum: int = signal.SIGINT) -> None:
+    """Send `signum` as the terminal does, to its foreground process group: the
+    launcher and every process it started there. A Ctrl+C sends `SIGINT`, a closed tab
+    `SIGHUP`.
     """
     if sys.platform == "linux":  # Always, as the module skips others; mypy needs it.
-        os.killpg(os.getpgid(running.launcher), signal.SIGINT)
+        os.killpg(os.getpgid(launcher), signum)
+
+
+def ctrl_c(running: Launch) -> None:
+    press(running.launcher)
 
 
 @pytest.mark.parametrize(
@@ -345,11 +360,32 @@ def test_ctrl_c_in_the_terminal_ends_terminated(
 def test_a_second_ctrl_c_while_the_ending_is_recorded_leaves_it_recorded(
     launch: Start, condition: str
 ) -> None:
-    running = launch(RUNS, condition=condition, pause=1)
+    running = launch(RUNS, condition=condition, hold="end")
     ctrl_c(running)
-    wait_for(running.ending.with_name("ending-started"))
+    running.held()
     ctrl_c(running)
+    running.release()
     assert running.recorded() == "terminated"
+
+
+def test_a_hangup_while_the_ending_is_recorded_leaves_it_recorded(
+    launch: Start,
+) -> None:
+    # As when you quit the client and close the tab while the store is busy.
+    running = launch(QUITS, hold="end")
+    press(running.held(), signal.Signals["SIGHUP"])
+    running.release()
+    assert running.recorded() == "quit"
+
+
+@pytest.mark.parametrize("name", ["SIGHUP", "SIGTERM"])
+def test_a_signal_while_the_launch_opens_ends_not_started(
+    launch: Start, name: str
+) -> None:
+    running = launch(RUNS, hold="open")
+    press(running.held(), signal.Signals[name])
+    running.release()
+    assert running.recorded() == "not-started"
 
 
 def test_terminate_as_the_lease_starts_ends_not_started(launch: Start) -> None:

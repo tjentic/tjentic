@@ -15,7 +15,7 @@ use tokio::io::{ReadHalf, WriteHalf};
 
 use super::{
     BUILD, FrameError, PROTOCOL,
-    endpoint::{Endpoint, SocketPath},
+    endpoint::Endpoint,
     wire::{Down, Frames, Sink, Up},
 };
 use crate::domain::{
@@ -29,7 +29,7 @@ pub struct Listener {
     // Declared first so it drops first: the socket file goes while the lock is still held.
     socket: Socket,
     #[cfg(unix)]
-    path: SocketPath,
+    path: super::endpoint::SocketPath,
     lock: File,
     #[cfg(unix)]
     lock_path: std::path::PathBuf,

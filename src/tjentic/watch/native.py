@@ -8,6 +8,13 @@ from uuid import UUID
 from tjentic.errors import TjenticError
 from tjentic.hosts.host import Host
 
+# Windows has no sessions. A new process group isolates Ctrl+C and Ctrl+Break, and a
+# console of its own keeps a close of the user's console from reaching the process.
+# `CREATE_NO_WINDOW` gives one without a window, which a `.cmd` shim needs.
+DETACHED_CREATION: int = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(
+    subprocess, "CREATE_NO_WINDOW", 0
+)
+
 
 @dataclass(frozen=True, slots=True)
 class Watch:
@@ -17,7 +24,11 @@ class Watch:
     listener: Path
     config: Path
 
-    def call(self, *args: str, capture: bool = False) -> str:
+    def call(self, *args: str, capture: bool = False, detached: bool = False) -> str:
+        """Run the listener. `detached` starts it outside this process's terminal
+        session, process group and, on Windows, console, so a hangup, terminate signal
+        or console close doesn't kill it midway.
+        """
         # `ensure` and `register` may start the runtime, which on Windows inherits every
         # inheritable handle the listener holds. Files, unlike pipes, let this call
         # return while the runtime stays.
@@ -37,6 +48,8 @@ class Watch:
                 stdin=subprocess.DEVNULL,
                 stdout=output if capture else None,
                 stderr=errors,
+                start_new_session=detached,
+                creationflags=DETACHED_CREATION if detached else 0,
                 check=False,
             )
             output.seek(0)

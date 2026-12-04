@@ -348,24 +348,28 @@ class Lease:
                 "--client-started-at",
                 self.spawned.isoformat(),
                 capture=True,
+                detached=True,
             )
         except (OSError, TjenticError):
-            # Nothing is said: the client owns the screen. The session runs on, and the
-            # start is recorded with the ending if the client exits first.
+            # Nothing is said: the client owns the screen. The session runs on, and `tj
+            # recover --open` finds it not confirmed running, which is all this would add.
             return
         self.marked = True
 
     def ending(self, *, settle: float) -> Ending:
-        """Decide how this launch ended, from what this process saw itself: what it had
-        seen when the host exited, if the host exited on its own.
+        """Decide how this launch ended, from what this process saw itself.
+
+        If the host exited on its own, the ending comes from how it exited and what the
+        launcher had seen by then; a signal that arrives later doesn't change it.
+        Otherwise it comes from everything the launcher has seen until it decides.
 
         Only a quit with the terminal still up, or a hangup of this launch's own
         terminal that its Kitty process outlived while nothing was stopping, is a close.
         A hangup signal alone isn't: a crashed shell or `kill -HUP` sends one while the
         tab stays open. After a hangup this waits up to `settle` seconds for
-        the terminal process, writing nothing to the terminal. A terminate signal that
-        arrives at any point before the decision, during that wait included, makes it
-        `terminated`, as does TJ stopping the host itself, after an error or a Ctrl+C.
+        the terminal process, writing nothing to the terminal. While the host hasn't
+        exited on its own, a terminate signal or a Ctrl+C before the decision, during
+        that wait included, makes it `terminated`, as does TJ stopping the host itself.
         """
         if not self.started:
             return Ending.NOT_STARTED
@@ -383,8 +387,9 @@ class Lease:
                 and self.tty.outlives(settle)
                 and not _stopping()
             )
-            # As when a shutdown hangs up first and terminates next.
-            if self.signals.terminated:
+            # As when a shutdown hangs up first and terminates next, unless the host
+            # had exited on its own by then.
+            if self.exit is None and self.signals.terminated:
                 return Ending.TERMINATED
             return Ending.TAB_CLOSED if closed else Ending.HANGUP
         if self.exit is None:
@@ -430,22 +435,6 @@ def _orderly_exit() -> Iterator[_Signals]:
     finally:
         for number, handler in previous.items():
             signal.signal(number, handler)
-
-
-@contextmanager
-def _uninterrupted() -> Iterator[None]:
-    """Ignore Ctrl+C in this process, and in the commands it starts, until the block
-    ends: a Ctrl+C reaches the whole terminal, the listener recording the ending too.
-    """
-    main = threading.current_thread() is threading.main_thread()
-    previous = signal.signal(signal.SIGINT, signal.SIG_IGN) if main else None
-    try:
-        yield
-    finally:
-        if main:
-            signal.signal(
-                signal.SIGINT, signal.SIG_DFL if previous is None else previous
-            )
 
 
 def profiles(environment: Mapping[str, str], codex: Sequence[str] | None) -> list[str]:
@@ -495,8 +484,11 @@ def lease(
         arguments.extend(["--session", str(session)])
     if directory is not None:
         arguments.extend(["--cwd", str(directory)])
-    opened = json.loads(watch.call(*arguments, capture=True))
     with _terminal() as terminal, _orderly_exit() as signals:
+        # The recording calls run outside this terminal, so a closed tab, a terminate
+        # signal or a Ctrl+C can't stop the listener midway. A signal while it opens
+        # the launch ends it `not-started`.
+        opened = json.loads(watch.call(*arguments, capture=True, detached=True))
         held: Lease | None = None
         try:
             signals.leave()
@@ -509,8 +501,7 @@ def lease(
             end = ["sessions", "end", "--launch-id", launch, "--reason", ending.value]
             if held is not None and held.exited_at is not None:
                 end.extend(["--ended-at", held.exited_at.isoformat()])
-            with _uninterrupted():
-                watch.call(*end, capture=True)
+            watch.call(*end, capture=True, detached=True)
             if (
                 pause
                 and held is not None

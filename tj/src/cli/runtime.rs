@@ -1,15 +1,7 @@
 //! The hidden `runtime` command: the one background process every session of a state folder
 //! connects to, and the `ensure` that connects to it, starting it when none answers.
 
-use std::{
-    cell::Cell,
-    ffi::OsString,
-    path::{Path, PathBuf},
-    rc::Rc,
-    sync::mpsc,
-    thread,
-    time::Duration,
-};
+use std::{cell::Cell, ffi::OsString, path::PathBuf, rc::Rc, sync::mpsc, thread, time::Duration};
 
 use anyhow::{Context, Result, anyhow};
 use file_id::FileId;
@@ -38,22 +30,6 @@ const GREETING: Duration = Duration::from_secs(5);
 /// How long open connections get to hear that the runtime is leaving.
 const FAREWELL: Duration = Duration::from_secs(1);
 
-/// The endpoint of the runtime for `state`, from this process's environment: `XDG_RUNTIME_DIR`,
-/// the temporary folder and the user it runs as.
-fn endpoint(state: &Path) -> Result<Endpoint> {
-    let user = current_user().context("cannot tell which user tj runs as")?;
-    #[cfg(unix)]
-    let endpoint = {
-        let runtime = std::env::var_os("XDG_RUNTIME_DIR")
-            .filter(|folder| !folder.is_empty())
-            .map(PathBuf::from);
-        Endpoint::locate(runtime.as_deref(), &std::env::temp_dir(), *user, state)?
-    };
-    #[cfg(windows)]
-    let endpoint = Endpoint::locate(&user.to_string(), state)?;
-    Ok(endpoint)
-}
-
 /// The user this process runs as: a user number on Unix, a security identifier on Windows.
 fn current_user() -> Option<sysinfo::Uid> {
     let pid = sysinfo::get_current_pid().ok()?;
@@ -66,13 +42,31 @@ fn current_user() -> Option<sysinfo::Uid> {
     system.process(pid)?.user_id().cloned()
 }
 
-/// The state folder as every process names it, so the same folder always keys the same runtime.
-fn canonical(state: &Path) -> Result<PathBuf> {
-    std::fs::canonicalize(state)
-        .with_context(|| format!("cannot resolve the state folder {}", state.display()))
-}
-
 impl Service {
+    /// The state folder as every process names it, so the same folder always keys the same
+    /// runtime.
+    fn canonical_state(&self) -> Result<PathBuf> {
+        std::fs::canonicalize(&self.state)
+            .with_context(|| format!("cannot resolve the state folder {}", self.state.display()))
+    }
+
+    /// The endpoint of this state folder's runtime, from this process's environment:
+    /// `XDG_RUNTIME_DIR`, the temporary folder and the user it runs as.
+    fn endpoint(&self) -> Result<Endpoint> {
+        let state = self.canonical_state()?;
+        let user = current_user().context("cannot tell which user tj runs as")?;
+        #[cfg(unix)]
+        let endpoint = {
+            let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+                .filter(|folder| !folder.is_empty())
+                .map(PathBuf::from);
+            Endpoint::locate(runtime.as_deref(), &std::env::temp_dir(), *user, &state)?
+        };
+        #[cfg(windows)]
+        let endpoint = Endpoint::locate(&user.to_string(), &state)?;
+        Ok(endpoint)
+    }
+
     /// Connect to this state folder's runtime, starting one when none answers, and check that it
     /// speaks this build's protocol. A runtime whose program was replaced retires first.
     pub(super) fn ensure(&self) -> Result<()> {
@@ -88,7 +82,7 @@ impl Service {
             self.python.clone().into(),
             "runtime".into(),
         ];
-        let endpoint = endpoint(&canonical(&state)?)?;
+        let endpoint = self.endpoint()?;
         let connector = Connector::new(endpoint, program, arguments, state);
         let link: Link = tokio()?.block_on(connector.connect(None))?;
         drop(link);
@@ -104,8 +98,8 @@ impl Service {
     }
 
     async fn serve(self, grace: Duration) -> Result<()> {
-        let state = canonical(&self.state)?;
-        let endpoint = endpoint(&state)?;
+        let state = self.canonical_state()?;
+        let endpoint = self.endpoint()?;
         let listener = match Listener::bind(&endpoint) {
             Err(ListenError::Locked) => return Ok(()),
             bound => bound?,

@@ -409,7 +409,13 @@ fn finishing_a_superseded_claim_cannot_acknowledge_a_different_submission() {
 fn the_runtime_stays_past_its_grace_while_a_wait_remains() {
     let trial = Trial::new("codex");
     let mut runtime = trial.command("runtime", "ok");
-    runtime.arg("--grace").arg("1");
+    // Its socket goes in the trial's folder, since the test kills it outright.
+    let folder = trial.root.path().join("run");
+    fs::create_dir(&folder).unwrap();
+    runtime
+        .arg("--grace")
+        .arg("1")
+        .env("XDG_RUNTIME_DIR", &folder);
     let mut runtime = runtime.spawn().unwrap();
 
     thread::sleep(Duration::from_secs(4));

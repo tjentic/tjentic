@@ -213,7 +213,8 @@ impl Endpoint {
         })
     }
 
-    /// Named pipes have no folder; #282 restricts the pipe to its user.
+    /// Named pipes have no folder to check, so any recorded pipe is tried.
+    // TODO(#282): the pipe isn't restricted to its user yet, so this trusts a pipe anyone made.
     #[cfg(windows)]
     fn trusts(&self, _socket: &SocketPath) -> bool {
         true

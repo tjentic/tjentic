@@ -57,8 +57,8 @@ class Watch:
             self.call("ensure", capture=True)
         except TjenticError as error:
             print(
-                f"tj: pull-request waits aren't polled, because the background "
-                f"runtime can't be reached: {error}",
+                f"tj: the background runtime didn't answer as this build expects, "
+                f"so pull-request waits may not be polled until it does: {error}",
                 file=sys.stderr,
             )
 

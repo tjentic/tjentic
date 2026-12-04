@@ -451,7 +451,7 @@ impl Service {
                 );
                 if let Some(error) = unreached {
                     println!(
-                        "The background runtime can't be reached, so the wait is polled once a session starts it: {error:#}"
+                        "The background runtime didn't answer as this build expects, so the wait may not be polled until a session reaches it: {error:#}"
                     );
                 }
                 Ok(())

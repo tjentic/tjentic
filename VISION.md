@@ -150,7 +150,7 @@ Two rules hold at every stage:
 | Merges without a committed grant and a passed required check | Merging changes history every contributor shares |
 | Lets an agent pick a subagent's model | A lane must not depend on an agent remembering the rule |
 
-One temporary exception: notices reach Claude's own screen through TJ's `tj watch` monitor, which runs inside the client. It goes in step 9 of the core, when TJ's own view replaces that screen ([Claude driver](designs/core.md#33-claude-driver)). Tommy allowed it, for notices only, on 30 Nov 2026 ([decision D4](designs/core.md#decisions-before-building)).
+One temporary exception: notices reach Claude's own screen through TJ's `tj watch` monitor, which runs inside the client. It goes in step 9 of the core, when TJ's own view replaces that screen ([Claude driver](designs/core.md#33-claude-driver)). Tommy allowed it, for notices only, on 30 Nov 2026 ([decision D4](designs/core.md#decisions-before-building)), and on 4 Dec 2026 for one-line messages between tabs too ([item ownership](designs/item-ownership/design.md#3-decisions), O13).
 
 ---
 

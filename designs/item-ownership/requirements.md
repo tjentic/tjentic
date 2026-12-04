@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed 3 Dec 2026. Tommy decided its substance that day, relayed by the coordinating tab: drop `--successor`, one item per tab, confined subagents, the rule text replaced by TJ's refusals, and one vision row. This page awaits his acceptance. |
+| Status | Proposed 3 Dec 2026. Tommy decided its substance that day, relayed by the coordinating tab: drop `--successor`, one item per tab, confined subagents, the rule text replaced by TJ's refusals, and one vision row. On 4 Dec 2026 he decided that a tab binds one item in its life, which requirement 1 and done-when 14 now say, and answered the open question on release. This page awaits his acceptance. |
 | Level | Full: B1 no, B2, B3 and B5 yes ([blast radius](#7-blast-radius-and-level)) |
 | Item | [#265](https://github.com/tjentic/tjentic/issues/265), which also covers [#260](https://github.com/tjentic/tjentic/issues/260) |
 | Design | [The item ownership design](design.md) |
@@ -40,7 +40,7 @@ Every rule against this is text an agent has to remember, and TJ's own refusal r
 
 | # | Requirement |
 | --- | --- |
-| 1 | A tab owns at most one live item, and an item has at most one owning tab. TJ knows a tab's item from the moment the tab has one. |
+| 1 | A tab owns at most one item in its life, and an item has at most one owning tab. TJ knows a tab's item from the moment the tab has one. New work after a tab's item closes goes to a new tab (Tommy, 4 Dec 2026). |
 | 2 | No command, option or tool moves an item from its tab to another. A closed tab's item continues when that tab's session resumes. Only a person, never an agent, releases an item from a tab whose session can't be resumed. |
 | 3 | When a tab's context fills, it is compacted in the same tab. The tab's item and the repository's standards are in front of the model after every compaction. |
 | 4 | A subagent works only on part of its tab's item. It may read anywhere, but writes only to that item's worktree and the folders its tools need, never to another item's worktree or repository. It creates no tracker item, pull request, handoff or further subagent. |
@@ -87,6 +87,7 @@ Every rule against this is text an agent has to remember, and TJ's own refusal r
 11. Cases 1 to 9 pass in a disposable repository with no `AGENTS.md`, no `CLAUDE.md` and only the plugins TJ requires, none of which carries delegation policy, and no request TJ sends carries any.
 12. Every subagent's and handoff's receipt, `tj status` row and view title names its item.
 13. A tab sends the tab that owns another item a one-line message naming a pull request. The recipient sees it at its next turn, with the sender's item and the pull request's full link, including after its closed tab is resumed. A longer message is refused, naming the handoff and the tracker item, and a subagent has no way to send one.
+14. A tab whose item has closed is refused a second binding, and the refusal names a new tab for new work.
 
 ---
 
@@ -106,4 +107,4 @@ Full: B5, since it changes TJ's gates and what an agent may write; B3, since it 
 
 ## 9. Open questions
 
-- [ ] **Releasing an item whose tab can't be resumed** (owner: Tommy). An agent's shell can get a terminal with `script` or a pseudo-terminal, so a typed confirmation doesn't prove a person. *Recommendation:* answer it with the core design's open question [review before ready](../core.md#7-open-questions), which asks how `tj approve` knows its caller is a person, and record the gap in the plan until then.
+- [x] **Releasing an item whose tab can't be resumed** (Tommy, 4 Dec 2026). An agent's shell can get a terminal with `script` or a pseudo-terminal, so a typed confirmation doesn't prove a person. Answered with the core design's open question [review before ready](../core.md#7-open-questions), which asks how `tj approve` knows its caller is a person. The plan records the gap until then.

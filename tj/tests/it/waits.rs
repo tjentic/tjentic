@@ -85,7 +85,10 @@ fn pull(pr: &str, state: State, revision: &str) -> Links {
 }
 
 fn merged() -> State {
-    State::Merged(Oid::parse(MERGE).unwrap())
+    State::Merged {
+        commit: Oid::parse(MERGE).unwrap(),
+        at: chrono::DateTime::UNIX_EPOCH,
+    }
 }
 
 #[test]

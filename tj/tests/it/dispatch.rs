@@ -218,7 +218,7 @@ fn the_background_service_closes_another_item_while_a_queue_is_blocked() {
             SELECT 'second',issue,pr,revision,'claude',profile,thread FROM pr_waits;").unwrap();
     let mut service = trial.pause("serve", "pause-queue", "submitted");
     let forge = json!({"data":{"repository":{"issue":{"closedByPullRequestsReferences":{
-        "totalCount":1,"nodes":[{"url":PR,"headRefOid":SHA,"state":"MERGED","mergeCommit":{"oid":MERGE}}]
+        "totalCount":1,"nodes":[{"url":PR,"headRefOid":SHA,"state":"MERGED","mergeCommit":{"oid":MERGE},"mergedAt":"2026-12-03T12:00:00Z"}]
     }}}}});
     fs::write(trial.root.path().join("forge.json"), forge.to_string()).unwrap();
 

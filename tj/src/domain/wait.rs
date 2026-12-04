@@ -240,7 +240,7 @@ impl Wait {
             Links::Single(pull) => match pull.state() {
                 State::Open => None,
                 State::Closed => Some(Event::Review(ReviewReason::Closed)),
-                State::Merged(oid) => Some(Event::Closeout(oid.clone())),
+                State::Merged { commit, .. } => Some(Event::Closeout(commit.clone())),
             },
         };
         if let Progress::Closed(merge) = &self.progress {
@@ -324,7 +324,10 @@ mod tests {
             |state| Links::Single(Pull::new(wait.pr().clone(), wait.revision().clone(), state));
         let opened = linked(State::Open);
         let closed = linked(State::Closed);
-        let merged = linked(State::Merged(merge.clone()));
+        let merged = linked(State::Merged {
+            commit: merge.clone(),
+            at: chrono::DateTime::UNIX_EPOCH,
+        });
         wait.observe(&opened).unwrap();
         assert_eq!(wait.events(), []);
         wait.observe(&closed).unwrap();
@@ -350,7 +353,10 @@ mod tests {
                 Links::Single(Pull::new(
                     another,
                     accepted.revision().clone(),
-                    State::Merged(merge.clone()),
+                    State::Merged {
+                        commit: merge.clone(),
+                        at: chrono::DateTime::UNIX_EPOCH,
+                    },
                 )),
                 ReviewReason::Changed,
             ),
@@ -358,7 +364,10 @@ mod tests {
                 Links::Single(Pull::new(
                     accepted.pr().clone(),
                     merge.clone(),
-                    State::Merged(merge),
+                    State::Merged {
+                        commit: merge,
+                        at: chrono::DateTime::UNIX_EPOCH,
+                    },
                 )),
                 ReviewReason::Changed,
             ),
@@ -377,7 +386,10 @@ mod tests {
         let merged = Links::Single(Pull::new(
             pending.pr().clone(),
             pending.revision().clone(),
-            State::Merged(merge.clone()),
+            State::Merged {
+                commit: merge.clone(),
+                at: chrono::DateTime::UNIX_EPOCH,
+            },
         ));
         for (progress, observation) in [
             (Progress::ReviewRequested, Links::NotSingle),

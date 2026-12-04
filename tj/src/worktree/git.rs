@@ -2,7 +2,7 @@
 //! which commits each head holds.
 
 use std::{
-    fs,
+    fs, io,
     num::NonZeroU32,
     path::{Path, PathBuf},
     process::Command,
@@ -35,8 +35,13 @@ pub struct Git;
 
 impl From<GitError> for WorktreeError {
     fn from(error: GitError) -> Self {
-        Self::Git(error.to_string())
+        Self::Git(Box::new(error))
     }
+}
+
+/// Git printed something TJ couldn't read.
+fn unreadable(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> WorktreeError {
+    WorktreeError::Git(error.into())
 }
 
 /// Run `git` in `folder`, reading without taking optional locks, so a read never rewrites a
@@ -53,11 +58,11 @@ fn git(folder: &Path, arguments: &[&str]) -> Result<Answer, GitError> {
 
 /// The text Git printed.
 fn text(bytes: Vec<u8>) -> Result<String, WorktreeError> {
-    String::from_utf8(bytes).map_err(|e| WorktreeError::Git(e.to_string()))
+    String::from_utf8(bytes).map_err(unreadable)
 }
 
 fn parse_oid(text: &str) -> Result<Oid, WorktreeError> {
-    Oid::parse(text.trim()).map_err(|e| WorktreeError::Git(e.to_string()))
+    Oid::parse(text.trim()).map_err(unreadable)
 }
 
 fn seconds(text: &str) -> Result<DateTime<Utc>, WorktreeError> {
@@ -65,7 +70,7 @@ fn seconds(text: &str) -> Result<DateTime<Utc>, WorktreeError> {
         .parse::<i64>()
         .ok()
         .and_then(|s| DateTime::from_timestamp(s, 0))
-        .ok_or_else(|| WorktreeError::Git(format!("`{text}` is not a time")))
+        .ok_or_else(|| unreadable(format!("`{text}` is not a time")))
 }
 
 /// A branch named in a `HEAD` log message, or `None` for a commit name, which a detached
@@ -114,14 +119,12 @@ fn head_log(root: &Path, branch: Option<String>) -> Result<Vec<HeadMove>, Worktr
         let (Some(oid), Some(committed), Some(selector), Some(message)) =
             (fields.next(), fields.next(), fields.next(), fields.next())
         else {
-            return Err(WorktreeError::Git(format!(
-                "unexpected HEAD log line `{line}`"
-            )));
+            return Err(unreadable(format!("unexpected HEAD log line `{line}`")));
         };
         let at = selector
             .strip_prefix("HEAD@{")
             .and_then(|s| s.strip_suffix('}'))
-            .ok_or_else(|| WorktreeError::Git(format!("unexpected selector `{selector}`")))?;
+            .ok_or_else(|| unreadable(format!("unexpected selector `{selector}`")))?;
         moves.push(HeadMove::new(
             parse_oid(oid)?,
             seconds(at)?,
@@ -158,19 +161,17 @@ fn status_paths(printed: &[u8]) -> Vec<String> {
     paths
 }
 
-/// The GitHub repository a remote's URL names, if it names one: `https://github.com/o/n`,
-/// `git@github.com:o/n` or `ssh://git@github.com/o/n`, with or without `.git`.
+/// The GitHub repository a remote's URL names, if it names one, in any form Git accepts, such
+/// as `https://github.com/o/n`, `git@github.com:o/n` or `ssh://git@github.com/o/n`, with or
+/// without `.git`.
 fn github_repository(url: &str) -> Option<forge::Repository> {
-    let (host, path) = match url.split_once("://") {
-        Some((_, rest)) => rest.split_once('/')?,
-        None => url.split_once(':')?,
-    };
-    let host = host.rsplit('@').next()?;
-    let host = host.split(':').next()?;
+    let url = gix_url::parse(url).ok()?;
+    let host = url.host()?;
     if !host.eq_ignore_ascii_case("github.com") && !host.eq_ignore_ascii_case("www.github.com") {
         return None;
     }
-    let path = path.trim_end_matches('/');
+    let path = String::from_utf8(url.path.into()).ok()?;
+    let path = path.trim_matches('/');
     forge::Repository::parse(path.strip_suffix(".git").unwrap_or(path)).ok()
 }
 
@@ -205,20 +206,16 @@ impl Git {
                 .find(|r| **r == "origin")
                 .or_else(|| named.first())
                 .map(|r| (*r).to_owned())
-                .ok_or_else(|| WorktreeError::Git(format!("no remote is {hosted}")));
+                .ok_or_else(|| unreadable(format!("no remote is {hosted}")));
         }
-        let tree =
-            Worktree::discover(&repository.root).map_err(|e| WorktreeError::Git(e.to_string()))?;
-        if let Some(head) = tree
-            .remote_head()
-            .map_err(|e| WorktreeError::Git(e.to_string()))?
-        {
+        let tree = Worktree::discover(&repository.root).map_err(unreadable)?;
+        if let Some(head) = tree.remote_head().map_err(unreadable)? {
             return Ok(head.remote);
         }
         match remotes.as_slice() {
             [only] => Ok((*only).to_owned()),
             _ if remotes.contains(&"origin") => Ok("origin".to_owned()),
-            _ => Err(WorktreeError::Git("no remote to fetch".to_owned())),
+            _ => Err(unreadable("no remote to fetch")),
         }
     }
 
@@ -252,17 +249,32 @@ impl Worktrees for Git {
                 "--show-toplevel",
             ],
         )?;
-        if !answer.output.status.success() {
+        // Git says "not a repository" for a broken `.git` file too, so the folders decide.
+        if !answer.output.status.success() && !folder.ancestors().any(|f| f.join(".git").exists()) {
             return Ok(None);
         }
         let printed = text(answer.printed()?)?;
         let mut lines = printed.lines();
         let (Some(common), Some(root)) = (lines.next(), lines.next()) else {
-            return Ok(None);
+            return Err(unreadable(format!(
+                "Git named no repository for {}",
+                folder.display()
+            )));
         };
         Ok(Some(Repository {
             common_dir: PathBuf::from(common).components().collect(),
             root: PathBuf::from(root).components().collect(),
+        }))
+    }
+
+    fn repository_at(&self, common_dir: &Path) -> Result<Option<Repository>, WorktreeError> {
+        if !common_dir.is_dir() {
+            return Ok(None);
+        }
+        git(common_dir, &["rev-parse", "--git-dir"])?.printed()?;
+        Ok(Some(Repository {
+            common_dir: common_dir.to_path_buf(),
+            root: common_dir.to_path_buf(),
         }))
     }
 
@@ -273,10 +285,13 @@ impl Worktrees for Git {
         if repository.root != path {
             return Ok(None);
         }
-        let tree = Worktree::discover(path).map_err(|e| WorktreeError::Git(e.to_string()))?;
+        let tree = Worktree::discover(path).map_err(unreadable)?;
         let created = fs::metadata(tree.git_dir())
             .and_then(|m| m.created())
-            .map_err(|_| WorktreeError::Gone(path.to_path_buf()))?;
+            .map_err(|e| match e.kind() {
+                io::ErrorKind::NotFound => WorktreeError::Gone(path.to_path_buf()),
+                _ => WorktreeError::File(tree.git_dir().to_path_buf(), e),
+            })?;
         let branch = checked_out_branch(path)?;
         let head = git(path, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?
             .found()?
@@ -289,8 +304,11 @@ impl Worktrees for Git {
         };
         Ok(Some(Checkout {
             root: repository.root,
-            folder: Folder::new(tree.git_dir().to_path_buf(), created.into()),
-            common_dir: repository.common_dir,
+            folder: Folder::new(
+                tree.git_dir().to_path_buf(),
+                repository.common_dir,
+                created.into(),
+            ),
             branch,
             head,
             moves,
@@ -336,7 +354,7 @@ impl Worktrees for Git {
             changes.push(Change { path, content });
         }
         let git_dir = Worktree::discover(checkout)
-            .map_err(|_| WorktreeError::Gone(checkout.to_path_buf()))?
+            .map_err(unreadable)?
             .git_dir()
             .to_path_buf();
         for (marker, operation) in IN_PROGRESS {
@@ -519,6 +537,9 @@ mod tests {
             "git@github.com:paper/widget.git",
             "ssh://git@github.com/paper/widget.git/",
             "ssh://git@github.com:22/paper/widget",
+            "git@github.com:paper/widget",
+            "github.com:paper/widget.git",
+            "https://www.github.com/paper/widget/",
         ] {
             assert_eq!(
                 github_repository(url).map(|r| r.to_string()),
@@ -526,7 +547,12 @@ mod tests {
                 "{url}"
             );
         }
-        for url in ["/srv/git/widget.git", "https://gitlab.com/paper/widget.git"] {
+        for url in [
+            "/srv/git/widget.git",
+            "https://gitlab.com/paper/widget.git",
+            "git@gitlab.com:paper/widget.git",
+            "file:///srv/github.com/paper/widget",
+        ] {
             assert!(github_repository(url).is_none(), "{url}");
         }
     }

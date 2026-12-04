@@ -9,14 +9,21 @@
 //!
 //! A pull request's base repository is the one `repo` names unless given. It checks each query
 //! as GitHub does: a fragment must be both defined and used, and a list asks for at most 100.
+//! It also holds TJ to its own bounds: the query comes on standard input (`-F query=@-`), never
+//! as an argument, and asks about at most 50 things.
 //! Like GitHub, it lists a branch's or commit's pull requests newest first, by number here, and
 //! says whether more follow; a branch's are those into the repository, a commit's any in its
 //! fork network. A pull request or issue it has no record of is null with a `NOT_FOUND` error
 //! beside the rest of the answer, and the CLI then exits with status 1, as `gh` does.
 //!
-//! Each call is appended to `calls`. While `signed-out` exists, every call exits with status 4.
+//! Each call is appended to `calls`, followed by an `asked <value>` line for each branch or
+//! commit it asks about. While `signed-out` exists, every call exits with status 4.
 
-use std::{env, fs, io::Write, process};
+use std::{
+    env, fs,
+    io::{Read, Write},
+    process,
+};
 
 struct Pull {
     number: u32,
@@ -122,14 +129,30 @@ fn main() {
     let mut variables = Vec::new();
     let mut words = args.iter();
     while let Some(word) = words.next() {
-        if word == "-f" {
-            let value = words.next().unwrap();
-            let (name, value) = value.split_once('=').unwrap();
-            if name == "query" {
-                query = value.to_owned();
-            } else {
-                variables.push((name.to_owned(), value.to_owned()));
+        let value = match word.as_str() {
+            "-f" | "-F" => words.next().unwrap(),
+            _ => continue,
+        };
+        let (name, value) = value.split_once('=').unwrap();
+        match (word.as_str(), name, value) {
+            ("-F", "query", "@-") => {
+                std::io::stdin().read_to_string(&mut query).unwrap();
             }
+            (_, "query", _) => refuse("TJ passed the query as an argument"),
+            _ => variables.push((name.to_owned(), value.to_owned())),
+        }
+    }
+    let aliases = variables
+        .iter()
+        .filter(|(name, _)| name.starts_with('b') || name.starts_with('c'))
+        .count()
+        + query.matches("(number:").count();
+    if aliases > 50 {
+        refuse(&format!("TJ asked about {aliases} things in one request"));
+    }
+    for (name, value) in &variables {
+        if name.starts_with('b') || name.starts_with('c') {
+            writeln!(calls, "asked {value}").unwrap();
         }
     }
     match (query.contains("fragment pull on"), query.contains("...pull")) {

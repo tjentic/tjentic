@@ -3,6 +3,7 @@ pub mod ports;
 
 use std::{fmt, num::NonZeroU32};
 
+use chrono::{DateTime, Utc};
 use thiserror::Error;
 
 const GITHUB: &str = "https://github.com/";
@@ -265,7 +266,12 @@ pub enum State {
     /// The pull request was closed without a merge.
     Closed,
     /// GitHub confirmed the merge and identified the resulting commit.
-    Merged(Oid),
+    Merged {
+        /// The commit the merge made on its base.
+        commit: Oid,
+        /// When it merged.
+        at: DateTime<Utc>,
+    },
 }
 
 /// One observed pull request and its most recent head.

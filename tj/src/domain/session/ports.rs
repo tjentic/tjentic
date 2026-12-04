@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use thiserror::Error;
 
-use super::Boot;
+use super::{Boot, SystemBoot};
 
 /// The process table could not be read, so liveness is unknown; it never means "stopped".
 #[derive(Debug, Error)]
@@ -16,6 +16,12 @@ pub trait Processes {
     /// The boot the process with this PID started in, and when after it: `None` when no such
     /// process runs, or on a system that doesn't report them. Only Linux does.
     fn boot(&self, _pid: u32) -> Result<Option<Boot>, ProcessTableError> {
+        Ok(None)
+    }
+
+    /// The boot the system runs in now, or `None` on a system that doesn't report one. Only
+    /// Linux does.
+    fn this_boot(&self) -> Result<Option<SystemBoot>, ProcessTableError> {
         Ok(None)
     }
 }

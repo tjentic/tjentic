@@ -5,9 +5,9 @@ use easy_ext::ext;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use uuid::Uuid;
 
-#[cfg(target_os = "linux")]
-use crate::domain::session::Boot;
 use crate::domain::session::ports::{ProcessTableError, Processes};
+#[cfg(target_os = "linux")]
+use crate::domain::session::{Boot, SystemBoot};
 
 /// Seconds since the Unix epoch at which sysinfo saw a process start; zero means it could not
 /// inspect the process.
@@ -71,16 +71,22 @@ impl Processes for Table {
     fn boot(&self, pid: u32) -> Result<Option<Boot>, ProcessTableError> {
         linux::boot(pid)
     }
+
+    #[cfg(target_os = "linux")]
+    fn this_boot(&self) -> Result<Option<SystemBoot>, ProcessTableError> {
+        linux::this_boot().map(Some)
+    }
 }
 
 /// Linux reports each process's start in clock ticks after boot, in `/proc`, read through
 /// `procfs`.
 #[cfg(target_os = "linux")]
 mod linux {
+    use chrono::DateTime;
     use procfs::{ProcError, process::Process, sys::kernel::random};
     use uuid::Uuid;
 
-    use crate::domain::session::{Boot, ports::ProcessTableError};
+    use crate::domain::session::{Boot, SystemBoot, ports::ProcessTableError};
 
     fn failed(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> ProcessTableError {
         ProcessTableError(error.into())
@@ -100,9 +106,23 @@ mod linux {
         if matches!(stat.state, 'Z' | 'X') {
             return Ok(None);
         }
+        Ok(Some(Boot::new(boot_id()?, stat.starttime)))
+    }
+
+    /// The kernel's ID for the boot it runs in now.
+    fn boot_id() -> Result<Uuid, ProcessTableError> {
         let id = random::boot_id().map_err(failed)?;
-        let id = Uuid::parse_str(id.trim()).map_err(failed)?;
-        Ok(Some(Boot::new(id, stat.starttime)))
+        Uuid::parse_str(id.trim()).map_err(failed)
+    }
+
+    /// The boot the system runs in now, and when it began.
+    pub(super) fn this_boot() -> Result<SystemBoot, ProcessTableError> {
+        let began = procfs::boot_time_secs().map_err(failed)?;
+        let began = i64::try_from(began)
+            .ok()
+            .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
+            .ok_or_else(|| failed(format!("boot time {began} is out of range")))?;
+        Ok(SystemBoot::new(boot_id()?, began))
     }
 }
 
@@ -184,6 +204,17 @@ mod tests {
             Some(boot),
         );
         assert!(stepped.is_running(&Table).unwrap());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn this_boot_is_the_one_this_process_started_in_and_began_before_it() {
+        let me = Wrapper::running(std::process::id(), &Table)
+            .unwrap()
+            .unwrap();
+        let boot = Table.this_boot().unwrap().unwrap();
+        assert_eq!(Some(boot.id()), me.boot().map(Boot::id));
+        assert!(boot.began() <= me.started_at());
     }
 
     #[cfg(target_os = "linux")]

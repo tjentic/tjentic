@@ -48,6 +48,7 @@ pub(super) struct Worktree {
     pub(super) path: String,
     pub(super) git_dir: String,
     pub(super) git_dir_created_at: String,
+    pub(super) common_dir: String,
     pub(super) branch: Option<String>,
     pub(super) head: Option<String>,
     #[diesel(embed)]
@@ -67,10 +68,13 @@ pub(super) struct Commit {
     pub(super) git_dir: String,
     #[diesel(select_expression = worktrees::git_dir_created_at)]
     pub(super) git_dir_created_at: String,
+    #[diesel(select_expression = worktrees::common_dir)]
+    pub(super) common_dir: String,
     pub(super) oid: String,
     pub(super) branch: Option<String>,
     pub(super) committed_at: String,
     pub(super) shared: bool,
+    pub(super) recorded_at: String,
 }
 
 /// A row of `checkout_changes`, with the session it was dated to.

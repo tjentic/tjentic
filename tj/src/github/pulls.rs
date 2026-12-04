@@ -1,13 +1,14 @@
-//! One GraphQL request through the GitHub CLI per look: the pull requests of each watched branch,
-//! each recorded pull request, each linked issue's state and the pull requests that carry each
-//! commit not yet known merged.
+//! GraphQL requests through the GitHub CLI, as few as GitHub's limits allow, per look: the pull
+//! requests of each watched branch, each recorded pull request, each linked issue's state and
+//! the pull requests that carry each commit not yet known merged.
 
 use std::{
     collections::{HashMap, HashSet},
     fmt::Write as _,
+    io::Write as _,
     num::NonZeroU32,
     path::Path,
-    process::Command,
+    process::{Command, Stdio},
 };
 
 use chrono::{DateTime, Utc};
@@ -15,8 +16,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::domain::forge::{
-    Oid, Repository, RepositoryId,
-    ports::{Answer, Hosted, Observed, PullState, Pulls, PullsError, Question},
+    Oid, Repository, RepositoryId, State,
+    ports::{Answer, Hosted, Observed, Pulls, PullsError, Question},
 };
 
 /// The fields read of every pull request.
@@ -26,6 +27,10 @@ const PULL: &str = "fragment pull on PullRequest{number state headRefName headRe
 /// The most pull requests GitHub lists for one branch or one commit in one answer, newest first.
 /// A list with more is cut short, and the answer says so.
 const PAGE: &str = "first:100,orderBy:{field:CREATED_AT,direction:DESC}";
+
+/// The most things one request asks about. Each list of up to 100 pull requests counts toward
+/// GitHub's limit on the nodes one query may request, which this keeps well within.
+const ALIASES: usize = 50;
 
 /// The GitHub CLI, signed in as you.
 #[derive(Debug, Clone, Copy, Default)]
@@ -38,20 +43,35 @@ struct Printed {
     stderr: String,
 }
 
-/// Run `gh` with `arguments` in `folder`.
-fn gh(folder: Option<&Path>, arguments: &[String]) -> Result<Printed, PullsError> {
+/// Run `gh` with `arguments` in `folder`, writing `input` to it.
+fn gh(folder: Option<&Path>, arguments: &[String], input: &str) -> Result<Printed, PullsError> {
     let mut command = Command::new("gh");
     if let Some(folder) = folder {
         command.current_dir(folder);
     }
-    let output = command
+    let mut child = command
         .args(arguments)
         .env_remove("GH_REPO")
-        .output()
-        .map_err(|e| PullsError::Unavailable(format!("could not run the GitHub CLI: {e}")))?;
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(PullsError::Run)?;
+    // The CLI reads all of its input before it asks GitHub, so this never waits on its output.
+    // One that exits first, as when signed out, is told by its status.
+    let written = child
+        .stdin
+        .take()
+        .map_or(Ok(()), |mut stdin| stdin.write_all(input.as_bytes()));
+    let output = child.wait_with_output().map_err(PullsError::Run)?;
     // The CLI exits with 4 when authentication is required.
     if output.status.code() == Some(4) {
         return Err(PullsError::SignedOut);
+    }
+    if let Err(error) = written
+        && error.kind() != std::io::ErrorKind::BrokenPipe
+    {
+        return Err(PullsError::Run(error));
     }
     Ok(Printed {
         succeeded: output.status.success(),
@@ -176,9 +196,9 @@ impl Node {
         }
         let oid = |text: &str| Oid::parse(text).map_err(|e| malformed(&e));
         let state = match self.state {
-            NodeState::Open => PullState::Open,
-            NodeState::Closed => PullState::Closed,
-            NodeState::Merged => PullState::Merged {
+            NodeState::Open => State::Open,
+            NodeState::Closed => State::Closed,
+            NodeState::Merged => State::Merged {
                 commit: oid(&self
                     .merge_commit
                     .ok_or_else(|| malformed(&"a merged pull request has no merge commit"))?
@@ -337,6 +357,7 @@ impl Pulls for Forge {
                 "--json".into(),
                 "id,nameWithOwner".into(),
             ],
+            "",
         )?;
         if !printed.succeeded {
             return Err(PullsError::Unavailable(printed.stderr));
@@ -349,25 +370,31 @@ impl Pulls for Forge {
     }
 
     fn ask(&self, repository: &Hosted, question: &Question) -> Result<Answer, PullsError> {
-        let mut arguments: Vec<String> = vec![
-            "api".into(),
-            "--hostname".into(),
-            "github.com".into(),
-            "graphql".into(),
-            "-f".into(),
-            format!("query={}", query(question)),
-            "-f".into(),
-            format!("owner={}", repository.name.owner()),
-            "-f".into(),
-            format!("name={}", repository.name.name()),
-        ];
-        for (n, branch) in question.branches.iter().enumerate() {
-            arguments.extend(["-f".into(), format!("b{n}={branch}")]);
+        let mut whole = Answer::default();
+        for part in question.parts(ALIASES) {
+            // The query goes on standard input, so its size never meets a command-line limit.
+            let mut arguments: Vec<String> = vec![
+                "api".into(),
+                "--hostname".into(),
+                "github.com".into(),
+                "graphql".into(),
+                "-F".into(),
+                "query=@-".into(),
+                "-f".into(),
+                format!("owner={}", repository.name.owner()),
+                "-f".into(),
+                format!("name={}", repository.name.name()),
+            ];
+            for (n, branch) in part.branches.iter().enumerate() {
+                arguments.extend(["-f".into(), format!("b{n}={branch}")]);
+            }
+            for (n, commit) in part.commits.iter().enumerate() {
+                arguments.extend(["-f".into(), format!("c{n}={commit}")]);
+            }
+            let printed = gh(None, &arguments, &query(&part))?;
+            whole.absorb(answer(&part, &repository.id, &printed)?);
         }
-        for (n, commit) in question.commits.iter().enumerate() {
-            arguments.extend(["-f".into(), format!("c{n}={commit}")]);
-        }
-        answer(question, &repository.id, &gh(None, &arguments)?)
+        Ok(whole)
     }
 }
 
@@ -435,7 +462,7 @@ mod tests {
         assert_eq!(answer.branches["feature/x"].len(), 1);
         assert!(matches!(
             answer.numbers[&question.numbers[0]].state,
-            PullState::Merged { .. }
+            State::Merged { .. }
         ));
         assert!(!answer.issues[&question.issues[0]]);
         assert_eq!(answer.commits[&question.commits[0]], Vec::new());

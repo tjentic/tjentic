@@ -382,6 +382,47 @@ impl World {
         self.tj(self.root.path(), &args)
     }
 
+    /// How many times GitHub was asked about the branch or commit `value`.
+    fn asked(&self, value: &str) -> usize {
+        fs::read_to_string(self.bin.join("calls"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.strip_prefix("asked ") == Some(value))
+            .count()
+    }
+
+    /// Stop the newest launch's wrapper without an ending, as a power cut does. On Linux its
+    /// wrapper's boot becomes an earlier one, as after the restart.
+    fn cut(&mut self) {
+        let wrapper = self.children.last_mut().unwrap();
+        wrapper.kill().unwrap();
+        wrapper.wait().unwrap();
+        let pid = i64::from(wrapper.id());
+        let mut db = super::open(&self.state().join("workflows.sqlite3"));
+        sql_query(
+            "UPDATE launches SET wrapper_boot_id = '00000000-0000-0000-0000-000000000001' \
+             WHERE wrapper_pid = ?1 AND wrapper_boot_id IS NOT NULL",
+        )
+        .bind::<BigInt, _>(pid)
+        .execute(&mut db)
+        .unwrap();
+    }
+
+    /// Another clone of the repository, beside the primary checkout.
+    fn clone(&self, name: &str) -> PathBuf {
+        let path = self.root.path().join(name);
+        git(
+            self.root.path(),
+            &[
+                "clone",
+                "--quiet",
+                self.github().to_str().unwrap(),
+                path.to_str().unwrap(),
+            ],
+        );
+        PathBuf::from(git(&path, &["rev-parse", "--show-toplevel"]))
+    }
+
     fn graphql_calls(&self) -> usize {
         fs::read_to_string(self.bin.join("calls"))
             .unwrap_or_default()
@@ -970,14 +1011,39 @@ fn an_open_item_whose_sessions_all_finished_is_listed() {
     let launch = world.launch(ONE, &world.checkout(), Some(ISSUE));
     world.end(&launch);
     world.world(&["issue 7 OPEN".to_owned()]);
-    assert!(world.finish(ONE, None).status.success());
-    let status = world.status();
+    let output = world.finish(ONE, None);
+    let said = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{said}");
     assert!(
-        status.contains(
+        said.contains(
             "Open items whose sessions have all finished\n  github:github.com/paper/widget:7"
-        ) || status.contains(ISSUE),
-        "{status}"
+        ),
+        "{said}"
     );
+}
+
+#[test]
+fn an_item_another_unfinished_session_shares_is_not_left_open() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let base = world.main();
+    let one = world.launch(ONE, &tree, Some(ISSUE));
+    let commit = World::commit(&tree, "a.txt");
+    let head = World::publish(&tree, "feature/x", 5);
+    world.end(&one);
+    // The other session shares the item but ran only in another repository's checkout.
+    let other = world.clone("other");
+    let two = world.launch(TWO, &other, Some(ISSUE));
+    World::commit(&other, "b.txt");
+    world.end(&two);
+    let merge = world.merge(&head, "squash");
+    world.world(&[
+        pull(5, "MERGED", "feature/x", &head, &base, &merge, &[&commit]),
+        "issue 7 OPEN".to_owned(),
+    ]);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "finished", "{status}");
+    assert!(!status.contains("Open items"), "{status}");
 }
 
 #[test]
@@ -1395,5 +1461,220 @@ fn a_merge_outcome_names_the_pull_request_that_merged_last() {
     assert!(
         status.contains(&format!("Merged at {}", &later[..7])),
         "{status}"
+    );
+}
+
+#[test]
+fn a_session_finished_with_its_tab_open_that_commits_before_it_quits_is_unfinished() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let launch = world.launch(ONE, &tree, None);
+    world.world(&[]);
+    assert!(world.finish(ONE, None).status.success());
+    thread::sleep(Duration::from_millis(1100));
+    let commit = World::commit(&tree, "a.txt");
+    world.end(&launch);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "unfinished", "{status}");
+    assert!(
+        status.contains(&format!("commit {} is not merged", &commit[..7])),
+        "{status}"
+    );
+}
+
+#[test]
+fn a_session_resumed_after_a_power_cut_has_its_changes_dated_again() {
+    let mut world = World::new();
+    let checkout = world.checkout();
+    world.launch(ONE, &checkout, Some(ISSUE));
+    world.world(&["issue 7 OPEN".to_owned()]);
+    world.status();
+    world.cut();
+    let resumed = world.launch(ONE, &checkout, None);
+    fs::write(checkout.join("notes.txt"), "notes\n").unwrap();
+    world.end(&resumed);
+    world.world(&["issue 7 CLOSED".to_owned()]);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "unfinished", "{status}");
+    assert!(status.contains("1 change not committed"), "{status}");
+}
+
+#[test]
+fn a_change_made_after_another_session_ended_is_dated_to_the_one_still_there() {
+    let mut world = World::new();
+    let checkout = world.checkout();
+    let first = world.launch(ONE, &checkout, None);
+    let second = world.launch(TWO, &checkout, Some(ISSUE));
+    world.world(&["issue 7 OPEN".to_owned()]);
+    world.status();
+    world.end(&first);
+    fs::write(checkout.join("notes.txt"), "notes\n").unwrap();
+    world.end(&second);
+    world.world(&["issue 7 CLOSED".to_owned()]);
+    let status = world.status();
+    assert_eq!(world.work(TWO), "unfinished", "{status}");
+    assert!(status.contains("1 change not committed"), "{status}");
+}
+
+#[test]
+fn a_worktree_whose_git_file_broke_holds_its_session_as_unknown() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let launch = world.launch(ONE, &tree, Some(ISSUE));
+    fs::write(tree.join("draft.txt"), "draft\n").unwrap();
+    world.end(&launch);
+    world.world(&["issue 7 OPEN".to_owned()]);
+    world.status();
+    fs::write(tree.join(".git"), "gitdir: /nowhere\n").unwrap();
+    world.world(&["issue 7 CLOSED".to_owned()]);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "unfinished", "{status}");
+    assert!(
+        status.contains(&format!("unknown: Git couldn't read {}", tree.display())),
+        "{status}"
+    );
+}
+
+#[test]
+fn a_commit_in_a_removed_worktree_of_another_repository_holds_its_session() {
+    let mut world = World::new();
+    let one = world.launch(ONE, &world.checkout(), Some(ISSUE));
+    world.end(&one);
+    let other = world.clone("other");
+    let path = other.join(".worktrees").join("y");
+    git(
+        &other,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "feature/y",
+            path.to_str().unwrap(),
+        ],
+    );
+    let tree = PathBuf::from(git(&path, &["rev-parse", "--show-toplevel"]));
+    let again = world.launch(ONE, &tree, None);
+    let commit = World::commit(&tree, "y.txt");
+    world.end(&again);
+    world.world(&["issue 7 OPEN".to_owned()]);
+    world.status();
+    // The branch stays, unpushed, in the other repository.
+    git(
+        &other,
+        &["worktree", "remove", "--force", tree.to_str().unwrap()],
+    );
+    world.world(&["issue 7 CLOSED".to_owned()]);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "unfinished", "{status}");
+    assert!(
+        status.contains(&format!("commit {} in {}", &commit[..7], tree.display())),
+        "{status}"
+    );
+    // With the other repository gone, its commit is still unknown.
+    fs::remove_dir_all(&other).unwrap();
+    let status = world.status();
+    assert_eq!(world.work(ONE), "unfinished", "{status}");
+    assert!(status.contains("is gone"), "{status}");
+}
+
+#[test]
+fn changes_left_in_another_repository_hold_a_session_its_merge_would_finish() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let base = world.main();
+    let launch = world.launch(ONE, &tree, None);
+    let commit = World::commit(&tree, "a.txt");
+    let head = World::publish(&tree, "feature/x", 5);
+    world.end(&launch);
+    let other = world.clone("other");
+    let elsewhere = world.launch(ONE, &other, None);
+    fs::write(other.join("notes.txt"), "notes\n").unwrap();
+    world.end(&elsewhere);
+    let merge = world.merge(&head, "squash");
+    world.world(&[pull(
+        5,
+        "MERGED",
+        "feature/x",
+        &head,
+        &base,
+        &merge,
+        &[&commit],
+    )]);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "unfinished", "{status}");
+    assert!(
+        status.contains(&format!("{}: 1 change not committed", other.display())),
+        "{status}"
+    );
+}
+
+#[test]
+fn github_is_asked_in_requests_of_at_most_50_questions() {
+    let mut world = World::new();
+    let base = world.main();
+    let launch = world.launch(ONE, &world.checkout(), None);
+    world.end(&launch);
+    let refspecs: Vec<String> = (1..=60)
+        .map(|n| format!("{base}:refs/pull/{n}/head"))
+        .collect();
+    let mut push = vec!["push", "--quiet", "origin"];
+    push.extend(refspecs.iter().map(String::as_str));
+    git(&world.checkout(), &push);
+    let mut lines = Vec::new();
+    for n in 1..=60 {
+        world.watch(
+            ONE,
+            &format!("https://github.com/paper/widget/pull/{n}"),
+            &format!("w{n}"),
+        );
+        lines.push(pull(n, "OPEN", &format!("b{n}"), &base, &base, "-", &[]));
+    }
+    world.world(&lines);
+    let status = world.status();
+    assert!(!status.contains("Couldn't ask GitHub"), "{status}");
+    assert!(
+        status.contains("https://github.com/paper/widget/pull/60 is open"),
+        "{status}"
+    );
+    assert_eq!(world.graphql_calls(), 2);
+}
+
+#[test]
+fn github_is_never_asked_again_about_a_merged_commit_or_finished_work() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let base = world.main();
+    let launch = world.launch(ONE, &tree, None);
+    let commit = World::commit(&tree, "a.txt");
+    let head = World::publish(&tree, "feature/x", 5);
+    git(&tree, &["checkout", "--quiet", "-b", "feature/second"]);
+    let second = World::commit(&tree, "b.txt");
+    git(&tree, &["checkout", "--quiet", "feature/x"]);
+    world.end(&launch);
+    let merge = world.merge(&head, "squash");
+    world.world(&[pull(
+        5,
+        "MERGED",
+        "feature/x",
+        &head,
+        &base,
+        &merge,
+        &[&commit],
+    )]);
+    world.status();
+    world.status();
+    assert_eq!(world.work(ONE), "unfinished");
+    assert_eq!(world.asked(&commit), 1, "recorded merged after the first");
+    assert_eq!(world.asked(&second), 2, "not merged, so asked each time");
+    git(&tree, &["branch", "--quiet", "-D", "feature/second"]);
+    world.status();
+    assert_eq!(world.work(ONE), "finished");
+    let calls = world.graphql_calls();
+    world.status();
+    assert_eq!(
+        world.graphql_calls(),
+        calls,
+        "finished work that didn't run again"
     );
 }

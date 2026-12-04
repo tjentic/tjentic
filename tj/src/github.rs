@@ -11,12 +11,13 @@ pub mod pulls;
 
 use std::{io, process::Command};
 
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use thiserror::Error;
 
 use crate::domain::forge::{IssueRef, Links, Oid, OidError, Pull, PullRef, ReferenceError, State};
 
-const QUERY: &str = "query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){issue(number:$number){closedByPullRequestsReferences(first:2,includeClosedPrs:true){totalCount nodes{url headRefOid state mergeCommit{oid}}}}}}";
+const QUERY: &str = "query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){issue(number:$number){closedByPullRequestsReferences(first:2,includeClosedPrs:true){totalCount nodes{url headRefOid state mergeCommit{oid} mergedAt}}}}}";
 
 /// GitHub could not provide an authoritative issue observation.
 #[derive(Debug, Error)]
@@ -45,8 +46,8 @@ pub enum ReadError {
     /// A reported merge commit was not a full Git object identifier.
     #[error("invalid pull request merge commit")]
     Merge(#[source] OidError),
-    /// A merged response needs its merge commit before the listener can close.
-    #[error("merged PR has no merge commit")]
+    /// A merged response needs its merge commit and time before the listener can close.
+    #[error("merged PR has no merge commit or merge time")]
     MissingMerge,
 }
 
@@ -114,6 +115,7 @@ struct PullNode {
     head_ref_oid: String,
     state: PullState,
     merge_commit: Option<Commit>,
+    merged_at: Option<DateTime<Utc>>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
@@ -169,7 +171,10 @@ impl TryFrom<PullNode> for Pull {
         let state = match node.state {
             PullState::Open => State::Open,
             PullState::Closed => State::Closed,
-            PullState::Merged => State::Merged(merge.ok_or(ReadError::MissingMerge)?),
+            PullState::Merged => State::Merged {
+                commit: merge.ok_or(ReadError::MissingMerge)?,
+                at: node.merged_at.ok_or(ReadError::MissingMerge)?,
+            },
         };
         Ok(Self::new(reference, head, state))
     }
@@ -218,5 +223,29 @@ mod tests {
             Reply::decode(reply(&[node], 1).to_string().as_bytes()),
             Err(ReadError::MissingMerge)
         ));
+        let untimed = json!({
+            "url":"https://github.com/paper/widget/pull/2",
+            "headRefOid":"a".repeat(40), "state":"MERGED", "mergeCommit":{"oid":"c".repeat(40)}
+        });
+        assert!(matches!(
+            Reply::decode(reply(&[untimed], 1).to_string().as_bytes()),
+            Err(ReadError::MissingMerge)
+        ));
+        let merged = json!({
+            "url":"https://github.com/paper/widget/pull/2",
+            "headRefOid":"a".repeat(40), "state":"MERGED", "mergeCommit":{"oid":"c".repeat(40)},
+            "mergedAt":"2026-12-03T12:00:00Z"
+        });
+        let Ok(Links::Single(pull)) = Reply::decode(reply(&[merged], 1).to_string().as_bytes())
+        else {
+            panic!("a merged pull request with its commit and time is read");
+        };
+        assert_eq!(
+            *pull.state(),
+            State::Merged {
+                commit: Oid::parse(&"c".repeat(40)).unwrap(),
+                at: "2026-12-03T12:00:00Z".parse().unwrap(),
+            }
+        );
     }
 }

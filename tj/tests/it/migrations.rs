@@ -478,7 +478,10 @@ fn signed_issue_numbers_reconcile_and_invalid_records_only_block_their_own_items
         let merge = Links::Single(Pull::new(
             wait.pr().clone(),
             wait.revision().clone(),
-            State::Merged(Oid::parse(MERGE).unwrap()),
+            State::Merged {
+                commit: Oid::parse(MERGE).unwrap(),
+                at: chrono::DateTime::UNIX_EPOCH,
+            },
         ));
         wait.observe(&merge).unwrap();
         store.save(&mut wait).unwrap();

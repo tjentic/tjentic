@@ -15,7 +15,7 @@ use std::{
 use chrono::{DateTime, TimeDelta, Utc};
 use thiserror::Error;
 
-use super::Handle;
+use super::{Handle, Launch, LaunchState, Session, SystemBoot, ports::Processes};
 use crate::domain::{
     forge::{Oid, RepositoryId},
     tracker::Reference,
@@ -134,7 +134,10 @@ impl Summary {
     /// Accept one line of visible text of at most [`Summary::LIMIT`] characters.
     pub fn parse(text: &str) -> Result<Self, SummaryError> {
         let text = text.trim();
-        if text.is_empty() || text.contains('\n') || text.chars().count() > Self::LIMIT {
+        if text.is_empty()
+            || text.chars().any(char::is_control)
+            || text.chars().count() > Self::LIMIT
+        {
             return Err(SummaryError);
         }
         Ok(Self(text.to_owned()))
@@ -324,8 +327,7 @@ impl Visit {
     /// Whether it overlaps the second starting at `second`. A `HEAD` log time has whole
     /// seconds, so any part of that second counts.
     fn covers(&self, second: DateTime<Utc>) -> bool {
-        let end = second + TimeDelta::seconds(1);
-        self.from < end && self.until.is_none_or(|until| until >= second)
+        self.overlaps(second, second + TimeDelta::seconds(1))
     }
 
     /// Whether it lasts the whole second starting at `second`, so its session was there
@@ -337,9 +339,100 @@ impl Visit {
                 .is_none_or(|until| until >= second + TimeDelta::seconds(1))
     }
 
-    /// Whether it overlaps the span from `from` to `until`, or to now.
-    fn overlaps(&self, from: DateTime<Utc>, until: Option<DateTime<Utc>>) -> bool {
-        until.is_none_or(|until| self.from <= until) && self.until.is_none_or(|end| end >= from)
+    /// Whether it overlaps the span from `from` up to `until`. A visit runs from its start up
+    /// to its end, so one that ended at `from` is not in the span, nor one that began at
+    /// `until`.
+    fn overlaps(&self, from: DateTime<Utc>, until: DateTime<Utc>) -> bool {
+        self.from < until && self.until.is_none_or(|end| end > from)
+    }
+}
+
+/// How long a launch was in its checkout, as far as TJ can tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Stay {
+    /// It is there still: its wrapper runs, or the process table couldn't be read.
+    Still,
+    /// It left at this time.
+    Until(DateTime<Utc>),
+    /// It is lost: its wrapper is gone with no ending, and nothing shows when it went. It counts
+    /// as still there, and TJ can't date what happened after it went.
+    Lost,
+}
+
+impl Launch {
+    /// Whether this is a launch of `session`, or of its subagent.
+    pub fn serves(&self, session: Handle) -> bool {
+        self.session() == Some(session) || self.placement().parent == Some(session)
+    }
+
+    /// How long it stayed in its checkout. It left when it ended, or when a later launch of its
+    /// session took the session over, whether or not its wrapper still runs. A lost one left
+    /// before `boot` began if its wrapper started in an earlier boot, since nothing from an
+    /// earlier boot runs now. One of the cutover, which its old launcher should have ended, left
+    /// as it began: TJ can't tell when it went, and it began before TJ's first snapshot.
+    pub fn stay(
+        &self,
+        launches: &[Launch],
+        processes: &impl Processes,
+        boot: Option<SystemBoot>,
+    ) -> Stay {
+        let ended = match self.state() {
+            LaunchState::Ended { at, .. } => Some(*at),
+            _ => None,
+        };
+        let taken_over = self.session().and_then(|session| {
+            launches
+                .iter()
+                .filter(|later| {
+                    later.session() == Some(session) && later.created_at() > self.created_at()
+                })
+                .map(Launch::created_at)
+                .min()
+        });
+        if let Some(left) = ended.into_iter().chain(taken_over).min() {
+            return Stay::Until(left);
+        }
+        if self.wrapper().is_running(processes).unwrap_or(true) {
+            return Stay::Still;
+        }
+        if let (Some(started), Some(boot)) = (self.wrapper().boot(), boot)
+            && started.id() != boot.id()
+        {
+            return Stay::Until(boot.began().max(self.created_at()));
+        }
+        if self.is_cutover() {
+            return Stay::Until(self.created_at());
+        }
+        Stay::Lost
+    }
+}
+
+impl Session {
+    /// Whether a launch of it, not a subagent's, runs now.
+    pub fn runs(&self, launches: &[Launch], processes: &impl Processes) -> bool {
+        launches.iter().any(|l| {
+            l.session() == Some(self.id())
+                && !matches!(l.state(), LaunchState::Ended { .. })
+                && l.wrapper().is_running(processes).unwrap_or(true)
+        })
+    }
+
+    /// Whether a launch of it, or of its subagent, ran after `at`: it began after then, or was
+    /// still there then, as [`Launch::stay`] tells. A lost one may have been.
+    pub fn ran_after(
+        &self,
+        at: DateTime<Utc>,
+        launches: &[Launch],
+        processes: &impl Processes,
+        boot: Option<SystemBoot>,
+    ) -> bool {
+        launches.iter().filter(|l| l.serves(self.id())).any(|l| {
+            l.created_at() > at
+                || match l.stay(launches, processes, boot) {
+                    Stay::Still | Stay::Lost => true,
+                    Stay::Until(left) => left > at,
+                }
+        })
     }
 }
 
@@ -368,24 +461,35 @@ impl Presence {
         found
     }
 
-    /// Who was in a checkout throughout the span from `from` to `until`: [`Presence::Alone`] only
-    /// when one session was there the whole time and nobody else at any time in it.
+    /// Who was in a checkout throughout the span from `from` up to `until`:
+    /// [`Presence::Alone`] only when one session's visits, one after another, cover the whole
+    /// span and nobody else was there at any time in it.
     pub fn throughout(visits: &[Visit], from: DateTime<Utc>, until: DateTime<Utc>) -> Self {
-        let present: Vec<&Visit> = visits
-            .iter()
-            .filter(|v| v.overlaps(from, Some(until)))
-            .collect();
+        let mut present: Vec<&Visit> = visits.iter().filter(|v| v.overlaps(from, until)).collect();
+        present.sort_by_key(|v| v.from);
         match Self::of(present.iter().copied()) {
-            Self::Alone(session)
-                if present
-                    .iter()
-                    .any(|v| v.from <= from && v.until.is_none_or(|end| end >= until)) =>
-            {
-                Self::Alone(session)
-            }
+            Self::Alone(session) if Self::covered(&present, from, until) => Self::Alone(session),
             Self::Alone(_) => Self::Several,
             other => other,
         }
+    }
+
+    /// Whether `visits`, by start, cover the span from `from` up to `until` with no gap.
+    fn covered(visits: &[&Visit], from: DateTime<Utc>, until: DateTime<Utc>) -> bool {
+        let mut reached = from;
+        for visit in visits {
+            if visit.from > reached {
+                return false;
+            }
+            match visit.until {
+                None => return true,
+                Some(end) => reached = reached.max(end),
+            }
+            if reached >= until {
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -437,18 +541,22 @@ impl Commit {
 }
 
 /// A checkout's Git folder and when Git made it, which together identify a worktree: one made
-/// again at the same path has a new folder.
+/// again at the same path has a new folder. With them, its repository's common Git folder, which
+/// outlives a worktree removed.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Folder {
     git_dir: PathBuf,
+    common_dir: PathBuf,
     created_at: DateTime<Utc>,
 }
 
 impl Folder {
-    /// The Git folder `git_dir`, made at `created_at`.
-    pub fn new(git_dir: PathBuf, created_at: DateTime<Utc>) -> Self {
+    /// The Git folder `git_dir` of the repository whose common Git folder is `common_dir`, made
+    /// at `created_at`.
+    pub fn new(git_dir: PathBuf, common_dir: PathBuf, created_at: DateTime<Utc>) -> Self {
         Self {
             git_dir,
+            common_dir,
             created_at,
         }
     }
@@ -456,6 +564,11 @@ impl Folder {
     /// The Git folder.
     pub fn git_dir(&self) -> &Path {
         &self.git_dir
+    }
+
+    /// Its repository's common Git folder.
+    pub fn common_dir(&self) -> &Path {
+        &self.common_dir
     }
 
     /// When Git made it.
@@ -845,7 +958,11 @@ mod tests {
     fn tree() -> Worktree {
         Worktree::found(
             PathBuf::from("/repo/.worktrees/x"),
-            Folder::new(PathBuf::from("/repo/.git/worktrees/x"), at(0)),
+            Folder::new(
+                PathBuf::from("/repo/.git/worktrees/x"),
+                PathBuf::from("/repo/.git"),
+                at(0),
+            ),
         )
     }
 
@@ -949,7 +1066,11 @@ mod tests {
 
         let mut outside = Worktree::found(
             PathBuf::from("/repo"),
-            Folder::new(PathBuf::from("/repo/.git"), at(0)),
+            Folder::new(
+                PathBuf::from("/repo/.git"),
+                PathBuf::from("/repo/.git"),
+                at(0),
+            ),
         );
         outside.start(&[visit(1, 10, None)], |_| true);
         assert_eq!(outside.starter(), None);
@@ -988,6 +1109,115 @@ mod tests {
     }
 
     #[test]
+    fn a_visit_that_ended_as_a_span_began_is_not_in_it() {
+        // Session 1 ended at the snapshot that began the span; session 2 was there throughout.
+        let visits = [visit(1, 5, Some(20)), visit(2, 10, Some(30))];
+        assert_eq!(
+            Presence::throughout(&visits, at(20), at(30)),
+            Presence::Alone(session(2))
+        );
+        // One that began as the span ended is not in it either.
+        let later = [visit(2, 10, Some(30)), visit(1, 30, None)];
+        assert_eq!(
+            Presence::throughout(&later, at(20), at(30)),
+            Presence::Alone(session(2))
+        );
+        // Nor in a commit's second that its visit ended at the start of.
+        let ended = tree().commits(
+            &[made('a', 20)],
+            &[visit(1, 5, Some(20)), visit(2, 10, None)],
+        );
+        assert_eq!(ended.len(), 1);
+        assert_eq!(ended[0].0, session(2));
+    }
+
+    #[test]
+    fn a_session_resumed_in_the_checkout_was_there_throughout() {
+        let resumed = [visit(1, 5, Some(20)), visit(1, 20, None)];
+        assert_eq!(
+            Presence::throughout(&resumed, at(10), at(30)),
+            Presence::Alone(session(1))
+        );
+        let gap = [visit(1, 5, Some(18)), visit(1, 20, None)];
+        assert_eq!(
+            Presence::throughout(&gap, at(10), at(30)),
+            Presence::Several
+        );
+    }
+
+    /// A process table where nothing runs.
+    struct Empty;
+
+    impl Processes for Empty {
+        fn started_at(
+            &self,
+            _pid: u32,
+        ) -> Result<Option<DateTime<Utc>>, super::super::ports::ProcessTableError> {
+            Ok(None)
+        }
+    }
+
+    /// A launch of session `n` created at `second`, its wrapper started in boot `boot`.
+    fn launch(n: u8, second: u32, boot: u128, cutover: bool) -> Launch {
+        use super::super::{Boot, Host, Placement, Wrapper};
+        use newtype_uuid::{GenericUuid, TypedUuid};
+        Launch::restore(
+            TypedUuid::from_untyped_uuid(uuid::Uuid::from_u128(u128::from(second))),
+            Placement {
+                host: Host::Codex,
+                cwd: PathBuf::from("/repo"),
+                worktree: Some(PathBuf::from("/repo")),
+                terminal: None,
+                title: None,
+                item: None,
+                parent: None,
+            },
+            Wrapper::new(
+                7,
+                at(second),
+                Some(Boot::new(uuid::Uuid::from_u128(boot), 1)),
+            ),
+            at(second),
+            Some((session(n), None)),
+            LaunchState::Open,
+            cutover,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_lost_launch_counts_as_there_until_something_shows_it_went() {
+        let now = Some(SystemBoot::new(uuid::Uuid::from_u128(2), at(40)));
+        let lost = launch(1, 10, 2, false);
+        assert_eq!(
+            lost.stay(std::slice::from_ref(&lost), &Empty, now),
+            Stay::Lost
+        );
+        // A later launch of its session took it over, as resuming after a power cut does.
+        let resumed = launch(1, 30, 2, false);
+        assert_eq!(
+            lost.stay(&[lost.clone(), resumed], &Empty, now),
+            Stay::Until(at(30))
+        );
+        // Its wrapper started in an earlier boot, so it went before this one began.
+        let earlier = launch(1, 10, 1, false);
+        assert_eq!(
+            earlier.stay(std::slice::from_ref(&earlier), &Empty, now),
+            Stay::Until(at(40))
+        );
+        assert_eq!(
+            earlier.stay(std::slice::from_ref(&earlier), &Empty, None),
+            Stay::Lost,
+            "a system that reports no boot shows nothing"
+        );
+        let cutover = launch(1, 10, 2, true);
+        assert_eq!(
+            cutover.stay(std::slice::from_ref(&cutover), &Empty, now),
+            Stay::Until(at(10))
+        );
+    }
+
+    #[test]
     fn nothing_is_left_only_when_every_list_is_empty() {
         let mut left = Left::default();
         assert!(left.is_nothing());
@@ -1002,7 +1232,9 @@ mod tests {
     fn summaries_are_one_visible_line_of_at_most_200_characters() {
         assert_eq!(Summary::parse(" done ").unwrap().as_str(), "done");
         assert!(Summary::parse(" ").is_err());
-        assert!(Summary::parse("a\nb").is_err());
+        for control in ["a\nb", "a\rb", "a\u{1b}[31mb", "a\tb", "a\u{7f}b"] {
+            assert!(Summary::parse(control).is_err(), "{control:?}");
+        }
         assert!(Summary::parse(&"x".repeat(201)).is_err());
     }
 }

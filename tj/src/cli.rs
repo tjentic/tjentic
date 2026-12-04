@@ -85,8 +85,8 @@ enum Action {
     },
     /// Find saved Claude and Codex conversations, or resolve one exactly.
     Recover(recover::Recover),
-    /// Record a session's work finished, declared by you, after looking at its repository.
-    /// Until TJ ends finished sessions, it only records the outcome.
+    /// Record a session's work finished, declared by you, after looking at its repository. It
+    /// records the outcome only: the session keeps running, and its worktree stays.
     Finish(work::Finish),
     /// Look at the current folder's repository and GitHub, then print the sessions whose work
     /// finished, those unfinished with what is left, and open items whose sessions have all

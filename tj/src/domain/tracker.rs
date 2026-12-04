@@ -1,10 +1,13 @@
-use std::fmt;
+use std::{fmt, num::NonZeroU32};
 
 use easy_ext::ext;
 use thiserror::Error;
 use url::Url;
 
-use super::slug::{self, Slug, Token};
+use super::{
+    forge,
+    slug::{self, Slug, Token},
+};
 
 /// The tracker that owns a work item, such as `github` or `azure-devops`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -386,6 +389,15 @@ impl Reference {
     pub fn native_id(&self) -> &NativeId {
         &self.native_id
     }
+
+    /// Its number, when it is an issue of the GitHub repository `repository`.
+    pub fn github_issue(&self, repository: &forge::Repository) -> Option<NonZeroU32> {
+        let scope = format!("github.com/{repository}");
+        (self.provider.as_str() == Provider::GITHUB
+            && self.scope.as_str().eq_ignore_ascii_case(&scope))
+        .then(|| self.native_id.as_str().parse().ok())
+        .flatten()
+    }
 }
 
 impl fmt::Display for Reference {
@@ -433,6 +445,17 @@ mod tests {
     fn bare_and_hash_ids_resolve_against_the_selected_tracker() {
         assert_eq!(parsed("461"), "github:github.com/tj-agents/core:461");
         assert_eq!(parsed("#461"), "github:github.com/tj-agents/core:461");
+    }
+
+    #[test]
+    fn an_issue_of_a_github_repository_has_its_number_there_only() {
+        let core = forge::Repository::parse("tj-agents/core").unwrap();
+        let issue = Reference::parse("https://github.com/TJ-Agents/Core/issues/461", None).unwrap();
+        assert_eq!(issue.github_issue(&core), NonZeroU32::new(461));
+        let other = forge::Repository::parse("tj-agents/python").unwrap();
+        assert_eq!(issue.github_issue(&other), None);
+        let elsewhere = Reference::parse("https://example.com/issues/461", None).unwrap();
+        assert_eq!(elsewhere.github_issue(&core), None);
     }
 
     #[test]

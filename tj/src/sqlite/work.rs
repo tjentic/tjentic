@@ -4,7 +4,12 @@
 /// The rows this module reads.
 mod rows;
 
-use std::{num::NonZeroU32, path::PathBuf, str::FromStr};
+use std::{
+    collections::HashSet,
+    num::NonZeroU32,
+    path::{Path, PathBuf},
+    str::FromStr,
+};
 
 use chrono::{DateTime, Utc};
 use diesel::{
@@ -16,8 +21,8 @@ use uuid::Uuid;
 use super::{
     DateTimeExt, ReadError, SqliteConnectionExt, StorageError, Store,
     schema::{
-        checkout_changes, pr_waits, session_branches, session_commits, session_links,
-        session_pulls, sessions, tracker_references, work_events, worktrees,
+        checkout_changes, merged_commits, pr_waits, session_branches, session_commits,
+        session_links, session_pulls, sessions, tracker_references, work_events, worktrees,
     },
     sessions::{PathExt, Tables},
 };
@@ -226,6 +231,7 @@ impl Tables<'_> {
                     PathBuf::from(tree.path),
                     Folder::new(
                         PathBuf::from(tree.git_dir),
+                        PathBuf::from(tree.common_dir),
                         time("git_dir_created_at", &tree.git_dir_created_at)?,
                     ),
                     tree.branch,
@@ -243,6 +249,11 @@ impl Tables<'_> {
         let tree = &reading.worktree;
         let path = tree.path().text().map_err(write_failed_path)?;
         let git_dir = tree.folder().git_dir().text().map_err(write_failed_path)?;
+        let common_dir = tree
+            .folder()
+            .common_dir()
+            .text()
+            .map_err(write_failed_path)?;
         let starter = tree
             .starter()
             .map(|s| session_row(self.0, s))
@@ -254,6 +265,7 @@ impl Tables<'_> {
                 worktrees::path.eq(path),
                 worktrees::git_dir.eq(git_dir),
                 worktrees::git_dir_created_at.eq(tree.folder().created_at().stamp()),
+                worktrees::common_dir.eq(common_dir),
                 worktrees::branch.eq(tree.branch()),
                 worktrees::head.eq(tree.head().map(Oid::as_str)),
                 worktrees::starter.eq(starter),
@@ -291,6 +303,7 @@ impl Tables<'_> {
                     session_commits::branch.eq(commit.branch()),
                     session_commits::committed_at.eq(commit.committed_at().stamp()),
                     session_commits::shared.eq(commit.is_shared()),
+                    session_commits::recorded_at.eq(now.stamp()),
                 ))
                 // A commit read again as shared stays shared, the safer of the two.
                 .on_conflict((
@@ -510,6 +523,7 @@ impl work::ports::Store for Store {
                     path: PathBuf::from(made.path),
                     folder: Folder::new(
                         PathBuf::from(made.git_dir),
+                        PathBuf::from(made.common_dir),
                         time("git_dir_created_at", &made.git_dir_created_at)?,
                     ),
                     commit: Commit::new(
@@ -518,6 +532,7 @@ impl work::ports::Store for Store {
                         time("committed_at", &made.committed_at)?,
                         made.shared,
                     ),
+                    recorded_at: time("recorded_at", &made.recorded_at)?,
                 })
             })
             .collect::<Result<_, ReadError>>()
@@ -565,6 +580,46 @@ impl work::ports::Store for Store {
             })
             .collect::<Result<_, ReadError>>()
             .map_err(read_failed)
+    }
+
+    fn merged(&mut self, common_dir: &Path) -> Result<HashSet<Oid>, StoreError> {
+        let common_dir = common_dir
+            .text()
+            .map_err(|e| read_failed(ReadError::invalid("common_dir", e)))?;
+        let stored: Vec<String> = merged_commits::table
+            .filter(merged_commits::common_dir.eq(common_dir))
+            .select(merged_commits::oid)
+            .load(&mut self.connection)
+            .map_err(read_failed)?;
+        stored
+            .iter()
+            .map(|commit| oid("oid", commit))
+            .collect::<Result<_, ReadError>>()
+            .map_err(read_failed)
+    }
+
+    fn record_merged(&mut self, common_dir: &Path, commits: &[Oid]) -> Result<(), StoreError> {
+        if commits.is_empty() {
+            return Ok(());
+        }
+        let common_dir = common_dir.text().map_err(write_failed_path)?;
+        let rows: Vec<_> = commits
+            .iter()
+            .map(|commit| {
+                (
+                    merged_commits::common_dir.eq(common_dir),
+                    merged_commits::oid.eq(commit.as_str()),
+                )
+            })
+            .collect();
+        self.connection.write(write_failed, |tx| {
+            diesel::insert_into(merged_commits::table)
+                .values(&rows)
+                .on_conflict_do_nothing()
+                .execute(tx)
+                .map_err(write_failed)?;
+            Ok(())
+        })
     }
 
     fn watched(&mut self, session: Handle) -> Result<Vec<PullRef>, StoreError> {

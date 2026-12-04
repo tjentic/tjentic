@@ -1,5 +1,7 @@
 use std::{
+    collections::HashSet,
     error::Error,
+    io,
     num::NonZeroU32,
     path::{Path, PathBuf},
 };
@@ -14,12 +16,12 @@ use crate::domain::{
 };
 
 /// A repository on this machine: its common Git folder, which every checkout of it shares, and a
-/// checkout to run Git in.
+/// folder to run Git in: a checkout of it, or the common folder itself.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Repository {
     /// The common Git folder.
     pub common_dir: PathBuf,
-    /// A checkout of it.
+    /// A checkout of it, or its common Git folder when no checkout is known.
     pub root: PathBuf,
 }
 
@@ -28,10 +30,8 @@ pub struct Repository {
 pub struct Checkout {
     /// Its top folder.
     pub root: PathBuf,
-    /// Its Git folder and when Git made it.
+    /// Its Git folder, its repository's, and when Git made it.
     pub folder: Folder,
-    /// The repository's common Git folder.
-    pub common_dir: PathBuf,
     /// The branch checked out, or none for a detached `HEAD`.
     pub branch: Option<String>,
     /// Its `HEAD`, or none before the first commit.
@@ -74,17 +74,26 @@ pub struct Reach {
 #[derive(Debug, Error)]
 pub enum WorktreeError {
     /// Git failed or its answer could not be read.
-    #[error("Git could not answer: {0}")]
-    Git(String),
+    #[error("Git could not answer")]
+    Git(#[source] Box<dyn Error + Send + Sync>),
     /// The checkout went while it was being read.
     #[error("{} is gone", .0.display())]
     Gone(PathBuf),
+    /// A file of the checkout couldn't be read.
+    #[error("cannot read {}", .0.display())]
+    File(PathBuf, #[source] io::Error),
 }
 
 /// Git, as a look reads checkouts and commits.
 pub trait Worktrees {
-    /// The repository `folder` is in, or `None` outside any.
+    /// The repository `folder` is in, or `None` when the folder is missing or neither it nor a
+    /// folder above it holds `.git`. Git failing where one does, as for a broken `.git` file or
+    /// configuration or a repository of another owner, is an error.
     fn repository(&self, folder: &Path) -> Result<Option<Repository>, WorktreeError>;
+
+    /// The repository whose common Git folder is `common_dir`, or `None` when that folder is
+    /// gone. Git failing to read it is an error.
+    fn repository_at(&self, common_dir: &Path) -> Result<Option<Repository>, WorktreeError>;
 
     /// What Git says about the checkout at `path` now, or `None` when no checkout is there.
     fn checkout(&self, path: &Path) -> Result<Option<Checkout>, WorktreeError>;
@@ -171,6 +180,16 @@ pub struct Made {
     pub folder: Folder,
     /// The commit.
     pub commit: Commit,
+    /// When the reading that found it was taken.
+    pub recorded_at: DateTime<Utc>,
+}
+
+impl Made {
+    /// Whether it was found after `since`, or with none, at all. The look that finishes work
+    /// first records every commit there is, so one found after is new work.
+    pub fn found_after(&self, since: Option<DateTime<Utc>>) -> bool {
+        since.is_none_or(|since| self.recorded_at > since)
+    }
 }
 
 /// What TJ records about sessions' work.
@@ -189,6 +208,13 @@ pub trait Store {
 
     /// The changes recorded in the checkout with Git folder `folder`.
     fn changes(&mut self, folder: &Folder) -> Result<Vec<Seen>, StoreError>;
+
+    /// The commits of the repository with common Git folder `common_dir` recorded merged.
+    fn merged(&mut self, common_dir: &Path) -> Result<HashSet<Oid>, StoreError>;
+
+    /// Record `commits` of the repository with common Git folder `common_dir` merged, so no
+    /// look asks about them again.
+    fn record_merged(&mut self, common_dir: &Path, commits: &[Oid]) -> Result<(), StoreError>;
 
     /// The pull requests `watch_pull_request` recorded for `session`.
     fn watched(&mut self, session: Handle) -> Result<Vec<PullRef>, StoreError>;

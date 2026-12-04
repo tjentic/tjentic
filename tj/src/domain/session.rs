@@ -181,6 +181,30 @@ impl Boot {
     }
 }
 
+/// The boot the system runs in now: its ID and when it began.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SystemBoot {
+    id: Uuid,
+    began: DateTime<Utc>,
+}
+
+impl SystemBoot {
+    /// The boot with ID `id`, which began at `began`.
+    pub fn new(id: Uuid, began: DateTime<Utc>) -> Self {
+        Self { id, began }
+    }
+
+    /// The boot's ID, as the kernel reports it.
+    pub fn id(self) -> Uuid {
+        self.id
+    }
+
+    /// When it began: nothing from an earlier boot ran after then.
+    pub fn began(self) -> DateTime<Utc> {
+        self.began
+    }
+}
+
 /// The TJ process that owns a launch's terminal, identified by PID and when it started.
 ///
 /// On Linux it also carries the [`Boot`] it started in, which identifies it across a change to

@@ -1,9 +1,8 @@
 use std::{collections::HashMap, num::NonZeroU32, path::Path};
 
-use chrono::{DateTime, Utc};
 use thiserror::Error;
 
-use super::{Oid, Repository, RepositoryId};
+use super::{Oid, Repository, RepositoryId, State};
 
 /// A repository as GitHub knows it: its ID, which survives renames, and its name now.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -14,22 +13,6 @@ pub struct Hosted {
     pub name: Repository,
 }
 
-/// What GitHub said a pull request's state is.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum PullState {
-    /// Open.
-    Open,
-    /// Closed without a merge.
-    Closed,
-    /// Merged.
-    Merged {
-        /// The commit the merge made on its base.
-        commit: Oid,
-        /// When it merged.
-        at: DateTime<Utc>,
-    },
-}
-
 /// One pull request as GitHub described it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Observed {
@@ -38,7 +21,7 @@ pub struct Observed {
     /// Its number in that repository.
     pub number: NonZeroU32,
     /// Its state.
-    pub state: PullState,
+    pub state: State,
     /// The head GitHub holds for it.
     pub head: Oid,
     /// Its head branch's name.
@@ -65,10 +48,40 @@ pub struct Question {
 impl Question {
     /// Whether it asks nothing.
     pub fn is_empty(&self) -> bool {
-        self.branches.is_empty()
-            && self.numbers.is_empty()
-            && self.issues.is_empty()
-            && self.commits.is_empty()
+        self.size() == 0
+    }
+
+    /// How many things it asks about.
+    pub fn size(&self) -> usize {
+        self.branches.len() + self.numbers.len() + self.issues.len() + self.commits.len()
+    }
+
+    /// This question in parts that each ask about at most `most` things, in order.
+    pub fn parts(&self, most: usize) -> Vec<Question> {
+        let mut parts = Vec::new();
+        for branch in &self.branches {
+            Self::room(&mut parts, most).branches.push(branch.clone());
+        }
+        for number in &self.numbers {
+            Self::room(&mut parts, most).numbers.push(*number);
+        }
+        for issue in &self.issues {
+            Self::room(&mut parts, most).issues.push(*issue);
+        }
+        for commit in &self.commits {
+            Self::room(&mut parts, most).commits.push(commit.clone());
+        }
+        parts
+    }
+
+    /// The last of `parts`, or a new one when it already asks about `most` things.
+    fn room(parts: &mut Vec<Question>, most: usize) -> &mut Question {
+        if parts.last().is_none_or(|part| part.size() >= most) {
+            parts.push(Question::default());
+        }
+        parts
+            .last_mut()
+            .expect("a part was just added if none had room")
     }
 }
 
@@ -90,6 +103,16 @@ pub struct Answer {
 }
 
 impl Answer {
+    /// Add `part`, the answer to another part of the same question.
+    pub fn absorb(&mut self, part: Answer) {
+        self.branches.extend(part.branches);
+        self.numbers.extend(part.numbers);
+        self.issues.extend(part.issues);
+        self.commits.extend(part.commits);
+        self.cut_branches.extend(part.cut_branches);
+        self.cut_commits.extend(part.cut_commits);
+    }
+
     /// Every pull request the answer names, once each, by repository and number.
     pub fn pulls(&self) -> Vec<&Observed> {
         let mut found: Vec<&Observed> = Vec::new();
@@ -114,6 +137,9 @@ impl Answer {
 /// GitHub could not be asked, or its answer could not be read. Nothing is decided from it.
 #[derive(Debug, Error)]
 pub enum PullsError {
+    /// The GitHub CLI could not be run.
+    #[error("cannot run the GitHub CLI")]
+    Run(#[source] std::io::Error),
     /// GitHub or the GitHub CLI could not be reached or refused.
     #[error("cannot ask GitHub: {0}")]
     Unavailable(String),
@@ -130,8 +156,34 @@ pub trait Pulls {
     /// The repository a checkout's remotes name, as GitHub knows it.
     fn identify(&self, checkout: &Path) -> Result<Hosted, PullsError>;
 
-    /// One request answering everything `question` asks about `repository`. A pull request
-    /// into another repository of its fork network is left out, and one GitHub has no record of
-    /// is absent rather than an error.
+    /// Everything `question` asks about `repository`, in as few requests as GitHub's limits
+    /// allow. A pull request into another repository of its fork network is left out, and one
+    /// GitHub has no record of is absent rather than an error.
     fn ask(&self, repository: &Hosted, question: &Question) -> Result<Answer, PullsError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_question_splits_into_parts_of_at_most_so_many_things_in_order() {
+        let number = |n| NonZeroU32::new(n).unwrap();
+        let question = Question {
+            branches: vec!["a".into(), "b".into()],
+            numbers: (1..=4).map(number).collect(),
+            issues: vec![number(9)],
+            commits: vec![Oid::parse(&"c".repeat(40)).unwrap()],
+        };
+        let parts = question.parts(3);
+        assert_eq!(
+            parts.iter().map(Question::size).collect::<Vec<_>>(),
+            [3, 3, 2]
+        );
+        assert_eq!(parts[0].branches, ["a", "b"]);
+        assert_eq!(parts[0].numbers, [number(1)]);
+        assert_eq!(parts[2].issues, [number(9)]);
+        assert_eq!(parts[2].commits.len(), 1);
+        assert_eq!(Question::default().parts(3), Vec::<Question>::new());
+    }
 }

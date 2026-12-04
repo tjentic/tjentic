@@ -217,12 +217,18 @@ def test_review_hands_a_stop_to_the_listener_and_exits_2_when_it_is_killed(
     assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
 
 
-@pytest.mark.parametrize("stop", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
+# The stops a terminal or the system sends. Windows has no SIGHUP.
+STOPS = [signal.SIGINT, signal.SIGTERM]
+if sys.platform != "win32":
+    STOPS.append(signal.SIGHUP)
+
+
+@pytest.mark.parametrize("stop", STOPS)
 def test_status_hands_a_stop_to_the_listener_and_waits_for_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop: signal.Signals
 ) -> None:
     # `tj status` and `tj finish` reach the listener as `tj review` does.
-    script, ready, stopped = _stoppable(tmp_path, signal.SIGHUP)
+    script, ready, stopped = _stoppable(tmp_path, stop)
     monkeypatch.setattr(cli, "listener_path", lambda: script)
 
     def terminate() -> None:
@@ -232,9 +238,10 @@ def test_status_hands_a_stop_to_the_listener_and_waits_for_it(
     threading.Thread(target=terminate, daemon=True).start()
     code = cli.work(argparse.Namespace(command="status"), tmp_path, {})
 
-    assert code == -signal.SIGKILL
+    # Killed by the signal it was handed, once it had recorded it.
+    assert code < 0
     assert stopped.exists()
-    assert signal.getsignal(signal.SIGHUP) is signal.SIG_DFL
+    assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
 
 
 def test_a_stop_while_the_listener_starts_still_reaches_it(

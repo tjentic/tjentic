@@ -78,9 +78,8 @@ flowchart TB
 
 | Place | Holds | Read and written by |
 | --- | --- | --- |
-| `workflows.sqlite3` in `$XDG_STATE_HOME/tjentic/`, or `%LOCALAPPDATA%\tjentic\` on Windows | Native sessions, launches, tracker links, worktree claims, item requests, pull-request waits, their decisions and delivery receipts, reports, and messages with their receipts | `tj-listener`, which writes them and builds their tables. It copies an older database beside it, then replaces it, or builds beside Python's tables when only those exist. `tj workflow status` reads the waits. |
-| The same database | Handoffs, workflow items, checks, deliveries and lane decisions | The Python `tj`, from `src/tjentic/workflows/schema.sql` |
-| The same folder | The runtime's `runtime.log`, the poller's `pr-listener.lock`, the database's `workflows.sqlite3.replace.lock`, `runtime.lock`, the runtime's lock, which holds its socket's path, one `watch-*.lock` per subscribed session, and one `deliveries/<host>-<conversation>.lock` per session a review notice went to, held while it is sent, so a notice for a session waits for a later round while another runtime is still sending to it | `tj-listener` |
+| `store.sqlite3` in `$XDG_STATE_HOME/tjentic/`, or `%LOCALAPPDATA%\tjentic\` on Windows | Native sessions, launches, tracker links, worktree claims, items and their worktree identities, item requests, handoffs with their offers, recipient launches and lane decisions, pull-request waits and their decisions, messages with their receipts, reports, and the folders trusted for Codex | `tj`, which builds it from the baseline under `migrations/`, refuses one a newer build wrote, and resets an older one, keeping a copy beside it and recording a report. It never opens Python's `workflows.sqlite3`. |
+| The same folder | The runtime's `runtime.log`, the poller's `pr-listener.lock`, the store's `store.sqlite3.lock`, which every process holds shared while it has the store open and exclusively while it builds or resets it, `store.sqlite3.items.lock`, held while an item request is worked on, `runtime.lock`, the runtime's lock, which holds its socket's path, one `watch-*.lock` per subscribed session, and one `deliveries/<host>-<conversation>.lock` per session a review notice went to, held while it is sent, so a notice for a session waits for a later round while another runtime is still sending to it | `tj-listener` |
 | `$XDG_RUNTIME_DIR/tjentic/`, or `tjentic-<user number>/` in the temporary folder when that is unset, or in `/tmp` when the temporary folder can't hold it, mode 0700 | `runtime-<key>.sock`, the runtime's socket, where `<key>` comes from the state folder's path, so each state folder has its own runtime. On Windows the socket is the named pipe `\\.\pipe\tjentic-<user SID>-runtime-<key>`. | `tj-listener runtime` and `ensure` |
 | `~/.config/tjentic/`, or `%APPDATA%\tjentic\` | `lanes.toml`, which the Python `tj` reads for each lane's model and effort, and `config.toml`, whose `[lanes]` table `tj-listener lanes` and `tj-listener review` read | `tj`, `tj-listener lanes`, `tj-listener review` |
 | The repository | `.claude/settings.json` and `.codex/config.toml`, which select its plugins; `.tjentic/tracker.toml`, which selects its trackers; `.tjentic/config.toml`, whose `items` setting the `require-item` workflow reads in CI and whose `review` and `review-documents` settings `tj-listener review` reads at the base branch | `tj`, `tj-listener` |
@@ -88,20 +87,20 @@ flowchart TB
 | `tjentic/reviews/` in the user's cache folder | One folder per running review: the new repository and the passes' state, removed when the review ends | `tj-listener review` |
 | Each client's own profile | The installed plugins, and the saved conversations recovery reads | The client, `tj plugins update`, `tj-listener recover` |
 
-A `tj-listener` built for another schema replaces the database the first time it opens it, keeping the old one beside it, so the [contributor instructions](../../AGENTS.md#verify-a-contribution) say how to point a development build at scratch folders.
+A `tj` built from another baseline resets the store the first time it opens it, keeping the old one beside it, so the [contributor instructions](../../AGENTS.md#verify-a-contribution) say how to point a development build at scratch folders.
 
 ---
 
 ## Module map
 
-### The Rust crate, `tj/`
+### The Rust crate
 
-The crate is `tj-listener`, built into the Python wheel by `setuptools-rust` and installed beside `tj`. Each library module and each `domain` module is documented where it is declared or by its own `//!` comment, saying what it owns, and `cargo doc` shows it; this table is the map.
+The crate is `tj`, at the repository's root. Each library module and each `domain` module is documented where it is declared or by its own `//!` comment, saying what it owns, and `cargo doc` shows it; this table is the map.
 
 | Module | Owns |
 | --- | --- |
 | `cli`, in the binary | Each subcommand: `worktree`, `recover`, `sessions`, `items`, `lanes`, `selection`, `report`, `review`, and the workflow commands `init`, `ensure`, `reconcile`, `register` and `watch`, with the hidden `runtime` in `cli::runtime` |
-| `hosts`, in the binary | Delivering a notice to each client: a JSON line for Claude's monitor, `codex queue` for Codex |
+| `hosts`, in the binary | Delivering a notice to each client: a JSON line for Claude's monitor, and `codex queue` for Codex once TJ checks the thread before a wake, which it doesn't yet, so a Codex notice waits |
 | `domain::session`, `owner`, `id`, `slug` | Native sessions, TJ launches, tracker links and worktree claims |
 | `domain::wait`, `forge`, `delivery` | Waits on a linked pull request, GitHub identities, which `tj-listener` names in its text by their full URL, and the notices recorded for an exact session, with the text each is given |
 | `domain::item`, `tracker` | Creating a tracker item once across lost replies, restarts and concurrent callers, and provider-scoped item references |
@@ -110,7 +109,7 @@ The crate is `tj-listener`, built into the Python wheel by `setuptools-rust` and
 | `domain::report` | Reports: errors recorded with their session, the `tj` and client versions, the command and its output, numbered by the store |
 | `domain::message` | Messages: text for one session, named by its sender so sending again stores nothing new, pending until the session's driver records a receipt |
 | `domain::review` | A review of a pull request's exact head: its findings and status, what the review applies and what it held, the ports for GitHub, the passes, the checkout and the backlog where findings outside the change are filed, and the use case from `pending` to the result |
-| `sqlite` | The database: its schema baseline, waits, receipts, sessions, item requests, reports and messages, and `sqlite::worker`, the thread that owns a store connection so async code awaits it |
+| `sqlite` | The store: opening, building and resetting it, with `sqlite::baseline`, the embedded baseline and how a database's schema compares with it; waits, their eligibility and receipts, sessions, item requests, reports and messages; and `sqlite::worker`, the thread that owns a store connection so async code awaits it |
 | `ipc` | The local socket between sessions and the runtime: where a state folder's runtime listens (`endpoint`), the runtime's side (`listener`), a session's side, which starts the runtime when none answers (`link`), and the frames, JSON lines that open with each side's protocol number |
 | `github`, `azure` | GitHub Issues and closing pull requests through `gh`, a reviewed pull request's reading, comment and status in `github::pull`, with the filing of its findings outside the change in `github::pull::filing`, and Azure Boards through its REST API, with the servers the user approved |
 | `history` | Claude's and Codex's saved conversations |
@@ -123,20 +122,6 @@ The crate is `tj-listener`, built into the Python wheel by `setuptools-rust` and
 | `processes`, `child`, `escape`, `excerpt` | The process table, child processes run to completion or stopped when asked, text made safe for the terminal, and excerpts for error messages |
 
 The domain modules do no I/O. The adapters around them do, and the binary wires both together.
-
-### The Python package, `src/tjentic/`
-
-| Module | Owns |
-| --- | --- |
-| `cli` | The `tj` command and its subcommands |
-| `sessions` | Launching and resuming `tj claude` and `tj codex`, the session lease, and the `codex app-server` client |
-| `hosts` | Each client's plugin commands, terminal launch and the options that add TJ's tools |
-| `standards`, `plugins` | `tj plugins update` and `tj plugins check`: the checkout's selection, the installed copies checked against the publisher's tree, and replaced marketplaces |
-| `watch` | TJ's tool server, the wrapper that calls `tj-listener`, the check before a Codex notice, and Claude's monitor plugin |
-| `workflows` | `tj handoff` and `tj workflow`: lanes, checks, deliveries and the recipient's launch |
-| `review` | `tj review`: checks the plugins and runs `tj-listener review` with them |
-| `tracker`, `listener` | Creating items through `tj-listener items`, and finding the installed `tj-listener` |
-| `folders`, `locking`, `terminal`, `errors` | TJ's state and settings folders, file locks, Kitty tabs for handoffs, and errors |
 
 ---
 

@@ -179,6 +179,35 @@ This is core step 2h, without the `reqwest` switch. It guarantees:
   - `stored.rs`'s tolerance for rows Python wrote;
   - the placeholder `command` and `phase` values Rust wrote for Python.
 
+**How stage 1 built it** ([#349](https://github.com/tjentic/tjentic/issues/349)):
+
+- **Fit.** `sqlite::baseline` compares the versions in Diesel's `__diesel_schema_migrations` with the embedded ones, reading the record only if it exists, so the check never writes:
+  - a newest applied version later than any embedded one is newer, and refused;
+  - an applied version no embedded migration has is older, and so are tables with no record, which the reset copy names `unversioned`;
+  - every embedded version applied is current; otherwise the store is behind, and the missing migrations apply on top, which is how a table Tommy declares stable will migrate forward.
+
+  Changing the baseline means a new folder name under `migrations/`, so its version changes; an edited baseline under its old name isn't detected.
+- **Taking turns.** Every opener holds `store.sqlite3.lock` beside the store, through the standard library's file locks (`flock` on Unix, `LockFileEx` on Windows), which the OS releases when a process dies:
+  - shared for as long as its `Store` lives;
+  - exclusively only while it builds or resets.
+
+  An opener reads the fit under the shared lock. When the store needs building, it releases that and tries for the exclusive one every 50 ms, rechecking the fit each time, so of several openers one builds and the rest find it current. After 10 seconds, `SQLite`'s busy timeout, it fails with `InUse` and says to end the other TJ process.
+- **The reset**, under the exclusive lock, never moves the store, so no process can write to a moved file:
+  1. `VACUUM INTO` writes a complete, consistent copy, write-ahead log included, to a staging file, which is synced and checked for the version it was taken from.
+  2. It's renamed to `store.sqlite3.<version>.<UTC time>.bak`.
+  3. One immediate transaction drops every table and view, Diesel's record included, runs the baseline, and records a `Report` naming both versions and the copy.
+
+  A failure before the copy is renamed leaves the store as it was.
+- **Typed columns.** Every table is `STRICT`, so a row of the wrong type can't be stored and `stored.rs` goes. `pr_owner_changed` stays a trigger. `pr_wait_snapshot`, `pr_eligible` and `pr_deliverable` became Diesel queries in `sqlite::rows`.
+- **Folded tables.**
+  - `deliveries` became `messages` with `receipts`, whose state is claimed, uncertain or delivered, and `transfers.action_message`.
+  - `item_titles` became `items.title`, and `items.state`, open or closed, replaced `phase`, `hold`, `command` and `directory`.
+  - `offer_items` and `terminal_offers` became `offers`, one row per offered transfer, with `new_item`.
+- **Not yet built.**
+  - The baseline has no plugin records: stage 4 names them.
+  - The new build doesn't yet stop an older runtime before a reset, because stage 1 has no launcher. An older runtime holds the store open, so the reset waits on it and fails with `InUse`. Stages 5a and 8 stop it.
+  - A Codex wake is refused until stage 6b builds TJ's own check before it, because Python's check left with Python. A Codex review notice stays pending until then, and the tests that send one are ignored with that reason.
+
 ### 2.9 Review lanes
 
 - **`domain::lane` is the one lane module.** It holds `Lane`, the `Ladder` and the fixed rules that give TJ's own work its lane. Python's `lanes.py` goes.
@@ -399,6 +428,7 @@ Stage 10's pull request writes the exact steps for both.
 <details>
 <summary>Change log</summary>
 
+- 4 Dec 2026: stage 1 records how it built the store (§2.8): lock-file turns, a `VACUUM INTO` copy before an in-place reset, `STRICT` tables and the folded tables; stopping an older runtime before a reset and the Codex wake's check are left to later stages, named there.
 - 4 Dec 2026: review lanes by kind and the nested `[review]` table added, at Tommy's request.
 - 4 Dec 2026: Python leaves the branch first. `Driver` replaces `Screen`. Codex loading keeps Python's inline tables. The wake and the installer are designed, the store lists every table, and the stages are split.
 - 4 Dec 2026: `tj recover <id>` is the one way to resume, as #151's L13 decided (R17); delivery and running it state guarantees, and each stage's cases move to its sub-issue (Tommy).

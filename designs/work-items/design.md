@@ -39,7 +39,7 @@
 work-items = "dev:work-items"
 ```
 
-- TJ reads the line at the remote's default branch as last fetched, or with no remote at the branch the main worktree has checked out, as `tj review` reads `review` at the base, so a branch can't choose its own shape. With no line, TJ uses its minimal shape, as [the vision](../../VISION.md#3-principles) says for any procedure TJ applies.
+- TJ reads the line at the remote's default branch as last fetched, or with no remote at the local default branch (`init.defaultBranch`, else `main` or `master`), as `tj review` reads `review` at the base, so a branch can't choose its own shape. With no line, TJ uses its minimal shape, as [the vision](../../VISION.md#3-principles) says for any procedure TJ applies.
 - TJ reads `skills/conventions/work-items/shape.toml` from the plugin's tree at its marketplace pin. Until [core step 2h](../core.md#step-2h-http-on-tokio-the-marketplace-at-launch-and-plugin-revisions) puts pinned trees on disk, it reads the copy `tj plugins update` installed for Claude, or for Codex when Claude has none, whichever client or shell calls; an install behind its pin is used with a warning, not refused, so a pin move never stops filing. A stored request never depends on the shape again (2.6).
 - A named skill with no `shape.toml`, or a shape TJ can't read, refuses every item tool with the file and the fault: a silent fallback would file items in the wrong shape.
 - TJ's minimal shape is built in and read by the same parser: `Bug`, `Feature` and `Task`, each with one required `description` section and any links, and `[filing]` putting both parts in `description`.
@@ -139,7 +139,7 @@ After creating a GitHub issue, TJ reads it back. A type or label still missing d
 | `link_items` | `tj item link REF --parent REF`, `--related REF` or `--blocked-by REF` | Adds one link between existing items, checked as at creation. A second parent is refused, naming the first. |
 
 - Each tool's input schema is fixed, so it never goes stale in a running session, and core §3.7's closed tool list holds. `sections` is an object of text or lists of text. TJ checks against the shape at each call, and a refusal lists every section, field and link the type takes, with each heading and `about`, so a first call made with only a type returns the whole shape of that type.
-- `update_item` and `link_items` need `update = "allow"` on the tracker in `.tjentic/tracker.toml` as committed on the default branch, read as the shape line is, so a branch can't grant itself the right to change items.
+- `update_item` and `link_items` read the whole tracker entry from `.tjentic/tracker.toml` as committed on the default branch, read as the shape line is, and need `update = "allow"` there. An item outside every tracker that file selects is refused. A branch can't grant itself the right to change items or point a tracker elsewhere.
 - The tool server passes the request to the listener as JSON on standard input. The CLI takes `--type`, `--section NAME=TEXT`, `--section-file NAME=PATH` (`-` for standard input), `--label`, `--related`, `--blocked-by` and the existing flags, or `--json PATH`. `--description` goes.
 - Views, updates and links aren't recorded. A link the tracker already has counts as done. An update re-reads the item just before writing. Azure refuses a changed revision through a `test` on `/rev`; GitHub has no such check (gap 5).
 - Reading back sections: GitHub's body is split at level 2 headings matching the type's headings, using `pulldown-cmark`'s offsets so code fences don't split. Azure's main field is split at `<h2>` with `scraper` and returned as Markdown by `htmd`. Text matching no heading comes back as other text.
@@ -148,7 +148,7 @@ After creating a GitHub issue, TJ reads it back. A type or label still missing d
 
 - A request stores its draft and its rendering: the resolved tracker type and the exact payload, rendered afresh at each attempt that starts with nothing sent or after a refusal, so a fixed setting reaches the tracker, and stored with that attempt. Its identity still hashes the draft and destination.
 - Sending, retrying and the lost-reply search use the stored rendering, never the shape. GitHub's search compares the stored body; Azure's queries the stored type and title. A shape change between a lost reply and its retry can't hide the first item. Restoring a request therefore skips the shape check. That departs from `rust:domain-design`'s rule that a restore runs the live checks, because the shape is an outside fact that can change and the rendering is what was sent.
-- Each link is a later step, stored with whether it's done. The request is `created` while any step is outstanding, and a retry runs only those, as the parent link works today. A step the tracker refuses with a client error other than authentication, rate limiting or a timeout, such as a sub-issue limit, is refused for good: the link's row keeps the reason, the output reports it once, and the request completes with the item in place.
+- Each link is a later step, stored with whether it's done. The request is `created` while any step is outstanding, and a retry runs only those, as the parent link works today. A step the tracker refuses with a client error other than 401, 403, rate limiting or a timeout, such as a sub-issue limit, is refused for good: the link's row keeps the reason, the output reports it once, and the request completes with the item in place.
 
 ### 2.7 `tj review` and the dev convention
 
@@ -237,7 +237,7 @@ Unit tests cover shape parsing, checks and rendering. Adapter tests replay recor
 | Step | Pull request | Acceptance |
 | --- | --- | --- |
 | 1 | This design, accepted | Tommy's go |
-| 2 | TJ: shapes, checks, rendering, the stored request, `create_item` and `tj item create` for both trackers, `tj review`'s filing, `docs/items/`, the vision's and architecture page's lists of `config.toml` keys. dev's shape is a test fixture. | Tests 1–4 and 7–10. An installed `tj` creates one item of each minimal type in a scratch repository. |
+| 2 | TJ: shapes, checks, rendering, the stored request, `create_item` and `tj item create` for both trackers, `tj review`'s filing, `docs/items/`, `docs/workflows/README.md` for review's new refusal, the vision's and architecture page's lists of `config.toml` keys. dev's shape is a test fixture. | Tests 1–4 and 7–10. An installed `tj` creates one item of each minimal type in a scratch repository. |
 | 3 | dev-standards: `dev:work-items`'s judgement and `shape.toml`, merged once step 2 is released, so the prose never asks agents to format items by hand. Tommy adds the Epic and Story issue types, and this repository adds `work-items = "dev:work-items"`. | `documentation:review`; an installed `tj` creates one item of each dev type here. |
 | 4 | TJ: `view_item`, `update_item`, `link_items`, their commands, and `docs/items/` | Tests 5 and 6 |
 
@@ -288,6 +288,7 @@ Rollback is `git revert` of a step, plus a database rebuild that keeps the newer
 | Date | Change |
 | --- | --- |
 | 4 Dec 2026 | Proposed. |
+| 4 Dec 2026 | After the third pass: update and link read the whole tracker entry at the default branch; the no-remote fallback is the local default branch; 401 and 403 stay retryable; step 2 updates the review docs. |
 | 4 Dec 2026 | After the second pass: the payload is rendered at each fresh attempt; `update` is read at the default branch; D11 added; the shape's sources, permanent link refusals and field precedence are defined; the hierarchy leaves the prose. |
 | 4 Dec 2026 | After the independent review: <br>• The stored request keeps its rendering, and every link is a later step. <br>• Tool schemas are fixed. <br>• The shape is read at the default branch, and a stale install warns instead of refusing. <br>• The prose holds judgement only. <br>• Added: dependency links, Azure categories, GitHub issue fields, the update policy, the `[filing]` checks, the table losses and the full checklists. <br>• Delivery puts TJ before the prose. |
 

@@ -1,5 +1,6 @@
 """A managed terminal's lease on its native session, held in TJ's session store."""
 
+import asyncio
 import json
 import os
 import select
@@ -177,7 +178,12 @@ class _Signals:
         del frame
         self.received.append(signum)
         if self.leaving and len(self.received) == 1:
-            raise SystemExit(128 + signum)
+            self.leave()
+
+    def leave(self) -> None:
+        """Exit as the first signal asks, if one has arrived."""
+        if self.received:
+            raise SystemExit(128 + self.received[0])
 
     @property
     def hung_up(self) -> bool:
@@ -206,6 +212,21 @@ class Lease:
     started: bool = False
     status: int | None = None
     session: UUID | None = None
+    signals: _Signals = field(default_factory=_Signals)
+
+    @contextmanager
+    def catch_signals(self) -> Iterator[asyncio.Event]:
+        """Take a hangup or terminate signal as an event, not as an exit.
+
+        Otherwise the first one raises `SystemExit` wherever this process is running,
+        which can cut off a bind that was about to record the session. Here it only
+        sets the event, and the caller exits with `signals.leave()` once it has
+        finished what it was doing. Run this inside the event loop. Windows's loop
+        takes no signal handlers, so there a signal still exits at once.
+        """
+        arrived = asyncio.Event()
+        with _loop_signals(self.signals, arrived):
+            yield arrived
 
     @contextmanager
     def terminal(
@@ -267,14 +288,40 @@ type _Handler = Callable[[int, FrameType | None], object] | int | signal.Handler
 
 
 @contextmanager
-def _orderly_exit() -> Iterator[_Signals]:
+def _loop_signals(signals: _Signals, arrived: asyncio.Event) -> Iterator[None]:
+    """Hand the hangup and terminate signals to the running event loop, which remembers
+    them in `signals` and sets `arrived`, then return them to `signals.handle`.
+    """
+    if sys.platform == "win32" or threading.current_thread() is not (
+        threading.main_thread()
+    ):
+        yield
+        return
+    loop = asyncio.get_running_loop()
+    numbers = (signal.SIGHUP, signal.SIGTERM)
+
+    def note(number: int) -> None:
+        signals.received.append(number)
+        arrived.set()
+
+    for number in numbers:
+        loop.add_signal_handler(number, note, number)
+    try:
+        yield
+    finally:
+        for number in numbers:
+            loop.remove_signal_handler(number)
+            signal.signal(number, signals.handle)
+
+
+@contextmanager
+def _orderly_exit(signals: _Signals) -> Iterator[_Signals]:
     """Turn a closed tab or a terminate request into an exit that still ends the launch,
     and remember which signals arrived until the ending is recorded.
 
     Otherwise the launch would look still open, and a later resume could not tell that
     this terminal was what last held the session.
     """
-    signals = _Signals()
     previous: dict[int, _Handler] = {}
     if threading.current_thread() is threading.main_thread():
         for name in ("SIGHUP", "SIGTERM", "SIGBREAK"):
@@ -332,7 +379,7 @@ def lease(
         arguments.extend(["--cwd", str(directory)])
     opened = json.loads(watch.call(*arguments, capture=True))
     held = Lease(launch, Path(opened["directory"]))
-    with _terminal() as terminal, _orderly_exit() as signals:
+    with _terminal() as terminal, _orderly_exit(held.signals) as signals:
         try:
             yield held
         finally:

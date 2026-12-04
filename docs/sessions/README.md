@@ -16,6 +16,12 @@ From your project directory, run `tj claude` for Claude Code or `tj codex` for C
 
 To resume a **known session ID**, run `tj claude --resume SESSION_UUID` or `tj codex --resume SESSION_UUID` from any directory. Replace `SESSION_UUID` with the conversation's UUID. TJ opens it in the directory its host recorded, with TJ's workflow tools and the project's selected standards.
 
+## Which Codex thread a launch tracks
+
+A new `tj codex` launch tracks one Codex thread: the oldest one it starts, which TJ records as soon as Codex has written it. TJ looks about 3 seconds in and then less often, up to every 30 seconds, and looks once more when Codex exits or when the terminal hangs up or TJ receives a terminate signal. After a signal that last look takes at most 2 seconds, so a thread Codex wrote just before you closed the tab is normally kept. On Windows a signal ends the launch at once, with no last look. A launch that ends before Codex has written any thread tracks none, but `tj recover` still finds it in Codex's history.
+
+Threads you start inside the same launch, such as with `/new`, are not tracked. When the launch ends, TJ warns on stderr that it started more threads than the one it tracks and names the others. Resume one with `tj recover --resume THREAD_UUID`. If TJ couldn't make that last look, it warns that it couldn't record the new thread, or, when it had already recorded it, that it couldn't check for other threads, and the untracked ones aren't named.
+
 ## Keep TJentic current
 
 Before a command that starts a session or writes plugin settings, `tj` compares the commit it was built from with the commit its branch names now, using `git ls-remote` at the URL it was installed from. The commands are `tj claude`, `tj codex`, `tj recover --resume`, `tj handoff` with a task, `--retry` or `--to`, `tj workflow` apart from `status`, and `tj plugins update` apart from `--dry-run`. Other commands never check.

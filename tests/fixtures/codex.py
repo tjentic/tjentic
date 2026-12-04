@@ -1,7 +1,10 @@
 """A local Codex process double for history pages and native resume arguments.
 
-Its terminal writes its rollouts after `delay` seconds, then runs on for `linger`
-seconds and exits, leaving `.exited` beside the scenario.
+Its terminal writes its rollouts after `delay` seconds, then runs on for up to
+`linger` seconds, or until `.release` appears beside the scenario, and exits, leaving
+`.exited`. Its server answers each listing of a launch's threads as `list_failures`
+says in turn: "error" fails it and "die" exits the server, while any other answer or
+a listing past the end of the list is real. The listings are counted across servers.
 """
 
 import json
@@ -43,7 +46,11 @@ def main() -> int:
                         json.dumps({"type": "response_item", "payload": message}),
                         file=rollout,
                     )
-        time.sleep(config.get("linger", 0))
+        release = scenario.with_suffix(".release")
+        for _ in range(int(config.get("linger", 0) / 0.02)):
+            if release.exists():
+                break
+            time.sleep(0.02)
         # Tests tell from this whether something happened before Codex exited.
         scenario.with_suffix(".exited").touch()
         return int(config.get("exit_code", 0))
@@ -72,6 +79,25 @@ def main() -> int:
             payload = {"result": {"thread": config["thread"]}}
         elif method == "thread/list" and "cwd" in params:
             assert params["sourceKinds"] == ["cli"]
+            counted = scenario.with_suffix(".lists")
+            earlier = len(counted.read_text().splitlines()) if counted.exists() else 0
+            with counted.open("a", encoding="utf-8") as stream:
+                print(method, file=stream)
+            plan = config.get("list_failures", [])
+            answer = plan[earlier] if earlier < len(plan) else "ok"
+            if answer == "die":
+                return 1
+            if answer == "error":
+                print(
+                    json.dumps(
+                        {
+                            "id": msg["id"],
+                            "error": {"code": -32603, "message": "listing failed"},
+                        }
+                    ),
+                    flush=True,
+                )
+                continue
             pages = config.get("created_pages", [[]])
             index = int(params.get("cursor", 0))
             cursor = str(index + 1) if index + 1 < len(pages) else None

@@ -1,5 +1,6 @@
 import argparse
 import json
+import logging
 import os
 import signal
 import sqlite3
@@ -16,6 +17,7 @@ from fake_install import Rig, posix
 
 from tjentic import standards
 from tjentic.cli import main
+from tjentic.errors import TjenticError
 from tjentic.hosts.codex.plugins import launch_options
 from tjentic.sessions import codex
 from tjentic.watch.native import Watch
@@ -286,11 +288,12 @@ def test_new_codex_terminal_records_only_the_thread_it_created(
 
 
 def running_codex_scenario(
-    tmp_path: Path, project: Path, *sessions: str, **timing: float
+    tmp_path: Path, project: Path, *sessions: str, **timing: object
 ) -> Path:
     """A new launch whose threads' rollouts appear `delay` seconds into the run.
 
-    The first of `sessions` is the oldest, and Codex lists the newest first.
+    The first of `sessions` is the oldest, and Codex lists the newest first. `timing`
+    and `list_failures` are the fake Codex's own settings.
     """
     rows = [
         {
@@ -362,16 +365,29 @@ def test_new_codex_thread_is_bound_while_codex_runs(
 
 
 def run_new_codex(
-    scenario: Path, project: Path, monkeypatch: pytest.MonkeyPatch, *, interval: float
+    scenario: Path,
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    interval: float,
+    refuse_while_running: bool = False,
 ) -> list[bool]:
-    """Run a new launch in this process, with whether Codex had exited at each bind."""
+    """Run a new launch in this process, with whether Codex had exited at each bind.
+
+    Codex runs until the first bind is tried, and a bind tried while it runs fails if
+    `refuse_while_running`.
+    """
     monkeypatch.setattr(codex, "_BIND_INTERVAL", interval)
     exited: list[bool] = []
     call = Watch.call
 
     def spy(self: Watch, *args: str, **options: bool) -> str:
-        if args[:2] == ("sessions", "bind"):
-            exited.append(scenario.with_suffix(".exited").exists())
+        if args[:2] != ("sessions", "bind"):
+            return call(self, *args, **options)
+        exited.append(scenario.with_suffix(".exited").exists())
+        scenario.with_suffix(".release").touch()
+        if refuse_while_running and not exited[-1]:
+            raise TjenticError("the store is busy")
         return call(self, *args, **options)
 
     monkeypatch.setattr(Watch, "call", spy)
@@ -385,7 +401,7 @@ def run_new_codex(
 @pytest.mark.allow_hosts(["127.0.0.1"])
 @pytest.mark.parametrize(
     ("timing", "interval", "exited"),
-    [({"linger": 1.5}, 0.1, False), ({}, 60, True)],
+    [({"linger": 60}, 0.1, False), ({}, 60, True)],
     ids=["bound-while-running", "bound-after-exit"],
 )
 def test_new_codex_thread_is_bound_once(
@@ -406,7 +422,7 @@ def test_new_codex_thread_is_bound_once(
 @pytest.mark.allow_hosts(["127.0.0.1"])
 @pytest.mark.parametrize(
     ("timing", "interval", "exited"),
-    [({"linger": 1.5}, 0.1, False), ({}, 60, True)],
+    [({"linger": 60}, 0.1, False), ({}, 60, True)],
     ids=["found-while-running", "found-after-exit"],
 )
 def test_a_launch_of_several_threads_binds_the_first_and_names_the_rest(
@@ -430,6 +446,153 @@ def test_a_launch_of_several_threads_binds_the_first_and_names_the_rest(
     assert f"{later}, {last}" in warning
     assert session_id not in warning
     assert "tj recover --resume <id>" in warning
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.parametrize("failure", ["error", "die"])
+def test_a_failed_look_is_tried_again_on_a_new_server_and_warned_of_once(
+    failure: str,
+    session_id: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    private_state: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    project = project_folder(tmp_path)
+    scenario = running_codex_scenario(
+        tmp_path, project, session_id, linger=60, list_failures=[failure, failure]
+    )
+    assert run_new_codex(scenario, project, monkeypatch, interval=0.05) == [False]
+    assert launches(private_state) == [(session_id, "quit")]
+    failed = [row.levelno for row in caplog.records if "try again" in row.getMessage()]
+    assert failed == [logging.WARNING, logging.DEBUG]
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_failed_running_bind_is_followed_by_the_bind_after_exit(
+    session_id: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    private_state: Path,
+) -> None:
+    project = project_folder(tmp_path)
+    scenario = running_codex_scenario(tmp_path, project, session_id, linger=60)
+    exited = run_new_codex(
+        scenario, project, monkeypatch, interval=0.05, refuse_while_running=True
+    )
+    assert exited[0] is False
+    assert exited[-1] is True
+    assert launches(private_state) == [(session_id, "quit")]
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_failed_last_look_after_a_bind_says_only_that_other_threads_went_unchecked(
+    session_id: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    private_state: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    project = project_folder(tmp_path)
+    scenario = running_codex_scenario(
+        tmp_path, project, session_id, linger=60, list_failures=["ok", "error"]
+    )
+    assert run_new_codex(scenario, project, monkeypatch, interval=0.05) == [False]
+    assert launches(private_state) == [(session_id, "quit")]
+    assert "could not check for other threads" in caplog.text
+    assert "could not record" not in caplog.text
+
+
+def start_launcher(
+    scenario: Path, project: Path, *, interval: float, bind_marker: Path | None = None
+) -> subprocess.Popen[str]:
+    """A `tj codex` launcher in its own process; `bind_marker` slows its bind."""
+    slow = (
+        "from pathlib import Path; from tjentic.watch.native import Watch; "
+        "call = Watch.call\n"
+        "def hold(self, *args, **options):\n"
+        "    if args[:2] == ('sessions', 'bind'):\n"
+        f"        Path({str(bind_marker)!r}).touch(); time.sleep(1.5)\n"
+        "    return call(self, *args, **options)\n"
+        "Watch.call = hold\n"
+        if bind_marker
+        else ""
+    )
+    launcher = (
+        "import sys, time; import tjentic.sessions.codex as codex\n"
+        "from tjentic.cli import main\n"
+        f"codex._BIND_INTERVAL = {interval}\n"
+        f"{slow}"
+        "sys.exit(main(['codex'], codex_command=[sys.executable, *sys.argv[1:]]))"
+    )
+    return subprocess.Popen(
+        [sys.executable, "-c", launcher, str(FAKE), str(scenario)],
+        cwd=project,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+
+def wait_for_file(path: Path) -> None:
+    """Wait up to about 20 seconds for `path` to hold something."""
+    for _ in range(400):
+        if path.exists() and path.stat().st_size:
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"{path.name} never appeared")
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGHUP is POSIX's")
+@pytest.mark.parametrize("hangup", [signal.SIGHUP, signal.SIGTERM])
+def test_a_signal_binds_the_thread_and_names_the_others_before_the_launcher_exits(
+    hangup: signal.Signals, session_id: str, tmp_path: Path, private_state: Path
+) -> None:
+    later = str(uuid4())
+    project = project_folder(tmp_path)
+    scenario = running_codex_scenario(
+        tmp_path, project, session_id, later, delay=0, linger=60
+    )
+    # The first look is a minute off: only the look on the signal can bind.
+    with start_launcher(scenario, project, interval=60) as process:
+        try:
+            wait_for_file(tmp_path / later)
+            process.send_signal(hangup)
+            _, error = process.communicate(timeout=30)
+        finally:
+            process.kill()
+    assert process.returncode == 128 + hangup
+    ending = "hangup" if hangup == signal.SIGHUP else "terminated"
+    assert launches(private_state) == [(session_id, ending)]
+    assert later in error
+    assert session_id not in error
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGHUP is POSIX's")
+def test_a_hangup_during_a_bind_does_not_cut_the_bind_off(
+    session_id: str, tmp_path: Path, private_state: Path
+) -> None:
+    project = project_folder(tmp_path)
+    scenario = running_codex_scenario(tmp_path, project, session_id, delay=0, linger=60)
+    binding = tmp_path / "binding"
+    with start_launcher(
+        scenario, project, interval=0.05, bind_marker=binding
+    ) as process:
+        try:
+            wait_for_file(tmp_path / session_id)
+            for _ in range(400):
+                if binding.exists():
+                    break
+                time.sleep(0.05)
+            process.send_signal(signal.SIGHUP)
+            _, error = process.communicate(timeout=30)
+        finally:
+            process.kill()
+    assert process.returncode == 128 + signal.SIGHUP
+    assert launches(private_state) == [(session_id, "hangup")]
+    assert "Task exception was never retrieved" not in error
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])

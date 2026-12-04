@@ -4,11 +4,13 @@ import sqlite3
 import subprocess
 import sys
 import tomllib
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID
 
+import psutil
 import pytest
 
 from tjentic.errors import TjenticError
@@ -178,6 +180,44 @@ def test_server_that_only_reads_threads_skips_the_selection(
     asyncio.run(read_only())
     started = scenario.with_suffix(".servers").read_text(encoding="utf-8")
     assert json.loads(started) == ["app-server"]
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_cancel_while_a_server_shuts_down_still_stops_it(tmp_path: Path) -> None:
+    pidfile = tmp_path / "server.pid"
+    # It answers `initialize`, then ignores the closing of its input.
+    server = (
+        "import os, sys, time\n"
+        f"open({str(pidfile)!r}, 'w').write(str(os.getpid()))\n"
+        "sys.stdin.readline()\n"
+        'print(\'{"id": 1, "result": {}}\', flush=True)\n'
+        "time.sleep(60)\n"
+    )
+
+    async def cancelled() -> None:
+        async def use() -> None:
+            async with codex.connect(
+                [sys.executable, "-c", server],
+                environment=profile(tmp_path / "project"),
+            ):
+                pass
+
+        task = asyncio.create_task(use())
+        while not (pidfile.exists() and pidfile.read_text()):
+            await asyncio.sleep(0.05)
+        # The server has answered and the close is waiting for it to exit.
+        await asyncio.sleep(0.5)
+        task.cancel()
+        await asyncio.wait([task])
+        assert task.cancelled()
+
+    asyncio.run(cancelled())
+    pid = int(pidfile.read_text())
+    try:
+        assert not psutil.pid_exists(pid)
+    finally:
+        with suppress(psutil.NoSuchProcess):
+            psutil.Process(pid).kill()
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])

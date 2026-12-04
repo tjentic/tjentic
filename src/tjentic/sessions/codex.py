@@ -28,9 +28,12 @@ _log = logging.getLogger(__name__)
 _LAUNCH_LABEL = "TJ managed launch"
 # How long a running new launch waits before its first look for its thread, and how
 # long it waits again while nothing matches, doubling up to the limit. Once Codex has
-# written the thread, the next look binds it, so a hangup after that can't lose it.
+# written the thread, the next look binds it. A hangup or terminate signal runs one
+# more look, for at most `_SIGNAL_LOOK` seconds, so it can't lose a thread Codex wrote
+# since the last one.
 _BIND_INTERVAL = 3.0
 _BIND_LIMIT = 30.0
+_SIGNAL_LOOK = 2.0
 
 
 class Model(StrEnum):
@@ -450,9 +453,12 @@ async def connect(
         try:
             await asyncio.wait_for(process.wait(), timeout=2)
         except TimeoutError:
+            pass
+        finally:
+            # A cancel during the wait must not leave the server running.
             if process.returncode is None:
                 process.kill()
-            await process.wait()
+                await process.wait()
 
 
 _HANDOFF_HINT = (
@@ -533,28 +539,46 @@ async def terminal(
             args.append(str(identity))
         selection = await asyncio.to_thread(launch_options, directory, environment)
         looking: asyncio.Task[None] | None = None
-        with held.terminal(
-            [*command, *interactive_options(watch, directory), *selection, *args],
-            Host.CODEX.child_environment(environment),
-        ) as process:
-            if identity is None:
-                looking = asyncio.create_task(
-                    _bind_while_running(
-                        command, environment, watch, held, started, instructions
+        with held.catch_signals() as signalled:
+            with held.terminal(
+                [*command, *interactive_options(watch, directory), *selection, *args],
+                Host.CODEX.child_environment(environment),
+            ) as process:
+                if identity is None:
+                    looking = asyncio.create_task(
+                        _bind_while_running(
+                            command, environment, watch, held, started, instructions
+                        )
                     )
+                try:
+                    result = await _exit_or_signal(process, signalled)
+                finally:
+                    # Stopping Codex never waits on the lookup's app server.
+                    if looking is not None:
+                        looking.cancel()
+            if looking is not None:
+                await asyncio.wait([looking])
+                _retrieve(looking)
+                await _look_last(
+                    command, environment, watch, held, started, instructions, signalled
                 )
-            try:
-                result = await asyncio.to_thread(process.wait)
-            finally:
-                # Stopping Codex never waits on the lookup's app server.
-                if looking is not None and not looking.cancelling():
-                    looking.cancel()
-        if looking is not None:
-            await asyncio.wait([looking])
-            await _bind_new_thread(
-                command, environment, watch, held, started, instructions
-            )
+            held.signals.leave()
+    assert result is not None
     return result if result >= 0 else 128 - result
+
+
+async def _exit_or_signal(
+    process: subprocess.Popen[bytes], signalled: asyncio.Event
+) -> int | None:
+    """Codex's exit status, or None if a signal reached the launcher first."""
+    exited = asyncio.create_task(asyncio.to_thread(process.wait))
+    hung = asyncio.create_task(signalled.wait())
+    try:
+        await asyncio.wait({exited, hung}, return_when=asyncio.FIRST_COMPLETED)
+        return exited.result() if exited.done() else None
+    finally:
+        exited.cancel()
+        hung.cancel()
 
 
 def _has_launch_receipt(path: Path, instructions: str) -> bool:
@@ -649,30 +673,71 @@ async def _bind_while_running(
 ) -> None:
     """Bind the launch's first thread once Codex has written it.
 
-    The caller cancels this when Codex exits. A look or bind that fails is tried again
-    at the next one, and a server that won't start ends the looking: the look after
-    Codex exits is the fallback. Nothing is logged at a warning level, for Codex owns
-    the terminal.
+    The caller cancels this when Codex exits. A look, a bind or an app server that
+    fails is replaced after the next wait, and the first failure is logged at a warning
+    though Codex owns the terminal, for nothing else says the looking has trouble. The
+    look after Codex exits is the fallback.
     """
     interval = _BIND_INTERVAL
+    warned = False
     # A Codex that exits within one interval never starts a second server.
     await asyncio.sleep(interval)
-    try:
-        async with connect(command, environment=environment) as codex:
-            while True:
-                try:
+    while True:
+        try:
+            async with connect(command, environment=environment) as codex:
+                while True:
                     threads = await _attested_threads(
                         codex, held.directory, started, instructions
                     )
                     if threads:
                         held.bind(watch, threads[0])
                         return
-                except (OSError, TjenticError) as error:
-                    _log.debug("could not look for the new Codex thread: %s", error)
-                interval = min(interval * 2, _BIND_LIMIT)
-                await asyncio.sleep(interval)
-    except (OSError, TjenticError) as error:
-        _log.debug("could not start the server that looks for the thread: %s", error)
+                    interval = min(interval * 2, _BIND_LIMIT)
+                    await asyncio.sleep(interval)
+        except (OSError, TjenticError) as error:
+            _log.log(
+                logging.DEBUG if warned else logging.WARNING,
+                "could not look for the new Codex thread, will try again: %s",
+                error,
+            )
+            warned = True
+        interval = min(interval * 2, _BIND_LIMIT)
+        await asyncio.sleep(interval)
+
+
+def _retrieve(task: asyncio.Task[None]) -> None:
+    """Report how a finished lookup failed, so its exception is never left unread."""
+    if not task.cancelled() and (error := task.exception()) is not None:
+        _log.warning("looking for the new Codex thread failed: %s", error)
+
+
+async def _look_last(
+    command: Sequence[str],
+    environment: Mapping[str, str],
+    watch: Watch,
+    held: Lease,
+    started: int,
+    instructions: str,
+    signalled: asyncio.Event,
+) -> None:
+    """Look once more after Codex exits, or after a signal, for at most
+    `_SIGNAL_LOOK` seconds from the signal, so a closed tab still binds its thread.
+    """
+    looking = asyncio.create_task(
+        _bind_new_thread(command, environment, watch, held, started, instructions)
+    )
+    hung = asyncio.create_task(signalled.wait())
+    try:
+        await asyncio.wait({looking, hung}, return_when=asyncio.FIRST_COMPLETED)
+        if not looking.done():
+            _, unfinished = await asyncio.wait({looking}, timeout=_SIGNAL_LOOK)
+            if unfinished:
+                _log.warning("could not finish looking for the new Codex thread")
+    finally:
+        hung.cancel()
+        looking.cancel()
+        await asyncio.wait({looking})
+    _retrieve(looking)
 
 
 async def _bind_new_thread(
@@ -683,8 +748,8 @@ async def _bind_new_thread(
     started: int,
     instructions: str,
 ) -> None:
-    """Look once more after Codex exits: bind the launch's first thread if the look
-    while it ran didn't, and name the other threads it started, which stay untracked.
+    """Bind the launch's first thread if the look while Codex ran didn't, and name the
+    other threads it started, which stay untracked.
     """
     try:
         async with connect(command, environment=environment) as codex:
@@ -694,7 +759,12 @@ async def _bind_new_thread(
         if threads and held.session is None:
             held.bind(watch, threads[0])
     except (OSError, TjenticError) as error:
-        _log.warning("could not record the new Codex thread: %s", error)
+        if held.session is None:
+            _log.warning("could not record the new Codex thread: %s", error)
+        else:
+            _log.warning(
+                "could not check for other threads this launch started: %s", error
+            )
         return
     untracked = [str(thread) for thread in threads if thread != held.session]
     if untracked:

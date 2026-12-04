@@ -17,7 +17,7 @@
 
 ## 1. `tj recover`
 
-From [step 2k](../core.md#step-2k-tj-recover-reopens-sessions-by-work-tab-or-id). `tj recover` has two bulk forms, one for each fact in [a session's tab and its work](tabs-and-work.md#1-a-sessions-tab-and-its-work) ([L2](design.md#4-decisions)), and the forms of [L13](design.md#4-decisions) for one session and for listing.
+From [step 2k](../core.md#step-2k-tj-recover-reopens-sessions-by-work-tab-or-id), except what #330's switch already builds: `tj recover <session id>` and `--search` ([R17](../rust-only/design.md#3-decisions)). `tj recover` has two bulk forms, one for each fact in [a session's tab and its work](tabs-and-work.md#1-a-sessions-tab-and-its-work) ([L2](design.md#4-decisions)), and the forms of [L13](design.md#4-decisions) for one session and for listing.
 
 **Scope.** Every form but `tj recover <session id>` ([L13](design.md#4-decisions)):
 
@@ -34,7 +34,7 @@ From [step 2k](../core.md#step-2k-tj-recover-reopens-sessions-by-work-tab-or-id)
 | `tj recover --open` | Reopens every session in scope whose tab stopped while open, whatever its work, except work already finished. Untracked sessions, such as a question asked in the primary checkout, come back too. | After a shutdown, a crash or a terminal that quit: your tabs as they were |
 | `tj recover <session id>` | Reopens that one session in its recorded worktree, in the current terminal: a Claude session or a Codex thread, finished or untracked too. Works from any folder. | Picking one session up |
 | `tj recover --list` | Lists the unfinished work in scope, each session with its ID, name, tab and work, grouped by project, and opens nothing. `--limit` and `--json` shape it. | Seeing what the bare form would reopen |
-| `tj recover --search TEXT` | Searches the text of the conversations in scope, finished and unknown too, as `tj recover <text>` does today, and opens nothing | Finding an earlier conversation |
+| `tj recover --search TEXT` | Searches the text of the conversations in scope, finished and unknown too, and opens nothing. The switch builds it; 2k gives it the folder scope. | Finding an earlier conversation |
 
 Both bulk forms leave out unknown sessions, subagents and sessions already running, so running both reopens each session once. A finished session is reopened only by `tj recover <session id>`.
 
@@ -51,7 +51,7 @@ Both bulk forms leave out unknown sessions, subagents and sessions already runni
 - `--list` and `--search` open nothing and don't check.
 - This supersedes the `tj recover --resume` row of the [self-update design's commands that check first](../self-update.md#21-commands-that-check-first), which stays as built.
 
-**One cutover.** `--resume` is gone, with no alias, so `tj recover --resume` is refused as an unknown option. Text search moves from the bare argument to `--search`. Whenever TJ shows how to reopen a session, it prints its ID: the hint under a list, a handoff's message and the command each reopened tab runs.
+**One cutover, at #330's switch.** The switch, not 2k, removes `--resume` from `tj claude`, `tj codex` and `tj recover`, and `tj recover`'s `--all` and `--project`, with no alias, so each is refused as an unknown option. It makes `tj recover <session id>` the one way to resume and moves text search from the bare argument to `--search`, while bare `tj recover` still lists recent conversations ([§2.1 of #330's design](../rust-only/design.md#21-one-entry-who-is-calling), [R17](../rust-only/design.md#3-decisions)). 2k adds the L13 forms the switch doesn't: the bare form's reopening of unfinished work, which replaces that list, `--open`, `--list` and the folder scope. Whenever TJ shows how to reopen a session, it prints its ID: the hint under a list, a handoff's message and the command each reopened tab runs.
 
 | Step | What `tj recover` does, in either bulk form | Why |
 | --- | --- | --- |
@@ -59,7 +59,7 @@ Both bulk forms leave out unknown sessions, subagents and sessions already runni
 | 2 | Asks the forge about each repository's sessions, not the "Other folders" group's, ([watching for it](tabs-and-work.md#3-watching-for-it)), for up to 10 seconds a repository. If it can't, it uses what it last knew for that repository and says so. `--list` does the same. | Work finished while the machine was off isn't reopened |
 | 3 | Chooses each repository's sessions that the form reopens and that aren't open. It considers only `client` launches: a session is open while any of its `client` launches' TJ process is running, checked as a [lost launch](tabs-and-work.md#11-the-tab) is. A session with a running `wake` launch is reported as "wake turn running" and isn't opened; ended `wake` launches are ignored. Subagents are left out, and handoff recipients included. `tj handoff --successor` is gone, and TJ's fresh database holds no predecessor and successor pairs. | Subagents come back with their parent, through `resume_agent`. A session already running is never opened twice. |
 | 4 | Checks each recorded worktree, a repository at a time, as `tj recover <session id>` does for its one session, by the conditions listed under this table | A session is never opened in another session's worktree or in the wrong folder, a failure the plan already records. Clients find a conversation by its folder, so it can't be opened in another one either. Switching branch in your own checkout is normal and changes nothing. |
-| 5 | Opens every tab at once in the current Kitty window, grouped by project: `kitten @ --to $KITTY_LISTEN_ON launch --type=tab --match window_id:$KITTY_WINDOW_ID --cwd <worktree> --tab-title <title> --var tj_session=<session> --keep-focus --env <name>=<value>… -- <command>`, where the command carries TJ's hidden `--pause-on-error` and `--update-checked` options, and `--env` forwards the variables today's terminal adapter forwards: `PATH`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `LOCALAPPDATA` and `APPDATA`, so a reopened tab uses the same state and client folders, scratch ones in a test, as the `tj recover` that opened it. First it checks that `kitten @ ls` lists that window. | Opening N sessions takes about one startup, not N. TJ Agents trusted inherited terminal variables without checking them. |
+| 5 | Opens every tab at once in the current Kitty window, grouped by project: `kitten @ --to $KITTY_LISTEN_ON launch --type=tab --match window_id:$KITTY_WINDOW_ID --cwd <worktree> --tab-title <title> --var tj_session=<session> --keep-focus --env <name>=<value>… -- <command>`, where the command carries TJ's hidden `--pause-on-error` and `--update-checked` options, and `--env` forwards `PATH`, `HOME` and every variable the Rust `tj` resolves its folders from, as [#330's design](../rust-only/design.md#21-one-entry-who-is-calling) lists them: `XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `LOCALAPPDATA`, `APPDATA`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, each only when set, so a reopened tab uses the same state and client folders, scratch ones in a test, as the `tj recover` that opened it. First it checks that `kitten @ ls` lists that window. | Opening N sessions takes about one startup, not N. TJ Agents trusted inherited terminal variables without checking them. |
 | 6 | Reports, grouped by project, a session as reopened only once its launch is confirmed, which the list under this table describes. It waits 30 seconds for that. A launch that ended before it was confirmed is reported as started, then exited after N seconds, with its ending, and its tab keeps the error on screen until a key is pressed. Any other launch is reported with what TJ saw. The self-update check ran before step 1, and each tab skips its own through `--update-checked`, so the wait never includes a build. | A tab that opened, a launch that bound, or a client that was spawned and then failed is not a session picked up |
 
 **Step 4, each recorded worktree.** One line per condition; restoring in place comes with 2k's first pull requests, and recreating with 2j ([delivery](design.md#9-delivery)).
@@ -150,18 +150,4 @@ $ tj recover lanes-docs
   codex  5d1c2b3a-4f5e-6d7c-8b9a-0f1e2d3c4b5a  .worktrees/lanes-docs-codex  finished
 ```
 
-```text
-$ tj status
-Finished
-  codex 01a2…  Merged https://github.com/tjentic/tjentic/pull/143 at 4b1e0c2, linked by its commit 9f2c1d0
-               "Step 2c is merged. Nothing else is open."
-               Saved refs/tj/saved/5c0e…/1 (a commit only its HEAD log reached)
-Kept worktrees
-  .worktrees/store-schema             3 files changed, 1 untracked
-  .worktrees/lanes-docs               nvim (pid 41022) is working in it
-  .worktrees/notes                    ignored .env is neither a cache nor disposable
-  ../tjentic.worktrees/readme-layout  old sibling folder, not merged; goes once merged and quiet
-  .claude/worktrees/agent-3f1c        outside .worktrees/, not TJ's to remove
-Open items whose sessions have all finished
-  https://github.com/tjentic/tjentic/issues/131
-```
+`tj status` is [#318](https://github.com/tjentic/tjentic/issues/318)'s command, and #318 owns its output, as [its design](https://github.com/tjentic/tjentic/blob/8b5aafb99f75e507fd5feb65ab8a99490a48184b/designs/tj-status/design.md) on draft [#328](https://github.com/tjentic/tjentic/pull/328) shows it. The session lifecycle gives it records: each session's work and outcome, with what recorded it, what was left and its last message, from 2i; each kept worktree's reason and each removal's state, from 2j; and each item whose sessions have all finished. Where the two designs disagree is an [open question](design.md#8-open-questions).

@@ -208,16 +208,16 @@ Opening a pull request is deterministic work, which the [vision](../../VISION.md
 - **So:** run from a project's folder, they cover that project and its worktrees; run from `~`, everything; run from a folder that holds no session, nothing. They never refuse outside a repository.
 - **Group** output and tabs by project, all tabs in the current Kitty window.
 - **Keep per repository** its own lock, its own forge look with its own 10-second limit and its own worktree restores. One run takes each repository's lock in turn; a repository whose lock another run holds is reported and skipped while the others go on.
-- **Drop** `--project` and `--all`, both refused as unknown options; the shipped `--all` goes by `personal:replacements`. A run no longer names other repositories, since moving up a folder covers them.
+- **No** `--project` or `--all`: #330's switch removes both, so they are refused as unknown options ([§2.10 of #330's design](../rust-only/design.md#210-what-goes)). A run no longer names other repositories, since moving up a folder covers them.
 
 | Form | What it does |
 | --- | --- |
 | `tj recover <session id>` | Reopens that session, a Claude session or a Codex thread, finished or untracked too. A tab name may also match, once [#310](https://github.com/tjentic/tjentic/issues/310) makes a session's name its tab title, but the ID is tried first. TJ doesn't fill a launch's recorded title today, so 2k matches IDs only, and names come with #310. When several sessions match a name, it lists them and opens none. A missing worktree is restored as `tj recover` restores one. |
 | `tj recover --list` | Lists the unfinished work in scope, each session with its ID, name, tab and work, grouped by project, and opens nothing. `--limit` and `--json` shape the list. |
-| `tj recover --search TEXT` | Searches the text of the conversations in scope, finished and unknown too, which `tj recover <text>` does today |
-| `--resume` | Gone, with no alias, by `personal:replacements`. Every `tj recover --resume <session>` becomes `tj recover <session id>`, including the command each reopened tab runs until the Rust drivers. |
+| `tj recover --search TEXT` | Searches the text of the conversations in scope, finished and unknown too. #330's switch moves search here from the bare argument; 2k adds the scope. |
+| `--resume` | Gone at #330's switch, with no alias ([R17](../rust-only/design.md#3-decisions)). Every `tj recover --resume <session>` becomes `tj recover <session id>`. |
 
-Whenever TJ shows how to reopen a session, it prints the session's ID. The forms are built in step 2k ([`tj recover`](recovery.md#1-tj-recover)), whose first pull requests merge before 2j, so 2j's recreation serves `tj recover <session id>`.
+Whenever TJ shows how to reopen a session, it prints the session's ID. #330's switch builds `tj recover <session id>` and `--search`, and keeps bare `tj recover` as a list of recent conversations ([§2.1 of #330's design](../rust-only/design.md#21-one-entry-who-is-calling)). Step 2k builds the rest: the bare form's reopening, `--open`, `--list` and the scope ([`tj recover`](recovery.md#1-tj-recover)), whose first pull requests merge before 2j, so 2j's recreation serves `tj recover <session id>`.
 
 | Option | What it means |
 | --- | --- |

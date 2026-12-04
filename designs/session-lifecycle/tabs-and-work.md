@@ -89,7 +89,13 @@ From 2i, a new `tj codex` launch is bound to its thread while Codex runs, rather
 - **Until it is bound,** its launch counts as a session in its worktree.
 - **A launch that ends unbound** is listed by `tj recover --list` as a conversation TJ can't name, and neither bulk form reopens it, `--open` included: there is no conversation to resume. `tj recover --search` can still find the thread's text.
 
-A wake turn, which the Codex daemon runs on a session's thread when a pull request it waits on changes, is a launch of that session:
+A wake turn, which runs on a session's thread when a pull request it waits on changes, is a launch of that session. Which process runs it is #330's open question ([question 2](../rust-only/design.md#9-open-questions), stage 6b's spike). The rules below assume Codex's shared daemon; the other routes change them so:
+
+- **An app-server per wake:** the wake launch records that app-server's identity in place of the daemon's, and is `lost` when that app-server is gone.
+- **No wake,** the notice held for the session's next turn: there are no wake launches, and their cases drop.
+
+With the daemon:
+
 
 - TJ records it, of kind `wake`, when it starts the turn through the daemon.
 - It records the wake turn's identity, the thread and the turn's ID in the Codex daemon, and the daemon's identity, by boot ID, process ID and start ticks. It records no launcher.
@@ -252,7 +258,7 @@ From [step 3b](../core.md#step-3b-ending-finished-sessions-and-tjs-worktree-tool
 | 6 | The terminal closes the tab, because its program exited. TJ never searches for a tab or closes one itself. Tabs TJ opens don't use Kitty's `--hold`, which would leave a shell there. From step 2k, when a launch in a tab `tj recover` opened exits before it is [confirmed](recovery.md#1-tj-recover), whether its client failed to spawn or exited after it started, TJ's launcher keeps the tab open itself, showing the error until you press a key; from step 3b a handoff recipient does the same. TJ marks such a launch with a hidden `--pause-on-error` option on its command line rather than an environment variable, so nothing the agent runs in the tab inherits it. | Finding a tab by its title is what failed in TJ Agents: clients rewrite titles. A session you started from your own shell leaves you at that shell, whose folder then keeps the worktree until you leave it. |
 | 7 | The runtime sees the launch end, checks that every group it recorded is gone, and only then [removes the worktree](removal.md) | Removal starts only once the session has let go |
 
-`tj status` lists finished sessions with their outcome, worded by what recorded it: "merged", "item closed", "declared by `tj finish`", "declared by the `finish` tool", "abandoned", with what was left, or "judged finished". It shows the pull request or item, and the session's last message, read from its transcript through the history adapter. `tj recover <session id>` resumes any of them ([`tj recover`](recovery.md#1-tj-recover)).
+2i records each finished session's outcome, what recorded it (a merge, an item closed, `tj finish`, the `finish` tool, an abandonment with what was left, or, from 3c, a judgement), its pull request or item, and its last message, read from its transcript through the history adapter. [#318](https://github.com/tjentic/tjentic/issues/318)'s `tj status` shows them, as [its design](https://github.com/tjentic/tjentic/blob/8b5aafb99f75e507fd5feb65ab8a99490a48184b/designs/tj-status/design.md) says. `tj recover <session id>` resumes any of them ([`tj recover`](recovery.md#1-tj-recover)).
 
 `tj finish` ([L15](design.md#4-decisions)):
 

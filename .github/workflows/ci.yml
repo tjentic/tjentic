@@ -1,4 +1,4 @@
-name: Python
+name: Rust
 
 on:
   push:
@@ -21,9 +21,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
-        with:
-          version: "0.13.7"
       - name: Check the tracked migration handoff in the checkout
         run: |
           git grep -q '^@AGENTS[.]md$' HEAD -- CLAUDE.md
@@ -32,40 +29,19 @@ jobs:
           git grep -Fq '(SOURCES.md)' HEAD -- plans/migration/PLAN.md
           git grep -q '^# ' HEAD -- plans/migration/SOURCES.md
       - name: Check the Rust crate
-        working-directory: tj
         run: |
           cargo fmt --all --check
           cargo clippy --locked --all-targets --all-features -- -D warnings
           cargo test --locked --all-features
-      # Installed from `tj`, so it builds with the toolchain the crate pins.
+      # Installed from the checkout, so it builds with the toolchain the crate pins.
       - name: Check the Rust crate against the Rust standards
-        working-directory: tj
         run: |
           cargo install --locked --git https://github.com/tjentic/rust-standards.git --rev 2b8887b1dc029606cd8202e7a38ba68f13ca46e7 check-rust-standards
-          check-rust-standards --root ..
-      # `schema.rs` must describe the database the listener's own migrations produce.
-      - name: Check the Diesel schema against a database the listener migrated
+          check-rust-standards --root .
+      # `schema.rs` must describe the store the baseline under `migrations/` builds.
+      - name: Check the Diesel schema against a store the baseline built
         if: runner.os == 'Linux'
-        working-directory: tj
         run: |
           cargo install diesel_cli --version 2.4.0 --no-default-features --features sqlite-bundled --locked
-          state=$(mktemp -d)
-          cargo run --locked --quiet -- --state "$state" init
-          diesel print-schema --database-url "$state/workflows.sqlite3" | diff -u src/sqlite/schema.rs -
-      - run: uv sync --locked
-      - run: uv run --locked ruff format --check
-      - run: uv run --locked ruff check
-      - run: uv run --locked mypy
-      - run: uv run --locked pytest
-      - run: uv build
-      - run: uv run --locked tj --version
-      - run: uv run --locked tj plugins update --help
-      - name: Check the project against the Python standards the marketplace pins
-        run: |
-          manifest=https://raw.githubusercontent.com/tjentic/marketplace/main/.claude-plugin/marketplace.json
-          source_spec=$(curl --fail --silent --show-error --location --retry 3 "$manifest" | jq -er '.plugins[] | select(.name == "python") | .source | .url + "@" + .sha')
-          uv tool run --isolated --python 3.14 --from "git+${source_spec}" check-python-standards --root .
-      - name: Check the documentation against the documentation standards
-        if: runner.os == 'Linux'
-        run: |
-          uv tool run --from "git+https://github.com/tjentic/documentation-standards.git@9be78011085c20c562461abf14b3c12cd3787a8c#subdirectory=packages/check-docs" check-docs --root .
+          diesel migration run --database-url "$(mktemp -d)/store.sqlite3"
+          git diff --exit-code -- src/sqlite/schema.rs

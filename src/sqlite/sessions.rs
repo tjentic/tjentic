@@ -1,0 +1,764 @@
+/// Rows of the session tables and their conversion to the session model.
+pub(super) mod rows;
+
+use std::path::Path;
+
+use chrono::{DateTime, Utc};
+use diesel::{
+    ExpressionMethods, NullableExpressionMethods, OptionalExtension, QueryDsl, RunQueryDsl,
+    SelectableHelper,
+    dsl::auto_type,
+    expression_methods::SqliteExpressionMethods,
+    result::Error as DieselError,
+    sqlite::{Sqlite, SqliteConnection},
+    upsert::excluded,
+};
+use easy_ext::ext;
+use newtype_uuid::TypedUuid;
+use thiserror::Error;
+
+use super::{
+    DateTimeExt, ReadError, SqliteConnectionExt, StorageError, Store,
+    schema::{
+        launches, session_links, session_resumes, sessions, tracker_references, worktree_claims,
+    },
+};
+use crate::domain::{
+    session::{
+        self, AdoptError, Claim, ClaimOwner, ClaimPath, EndReason, Handle, Launch, LaunchEnded,
+        Link, Resume, Role, Session, TakeOverError, ports::Processes,
+    },
+    tracker::Reference,
+};
+use rows::{HandleColumns, LaunchStateColumns, NewLaunch, NewSession};
+
+/// Stored paths must be UTF-8 so every TJ component reads the same text.
+#[derive(Debug, Error)]
+#[error("session paths must be valid UTF-8")]
+pub struct PathEncodingError;
+
+/// Paths as the session tables store them.
+#[ext(PathExt)]
+impl Path {
+    /// The stored text.
+    fn text(&self) -> Result<&str, PathEncodingError> {
+        self.to_str().ok_or(PathEncodingError)
+    }
+}
+
+/// A record could not be written.
+#[derive(Debug, Error)]
+pub enum WriteError {
+    /// A path cannot be stored.
+    #[error(transparent)]
+    Path(PathEncodingError),
+    /// The database refused or failed the write.
+    #[error(transparent)]
+    Storage(StorageError),
+}
+
+impl WriteError {
+    fn storage(error: DieselError) -> Self {
+        Self::Storage(StorageError::from(error))
+    }
+}
+
+/// A launch could not be recorded.
+#[derive(Debug, Error)]
+pub enum OpenError {
+    /// The id already belongs to a different launch.
+    #[error("launch {0} is already recorded with a different owner")]
+    LaunchExists(TypedUuid<Launch>),
+    /// The launch cannot start this session.
+    #[error(transparent)]
+    Bind(#[from] session::BindError),
+    /// The session cannot move into this launch.
+    #[error(transparent)]
+    TakeOver(#[from] TakeOverError),
+    /// The recorded launch or session could not be read.
+    #[error("cannot read the recorded launch or session")]
+    Read(#[source] ReadError),
+    /// The launch could not be recorded.
+    #[error("cannot record the launch")]
+    Write(#[source] WriteError),
+}
+
+/// A launch could not be ended.
+#[derive(Debug, Error)]
+pub enum EndError {
+    /// No launch has this id.
+    #[error("launch {0} is not recorded")]
+    Unknown(TypedUuid<Launch>),
+    /// The launch already ended.
+    #[error(transparent)]
+    Ended(#[from] LaunchEnded),
+    /// The recorded launch or session could not be read.
+    #[error("cannot read the recorded launch or session")]
+    Read(#[source] ReadError),
+    /// The end could not be recorded.
+    #[error("cannot record the launch's end")]
+    Write(#[source] WriteError),
+}
+
+/// A session could not be linked to a tracker item.
+#[derive(Debug, Error)]
+pub enum LinkError {
+    /// The session has no record.
+    #[error("session {0} is not registered")]
+    NotRegistered(Handle),
+    /// The recorded session could not be read.
+    #[error("cannot read the recorded session")]
+    Read(#[source] ReadError),
+    /// The link could not be recorded.
+    #[error("cannot record the link")]
+    Write(#[source] WriteError),
+}
+
+/// A launch's native session could not be recorded after it started.
+#[derive(Debug, Error)]
+pub enum BindError {
+    /// No launch has this id.
+    #[error("launch {0} is not recorded")]
+    Unknown(TypedUuid<Launch>),
+    /// The launch cannot record this session.
+    #[error(transparent)]
+    Launch(#[from] session::BindError),
+    /// The session cannot move into this launch.
+    #[error(transparent)]
+    Adopt(#[from] AdoptError),
+    /// The launch records a session that has no record.
+    #[error("session {0} bound to the launch is not registered")]
+    Missing(Handle),
+    /// The recorded launch or session could not be read.
+    #[error("cannot read the recorded launch or session")]
+    Read(#[source] ReadError),
+    /// The binding could not be recorded.
+    #[error("cannot record the launch's session")]
+    Write(#[source] WriteError),
+}
+
+/// A worktree could not be claimed.
+#[derive(Debug, Error)]
+pub enum ClaimError {
+    /// The session has no record.
+    #[error("session {0} is not registered")]
+    NotRegistered(Handle),
+    /// The owner is not the session's active, exact launch binding.
+    #[error("worktree ownership does not match the active session and launch")]
+    Binding,
+    /// Another owner holds the worktree.
+    #[error("worktree {} is owned by {}", .0.path().as_str(), .0.owner().session)]
+    Claimed(Box<Claim>),
+    /// The recorded session, launch or claim could not be read.
+    #[error("cannot read the recorded worktree claim")]
+    Read(#[source] ReadError),
+    /// The claim could not be recorded.
+    #[error("cannot record the worktree claim")]
+    Write(#[source] StorageError),
+}
+
+/// A worktree claim could not be released.
+#[derive(Debug, Error)]
+pub enum ReleaseError {
+    /// Another owner holds the worktree.
+    #[error("worktree {} is owned by {}", .0.path().as_str(), .0.owner().session)]
+    Claimed(Box<Claim>),
+    /// The recorded claim could not be read.
+    #[error("cannot read the recorded worktree claim")]
+    Read(#[source] ReadError),
+    /// The release could not be recorded.
+    #[error("cannot release the worktree claim")]
+    Write(#[source] StorageError),
+}
+
+/// A recorded launch with the session it binds, if any.
+#[derive(Debug)]
+pub struct Opened {
+    /// The launch.
+    pub launch: Launch,
+    /// The bound session.
+    pub session: Option<Session>,
+}
+
+/// A finished launch and the session it still owned, if any.
+#[derive(Debug)]
+pub struct Ended {
+    /// The launch.
+    pub launch: Launch,
+    /// The session, ended with it when it still belonged to this launch.
+    pub session: Option<Session>,
+}
+
+/// Sessions linked to one tracker item.
+#[derive(Debug)]
+pub struct LinkedItem {
+    /// The tracker item.
+    pub item: Reference,
+    /// Each linked session and its role.
+    pub sessions: Vec<(Handle, Role)>,
+}
+
+/// The id of the `sessions` row a handle names, as a scalar subquery: NULL when no row has it,
+/// as for a launch without a session.
+#[auto_type(no_type_alias)]
+fn session_row(host: Option<&'static str>, native_id: Option<String>) -> _ {
+    sessions::table
+        .filter(sessions::host.nullable().eq(host))
+        .filter(sessions::native_id.nullable().eq(native_id))
+        .select(sessions::id)
+        .single_value()
+}
+
+/// Statements that name a session by its handle.
+#[ext(HandleExt)]
+impl Option<Handle> {
+    /// The handle's host and native id as `sessions` stores them.
+    fn columns(&self) -> (Option<&'static str>, Option<String>) {
+        (
+            self.map(|h| h.host().as_str()),
+            self.map(|h| h.native_id().to_string()),
+        )
+    }
+}
+
+/// The session tables, read and written through one connection or transaction.
+pub(super) struct Tables<'c>(pub(super) &'c mut SqliteConnection);
+
+impl Tables<'_> {
+    /// One recorded session.
+    pub(super) fn session(&mut self, handle: Handle) -> Result<Option<Session>, ReadError> {
+        Ok(self
+            .sessions(
+                sessions::table
+                    .filter(sessions::host.eq(handle.host().as_str()))
+                    .filter(sessions::native_id.eq(handle.native_id().to_string()))
+                    .into_boxed(),
+            )?
+            .pop())
+    }
+
+    /// Sessions a query selects, oldest first.
+    fn sessions(
+        &mut self,
+        query: sessions::BoxedQuery<'static, Sqlite>,
+    ) -> Result<Vec<Session>, ReadError> {
+        let found: Vec<rows::Session> = query
+            .order_by((sessions::started_at, sessions::id))
+            .select(rows::Session::as_select())
+            .load(self.0)?;
+        found
+            .into_iter()
+            .map(|row| {
+                let links: Vec<rows::Link> = session_links::table
+                    .inner_join(tracker_references::table)
+                    .filter(session_links::session.eq(row.id()))
+                    .order_by((session_links::linked_at, tracker_references::id))
+                    .select(rows::Link::as_select())
+                    .load(self.0)?;
+                Session::try_from((row, links))
+            })
+            .collect()
+    }
+
+    /// One recorded launch.
+    pub(super) fn launch(&mut self, id: TypedUuid<Launch>) -> Result<Option<Launch>, ReadError> {
+        let mut found: Vec<rows::Launch> = launches::table
+            .left_join(tracker_references::table)
+            .left_join(sessions::table)
+            .filter(launches::launch_id.eq(id.to_string()))
+            .select(rows::Launch::as_select())
+            .load(self.0)?;
+        found.pop().map(Launch::try_from).transpose()
+    }
+
+    /// Record a session and its links, replacing its stored values.
+    pub(super) fn save_session(&mut self, session: &Session) -> Result<(), WriteError> {
+        self.write_session(session, true).map(|_| ())
+    }
+
+    /// Record a session and its links unless it is already recorded. Returns whether it was
+    /// added.
+    pub(super) fn insert_session(&mut self, session: &Session) -> Result<bool, WriteError> {
+        self.write_session(session, false)
+    }
+
+    fn write_session(&mut self, session: &Session, replace: bool) -> Result<bool, WriteError> {
+        let record = NewSession::try_from(session).map_err(WriteError::Path)?;
+        let insert = diesel::insert_into(sessions::table)
+            .values(&record)
+            .on_conflict((sessions::host, sessions::native_id));
+        let row: Option<i64> = if replace {
+            insert
+                .do_update()
+                .set((
+                    sessions::cwd.eq(excluded(sessions::cwd)),
+                    sessions::worktree.eq(excluded(sessions::worktree)),
+                    sessions::terminal_kind.eq(excluded(sessions::terminal_kind)),
+                    sessions::terminal_id.eq(excluded(sessions::terminal_id)),
+                    sessions::wrapper_pid.eq(excluded(sessions::wrapper_pid)),
+                    sessions::wrapper_started_at.eq(excluded(sessions::wrapper_started_at)),
+                    sessions::title.eq(excluded(sessions::title)),
+                    sessions::parent.eq(excluded(sessions::parent)),
+                    sessions::launch_id.eq(excluded(sessions::launch_id)),
+                    sessions::closing_requested_at.eq(excluded(sessions::closing_requested_at)),
+                    sessions::ended_at.eq(excluded(sessions::ended_at)),
+                    sessions::end_reason.eq(excluded(sessions::end_reason)),
+                ))
+                .returning(sessions::id.assume_not_null())
+                .get_result(self.0)
+        } else {
+            insert
+                .do_nothing()
+                .returning(sessions::id.assume_not_null())
+                .get_result(self.0)
+        }
+        .optional()
+        .map_err(WriteError::storage)?;
+        let Some(row) = row else {
+            return Ok(false);
+        };
+        for link in session.links() {
+            let reference = self
+                .0
+                .reference_id(link.item())
+                .map_err(WriteError::Storage)?;
+            diesel::insert_into(session_links::table)
+                .values((
+                    session_links::session.eq(row),
+                    session_links::reference.eq(reference),
+                    session_links::role.eq(link.role().as_str()),
+                    session_links::linked_at.eq(link.linked_at().stamp()),
+                ))
+                .on_conflict((session_links::session, session_links::reference))
+                .do_update()
+                .set(session_links::role.eq(excluded(session_links::role)))
+                .execute(self.0)
+                .map_err(WriteError::storage)?;
+        }
+        Ok(true)
+    }
+
+    /// Record a launch unless its id is already recorded. Its session must be recorded first.
+    /// Returns whether it was added.
+    pub(super) fn insert_launch(&mut self, launch: &Launch) -> Result<bool, WriteError> {
+        let reference = launch
+            .placement()
+            .item
+            .as_ref()
+            .map(|item| self.0.reference_id(item))
+            .transpose()
+            .map_err(WriteError::Storage)?;
+        let record = NewLaunch::new(launch, reference).map_err(WriteError::Path)?;
+        let (host, native_id) = launch.session().columns();
+        let added = diesel::insert_into(launches::table)
+            .values((&record, launches::session.eq(session_row(host, native_id))))
+            .on_conflict(launches::launch_id)
+            .do_nothing()
+            .execute(self.0)
+            .map_err(WriteError::storage)?;
+        Ok(added == 1)
+    }
+
+    /// Record a launch's session and lifecycle.
+    pub(super) fn save_launch(&mut self, launch: &Launch) -> Result<(), StorageError> {
+        let state = LaunchStateColumns::from(launch.state());
+        let (host, native_id) = launch.session().columns();
+        diesel::update(launches::table)
+            .filter(launches::launch_id.eq(launch.id().to_string()))
+            .set((
+                launches::session.eq(session_row(host, native_id)),
+                launches::closing_requested_at
+                    .eq(state.lifecycle.closing_requested_at.map(|t| t.stamp())),
+                launches::ended_at.eq(state.lifecycle.ended_at.map(|t| t.stamp())),
+                launches::end_reason.eq(state.lifecycle.end_reason),
+                launches::open.eq(state.open),
+            ))
+            .execute(self.0)?;
+        Ok(())
+    }
+
+    /// Move the session's claims from the launch that held it to the one that took it over.
+    fn transfer_claims(&mut self, resume: &Resume) -> Result<(), StorageError> {
+        let (host, native_id) = Some(resume.session).columns();
+        diesel::update(worktree_claims::table)
+            .filter(
+                worktree_claims::session
+                    .nullable()
+                    .eq(session_row(host, native_id)),
+            )
+            .filter(worktree_claims::launch_id.eq(resume.source.to_string()))
+            .set(worktree_claims::launch_id.eq(resume.destination.to_string()))
+            .execute(self.0)?;
+        Ok(())
+    }
+
+    /// Record a takeover receipt unless it is already recorded. Both launches and the session
+    /// must be recorded. Returns whether it was added.
+    pub(super) fn record_resume(&mut self, resume: &Resume) -> Result<bool, StorageError> {
+        let (host, native_id) = Some(resume.session).columns();
+        let added = diesel::insert_into(session_resumes::table)
+            .values((
+                session_resumes::session.eq(session_row(host, native_id).assume_not_null()),
+                session_resumes::source.eq(resume.source.to_string()),
+                session_resumes::destination.eq(resume.destination.to_string()),
+            ))
+            .on_conflict_do_nothing()
+            .execute(self.0)?;
+        Ok(added == 1)
+    }
+
+    fn claim_at(&mut self, path: &ClaimPath) -> Result<Option<Claim>, ReadError> {
+        let mut found: Vec<rows::Claim> = worktree_claims::table
+            .inner_join(sessions::table)
+            .filter(worktree_claims::path.eq(path.as_str()))
+            .select(rows::Claim::as_select())
+            .load(self.0)?;
+        found.pop().map(Claim::try_from).transpose()
+    }
+
+    fn claims(&mut self, owner: &ClaimOwner) -> Result<Vec<Claim>, ReadError> {
+        let found: Vec<rows::Claim> = worktree_claims::table
+            .inner_join(sessions::table)
+            .filter(sessions::host.eq(owner.session.host().as_str()))
+            .filter(sessions::native_id.eq(owner.session.native_id().to_string()))
+            .filter(worktree_claims::launch_id.is(owner.launch.map(|id| id.to_string())))
+            .order_by(worktree_claims::path)
+            .select(rows::Claim::as_select())
+            .load(self.0)?;
+        found.into_iter().map(Claim::try_from).collect()
+    }
+
+    /// Record a claim unless its path is already claimed. Returns whether it was added.
+    pub(super) fn insert_claim(&mut self, claim: &Claim) -> Result<bool, StorageError> {
+        let owner = claim.owner();
+        let (host, native_id) = Some(owner.session).columns();
+        let added = diesel::insert_into(worktree_claims::table)
+            .values((
+                worktree_claims::path.eq(claim.path().as_str()),
+                worktree_claims::session.eq(session_row(host, native_id).assume_not_null()),
+                worktree_claims::launch_id.eq(owner.launch.map(|id| id.to_string())),
+                worktree_claims::claimed_at.eq(claim.claimed_at().stamp()),
+            ))
+            .on_conflict(worktree_claims::path)
+            .do_nothing()
+            .execute(self.0)?;
+        Ok(added == 1)
+    }
+
+    fn delete_claim(&mut self, path: &ClaimPath) -> Result<(), StorageError> {
+        diesel::delete(worktree_claims::table)
+            .filter(worktree_claims::path.eq(path.as_str()))
+            .execute(self.0)?;
+        Ok(())
+    }
+
+    fn items(&mut self) -> Result<Vec<LinkedItem>, ReadError> {
+        let links: Vec<(rows::Link, HandleColumns)> = session_links::table
+            .inner_join(tracker_references::table)
+            .inner_join(sessions::table)
+            .order_by((
+                tracker_references::provider,
+                tracker_references::scope,
+                tracker_references::native_id,
+                session_links::linked_at,
+                sessions::id,
+            ))
+            .select((rows::Link::as_select(), HandleColumns::as_select()))
+            .load(self.0)?;
+        let mut items: Vec<LinkedItem> = Vec::new();
+        for (link, session) in links {
+            let link = Link::try_from(link)?;
+            let session = session.require()?;
+            let (item, role) = (link.item().clone(), link.role().clone());
+            match items.last_mut() {
+                Some(last) if last.item == item => last.sessions.push((session, role)),
+                _ => items.push(LinkedItem {
+                    item,
+                    sessions: vec![(session, role)],
+                }),
+            }
+        }
+        Ok(items)
+    }
+}
+
+impl Store {
+    /// Record a TJ launch and, for a known native session, bind it in one write transaction.
+    ///
+    /// A session whose previous TJ wrapper still runs is refused. Otherwise the session moves
+    /// into this launch with its claims from the previous launch, and a takeover receipt is
+    /// recorded. Repeating the exact launch, wrapper and session returns the existing binding.
+    pub fn open_launch(
+        &mut self,
+        mut launch: Launch,
+        session: Option<Handle>,
+        processes: &impl Processes,
+        now: DateTime<Utc>,
+    ) -> Result<Opened, OpenError> {
+        self.connection.write(
+            |e| OpenError::Write(WriteError::storage(e)),
+            |tx| {
+                let mut tables = Tables(tx);
+                if let Some(existing) = tables.launch(launch.id()).map_err(OpenError::Read)? {
+                    let bound = match session {
+                        Some(handle) => tables.session(handle).map_err(OpenError::Read)?,
+                        None => None,
+                    };
+                    let retry = existing.is_repeated_by(&launch, session)
+                        && bound.as_ref().is_none_or(|s| s.is_bound_to(&existing));
+                    if !retry {
+                        return Err(OpenError::LaunchExists(launch.id()));
+                    }
+                    return Ok(Opened {
+                        launch: existing,
+                        session: bound,
+                    });
+                }
+                let Some(handle) = session else {
+                    tables.insert_launch(&launch).map_err(OpenError::Write)?;
+                    return Ok(Opened {
+                        launch,
+                        session: None,
+                    });
+                };
+                launch.bind(handle)?;
+                let (session, resume) = match tables.session(handle).map_err(OpenError::Read)? {
+                    Some(mut current) => {
+                        let resume = current.take_over(&launch, processes, now)?;
+                        (current, resume)
+                    }
+                    None => (Session::begin(handle, &launch, now), None),
+                };
+                tables.save_session(&session).map_err(OpenError::Write)?;
+                tables.insert_launch(&launch).map_err(OpenError::Write)?;
+                if let Some(resume) = resume {
+                    let write = |e| OpenError::Write(WriteError::Storage(e));
+                    tables.transfer_claims(&resume).map_err(write)?;
+                    if let Some(mut previous) =
+                        tables.launch(resume.source).map_err(OpenError::Read)?
+                    {
+                        previous.detach();
+                        tables.save_launch(&previous).map_err(write)?;
+                        tables.record_resume(&resume).map_err(write)?;
+                    }
+                }
+                Ok(Opened {
+                    launch,
+                    session: Some(session),
+                })
+            },
+        )
+    }
+
+    /// Record the native session a launch started once its id is known, as for a new Codex
+    /// thread. A session another launch already owns is never moved by this.
+    pub fn bind_launch(
+        &mut self,
+        id: TypedUuid<Launch>,
+        handle: Handle,
+        processes: &impl Processes,
+    ) -> Result<Session, BindError> {
+        self.connection.write(
+            |e| BindError::Write(WriteError::storage(e)),
+            |tx| {
+                let mut tables = Tables(tx);
+                let mut launch = tables
+                    .launch(id)
+                    .map_err(BindError::Read)?
+                    .ok_or_else(|| BindError::Unknown(id))?;
+                if launch.session() == Some(handle) {
+                    return tables
+                        .session(handle)
+                        .map_err(BindError::Read)?
+                        .ok_or(BindError::Missing(handle));
+                }
+                launch.bind(handle)?;
+                let session = match tables.session(handle).map_err(BindError::Read)? {
+                    Some(mut current) => {
+                        current.adopt(&launch, processes)?;
+                        current
+                    }
+                    None => Session::started_by(handle, &launch),
+                };
+                tables.save_session(&session).map_err(BindError::Write)?;
+                tables
+                    .save_launch(&launch)
+                    .map_err(|e| BindError::Write(WriteError::Storage(e)))?;
+                Ok(session)
+            },
+        )
+    }
+
+    /// Record that a launch's terminal finished, ending the session it still owns.
+    pub fn end_launch(
+        &mut self,
+        id: TypedUuid<Launch>,
+        reason: &EndReason,
+        now: DateTime<Utc>,
+    ) -> Result<Ended, EndError> {
+        self.connection.write(
+            |e| EndError::Write(WriteError::storage(e)),
+            |tx| {
+                let mut tables = Tables(tx);
+                let mut launch = tables
+                    .launch(id)
+                    .map_err(EndError::Read)?
+                    .ok_or_else(|| EndError::Unknown(id))?;
+                launch.end(reason.clone(), now)?;
+                tables
+                    .save_launch(&launch)
+                    .map_err(|e| EndError::Write(WriteError::Storage(e)))?;
+                let mut session = match launch.session() {
+                    Some(handle) => tables.session(handle).map_err(EndError::Read)?,
+                    None => None,
+                };
+                if let Some(current) = session.as_mut()
+                    && current.end_with(&launch)
+                {
+                    tables.save_session(current).map_err(EndError::Write)?;
+                }
+                Ok(Ended { launch, session })
+            },
+        )
+    }
+
+    /// Link a recorded session to a tracker item, or change its role on that item.
+    pub fn link(
+        &mut self,
+        handle: Handle,
+        item: Reference,
+        role: Role,
+        now: DateTime<Utc>,
+    ) -> Result<Session, LinkError> {
+        self.connection.write(
+            |e| LinkError::Write(WriteError::storage(e)),
+            |tx| {
+                let mut tables = Tables(tx);
+                let mut session = tables
+                    .session(handle)
+                    .map_err(LinkError::Read)?
+                    .ok_or(LinkError::NotRegistered(handle))?;
+                session.link(item, role, now);
+                tables.save_session(&session).map_err(LinkError::Write)?;
+                Ok(session)
+            },
+        )
+    }
+
+    /// Record a native conversation found outside TJ so it can be linked before its first launch.
+    /// A session already recorded keeps its record.
+    pub fn register_discovered(
+        &mut self,
+        handle: Handle,
+        cwd: &Path,
+        now: DateTime<Utc>,
+    ) -> Result<(), WriteError> {
+        Tables(&mut self.connection)
+            .insert_session(&Session::discover(handle, cwd.to_path_buf(), now))
+            .map(|_| ())
+    }
+
+    /// Claim an existing worktree for an active session and its exact launch binding.
+    /// Repeating a claim by the same owner keeps the original claim time.
+    pub fn claim(
+        &mut self,
+        owner: &ClaimOwner,
+        path: &ClaimPath,
+        now: DateTime<Utc>,
+    ) -> Result<Claim, ClaimError> {
+        self.connection.write(
+            |e| ClaimError::Write(StorageError::from(e)),
+            |tx| {
+                let mut tables = Tables(tx);
+                let session = tables
+                    .session(owner.session)
+                    .map_err(ClaimError::Read)?
+                    .ok_or(ClaimError::NotRegistered(owner.session))?;
+                let launch = match owner.launch {
+                    Some(id) => Some(
+                        tables
+                            .launch(id)
+                            .map_err(ClaimError::Read)?
+                            .ok_or(ClaimError::Binding)?,
+                    ),
+                    None => None,
+                };
+                if !session.may_claim(launch.as_ref()) {
+                    return Err(ClaimError::Binding);
+                }
+                if let Some(existing) = tables.claim_at(path).map_err(ClaimError::Read)? {
+                    if existing.owner() == owner {
+                        return Ok(existing);
+                    }
+                    return Err(ClaimError::Claimed(Box::new(existing)));
+                }
+                let claim = Claim::new(path.clone(), owner.clone(), now);
+                tables.insert_claim(&claim).map_err(ClaimError::Write)?;
+                Ok(claim)
+            },
+        )
+    }
+
+    /// Release the owner's claim. Releasing an absent claim succeeds; another owner's is refused.
+    pub fn release(&mut self, owner: &ClaimOwner, path: &ClaimPath) -> Result<(), ReleaseError> {
+        self.connection.write(
+            |e| ReleaseError::Write(StorageError::from(e)),
+            |tx| {
+                let mut tables = Tables(tx);
+                if let Some(existing) = tables.claim_at(path).map_err(ReleaseError::Read)? {
+                    if existing.owner() != owner {
+                        return Err(ReleaseError::Claimed(Box::new(existing)));
+                    }
+                    tables.delete_claim(path).map_err(ReleaseError::Write)?;
+                }
+                Ok(())
+            },
+        )
+    }
+
+    /// Worktrees owned by exactly this session and launch, by path.
+    pub fn claims(&mut self, owner: &ClaimOwner) -> Result<Vec<Claim>, ReadError> {
+        Tables(&mut self.connection).claims(owner)
+    }
+
+    /// One recorded session.
+    pub fn session(&mut self, handle: Handle) -> Result<Option<Session>, ReadError> {
+        // A session and its links are read in separate statements, so they share one snapshot.
+        self.connection
+            .read(ReadError::from, |tx| Tables(tx).session(handle))
+    }
+
+    /// Every recorded session, oldest first.
+    pub fn sessions(&mut self) -> Result<Vec<Session>, ReadError> {
+        self.connection.read(ReadError::from, |tx| {
+            Tables(tx).sessions(sessions::table.into_boxed())
+        })
+    }
+
+    /// Sessions linked to a tracker item, oldest first.
+    pub fn linked(&mut self, item: &Reference) -> Result<Vec<Session>, ReadError> {
+        let linking = session_links::table
+            .inner_join(tracker_references::table)
+            .filter(tracker_references::provider.eq(item.provider().as_str().to_owned()))
+            .filter(tracker_references::scope.eq(item.scope().as_str().to_owned()))
+            .filter(tracker_references::native_id.eq(item.native_id().as_str().to_owned()))
+            .select(session_links::session.nullable());
+        self.connection.read(ReadError::from, |tx| {
+            Tables(tx).sessions(
+                sessions::table
+                    .filter(sessions::id.eq_any(linking))
+                    .into_boxed(),
+            )
+        })
+    }
+
+    /// Every tracker item that has linked sessions.
+    pub fn items(&mut self) -> Result<Vec<LinkedItem>, ReadError> {
+        Tables(&mut self.connection).items()
+    }
+
+    /// One recorded launch.
+    pub fn launch(&mut self, id: TypedUuid<Launch>) -> Result<Option<Launch>, ReadError> {
+        Tables(&mut self.connection).launch(id)
+    }
+}

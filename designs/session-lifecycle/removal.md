@@ -39,7 +39,11 @@ Each is proven by Git and GitHub, never by which session finished.
 
 ## 3. Gates
 
-Every one must hold. All are checked again right before Git runs. The sweep and `tj status` evaluate them through one read-only evaluation, so `status` shows each worktree's would-be verdict without the runtime, and what it shows is what the sweep would do. TJ reads Git with `--no-optional-locks`, so its own reads never rewrite a worktree's index ✔ by the reviewer.
+Every one must hold. All are checked again right before Git runs. The sweep and `tj status` evaluate them through one read-only evaluation, so `status` shows each worktree's would-be verdict without the runtime.
+
+- **`tj status` never fetches and never writes.** It evaluates the gates on what the store and Git already hold.
+- **Each verdict shows what it rests on:** the merge, the fetch and the quiet hour it used, or the gate that keeps the worktree.
+- **A verdict that needs a fact not yet gathered** shows as "unknown until the first look", such as a merge not fetched since the upgrade, or a quiet hour that hasn't started. Only the runtime's look gathers it, and the sweep decides then. TJ reads Git with `--no-optional-locks`, so its own reads never rewrite a worktree's index ✔ by the reviewer.
 
 | # | Gate | Refused when | Why |
 | --- | --- | --- | --- |

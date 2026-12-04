@@ -29,7 +29,7 @@
   - TJ waits for the turn to end and a minute of quiet, and never ends a session whose tab is in front of you. It ends the client and exits, and the terminal closes the tab.
   - Only then does the background runtime remove the worktree and its local branch: one under `.worktrees/`, or a merged or recreated one in an old sibling folder. It checks eleven gates, and checks them again just before it removes anything.
   - Commits found only in Git's history are saved first, and any doubt keeps the worktree and says why. It never touches the primary checkout, any other worktree outside those folders, a locked one, or one that holds another repository.
-  - A removal never relies on which session finished: Git and GitHub must prove its [evidence](removal.md#2-evidence-that-permits-removal), that the worktree is merged, unused or recreated and unchanged.
+  - A removal always rests on [evidence](removal.md#2-evidence-that-permits-removal) Git and GitHub prove, that the worktree is merged, unused or recreated and unchanged. Which session finished can change only the timing: unused evidence skips the day's wait, and the quiet hour is waived for a session finished by that merge.
 - **`tj recover` reopens every unfinished session, and `tj recover --open` every session whose tab stopped while open, untracked ones included, except work already finished.**
   - Each covers the sessions under the current folder, and each covered repository's worktrees wherever they are: from a project's folder that project, from `~` every project.
   - Each first asks GitHub, a repository at a time, what finished while TJ wasn't running, then reopens the sessions at once, grouped by project, each in its recorded worktree, in new tabs of the current Kitty window. A worktree that has gone is recreated.
@@ -41,7 +41,25 @@
 
 ## 1. The problem
 
-The problem, the incidents that show it and the shortcuts that fail are in the [requirements](requirements.md#11-the-problem). Where this design fixes each:
+The [requirements](requirements.md#1-outcome) state the problem in brief. Its evidence:
+
+- Nothing records whether a session's work is finished: the store's `Ended` means the tab closed, so after step 2c merged in [PR #143](https://github.com/tjentic/tjentic/pull/143) its session still showed in `tj recover` as unfinished.
+- Every launch that started ends `closed` whatever happened, and one killed outright, as at a power loss, records nothing ([`lease.py`](https://github.com/tjentic/tjentic/blob/f2d5d67/src/tjentic/sessions/lease.py)), so a closed tab, a shutdown and a crash look the same.
+- A watched pull request's merge records a closeout receipt ([`wait.rs`](https://github.com/tjentic/tjentic/blob/f2d5d67/tj/src/domain/wait.rs)), but nothing acts on the session or its worktree.
+- Nothing removes a worktree: about 40 on 1 Dec 2026, of which 14 merged and idle were removed by hand; this clone still has 29 ([running it](#7-running-it)).
+- Nothing ties a pull request to one session's work: this design's own handoff on 1 Dec 2026 opened in `.worktrees/core-step-2a`, which held another session's branch.
+- `tj recover` only lists conversations, and resuming one refuses when its folder is gone ([`docs/sessions`](../../docs/sessions/README.md#find-a-past-conversation)), so after a reboot each session is resumed by hand.
+- No launch records its tab: the Python launcher never passes `--terminal-kind` ([`lease.py`](https://github.com/tjentic/tjentic/blob/f2d5d67/src/tjentic/sessions/lease.py)).
+
+The shortcuts fail, and TJ Agents tried most of them ([its failures](cases.md#1-tj-agents-failures-as-acceptance-cases)):
+
+- **Asking the agent to close itself:** sessions reported "closed and cleaned" when they weren't, finished sessions skipped the scripts at least five times, and one repair cost 428 tool calls.
+- **A client hook at the end of a turn:** the [principles](../../AGENTS.md#principles) rule hooks out, and TJ Agents' two `Stop` callbacks gave contradictory verdicts for one close.
+- **Removing every merged worktree:** Klaus, claude-squad, ccmanager and Crystal force it and lose work ([other tools](#11-what-other-tools-do)); on Git 2.56.1 ✔ even plain `git worktree remove` deleted a nested worktree, untracked and `skip-worktree` files and an inner repository, and left commits only its `HEAD` log reached unreachable.
+- **"The branch in the session's folder merged":** every session started in `~/projects/tjentic/tjentic` would finish on sight, since it sits clean at merged [PR #2](https://github.com/tjentic/tjentic/pull/2).
+- **Removing by age:** safe only where every change is committed automatically, which no client does.
+
+Where this design fixes each:
 
 | Problem | Fixed by |
 | --- | --- |
@@ -296,7 +314,7 @@ Tommy made TJ Rust only on 4 Dec 2026 ([#330](https://github.com/tjentic/tjentic
 - `main` is frozen until the switch. The switch replaces the Python launcher, deletes it in one change, and gives TJ a fresh database with a copy of the old one beside it.
 - #330's design, accepted on 4 Dec 2026, builds the switch in ten stages on a `rust-only` branch, merged into `main` once ([§6 of #330's design](https://github.com/tjentic/tjentic/blob/2bb9ae0ab281feb3614e1d226413e86d586661ee/designs/rust-only/design.md#6-delivery), on [#332](https://github.com/tjentic/tjentic/pull/332)).
 - The session lifecycle isn't among those stages. Each part below is Rust, built on the Rust-only `tj` after the switch.
-- Whether the parts that change the schema, 2i, 2j, 2k, 2l, 3b and 3c, migrate forward and keep every row is an [open question](#8-open-questions) for Tommy. The recommendation is to declare `sessions`, `launches` and `session_links` stable from #330's baseline, and every table a part adds from that part, so no part resets the rows written before it.
+- Whether the parts that change the schema, 2i, 2j, 2k, 2l, 3b and 3c, migrate forward and keep every row is an [open question](#8-open-questions) for Tommy. The recommendation is to declare the session tables, which the question lists, stable, so no part resets the rows written before it.
 
 The pull requests opened for these parts before the switch are reference implementations, not merged work. Their Rust parts come back as Rust-only work, as #332's requirements decide.
 
@@ -381,18 +399,20 @@ Everything changed on 4 Dec 2026 awaits his acceptance with [#151](https://githu
 | GitHub's branch deletion turned on before 2j | TJ's reviews of #151, for L7 | [running it](#7-running-it) |
 | A pending Azure Boards transition keeps the runtime running, backs off and is given up after 7 days | TJ's reviews of #151 | [the tracker](tabs-and-work.md#5-completing-the-tracker-item) |
 | Each part's tables and columns are added to TJ's fresh database after #330's switch; `repositories` and `branch_facts` among them | TJ's reviews of #151 | [checklists](checklists.md#1-rust) |
-| Declaring stable `sessions`, `launches` and `session_links` as #330's baseline creates them, and every table a session lifecycle part adds, from the part that adds it: 2i's `finish_items`, `repositories`, `worktrees`, `session_commits`, `session_branches`, `merged_commits`, `checkout_changes`, `session_pulls` and `work_events`; 2j's `removals`, `removal_entries` and `branch_facts`; 2l's `item_transitions`; and 3c's `looks`, so every part migrates forward and keeps every row: recommended | TJ's reviews of #151 | [open questions](#8-open-questions) |
+| Declaring the session tables stable, each listed in the open question, so every part migrates forward and keeps every row: recommended | TJ's reviews of #151 | [open questions](#8-open-questions) |
 | A `VACUUM INTO` copy before each part's migration, and a rollback for each part that changes the store | TJ's reviews of #151 | [running it](#7-running-it) |
 | No rollback of any part, before or after 2j, loses a `removals` or `removal_entries` row once 2j has removed anything; 2j's build owns the guarantee | TJ's reviews of #151 | [running it](#7-running-it) |
 | The ancestry walk passes a Codex session's own app-server, which its launch records, and stops at any other, the shared daemon, for every form of `tj finish` | TJ's reviews of #151 | [L15](decisions.md#15-l15-tj-finish-with-no-argument) |
 | A wake launch records the daemon, ends when the daemon reports its turn ended, and is `lost` only when the daemon is gone or the boot changed; while its state can't be read it counts as running, and `tj status` shows "wake turn state unknown" | TJ's reviews of #151 | [the tab](tabs-and-work.md#11-the-tab) |
 | A worktree in an old sibling folder, or one TJ recreated, opens only while it holds the session's recorded branch or is detached at a commit recorded for it; any other checkout, primary or linked, is yours and opens whatever branch it holds | TJ's reviews of #151 | [recovery](recovery.md) |
 | A recreated sibling folder reopens, detached at a commit recorded for the session | TJ's reviews of #151 | [recovery](recovery.md) |
+| A session with no recorded branch or commit opens its `.worktrees/` folder as it is, with the branch reported, unless another session's records hold that folder on its current branch | TJ's reviews of #151 | [recovery](recovery.md) |
+| Which session finished changes only a removal's timing, never whether it rests on evidence | TJ's reviews of #151 | [evidence](removal.md#2-evidence-that-permits-removal) |
 | `watch_pull_request`'s closeout keeps setting the item's phase to `closed` in the Rust store's `items`; changing how ownership is released is #334's, and the question on the receipt is gone | TJ's reviews of #151 | [watching for it](tabs-and-work.md#3-watching-for-it) |
 | A judgement finishes an abandoned session only while it is still open and idle; once it is closed, only `tj finish` does | TJ's reviews of #151, for L14 | [the work](tabs-and-work.md#12-the-work) |
 | The runtime stays up while a wake turn runs | TJ's reviews of #151 | [watching for it](tabs-and-work.md#3-watching-for-it) |
-| Every verdict, `done`, `not_done` or `unclear`, stores the `turn_seq` it judged at, and judging again needs a higher one | TJ's reviews of #151, for L14 | [L14](decisions.md#14-l14-a-judged-finish-when-no-fact-decides) |
-| The problem and its evidence move to the requirements | TJ's reviews of #151 | [requirements](requirements.md#11-the-problem) |
+| Every judge run, whatever it answered, an error or a timeout included, stores the `turn_seq` it ran at, and judging again needs a higher one | TJ's reviews of #151, for L14 | [L14](decisions.md#14-l14-a-judged-finish-when-no-fact-decides) |
+| The requirements state the problem in five lines, and its evidence stays in the design | TJ's reviews of #151 | [the problem](#1-the-problem) |
 | New work in a recreated worktree is measured against the head it was recreated at, so one recreated detached goes again once its session stops unchanged | TJ's reviews of #151, for L6 | [evidence](removal.md) |
 | Codex can't be confined for the judged finish, recorded as a plan gap with its next step | TJ's reviews of #151 | [plan](../../plans/migration/PLAN.md#current-checkpoint) |
 | Each link stores `seen_open`, set when the item is read open as it is linked or at any later look, never cleared, and item-closed evidence is the item closed now with `seen_open` | TJ's reviews of #151 | [the work](tabs-and-work.md#2-how-tj-learns-the-work-is-finished) |

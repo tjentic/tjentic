@@ -26,7 +26,7 @@ After a session finishes and its processes are gone; for every other worktree un
 
 ## 2. Evidence that permits removal
 
-Each is proven by Git and GitHub, never by which session finished.
+Each is proven by Git and GitHub. Which session finished never decides whether a worktree is removed without evidence; it can change only the timing: unused evidence skips the day's wait when the last session in the worktree finished, and the quiet hour is waived when a session finished by that merge.
 
 - **Merged:** a pull request from the worktree's branch merged into its base, the merge commit is in that base branch just fetched, no pull request from the branch is open, and everything the worktree holds is in the merge, as [nothing left](tabs-and-work.md#2-how-tj-learns-the-work-is-finished) compares it.
 - **Unused:** its `HEAD` is in the freshly fetched default branch and it has no changes, and either the last session in it has finished work and nothing in it changed since that finish, or nothing in it has changed for a day: its `HEAD` log and every file that isn't ignored are more than a day old. Any other worktree waits the day, because one you created a moment ago looks the same. It also covers one an agent tidied up after its merge, as `dev:pull-requests` says: switching to the default branch leaves no branch to show the merge.

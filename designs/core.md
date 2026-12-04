@@ -1725,7 +1725,7 @@ TJ's pin pull request and its merge under the marketplace's own `.tjentic/config
 
 *Moved ahead of steps 3 to 7 on 4 Dec 2026 and built as the [Rust-only design](rust-only/design.md).* Its one switch replaces the Python package, removes `tj-listener`, rewrites the handoff in Rust with the routing cases from the closed [PR #11](https://github.com/tjentic/tjentic/pull/11), gives TJ a fresh database of Rust's own and tests a fresh install on Linux and Windows ([#330](https://github.com/tjentic/tjentic/issues/330), [#330's requirements](rust-only/requirements.md)). So it supersedes most of this step, its Fresh install, Handoff and One command cases included. The cases below stay acceptance cases.
 
-What remains for step 8 is the publishers' side: they drop their SessionStart hooks and the bundled hook launcher.
+Its remaining work is done or moved to the switch. The publishers' side, dropping their SessionStart hooks, is done: none of the marketplace's plugins has a `SessionStart` hook ([§2.3 of #330's design](rust-only/design.md#23-starting-a-session)), so no hook launcher is left to bundle. Its two cases below now run at the switch ([§5 of #330's design](rust-only/design.md#5-tests)). So step 8 closes with the switch.
 
 | Case | Passes when | Tier |
 | --- | --- | --- |

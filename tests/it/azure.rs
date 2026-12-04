@@ -981,7 +981,7 @@ fn an_unapproved_server_is_refused_and_an_approved_one_still_needs_a_credential(
     let error = String::from_utf8_lossy(&refused.stderr);
     assert!(!refused.status.success(), "{error}");
     assert!(
-        error.contains(&format!("run `tj item allow \"{url}\"` once")),
+        error.contains(&format!("run `tj items allow \"{url}\"` once")),
         "{error}"
     );
     assert!(!state.join("store.sqlite3").exists());

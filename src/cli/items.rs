@@ -34,9 +34,9 @@ use tj::{
 #[derive(Args)]
 pub(crate) struct Items {
     /// TJ's configuration folder, holding the approved Azure DevOps servers in `azure.toml`
-    /// (`tj` passes it).
+    /// [default: `$XDG_CONFIG_HOME/tjentic`, or `%APPDATA%\tjentic` on Windows]
     #[arg(long)]
-    config: PathBuf,
+    config: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -73,9 +73,9 @@ impl Description {
 pub(crate) enum Command {
     /// Create an item once in the tracker the project at --directory selects.
     Create {
-        /// A directory in the project's Git worktree (`tj item` passes the current one).
+        /// A directory in the project's Git worktree [default: the current directory]
         #[arg(long)]
-        directory: PathBuf,
+        directory: Option<PathBuf>,
         /// The project's name for the destination, when it selects several.
         #[arg(long)]
         tracker: Option<String>,
@@ -233,7 +233,7 @@ impl CreateError {
             ),
             // The attempt was sent, so the tracker may hold an item the request has not recorded.
             Self::Unresolved { request, .. } | Self::Scope { request, .. } => Some(format!(
-                "Check the tracker. Run `tj item resolve {request} --created <ref>` if the item exists, or `tj item resolve {request} --absent` after confirming the original write created nothing."
+                "Check the tracker. Run `tj items resolve {request} --created <ref>` if the item exists, or `tj items resolve {request} --absent` after confirming the original write created nothing."
             )),
             Self::Search { .. } => {
                 Some("Repeat the same request once the tracker can be reached.".to_owned())
@@ -281,6 +281,9 @@ impl Items {
         clock: impl Fn() -> DateTime<Utc>,
     ) -> Result<()> {
         let Self { config, command } = self;
+        let config = config
+            .or_else(tj::folders::config)
+            .context("TJ's configuration folder isn't known: pass --config")?;
         let approvals = Approvals::new(&config);
         let line = match command {
             Command::Create {
@@ -292,6 +295,10 @@ impl Items {
                 fields,
                 parent,
             } => {
+                let directory = match directory {
+                    Some(directory) => directory,
+                    None => std::env::current_dir().context("cannot read the current directory")?,
+                };
                 // Resolve the destination and check the draft before recording anything.
                 let project::Destination { name, tracker } =
                     project::Destination::select(&directory, tracker.as_deref())?;

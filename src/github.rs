@@ -43,7 +43,7 @@ pub enum ReadError {
     /// A reported merge commit was not a full Git object identifier.
     #[error("invalid pull request merge commit")]
     Merge(#[source] OidError),
-    /// A merged response needs its merge commit before the listener can close.
+    /// A merged response needs its merge commit before TJ can close the item.
     #[error("merged PR has no merge commit")]
     MissingMerge,
 }

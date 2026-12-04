@@ -1,4 +1,4 @@
-//! Native listener for linked pull request workflows, the session store and recovery.
+//! `tj`, the `TJentic` command.
 mod cli;
 mod hosts;
 

@@ -15,7 +15,7 @@ pub enum Host {
     Codex,
 }
 
-/// The host is outside the listener's supported native providers.
+/// The host is outside the clients TJ supports.
 #[derive(Debug, Error)]
 #[error("unsupported native host {0:?}")]
 pub struct HostError(String);

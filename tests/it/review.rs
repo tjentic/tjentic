@@ -1158,9 +1158,9 @@ fn an_unapproved_server_files_nothing() {
         "{comment}"
     );
     // Why, which names this machine's settings, is for your terminal alone.
-    assert!(!comment.contains("tj item allow"), "{comment}");
+    assert!(!comment.contains("tj items allow"), "{comment}");
     assert!(
-        stderr(&output).contains("tj item allow"),
+        stderr(&output).contains("tj items allow"),
         "{}",
         stderr(&output)
     );

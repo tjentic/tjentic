@@ -518,6 +518,50 @@ fn claims_require_the_exact_active_binding_and_resist_competitors() {
 }
 
 #[test]
+fn recovery_scopes_to_the_directory_s_project_when_an_inherited_git_dir_names_another() {
+    let bench = Bench::new();
+    let repo = workspace(&bench, "repo");
+    let other = workspace(&bench, "other");
+    for folder in [&repo, &other] {
+        assert!(
+            Command::new("git")
+                .arg("init")
+                .arg("-q")
+                .arg(folder)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    bench.transcript(CLAUDE, &repo, "Find the widget regression");
+    let outside = "019a0000-0000-7000-8000-0000000000b2";
+    bench.transcript(outside, &other, "Unrelated notes");
+    fs::write(bench.path("list.json"), json!({"data": []}).to_string()).unwrap();
+    let mut args = vec!["--state".to_owned(), bench.state().display().to_string()];
+    args.push("recover".to_owned());
+    args.extend(bench.profiles());
+    args.push("--json".to_owned());
+
+    // As inside a Git hook of the other repository.
+    let output = Command::new(env!("CARGO_BIN_EXE_tj"))
+        .args(&args)
+        .env("TJ_FIXTURE_DIR", bench.path(""))
+        .env("GIT_DIR", other.join(".git"))
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+
+    let found = stdout(&output);
+    let ids: Vec<&str> = found
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [CLAUDE]);
+}
+
+#[test]
 fn recovery_lists_both_hosts_across_directories_and_resolves_exact_ids() {
     let bench = Bench::new();
     let repo = workspace(&bench, "repo");

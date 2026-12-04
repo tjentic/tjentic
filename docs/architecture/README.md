@@ -111,6 +111,7 @@ The domain modules do no I/O. The adapters around them do, and the binary wires 
 
 - `tj lanes` and `tj selection` work on their own, but nothing on this branch calls them yet.
 - Only `tj review` calls `revisions` and `domain::standards`, to brief the reviewer.
+- TJ doesn't yet read the selected plugins' trees itself, so `tj review` takes a `--plugin` for each plugin of the tjentic marketplace the clone selects, and refuses to review without them. Stage 4 reads them.
 - Nothing records a report outside the tests and a store reset: step 3's driver and `report` tool will. `tj report` lists what is recorded.
 - Nothing sends a message outside the tests. The runtime delivers a session's pending messages when the session connects naming its conversation, and records each receipt. Review notices go through their own outbox, not `messages`.
 - The runtime's poll of pull-request waits blocks, on a thread of its own.

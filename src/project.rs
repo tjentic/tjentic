@@ -3,7 +3,7 @@
 //!
 //! A project names each tracker destination and whether TJ may create items there. The tracker
 //! selection is explicit: neither the code host nor a Git remote chooses a tracker for
-//! `tj item create`. `tj review` alone, when a project selects none, files the findings outside
+//! `tj items create`. `tj review` alone, when a project selects none, files the findings outside
 //! a pull request's change in the pull request's own repository.
 
 /// The review procedures in `.tjentic/config.toml`.

@@ -521,6 +521,11 @@ impl Selection {
         }
     }
 
+    /// The selected plugins, by name.
+    pub fn names(&self) -> impl Iterator<Item = &Name> {
+        self.names.keys()
+    }
+
     /// The file that selects the plugin, or `None` for a plugin that is not selected itself.
     pub fn location(&self, name: &Name) -> Option<&Location> {
         self.names.get(name)

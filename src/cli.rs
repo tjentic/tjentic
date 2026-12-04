@@ -47,6 +47,8 @@ const FIRST_ROUND_WAIT: Duration = Duration::from_secs(1);
 
 #[derive(Parser)]
 struct Cli {
+    /// TJ's state folder, holding its store [default: `$XDG_STATE_HOME/tjentic`, or
+    /// `%LOCALAPPDATA%\tjentic` on Windows]
     #[arg(long)]
     state: Option<PathBuf>,
     #[command(subcommand)]
@@ -66,6 +68,23 @@ struct Address {
 impl Address {
     fn into_owner(self) -> Result<Owner, tj::domain::owner::ProfileError> {
         Owner::new(self.host, self.profile, self.thread)
+    }
+}
+
+/// Text printed as part of a command to run.
+#[ext(StrExt)]
+impl str {
+    /// This text as one POSIX shell word, quoted when it holds anything but plain characters.
+    fn shell_word(&self) -> String {
+        let plain = !self.is_empty()
+            && self
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "/._-:@%+=,".contains(c));
+        if plain {
+            self.to_owned()
+        } else {
+            format!("'{}'", self.replace('\'', r"'\''"))
+        }
     }
 }
 
@@ -108,8 +127,8 @@ enum Action {
     /// The project's selection is read from .claude/settings.json and .codex/config.toml, which
     /// must enable the same plugins: those of the default branch, and those this branch adds.
     /// Plugins of marketplaces that tjentic replaced are left out. The plugins listed in
-    /// tjentic/config.toml in the repository's Git folder are added. Until the Rust tj keeps its
-    /// own copy of the marketplace, --marketplace names one.
+    /// tjentic/config.toml in the repository's Git folder are added. Until TJ keeps its own copy
+    /// of the marketplace, --marketplace names one.
     Selection(selection::Selection),
     /// Print every error TJ recorded, by number, with its session, the tj and client versions,
     /// the command and its output.
@@ -147,7 +166,7 @@ enum Workflow {
         issue: String,
         #[arg(long)]
         directory: PathBuf,
-        // Older launchers pass a fingerprint. Verify it against the same local inspection.
+        // A caller may pass the fingerprint it saw. Verify it against the same local inspection.
         #[arg(long, requires = "inode")]
         device: Option<u64>,
         #[arg(long, requires = "device")]
@@ -494,8 +513,22 @@ impl Service {
                 // The wait is saved either way; the runtime is only what polls it.
                 let unreached = self.ensure().err();
                 if owner.host() == Host::Claude && !self.subscribed(&owner)? {
+                    let watch = [
+                        "tj",
+                        "--state",
+                        &self.state.to_string_lossy().shell_word(),
+                        "watch",
+                        "--host",
+                        "claude",
+                        "--profile",
+                        &owner.profile().to_string_lossy().shell_word(),
+                        "--thread",
+                        &owner.thread().to_string(),
+                        "--once",
+                    ]
+                    .join(" ");
                     println!(
-                        "For this session, start native Bash with run_in_background=true and command `tj watch --once` to receive an event if the PR needs attention."
+                        "For this session, start native Bash with run_in_background=true and command `{watch}` to receive an event if the PR needs attention."
                     );
                 }
                 println!(
@@ -553,11 +586,12 @@ pub(crate) fn run() -> Result<ExitCode> {
     let state = || {
         args.state
             .clone()
-            .context("--state is required for workflow commands")
+            .or_else(tj::folders::state)
+            .context("TJ's state folder isn't known: pass --state")
     };
     let done = |()| ExitCode::SUCCESS;
     match args.command {
-        Action::Review(review) => Ok(review.run(args.state.as_deref(), credential())),
+        Action::Review(review) => Ok(review.run(state().ok().as_deref(), credential())),
         Action::Worktree { directory } => describe(&directory).map(done),
         Action::Lanes => lanes::run().map(done),
         Action::Selection(selection) => selection.run().map(done),

@@ -203,7 +203,9 @@ pub(crate) fn run(state: &Path, args: &Recover, directory: &Path) -> Result<()> 
         for candidate in &candidates {
             candidate.show();
         }
-        println!("\nResume one with: tj recover --resume SESSION_ID");
+        println!(
+            "\nThis build of tj can't resume a session yet. `tj recover --resolve SESSION_ID` prints one exactly."
+        );
     }
     Ok(())
 }

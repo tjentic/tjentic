@@ -23,6 +23,7 @@ use tj::{
         client::Client,
         forge::Repository,
         lane::Lane,
+        plugin::Name,
         review::{
             Procedure, Skill, Standards, Status,
             service::{self, ReviewError},
@@ -30,6 +31,7 @@ use tj::{
         standards::Conventions,
     },
     escape::StrExt,
+    folders,
     github::{
         issues::Issues,
         pull::{self, Named, Pull, filing::Target},
@@ -38,7 +40,7 @@ use tj::{
         Pass,
         claude::{self, Claude},
     },
-    project,
+    project::{self, selection::Checkout},
     revisions::Tree,
     sqlite::Store,
     worktree::{Detached, Worktree},
@@ -56,17 +58,18 @@ pub(super) struct Review {
     #[arg(long, value_parser = Client::parse)]
     host: Client,
     /// A plugin a session in this clone loads, as IDENTITY=COMMIT=FOLDER, such as
-    /// rust@tjentic=<commit>=<folder>. Until the Rust tj reads its own trees (core step 2h),
-    /// the launcher passes each plugin it checked.
+    /// rust@tjentic=<commit>=<folder>. TJ doesn't yet read the selected plugins' trees itself,
+    /// so pass one for each plugin of the tjentic marketplace the clone selects; a review
+    /// without them is refused.
     #[arg(long = "plugin", value_name = "IDENTITY=COMMIT=FOLDER")]
     plugins: Vec<String>,
     /// How many seconds each pass may run
     #[arg(long, hide = true, default_value_t = 30 * 60)]
     pass_seconds: u64,
     /// TJ's configuration folder, holding the approved Azure DevOps servers in `azure.toml`
-    /// for filing findings outside the change (`tj` passes it).
+    /// for filing findings outside the change [default: TJ's configuration folder]
     #[arg(long)]
-    config: PathBuf,
+    config: Option<PathBuf>,
 }
 
 impl Review {
@@ -98,9 +101,10 @@ impl Review {
         let directory = std::env::current_dir().context("cannot read the current directory")?;
         let clone = Worktree::discover(&directory)
             .with_context(|| format!("{} is not in a Git clone", directory.display()))?;
+        self.refuse_unread_plugins(&clone)?;
         let named = Named::parse(&self.pull_request)?;
         let pull = Pull::read(&named, clone.root(), &interrupted)?;
-        let state = state.context("--state is required for tj review")?;
+        let state = state.context("TJ's state folder isn't known: pass --state")?;
         let scratch = Scratch::make(&interrupted)?;
         let (candidate, checkout) = Detached::fetch(
             &pull.clone_url(),
@@ -239,7 +243,7 @@ impl Review {
         Ok(ExitCode::from(concluded.status.exit_code()))
     }
 
-    /// The tracker `repository` selects at `pull`'s base, as `tj item create` would use it, or
+    /// The tracker `repository` selects at `pull`'s base, as `tj items create` would use it, or
     /// `pull`'s own repository when it selects none. The base, so the pull request can't choose
     /// where its findings go. Where TJ can't file, the review goes on and files nothing, so the
     /// pull request that repairs the selection can be reviewed and pass.
@@ -281,17 +285,41 @@ impl Review {
         if let project::Tracker::GitHub { repository } = &destination.tracker {
             return issues(repository, "", interrupted);
         }
-        match super::items::adapter(
-            destination.tracker,
-            credential,
-            &Approvals::new(&self.config),
-        ) {
+        let Some(config) = self.config.clone().or_else(folders::config) else {
+            return Target::unavailable(
+                "TJ's configuration folder isn't known: pass --config".to_owned(),
+                None,
+            );
+        };
+        match super::items::adapter(destination.tracker, credential, &Approvals::new(&config)) {
             Ok(tracker) => Target::Tracker(tracker),
             Err(error) => Target::unavailable(
                 format!("TJ can't use the tracker {selection} selects from this machine"),
                 Some(error.as_ref()),
             ),
         }
+    }
+
+    /// Refuse a review missing a plugin `clone` selects, which would pass without that plugin's
+    /// conventions: TJ doesn't yet read the selected plugins' trees itself.
+    fn refuse_unread_plugins(&self, clone: &Worktree) -> Result<()> {
+        let selection = Checkout::new(clone.clone()).selection()?;
+        let passed: Vec<&str> = self
+            .plugins
+            .iter()
+            .filter_map(|text| text.split('=').next()?.strip_suffix("@tjentic"))
+            .collect();
+        let missing: Vec<&str> = selection
+            .names()
+            .map(Name::as_str)
+            .filter(|name| !passed.contains(name))
+            .collect();
+        ensure!(
+            missing.is_empty(),
+            "this clone selects {}, which TJ can't yet read itself: pass --plugin for each",
+            missing.join(", ")
+        );
+        Ok(())
     }
 
     /// The selected plugins, their conventions and the procedure `skill` names.

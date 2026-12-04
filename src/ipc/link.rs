@@ -32,7 +32,7 @@ use crate::{
         message::{Body, EmptyBody, Message},
         session::Handle,
     },
-    folder::PathExt as _,
+    folders::PathExt as _,
 };
 
 /// How long a session keeps trying to reach a runtime it started.

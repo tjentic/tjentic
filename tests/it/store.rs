@@ -224,6 +224,45 @@ fn a_store_whose_tables_no_migration_recorded_is_reset_as_unversioned() {
 }
 
 #[test]
+fn a_store_whose_copy_cannot_be_written_is_left_as_it_was() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    drop(older(root));
+    // A folder where the copy is written first, which a file can't replace.
+    let staging = root.join("store.sqlite3.bak.partial");
+    fs::create_dir(&staging).unwrap();
+    fs::write(staging.join("in the way"), "").unwrap();
+
+    let refused = Store::open(root).err().unwrap();
+
+    assert!(matches!(refused, OpenError::BackupFile(_)), "{refused}");
+    assert_eq!(copies(root), Vec::<PathBuf>::new());
+    let mut db = read_only(&root.join("store.sqlite3"));
+    assert_eq!(versions(&mut db), [OLDER]);
+    assert_eq!(count(&mut db, "SELECT count(*) FROM deliveries"), 1);
+
+    fs::remove_dir_all(&staging).unwrap();
+    Store::open(root).unwrap();
+    assert_eq!(copies(root).len(), 1);
+}
+
+#[test]
+fn a_partial_copy_an_interrupted_reset_left_is_replaced() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    drop(older(root));
+    fs::write(root.join("store.sqlite3.bak.partial"), "not a database").unwrap();
+
+    Store::open(root).unwrap();
+
+    assert!(!root.join("store.sqlite3.bak.partial").exists());
+    let [copy] = copies(root).try_into().unwrap();
+    let mut saved = read_only(&copy);
+    assert_eq!(versions(&mut saved), [OLDER]);
+    assert_eq!(count(&mut saved, "SELECT count(*) FROM deliveries"), 1);
+}
+
+#[test]
 fn a_reset_waits_for_every_other_opener_to_close_the_store() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

@@ -144,7 +144,7 @@ impl TryFrom<RequestRow> for Request {
     }
 }
 
-/// A request's `item_requests` row as the listener writes it.
+/// A request's `item_requests` row as TJ writes it.
 #[derive(Insertable)]
 #[diesel(table_name = item_requests)]
 struct NewRequest<'a> {

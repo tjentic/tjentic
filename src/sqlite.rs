@@ -51,7 +51,7 @@ use crate::{
         tracker::Reference,
         wait::{Candidate, Event, ItemName, ReplaceError, Wait},
     },
-    folder::PathExt as _,
+    folders::PathExt as _,
     worktree::Worktree,
 };
 use baseline::{Fit, Version};
@@ -192,7 +192,7 @@ pub enum ReadError {
         #[source]
         source: Box<dyn Error + Send + Sync>,
     },
-    /// The listener has no observation for this stored pending condition.
+    /// TJ has no observation for this stored pending condition.
     #[error("unsupported wait condition: {0}")]
     Condition(String),
     /// The stored wait and its durable closeout evidence disagree.
@@ -481,7 +481,8 @@ impl StoreFile {
     fn preserve(&self, found: &Recorded, at: DateTime<Utc>) -> Result<PathBuf, OpenError> {
         let name = format!(".{found}.{}.bak", at.format("%Y%m%dT%H%M%S%.6fZ"));
         let copy = self.beside(&name);
-        let staging = self.beside(&format!("{name}.partial"));
+        // One name for every attempt, so a copy an interrupted reset left is replaced.
+        let staging = self.beside(".bak.partial");
         match fs::remove_file(&staging) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}

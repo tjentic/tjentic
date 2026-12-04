@@ -229,7 +229,7 @@ pub enum SettingsError {
 pub enum ServerError {
     /// The project selects a server the user has not approved to receive their credential.
     #[error(
-        "{0} is not an approved Azure DevOps server; if you trust it with your Azure credential, run `tj item allow \"{0}\"` once"
+        "{0} is not an approved Azure DevOps server; if you trust it with your Azure credential, run `tj items allow \"{0}\"` once"
     )]
     Unapproved(Server),
     /// The project selects a server no approval may name, such as one reached over plain http.
@@ -1407,7 +1407,7 @@ mod tests {
                 .to_string(),
             "https://devops.example.com/tfs/Contoso is not an approved Azure DevOps server; if you \
              trust it with your Azure credential, run \
-             `tj item allow \"https://devops.example.com/tfs/Contoso\"` once"
+             `tj items allow \"https://devops.example.com/tfs/Contoso\"` once"
         );
         // A URL that a shell would read differently is never offered as a command to run.
         for hostile in [
@@ -1424,7 +1424,7 @@ mod tests {
                 ),
                 "{hostile}: {error}"
             );
-            assert!(!error.to_string().contains("tj item allow"), "{error}");
+            assert!(!error.to_string().contains("tj items allow"), "{error}");
         }
         for remote in ["http://dev.azure.com/contoso", "http://10.0.0.1/contoso"] {
             assert!(
@@ -1626,7 +1626,7 @@ mod tests {
         assert!(!unsent(ureq::Error::Timeout(Timeout::Global)));
         assert!(!unsent(ureq::Error::Timeout(Timeout::RecvResponse)));
         // ureq reports these alike while connecting and after the request was written, so even
-        // a connect that failed this way counts as maybe sent and waits for `tj item resolve`.
+        // a connect that failed this way counts as maybe sent and waits for `tj items resolve`.
         for kind in [
             io::ErrorKind::ConnectionReset,
             io::ErrorKind::HostUnreachable,

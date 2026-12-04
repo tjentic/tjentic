@@ -24,7 +24,7 @@ http = "1"
 interprocess = { version = "2", features = ["tokio"] }
 json-patch = { version = "5", default-features = false }
 # Diesel has no bundling feature: this compiles SQLite in, at a version Diesel 2.4 accepts
-# (>=0.17.2, <0.41), so the listener has one SQLite library.
+# (>=0.17.2, <0.41), so `tj` has one SQLite library.
 libsqlite3-sys = { version = "0.40", features = ["bundled"] }
 newtype-uuid = "1"
 percent-encoding = "2"

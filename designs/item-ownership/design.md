@@ -12,7 +12,7 @@
 
 ### In 30 seconds
 
-- **Nothing moves an item between tabs.** `--successor` is gone. A session can't hand off its own item, and a shell can't take it. A full context is compacted where it is, with the tab's item in the text each client rebuilds afterwards. A closed tab is resumed with `tj recover --resume`.
+- **Nothing moves an item between tabs.** `--successor` is gone. A session can't hand off its own item, and a shell can't take it. A full context is compacted where it is, with the tab's item in the text each client rebuilds afterwards. A closed tab is resumed with `tj recover`, as [decision L13 in #151](https://github.com/tjentic/tjentic/pull/151) says.
 - **A tab's session owns one item in its life.** Every `create_item` says whether its item is this tab's or separate, and a pull-request wait or merge binds a tab that owns nothing. After that the tab files only separate work, and TJ refuses its wait or merge for any other item. New work after its item closes goes to a new tab.
 - **A subagent writes only where its item's work needs.** It may read anywhere. A write outside its item's worktree and tool folders fails or asks a person, and it gets no tool or command that creates separate work.
 - **Tabs sync by short messages, rarely.** A tab sends another a one-line TJ message, addressed by the item that tab owns. It arrives at the recipient's next turn.
@@ -81,7 +81,7 @@ The rules:
 ### 2.2 Nothing moves an item (built in step 1)
 
 - `tj handoff` has no `--successor`. A session's handoff that names an item it owns is refused, with one exception: a rerun of its own unanswered offer of a new task after a failed launch. The exception covers only an item TJ created for that task, so an older build's offer of an item its sender owned can't be rerun.
-- A shell's handoff of an item a session owns is refused. The refusal gives `tj recover --resume SESSION_ID`.
+- A shell's handoff of an item a session owns is refused. The refusal names how to resume the owning session ([L13 in #151](https://github.com/tjentic/tjentic/pull/151)).
 - The refusal carries the guidance at the moment it applies: "This session already owns ITEM, so its work stays in this tab: investigation it needs goes to a subagent, and a full context is compacted here. TJ never moves an item to another tab."
 - The hints TJ injects keep only the command's syntax. The handoff's assignment ends with how to open a task in a tab of its own.
 - `--retry` and `--cancel` of a saved transfer are unchanged.
@@ -143,7 +143,7 @@ A `"separate"` item gets no workflow row, only a record of the tab that filed it
 
 `delegate` doesn't read the task's text. Investigation the tab needs may read another item or repository, as D6's 29 Nov failure requires, so only writes are confined ([2.5](#25-what-a-tab-and-its-subagents-may-write)).
 
-Every gate applies to tabs the Rust core starts, in the steps [delivery](#7-delivery) lists. A tab the Python `tj` opens, from `tj codex`, `tj claude`, a `tj handoff` recipient or `tj recover --resume`, gets only the pull-request wait gate, through `tj-listener register`, until step 8 replaces the Python launcher. Until step 7 the Python `create_item` passes the listener no session.
+Every gate applies to tabs the Rust core starts, in the steps [delivery](#7-delivery) lists. A tab the Python `tj` opens, from `tj codex`, `tj claude`, a `tj handoff` recipient or `tj recover`, gets only the pull-request wait gate, through `tj-listener register`, until step 8 replaces the Python launcher. Until step 7 the Python `create_item` passes the listener no session.
 
 ### 2.5 What a tab and its subagents may write
 
@@ -176,7 +176,7 @@ Tabs work independently. When one needs another to know something, such as "I'm 
 
 | | Codex | Claude's own screen |
 | --- | --- | --- |
-| Receives | 3, in tabs `tj-listener codex` starts; 8 in tabs `tj recover --resume` reopens | 3, through the `tj watch` monitor ([O13](#3-decisions)); 9 through TJ's view |
+| Receives | 3, in tabs `tj-listener codex` starts; 8 in tabs `tj recover` reopens | 3, through the `tj watch` monitor ([O13](#3-decisions)); 9 through TJ's view |
 | Sends | 3, in tabs `tj-listener codex` starts | 7, when the screen gets TJ's tools with its session |
 
 ### 2.7 Who is calling
@@ -258,7 +258,7 @@ Step 1's cases are built. Each later case is in the core design's section for th
 
 | Done-when | Cases |
 | --- | --- |
-| 1 | Built: a session's handoff of its own item is refused, naming no route that moves it, and no transfer is written; a shell's handoff of a session's item is refused, naming `tj recover --resume` (Python unit, `test_ownership.py`) |
+| 1 | Built: a session's handoff of its own item is refused, naming no route that moves it, and no transfer is written; a shell's handoff of a session's item is refused, naming how to resume the owning session (Python unit, `test_ownership.py`) |
 | 2 | Built: `tj handoff ITEM --successor` exits with `unrecognized arguments: --successor` and writes nothing (`test_cli.py`); an older build's saved offer of an item its sender owns isn't rerun (Python unit). Step 8: an accepted offer never moves an owned item. |
 | 3 | Step 3 for Codex, steps 6 and 7 for Claude, step 9 for the main conversation: the item after compaction |
 | 4 | Step 3: the main thread's writes |
@@ -270,7 +270,7 @@ Step 1's cases are built. Each later case is in the core design's section for th
 | 10 | Step 8: identity isn't read from the environment |
 | 11 | Every step: any repository, no text, on Linux and Windows |
 | 12 | Steps 5 and 7: "part of ITEM". Step 8: a handoff names its item. |
-| 13 | Step 3 for Codex and for Claude's receiving, step 7 for Claude's sending, step 8 for a tab `tj recover --resume` reopens: tab messages |
+| 13 | Step 3 for Codex and for Claude's receiving, step 7 for Claude's sending, step 8 for a tab `tj recover` reopens: tab messages |
 | 14 | Step 3 for Codex, step 7 for Claude, step 8 for every tab: one item in a tab's life |
 
 ---

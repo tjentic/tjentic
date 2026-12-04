@@ -27,6 +27,8 @@ from tjentic.watch.native import Watch
 _SETTLE = 3.0
 # How long each question to logind and systemd may take.
 _QUERY_TIMEOUT = 1.0
+# The one terminal program whose process TJ knows owns its tabs, by its process name.
+_KITTY = "kitty"
 # Windows has no hangup signal, and its type stubs say so.
 _HANGUP: int | None = getattr(signal, "SIGHUP", None)
 
@@ -44,10 +46,12 @@ class Ending(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class _Terminal:
-    """The terminal a launch runs in: its device, and the process that owns it."""
+    """The terminal a launch runs in: its device, and the Kitty process that owns it,
+    when TJ found one.
+    """
 
     device: int
-    owner: psutil.Process
+    owner: psutil.Process | None
 
     def hung_up(self) -> bool:
         """Whether the terminal has hung up, which polling it reports at once."""
@@ -60,9 +64,11 @@ class _Terminal:
 
     def running(self) -> bool:
         """Whether the same terminal process still runs, rather than another that took
-        its PID or one that has exited and waits only for its parent. Unreadable counts
-        as gone.
+        its PID or one that has exited and waits only for its parent. Unknown or
+        unreadable counts as gone.
         """
+        if self.owner is None:
+            return False
         try:
             return (
                 self.owner.is_running() and self.owner.status() != psutil.STATUS_ZOMBIE
@@ -80,11 +86,24 @@ class _Terminal:
         return self.running()
 
 
+def _owner(session: int) -> psutil.Process | None:
+    """The Kitty process that owns the terminal of `session`: the parent of the
+    session's leader, as Kitty is of the shell in its tab. `None` when that parent isn't
+    Kitty or can't be read. Another parent can be a helper that outlives the terminal,
+    such as `flatpak-session-helper` or the systemd of `systemd-run --pty`.
+    """
+    try:
+        parent = psutil.Process(session).ppid()
+        owner = psutil.Process(parent) if parent else None
+        return owner if owner is not None and owner.name() == _KITTY else None
+    except (OSError, psutil.Error):
+        return None
+
+
 @contextmanager
 def _terminal() -> Iterator[_Terminal | None]:
-    """The controlling terminal of this process and the process that owns it: the parent
-    of this session's leader, as Kitty is of the shell in its tab. `None` off Linux, or
-    when there is no terminal or it can't be read.
+    """The controlling terminal of this process and the Kitty process that owns it, if
+    any. `None` off Linux, or when there is no terminal.
     """
     if sys.platform != "linux":
         yield None
@@ -95,13 +114,7 @@ def _terminal() -> Iterator[_Terminal | None]:
             yield None
             return
         try:
-            owner = psutil.Process(psutil.Process(os.getsid(0)).ppid())
-        except (OSError, psutil.Error):
-            found = None
-        else:
-            found = _Terminal(device, owner)
-        try:
-            yield found
+            yield _Terminal(device, _owner(os.getsid(0)))
         finally:
             os.close(device)
 
@@ -230,9 +243,9 @@ class Lease:
         """Decide how this launch ended, from what this process saw itself.
 
         Only a quit with the terminal still up, or a hangup of this launch's own
-        terminal that the terminal process outlived while nothing was stopping, is a
-        close. A hangup signal alone isn't: a crashed shell or `kill -HUP` sends one
-        while the tab stays open. After a hangup this waits up to `settle` seconds for
+        terminal that its Kitty process outlived while nothing was stopping, is a close.
+        A hangup signal alone isn't: a crashed shell or `kill -HUP` sends one while the
+        tab stays open. After a hangup this waits up to `settle` seconds for
         the terminal process, writing nothing to the terminal.
         """
         if not self.started:

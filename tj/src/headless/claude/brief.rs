@@ -2,10 +2,11 @@
 
 use std::fmt;
 
-use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
-
 use super::{DIFF, WHOLE_DIFF};
-use crate::domain::review::{Candidate, Change, Standards, ports::RENDERING_LIMIT};
+use crate::{
+    domain::review::{Candidate, Change, Standards, ports::RENDERING_LIMIT},
+    escape::StrExt,
+};
 
 /// The most paths a list in the brief names: the diff names every one.
 const LISTED: usize = 300;
@@ -81,52 +82,14 @@ impl fmt::Display for Quote<'_> {
     }
 }
 
-/// A path the pull request controls, as a brief names it: a [`Quote`] on one line, with only
-/// the characters that could break or hide text escaped, so the reviewer can use it as it is
-/// except for `＠`. Those are the characters of Unicode's "other" group (control, format,
-/// such as tag characters, private-use, surrogate and unassigned), every separator but the
-/// space, a mark that starts the path, and the rest of Unicode's default-ignorable code points,
-/// which show nothing, such as variation selectors and Hangul fillers. A visible mark after
-/// another character stays, as in a decomposed `é`.
+/// A path the pull request controls, as a brief names it: a [`Quote`] of its
+/// [`StrExt::visible`] form, on one line, so the reviewer can use it as it is except for `＠`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Spelling<'a>(&'a str);
 
 impl fmt::Display for Spelling<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let shown: String = self
-            .0
-            .chars()
-            .enumerate()
-            .map(|(index, c)| {
-                // Default_Ignorable_Code_Point (Unicode 17's DerivedCoreProperties.txt) outside
-                // the "other" group.
-                let ignorable = matches!(
-                    c,
-                    '\u{34f}'
-                        | '\u{115f}'..='\u{1160}'
-                        | '\u{17b4}'..='\u{17b5}'
-                        | '\u{180b}'..='\u{180d}'
-                        | '\u{180f}'
-                        | '\u{3164}'
-                        | '\u{fe00}'..='\u{fe0f}'
-                        | '\u{ffa0}'
-                        | '\u{e0100}'..='\u{e01ef}'
-                );
-                let hidden = ignorable
-                    || match c.general_category_group() {
-                        GeneralCategoryGroup::Other => true,
-                        GeneralCategoryGroup::Separator => c != ' ',
-                        GeneralCategoryGroup::Mark => index == 0,
-                        _ => false,
-                    };
-                match c {
-                    _ if !hidden => c.to_string(),
-                    _ if c.is_control() => c.escape_debug().to_string(),
-                    _ => c.escape_unicode().to_string(),
-                }
-            })
-            .collect();
-        write!(f, "{}", Quote(&shown))
+        write!(f, "{}", Quote(&self.0.visible()))
     }
 }
 
@@ -167,9 +130,10 @@ impl fmt::Display for Brief<'_> {
             f,
             "TJ is reviewing the whole change {} in this checkout, which is detached at the \
              head and holds only the pull request's commits. You have no shell: the change's \
-             diff is in {DIFF}. {WHOLE_DIFF} The diff names paths as Git stores them, so a \
-             path there can hold characters the list below escapes. It touches these \
-             paths:\n{}\n\n\
+             diff is in {DIFF}. {WHOLE_DIFF} The diff names a path with other than ASCII as \
+             it is, but quotes one with a quote, a backslash or a control character, so a \
+             path there can be spelled otherwise than in the list below; name a path as the \
+             list spells it. It touches these paths:\n{}\n\n\
              TJ has already run the client's built-in reviewer on that range and resolved the \
              conventions the repository selects. Don't run either again. The built-in \
              reviewer's output follows, and its findings count from 0 in the order given.\n\n\

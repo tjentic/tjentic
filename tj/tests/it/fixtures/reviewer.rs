@@ -88,11 +88,16 @@ fn main() {
         "--batch-check=%(objectname)",
     ]);
     let identity = git(&["config", "user.name"]) + &git(&["config", "user.email"]);
-    let overrides: Vec<String> = ["ANTHROPIC_MODEL", "CLAUDE_CODE_EFFORT_LEVEL"]
-        .into_iter()
-        .filter(|variable| env::var_os(variable).is_some())
-        .map(str::to_owned)
-        .collect();
+    let overrides: Vec<String> = [
+        "ANTHROPIC_MODEL",
+        "ANTHROPIC_DEFAULT_MODEL",
+        "ANTHROPIC_DEFAULT_FABLE_MODEL",
+        "CLAUDE_CODE_EFFORT_LEVEL",
+    ]
+    .into_iter()
+    .filter(|variable| env::var_os(variable).is_some())
+    .map(str::to_owned)
+    .collect();
     let mut renderings: Vec<String> = fs::read_dir(".git/tj-binary")
         .map(|entries| {
             entries

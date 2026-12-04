@@ -32,6 +32,7 @@ use crate::domain::{
     },
     tracker::Reference,
 };
+use crate::escape::StrExt as _;
 use crate::excerpt::StrExt as _;
 use crate::github::issues::Issues;
 
@@ -341,7 +342,7 @@ impl<'a, R: Requests> Filing<'a, R> {
              - Rated: {}, {}{convention}\n\
              - Finding: {}\n\
              - Consequence: {}\n",
-            shown(&finding.location().to_string(), usize::MAX),
+            shown(&finding.location().to_string().visible(), usize::MAX),
             finding.kind(),
             finding.severity(),
             shown(finding.summary(), cap),

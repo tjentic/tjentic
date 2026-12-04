@@ -2,6 +2,7 @@ use std::fmt;
 
 use super::{CUT, Hidden, StrExt as _};
 use crate::domain::review::{Counted, Filed, Finding, Findings, Outcome, Report};
+use crate::escape::StrExt as _;
 
 /// GitHub refuses a comment over 65,536 characters. Lengths here count bytes, which are never
 /// fewer, so the comment fits whatever it holds.
@@ -66,7 +67,7 @@ impl<'a> Comment<'a> {
         rows.extend(findings.iter().map(|finding| {
             let row = format!(
                 "| {} | {} | {} | {} | {} |",
-                cell(&finding.location().to_string()),
+                cell(&finding.location().to_string().visible()),
                 finding.kind(),
                 finding.severity(),
                 cell(finding.convention().unwrap_or_default()),
@@ -161,7 +162,7 @@ impl<'a> Comment<'a> {
                 findings
                     .unread()
                     .iter()
-                    .map(|path| format!("- {}", self.inline(path))),
+                    .map(|path| format!("- {}", self.inline(&path.visible()))),
             );
             lines.extend([
                 String::new(),
@@ -584,6 +585,30 @@ mod tests {
         });
         assert!(text.contains(CUT), "{text}");
         assert!(text.contains("TJ filed no more of the findings outside this change: ` could not file a finding outside the change `"));
+    }
+
+    #[test]
+    fn a_path_the_pull_request_names_shows_what_could_hide_or_reorder_it_escaped() {
+        let fixture = Fixture::new();
+        let hidden = Finding::new(
+            Location::new("a\u{202e}b.rs".to_owned(), Some(3)).unwrap(),
+            Kind::Defect,
+            Severity::High,
+            None,
+            "Wrong.".to_owned(),
+            "It breaks.".to_owned(),
+            None,
+        )
+        .unwrap();
+        let findings = Findings::new(vec![hidden], Vec::new(), Vec::new())
+            .also_unread(&["c\nd.bin".to_owned()]);
+        let text = fixture.comment(Outcome::Reviewed {
+            findings: &findings,
+            native: "",
+        });
+        assert!(text.contains(r"a\u{202e}b.rs:3"), "{text}");
+        assert!(text.contains(r"c\nd.bin"), "{text}");
+        assert!(!text.contains('\u{202e}'), "{text}");
     }
 
     #[test]

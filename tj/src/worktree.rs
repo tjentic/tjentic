@@ -845,8 +845,9 @@ impl Detached {
         .and_then(Answer::printed)
         .map_err(checkout)?;
         // Attributes come from the merge base, so a `.gitattributes` the pull request adds
-        // can't mark its own changes binary and hide them from the diff. Paths past the
-        // brief's list are named as they are, not in octal.
+        // can't mark its own changes binary and hide them from the diff. A path of other than
+        // ASCII is named as it is, not in octal; Git still quotes one with a quote, a
+        // backslash or a control character.
         let printed = Self::run(
             folder,
             &[

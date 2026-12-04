@@ -167,3 +167,20 @@ def test_a_call_returns_while_a_runtime_it_started_keeps_the_listener_output(
         if sys.platform != "win32":
             for pid in stays.read_text().split():
                 os.kill(int(pid), signal.SIGKILL)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="the fake listener is a shell script"
+)
+def test_a_session_starts_without_the_runtime_and_says_why(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    listener = tmp_path / "listener"
+    listener.write_text(
+        "#!/bin/sh\necho 'no runtime answered within 5 seconds' >&2\nexit 1\n"
+    )
+    listener.chmod(0o755)
+
+    Watch(Host.CODEX, tmp_path, tmp_path, listener, tmp_path).ensure()
+
+    assert "no runtime answered within 5 seconds" in capsys.readouterr().err

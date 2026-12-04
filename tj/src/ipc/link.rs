@@ -24,7 +24,7 @@ use tokio::{
 
 use super::{
     BUILD, FrameError, PROTOCOL,
-    endpoint::Endpoint,
+    endpoint::{Endpoint, SocketPath},
     wire::{Down, Frames, Up, send},
 };
 use crate::domain::{
@@ -140,13 +140,19 @@ impl Connector {
         }
     }
 
+    /// Try this endpoint's socket, then the one the runtime recorded, if that is another.
     async fn answer(&self, session: Option<Handle>) -> Answer {
-        let Ok(name) = self
-            .endpoint
-            .socket()
-            .as_path()
-            .to_fs_name::<GenericFilePath>()
-        else {
+        match Self::answer_at(self.endpoint.socket(), session).await {
+            Answer::Absent => match self.endpoint.recorded() {
+                Some(recorded) => Self::answer_at(&recorded, session).await,
+                None => Answer::Absent,
+            },
+            answer => answer,
+        }
+    }
+
+    async fn answer_at(socket: &SocketPath, session: Option<Handle>) -> Answer {
+        let Ok(name) = socket.as_path().to_fs_name::<GenericFilePath>() else {
             return Answer::Absent;
         };
         let Ok(stream) = Stream::connect(name).await else {

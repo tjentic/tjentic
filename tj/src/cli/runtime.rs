@@ -206,14 +206,17 @@ impl Service {
         // once. Its poller waits on `pr-listener.lock` while this one finishes its round and any
         // delivery in progress, and the store finishes its last write.
         let _ = retire.send(true);
+        // Accept no more, and close each session that arrived but wasn't served yet, so it tries
+        // again and starts the next runtime.
+        accepting.abort();
+        let _ = accepting.await;
+        drop(arrived);
         let _ = timeout(FAREWELL, async {
             while sessions.join_next().await.is_some() {}
         })
         .await;
         sessions.abort_all();
         while sessions.join_next().await.is_some() {}
-        accepting.abort();
-        let _ = accepting.await;
         // The accepting task has ended, so this is the last copy.
         if let Ok(mut listener) = Rc::try_unwrap(listener) {
             if forsaken {

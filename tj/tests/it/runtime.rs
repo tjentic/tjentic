@@ -392,6 +392,26 @@ mod unix {
     }
 
     #[test]
+    fn sessions_whose_environments_name_different_runtime_folders_share_one_runtime() {
+        let root = TempDir::new().unwrap();
+        let state = root.path().join("state");
+        let (first, second) = (root.path().join("run-1"), root.path().join("run-2"));
+        fs::create_dir(&first).unwrap();
+        fs::create_dir(&second).unwrap();
+
+        let ensured = [&first, &second].map(|runtime| {
+            listener(&state, &["ensure"], &[("XDG_RUNTIME_DIR", runtime)])
+                .output()
+                .unwrap()
+        });
+
+        assert!(ensured.iter().all(succeeded));
+        assert_eq!(starts(&state), 1);
+        assert!(!second.join("tjentic").read_dir().unwrap().any(|_| true));
+        let _ = Command::new("pkill").arg("-f").arg(root.path()).status();
+    }
+
+    #[test]
     fn a_session_that_leaves_at_once_restarts_the_grace() {
         let rig = Rig::new();
         let tokio = tokio();

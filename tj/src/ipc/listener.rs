@@ -2,7 +2,7 @@
 
 use std::{
     fs::{File, OpenOptions, TryLockError},
-    io,
+    io::{self, Write},
 };
 
 use interprocess::local_socket::{
@@ -73,6 +73,13 @@ impl Listener {
             .try_overwrite(true)
             .create_tokio()
             .map_err(ListenError::Bind)?;
+        // A session whose environment names another runtime folder finds the socket here.
+        if let Some(path) = endpoint.socket().as_path().to_str() {
+            lock.set_len(0).map_err(ListenError::Lock)?;
+            (&lock)
+                .write_all(path.as_bytes())
+                .map_err(ListenError::Lock)?;
+        }
         Ok(Self {
             socket,
             path: endpoint.socket().clone(),

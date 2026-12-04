@@ -56,7 +56,9 @@ impl SocketPath {
     }
 }
 
-/// The runtime's socket and its lock, for one state folder.
+/// The runtime's socket and its lock, for one state folder. The lock is in the state folder, so
+/// one runtime runs for it whichever runtime folder each session's environment names, and the
+/// runtime records its socket in the lock file for a session whose environment names another.
 #[derive(Debug, Clone)]
 pub struct Endpoint {
     socket: SocketPath,
@@ -117,7 +119,10 @@ impl Endpoint {
 
         let folder = match runtime {
             Some(runtime) if runtime.is_absolute() && runtime.is_dir() => runtime.join("tjentic"),
-            _ => temp.join(format!("tjentic-{user}")),
+            // A relative temporary folder would name another folder for the runtime, which runs
+            // in the state folder, than for the session.
+            _ if temp.is_absolute() => temp.join(format!("tjentic-{user}")),
+            _ => Path::new("/tmp").join(format!("tjentic-{user}")),
         };
         let key = key(state);
         let socket = SocketPath::new(folder.join(format!("runtime-{key}.sock")))
@@ -141,7 +146,7 @@ impl Endpoint {
         check(&folder, found.uid(), found.mode(), user)?;
         Ok(Self {
             socket,
-            lock: folder.join(format!("runtime-{key}.lock")),
+            lock: state.join("runtime.lock"),
         })
     }
 
@@ -168,6 +173,18 @@ impl Endpoint {
     /// The file whose exclusive lock the one runtime holds.
     pub fn lock(&self) -> &Path {
         &self.lock
+    }
+
+    /// The socket the runtime recorded in its lock file, when it is another than this endpoint's:
+    /// that runtime was started by a session whose environment names another runtime folder.
+    pub fn recorded(&self) -> Option<SocketPath> {
+        let text = std::fs::read_to_string(&self.lock).ok()?;
+        let text = text.trim();
+        if text.is_empty() {
+            return None;
+        }
+        let recorded = SocketPath::new(PathBuf::from(text)).ok()?;
+        (recorded != self.socket).then_some(recorded)
     }
 }
 

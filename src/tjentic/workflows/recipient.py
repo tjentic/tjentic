@@ -75,7 +75,7 @@ def run(
                 listener_path(),
                 folders.config(environment),
             )
-            watch.call("ensure")
+            watch.ensure()
             with lease(watch, receiver, env, directory=directory) as held:
                 standards.verify(provider, held.directory, env)
                 submitted = prompt.visible()

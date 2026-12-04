@@ -47,6 +47,21 @@ class Watch:
             raise TjenticError(stderr.strip() or "TJ listener exited.")
         return stdout
 
+    def ensure(self) -> None:
+        """Connect to the background runtime, starting it when none answers.
+
+        A session runs without it when it can't be reached, and only its pull-request
+        waits go unpolled until it can.
+        """
+        try:
+            self.call("ensure", capture=True)
+        except TjenticError as error:
+            print(
+                f"tj: pull-request waits aren't polled, because the background "
+                f"runtime can't be reached: {error}",
+                file=sys.stderr,
+            )
+
     def tool_args(self, directory: Path, session: UUID | None = None) -> list[str]:
         args = [
             "-m",

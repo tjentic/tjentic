@@ -615,8 +615,8 @@ mod tests {
     fn a_local_folder_is_hidden_before_long_text_is_cut() {
         let fixture = Fixture::new();
         let long = format!(
-            "{}/home/alice/a.rs",
-            "y".repeat(crate::github::pull::ITEM_LIMIT - 8)
+            "{} /home/alice/a.rs",
+            "y".repeat(crate::github::pull::ITEM_LIMIT - 9)
         );
         let findings = Findings::new(
             vec![finding(Kind::Defect, &long)],

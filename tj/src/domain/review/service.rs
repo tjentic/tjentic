@@ -15,7 +15,23 @@ pub enum ReviewError {
     /// The comment or the final status could not be posted. TJ tried once more to set
     /// `error`, so the head doesn't keep `pending`.
     #[error("could not report the review")]
-    Finish(#[source] ForgeError),
+    Finish {
+        /// Why posting failed.
+        #[source]
+        source: ForgeError,
+        /// Why the review itself didn't finish, when it didn't, for the terminal.
+        unfinished: Option<String>,
+    },
+}
+
+impl ReviewError {
+    /// Why the review itself didn't finish, when it got that far and didn't.
+    pub fn unfinished(&self) -> Option<&str> {
+        match self {
+            Self::Start(_) => None,
+            Self::Finish { unfinished, .. } => unfinished.as_deref(),
+        }
+    }
 }
 
 /// How a reported review ended.
@@ -58,20 +74,24 @@ pub fn review(
         Err(error) => Outcome::Incomplete(error),
     };
     let report = Report::new(candidate, reviewer, standards, outcome);
+    let cause = passed
+        .as_ref()
+        .err()
+        .map(DisplayFullErrorExt::to_string_full);
     match forge.finish(&report) {
         Ok(comment) => Ok(Concluded {
             status: report.status(),
             verdict: report.to_string(),
             comment,
-            cause: passed
-                .as_ref()
-                .err()
-                .map(DisplayFullErrorExt::to_string_full),
+            cause,
         }),
         Err(error) => {
             // The second attempt fails too if GitHub is down; the first error explains why.
             let _ = forge.abandon(candidate, &error.to_string());
-            Err(ReviewError::Finish(error))
+            Err(ReviewError::Finish {
+                source: error,
+                unfinished: cause,
+            })
         }
     }
 }
@@ -327,10 +347,23 @@ mod tests {
         };
         let passes = Told::new(false, Vec::new());
         let error = reviewed(&forge, &passes, 2).unwrap_err();
-        assert!(matches!(error, ReviewError::Finish(_)));
+        assert!(matches!(error, ReviewError::Finish { .. }));
+        assert_eq!(error.unfinished(), None);
         let calls = forge.calls.borrow();
         assert_eq!(calls[0], "pending");
         assert!(calls[1].starts_with("error: GitHub could not post the comment"));
+    }
+
+    #[test]
+    fn why_a_review_did_not_finish_outlives_a_failed_report() {
+        let forge = Recorded {
+            refuse_finish: true,
+            ..Recorded::default()
+        };
+        let passes = Told::new(false, Vec::new());
+        let error = reviewed(&forge, &passes, 0).unwrap_err();
+        let unfinished = error.unfinished().unwrap();
+        assert!(unfinished.contains("changed the checkout"), "{unfinished}");
     }
 
     #[test]

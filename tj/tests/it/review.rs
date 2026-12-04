@@ -615,6 +615,14 @@ fn a_procedure_the_repository_does_not_select_or_hold_is_refused_before_any_stat
         "{}",
         stderr(&output)
     );
+    let theirs = forge.plugin("dev@team", 'b', &[("skills/tasks/review/SKILL.md", "Go.")]);
+    let output = forge.review(&["--plugin", &theirs]);
+    assert_eq!(code(&output), 2);
+    assert!(
+        stderr(&output).contains("its plugin comes from another marketplace"),
+        "{}",
+        stderr(&output)
+    );
     assert_eq!(forge.statuses(), Vec::<Value>::new());
     assert_eq!(forge.calls(), Vec::<Value>::new());
 }

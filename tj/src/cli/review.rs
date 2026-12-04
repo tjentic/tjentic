@@ -190,14 +190,19 @@ impl Review {
                 places.join(", ").for_terminal()
             );
         }
-        let concluded = concluded?;
-        if let Some(cause) = &concluded.cause {
+        // Even when posting failed, since only the terminal says what the client said.
+        let unfinished = match &concluded {
+            Ok(concluded) => concluded.cause.as_deref(),
+            Err(error) => error.unfinished(),
+        };
+        if let Some(cause) = unfinished {
             let _ = writeln!(
                 std::io::stderr().lock(),
                 "tj review did not finish: {}",
                 cause.for_terminal()
             );
         }
+        let concluded = concluded?;
         // The checkout goes before its folder.
         drop(checkout);
         drop(scratch);
@@ -300,6 +305,15 @@ impl Review {
                     .iter()
                     .find(|tree| tree.revision().plugin() == skill.plugin())
                 else {
+                    let from_elsewhere = skipped.iter().any(|identity| {
+                        identity.split('@').next() == Some(skill.plugin().as_str())
+                    });
+                    if from_elsewhere {
+                        bail!(
+                            "{} names the review procedure {skill}, but its plugin comes from another marketplace, and TJ applies only the tjentic marketplace's plugins for now",
+                            project::review::FILE
+                        );
+                    }
                     bail!(
                         "{} names the review procedure {skill}, but this repository doesn't select the {} plugin",
                         project::review::FILE,

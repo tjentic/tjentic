@@ -76,9 +76,10 @@ impl fmt::Display for Quote<'_> {
 }
 
 /// A path the pull request controls, as a brief names it: a [`Quote`] on one line, with only
-/// the characters that could break or hide text escaped, so the reviewer can use it as it is
-/// except for `＠`: control characters, line and paragraph separators, and the invisible
-/// format characters that reorder or hide text.
+/// the characters that could break or hide text escaped, as `char::escape_debug` escapes
+/// them, so the reviewer can use it as it is except for `＠`. Those are every character Rust
+/// doesn't print, such as control, separator, format and tag characters, and combining marks.
+/// Quotes and backslashes stay as they are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Spelling<'a>(&'a str);
 
@@ -87,23 +88,9 @@ impl fmt::Display for Spelling<'_> {
         let shown: String = self
             .0
             .chars()
-            .map(|c| {
-                if c.is_control()
-                    || matches!(
-                        c,
-                        '\u{2028}'
-                            | '\u{2029}'
-                            | '\u{200b}'..='\u{200f}'
-                            | '\u{202a}'..='\u{202e}'
-                            | '\u{2060}'..='\u{2064}'
-                            | '\u{2066}'..='\u{2069}'
-                            | '\u{feff}'
-                    )
-                {
-                    c.escape_default().to_string()
-                } else {
-                    c.to_string()
-                }
+            .map(|c| match c {
+                '\\' | '\'' | '"' => c.to_string(),
+                _ => c.escape_debug().to_string(),
             })
             .collect();
         write!(f, "{}", Quote(&shown))
@@ -207,9 +194,10 @@ impl fmt::Display for Brief<'_> {
                 "\n\nThese changed binary files hold exactly what a file of the base holds, as a \
                  moved or copied file does, so the diff's line for each is all there is to read: \
                  they are not unread. Review only where each one now is.\n{}",
+                // Every one, since the diff doesn't say which are held.
                 Listing {
                     lines: &held,
-                    capped: true,
+                    capped: false,
                 }
             )?;
         }
@@ -402,9 +390,14 @@ mod tests {
         let both = Change::new(vec!["x@.bin".to_owned(), "x＠.bin".to_owned()]);
         let brief = Brief::new(&candidate, &both, "No issues.", &standards);
         assert_eq!(brief.path("x＠.bin"), None);
-        let hidden = Change::new(vec!["a\u{202e}b\u{2028}c".to_owned()]);
+        let hidden = Change::new(vec![
+            "a\u{202e}b\u{2028}c\u{e0041}d\u{ad}e\u{61c}f it's \\\"g\"".to_owned(),
+        ]);
         let text = Brief::new(&candidate, &hidden, "No issues.", &standards).to_string();
-        assert!(text.contains("- a\\u{202e}b\\u{2028}c\n"), "{text}");
+        assert!(
+            text.contains("- a\\u{202e}b\\u{2028}c\\u{e0041}d\\u{ad}e\\u{61c}f it's \\\"g\"\n"),
+            "{text}"
+        );
         assert_eq!(brief.path("other.bin"), None);
     }
 }

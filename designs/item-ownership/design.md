@@ -155,7 +155,7 @@ Every gate applies to tabs the Rust core starts, in the steps [delivery](#7-deli
 - Claude's own screen gets this confinement from step 9.
 
 **A subagent**, started by `delegate` on Codex in step 5 and on Claude in step 7:
-- It runs in ITEM's worktree and may read anywhere. It writes as a main thread does, to ITEM's worktree and what its work needs, never to TJ's state. A write outside fails, or waits for a person as the core's [permission prompts](../core.md#38-permission-prompts-in-subagents) say. TJ never answers it. The person refuses separate work there and hands it off. On Claude, TJ's subagents start in `acceptEdits` with Claude's sandbox confining their writes ([O10](#3-decisions)). Where that sandbox isn't running, TJ leaves out the `Bash` allow rule, so every command waits for a person.
+- It runs in ITEM's worktree and may read anywhere. It writes as a main thread does, to ITEM's worktree and what its work needs, never to TJ's state. A write outside fails, or goes to the person's own approval settings, as the core's [permission prompts](../core.md#38-permission-prompts-in-subagents) say ([O15](#3-decisions)). TJ never answers it. The person refuses separate work there and hands it off. On Claude, TJ's subagents start in `acceptEdits` with Claude's sandbox confining their writes ([O10](#3-decisions)). Where that sandbox isn't running, TJ leaves out the `Bash` allow rule, so every command waits for a person.
 - It gets no tool or command that creates separate work or reaches another tab: none that files a tracker item, opens a pull request, registers or merges a pull-request wait, delegates, hands off, starts a session or messages another tab. Each is withheld alone, inside a compound command and through TJ's `process` tool.
 - Its `report` returns the problem to its parent in its result, rather than offering an issue.
 - Every delegate result, `list_agents` row, `tj status` row and `tj open` title reads "part of ITEM", beside the lane.
@@ -279,7 +279,7 @@ Step 1's cases are built. Each later case is in the core design's section for th
 
 Nothing to set up. Each step ships in TJ's own build, and a running session gets it at its next launch.
 
-Core steps 3 and 8 each change the schema, so each replaces the database after copying it beside itself, as every schema change does ([when the session database is replaced](../../docs/sessions/README.md#when-the-session-database-is-replaced)). Step 3's ships with that step's first schema change, not alone. It starts ownership empty: live waits and sessions stay in the copy, each live session binds again at its next binding call, and an item that closed before it isn't counted against its session. Step 8's must carry the ownership records forward, and its case says what survives. Rollback for either is reverting the step's pull request and restoring the `.vN.bak` copy, because an older build refuses the newer database.
+Every schema change replaces the database after copying it beside itself ([when the session database is replaced](../../docs/sessions/README.md#when-the-session-database-is-replaced)). Step 3's ships with that step's first schema change, not alone. It starts ownership empty: live waits and sessions stay in the copy, each live session binds again at its next binding call, and an item that closed before it isn't counted against its session. The plan records that reset. Every schema change after it, step 8's included, carries the ownership records forward, and step 3's case says what survives. Rollback for either is reverting the step's pull request and restoring the `.vN.bak` copy, because an older build refuses the newer database.
 
 ---
 
@@ -349,6 +349,7 @@ Accepted 4 Dec 2026.
 | 4 Dec 2026 | The binding's check, which counts closed items, holds for every caller from step 8, and step 8 adds no unique index, which would reject a session the Python routes left with two live items. Until step 8, a refusal for an item row the Python handoff can't offer names a step for Tommy: a tab in that row's worktree, whose wait binds it. |
 | 4 Dec 2026 | From TJ's last review: a session whose binding moved to a new thread still counts it; other tabs' gates read only live items, so a reopened issue gets a new item; commands through TJ's `process` tool get the caller's sandbox and withheld commands; and a Claude subagent gets no `Bash` allow rule where Claude's sandbox isn't running. |
 | 4 Dec 2026 | Release is only for an item whose session can't be resumed, and the released session still counts it. A wrong reference is cleared by a person instead, and the session keeps its item. |
+| 4 Dec 2026 | Done-when 5 follows O15: a subagent's write outside its worktree changes nothing unless the person's own approval settings let it through. Every schema change after step 3 carries ownership forward. |
 | 4 Dec 2026 | Tommy rejected O15's override: TJ's threads keep the person's own approval settings, and the main thread's sandbox makes a write outside its roots fail under his `never`. He accepted the requirements and design. |
 </details>
 

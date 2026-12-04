@@ -1,19 +1,15 @@
-import os
-import signal
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
 
-import psutil
-
 from tjentic.errors import TjenticError
 from tjentic.hosts.host import Host
+from tjentic.processes import kill_tree
 
 # Windows has no sessions. A new process group isolates Ctrl+C and Ctrl+Break, and a
 # console of its own keeps a close of the user's console from reaching the process.
@@ -57,22 +53,6 @@ def _wait(
         except subprocess.TimeoutExpired:
             continue
         return
-
-
-def _kill_tree(process: subprocess.Popen[bytes], *, detached: bool) -> None:
-    """Kill a listener. A detached one leads a session or process group of its own, so
-    what it started dies with it. Windows has no group to kill: its children go first.
-    """
-    if detached and sys.platform != "win32":
-        with suppress(ProcessLookupError, PermissionError):
-            os.killpg(process.pid, signal.SIGKILL)
-    elif detached:
-        with suppress(psutil.Error):
-            for child in psutil.Process(process.pid).children(recursive=True):
-                with suppress(psutil.Error):
-                    child.kill()
-    with suppress(ProcessLookupError):
-        process.kill()
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,14 +101,16 @@ class Watch:
         ):
             try:
                 _wait(process, timeout, stop)
-            except (subprocess.TimeoutExpired, ListenerTimeoutError) as error:
-                _kill_tree(process, detached=detached)
+            except BaseException as error:
+                # Whatever ends the wait, a timeout, a stop or a Ctrl+C, the listener
+                # goes with it, for nobody is left to read what it would say.
+                kill_tree(process, detached=detached)
                 process.wait()
-                if isinstance(error, ListenerTimeoutError):
-                    raise
-                raise ListenerTimeoutError(
-                    "TJ listener did not answer in time."
-                ) from error
+                if isinstance(error, subprocess.TimeoutExpired):
+                    raise ListenerTimeoutError(
+                        "TJ listener did not answer in time."
+                    ) from error
+                raise
             output.seek(0)
             errors.seek(0)
             stdout = output.read().decode("utf-8")

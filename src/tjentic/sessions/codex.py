@@ -1,9 +1,7 @@
 import asyncio
 import json
 import logging
-import os
 import re
-import signal
 import subprocess
 import sys
 import threading
@@ -18,13 +16,12 @@ from pathlib import Path
 from typing import Self
 from uuid import UUID
 
-import psutil
-
 from tjentic import standards
 from tjentic.errors import TjenticError
 from tjentic.hosts.codex.options import interactive_options
 from tjentic.hosts.codex.plugins import launch_options
 from tjentic.hosts.host import Host
+from tjentic.processes import children, kill_tree
 from tjentic.sessions.launch import ModelSettings as ModelSettings
 from tjentic.sessions.lease import Lease, lease
 from tjentic.watch.native import DETACHED_CREATION, ListenerTimeoutError, Watch
@@ -472,12 +469,12 @@ async def connect(
     except asyncio.CancelledError:
         # A cancel is a caller's deadline passing: don't wait for the server.
         if detach:
-            _kill_server(process, detached=True)
+            kill_tree(process, detached=True)
         raise
     finally:
         # While the server lives its children can be found, which they can't be once a
         # wrapper has exited.
-        family = _children(process) if detach else []
+        family = children(process) if detach else []
         process.stdin.close()
         try:
             await asyncio.wait_for(process.wait(), timeout=2)
@@ -486,11 +483,11 @@ async def connect(
         finally:
             # A cancel during the wait must not leave the server running.
             if process.returncode is None:
-                _kill_server(process, detached=detach, family=family)
+                kill_tree(process, detached=detach, family=family)
                 await process.wait()
             elif detach:
                 # A wrapper that exited can have left what it started.
-                _kill_server(process, detached=True, family=family)
+                kill_tree(process, detached=True, family=family)
             if detach:
                 await _drain(process)
 
@@ -502,40 +499,6 @@ async def _drain(process: asyncio.subprocess.Process) -> None:
     assert process.stdout is not None
     with suppress(TimeoutError, OSError, ValueError):
         await asyncio.wait_for(process.stdout.read(), timeout=0.5)
-
-
-def _children(process: asyncio.subprocess.Process) -> list[psutil.Process]:
-    """What a Windows server has started so far. Windows has no process group to kill
-    afterwards, so they are listed while the server lives. POSIX kills the group.
-    """
-    if sys.platform == "win32":
-        with suppress(psutil.Error):
-            return psutil.Process(process.pid).children(recursive=True)
-    return []
-
-
-def _kill_server(
-    process: asyncio.subprocess.Process,
-    *,
-    detached: bool,
-    family: Sequence[psutil.Process] = (),
-) -> None:
-    """Kill an app server. A detached one leads its own session or process group, so
-    what it started, such as the native binary behind an npm launcher, dies with it,
-    though on POSIX even if the server itself has exited. Windows kills the `family`
-    listed while the server lived, and what it has now.
-    """
-    if detached and sys.platform != "win32":
-        with suppress(ProcessLookupError, PermissionError):
-            os.killpg(process.pid, signal.SIGKILL)
-    elif detached:
-        with suppress(psutil.Error):
-            family = [*family, *psutil.Process(process.pid).children(recursive=True)]
-        for child in family:
-            with suppress(psutil.Error):
-                child.kill()
-    with suppress(ProcessLookupError):
-        process.kill()
 
 
 _HANDOFF_HINT = (
@@ -635,9 +598,11 @@ async def terminal(
                         # A signal came first: look before Codex is stopped.
                         await lookup.finish_looking(looking)
                         looking = None
-                finally:
+                except BaseException:
+                    # Not the normal end: nobody will wait on the look.
                     if looking is not None:
                         looking.cancel()
+                    raise
             if lookup is not None and looking is not None:
                 await lookup.finish_looking(looking)
         finally:
@@ -766,7 +731,8 @@ class _Lookup:
     retrying: str | None = None
     refused: str | None = None
     found: list[UUID] = field(default_factory=list)
-    unsure: set[asyncio.Task[None]] = field(default_factory=set)
+    unsure: dict[asyncio.Task[None], UUID] = field(default_factory=dict)
+    protected: set[asyncio.Task[None]] = field(default_factory=set)
 
     def connect(self) -> AbstractAsyncContextManager[Codex]:
         """An app server the launcher ends itself, so a signal to its terminal's group
@@ -785,53 +751,52 @@ class _Lookup:
         return threads
 
     async def record(self, thread: UUID) -> None:
-        """Bind off the event loop, in at most `_BIND_TIMEOUT` seconds, or what a
-        signal's deadline leaves if that is less. A cancel that finds the bind under
-        way, because Codex exited, lets it finish, so the session is recorded before
-        the last look, and a bind that finishes then ends the look as done. After a
-        signal a cancel is the deadline, and the bind is abandoned: its listener is
-        killed, so no thread is left waiting on it. Every bind stays in `unsure` until
-        it ends with a known outcome, so a bind that was abandoned or that timed out is
-        reported as unconfirmed. Binding again is a retry.
+        """Bind off the event loop, in at most `_BIND_TIMEOUT` seconds. A bind that
+        starts before any signal is protected: a signal never cancels it, and
+        `settle_protected` waits for it. A cancel that does reach a bind, a Ctrl+C or a
+        signal's deadline for one that started after the signal, abandons it: its
+        listener is killed, so no thread is left waiting on it. Every bind stays in
+        `unsure` until it ends with a known outcome, so a bind that was abandoned or
+        that timed out is reported as unconfirmed. Binding again is a retry.
         """
         stop = threading.Event()
-        left = self.held.signals.time_left(_SIGNAL_LOOK)
         bind = asyncio.ensure_future(
             asyncio.to_thread(
-                self.held.bind,
-                self.watch,
-                thread,
-                timeout=_BIND_TIMEOUT if left is None else min(_BIND_TIMEOUT, left),
-                stop=stop,
+                self.held.bind, self.watch, thread, timeout=_BIND_TIMEOUT, stop=stop
             )
         )
-        self.unsure.add(bind)
+        self.unsure[bind] = thread
+        if self.held.signals.first_at is None:
+            self.protected.add(bind)
         bind.add_done_callback(self._settled)
         try:
             await asyncio.shield(bind)
         except asyncio.CancelledError:
-            try:
-                if not bind.done() and self.held.signals.first_at is None:
-                    # A signal's deadline cancels this wait again.
-                    await asyncio.wait({bind})
-            finally:
-                if not bind.done():
-                    stop.set()
             if bind.done() and not bind.cancelled() and bind.exception() is None:
                 # The bind finished after all, so the look has what it came for.
                 task = asyncio.current_task()
                 if task is not None:
                     task.uncancel()
                 return
+            stop.set()
             raise
+
+    async def settle_protected(self) -> None:
+        """Wait for the binds that started before a signal, each ending in at most
+        `_BIND_TIMEOUT` seconds, so that no signal cancels a bind under way.
+        """
+        pending = {bind for bind in self.protected if not bind.done()}
+        if pending:
+            await asyncio.wait(pending)
 
     def _settled(self, bind: asyncio.Task[None]) -> None:
         """Read how a bind ended, so nobody leaves its exception unread. Unless the
         listener timed out, which leaves it unknown, the outcome is now known.
         """
+        self.protected.discard(bind)
         error = None if bind.cancelled() else bind.exception()
         if not isinstance(error, ListenerTimeoutError):
-            self.unsure.discard(bind)
+            self.unsure.pop(bind, None)
 
     def could_not_look(self, reason: object) -> None:
         """Note that the last look failed: it left the thread unrecorded, or, when a
@@ -843,9 +808,9 @@ class _Lookup:
                 f"could not check for other threads this launch started: {reason}"
             )
         elif self.unsure:
+            threads = ", ".join(sorted({str(t) for t in self.unsure.values()}))
             self.warn(
-                "TJ couldn't confirm whether the new Codex thread was recorded: "
-                f"{reason}"
+                f"TJ couldn't confirm whether thread {threads} was recorded: {reason}"
             )
         else:
             self.warn(f"could not record the new Codex thread: {reason}")
@@ -892,8 +857,9 @@ class _Lookup:
         `_LOOK_LIMIT` seconds if none comes, though a signal that comes while a
         cancelled `task` is still ending applies its deadline too. At the deadline
         cancel `task`, which kills an app server it holds, and say whether it finished.
-        If this is cancelled itself, as by a Ctrl+C, `task` is cancelled too and given
-        a second to end.
+        A bind that started before a signal is waited for first, never cancelled. If
+        this is cancelled itself, as by a Ctrl+C, `task` is cancelled too and given a
+        second to end.
         """
         hung = asyncio.create_task(self.signalled.wait())
         try:
@@ -901,6 +867,7 @@ class _Lookup:
                 {task, hung}, timeout=_LOOK_LIMIT, return_when=asyncio.FIRST_COMPLETED
             )
             if not task.done() and not hung.done():
+                await self.settle_protected()
                 task.cancel()
                 await asyncio.wait({task, hung}, return_when=asyncio.FIRST_COMPLETED)
             if not task.done():
@@ -908,6 +875,7 @@ class _Lookup:
                     {task}, timeout=self.held.signals.time_left(_SIGNAL_LOOK)
                 )
                 if not task.done():
+                    await self.settle_protected()
                     task.cancel()
                     await asyncio.wait({task})
             return not task.cancelled()
@@ -920,20 +888,23 @@ class _Lookup:
 
     async def finish_looking(self, looking: asyncio.Task[None]) -> None:
         """Stop the look that ran while Codex did, then look once more for the thread
-        and name the others. Once a signal arrives all of that, with each look's app
-        server, ends within `_SIGNAL_LOOK` seconds of it, and anything unfinished is
-        cancelled. A bind already under way isn't waited for, so a locked database
-        can't hold the deadline. A Ctrl+C that cuts the last look short is noted before
-        it goes on, so `report` says what was and wasn't recorded.
+        and name the others. A bind the running look has started is waited for, never
+        cancelled by a signal, and if it recorded the thread the last look has no thread
+        to bind. After a signal the looking, which is listing and the app server, ends
+        within `_SIGNAL_LOOK` seconds of it, and anything unfinished is cancelled. A
+        Ctrl+C that cuts any of this short is noted, so `report` says what was and
+        wasn't recorded.
         """
-        looking.cancel()
-        if await self.within_deadline(looking):
-            self.retrieve(looking)
-        last = asyncio.create_task(self.bind_new_thread())
+        last: asyncio.Task[None] | None = None
         try:
+            await self.settle_protected()
+            looking.cancel()
+            if await self.within_deadline(looking):
+                self.retrieve(looking)
+            last = asyncio.create_task(self.bind_new_thread())
             finished = await self.within_deadline(last)
         except asyncio.CancelledError:
-            if not last.done() or last.cancelled():
+            if last is None or not last.done() or last.cancelled():
                 self.could_not_look("it was interrupted")
             raise
         if finished:
@@ -945,10 +916,12 @@ class _Lookup:
         """Bind the launch's first thread once Codex has written it.
 
         The caller cancels this when Codex exits. A look, a bind or an app server that
-        fails is replaced after the next wait. Codex owns the terminal, so a failure is
+        fails is replaced after the next wait, and a listing that takes more than
+        `_LOOK_LIMIT` seconds counts as failed. Codex owns the terminal, so a failure is
         only queued, for `report` to say after Codex has stopped unless a later look
         made it moot: a failed listing in `retrying`, which a working listing clears,
-        and a refused bind in `refused`, which only recording the thread clears. The
+        and a refused bind in `refused`, which only recording the thread clears. A bind
+        that timed out isn't refused: its outcome is unknown, which `unsure` keeps. The
         look after Codex exits is the fallback.
         """
         interval = _BIND_INTERVAL
@@ -960,7 +933,8 @@ class _Lookup:
                 async with self.connect() as codex:
                     while True:
                         recording = None
-                        threads = await self.threads(codex)
+                        async with asyncio.timeout(_LOOK_LIMIT):
+                            threads = await self.threads(codex)
                         self.found = threads
                         if threads:
                             recording = threads[0]
@@ -968,12 +942,17 @@ class _Lookup:
                             return
                         interval = min(interval * 2, _BIND_LIMIT)
                         await asyncio.sleep(interval)
-            except (OSError, TjenticError) as error:
+            except (OSError, TjenticError, TimeoutError) as error:
                 _log.debug("a look for the new Codex thread failed: %s", error)
+                reason = (
+                    f"it took more than {_LOOK_LIMIT:g} seconds"
+                    if isinstance(error, TimeoutError)
+                    else error
+                )
                 if recording is None:
-                    self.retrying = f"couldn't look for the new Codex thread: {error}"
-                else:
-                    self.refused = f"couldn't record thread {recording}: {error}"
+                    self.retrying = f"couldn't look for the new Codex thread: {reason}"
+                elif not isinstance(error, ListenerTimeoutError):
+                    self.refused = f"couldn't record thread {recording}: {reason}"
             interval = min(interval * 2, _BIND_LIMIT)
             await asyncio.sleep(interval)
 

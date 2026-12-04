@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -456,6 +457,54 @@ def test_a_listener_call_that_times_out_or_is_stopped_is_killed_with_its_childre
             )
     finally:
         timer.cancel()
+    listener_pid, child_pid = (int(pid) for pid in pids.read_text().split())
+    try:
+        for _ in range(100):
+            if gone(listener_pid) and gone(child_pid):
+                break
+            time.sleep(0.05)
+        assert gone(listener_pid)
+        assert gone(child_pid)
+    finally:
+        for pid in (listener_pid, child_pid):
+            with suppress(psutil.NoSuchProcess):
+                psutil.Process(pid).kill()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the listener stand-in is a script")
+def test_a_listener_call_that_a_ctrl_c_interrupts_is_killed_with_its_children(
+    tmp_path: Path,
+) -> None:
+    pids = tmp_path / "pids"
+    listener = tmp_path / "listener"
+    listener.write_text(
+        f"#!{sys.executable}\n"
+        "import os, subprocess, sys, time\n"
+        "sleeper = [sys.executable, '-c', 'import time; time.sleep(60)']\n"
+        "child = subprocess.Popen(sleeper)\n"
+        f"open({str(pids)!r}, 'w').write(f'{{os.getpid()}} {{child.pid}}')\n"
+        "time.sleep(60)\n",
+        encoding="utf-8",
+    )
+    listener.chmod(0o755)
+    watch = Watch(
+        Host.CODEX,
+        tmp_path / "state",
+        tmp_path / "profile",
+        listener,
+        tmp_path / "config",
+    )
+    # The Ctrl+C reaches the launcher while it waits for the listener.
+    timer = threading.Timer(0.7, os.kill, (os.getpid(), signal.SIGINT))
+    timer.start()
+    interrupted = False
+    try:
+        watch.call("sessions", detached=True)
+    except KeyboardInterrupt:
+        interrupted = True
+    finally:
+        timer.cancel()
+    assert interrupted
     listener_pid, child_pid = (int(pid) for pid in pids.read_text().split())
     try:
         for _ in range(100):

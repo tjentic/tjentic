@@ -692,7 +692,7 @@ def test_a_bind_that_hangs_is_killed_with_its_children_within_its_timeout(
         finally:
             process.kill()
     assert process.returncode == 0
-    assert "couldn't confirm whether the new Codex thread was recorded" in error
+    assert f"couldn't confirm whether thread {session_id} was recorded" in error
     assert wait_until_gone(pids)
 
 
@@ -723,39 +723,30 @@ def test_a_bind_that_succeeds_after_the_look_limit_is_not_called_a_timeout(
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
 @pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM is POSIX's")
-def test_a_signal_after_the_look_limit_still_gets_its_deadline(
+def test_a_signal_while_a_bind_outlasts_the_look_limit_waits_for_the_bind(
     session_id: str, tmp_path: Path, private_state: Path
 ) -> None:
     project = project_folder(tmp_path)
-    listener, called, pids = hanging_listener(tmp_path)
     scenario = running_codex_scenario(tmp_path, project, session_id, delay=0)
-    # The look's limit is a second and its bind would wait a minute. A hangup that comes
-    # after the limit must still end the launch within the signal's deadline.
+    binding = tmp_path / "binding"
+    # The look's limit is a second and its bind takes four. The look waits for the bind
+    # past its limit, and a signal that comes then doesn't cancel it either.
     with start_launcher(
         scenario,
         project,
         interval=60,
+        bind_marker=binding,
+        bind_delay=4,
         look_limit=1,
-        bind_listener=listener,
-        bind_timeout=60,
     ) as process:
         try:
-            wait_for_file(called)
-            time.sleep(2.5)
+            wait_for_file(binding, empty=True)
+            time.sleep(2)
             process.send_signal(signal.SIGTERM)
-            for _ in range(int((codex._SIGNAL_LOOK + 4) / 0.1)):
-                try:
-                    if launches(private_state)[0][1] is not None:
-                        break
-                except sqlite3.OperationalError:
-                    pass
-                time.sleep(0.1)
-            assert launches(private_state) == [(None, "quit")]
-            # The abandoned bind's listener was killed, so nothing keeps the launcher.
-            process.wait(timeout=10)
+            process.communicate(timeout=30)
         finally:
             process.kill()
-    assert wait_until_gone(pids)
+    assert launches(private_state) == [(session_id, "quit")]
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
@@ -781,6 +772,69 @@ def test_ctrl_c_while_the_last_look_is_listing_says_the_thread_was_not_recorded(
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGINT to a child is POSIX's")
+def test_ctrl_c_while_the_running_look_stops_says_the_thread_was_not_recorded(
+    session_id: str, tmp_path: Path, private_state: Path
+) -> None:
+    project = project_folder(tmp_path)
+    # Nothing was found while Codex ran, and Codex exits at once.
+    scenario = running_codex_scenario(tmp_path, project, session_id, delay=0)
+    stopping = tmp_path / "stopping"
+    with start_launcher(scenario, project, interval=60, slow_stop=stopping) as process:
+        try:
+            wait_for_file(stopping)
+            process.send_signal(signal.SIGINT)
+            _, error = process.communicate(timeout=30)
+        finally:
+            process.kill()
+    assert "could not record the new Codex thread: it was interrupted" in error
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.skipif(sys.platform == "win32", reason="the launcher stand-in is POSIX's")
+def test_a_bind_that_fails_after_the_look_limit_reports_its_own_error(
+    session_id: str, tmp_path: Path, private_state: Path
+) -> None:
+    project = project_folder(tmp_path)
+    scenario = running_codex_scenario(tmp_path, project, session_id, delay=0)
+    binding = tmp_path / "binding"
+    # The look's limit is a second, and its bind is refused after two.
+    with start_launcher(
+        scenario,
+        project,
+        interval=60,
+        bind_marker=binding,
+        bind_fails=True,
+        bind_fail_delay=2,
+        look_limit=1,
+    ) as process:
+        try:
+            _, error = process.communicate(timeout=30)
+        finally:
+            process.kill()
+    assert "could not record the new Codex thread: the store is busy" in error
+    assert "ran out of time" not in error
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_running_listing_that_hangs_is_cut_off_at_the_look_limit(
+    session_id: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    private_state: Path,
+) -> None:
+    monkeypatch.setattr(codex, "_LOOK_LIMIT", 1)
+    project = project_folder(tmp_path)
+    # The first listing never answers. Without the limit the running look would wait a
+    # minute for it, and Codex, which exits after twenty seconds, would be gone first.
+    scenario = running_codex_scenario(
+        tmp_path, project, session_id, linger=20, list_failures=["stall"]
+    )
+    assert run_new_codex(scenario, project, monkeypatch, interval=0.05) == [False]
+    assert launches(private_state) == [(session_id, "quit")]
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
 def test_a_bind_the_listener_timed_out_on_is_reported_as_unconfirmed(
     session_id: str,
     tmp_path: Path,
@@ -803,7 +857,10 @@ def test_a_bind_the_listener_timed_out_on_is_reported_as_unconfirmed(
         refusal=ListenerTimeoutError("TJ listener did not answer in time."),
     )
     assert launches(private_state) == [(None, "quit")]
-    assert "couldn't confirm whether the new Codex thread was recorded" in caplog.text
+    # One line, naming the thread: the timed-out bind isn't also called refused.
+    unconfirmed = f"couldn't confirm whether thread {session_id} was recorded"
+    assert caplog.text.count(unconfirmed) == 1
+    assert "couldn't record" not in caplog.text
     assert "could not record" not in caplog.text
     error = capsys.readouterr().err
     # The bind may have recorded the oldest, so TJ doesn't say it recorded none.
@@ -920,6 +977,8 @@ def start_launcher(
     bind_marker: Path | None = None,
     bind_delay: float = 1.5,
     bind_fails: bool = False,
+    bind_fail_delay: float = 0,
+    slow_stop: Path | None = None,
     look_limit: float | None = None,
     bind_listener: Path | None = None,
     bind_timeout: float | None = None,
@@ -927,11 +986,13 @@ def start_launcher(
     stderr: TextIO | int = subprocess.PIPE,
 ) -> subprocess.Popen[str]:
     """A `tj codex` launcher in its own process. `bind_marker` slows its bind by
-    `bind_delay` seconds, or makes it fail with `bind_fails`. `look_limit` sets how
-    long a look may run without a signal. `bind_listener` is a stand-in listener that
-    its binds run, and `bind_timeout` how long they may take. `group` puts it in a
-    session of its own, so a signal to its group misses the test. `stderr` is where
-    its stderr, which its Codex shares, goes.
+    `bind_delay` seconds, or makes it fail with `bind_fails` after `bind_fail_delay`
+    seconds. `slow_stop` makes the look that runs while Codex does take three seconds
+    to stop, and says so by writing that file. `look_limit` sets how long a look may
+    run without a signal. `bind_listener` is a stand-in listener that its binds run,
+    and `bind_timeout` how long they may take. `group` puts it in a session of its own,
+    so a signal to its group misses the test. `stderr` is where its stderr, which its
+    Codex shares, goes.
     """
     slow = (
         "from pathlib import Path; from tjentic.watch.native import Watch\n"
@@ -941,6 +1002,7 @@ def start_launcher(
         "    if args[:2] == ('sessions', 'bind'):\n"
         f"        Path({str(bind_marker)!r}).open('a').write('bind\\n')\n"
         f"        if {bind_fails}:\n"
+        f"            time.sleep({bind_fail_delay})\n"
         "            raise TjenticError('the store is busy')\n"
         f"        time.sleep({bind_delay})\n"
         "    return call(self, *args, **options)\n"
@@ -959,6 +1021,18 @@ def start_launcher(
             "        self = dataclasses.replace(self, listener=stand_in_listener)\n"
             "    return call(self, *args, **options)\n"
             "Watch.call = stand_in\n"
+        )
+    if slow_stop:
+        slow = (
+            "import asyncio; from pathlib import Path\n"
+            "async def slow(self):\n"
+            "    try:\n"
+            "        await asyncio.sleep(3600)\n"
+            "    except asyncio.CancelledError:\n"
+            f"        Path({str(slow_stop)!r}).write_text('stopping')\n"
+            "        await asyncio.sleep(3)\n"
+            "        raise\n"
+            "codex._Lookup.bind_while_running = slow\n"
         )
     launcher = (
         "import sys, time; import tjentic.sessions.codex as codex\n"
@@ -1023,7 +1097,11 @@ def test_a_hangup_during_a_bind_does_not_cut_the_bind_off(
     session_id: str, tmp_path: Path, private_state: Path
 ) -> None:
     project = project_folder(tmp_path)
-    scenario = running_codex_scenario(tmp_path, project, session_id, delay=0, linger=60)
+    # Every listing after the release fails, so the last look can't bind the thread
+    # again: only the bind that was under way when the hangup came can record it.
+    scenario = running_codex_scenario(
+        tmp_path, project, session_id, delay=0, linger=60, after_release="error"
+    )
     binding = tmp_path / "binding"
     with start_launcher(
         scenario, project, interval=0.05, bind_marker=binding
@@ -1032,6 +1110,7 @@ def test_a_hangup_during_a_bind_does_not_cut_the_bind_off(
             wait_for_file(tmp_path / session_id)
             wait_for_file(binding, empty=True)
             process.send_signal(SIGHUP)
+            scenario.with_suffix(".release").touch()
             _, error = process.communicate(timeout=30)
         finally:
             process.kill()
@@ -1119,7 +1198,7 @@ def test_a_server_slow_to_exit_after_its_listing_loses_neither_bind_nor_warning(
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
 @pytest.mark.skipif(sys.platform == "win32", reason="SIGHUP is POSIX's")
-def test_a_bind_slower_than_the_deadline_does_not_hold_the_ending(
+def test_a_bind_that_outlasts_the_signals_deadline_still_finishes(
     session_id: str, tmp_path: Path, private_state: Path
 ) -> None:
     later, last = str(uuid4()), str(uuid4())
@@ -1128,28 +1207,20 @@ def test_a_bind_slower_than_the_deadline_does_not_hold_the_ending(
         tmp_path, project, session_id, later, last, delay=0
     )
     binding = tmp_path / "binding"
+    # The deadline is three seconds and the bind takes four: a signal never cancels a
+    # bind that has started, so it finishes and records the thread.
     with start_launcher(
-        scenario, project, interval=60, bind_marker=binding, bind_delay=30
+        scenario, project, interval=60, bind_marker=binding, bind_delay=4
     ) as process:
         try:
             wait_for_file(binding, empty=True)
             process.send_signal(SIGHUP)
-            # A bind that waits on the store is not waited for: a few seconds after
-            # the deadline the launch has its ending, though the bind still runs.
-            for _ in range(int((codex._SIGNAL_LOOK + 5) / 0.1)):
-                try:
-                    if launches(private_state)[0][1] is not None:
-                        break
-                except sqlite3.OperationalError:
-                    pass
-                time.sleep(0.1)
-            assert launches(private_state) == [(None, "quit")]
+            _, error = process.communicate(timeout=30)
         finally:
             process.kill()
-        _, error = process.communicate()
-    assert "couldn't confirm whether the new Codex thread was recorded" in error
-    # The bind that was cut off recorded none, so every thread is named.
-    assert f"{session_id}, {later}, {last}" in error
+    assert launches(private_state) == [(session_id, "quit")]
+    assert f"{later}, {last}" in error
+    assert session_id not in error
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])

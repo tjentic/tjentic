@@ -69,7 +69,18 @@ A session's own work is any of these, each a fact TJ records or reads:
 
 A session **is in** a checkout while its running launch began there, or while TJ's `worktree` tool has made that worktree for its running launch. A session in a checkout outside `.worktrees/`, such as the primary checkout or `~/projects/tjentic/tjentic` here, has no worktree of its own. Those checkouts are yours, and you work in them too: TJ never removes them, and can't tell your commits there from a session's. So commits there aren't a session's work and link no pull request to it. A conversation there finishes by a pull request TJ's tools recorded for it, by its item or by a declaration, once nothing is left.
 
-From 2i, a new `tj codex` launch is bound to its thread while Codex runs: the launcher looks for the attested thread, the rollout holding its launch label, about 3 seconds after Codex starts and then at doubling intervals up to 30 seconds, and binds it once found, rather than after Codex exits. When several threads carry the launch's label, as `/new` makes, TJ binds the oldest; the others stay untracked, and TJ names them in a warning once Codex has stopped, never on its screen. Binding early narrows the loss without closing it. A bind started before a hangup or `SIGTERM` always finishes, within its 15-second limit. After the signal the launcher looks once more, within 3 seconds, and a thread first found by that look is bound only if the look finishes in time. A launcher killed outright, by `SIGKILL` or a power loss, leaves its thread unbound if no look had found it yet, and looks are up to 30 seconds apart. So a session that has had a turn can still end unbound: when no look found its thread in time, or when its launcher was killed outright. Until it is bound, its launch counts as a session in its worktree. A launch that ends unbound is listed by `tj recover --list` as a conversation TJ can't name, and neither bulk form reopens it, `--open` included: there is no conversation to resume. `tj recover --search` can still find the thread's text. A session TJ records as another's subagent counts as its parent: it is never a second session in a checkout, and its commits are its parent's.
+From 2i, a new `tj codex` launch is bound to its thread while Codex runs, rather than after Codex exits:
+
+- **Looks:** the launcher looks for the attested thread, the rollout holding its launch label, about 3 seconds after Codex starts and then at doubling intervals up to 30 seconds, and binds it once found.
+- **Several threads:** when several carry the launch's label, as `/new` makes, TJ binds the oldest. The others stay untracked, and TJ names them in a warning once Codex has stopped, never on its screen.
+- **A bind under way:** one started before a hangup or `SIGTERM` always finishes, within its 15-second limit.
+- **After a signal:** the launcher looks once more, within 3 seconds, and a thread first found by that look is bound only if the look finishes in time.
+- **Killed outright:** a launcher killed by `SIGKILL` or a power loss leaves its thread unbound if no look had found it yet, and looks are up to 30 seconds apart.
+- **What that leaves:** binding early narrows the loss without closing it. A session that has had a turn can still end unbound, when no look found its thread in time or its launcher was killed outright.
+- **Until it is bound,** its launch counts as a session in its worktree.
+- **A launch that ends unbound** is listed by `tj recover --list` as a conversation TJ can't name, and neither bulk form reopens it, `--open` included: there is no conversation to resume. `tj recover --search` can still find the thread's text.
+
+A session TJ records as another's subagent counts as its parent: it is never a second session in a checkout, and its commits are its parent's.
 
 | Rule | Why |
 | --- | --- |
@@ -78,7 +89,7 @@ From 2i, a new `tj codex` launch is bound to its thread while Codex runs: the la
 | A launch in a worktree TJ is removing is refused, saying so | Removal and a new session must never meet in one folder |
 | Step 2i's migration drops the store's `worktree_claims` table, and retires `tj-listener sessions claim`, `release` and `claims` | They came from TJ Agents' Agent Store, and nothing uses them: the Python launcher never claims. A claim said who owned a worktree, not who did the work in it. Commits say that, so a session placed in another session's worktree, as this design's own was, is finished only by work of its own. |
 
-Given up: a session started in a worktree and then abandoned stays unfinished until `tj finish`.
+Given up: a session started in a worktree and then abandoned stays unfinished until `tj finish`, or `tj finish --abandon` if it left work, or from step 3c a judgement.
 
 ---
 
@@ -88,10 +99,10 @@ From [step 2i](../core.md#step-2i-finished-work). Every outcome comes from a sou
 
 | Outcome | TJ records it when | Source of truth |
 | --- | --- | --- |
-| Declared | You run `tj finish` in the session's tab, or `tj finish <session>` from anywhere ([L15](../session-lifecycle.md#4-decisions)). Or the agent calls TJ's `finish` tool and its checks pass ([L4](../session-lifecycle.md#4-decisions)). | TJ's own command and tool |
+| Declared | `tj finish` runs in the session's tab, or `tj finish <session>` from anywhere, and its checks pass; or the agent calls TJ's `finish` tool and the same checks pass ([L4](../session-lifecycle.md#4-decisions), [L15](../session-lifecycle.md#4-decisions)). Whoever runs `tj finish`, it refuses while anything is left or a subagent runs. Only `tj finish --abandon`, with the session's ID typed back on a terminal, finishes with work left, recorded as Declared by you, abandoned. | TJ's own command and tool |
 | Merged | At least one pull request is the session's, every one of them is merged or closed, at least one merged, and nothing is left. | GitHub's state of each pull request |
 | Item closed | The session's item is closed on GitHub, or in a `Completed` or `Removed` category state on Azure Boards, and it closed after the session was linked to it. The session has no pull request, and nothing is left. An item already closed when the session was linked, such as one reopened for a follow-up, finishes nothing until it is reopened and closed again. TJ records each link's item state at its first look after the link, so a later look that sees it closed decides, and no clocks are compared. A session linked to several items finishes this way only when every one is closed, each after its link. | The tracker's state |
-| Judged | From step 3c. The session has no pull request and no item, nothing is left, and no other outcome holds. When it goes idle, a short headless review TJ runs and controls, against a selected plugin's "finished" convention or TJ's own default, says the work is done. No, unclear or a failed run records nothing. `tj status` shows "judged finished"; `tj recover <session id>` withdraws it ([L14](../session-lifecycle.md#4-decisions)). | A review TJ runs, consulted after the facts and the agent's `finish` tool, and before you |
+| Judged | From step 3c. The session's work is Unfinished, never Untracked or Unknown; it has no pull request and no item, nothing is left, and no other outcome holds. When it goes idle, a short confined review TJ runs, against a selected plugin's "finished" convention or TJ's own default, answers `done`, and nothing is left when TJ checks again in the transaction that records it. Not done, unclear, any other answer or a failed run records nothing. `tj status` shows "judged finished"; `tj recover <session id>` withdraws it ([L14](../session-lifecycle.md#4-decisions)). | A review TJ runs, consulted after the facts and the agent's `finish` tool, and before you |
 
 **Nothing left** holds when all of these do. TJ's `finish` tool checks the same ([L4](../session-lifecycle.md#4-decisions)).
 
@@ -108,7 +119,7 @@ TJ snapshots the changes in each checkout outside `.worktrees/`, by path and the
 | A commit is merged when any merged pull request of the repository carries it, not only one of the session's | A shared commit links no pull request, and a squash or rebase merge rewrites a commit, so only the head GitHub merged still holds it. Whose pull request merged it doesn't change whether it is left. TJ asks GitHub which pull requests carry each commit not yet known merged (`Commit.associatedPullRequests`), and checks the commit is in each one's fetched head. A commit GitHub has never seen can't be merged, so the question misses nothing. |
 | A worktree back on the default branch holds nothing | That is what [`dev:pull-requests`](../session-lifecycle.md#sources) tells agents to do after a merge |
 | A session with pull requests of its own isn't finished by its item | An item can span several pull requests, as #150 does. A build's pull request may close it while another session's work is still under way. Commits not yet merged are left, so they keep a session unfinished too. |
-| A worktree moved with `git worktree move` isn't followed. What it holds is an unknown fact, so every session that ran in it stays unfinished until `tj finish` declares it. | TJ reads each checkout at the path it recorded, and after a move nothing is there to read. Unknown is never finished, and you know whether the moved worktree still holds work. |
+| A worktree moved with `git worktree move` isn't followed. What it holds is an unknown fact, so every session that ran in it stays unfinished until `tj finish --abandon` declares it: `tj finish` alone can't show nothing is left there. | TJ reads each checkout at the path it recorded, and after a move nothing is there to read. Unknown is never finished, and you know whether the moved worktree still holds work. |
 
 ### 2.1 Which pull requests are the session's
 
@@ -136,7 +147,7 @@ Not used, because each is one signal that is wrong on its own:
 
 ### 2.2 Rules
 
-- **A merge counts only while the worktree still matches it.** If the worktree gains changes, commits or a new pull request before TJ starts removing it, and no other session has been in it since the finish, the session is unfinished again. Where another session has been in it, the change is that session's, so the first stays finished and the gates keep what is new. The other outcomes stay, because nothing in the worktree decides them, until the session runs again.
+- **A merge or a judgement counts only while the worktree still matches it.** If the worktree gains changes, commits or a new pull request before TJ starts removing it, and no other session has been in it since the finish, a session finished as Merged or Judged is unfinished again. Where another session has been in it, the change is that session's, so the first stays finished and the gates keep what is new. Declared and Item closed stay, because nothing in the worktree decides them, until the session runs again.
 - **A finished session that runs again is read again.** While a launch of a finished session runs, after `tj recover <session id>` for example, every look reads the checkouts it is in. A new own commit, a new pull request of its own, or changes in a worktree only it is in make its work unfinished again, whatever its outcome, so `tj recover` reopens it after a shutdown.
 - **TJ reads each checkout's branch, head and new `HEAD` log entries at every look**, for every checkout of the repository that a session neither finished nor unknown is in or was in, and every checkout a running launch of a finished session is in, and records what it finds. It reads on from the last entry it recorded, found by its time and commit, not by its place in the file. A log that shrank or lost its first entries has expired, not been recreated.
 - **A removal never relies on a link.** A wrong link can only end a session early, which `tj recover <session id>` undoes, in a recreated worktree if need be ([L6](../session-lifecycle.md#4-decisions)). A worktree goes only when Git and GitHub prove that everything in it is merged or in the default branch ([removing a worktree](removal.md)).
@@ -189,7 +200,7 @@ From [step 3b](../core.md#step-3b-ending-finished-sessions-and-tjs-worktree-tool
 
 `tj status` lists finished sessions with their outcome, the pull request or item, and the session's last message, read from its transcript through the history adapter. `tj recover <session id>` resumes any of them ([`tj recover`](recovery.md#1-tj-recover)).
 
-`tj finish <session>`, or `tj finish` in the session's own tab, ends a running session at the end of its current turn, with no quiet wait: you asked. With no session, `tj finish` finds the one it runs in from its parent processes, as [L15](../session-lifecycle.md#4-decisions) decides, and refuses outside a TJ session. Until step 3b it only records the outcome, and the worktree waits until you close the tab.
+`tj finish <session>`, or `tj finish` in the session's own tab, ends a running session at the end of its current turn, with no quiet wait: you asked. With no session, `tj finish` finds the one it runs in from its parent processes, as [L15](../session-lifecycle.md#4-decisions) decides, and refuses outside a TJ session. Either way it makes the `finish` tool's checks and lists what is left; `--abandon`, confirmed by typing the ID back on a terminal, finishes anyway. Until step 3b it only records the outcome, and the worktree waits until you close the tab.
 
 ---
 

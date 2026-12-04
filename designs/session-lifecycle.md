@@ -381,7 +381,7 @@ Open items whose sessions have all finished
 | # | Decision | Outcome | Status |
 | --- | --- | --- | --- |
 | L1 | How TJ learns a session's work is finished | **Recommended:** outcomes from TJ's commands, GitHub and the tracker. A pull request is the session's when TJ's tools recorded it, or when four independent sources agree. Nothing may be left, except when you declare it finished yourself. | Decided by Tommy, 3 Dec 2026 |
-| L2 | What a tab records, and what `tj recover` reopens | **Recommended:** the tab recorded apart from the work, closed only on positive evidence; `tj recover` reopens unfinished work, and `tj recover --open` tabs that stopped while open | Decided by Tommy, 3 Dec 2026 |
+| L2 | What a tab records, and what `tj recover` reopens | **Recommended:** the tab recorded apart from the work, closed only on positive evidence; `tj recover` reopens unfinished work, and `tj recover --open` tabs that stopped while open. The other forms of `tj recover` are [L13](#4-decisions)'s. | Decided by Tommy, 3 Dec 2026 |
 | L3 | Which worktrees TJ removes, and how | Only under `.worktrees/`, through ten gates, saving history-only commits first, never with `--force` except to finish its own journalled removal | Decided by this design |
 | L4 | A session that never opens a pull request | **Recommended:** TJ's `finish` tool, with checks | Decided by Tommy, 2 Dec 2026; its changed checks on 3 Dec 2026 |
 | L5 | How a finished session ends | **Recommended:** between turns, after a minute of quiet, never while its tab is in front, and a turn you type holds it | Decided by Tommy, 2 Dec 2026 |
@@ -392,6 +392,7 @@ Open items whose sessions have all finished
 | L10 | Sessions recorded before step 2i | Unknown: listed, never reopened by themselves, tracked once resumed; those running at the upgrade are untracked | Decided by this design |
 | L11 | Ignored files in a worktree | **Recommended:** caches and the project's `disposable` patterns go; anything else ignored keeps the worktree | Decided by Tommy, 2 Dec 2026 |
 | L12 | Recording a session's pull requests | **Recommended:** TJ's `pull_request` tool, from step 3b for Codex and step 7 for Claude, records each pull request for its session, and `gh pr create` is disallowed once it exists | Decided by Tommy, 3 Dec 2026 |
+| L13 | `tj recover`'s forms for one session, listing and search | `tj recover <session id>` reopens one session, tried as an ID first and then as a tab name; `--list` lists unfinished work; `--search TEXT` searches; `--resume` is gone | Decided by Tommy, 4 Dec 2026 |
 
 <details>
 <summary>L1. How does TJ learn a session's work is finished?</summary>
@@ -570,6 +571,27 @@ Opening a pull request is deterministic work, which the [vision](../VISION.md#3-
 | **The `pull_request` tool from step 3b for Codex and step 7 for Claude, as the `finish` tool, recording each pull request for its session, with `gh pr create` disallowed once it exists (recommended)** | Every pull request a TJ session opens is then the session's by TJ's own record, so finishing by a merge is deterministic. Corroboration stays for pull requests opened in the browser or through `gh api`, and for sessions from before the tool. |
 | The tool, with `gh pr create` still allowed | Agents used to `gh pr create` keep using it, and those pull requests rest on corroboration |
 | No tool | Every finish by a merge rests on corroboration, and the plan's pull-request tool still has no step |
+
+</details>
+
+<details>
+<summary>L13. <code>tj recover</code>'s forms for one session, listing and search</summary>
+
+**Decided by Tommy, 4 Dec 2026**, relayed by the coordinating session. The bulk forms stay as [L2](#4-decisions) decided. The rest:
+
+| Form | What it does |
+| --- | --- |
+| `tj recover <session id>` | Reopens that session, a Claude session or a Codex thread, finished or untracked too. A tab name may also match, once [#310](https://github.com/tjentic/tjentic/issues/310) makes a session's name its tab title, but the ID is tried first. When several sessions match a name, it lists them and opens none. A missing worktree is restored as `tj recover` restores one. |
+| `tj recover --list` | Lists this repository's unfinished work, each session with its ID, name, tab and work, and opens nothing. `--all`, `--limit` and `--json` shape the list. Outside a repository, the bulk forms point at it. |
+| `tj recover --search TEXT` | Searches the conversations' text, which `tj recover <text>` does today |
+| `--resume` | Gone, with no alias, by `personal:one-cutover`. Every `tj recover --resume <session>` becomes `tj recover <session id>`, including the command each reopened tab runs until the Rust drivers. |
+
+Whenever TJ shows how to reopen a session, it prints the session's ID. The forms are built in step 2k ([`tj recover`](#37-tj-recover)); until then, resuming one session is the Python `tj recover --resume`, which 2j's recreation already serves.
+
+| Option | What it means |
+| --- | --- |
+| **An ID, or a tab name, as the bare argument (chosen)** | The command you type most takes what TJ prints. A name is easier to remember than an ID once #310 names tabs. |
+| Keep `--resume <id>` and the bare argument as search | Today's interface. Resuming, the common case, needs a flag, and a search is rarely what a bare word means. |
 
 </details>
 

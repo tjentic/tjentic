@@ -13,13 +13,13 @@ use clap::{Args, Parser, Subcommand};
 use comfy_table::{Table, presets};
 use easy_ext::ext;
 use std::{
-    collections::{HashMap, hash_map::Entry},
+    collections::{HashMap, HashSet, hash_map::Entry},
     fs::{File, OpenOptions, TryLockError},
     hash::{DefaultHasher, Hash, Hasher},
     io,
     path::{Path, PathBuf},
     process::ExitCode,
-    sync::mpsc,
+    sync::{Mutex, mpsc},
     thread,
     time::Duration,
 };
@@ -304,6 +304,7 @@ impl Service {
             Ok(Signal::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
         }
         let mut db = Store::open(&self.state)?;
+        let held = &Mutex::new(HashSet::new());
         thread::scope(|scope| {
             let mut sending: HashMap<Owner, thread::ScopedJoinHandle<'_, ()>> = HashMap::new();
             let mut interval = FIRST_INTERVAL;
@@ -319,7 +320,7 @@ impl Service {
                                 let owner = slot.key().clone();
                                 let worker =
                                     thread::Builder::new().spawn_scoped(scope, move || {
-                                        if let Err(error) = self.deliver_to(&owner) {
+                                        if let Err(error) = self.deliver_to(&owner, held) {
                                             eprintln!("{error:#}");
                                         }
                                     })?;
@@ -360,7 +361,9 @@ impl Service {
         })
     }
 
-    fn deliver_to(&self, owner: &Owner) -> Result<()> {
+    /// Deliver `owner`'s review notices, unless another runtime is still sending to that session;
+    /// `held` names the sessions already logged as held back, so each hold is logged once.
+    fn deliver_to(&self, owner: &Owner, held: &Mutex<HashSet<Owner>>) -> Result<()> {
         // One delivery to a session at a time, across runtimes: a leaving runtime's poller may
         // still be sending to it, and its next notice mustn't overtake that one. The lock is the
         // system's, so a crash releases it; a delivery held back waits for a later round.
@@ -371,13 +374,19 @@ impl Service {
             owner.thread()
         ))?;
         match sending.try_lock() {
-            Ok(()) => {}
+            Ok(()) => {
+                if let Ok(mut held) = held.lock() {
+                    held.remove(owner);
+                }
+            }
             Err(TryLockError::WouldBlock) => {
-                eprintln!(
-                    "holding back review notices for {} session {}: another runtime is still sending to it",
-                    owner.host().as_str(),
-                    owner.thread()
-                );
+                if held.lock().is_ok_and(|mut held| held.insert(owner.clone())) {
+                    eprintln!(
+                        "holding back review notices for {} session {}: another runtime is still sending to it",
+                        owner.host().as_str(),
+                        owner.thread()
+                    );
+                }
                 return Ok(());
             }
             Err(TryLockError::Error(error)) => return Err(error.into()),

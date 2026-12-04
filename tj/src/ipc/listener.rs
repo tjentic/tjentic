@@ -82,6 +82,35 @@ impl Listener {
             Err(TryLockError::WouldBlock) => return Err(ListenError::Locked),
             Err(TryLockError::Error(error)) => return Err(ListenError::Lock(error)),
         }
+        let socket = Self::listen(endpoint)?;
+        Self::record(&lock, endpoint)?;
+        Ok(Self {
+            socket,
+            #[cfg(unix)]
+            path: endpoint.socket().clone(),
+            lock,
+            #[cfg(unix)]
+            lock_path: endpoint.lock().to_path_buf(),
+        })
+    }
+
+    /// Bind again, at `endpoint`'s socket, once this listener's socket file has gone, as when a
+    /// login session's end removes the runtime's folder. It still holds the lock, so no other
+    /// runtime can have bound there. Call it inside a tokio runtime.
+    pub fn rebind(&mut self, endpoint: &Endpoint) -> Result<(), ListenError> {
+        let socket = Self::listen(endpoint)?;
+        // The old socket's file is gone; whatever has its path now isn't this listener's.
+        self.forsake();
+        self.socket = socket;
+        #[cfg(unix)]
+        {
+            self.path = endpoint.socket().clone();
+        }
+        Self::record(&self.lock, endpoint)
+    }
+
+    /// Bind `endpoint`'s socket, replacing a file a crashed runtime left.
+    fn listen(endpoint: &Endpoint) -> Result<Socket, ListenError> {
         let name = endpoint
             .socket()
             .as_path()
@@ -103,22 +132,18 @@ impl Listener {
                 SecurityDescriptor::deserialize(&text).map_err(ListenError::Bind)?,
             )
         };
-        let socket = options.create_tokio().map_err(ListenError::Bind)?;
-        // A session whose environment names another runtime folder finds the socket here.
+        options.create_tokio().map_err(ListenError::Bind)
+    }
+
+    /// Write the socket's path into the held lock file, where a session whose environment names
+    /// another runtime folder finds it.
+    fn record(lock: &File, endpoint: &Endpoint) -> Result<(), ListenError> {
         if let Some(path) = endpoint.socket().as_path().to_str() {
             lock.set_len(0).map_err(ListenError::Lock)?;
-            (&lock)
-                .write_all(path.as_bytes())
-                .map_err(ListenError::Lock)?;
+            let mut lock = lock;
+            lock.write_all(path.as_bytes()).map_err(ListenError::Lock)?;
         }
-        Ok(Self {
-            socket,
-            #[cfg(unix)]
-            path: endpoint.socket().clone(),
-            lock,
-            #[cfg(unix)]
-            lock_path: endpoint.lock().to_path_buf(),
-        })
+        Ok(())
     }
 
     /// Why sessions can no longer reach this listener for its state folder, if they can't. On

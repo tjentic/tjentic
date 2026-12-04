@@ -14,7 +14,18 @@ struct Reaper<'a>(&'a Path);
 
 impl Drop for Reaper<'_> {
     fn drop(&mut self) {
+        #[cfg(unix)]
         let _ = Command::new("pkill").arg("-f").arg(self.0).status();
+        // Windows has no `pkill`; this PowerShell leaves itself out, since its own command line
+        // names the folder too.
+        #[cfg(windows)]
+        let _ = Command::new("powershell")
+            .args(["-NoProfile", "-Command"])
+            .arg(format!(
+                "Get-CimInstance Win32_Process | Where-Object {{ $_.ProcessId -ne $PID -and $_.CommandLine -like '*{}*' }} | Invoke-CimMethod -MethodName Terminate | Out-Null",
+                self.0.display()
+            ))
+            .status();
     }
 }
 
@@ -95,7 +106,7 @@ mod unix {
     use super::*;
     use crate::THREAD;
 
-    /// A state folder and connectors to its runtime.
+    /// A state folder, a runtime folder of its own, and connectors to its runtime.
     struct Rig {
         root: TempDir,
         endpoint: Endpoint,
@@ -105,16 +116,35 @@ mod unix {
         fn new() -> Self {
             let root = TempDir::new().unwrap();
             fs::create_dir(root.path().join("state")).unwrap();
+            fs::create_dir(root.path().join("run")).unwrap();
             let user = fs::metadata(root.path()).unwrap().uid();
             let state = fs::canonicalize(root.path().join("state")).unwrap();
-            // Where the runtimes this test starts will look, since they inherit its environment;
-            // the state folder's key keeps them apart from any other runtime there.
-            let runtime = std::env::var_os("XDG_RUNTIME_DIR")
-                .filter(|folder| !folder.is_empty())
-                .map(PathBuf::from);
-            let endpoint =
-                Endpoint::locate(runtime.as_deref(), &std::env::temp_dir(), user, &state).unwrap();
+            let endpoint = Endpoint::locate(
+                Some(&root.path().join("run")),
+                &std::env::temp_dir(),
+                user,
+                &state,
+            )
+            .unwrap();
             Self { root, endpoint }
+        }
+
+        /// A script that runs `program` with this rig's runtime folder, since the connector
+        /// passes its own environment on. `exec` keeps the process and its program.
+        fn wrapped(&self, program: &Path) -> PathBuf {
+            let name = Uuid::new_v5(&Uuid::NAMESPACE_URL, program.as_os_str().as_encoded_bytes());
+            let script = self.root.path().join(format!("start-{}", name.simple()));
+            fs::write(
+                &script,
+                format!(
+                    "#!/bin/sh\nXDG_RUNTIME_DIR='{}' exec '{}' \"$@\"\n",
+                    self.root.path().join("run").display(),
+                    program.display()
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+            script
         }
 
         fn state(&self) -> PathBuf {
@@ -131,7 +161,12 @@ mod unix {
                 "--grace".into(),
                 grace.to_string().into(),
             ];
-            Connector::new(self.endpoint.clone(), program.to_owned(), arguments, state)
+            Connector::new(
+                self.endpoint.clone(),
+                self.wrapped(program),
+                arguments,
+                state,
+            )
         }
 
         fn connector(&self) -> Connector {
@@ -156,8 +191,6 @@ mod unix {
         fn drop(&mut self) {
             // The runtimes are detached, so end each one this test started.
             drop(Reaper(self.root.path()));
-            // A runtime killed outright leaves its socket file in the shared runtime folder.
-            let _ = fs::remove_file(self.endpoint.socket().as_path());
         }
     }
 
@@ -415,18 +448,24 @@ mod unix {
     }
 
     #[test]
-    fn a_runtime_whose_socket_file_is_removed_leaves_and_the_next_session_starts_another() {
+    fn a_runtime_whose_folder_is_removed_listens_again_and_keeps_its_sessions() {
         let rig = Rig::new();
         let tokio = tokio();
         let connector = rig.connector();
         let first = tokio.block_on(connector.connect(None)).unwrap().process();
+        let socket = rig.endpoint.socket().as_path().to_path_buf();
 
-        fs::remove_file(rig.endpoint.socket().as_path()).unwrap();
+        // As a login session's end removes the runtime folder.
+        fs::remove_dir_all(socket.parent().unwrap()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !socket.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(50));
+        }
 
-        assert!(gone_within(first, Duration::from_secs(5)));
+        assert!(socket.exists(), "the runtime never listened again");
         let next = tokio.block_on(connector.connect(None)).unwrap();
-        assert_ne!(next.process(), first);
-        kill(next.process());
+        assert_eq!(next.process(), first);
+        kill(first);
     }
 
     #[test]

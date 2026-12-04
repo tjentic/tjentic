@@ -1,7 +1,15 @@
 //! The hidden `runtime` command: the one background process every session of a state folder
 //! connects to, and the `ensure` that connects to it, starting it when none answers.
 
-use std::{cell::Cell, ffi::OsString, path::PathBuf, rc::Rc, sync::mpsc, thread, time::Duration};
+use std::{
+    cell::Cell,
+    ffi::OsString,
+    path::PathBuf,
+    rc::Rc,
+    sync::{Arc, mpsc},
+    thread,
+    time::Duration,
+};
 
 use anyhow::{Context, Result, anyhow};
 use file_id::FileId;
@@ -114,37 +122,23 @@ impl Service {
 
         let (signals, inbox) = mpsc::channel();
         let (ended, mut poller_ended) = oneshot::channel();
-        let poller = thread::Builder::new()
-            .name("poller".to_owned())
-            .spawn(move || {
-                let polled = self.poll(&inbox);
+        let service = Arc::new(self);
+        let poller = thread::Builder::new().name("poller".to_owned()).spawn({
+            let service = Arc::clone(&service);
+            move || {
+                let polled = service.poll(&inbox);
                 let _ = ended.send(());
                 polled
-            })?;
+            }
+        })?;
 
         let (retire, mut retired) = watch::channel(false);
         let retire = Rc::new(retire);
         let presence = Rc::new(Presence::new());
-        // Accepting runs in a task of its own that hands each session over a channel, so the loop's
-        // `select!` never drops an accept half done.
-        let listener = Rc::new(listener);
         let (arrivals, mut arrived) = tokio::sync::mpsc::unbounded_channel();
-        let accepting = tokio::task::spawn_local({
-            let listener = Rc::clone(&listener);
-            async move {
-                loop {
-                    let accepted = listener.accept().await;
-                    // A failing accept, such as one out of file handles, would otherwise spin.
-                    let failed = accepted.is_err();
-                    if arrivals.send(accepted).is_err() {
-                        return;
-                    }
-                    if failed {
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                    }
-                }
-            }
-        });
+        let mut listener = Rc::new(listener);
+        let mut accepting = accept(&listener, arrivals.clone());
+        let mut endpoint = endpoint;
         let mut sessions = JoinSet::new();
         let mut tick = interval(Duration::from_secs(1));
         let mut forsaken = false;
@@ -168,20 +162,59 @@ impl Service {
                 _ = &mut poller_ended => break,
                 _ = tick.tick() => {
                     while sessions.try_join_next().is_some() {}
-                    if let Some(lost) = listener.lost() {
-                        match lost {
-                            Lost::Socket => eprintln!(
-                                "{} is gone; leaving it to the next runtime",
-                                endpoint.socket().as_path().display()
-                            ),
-                            Lost::State => eprintln!(
+                    match listener.lost() {
+                        None => {}
+                        // Its waits are still this runtime's to poll, so it listens again.
+                        Some(Lost::Socket) => {
+                            accepting.abort();
+                            let _ = (&mut accepting).await;
+                            // Only the accepting task, now ended, shared it.
+                            let mut alone = match Rc::try_unwrap(listener) {
+                                Ok(alone) => alone,
+                                Err(shared) => {
+                                    listener = shared;
+                                    accepting = accept(&listener, arrivals.clone());
+                                    forsaken = true;
+                                    break;
+                                }
+                            };
+                            let rebound = service.endpoint().and_then(|found| {
+                                alone.rebind(&found)?;
+                                Ok(found)
+                            });
+                            listener = Rc::new(alone);
+                            match rebound {
+                                Ok(found) => {
+                                    eprintln!(
+                                        "{} was gone; listening again on {}",
+                                        endpoint.socket().as_path().display(),
+                                        found.socket().as_path().display()
+                                    );
+                                    endpoint = found;
+                                    accepting = accept(&listener, arrivals.clone());
+                                }
+                                Err(error) => {
+                                    eprintln!(
+                                        "{} is gone and can't be bound again, so leaving: {error:#}",
+                                        endpoint.socket().as_path().display()
+                                    );
+                                    accepting = accept(&listener, arrivals.clone());
+                                    forsaken = true;
+                                    break;
+                                }
+                            }
+                        }
+                        // Its database went with the folder, so the waits it polled are gone; a
+                        // session registering one in the new folder starts that folder's runtime,
+                        // which binds this path, so the file is left to it.
+                        Some(Lost::State) => {
+                            eprintln!(
                                 "the state folder {} was replaced; leaving it to the next runtime",
                                 state.display()
-                            ),
+                            );
+                            forsaken = true;
+                            break;
                         }
-                        // Either way the next runtime binds this path, so the file is left to it.
-                        forsaken = true;
-                        break;
                     }
                     if presence.idle_for().is_some_and(|idle| idle >= grace) {
                         let none_waiting =
@@ -234,6 +267,28 @@ impl Service {
         eprintln!("runtime {} exited", std::process::id());
         Ok(())
     }
+}
+
+/// Accept sessions in a task of their own, handing each over `arrivals`, so the runtime's
+/// `select!` never drops an accept half done.
+fn accept(
+    listener: &Rc<Listener>,
+    arrivals: tokio::sync::mpsc::UnboundedSender<std::io::Result<Peer>>,
+) -> tokio::task::JoinHandle<()> {
+    let listener = Rc::clone(listener);
+    tokio::task::spawn_local(async move {
+        loop {
+            let accepted = listener.accept().await;
+            // A failing accept, such as one out of file handles, would otherwise spin.
+            let failed = accepted.is_err();
+            if arrivals.send(accepted).is_err() {
+                return;
+            }
+            if failed {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    })
 }
 
 /// Whether `tj` was upgraded under this runtime: the file it started from has been replaced.

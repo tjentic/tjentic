@@ -1956,6 +1956,22 @@ fn a_comment_github_refuses_keeps_its_findings_on_the_terminal() {
     assert!(said.contains("x is wrong."), "{said}");
 }
 
+/// A reply TJ can't read came after GitHub posted the comment, so TJ doesn't say it never did.
+#[test]
+fn a_comment_github_may_have_posted_is_not_called_unposted() {
+    let forge = Forge::new();
+    forge.answer("findings.json", &findings(&[DEFECT]));
+    fs::write(forge.path().join("gh/garble-comments"), "").unwrap();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2);
+    let said = stderr(&output);
+    assert!(said.contains("may not have posted its comment"), "{said}");
+    assert!(!said.contains("could not post its comment"), "{said}");
+    assert_eq!(forge.comments().len(), 1);
+}
+
 #[test]
 fn a_closed_or_merged_pull_request_is_refused_before_any_status() {
     for state in ["closed", "merged"] {
@@ -2012,6 +2028,26 @@ fn a_push_during_the_review_is_said_in_the_output_and_the_comment() {
         "{comment}"
     );
     assert_eq!(forge.statuses().last().unwrap()["commit"], forge.head);
+}
+
+#[test]
+fn a_push_during_a_review_that_ends_in_error_is_said_in_its_comment() {
+    let forge = Forge::new();
+    let pushed = "c".repeat(40);
+    fs::write(forge.path().join("gh/pushed"), &pushed).unwrap();
+    forge.answer(
+        "findings.json",
+        r#"{"findings":[],"dismissed":[],"gaps":[],"unread":["a.txt"]}"#,
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    let [comment] = forge.comments().try_into().unwrap();
+    assert!(
+        comment.contains(&format!("moved on to `{pushed}` during the review")),
+        "{comment}"
+    );
 }
 
 // Windows has no variable for the cache folder, so only Unix's is the test's own.

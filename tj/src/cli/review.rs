@@ -96,7 +96,7 @@ impl Review {
         ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))
             .context("cannot handle Ctrl-C")?;
         let directory = std::env::current_dir().context("cannot read the current directory")?;
-        let clone = Worktree::discover(&directory)
+        let clone = Worktree::discover_until(&directory, Arc::clone(&interrupted))
             .with_context(|| format!("{} is not in a Git clone", directory.display()))?;
         let named = Named::parse(&self.pull_request)?;
         let pull = Pull::read(&named, clone.root(), &interrupted)?;
@@ -193,14 +193,19 @@ impl Review {
                 places.join(", ").for_terminal()
             );
         }
-        // The comment didn't reach GitHub, so the terminal is the only place left for its
-        // findings.
+        // GitHub didn't confirm the comment, so the terminal may be the only place left for
+        // its findings.
         if let Err(ReviewError::Finish { source, .. }) = &concluded
             && let Some(report) = source.report()
         {
+            let what = if source.maybe_posted() {
+                "may not have posted its comment; GitHub didn't confirm it. It said"
+            } else {
+                "could not post its comment, which said"
+            };
             let _ = writeln!(
                 std::io::stderr().lock(),
-                "tj review could not post its comment, which said:\n\n{}\n",
+                "tj review {what}:\n\n{}\n",
                 report.for_terminal()
             );
         }
@@ -365,13 +370,19 @@ impl Review {
 /// while it removes ended reviews' folders and makes its own.
 const LOCK: &str = "lock";
 
-/// This review's folder, for its checkout, files and TJ state, removed when dropped. It is in
-/// the user's cache, since a checkout can be large. It holds a locked file while the review
-/// runs, so a later review can tell a folder that a killed review left behind.
+/// This review's folder, for its checkout, files and TJ state, removed when dropped, its lock
+/// file last. It is in the user's cache, since a checkout can be large. It holds a locked file
+/// while the review runs, so a later review can tell a folder that a killed review left behind.
 struct Scratch {
-    /// Closed before the folder is removed, which Windows needs.
-    _lock: fs::File,
-    folder: tempfile::TempDir,
+    /// Taken and closed before its file is removed, which Windows needs.
+    lock: Option<fs::File>,
+    folder: PathBuf,
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        Self::remove(&self.folder, self.lock.take());
+    }
 }
 
 impl Scratch {
@@ -416,9 +427,10 @@ impl Scratch {
             .context("cannot lock the review's folder")?;
         fs::create_dir(folder.path().join("state"))
             .context("cannot make the review's state folder")?;
+        // From here the folder goes as [`Self::remove`] removes it, not all at once.
         Ok(Self {
-            _lock: lock,
-            folder,
+            lock: Some(lock),
+            folder: folder.keep(),
         })
     }
 
@@ -443,20 +455,34 @@ impl Scratch {
                 continue;
             }
             drop(held);
-            let Ok(contents) = fs::read_dir(&folder) else {
-                continue;
-            };
-            for entry in contents.flatten().map(|entry| entry.path()) {
-                if entry != lock {
-                    let _ = fs::remove_dir_all(&entry).or_else(|_| fs::remove_file(&entry));
-                }
+            Self::remove(&folder, None);
+        }
+    }
+
+    /// Remove `folder`'s contents, then its lock file and the folder, so a folder only partly
+    /// removed keeps its lock file and is still taken for an ended review's. `held`, the lock
+    /// on that file, is closed before the file is removed.
+    fn remove(folder: &Path, held: Option<fs::File>) {
+        let lock = folder.join(LOCK);
+        let Ok(contents) = fs::read_dir(folder) else {
+            return;
+        };
+        let mut removed = true;
+        for entry in contents.flatten().map(|entry| entry.path()) {
+            if entry != lock {
+                removed &= fs::remove_dir_all(&entry)
+                    .or_else(|_| fs::remove_file(&entry))
+                    .is_ok();
             }
-            let _ = fs::remove_file(&lock).and_then(|()| fs::remove_dir(&folder));
+        }
+        drop(held);
+        if removed {
+            let _ = fs::remove_file(&lock).and_then(|()| fs::remove_dir(folder));
         }
     }
 
     fn path(&self) -> &Path {
-        self.folder.path()
+        &self.folder
     }
 }
 

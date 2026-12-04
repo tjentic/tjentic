@@ -241,6 +241,18 @@ pub(super) enum RequestError {
     Malformed(Malformed),
 }
 
+impl RequestError {
+    /// Whether GitHub may have acted on the request: one it refused for the request's own
+    /// fault did nothing, and a reply in the wrong form came after it acted.
+    pub(super) fn sent(&self) -> bool {
+        match self {
+            Self::Exchange(failure) => failure.sent(),
+            Self::Rejected(rejection) => rejection.status.is_server_error(),
+            Self::Malformed(_) => true,
+        }
+    }
+}
+
 /// A reply was not in the documented form.
 #[derive(Debug, Error)]
 #[error("the reply was not in the expected form")]

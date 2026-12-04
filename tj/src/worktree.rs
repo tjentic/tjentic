@@ -4,7 +4,7 @@ use crate::{
         forge::{Oid, OidError, PullRef},
         review::{
             Candidate, Change, Held, Rendering,
-            ports::{Checkout, CheckoutError, RENDERING_LIMIT, RENDERINGS},
+            ports::{After, Checkout, CheckoutError, RENDERING_LIMIT, RENDERINGS},
         },
     },
 };
@@ -311,10 +311,7 @@ impl Worktree {
 
     /// As [`Self::discover`], with each query, these and later ones, in Git's own process
     /// group, under [`LOCAL_TIMEOUT`], stopped once `stop` is set.
-    pub(crate) fn discover_until(
-        directory: &Path,
-        stop: Arc<AtomicBool>,
-    ) -> Result<Self, DiscoverError> {
+    pub fn discover_until(directory: &Path, stop: Arc<AtomicBool>) -> Result<Self, DiscoverError> {
         Self::find(directory, Some(stop))
     }
 
@@ -715,8 +712,8 @@ impl Detached {
     /// relative to the checkout's root, for passes that have no shell.
     ///
     /// Every Git command it runs, here and later, stops when `interrupted` is set, except the
-    /// check after a pass that the checkout is unchanged: a stop after the last pass only stops
-    /// the filing, and its findings still need that check.
+    /// check after the last pass that the checkout is unchanged: a stop then only stops the
+    /// filing, and its findings still need that check.
     pub fn fetch(
         url: &str,
         pull: &PullRef,
@@ -1118,15 +1115,19 @@ impl Detached {
 }
 
 impl Checkout for Detached {
-    fn require_unchanged(&self) -> Result<(), CheckoutError> {
+    fn require_unchanged(&self, after: After) -> Result<(), CheckoutError> {
         let unread = |source: GitError| CheckoutError::Unreadable(source.into());
-        // Not stopped: a stop after the last pass only stops the filing, so its findings
-        // still need this check.
+        // Git runs in its own process group, where the terminal's Ctrl-C doesn't reach it, so
+        // only the flag can stop it.
         let never = AtomicBool::new(false);
-        let head = Self::run(self.root(), &["rev-parse", "HEAD"], &never)
+        let stop = match after {
+            After::First => &*self.interrupted,
+            After::Last => &never,
+        };
+        let head = Self::run(self.root(), &["rev-parse", "HEAD"], stop)
             .and_then(Answer::line)
             .map_err(unread)?;
-        let status = self.status(&never).map_err(unread)?;
+        let status = self.status(stop).map_err(unread)?;
         if !head.eq_ignore_ascii_case(self.head.as_str()) || status != self.baseline {
             return Err(CheckoutError::Changed);
         }

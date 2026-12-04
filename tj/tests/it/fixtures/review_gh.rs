@@ -6,7 +6,8 @@
 //! reference's API path must spell it; `no-base-branch`, which makes that reference missing;
 //! `state`, `closed` or `merged` for a pull request that isn't open; `pushed`, a head the pull
 //! request moves on to after its first read; and `refuse-comments`, which makes GitHub refuse
-//! each comment, `refuse-issues`, which makes it refuse each new issue, and `no-issues`, which
+//! each comment, `garble-comments`, which makes it post each comment but reply in a form TJ
+//! can't read, `refuse-issues`, which makes it refuse each new issue, and `no-issues`, which
 //! turns the repository's Issues off. Each comment, status and new issue is appended to `log` there
 //! as one JSON line, and each new issue to `open-issues`, which lists the open issues.
 
@@ -144,6 +145,9 @@ fn main() {
             folder,
             &format!("{{\"path\":{},\"comment\":{}}}", quote(path), quote(&body)),
         );
+        if folder.join("garble-comments").exists() {
+            reply("201 Created", "not JSON");
+        }
         reply(
             "201 Created",
             &format!("{{\"html_url\":{}}}", quote(&format!("{url}#comment-{count}"))),

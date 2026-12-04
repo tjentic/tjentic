@@ -155,10 +155,21 @@ pub trait Passes {
     ) -> Result<Findings, PassError>;
 }
 
+/// The pass after which the checkout is checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum After {
+    /// The built-in reviewer's: a stop may end the check, since the review ends anyway.
+    First,
+    /// The second pass: a stop then only stops the filing, so the findings still need the
+    /// whole check.
+    Last,
+}
+
 /// The checkout the passes run in.
 pub trait Checkout {
-    /// Fail unless the checkout is still at the head, with nothing changed or added.
-    fn require_unchanged(&self) -> Result<(), CheckoutError>;
+    /// Fail unless the checkout is still at the head, with nothing changed or added, when
+    /// checked `after` a pass.
+    fn require_unchanged(&self, after: After) -> Result<(), CheckoutError>;
 }
 
 /// GitHub could not do what the review asked.
@@ -168,8 +179,10 @@ pub struct ForgeError {
     action: &'static str,
     #[source]
     source: Cause,
-    /// The report as it would have been posted, when GitHub never got it.
+    /// The report as it would have been posted, when GitHub didn't confirm posting it.
     unposted: Option<String>,
+    /// Whether GitHub may have posted that report all the same, as after a timeout.
+    maybe_posted: bool,
 }
 
 impl ForgeError {
@@ -179,6 +192,7 @@ impl ForgeError {
             action,
             source,
             unposted: None,
+            maybe_posted: false,
         }
     }
 
@@ -189,9 +203,23 @@ impl ForgeError {
         self
     }
 
-    /// The report GitHub never got, as it would have been posted.
+    /// The error, keeping `report`, which GitHub may have posted without saying so, for the
+    /// terminal.
+    #[must_use]
+    pub(crate) fn unconfirmed(mut self, report: String) -> Self {
+        self.unposted = Some(report);
+        self.maybe_posted = true;
+        self
+    }
+
+    /// The report GitHub didn't confirm posting, as it would have been posted.
     pub fn report(&self) -> Option<&str> {
         self.unposted.as_deref()
+    }
+
+    /// Whether GitHub may have posted [`Self::report`] all the same.
+    pub fn maybe_posted(&self) -> bool {
+        self.maybe_posted
     }
 }
 

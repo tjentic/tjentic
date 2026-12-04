@@ -75,8 +75,16 @@ class LaneDecision:
 
 def _presets(path: Path, provider: Host) -> dict[str, ModelSettings]:
     defaults = _CLAUDE_LANES if provider is Host.CLAUDE else _CODEX_LANES
-    if path.is_symlink() and not path.exists():
-        raise TjenticError(f"{path} is a broken link: fix or remove it.")
+    broken = next(
+        (
+            part
+            for part in (path, *path.parents)
+            if part.is_symlink() and not part.exists()
+        ),
+        None,
+    )
+    if broken is not None:
+        raise TjenticError(f"{broken} is a broken link: fix or remove it.")
     try:
         with path.open("rb") as stream:
             doc = tomllib.load(stream)

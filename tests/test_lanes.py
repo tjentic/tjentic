@@ -149,6 +149,17 @@ def test_select_refuses_a_broken_link(db: sqlite3.Connection, tmp_path: Path) ->
         select(db, "key", CHOICE, tmp_path, "Task", path, host=Host.CODEX)
 
 
+def test_select_refuses_a_broken_folder_link(
+    db: sqlite3.Connection, tmp_path: Path
+) -> None:
+    folder = tmp_path / "tjentic"
+    folder.symlink_to(tmp_path / "moved")
+    with pytest.raises(TjenticError, match="broken link"):
+        select(
+            db, "key", CHOICE, tmp_path, "Task", folder / "lanes.toml", host=Host.CODEX
+        )
+
+
 def test_select_records_nothing_until_the_launch_does(
     db: sqlite3.Connection, config: Path, tmp_path: Path
 ) -> None:

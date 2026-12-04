@@ -34,7 +34,11 @@ def _display(value: str) -> str:
 def _product_file(parent: Path, name: str) -> Path:
     current = parent / "tjentic" / name
     previous = parent / "tjterm" / name
-    if not current.exists() and previous.is_file():
+    if (
+        not current.exists()
+        and not current.is_symlink()
+        and (previous.is_file() or previous.is_symlink())
+    ):
         return previous
     return current
 

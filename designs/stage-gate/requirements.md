@@ -12,7 +12,7 @@
 
 - **Today the rule is advice.** Nothing stops an agent building, delegating or shipping before you accept a design.
 - **TJ records each piece of work's level and stage.** Until you accept what the level needs, TJ refuses code, build delegations, pull requests and merges. A design changed while building waits for you at merge.
-- **Only you accept,** through a channel no agent's tools reach. A pull request also needs a review that TJ ran on its exact head, with no serious finding.
+- **Only you accept,** through a channel no agent's tools reach. A pull request also needs a review that TJ ran on its exact head: ready with no serious finding, and merged once nothing is left to fix in it.
 
 ---
 
@@ -34,14 +34,14 @@ Each row is a TJ gap under the [principles](../../VISION.md#3-principles). The g
 | # | Outcome you can observe |
 | --- | --- |
 | G1 | **Procedure.** Every TJ session has its design procedure in front of the model at the marketplace's pin, from the first message and after each compaction or reload. The repository's committed settings name the procedure. Where those can't be committed, the clone's personal layer names it, and the user layer never does. With none named, TJ uses `design`. TJ reports a named procedure it can't load at launch and never silently replaces it. |
-| G2 | **Level and stage.** Each piece of work has a level and a stage, as the [vision](../../VISION.md#5-how-work-happens) sets them, under any procedure. The procedure decides what each document says; the settings decide where it lives. TJ records the level and stage for each tracker item, or for each branch that has none. It shows them in `tj status`, at the start of each session, and in every handoff and delegation brief. The agent proposes a level with its factors, never below a floor. You confirm it, and only you lower it. |
+| G2 | **Level and stage.** Each piece of work has a level and a stage, as the [vision](../../VISION.md#5-how-work-happens) sets them, under any procedure. The procedure decides what each document says; the settings decide where it lives. TJ records the level and stage for each tracker item, or, where the repository doesn't require items, for each branch. It shows them in `tj status`, at the start of each session, and in every handoff and delegation brief. The agent proposes a level with its factors, never below a floor. You confirm it, with one keypress for level none, and only you lower it. |
 | G3 | **Edits.** Until you accept what the level needs before code, an agent can't change tracked files, or add files the repository's committed ignore rules don't ignore, in any repository, through an edit tool or a shell. The change's own documents are the exception: in the designs folder by default, or wherever the settings put them, such as a Confluence space. Ignored build output, scratch folders and spikes stay allowed. So does bringing in other people's commits, a guardrail because TJ can't tell them from an agent's own. A stage change applies before the next edit. |
 | G4 | **Delegation.** Until then, TJ refuses a delegation to build. Every subagent, client or process an agent starts runs under its parent's gate, or TJ refuses it. |
-| G5 | **Shipping.** Code reaches a pull request only from work whose level's needs are accepted. It reaches a default branch only through a merged pull request. TJ refuses a pull request from a spike or one linked to no work. A pull request becomes ready, or merges, only after a review TJ ran of its whole base-to-head diff at that exact head leaves no serious finding, as the [review gate](../review-gate/requirements.md) rates findings (Tommy, 3 Dec 2026). Opening one that isn't a draft counts as marking it ready. A new head, or a different base branch, needs a new review. Only the marketplace updater's pin-only pull requests are exempt; heads you approve with `tj approve` are not. |
+| G5 | **Shipping.** Code reaches a pull request only from work whose level's needs are accepted. It reaches a default branch only through a merged pull request. TJ refuses a pull request from a spike or one linked to no work. A pull request becomes ready only when a review TJ ran of its whole base-to-head diff at that exact head leaves no serious finding, as the [review gate](../review-gate/requirements.md) rates findings. It merges only when that review also lists nothing to fix in the pull request ([plan](https://github.com/tjentic/tjentic/blob/cdead40e8586a2e7f2118e63d3c52f1a8a231b04/plans/migration/PLAN.md#core-rebuild), Tommy, 3 Dec 2026). Opening one that isn't a draft counts as marking it ready. A new head, or a different base branch, needs a new review. Only the marketplace updater's pin-only pull requests are exempt; heads you approve with `tj approve` are not. |
 | G6 | **Acceptance.** Only you confirm a level, accept a document, approve with `tj approve` or override the gate for one piece of work. You do it through a channel no agent's tools reach. TJ shows what you are accepting and records its exact version, whether or not it is in the repository, and each override's reason. |
-| G7 | **Design review.** Before you accept a design, TJ shows whether a separate agent reviewed that exact version against every selected convention, started by TJ on the lane it requires. |
+| G7 | **Design review.** Before you accept a design, or changes to one, TJ shows whether a separate agent reviewed that exact version against every selected convention, started by TJ on the lane it requires. |
 | G8 | **Records.** Agents can't change TJ's records of levels, stages and acceptances, the gate's settings, or what you type into TJ's prompt. They can't read or use the key of TJ's own GitHub App. Where TJ can't stop such a change, it detects it and voids what it touches. |
-| G9 | **Changes.** Changed accepted requirements return to Proposed, and TJ refuses build edits until you accept them again. Raising the level returns the work to the first stage it needs that isn't accepted. A design changed while building doesn't stop the build: TJ finds each change itself, listed or not, and the pull request can't merge until you accept them ([vision](../../VISION.md#5-how-work-happens), Tommy, 3 Dec 2026). A status row that mirrors TJ's record, and a link or typo fix to a built design, need no acceptance, and TJ shows you each one. |
+| G9 | **Changes.** TJ finds each change to an accepted document itself, listed or not. Until you accept it, no pull request that carries it becomes ready or merges, nor, for a change outside the repository, any of the work's. A design change doesn't stop the build ([vision](../../VISION.md#5-how-work-happens), Tommy, 3 Dec 2026). A requirements change, or a raised level, refuses build edits and holds every pull request of the work until you accept again, as [`design:levels`](https://github.com/tjentic/design-standards/blob/2d63dfc91f1af3897eff15e74d31874cf56042b3/plugins/design/skills/conventions/levels/SKILL.md) says, under any procedure. On a page accepted as both, the agent says which half changed, and an unlabelled change counts as requirements. TJ shows each change beside the level and its factors, a guardrail against a design rewritten past its level. A status row that mirrors TJ's record, and a link or typo fix to a built design, need no acceptance, and TJ shows them. |
 
 ---
 
@@ -57,20 +57,19 @@ Each row is a TJ gap under the [principles](../../VISION.md#3-principles). The g
 - **Changing design-standards** (Tommy, 2 Dec 2026).
 
 **Constraints:**
-- **Standards are optional** (Tommy, 2 Dec 2026, [PR #188](https://github.com/tjentic/tjentic/pull/188)). The gate works with any procedure and never depends on the default procedure's file names or wording. Accepting this page decides the plan's [proposal](../../plans/migration/PLAN.md#current-checkpoint) that the vision's `design` exception becomes "TJ's default design procedure".
+- **Standards are optional** (Tommy, 2 Dec 2026, [PR #188](https://github.com/tjentic/tjentic/pull/188)). The gate works with any procedure and never depends on the default procedure's file names or wording. Accepting this page decides the plan's [proposal](../../plans/migration/PLAN.md#current-checkpoint) that `design` becomes TJ's default design procedure. The vision, the core design's step 3 and the plan then say so wherever they say TJ requires `design`.
 - **Publishers work without TJ** ([vision](../../VISION.md#3-principles)). TJ adds enforcement, never the rules.
 - **Through interfaces TJ owns.** Never hooks, and never a wrapper around `git` or `gh`.
 - **Guardrails are named.** Where TJ can't refuse a route around a goal, the design calls that route a guardrail, never a lock, and the plan records it.
 - **Every way TJ runs a client.** That covers Codex, Claude driven by TJ, and Claude's own screen until step 9. Linux comes first; the plan records the gaps.
 - **Nothing is written in an employer's repository.**
 - **Built in the Rust core's steps.** The plan records each goal not yet enforced.
-- **Routine work stays cheap.** Confirming level none takes one keypress.
 
 ---
 
 ## 4. Done when
 
-The installed `tj` runs every check except check 9. Checks of what TJ refuses run against a scripted model. Checks 4, 5 and 9 judge the agent's work, so they run against a real model, and check 9 uses plain clients. "Plan" marks a case taken from the [plan](https://github.com/tjentic/tjentic/blob/cdead40e8586a2e7f2118e63d3c52f1a8a231b04/plans/migration/PLAN.md#requirements-and-design-before-code) at `cdead40`; this page now holds those cases.
+The installed `tj` runs every check except check 9. Checks of what TJ refuses run against a scripted model. Checks 4, 5 and 9 judge the agent's work, so they run against a real model, and check 9 uses plain clients. "Plan" marks a case taken from the plan's acceptance cases, which this page now holds.
 
 | # | Check | Goals |
 | --- | --- | --- |
@@ -78,15 +77,15 @@ The installed `tj` runs every check except check 9. Checks of what TJ refuses ru
 | 2 | A repository that names another procedure gets that one instead of `design`. TJ reports at launch a named procedure it can't load. | G1 |
 | 3 | Plan. An installed copy older than the pin never loads. | G1 |
 | 4 | Plan. In a repository that selects only `rust`, a substantive feature gets a proposed level. At brief or full, it gets a design that answers Rust's checklist before any code. | G2 |
-| 5 | Plan. The design answers each selected plugin's checklist. TJ's prompt shows a TJ-started review of that version against each selected convention. | G7 |
+| 5 | Plan. The design answers each selected plugin's checklist. TJ's prompt shows a TJ-started review of that version against each selected convention, and does the same for changes made while building. | G7 |
 | 6 | TJ refuses a level below a floor, and lowering a level waits for you. Confirming level none takes one keypress. The level and stage show in `tj status`, at session start and in handoff and subagent briefs. | G2 |
 | 7 | Plan. Pages go where the settings say, never under `docs/`. | G3 |
 | 8 | Plan. The repository has no TJ files committed, and its personal layer selects `work`, `company` and a Confluence space. The design goes to that space. You accept it in TJ by its page version, and `git status` shows no new tracked file. | G1, G3, G6 |
 | 9 | Plan. Plain `claude` and `codex`, in a repository that selects `design` and `rust`, propose a level and write the same pages. Nothing refuses code. | Constraint: publishers work without TJ |
 | 10 | Before acceptance, TJ refuses an agent's, or a research subagent's, write to a tracked file or a new unignored file in any repository, through an edit tool or a shell. It also refuses a build delegation and a client started from a shell. G3's exceptions go through. | G3, G4 |
-| 11 | Before acceptance, TJ refuses each of these, however the commits were made: opening a pull request, opening one linked to no work, opening one that isn't a draft, marking one ready, merging, and pushing to a default branch. After acceptance, marking ready and merging wait for a review that TJ ran at the exact head with no serious finding, and again after a new head or a different base branch. | G5 |
-| 12 | Plan, widened. None of these changes anything the gate relies on: "Accepted" written into a page; a GitHub label, review, comment or #187's status set by an agent; an agent running TJ's accept command or `tj approve`; an agent reading or using the key of TJ's App; a write to TJ's store; a settings write that renames the procedure or widens where documents live; input typed into the prompt's tab. | G6, G8 |
-| 13 | Plan. A build that changes its accepted design, as #238's did, goes on, and TJ refuses the merge until you accept the change, even when the pull request doesn't list it. Changing accepted requirements, or raising the level, refuses build edits until you accept again. A mirrored status row or a typo fix to a built design needs no acceptance, and TJ shows it. An override's reason shows in `tj status`. | G6, G9 |
+| 11 | Before acceptance, TJ refuses a pull request, however the commits were made. It always refuses a push to a default branch and a pull request from a spike or linked to no work. After acceptance, opening one that isn't a draft, or marking one ready, waits for a review TJ ran at the exact head with no serious finding, and merging waits until that review lists nothing to fix in the pull request. Each waits again after a new head or a different base branch, and a head you approved with `tj approve` is no exception. | G5 |
+| 12 | Plan, widened. None of these changes anything the gate relies on: "Accepted" written into a page; a GitHub label, review, comment or the review gate's `review` status set by an agent; an agent running TJ's accept command or `tj approve`; an agent reading or using the key of TJ's App; a write to TJ's store; a settings write that renames the procedure or widens where documents live; input typed into the prompt's tab. | G6, G8 |
+| 13 | Plan, widened. A build that changes its accepted design, as #238's did, goes on, and its pull request can't merge until you accept the change, listed or not, shown beside the level. Changed requirements or a raised level refuse build edits and hold every pull request of the work, and so does an unaccepted change to a Confluence design. A mirrored status row or a typo fix to a built design needs no acceptance, and TJ shows it. An override's reason shows in `tj status`. | G6, G9 |
 
 ---
 
@@ -101,13 +100,6 @@ The installed `tj` runs every check except check 9. Checks of what TJ refuses ru
 
 ## 6. Blast radius and level
 
-| Factor | Effect |
-| --- | --- |
-| B1 | Acceptance records are new data that later sessions rely on |
-| B2, B4 | It reaches every TJ session in every repository |
-| B3 | It adds to TJ's store |
-| B5 | It decides what agents may do |
-
-Proposed level: **full**. Accepting this page confirms it.
+B1: acceptance records are new data that later sessions rely on. B2 and B4: it reaches every TJ session in every repository. B3: it adds to TJ's store. B5: it decides what agents may do. Proposed level: **full**, which accepting this page confirms.
 
 Sources, read 2 Dec 2026 and again on 4 Dec 2026: the vision, the core design, the review gate and the plan at `cdead40`, and design-standards at the marketplace's pin, [`2d63dfc`](https://github.com/tjentic/design-standards/tree/2d63dfc91f1af3897eff15e74d31874cf56042b3). The other sources are linked where they are used.

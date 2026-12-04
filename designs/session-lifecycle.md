@@ -89,7 +89,7 @@ From [step 2i](core.md#step-2i-finished-work). TJ records two facts about every 
 | --- | --- | --- |
 | The launch is running | None yet | Open |
 | The client exits with status 0, no hangup or terminate signal has reached the session process, and its terminal hasn't hung up: polling it reports no hangup (`POLLHUP`). You quit it, with `/exit` or Ctrl+D. | `quit` | Closed by you |
-| The launch's own terminal reports a hangup (`POLLHUP`), whatever the client's exit status, and four facts agree. A `SIGHUP` alone isn't enough: a crashed or killed shell, or `kill -HUP`, sends one while the tab is still open. The terminal process, the parent of the launch's session leader (Kitty here), is still running 3 seconds later. logind isn't preparing to shut down. Your logind session isn't `closing`, as it is once a logout has ended with processes still running. `systemctl is-system-running` doesn't answer `stopping`. | `tab-closed` | Closed by you |
+| The launch's own terminal reports a hangup (`POLLHUP`), whatever the client's exit status, and four facts agree. A `SIGHUP` alone isn't enough: a crashed or killed shell, or `kill -HUP`, sends one while the tab is still open. The terminal process, the parent of the launch's session leader, is Kitty and is still running 3 seconds later. Any other parent, such as a flatpak or systemd helper that outlives the terminal, can't be trusted to be it, so that hangup records `hangup`. A launcher that can't find the parent keeps watching its terminal for the hangup. logind isn't preparing to shut down. Your logind session isn't `closing`, as it is once a logout has ended with processes still running. `systemctl is-system-running` doesn't answer `stopping`. | `tab-closed` | Closed by you |
 | Any other hangup: a `SIGHUP` with no `POLLHUP` on the terminal, the terminal went too, or the system or your login session is stopping | `hangup` | Stopped while open |
 | `SIGTERM`: systemd stopping your session at logout or shutdown, or a `kill` | `terminated` | Stopped while open |
 | The client exits non-zero or by a signal, with no hangup | `crashed` | Stopped while open |
@@ -957,6 +957,7 @@ Python changes in three parts: step 2i (the launcher records how its launch ende
 | 3 Dec 2026 | Fixed after TJ's seventh review: a recreated worktree is removed only on recreated evidence until its session has launched there; nothing left covers every checkout outside `.worktrees/` a session was in, tab open or not; a `Finished` event recorded with no launch running is taken at once, so a session resumed to read isn't ended. |
 | 3 Dec 2026 | Fixed after TJ's eighth review: reopened means the client started, recorded by the launcher, and `tj recover` updates once before opening tabs; the session process rereads the work before ending and receives `Reopened`; 2k adds `--list`, and listing options never reopen; a kept worktree removed by hand is recorded gone. |
 | 3 Dec 2026 | Fixed after TJ's review of #278: `tab-closed` needs the terminal's own `POLLHUP`; a `SIGHUP` alone is `hangup`. |
+| 4 Dec 2026 | Fixed after TJ's second review of #278: only Kitty is trusted as the terminal; a launcher that can't find the parent still watches its terminal. |
 
 Each review pass's findings and their dispositions are in the [review record on #151](https://github.com/tjentic/tjentic/pull/151#issuecomment-7390917841).
 

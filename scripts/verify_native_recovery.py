@@ -20,9 +20,11 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
@@ -41,7 +43,7 @@ from verify_native_startup import (
 
 TOOL = "watch_pull_request"
 IDENTITY = {
-    Client.CLAUDE: "A handoff is for separate work: a different item or goal.",
+    Client.CLAUDE: "tj handoff opens work in a tab of its own:",
     Client.CODEX: "This TJ-enabled terminal supports task handoff",
 }
 TRUST = re.compile(r"[Dd]o you trust|[Tt]rust (the|this) (files|folder|directory)")
@@ -171,6 +173,45 @@ def hang_up(terminal: pexpect.spawn[str], timeout: float = 30) -> None:
         time.sleep(0.1)
     terminal.ptyproc.closed = True
     terminal.closed = True
+
+
+# Stand-in `busctl` and `systemctl` that say nothing is stopping, as logind and systemd
+# do in a desktop session but can't for a script on a CI runner.
+CALM = """#!{python}
+import sys
+answers = {{
+    "PreparingForShutdown": "b false",
+    "State": 's "active"',
+    "is-system-running": "running",
+}}
+for argument in sys.argv[1:]:
+    if argument in answers:
+        print(answers[argument])
+"""
+
+
+@contextlib.contextmanager
+def in_kitty(env: dict[str, str], tools: Path) -> Iterator[dict[str, str]]:
+    """The environment for a tab opened as Kitty opens one, so closing it can be told
+    from a stop.
+
+    pexpect makes each tab's command lead its own session, with this script as its
+    parent, so TJ takes this script for the tab's terminal. Meanwhile it takes Kitty's
+    process name, the one terminal TJ trusts, and logind and systemd answer through
+    stand-ins on `PATH` that nothing is stopping.
+    """
+    tools.mkdir(parents=True, exist_ok=True)
+    for name in ("busctl", "systemctl"):
+        stand_in = tools / name
+        stand_in.write_text(CALM.format(python=sys.executable), encoding="utf-8")
+        stand_in.chmod(0o755)
+    comm = Path("/proc/self/comm")
+    name = comm.read_text(encoding="utf-8").strip()
+    comm.write_text("kitty", encoding="utf-8")
+    try:
+        yield env | {"PATH": os.pathsep.join([str(tools), env["PATH"]])}
+    finally:
+        comm.write_text(name, encoding="utf-8")
 
 
 def ending(cwd: Path, env: dict[str, str], session: str, timeout: float = 30) -> str:
@@ -520,17 +561,16 @@ def verify(
 
     # Both closing a managed tab and exiting it normally release the native writer.
     managed_session = sessions["managed codex"]
-    tab = open_terminal(
-        "tj", ["recover", "--resume", managed_session.id], elsewhere, env
-    )
-    ask(tab, codex, server, "Orders: before closing the tab.")
-    hang_up(tab)
-    # Without a logind session to confirm nothing is stopping, as on a CI runner, a
-    # closed tab is recorded as a hangup.
+    with in_kitty(env, temp / "kitty") as kitty:
+        tab = open_terminal(
+            "tj", ["recover", "--resume", managed_session.id], elsewhere, kitty
+        )
+        ask(tab, codex, server, "Orders: before closing the tab.")
+        hang_up(tab)
     closed = ending(elsewhere, env, f"codex:{managed_session.id}")
-    if closed not in {"tab-closed", "hangup"}:
+    if closed != "tab-closed":
         raise AssertionError(f"closing the tab recorded {closed}")
-    print(f"closing the tab recorded {closed}")
+    print("closing the tab recorded tab-closed")
     again = open_terminal(
         "tj", ["recover", "--resume", managed_session.id], elsewhere, env
     )
@@ -613,9 +653,9 @@ def verify(
     ask(fresh, codex, server, "Inventory: this terminal owns its new session.")
     leave(fresh)
     owned = new_id(listing(elsewhere, env, "--all"), before | {held}, "codex")
-    recorded = ending(elsewhere, env, f"codex:{owned}")
-    if recorded != "quit":
-        raise AssertionError(f"TJ's own Codex thread ended {recorded}, not quit")
+    owned_ending = ending(elsewhere, env, f"codex:{owned}")
+    if owned_ending != "quit":
+        raise AssertionError(f"TJ's own Codex thread ended {owned_ending}, not quit")
     print("fresh TJ Codex terminals bound only their own native threads")
 
     # Claude open natively outside TJ: TJ refuses instead of forking the transcript.

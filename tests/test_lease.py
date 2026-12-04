@@ -103,6 +103,8 @@ class Start(Protocol):
         client: str,
         *,
         mode: str = ...,
+        name: str = ...,
+        linger: float = ...,
         role: str = ...,
         answers: dict[str, str] | None = ...,
         missing: tuple[str, ...] = ...,
@@ -117,6 +119,8 @@ def launch(tmp_path: Path) -> Iterator[Start]:
         client: str,
         *,
         mode: str = "close",
+        name: str = "kitty",
+        linger: float = 0,
         role: str = "leader",
         answers: dict[str, str] | None = None,
         missing: tuple[str, ...] = (),
@@ -128,9 +132,9 @@ def launch(tmp_path: Path) -> Iterator[Start]:
         listener.write_text(
             LISTENER.format(python=sys.executable, ending=str(ending)), encoding="utf-8"
         )
-        for name in ("busctl", "systemctl"):
-            if name not in missing:
-                (tools / name).write_text(
+        for command in ("busctl", "systemctl"):
+            if command not in missing:
+                (tools / command).write_text(
                     ANSWER.format(python=sys.executable, answers=answers or CALM),
                     encoding="utf-8",
                 )
@@ -144,6 +148,7 @@ def launch(tmp_path: Path) -> Iterator[Start]:
                 TERMINAL,
                 "terminal",
                 mode,
+                name,
                 sys.executable,
                 TERMINAL,
                 role,
@@ -152,6 +157,7 @@ def launch(tmp_path: Path) -> Iterator[Start]:
                 "launch",
                 str(listener),
                 SETTLE,
+                str(linger),
                 client.format(marker=str(marker)),
             ],
             stdin=subprocess.PIPE,
@@ -178,6 +184,15 @@ def test_quit_ends_with_quit(launch: Start) -> None:
     assert launch(QUITS).recorded() == "quit"
 
 
+def test_a_hangup_after_the_client_quit_still_ends_quit(launch: Start) -> None:
+    # The launcher stays in the lease after its client exits, as `tj codex` does while
+    # it binds a new thread, and the tab closes then.
+    running = launch(QUITS, linger=10)
+    wait_for(running.marker.parent / "exited")
+    running.hang_up()
+    assert running.recorded() == "quit"
+
+
 def test_hangup_with_the_terminal_running_ends_tab_closed(launch: Start) -> None:
     running = launch(RUNS)
     running.hang_up()
@@ -191,8 +206,32 @@ def test_client_exiting_zero_on_hangup_ends_tab_closed(launch: Start) -> None:
     assert running.recorded() == "tab-closed"
 
 
+def test_a_hangup_signal_with_the_tab_still_open_ends_hangup(launch: Start) -> None:
+    # As when the shell leading the tab crashes, or someone runs `kill -HUP`.
+    running = launch(RUNS)
+    if sys.platform == "linux":  # Always, as the module skips others; mypy needs it.
+        os.kill(running.launcher, signal.SIGHUP)
+    assert running.recorded() == "hangup"
+
+
 def test_hangup_when_the_terminal_exits_ends_hangup(launch: Start) -> None:
     running = launch(RUNS, mode="quit")
+    running.hang_up()
+    assert running.recorded() == "hangup"
+
+
+@pytest.mark.parametrize(
+    ("client", "role"),
+    [(RUNS, "leader"), (EXITS_ON_HANGUP, "shell")],
+    ids=["signalled", "client-exits-zero"],
+)
+def test_hangup_in_a_terminal_other_than_kitty_ends_hangup(
+    launch: Start, client: str, role: str
+) -> None:
+    # As under `systemd-run --pty`, whose systemd outlives the terminal. A client that
+    # exits 0 on the hangup is still `hangup`, not `quit`: TJ watches the terminal even
+    # without knowing its owner.
+    running = launch(client, name="systemd", role=role)
     running.hang_up()
     assert running.recorded() == "hangup"
 
@@ -201,19 +240,15 @@ def test_hangup_when_the_terminal_exits_ends_hangup(launch: Start) -> None:
     "stopping",
     [
         {"PreparingForShutdown": "b true"},
+        {"State": 's "closing"'},
         {"is-system-running": "stopping"},
     ],
+    ids=["shutdown", "logout", "systemd-stopping"],
 )
-def test_hangup_during_shutdown_ends_hangup(
+def test_hangup_while_the_system_or_login_session_stops_ends_hangup(
     launch: Start, stopping: dict[str, str]
 ) -> None:
     running = launch(RUNS, answers=CALM | stopping)
-    running.hang_up()
-    assert running.recorded() == "hangup"
-
-
-def test_hangup_in_a_closing_login_session_ends_hangup(launch: Start) -> None:
-    running = launch(RUNS, answers=CALM | {"State": 's "closing"'})
     running.hang_up()
     assert running.recorded() == "hangup"
 

@@ -1,18 +1,20 @@
 """A stand-in terminal and the launch inside it, for telling how a launch ended.
 
-`terminal MODE COMMAND...` owns a pseudo-terminal, as Kitty owns a tab, and runs
-`COMMAND` in a new session on it. Once a line or the end of its input arrives, it hangs
-up: with `close` it closes the tab and runs on until the session's processes are done,
-as Kitty does when one tab closes; with `quit` it exits at once, as Kitty does when it
-quits.
+`terminal MODE NAME COMMAND...` takes the process name `NAME`, such as `kitty`, owns a
+pseudo-terminal, as Kitty owns a tab, and runs `COMMAND` in a new session on it. Once a
+line or the end of its input arrives, it hangs up: with `close` it closes the tab and
+runs on until the session's processes are done, as Kitty does when one tab closes; with
+`quit` it exits at once, as Kitty does when it quits.
 
 `leader COMMAND...` takes the terminal and becomes `COMMAND`, so `COMMAND` leads the
 session and the kernel sends it the hangup. `shell COMMAND...` takes the terminal and
 runs `COMMAND` as a shell would, but passes no hangup on, so `COMMAND` sees only its
 terminal hang up.
 
-`launch LISTENER SETTLE CLIENT` holds a lease as `tj claude` does, through the stand-in
-`LISTENER`, running `CLIENT`, Python source, as its host.
+`launch LISTENER SETTLE LINGER CLIENT` holds a lease as `tj claude` does, through the
+stand-in `LISTENER`, running `CLIENT`, Python source, as its host. With a `LINGER` above
+0 seconds it then writes `exited` and stays in the lease that long, as `tj codex` does
+while it binds a new thread.
 """
 
 import fcntl
@@ -21,6 +23,7 @@ import signal
 import subprocess
 import sys
 import termios
+import time
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -33,7 +36,8 @@ from tjentic.watch.native import Watch
 assert sys.platform != "win32", "the stand-in terminal needs POSIX"
 
 
-def terminal(mode: str, command: list[str]) -> int:
+def terminal(mode: str, name: str, command: list[str]) -> int:
+    Path("/proc/self/comm").write_text(name, encoding="utf-8")
     master, device = os.openpty()
     with subprocess.Popen(
         command, stdin=device, stdout=device, stderr=device, start_new_session=True
@@ -52,23 +56,30 @@ def take_terminal() -> None:
 
 
 def launch(
-    here: Path, environment: Mapping[str, str], listener: str, settle: str, client: str
+    here: Path,
+    environment: Mapping[str, str],
+    listener: str,
+    settle: str,
+    linger: str,
+    client: str,
 ) -> int:
     watch = Watch(Host.CLAUDE, here, here, Path(listener), here)
-    with (
-        lease(watch, None, environment, directory=here, settle=float(settle)) as held,
-        held.terminal([sys.executable, "-c", client], environment) as process,
-    ):
-        return process.wait()
+    with lease(watch, None, environment, directory=here, settle=float(settle)) as held:
+        with held.terminal([sys.executable, "-c", client], environment) as process:
+            status = process.wait()
+        if float(linger) > 0:
+            (here / "exited").write_text(str(status), encoding="utf-8")
+            time.sleep(float(linger))
+        return status
 
 
 def main() -> int:
     role, *arguments = sys.argv[1:]
     if role == "terminal":
-        return terminal(arguments[0], arguments[1:])
+        return terminal(arguments[0], arguments[1], arguments[2:])
     if role == "launch":
-        listener, settle, client = arguments
-        return launch(Path.cwd(), os.environ, listener, settle, client)
+        listener, settle, linger, client = arguments
+        return launch(Path.cwd(), os.environ, listener, settle, linger, client)
     take_terminal()
     if role == "leader":
         os.execv(arguments[0], arguments)

@@ -459,8 +459,9 @@ impl Launch {
     }
 
     /// Record the native session this launch started, and `branch`, the branch its folder holds
-    /// now, for step 2k's `tj recover` to compare with the folder's branch. Recording the same
-    /// session again is a retry and succeeds, keeping the branch recorded first.
+    /// now. Recording the same session again is a retry and succeeds, keeping the branch
+    /// recorded first.
+    // TODO(#150): compare `branch` with the folder's branch in `tj recover`.
     pub fn bind(&mut self, session: Handle, branch: Option<String>) -> Result<(), BindError> {
         if session.host() != self.placement.host {
             return Err(BindError::Host {
@@ -596,7 +597,10 @@ pub enum TakeOverError {
     #[error("session {0} is closing")]
     Closing(Handle),
     /// The previous TJ terminal for this session is still running.
-    #[error("session {session} is already open in TJ process {pid}")]
+    #[error(
+        "session {session} is already open in TJ process {pid}; if you just closed its tab, try \
+         again in a few seconds"
+    )]
     Busy {
         /// The session.
         session: Handle,
@@ -939,7 +943,7 @@ impl Session {
 mod tests {
     use super::*;
     use chrono::TimeZone;
-    use ending::Closer;
+    use ending::{Cause, Closer};
     use newtype_uuid::GenericUuid;
     use std::collections::HashMap;
 
@@ -1309,7 +1313,7 @@ mod tests {
         assert_eq!(open.tab(&gone).unwrap(), Some(Tab::Stopped(Stop::Lost)));
         assert!(open.tab(&Unreadable).is_err());
         let mut ended = launch("b", 7, None);
-        ended.end(Ending::Quit, at(1)).unwrap();
+        ended.end(Ending::Recorded(Cause::Quit), at(1)).unwrap();
         assert_eq!(ended.tab(&running).unwrap(), Some(Tab::Closed(Closer::You)));
     }
 

@@ -13,7 +13,8 @@ pub enum ReviewError {
     #[error("could not start the review")]
     Start(#[source] ForgeError),
     /// The comment or the final status could not be posted. TJ tried once more to set
-    /// `error`, so the head doesn't keep `pending`.
+    /// `error`, so the head doesn't keep `pending`. An unposted comment's text is
+    /// [`ForgeError::report`], so its findings aren't lost.
     #[error("could not report the review")]
     Finish(#[source] ForgeError),
 }

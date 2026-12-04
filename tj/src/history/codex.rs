@@ -223,12 +223,15 @@ impl AppServer {
     /// Start the app server from the Codex command and complete the initialize handshake.
     pub fn start(command: &[OsString], version: &str) -> Result<Self, ServerError> {
         let (program, args) = command.split_first().ok_or(ServerError::Command)?;
-        let mut child = Command::new(program)
+        let mut server = Command::new(program);
+        server
             .args(args)
             .arg("app-server")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::null());
+        // In a group of its own, so the terminal's Ctrl-C reaches TJ alone.
+        let mut child = crate::child::apart(&mut server)
             .spawn()
             .map_err(ServerError::Start)?;
         let stdout = child.stdout.take().ok_or(ServerError::Invalid("pipe"))?;

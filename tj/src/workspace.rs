@@ -80,11 +80,9 @@ fn parse(listing: &[u8]) -> Vec<Registered> {
 }
 
 fn git(directory: &Path, args: &[&str]) -> Result<Option<Vec<u8>>, io::Error> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(directory)
-        .args(args)
-        .output()?;
+    let mut git = Command::new("git");
+    git.arg("-C").arg(directory).args(args);
+    let output = crate::child::apart(&mut git).output()?;
     Ok(output.status.success().then_some(output.stdout))
 }
 

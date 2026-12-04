@@ -264,6 +264,8 @@ class Lease:
     # which is the time it records.
     marked: bool = False
     spawned: datetime = field(default_factory=lambda: datetime.now(UTC))
+    # When the launcher saw the client had exited.
+    exited_at: datetime | None = None
     exit: _Exit | None = None
 
     @property
@@ -309,6 +311,9 @@ class Lease:
                         process.wait(timeout=2)
                     except subprocess.TimeoutExpired:
                         process.kill()
+                # How long the client ran is this less when it was spawned, and not what
+                # follows: the launcher's own teardown is no part of the client's run.
+                self.exited_at = datetime.now(UTC)
                 # A call that blocks is left to finish: the thread is a daemon. A signal
                 # that arrives while waiting for it finds the client already stopped.
                 if confirming is not None and confirming.is_alive():
@@ -469,4 +474,6 @@ def lease(
                 # seconds did start: only one that never was has not. The start is
                 # written with the ending, so nothing reads it started and not ended.
                 end.extend(["--client-started-at", held.spawned.isoformat()])
+            if held is not None and held.exited_at is not None:
+                end.extend(["--ended-at", held.exited_at.isoformat()])
             watch.call(*end, capture=True)

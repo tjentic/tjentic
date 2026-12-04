@@ -18,10 +18,7 @@ use thiserror::Error;
 
 use super::{
     DateTimeExt, ReadError, SqliteConnectionExt, StorageError, Store,
-    schema::{
-        launches, session_branches, session_links, session_resumes, sessions, tracker_references,
-        worktrees,
-    },
+    schema::{launches, session_links, session_resumes, sessions, tracker_references},
     stored::Stored,
 };
 use crate::domain::{
@@ -92,9 +89,12 @@ pub enum EndError {
     /// No launch has this id.
     #[error("launch {0} is not recorded")]
     Unknown(TypedUuid<Launch>),
+    /// The launch already ended, so its client's start can't be recorded with its end.
+    #[error("{0}, so its client's start can't be recorded with it")]
+    StartMarkRefused(#[source] LaunchEnded),
     /// The launch already ended.
     #[error(transparent)]
-    Ended(#[from] LaunchEnded),
+    Ended(LaunchEnded),
     /// The recorded launch or session could not be read.
     #[error("cannot read the recorded launch or session")]
     Read(#[source] ReadError),
@@ -118,6 +118,9 @@ pub enum StartError {
     /// The mark could not be recorded.
     #[error("cannot record that the client started")]
     Write(#[source] StorageError),
+    /// The session's work could not be tracked once its client started.
+    #[error("cannot track the session whose client started")]
+    Track(#[source] WriteError),
 }
 
 /// A session could not be linked to a tracker item.
@@ -279,32 +282,14 @@ impl Tables<'_> {
         found.into_iter().map(Launch::try_from).collect()
     }
 
-    /// The branches TJ saw a session check out in the checkout at `folder`, newest first.
-    fn branches_seen(&mut self, handle: Handle, folder: &Path) -> Result<Vec<String>, ReadError> {
-        let (host, native_id) = Some(handle).columns();
-        let Ok(folder) = folder.text() else {
-            return Ok(Vec::new());
-        };
-        Ok(session_branches::table
-            .inner_join(worktrees::table)
-            .filter(
-                session_branches::session
-                    .nullable()
-                    .eq(session_row(host, native_id)),
-            )
-            .filter(worktrees::path.eq(folder))
-            .order_by(session_branches::first_seen_at.desc())
-            .select(session_branches::branch)
-            .load(self.0)?)
-    }
-
     /// Record a session and its links, replacing its stored values.
     pub(super) fn save_session(&mut self, session: &Session) -> Result<(), WriteError> {
         self.write_session(session, true).map(|_| ())
     }
 
-    /// A launch bound the session: work recorded before TJ recorded work is tracked from now on
-    /// ([`Session::resumed`]). Only that column is written, so nothing else the store holds of
+    /// A launch's client started: work recorded before TJ recorded work, which is never reopened
+    /// by itself, is tracked from now on, as the start of a client is the first thing TJ records
+    /// of a resume that came off. Only that column is written, so nothing else the store holds of
     /// the session, such as an outcome, is proposed again.
     pub(super) fn track_resumed(&mut self, handle: Handle) -> Result<(), WriteError> {
         diesel::update(
@@ -578,7 +563,6 @@ impl Store {
                     None => (Session::begin(handle, &launch, now), None),
                 };
                 tables.save_session(&session).map_err(OpenError::Write)?;
-                tables.track_resumed(handle).map_err(OpenError::Write)?;
                 tables.insert_launch(&launch).map_err(OpenError::Write)?;
                 if let Some(resume) = resume {
                     let write = |e| OpenError::Write(WriteError::Storage(e));
@@ -631,7 +615,6 @@ impl Store {
                     None => Session::started_by(handle, &launch),
                 };
                 tables.save_session(&session).map_err(BindError::Write)?;
-                tables.track_resumed(handle).map_err(BindError::Write)?;
                 tables
                     .save_launch(&launch)
                     .map_err(|e| BindError::Write(WriteError::Storage(e)))?;
@@ -657,20 +640,24 @@ impl Store {
                     .ok_or(StartError::Unknown(id))?;
                 launch.mark_client_started(at)?;
                 tables.save_launch(&launch).map_err(StartError::Write)?;
+                if let Some(handle) = launch.session() {
+                    tables.track_resumed(handle).map_err(StartError::Track)?;
+                }
                 Ok(launch)
             },
         )
     }
 
-    /// Record how a launch's terminal finished, ending the session it still owns. When
-    /// `client_started_at` says its client had started, and the launch has no such mark, the mark
-    /// is made in the same write, so nothing reads a started launch that has not ended.
+    /// Record how a launch's terminal finished at `ended_at`, ending the session it still owns.
+    /// When `client_started_at` says its client had started, and the launch has no such mark,
+    /// the mark is made in the same write, so nothing reads a started launch that has not
+    /// ended.
     pub fn end_launch(
         &mut self,
         id: TypedUuid<Launch>,
         ending: &Ending,
         client_started_at: Option<DateTime<Utc>>,
-        now: DateTime<Utc>,
+        ended_at: DateTime<Utc>,
     ) -> Result<Ended, EndError> {
         self.connection.write(
             |e| EndError::Write(WriteError::storage(e)),
@@ -681,12 +668,21 @@ impl Store {
                     .map_err(EndError::Read)?
                     .ok_or_else(|| EndError::Unknown(id))?;
                 if let Some(started) = client_started_at {
-                    launch.mark_client_started(started)?;
+                    launch
+                        .mark_client_started(started)
+                        .map_err(EndError::StartMarkRefused)?;
                 }
-                launch.end(ending.clone(), now)?;
+                launch
+                    .end(ending.clone(), ended_at)
+                    .map_err(EndError::Ended)?;
                 tables
                     .save_launch(&launch)
                     .map_err(|e| EndError::Write(WriteError::Storage(e)))?;
+                if client_started_at.is_some()
+                    && let Some(handle) = launch.session()
+                {
+                    tables.track_resumed(handle).map_err(EndError::Write)?;
+                }
                 let mut session = match launch.session() {
                     Some(handle) => tables.session(handle).map_err(EndError::Read)?,
                     None => None,
@@ -783,17 +779,6 @@ impl Store {
         self.connection
             .read(ReadError::from, |tx| Tables(tx).launches_of(handle))
     }
-
-    /// The branches TJ saw a session check out in the checkout at `folder`, newest first.
-    pub fn branches_seen(
-        &mut self,
-        handle: Handle,
-        folder: &Path,
-    ) -> Result<Vec<String>, ReadError> {
-        self.connection.read(ReadError::from, |tx| {
-            Tables(tx).branches_seen(handle, folder)
-        })
-    }
 }
 
 impl Records for Store {
@@ -803,11 +788,6 @@ impl Records for Store {
 
     fn launches(&mut self, session: Handle) -> Result<Vec<Launch>, RecordError> {
         self.launches_of(session)
-            .map_err(|e| RecordError(Box::new(e)))
-    }
-
-    fn branches(&mut self, session: Handle, folder: &Path) -> Result<Vec<String>, RecordError> {
-        self.branches_seen(session, folder)
             .map_err(|e| RecordError(Box::new(e)))
     }
 }

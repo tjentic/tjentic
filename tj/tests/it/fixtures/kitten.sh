@@ -45,7 +45,8 @@ launch)
                 if [ -n "$FAKE_KITTEN_EXIT_AT_ONCE" ]; then
                     sleep "${FAKE_KITTEN_HOLD:-0}"
                     "$FAKE_TJ_LISTENER" --state "$FAKE_TJ_STATE" sessions end --launch-id "$0" \
-                        --reason quit --client-started-at "${FAKE_KITTEN_STARTED_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
+                        --reason quit --client-started-at "${FAKE_KITTEN_STARTED_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" \
+                        ${FAKE_KITTEN_ENDED_AT:+--ended-at "$FAKE_KITTEN_ENDED_AT"}
                     exit
                 fi
                 [ -z "$FAKE_KITTEN_START" ] ||

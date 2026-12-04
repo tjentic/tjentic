@@ -207,7 +207,9 @@ impl Answer {
     /// Git at another repository, index, object store or history, as a hook's do, are
     /// removed, so that the directory decides it.
     fn ask(git: Command, arguments: &[&str]) -> Result<Self, GitError> {
-        let output = Self::prepare(git, arguments)
+        let mut git = Self::prepare(git, arguments);
+        // In a group of its own, so the terminal's Ctrl-C reaches TJ alone.
+        let output = crate::child::apart(&mut git)
             .output()
             .map_err(GitError::Execute)?;
         Ok(Self {

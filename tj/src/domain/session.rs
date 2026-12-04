@@ -888,7 +888,6 @@ impl Session {
         }
         self.parent = launch.placement.parent;
         self.state = State::Active;
-        self.resumed();
         if let Some(item) = &launch.placement.item {
             self.link_if_absent(item.clone(), Role::owner(), now);
         }
@@ -897,15 +896,6 @@ impl Session {
             source,
             destination: launch.id,
         }))
-    }
-
-    /// A launch bound to the session: work recorded before TJ recorded work, which is never
-    /// reopened by itself, is tracked from now on, as a resume is the first thing to record of
-    /// it. Work of any other kind stays as it is.
-    pub fn resumed(&mut self) {
-        if self.work == Work::Unknown {
-            self.work = Work::Untracked;
-        }
     }
 
     /// Move a conversation recorded without a launch, such as one found outside TJ, into the

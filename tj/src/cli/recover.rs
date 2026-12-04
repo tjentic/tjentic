@@ -210,7 +210,7 @@ impl Report {
         let unreadable = self
             .skipped
             .iter()
-            .filter(|skipped| matches!(skipped.why, Skip::Unreadable(_)))
+            .filter(|skipped| matches!(skipped.why, Skip::Unreadable(_) | Skip::Folder(_)))
             .count();
         let failed = self
             .outcomes
@@ -279,6 +279,20 @@ fn reopen(
     wait: Duration,
     directory: &Path,
 ) -> Result<()> {
+    // Ctrl-C, a terminate or a hangup asks it to stop, and it says what it knew: set before
+    // anything that can wait, so one that comes while it waits for a lock or the database is
+    // not lost.
+    let interrupted = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&interrupted);
+    ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))
+        .context("cannot handle Ctrl-C")?;
+    let stop_if_asked = || {
+        if interrupted.load(Ordering::SeqCst) {
+            // The conventional status of a process that Ctrl-C ended.
+            let _ = std::io::stdout().flush();
+            std::process::exit(130);
+        }
+    };
     let repository = match Repository::discover(directory) {
         Ok(repository) => repository,
         Err(DiscoverError::Outside(_)) => bail!(
@@ -288,20 +302,19 @@ fn reopen(
         Err(error) => return Err(error.into()),
     };
     // Two runs would write the same folders and open the same sessions twice.
+    stop_if_asked();
     let _lock = repository.lock_open()?;
+    stop_if_asked();
     let mut store = Store::open(state, &Table)?;
+    stop_if_asked();
     let kitty = Kitty::from_environment();
     let patience = Patience {
         timeout: wait,
         poll: POLL,
     };
     let mut hosts = profiles.hosts()?;
-    // Ctrl-C while it waits for the tabs still reports what was done: the folders written
-    // again, the tabs opened and the sessions left alone.
-    let interrupted = Arc::new(AtomicBool::new(false));
-    let flag = Arc::clone(&interrupted);
-    ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))
-        .context("cannot handle Ctrl-C")?;
+    // Ctrl-C from here on still reports what was done: the folders written again, the tabs
+    // opened and the sessions left alone.
     let report = Reopener::new(&mut store, &repository, &kitty, &Table, &System, &mut hosts)
         .interruptible(&interrupted)
         .reopen(Recovery::Open, launcher, patience)?;
@@ -309,14 +322,12 @@ fn reopen(
     for line in lines {
         println!("{}", line.for_terminal());
     }
+    if report.interrupted {
+        stop_if_asked();
+    }
     // What was found is shown first, so the sessions can be resumed by hand.
     if let Some(terminal) = report.terminal {
         return Err(terminal.into());
-    }
-    if report.interrupted {
-        // The conventional status of a process that Ctrl-C ended.
-        let _ = std::io::stdout().flush();
-        std::process::exit(130);
     }
     if failed > 0 {
         bail!("{failed} of {} sessions were not opened", report.counts().1);

@@ -10,7 +10,8 @@ use thiserror::Error;
 use super::{Answer, GitError, PathExt as _, Worktree};
 use crate::{
     domain::session::ports::{
-        Cause, Checkout, Folder, InspectError, Restoration, RestoreError, Worktrees,
+        Cause, Checkout, Folder, InspectError, OtherRepository, Restoration, RestoreError,
+        Worktrees,
     },
     workspace::PathExt as _,
     workspace::{self, Registered},
@@ -120,20 +121,31 @@ impl Repository {
     /// Why Git found no checkout in `directory`: only a folder in no repository is `Outside`,
     /// and any other refusal, as for a repository it will not trust, is Git's own to report.
     fn refused(error: super::DiscoverError, directory: &Path) -> DiscoverError {
-        if Self::is_outside(&error) {
+        if Self::is_outside(&error, directory) {
             DiscoverError::Outside(directory.to_path_buf())
         } else {
             DiscoverError::Checkout(error)
         }
     }
 
-    /// Whether Git found no repository, and not that it refused the one it found.
-    fn is_outside(error: &super::DiscoverError) -> bool {
+    /// Whether Git found no repository, and not that it refused the one it found: its words say
+    /// it is in none, and no `.git` is in `folder` or above it. A `.git` whose repository is
+    /// gone, as for a worktree whose registration was pruned, is a repository Git cannot read.
+    fn is_outside(error: &super::DiscoverError, folder: &Path) -> bool {
+        match error {
+            super::DiscoverError::Root(error) => Self::finds_none(error, folder),
+            _ => false,
+        }
+    }
+
+    /// See [`Self::is_outside`].
+    fn finds_none(error: &GitError, folder: &Path) -> bool {
         matches!(
             error,
-            super::DiscoverError::Root(GitError::Rejected { message, .. })
-                if message.contains("not a git repository")
-        )
+            GitError::Rejected { message, .. } if message.contains("not a git repository")
+        ) && !folder
+            .ancestors()
+            .any(|ancestor| ancestor.join(".git").exists())
     }
 
     /// The registered worktrees, as Git lists them.
@@ -218,18 +230,21 @@ impl Repository {
     }
 
     /// The Git folder shared by the repository `folder` is in, which is the same for every
-    /// worktree of it, or `None` when it is in none.
-    fn common_of(folder: &Path) -> Option<PathBuf> {
+    /// worktree of it, or `None` when it is in none. Git refusing or failing is an error, with
+    /// Git's own words.
+    fn common_of(folder: &Path) -> Result<Option<PathBuf>, GitError> {
         let mut git = Command::new("git");
         git.arg("-C").arg(folder);
-        let line = Answer::ask(
+        match Answer::ask(
             git,
             &["rev-parse", "--path-format=absolute", "--git-common-dir"],
         )
-        .ok()?
-        .line()
-        .ok()?;
-        Some(PathBuf::from(line).components().collect())
+        .and_then(Answer::line)
+        {
+            Ok(line) => Ok(Some(PathBuf::from(line).components().collect())),
+            Err(error) if Self::finds_none(&error, folder) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// The folder in the repository's `worktrees` folder that holds the registration of the
@@ -355,22 +370,25 @@ impl Repository {
 }
 
 impl Worktrees for Repository {
-    fn contains(&self, folder: &Path) -> bool {
+    fn contains(&self, folder: &Path) -> Result<bool, InspectError> {
         let folder = folder.resolved();
         // A folder that is there belongs to the repository whose Git folder it is in, which for
         // a worktree is shared and for a nested repository, a submodule or a separate Git
         // folder's checkout is its own.
         if folder.exists() {
-            return Self::common_of(&folder)
-                .is_some_and(|common| common.resolved() == self.common.resolved());
+            let common = Self::common_of(&folder).map_err(|error| InspectError {
+                folder: folder.clone(),
+                source: Box::new(error),
+            })?;
+            return Ok(common.is_some_and(|common| common.resolved() == self.common.resolved()));
         }
         // One that is gone was where Git registers a worktree, or in a folder TJ places them
         // in, or in a folder below one of those.
         let registered = self.registered().unwrap_or_default();
-        folder
+        Ok(folder
             .ancestors()
             .take_while(|ancestor| !ancestor.exists())
-            .any(|ancestor| self.is_registered_or_placed(ancestor, &registered))
+            .any(|ancestor| self.is_registered_or_placed(ancestor, &registered)))
     }
 
     fn inspect(&self, folder: &Path) -> Result<Folder, InspectError> {
@@ -385,7 +403,7 @@ impl Worktrees for Repository {
         };
         let tree = match Worktree::discover(folder) {
             Ok(tree) => tree,
-            Err(error) if Self::is_outside(&error) => return Ok(Folder::Other),
+            Err(error) if Self::is_outside(&error, folder) => return Ok(Folder::Other),
             Err(error) => return Err(unreadable(Box::new(error))),
         };
         let same_folder = tree.root().canonicalize().ok() == folder.canonicalize().ok();
@@ -457,25 +475,77 @@ impl Worktrees for Repository {
         Ok(Restoration::Restored)
     }
 
-    fn repository_of(&self, folder: &Path) -> Option<PathBuf> {
-        // The repository the session's own folder is in, by its checkout. A folder that is gone
-        // is in the layout of the repository it was a worktree of, if it is in one.
+    fn repository_of(&self, folder: &Path) -> Result<Option<OtherRepository>, InspectError> {
+        // The repository the session's own folder is in. A folder that is gone is in the layout
+        // of the repository it was a worktree of, if it is in one.
         let place = if folder.exists() {
             folder.to_path_buf()
+        } else if let Some(checkout) = folder
+            .layout_checkout()
+            .filter(|checkout| checkout.exists())
+        {
+            checkout
         } else {
-            folder
-                .layout_checkout()
-                .filter(|checkout| checkout.exists())?
+            return Ok(None);
         };
-        let tree = Worktree::discover(&place).ok()?;
-        let other = tree.common_dir().ok()?.resolved() != self.common.resolved();
-        other.then(|| tree.root().to_path_buf())
+        let unreadable = |source: Cause| InspectError {
+            folder: place.clone(),
+            source,
+        };
+        let tree = match Worktree::discover(&place) {
+            Ok(tree) => tree,
+            Err(error) if Self::is_outside(&error, &place) => return Ok(None),
+            Err(error) => return Err(unreadable(Box::new(error))),
+        };
+        let common = tree
+            .common_dir()
+            .map_err(|error| unreadable(Box::new(error)))?
+            .resolved();
+        if common == self.common.resolved() {
+            return Ok(None);
+        }
+        // Where to run `tj recover --open` for it: its main checkout, which Git lists first, or
+        // else its first worktree, as Git lists a submodule's or a separate Git folder's checkout
+        // as that folder itself.
+        let checkout = Self::listed(&tree)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|entry| !entry.bare && entry.folder.resolved() != common)
+            .map_or_else(|| tree.root().to_path_buf(), |entry| entry.folder);
+        Ok(Some(OtherRepository {
+            git_folder: common,
+            checkout,
+        }))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dot_git_whose_repository_is_gone_is_not_a_folder_in_no_repository() {
+        let said = || GitError::Rejected {
+            command: "rev-parse".to_owned(),
+            message: "fatal: not a git repository: /gone/.git/worktrees/x".to_owned(),
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let plain = tmp.path().join("plain");
+        std::fs::create_dir(&plain).unwrap();
+        assert!(Repository::finds_none(&said(), &plain));
+        // A worktree whose registration was pruned keeps its `.git` file, and Git cannot read
+        // it: that is a refusal to report, not a folder in no repository.
+        let kept = tmp.path().join("kept");
+        std::fs::create_dir(&kept).unwrap();
+        std::fs::write(kept.join(".git"), "gitdir: /gone/.git/worktrees/x\n").unwrap();
+        assert!(!Repository::finds_none(&said(), &kept));
+        // Git refusing a repository it will not trust is no more a folder in no repository.
+        let dubious = GitError::Rejected {
+            command: "rev-parse".to_owned(),
+            message: "fatal: detected dubious ownership in repository at '/work'".to_owned(),
+        };
+        assert!(!Repository::finds_none(&dubious, &plain));
+    }
 
     #[test]
     fn only_a_folder_in_no_repository_is_outside_and_any_other_refusal_keeps_gits_words() {

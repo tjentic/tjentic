@@ -69,13 +69,15 @@ def recover(
         # exits 130; the other stops are handed on. Where the terminal doesn't reach the
         # listener, as on Windows, Ctrl-C is handed on too.
         windows = sys.platform == "win32"
-        return run_forwarding(
+        code = run_forwarding(
             native,
             Path.cwd(),
             environment,
             forwarded=[*STOPS, *([INTERRUPT] if windows else [])],
             ignored=[] if windows else [INTERRUPT],
         )
+        # A listener a signal killed exits as a shell says: 128 and the signal's number.
+        return code if code >= 0 else 128 - code
     if args.list:
         native.append("--list")
     if args.resume is None:

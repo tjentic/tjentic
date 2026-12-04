@@ -307,9 +307,11 @@ fn another_repository_is_named_by_its_first_checkout_that_is_not_bare() {
         &["worktree", "add", "-q", linked.to_str().unwrap(), "HEAD"],
     );
     let repository = Repository::discover(&primary).unwrap();
-    assert_eq!(repository.repository_of(&linked), Some(plain(&linked)));
+    let other = repository.repository_of(&linked).unwrap().unwrap();
+    assert_eq!(other.checkout, plain(&linked));
+    assert_eq!(other.git_folder, plain(&bare));
     // A folder of the repository itself is not another repository.
-    assert_eq!(repository.repository_of(&primary), None);
+    assert_eq!(repository.repository_of(&primary).unwrap(), None);
 }
 
 #[test]

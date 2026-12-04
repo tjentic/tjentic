@@ -41,9 +41,6 @@ pub trait Records {
 
     /// The launches that bound a session, newest first.
     fn launches(&mut self, session: Handle) -> Result<Vec<Launch>, RecordError>;
-
-    /// The branches TJ saw a session check out in the checkout at `folder`, newest first.
-    fn branches(&mut self, session: Handle, folder: &Path) -> Result<Vec<String>, RecordError>;
 }
 
 /// What Git says about the folder a session ran in.
@@ -148,8 +145,9 @@ pub trait Conversations {
 pub trait Worktrees {
     /// Whether `folder` belongs to this repository: one that is there, when its Git folder is
     /// this one's, and one that is gone, when Git registered a worktree there or it was in a folder
-    /// TJ places worktrees in.
-    fn contains(&self, folder: &Path) -> bool;
+    /// TJ places worktrees in. A folder that is there and that Git refuses, as for a repository it
+    /// will not trust, or a worktree whose registration is gone, is an error and not "no".
+    fn contains(&self, folder: &Path) -> Result<bool, InspectError>;
 
     /// What is at `folder`.
     fn inspect(&self, folder: &Path) -> Result<Folder, InspectError>;
@@ -163,9 +161,18 @@ pub trait Worktrees {
     /// registration is never changed, and a folder this made and could not finish is removed.
     fn restore(&self, folder: &Path) -> Result<Restoration, RestoreError>;
 
-    /// The checkout of the repository that holds `folder`, even a folder that is gone, or `None`
-    /// when no folder above it is in a repository.
-    fn repository_of(&self, folder: &Path) -> Option<PathBuf>;
+    /// The other repository `folder` is in, which a folder that is gone is by the layout of its
+    /// worktrees folder, or `None` when it is in this one or in none.
+    fn repository_of(&self, folder: &Path) -> Result<Option<OtherRepository>, InspectError>;
+}
+
+/// A repository other than the one being reopened.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct OtherRepository {
+    /// Its Git folder, which says whether two folders are in one repository.
+    pub git_folder: PathBuf,
+    /// Where to run `tj recover --open` for it: its main checkout, or else its first worktree.
+    pub checkout: PathBuf,
 }
 
 /// The terminal window cannot be driven, so no tab is opened.

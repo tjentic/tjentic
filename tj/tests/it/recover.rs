@@ -531,42 +531,6 @@ fn a_reopened_tab_forwards_the_scratch_state_it_was_opened_with() {
 }
 
 #[test]
-fn a_session_that_checked_out_its_own_branch_reopens_on_it() {
-    let mut rig = Rig::new();
-    let folder = rig.worktree("topic");
-    let session = rig.session(&folder, Launch::Ended("hangup"), None);
-    git(&folder, &["switch", "--quiet", "-c", "own-branch"]);
-    // TJ has not seen the new branch: the folder holds a branch the session never had.
-    let refused = succeeded(&rig.recover());
-    assert_eq!(rig.opened(), BTreeSet::new());
-    assert!(refused.contains("holds own-branch, not topic"), "{refused}");
-    // TJ says what it does not know, and doesn't promise to have seen the branch.
-    assert!(
-        refused.contains("TJ records only the branch a launch bound on"),
-        "{refused}"
-    );
-    // Seen checking it out, it reopens there.
-    sql_query(
-        "INSERT INTO worktrees(path, git_dir, git_dir_created_at, common_dir, branch, seen_at) \
-         VALUES (?, '/git/dir', '2026-12-03T00:00:00Z', '/git', 'own-branch', \
-         '2026-12-03T00:00:00Z')",
-    )
-    .bind::<Text, _>(folder.to_str().unwrap())
-    .execute(&mut rig.bench.db())
-    .unwrap();
-    sql_query(
-        "INSERT INTO session_branches(session, checkout, branch, first_seen_at) \
-         SELECT s.id, w.id, 'own-branch', '2026-12-03T00:00:00Z' FROM sessions s, worktrees w \
-         WHERE s.native_id = ?",
-    )
-    .bind::<Text, _>(&session)
-    .execute(&mut rig.bench.db())
-    .unwrap();
-    let printed = succeeded(&rig.recover());
-    assert_eq!(rig.opened(), set(&[&session]), "{printed}");
-}
-
-#[test]
 fn a_missing_worktree_is_made_only_where_git_registers_one_or_under_worktrees() {
     let mut rig = Rig::new();
     let clone = rig.bench.path("clone");
@@ -1641,7 +1605,7 @@ fn a_worktree_moved_by_hand_is_reported_where_it_went_and_nothing_is_written_at_
 }
 
 #[test]
-fn a_session_recorded_before_work_was_tracked_is_tracked_once_resumed_and_then_reopened() {
+fn a_session_recorded_before_work_was_tracked_is_tracked_once_a_resume_starts_and_then_reopened() {
     let mut rig = Rig::new();
     let folder = rig.worktree("topic");
     let session = rig.session(&folder, Launch::Ended("hangup"), None);
@@ -1649,9 +1613,13 @@ fn a_session_recorded_before_work_was_tracked_is_tracked_once_resumed_and_then_r
     rig.work(&session, "unknown");
     let printed = succeeded(&rig.recover());
     assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
-    // `tj recover --resume` runs a launch that binds the session, and its tab is then lost to
-    // a shutdown.
-    rig.relaunch(&session, 1, true, "hangup");
+    // A resume whose client never started, as when the standards check failed, tracks nothing.
+    rig.relaunch(&session, 1, false, "not-started");
+    let printed = succeeded(&rig.recover());
+    assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
+    // `tj recover --resume` runs a launch whose client starts, and its tab is then lost to a
+    // shutdown.
+    rig.relaunch(&session, 2, true, "hangup");
     let printed = succeeded(&rig.recover());
     assert_eq!(rig.opened(), set(&[&session]), "{printed}");
 }
@@ -1819,7 +1787,10 @@ fn a_client_that_ran_for_the_confirm_period_and_then_quit_before_the_first_look_
 #[cfg(unix)]
 #[test]
 fn an_interrupt_while_folders_are_restored_stops_before_the_next_session_and_exits_130() {
-    use std::{os::unix::fs::PermissionsExt, process::Stdio};
+    use std::{
+        os::unix::{fs::PermissionsExt, process::CommandExt as _},
+        process::Stdio,
+    };
 
     let mut rig = Rig::new();
     fs::write(rig.repo.join("tracked"), "committed").unwrap();
@@ -1858,6 +1829,8 @@ fn an_interrupt_while_folders_are_restored_stops_before_the_next_session_and_exi
         rig.kitten.display(),
         std::env::var("PATH").unwrap()
     );
+    // As a program in the foreground of a terminal: the listener leads a process group, and the
+    // terminal's Ctrl-C goes to every program in it.
     let running = rig
         .command_in(
             &rig.repo,
@@ -1865,6 +1838,7 @@ fn an_interrupt_while_folders_are_restored_stops_before_the_next_session_and_exi
             &["--open", "--launcher", LAUNCHER, "--start-timeout", "30"],
             &[("PATH", &path), ("FAKE_KITTEN_BIND", "")],
         )
+        .process_group(0)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -1877,14 +1851,19 @@ fn an_interrupt_while_folders_are_restored_stops_before_the_next_session_and_exi
     }
     assert!(begun.exists());
     Command::new("kill")
-        .args(["-INT", &running.id().to_string()])
+        .args(["-INT", "--", &format!("-{}", running.id())])
         .status()
         .unwrap();
     let output = running.wait_with_output().unwrap();
     assert_eq!(output.status.code(), Some(130), "{}", stderr(&output));
     let printed = stdout(&output);
-    // The folder being written was finished and its tab opened, and the next session was
-    // left alone and listed.
+    // The folder being written was finished, though the interrupt went to Git's group too, and
+    // its tab opened, and the next session was left alone and listed.
+    assert!(!printed.contains("cannot be written again"), "{printed}");
+    assert!(
+        printed.contains("its worktree was written again where Git still registers it"),
+        "{printed}"
+    );
     assert_eq!(rig.tabs().len(), 1, "{printed}");
     assert!(
         printed.contains(&format!("Not opened     claude:{first}")),
@@ -1971,4 +1950,174 @@ fn a_repository_with_its_git_folder_elsewhere_and_a_linked_worktree_is_reopened_
     let main = main.canonicalize().unwrap();
     let printed = succeeded(&rig.recover_in(&main, r#"{"id":7}"#, &[]));
     assert_eq!(rig.opened(), set(&[&session]), "{printed}");
+}
+
+#[test]
+fn a_worktree_whose_registration_is_gone_is_reported_with_gits_words_and_counted() {
+    let mut rig = Rig::new();
+    let (folder, session) = rig.in_worktree("topic", Launch::Ended("hangup"), None);
+    // Git pruned its registration, and the folder still holds the `.git` file that names it.
+    fs::remove_dir_all(rig.repo.join(".git/worktrees/topic")).unwrap();
+    let printed = reported(&rig.recover());
+    assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
+    assert!(
+        printed.contains(&format!(
+            "Not opened     claude:{session}  {}",
+            folder.display()
+        )),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("cannot tell whether its folder is this repository's"),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("gitfile does not point to a valid repository"),
+        "{printed}"
+    );
+    assert!(
+        !printed.contains("No session of this repository"),
+        "{printed}"
+    );
+}
+
+#[test]
+fn another_repository_with_sessions_in_several_worktrees_is_counted_once() {
+    let mut rig = Rig::new();
+    let other = init(&rig.bench.path("other"));
+    let beside = rig.bench.path("other-linked");
+    git(
+        &other,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "side",
+            beside.to_str().unwrap(),
+        ],
+    );
+    let beside = beside.canonicalize().unwrap();
+    rig.session(&other, Launch::Ended("hangup"), None);
+    rig.session(&beside, Launch::Ended("hangup"), None);
+    let printed = succeeded(&rig.recover());
+    // One line, labelled with its main checkout.
+    assert!(
+        printed.contains(&format!(
+            "2 sessions in {} may also reopen",
+            other.display()
+        )),
+        "{printed}"
+    );
+    assert_eq!(printed.matches("may also reopen").count(), 1, "{printed}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_interrupt_while_sessions_are_chosen_opens_nothing_and_exits_130() {
+    use std::{
+        os::unix::{fs::PermissionsExt, process::CommandExt as _},
+        process::Stdio,
+    };
+
+    let mut rig = Rig::new();
+    let (_, first) = rig.in_worktree("stall", Launch::Ended("hangup"), None);
+    rig.in_worktree("other", Launch::Ended("hangup"), None);
+    // A `git` that takes a while to say which repository the first session's folder is in.
+    let real = String::from_utf8(
+        Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let stand_in = rig.bench.path("slow-git");
+    fs::create_dir_all(&stand_in).unwrap();
+    let begun = rig.bench.path("begun");
+    let script = stand_in.join("git");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\ncase \"$2\" in */stall) touch '{}'; sleep 2;; esac\nexec {} \"$@\"\n",
+            begun.display(),
+            real.trim()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}:{}",
+        stand_in.display(),
+        rig.kitten.display(),
+        std::env::var("PATH").unwrap()
+    );
+    let running = rig
+        .command_in(
+            &rig.repo,
+            r#"{"id":7}"#,
+            &["--open", "--launcher", LAUNCHER, "--start-timeout", "30"],
+            &[("PATH", &path)],
+        )
+        .process_group(0)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    for _ in 0..400 {
+        if begun.exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(begun.exists());
+    Command::new("kill")
+        .args(["-INT", "--", &format!("-{}", running.id())])
+        .status()
+        .unwrap();
+    let output = running.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(130), "{}", stderr(&output));
+    // Nothing was restored or opened after it was asked to stop, and what was found is shown.
+    assert_eq!(rig.tabs().len(), 0, "{}", stdout(&output));
+    assert!(
+        stdout(&output).contains(&format!("Stopped        claude:{first}")),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn a_client_that_exited_at_once_is_not_reopened_whatever_its_teardown_took() {
+    use chrono::{Duration, SecondsFormat, Utc};
+
+    let mut rig = Rig::new();
+    let (_, session) = rig.in_worktree("topic", Launch::Ended("hangup"), None);
+    // It started and exited a second later, and the launcher's teardown held the write of the
+    // ending for four more: the client ran for a second, not five.
+    let started = Utc::now();
+    let exited = started + Duration::seconds(1);
+    let printed = reported(&rig.recover_in(
+        &rig.repo,
+        r#"{"id":7}"#,
+        &[
+            ("FAKE_KITTEN_EXIT_AT_ONCE", "1"),
+            ("FAKE_KITTEN_HOLD", "4"),
+            (
+                "FAKE_KITTEN_STARTED_AT",
+                &started.to_rfc3339_opts(SecondsFormat::Millis, true),
+            ),
+            (
+                "FAKE_KITTEN_ENDED_AT",
+                &exited.to_rfc3339_opts(SecondsFormat::Millis, true),
+            ),
+        ],
+    ));
+    assert!(
+        printed.contains(&format!("Not opened     claude:{session}")),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("its client started, and then exited"),
+        "{printed}"
+    );
 }

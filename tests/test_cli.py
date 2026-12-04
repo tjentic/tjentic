@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -1021,3 +1022,20 @@ def test_ctrl_c_while_tj_recover_open_waits_reaches_the_listener_and_not_tj(
     status, shown = interrupted_in_a_terminal(code, ready, tmp_path)
     assert "REPORT: what was done" in shown
     assert status == 130
+
+
+@posix
+def test_a_listener_a_signal_killed_makes_tj_recover_open_exit_as_a_shell_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listener = tmp_path / "tj-listener"
+    listener.write_text(
+        f"#!{sys.executable}\n"
+        "import os, signal\n"
+        "os.kill(os.getpid(), signal.SIGTERM)\n",
+        encoding="utf-8",
+    )
+    listener.chmod(0o755)
+    monkeypatch.setattr("tjentic.cli.listener_path", lambda: listener)
+    monkeypatch.chdir(tmp_path)
+    assert main(["recover", "--open"]) == 128 + signal.SIGTERM

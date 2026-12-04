@@ -27,6 +27,23 @@ const FIRST_PAUSE: Duration = Duration::from_millis(1);
 #[cfg(windows)]
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
+/// Put `command` in a process group of its own, so a terminal's Ctrl-C, which goes to every
+/// program in the foreground group, reaches TJ and not it: TJ decides what an interrupt stops,
+/// and a Git that is writing a worktree is not left half-way by one.
+pub(crate) fn apart(command: &mut Command) -> &mut Command {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        command.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        command.creation_flags(CREATE_NEW_PROCESS_GROUP);
+    }
+    command
+}
+
 /// Reading a child process's piped output to completion.
 #[ext(ChildExt)]
 pub(crate) impl Child {

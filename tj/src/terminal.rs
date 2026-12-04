@@ -118,13 +118,16 @@ impl Kitty {
 
     /// Run `kitten @ --to <socket>` with `arguments`, and what it printed.
     fn remote(target: &Target, arguments: &[String]) -> Result<Vec<u8>, Cause> {
-        let mut child = Command::new("kitten")
+        let mut kitten = Command::new("kitten");
+        kitten
             .args(["@", "--to", &target.socket])
             .args(arguments)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
+            .stderr(Stdio::piped());
+        // In a group of its own, so the terminal's Ctrl-C reaches TJ alone, which says whether
+        // a tab Kitty accepted was opened.
+        let mut child = crate::child::apart(&mut kitten).spawn()?;
         let output = child
             .output_within(ANSWER)?
             .ok_or("Kitty did not answer in time")?;

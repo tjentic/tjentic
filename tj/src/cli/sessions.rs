@@ -209,6 +209,10 @@ pub(crate) enum Command {
         /// with the ending, so a launch is never seen started and not ended.
         #[arg(long, value_name = "TIME")]
         client_started_at: Option<DateTime<Utc>>,
+        /// When its client exited, if the launcher saw that before it ended the launch; otherwise
+        /// now. How long the client ran is this less when it started.
+        #[arg(long, value_name = "TIME")]
+        ended_at: Option<DateTime<Utc>>,
     },
     /// Link a session to a tracker item, recording a native session found outside TJ.
     Link {
@@ -304,12 +308,14 @@ pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<
             launch_id,
             ending,
             client_started_at,
+            ended_at,
         } => {
+            // A client does not exit in the future.
             let ended = store.end_launch(
                 TypedUuid::from_untyped_uuid(launch_id),
                 &ending,
                 client_started_at,
-                now,
+                ended_at.map_or(now, |at| at.min(now)),
             )?;
             json!({
                 "launch": json::Launch::from(&ended.launch),

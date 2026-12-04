@@ -39,8 +39,17 @@ pub struct Patience {
 #[derive(Debug, Error)]
 pub enum ReopenError {
     /// The recorded sessions could not be read.
-    #[error(transparent)]
-    Records(#[from] RecordError),
+    #[error("cannot read the recorded sessions")]
+    Sessions(#[source] RecordError),
+    /// A session's recorded launches could not be read.
+    #[error("cannot read the recorded launches of {session}")]
+    Launches {
+        /// The session.
+        session: Handle,
+        /// Why.
+        #[source]
+        source: RecordError,
+    },
     /// Whether a session still runs could not be told.
     #[error(transparent)]
     Processes(#[from] ProcessTableError),
@@ -137,6 +146,9 @@ pub enum Skip {
     /// Whether the host holds its conversation could not be read.
     #[error("cannot tell whether the host still has its conversation")]
     Unreadable(#[source] ConversationError),
+    /// Git refused its folder, so it is not known whether the session belongs to this repository.
+    #[error("cannot tell whether its folder is this repository's")]
+    Folder(#[source] InspectError),
 }
 
 /// A session of the repository that was left as it is, and why.
@@ -239,8 +251,6 @@ struct Candidate {
     session: Session,
     /// The launches that bound it, newest first.
     launches: Vec<Launch>,
-    /// The branches TJ saw it check out in its worktree, newest first.
-    seen: Vec<String>,
     stop: Stop,
 }
 
@@ -272,12 +282,12 @@ impl Candidate {
             .and_then(Launch::branch)
     }
 
-    /// The branches the session had in its worktree: those TJ saw it check out, newest first, and
-    /// then the one its last started launch recorded.
+    /// The branches the session had in its worktree: the one its last started launch recorded.
     fn branches(&self) -> Vec<String> {
-        let mut branches = self.seen.clone();
-        branches.extend(self.recorded_branch().map(str::to_owned));
-        branches
+        self.recorded_branch()
+            .map(str::to_owned)
+            .into_iter()
+            .collect()
     }
 
     /// Check that the worktree there is the one the session ran in.
@@ -448,33 +458,37 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
             skipped,
             elsewhere,
         } = self.choose(form)?;
-        if candidates.is_empty() {
+        let stopped_asked = |candidates: &[Candidate]| {
+            candidates
+                .iter()
+                .map(|candidate| Stopped {
+                    session: candidate.session.id(),
+                    folder: candidate.session.cwd().to_path_buf(),
+                    stop: candidate.stop,
+                })
+                .collect::<Vec<_>>()
+        };
+        if candidates.is_empty() || self.interrupted() {
+            // Asked to stop while choosing: nothing is restored or opened.
             return Ok(Report {
                 outcomes: Vec::new(),
-                stopped: Vec::new(),
+                stopped: stopped_asked(&candidates),
                 terminal: None,
                 running,
                 skipped,
                 elsewhere,
-                interrupted: false,
+                interrupted: self.interrupted(),
             });
         }
         if let Err(terminal) = self.tabs.check() {
             return Ok(Report {
                 outcomes: Vec::new(),
-                stopped: candidates
-                    .iter()
-                    .map(|candidate| Stopped {
-                        session: candidate.session.id(),
-                        folder: candidate.session.cwd().to_path_buf(),
-                        stop: candidate.stop,
-                    })
-                    .collect(),
+                stopped: stopped_asked(&candidates),
                 terminal: Some(terminal),
                 running,
                 skipped,
                 elsewhere,
-                interrupted: false,
+                interrupted: self.interrupted(),
             });
         }
         let mut outcomes = Vec::with_capacity(candidates.len());
@@ -535,42 +549,76 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
         let mut candidates = Vec::new();
         let mut running = Vec::new();
         let mut skipped = Vec::new();
-        let mut elsewhere: BTreeMap<PathBuf, usize> = BTreeMap::new();
-        for session in self.records.sessions()? {
+        let mut elsewhere: BTreeMap<PathBuf, (PathBuf, usize)> = BTreeMap::new();
+        for session in self.records.sessions().map_err(ReopenError::Sessions)? {
+            // Asked to stop: what is chosen so far is what there is.
+            if self.interrupted() {
+                break;
+            }
             if !form.admits(&session) {
                 continue;
             }
-            let launches = self.records.launches(session.id())?;
+            let launches =
+                self.records
+                    .launches(session.id())
+                    .map_err(|source| ReopenError::Launches {
+                        session: session.id(),
+                        source,
+                    })?;
             // Sessions that are neither stopped nor open need no look at Git.
             let Some(tab) = session.tab(&launches, self.processes)? else {
                 continue;
             };
             let stop = match tab {
-                Tab::Stopped(stop) => stop,
-                Tab::Open => {
-                    if self.worktrees.contains(session.root()) {
-                        running.push(Running {
-                            session: session.id(),
-                            folder: session.cwd().to_path_buf(),
-                        });
-                    }
+                Tab::Stopped(stop) => Some(stop),
+                Tab::Open => None,
+                _ => continue,
+            };
+            let here = match self.worktrees.contains(session.root()) {
+                Ok(here) => here,
+                // A folder Git refuses is reported with its session, and not taken for another
+                // repository's: it may be this one's.
+                Err(error) => {
+                    skipped.push(Skipped {
+                        session: session.id(),
+                        folder: session.cwd().to_path_buf(),
+                        why: Skip::Folder(error),
+                    });
                     continue;
                 }
-                _ => continue,
+            };
+            let Some(stop) = stop else {
+                if here {
+                    running.push(Running {
+                        session: session.id(),
+                        folder: session.cwd().to_path_buf(),
+                    });
+                }
+                continue;
             };
             // Another repository's sessions are only counted, from TJ's records and the process
             // table: asking their hosts what they hold would cost a query for each, whichever
             // repository this is run in.
-            if !self.worktrees.contains(session.root()) {
-                if let Some(repository) = self.worktrees.repository_of(session.root()) {
-                    *elsewhere.entry(repository).or_default() += 1;
+            if !here {
+                match self.worktrees.repository_of(session.root()) {
+                    Ok(Some(other)) => {
+                        elsewhere
+                            .entry(other.git_folder)
+                            .or_insert_with(|| (other.checkout, 0))
+                            .1 += 1;
+                    }
+                    Ok(None) => {}
+                    Err(error) => skipped.push(Skipped {
+                        session: session.id(),
+                        folder: session.cwd().to_path_buf(),
+                        why: Skip::Folder(error),
+                    }),
                 }
                 continue;
             }
-            let mut candidate = Candidate {
+            let candidate = Candidate {
                 session,
                 launches,
-                seen: Vec::new(),
                 stop,
             };
             let session_here = (
@@ -578,12 +626,7 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
                 candidate.session.cwd().to_path_buf(),
             );
             match self.judge(&candidate) {
-                Verdict::Open => {
-                    candidate.seen = self
-                        .records
-                        .branches(candidate.session.id(), candidate.root())?;
-                    candidates.push(candidate);
-                }
+                Verdict::Open => candidates.push(candidate),
                 Verdict::Running => running.push(Running {
                     session: session_here.0,
                     folder: session_here.1,
@@ -596,7 +639,7 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
             }
         }
         let elsewhere = elsewhere
-            .into_iter()
+            .into_values()
             .map(|(repository, sessions)| Elsewhere {
                 repository,
                 sessions,

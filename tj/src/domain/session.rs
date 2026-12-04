@@ -1037,7 +1037,7 @@ impl Session {
 mod tests {
     use super::*;
     use chrono::TimeZone;
-    use ending::Closer;
+    use ending::{Cause, Closer};
     use newtype_uuid::GenericUuid;
     use std::collections::HashMap;
 
@@ -1482,7 +1482,7 @@ mod tests {
         assert_eq!(open.tab(&gone).unwrap(), Some(Tab::Stopped(Stop::Lost)));
         assert!(open.tab(&Unreadable).is_err());
         let mut ended = launch("b", 7, None);
-        ended.end(Ending::Quit, at(1)).unwrap();
+        ended.end(Ending::Recorded(Cause::Quit), at(1)).unwrap();
         assert_eq!(ended.tab(&running).unwrap(), Some(Tab::Closed(Closer::You)));
     }
 

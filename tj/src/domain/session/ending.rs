@@ -1,15 +1,30 @@
 use std::fmt;
 
+use strum::{IntoStaticStr, VariantArray};
 use thiserror::Error;
 
 /// How a launch ended, as its session process saw it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Ending {
+    /// An ending TJ records.
+    Recorded(Cause),
+    /// Ended without a recorded cause, as every launch did before endings were recorded, or with a
+    /// name this build doesn't know. Holds the stored name, such as `closed`.
+    Unrecorded(String),
+}
+
+/// Why a launch ended, under the name launchers give and the store keeps.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, IntoStaticStr, VariantArray, strum::VariantNames,
+)]
+#[strum(serialize_all = "kebab-case")]
+pub enum Cause {
     /// The client exited with status 0 while its terminal stayed up: you quit it.
     Quit,
     /// The terminal hung up while the terminal process ran on, and nothing was stopping.
     TabClosed,
     /// Any other hangup: the terminal went too, or the system or login session was stopping.
+    #[strum(serialize = "hangup")]
     HungUp,
     /// A terminate signal reached the session process.
     Terminated,
@@ -19,42 +34,37 @@ pub enum Ending {
     Finished,
     /// The client never started.
     NotStarted,
-    /// Ended without a recorded cause, as every launch did before endings were recorded, or with a
-    /// name this build doesn't know. Holds the stored name, such as `closed`.
-    Unrecorded(String),
 }
 
 /// A launcher named an ending TJ doesn't record.
 #[derive(Debug, Error, PartialEq, Eq)]
 #[error(
-    "`{0}` is not a launch ending: expected quit, tab-closed, hangup, terminated, crashed, \
-     finished or not-started"
+    "`{name}` is not a launch ending: expected {expected}",
+    name = .0,
+    expected = <Cause as strum::VariantNames>::VARIANTS.join(", ")
 )]
 pub struct UnknownName(pub String);
+
+impl Cause {
+    /// The cause with this name. Looked up in `strum`'s list, because its `EnumString` would add
+    /// a public `FromStr` and `TryFrom<&str>` that no caller needs.
+    fn named(name: &str) -> Option<Self> {
+        Self::VARIANTS
+            .iter()
+            .copied()
+            .find(|cause| <&str>::from(cause) == name)
+    }
+}
 
 impl Ending {
     /// The name every launcher recorded before endings were recorded.
     const CLOSED: &str = "closed";
 
-    /// A recorded ending by name, or `None` for a name TJ doesn't record.
-    fn named(name: &str) -> Option<Self> {
-        Some(match name {
-            "quit" => Self::Quit,
-            "tab-closed" => Self::TabClosed,
-            "hangup" => Self::HungUp,
-            "terminated" => Self::Terminated,
-            "crashed" => Self::Crashed,
-            "finished" => Self::Finished,
-            "not-started" => Self::NotStarted,
-            _ => return None,
-        })
-    }
-
     /// Accept the name a launcher gives. `closed`, which launchers started before endings were
     /// recorded still send, is [`Ending::Unrecorded`]; any other unknown name is refused.
     pub fn parse(name: &str) -> Result<Self, UnknownName> {
-        match Self::named(name) {
-            Some(ending) => Ok(ending),
+        match Cause::named(name) {
+            Some(cause) => Ok(Self::Recorded(cause)),
             None if name == Self::CLOSED => Ok(Self::Unrecorded(name.to_owned())),
             None => Err(UnknownName(name.to_owned())),
         }
@@ -63,19 +73,13 @@ impl Ending {
     /// Read a stored name. An ended launch is never written again, so a name this build doesn't
     /// know is kept as [`Ending::Unrecorded`].
     pub(crate) fn read(name: &str) -> Self {
-        Self::named(name).unwrap_or_else(|| Self::Unrecorded(name.to_owned()))
+        Cause::named(name).map_or_else(|| Self::Unrecorded(name.to_owned()), Self::Recorded)
     }
 
     /// The recorded name.
     pub fn as_str(&self) -> &str {
         match self {
-            Self::Quit => "quit",
-            Self::TabClosed => "tab-closed",
-            Self::HungUp => "hangup",
-            Self::Terminated => "terminated",
-            Self::Crashed => "crashed",
-            Self::Finished => "finished",
-            Self::NotStarted => "not-started",
+            Self::Recorded(cause) => cause.into(),
             Self::Unrecorded(name) => name,
         }
     }
@@ -86,13 +90,13 @@ impl Ending {
     /// its tab stopped while open.
     pub(super) fn tab(&self, cutover: bool) -> Option<Tab> {
         Some(match self {
-            Self::NotStarted => return None,
+            Self::Recorded(Cause::NotStarted) => return None,
             _ if cutover => Tab::Stopped(Stop::Cutover),
-            Self::Quit | Self::TabClosed => Tab::Closed(Closer::You),
-            Self::Finished => Tab::Closed(Closer::Tj),
-            Self::HungUp => Tab::Stopped(Stop::HungUp),
-            Self::Terminated => Tab::Stopped(Stop::Terminated),
-            Self::Crashed => Tab::Stopped(Stop::Crashed),
+            Self::Recorded(Cause::Quit | Cause::TabClosed) => Tab::Closed(Closer::You),
+            Self::Recorded(Cause::Finished) => Tab::Closed(Closer::Tj),
+            Self::Recorded(Cause::HungUp) => Tab::Stopped(Stop::HungUp),
+            Self::Recorded(Cause::Terminated) => Tab::Stopped(Stop::Terminated),
+            Self::Recorded(Cause::Crashed) => Tab::Stopped(Stop::Crashed),
             Self::Unrecorded(_) => Tab::Unknown,
         })
     }
@@ -185,7 +189,16 @@ mod tests {
         let stored = Ending::read("vanished");
         assert_eq!(stored, Ending::Unrecorded("vanished".to_owned()));
         assert_eq!(stored.as_str(), "vanished");
-        assert_eq!(Ending::read("hangup"), Ending::HungUp);
+        assert_eq!(Ending::read("hangup"), Ending::Recorded(Cause::HungUp));
+    }
+
+    #[test]
+    fn every_cause_is_parsed_and_read_back_from_its_own_name() {
+        for &cause in Cause::VARIANTS {
+            let ending = Ending::Recorded(cause);
+            assert_eq!(Ending::parse(ending.as_str()), Ok(ending.clone()));
+            assert_eq!(Ending::read(ending.as_str()), ending);
+        }
     }
 
     #[test]
@@ -209,6 +222,6 @@ mod tests {
                 Some(Tab::Stopped(Stop::Cutover))
             );
         }
-        assert_eq!(Ending::NotStarted.tab(true), None);
+        assert_eq!(Ending::Recorded(Cause::NotStarted).tab(true), None);
     }
 }

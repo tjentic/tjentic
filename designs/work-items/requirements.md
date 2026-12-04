@@ -2,10 +2,10 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed |
+| Status | Proposed, 4 Dec 2026. Written with its design at the handoff's request; Tommy accepts this page first. |
 | Item | [#317](https://github.com/tjentic/tjentic/issues/317) |
 | Example | [#316](https://github.com/tjentic/tjentic/issues/316), a Feature written by hand in the shape this asks for |
-| Decided | Tommy, 4 Dec 2026: items must be told apart at a glance; the rules hold for any tracker, Azure Boards included; tracker-specific parts belong in TJ, not prose; a bug linked to the feature or story it affects is normal. Later the same day: the shape is per project, chosen like the review procedure, and TJ gives one set of item tools to both clients for every tracker. |
+| Decided | Tommy, 4 Dec 2026: items must be told apart at a glance; the rules hold for any tracker, Azure Boards included; tracker-specific parts belong in TJ, not prose; a bug linked to the feature or story it affects is normal. Later that day: "the shape comes from the project's selection: dev:work-items is the default, a company plugin's convention such as company:work-items replaces it, and a repository that selects no standards gets TJ's own minimal default", chosen the way `.tjentic/config.toml` chooses the review procedure; and one set of TJ tools for both clients and every tracker: create, update, view and link. |
 | Design | [design.md](design.md) |
 
 ### In 30 seconds
@@ -40,7 +40,7 @@ Nothing else holds the shape either. The `dev:work-items` convention says when t
 2. **The shape is per project.** The convention the project selects declares the types, each type's required sections and fields, and the links each type may have. Another plugin's convention can replace the dev one. A repository that selects none gets TJ's minimal shape.
 3. **Same for every tracker.** The same request makes an equivalent item in GitHub Issues and Azure Boards. TJ renders it with each tracker's native types, fields and links; agents never format an item.
 4. **TJ refuses what breaks the shape** before it sends anything: no type, a missing required section or field, a label the tracker doesn't have, or a link the shape doesn't allow.
-5. **Links are first-class.** An item can have a parent and related items. A bug can link to the feature or story it affects.
+5. **Links are first-class.** An item can have a parent, related items and items it depends on. A bug can link to the feature or story it affects.
 6. **One set of tools.** Creating, viewing, updating and linking an item are TJ tools with the same names and inputs in Claude and Codex, and `tj item` commands with the same rules.
 
 ---
@@ -52,6 +52,7 @@ Nothing else holds the shape either. The `dev:work-items` convention says when t
 - Reshaping the items filed before this change.
 - Boards, sprints, iterations, assignees, priority and GitHub Projects fields.
 - Moving an item through workflow states. Closing on merge stays with TJ's existing closeout.
+- Removing a link.
 - Trackers other than GitHub Issues and Azure Boards.
 
 ---
@@ -59,11 +60,12 @@ Nothing else holds the shape either. The `dev:work-items` convention says when t
 ## 5. Constraints
 
 - Standards are optional. Every tool works in a repository that selects no plugin.
-- TJ reads the shape from the selected plugin at its marketplace pin, as `tj review` reads its procedure, never from text an agent supplies.
+- The shape comes from the project's committed selection and the plugin's published content, never from text an agent supplies or a branch it edits.
 - No client hooks: the tools come from TJ's own tool server.
 - Azure DevOps Services and Azure DevOps Server, on Linux, macOS and Windows.
-- A create still happens once: a lost reply never makes a second item.
-- What a tracker can't represent natively is recorded as a gap, not imitated by convention.
+- A create still happens once: a lost reply never makes a second item, even if the shape changes before the retry.
+- What a tracker can't represent natively is recorded as a gap. Where TJ stands in with text, the gap says so.
+- Changing an existing item is a permission of its own, granted per tracker as creation is.
 
 ---
 
@@ -71,25 +73,26 @@ Nothing else holds the shape either. The `dev:work-items` convention says when t
 
 1. Creating an item with no type, or without a section or field its type requires, is refused with the names of what's missing, and nothing reaches the tracker.
 2. On GitHub the item has its issue type set and its sections as headings in the shape's order; on Azure Boards it has its work item type and each section in the field the shape names.
-3. A label the tracker doesn't have, or a parent or related link the shape doesn't allow for the type, is refused before sending.
-4. A bug created with a related link to a feature shows that link in the tracker, from both items where the tracker supports it.
+3. A label the tracker doesn't have, or a link the shape doesn't allow for the type, is refused before sending.
+4. A bug created with a related link to a feature, and a feature that depends on another, show those links in the tracker natively where it has them.
 5. Viewing an item returns its type, title, sections, labels, links, state and URL in one form for both trackers.
-6. Updating an item's sections or labels, and linking two existing items, follow the same rules as creating one.
+6. Updating an item's sections or labels, and linking two existing items, follow the same rules as creating one, and are refused where the project hasn't allowed changes.
 7. A repository whose config names a different convention gets that convention's shape. One that names none gets TJ's minimal shape.
 8. Claude and Codex sessions list the same item tools with the same input schemas.
-9. `tj review` still files its findings, now as a typed item.
+9. `tj review` still files its findings, now as a typed item, and still finds them again.
+10. A create whose reply was lost, retried after the shape changed, finds the first item instead of making a second.
 
 ---
 
 ## 7. Blast radius and proposed level
 
-Full. The Rust core's item types and TJ's store schema change, which this repository's floors put at full. The tool schemas and `tj item` commands change for every agent (B2). The shape's declaration is a format other publishers write and TJ reads across releases (B2). The `dev:work-items` convention reaches every session through its pin (B4). The store's change rebuilds TJ's database, as its schema policy says (B1 no).
+Full. The Rust core's item types and TJ's store schema change, which this repository's floors put at full. The tool schemas and `tj item` commands change for every agent (B2). The shape's declaration is a format other publishers write and TJ reads across releases (B2). The `dev:work-items` convention reaches every session through its pin (B4). Updating and linking let agents change items they didn't create (B5). The store's change rebuilds TJ's database, as its schema policy says (B1 no).
 
 ---
 
 ## 8. Links
 
-- [Vision](../../VISION.md): standards hold conventions and tasks, and TJ holds the harness; standards are optional.
+- [Vision](../../VISION.md): standards hold conventions and tasks, and TJ holds the harness; standards are optional; a repository names the procedure TJ applies.
 - [The review gate](../review-gate/design.md), whose filing of findings is a consumer.
 - [Creating items today](../../docs/items/README.md).
 
@@ -97,7 +100,5 @@ Full. The Rust core's item types and TJ's store schema change, which this reposi
 
 ## 9. Open questions
 
-| Question | Who answers |
-| --- | --- |
-| Which types and sections dev's shape declares. The design proposes Epic, Feature, Story, Task and Bug. | Tommy, with the design |
-| Whether updating an item should move it through workflow states later | Tommy |
+- [ ] Which types and sections dev's shape declares; the design proposes Epic, Feature, Story, Task and Bug. Owner: Tommy, with the design.
+- [ ] Whether updating an item should later move it through workflow states. Owner: Tommy.

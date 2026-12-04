@@ -44,6 +44,10 @@ url = "2.5.8"
 uuid = { version = "1", features = ["serde", "v5"] }
 wait-timeout = "0.2"
 
+[target.'cfg(windows)'.dependencies]
+# What `interprocess` takes a security descriptor's string in.
+widestring = "1"
+
 [lints.rust]
 unsafe_code = "forbid"
 unreachable_pub = "warn"

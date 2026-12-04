@@ -325,6 +325,38 @@ mod unix {
     }
 
     #[test]
+    fn a_replaced_runtime_retires_for_a_greeting_it_cannot_read() {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            os::unix::net::UnixStream,
+        };
+
+        let rig = Rig::new();
+        let program = rig.installed();
+        let tokio = tokio();
+        let old = tokio
+            .block_on(rig.connector_from(&program, 30).connect(None))
+            .unwrap()
+            .process();
+        let next = program.with_extension("next");
+        fs::copy(env!("CARGO_BIN_EXE_tj-listener"), &next).unwrap();
+        fs::rename(&next, &program).unwrap();
+
+        // A later build might name a host this one doesn't know.
+        let mut stream = UnixStream::connect(rig.endpoint.socket().as_path()).unwrap();
+        stream
+            .write_all(
+                b"{\"hello\":{\"protocol\":1,\"build\":\"later\",\"session\":\"elsewhere:x\"}}\n",
+            )
+            .unwrap();
+        let mut answer = String::new();
+        BufReader::new(&stream).read_line(&mut answer).unwrap();
+
+        assert_eq!(answer.trim(), "\"retiring\"");
+        assert!(gone_within(old, Duration::from_secs(5)));
+    }
+
+    #[test]
     fn a_session_of_another_protocol_is_refused_and_starts_nothing() {
         use std::{
             io::{BufRead, BufReader, Write},

@@ -104,8 +104,9 @@ def require_current(
     if os.name == "nt":
         raise refusals.error(
             f"this build ({old}) is behind {new}, and Windows can't replace tj while "
-            "it runs. Nothing started. Close every tj session, stop its background "
-            "runtime with: taskkill /IM tj-listener.exe /F, then run: "
+            "any tj-listener runs, its background runtime included. Nothing started. "
+            "Close every tj session and wait for any tj review to finish, then stop "
+            "the rest with: taskkill /IM tj-listener.exe /F, and run: "
             f"{_UPGRADE}"
         )
     if not installation.has_receipt:

@@ -38,6 +38,8 @@ use uuid::Uuid;
 /// How long the poller waits between rounds at first, and at most.
 const FIRST_INTERVAL: Duration = Duration::from_secs(15);
 const LAST_INTERVAL: Duration = Duration::from_mins(2);
+/// How long the poller waits for the starting session's request before its first round.
+const FIRST_ROUND_WAIT: Duration = Duration::from_secs(1);
 
 #[derive(Parser)]
 struct Cli {
@@ -292,6 +294,15 @@ impl Service {
                 Err(TryLockError::Error(error)) => return Err(error.into()),
             }
         };
+        // The session that started the runtime asks for a round as it connects: wait briefly for
+        // it, so that it is the first round rather than a second straight after one.
+        match signals
+            .recv_timeout(FIRST_ROUND_WAIT)
+            .map(|signal| signal.settle(signals))
+        {
+            Ok(Signal::Poll) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Ok(Signal::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+        }
         let mut db = Store::open(&self.state)?;
         thread::scope(|scope| {
             let mut sending: HashMap<Owner, thread::ScopedJoinHandle<'_, ()>> = HashMap::new();

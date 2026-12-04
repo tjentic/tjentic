@@ -77,11 +77,23 @@ impl Listener {
             .as_path()
             .to_fs_name::<GenericFilePath>()
             .map_err(ListenError::Bind)?;
-        let socket = ListenerOptions::new()
-            .name(name)
-            .try_overwrite(true)
-            .create_tokio()
-            .map_err(ListenError::Bind)?;
+        let options = ListenerOptions::new().name(name).try_overwrite(true);
+        // The pipe admits its user alone; a Unix socket's folder already does.
+        #[cfg(windows)]
+        let options = {
+            use interprocess::os::windows::{
+                local_socket::ListenerOptionsExt, security_descriptor::SecurityDescriptor,
+            };
+
+            let text =
+                widestring::U16CString::from_str(endpoint.private_pipe()).map_err(|error| {
+                    ListenError::Bind(io::Error::new(io::ErrorKind::InvalidInput, error))
+                })?;
+            options.security_descriptor(
+                SecurityDescriptor::deserialize(&text).map_err(ListenError::Bind)?,
+            )
+        };
+        let socket = options.create_tokio().map_err(ListenError::Bind)?;
         // A session whose environment names another runtime folder finds the socket here.
         if let Some(path) = endpoint.socket().as_path().to_str() {
             lock.set_len(0).map_err(ListenError::Lock)?;

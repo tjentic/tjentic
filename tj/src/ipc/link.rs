@@ -142,22 +142,29 @@ impl Connector {
 
     /// Try this endpoint's socket, then the one the runtime recorded, if that is another.
     async fn answer(&self, session: Option<Handle>) -> Answer {
-        match Self::answer_at(self.endpoint.socket(), session).await {
+        match self.answer_at(self.endpoint.socket(), session).await {
             Answer::Absent => match self.endpoint.recorded() {
-                Some(recorded) => Self::answer_at(&recorded, session).await,
+                Some(recorded) => self.answer_at(&recorded, session).await,
                 None => Answer::Absent,
             },
             answer => answer,
         }
     }
 
-    async fn answer_at(socket: &SocketPath, session: Option<Handle>) -> Answer {
+    async fn answer_at(&self, socket: &SocketPath, session: Option<Handle>) -> Answer {
         let Ok(name) = socket.as_path().to_fs_name::<GenericFilePath>() else {
             return Answer::Absent;
         };
         let Ok(stream) = Stream::connect(name).await else {
             return Answer::Absent;
         };
+        // What another user runs there is no runtime of this user's, whatever it answers.
+        if !stream
+            .peer_creds()
+            .is_ok_and(|peer| self.endpoint.serves(peer))
+        {
+            return Answer::Absent;
+        }
         let (reader, writer) = tokio::io::split(stream);
         let mut writer = Sink::new(writer);
         let mut frames = Frames::new(reader);

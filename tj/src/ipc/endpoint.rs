@@ -63,9 +63,12 @@ impl SocketPath {
 pub struct Endpoint {
     socket: SocketPath,
     lock: PathBuf,
-    /// Whose runtime folder a recorded socket must be in.
+    /// The user the runtime must run as, and whose runtime folder a recorded socket must be in.
     #[cfg(unix)]
     user: u32,
+    /// The security identifier of the user the runtime must run as, the only one its pipe admits.
+    #[cfg(windows)]
+    user: String,
 }
 
 /// The runtime's folder can't be used, or its socket path is too long.
@@ -182,7 +185,14 @@ impl Endpoint {
         Ok(Self {
             socket,
             lock: state.join("runtime.lock"),
+            user: user.to_owned(),
         })
+    }
+
+    /// The security descriptor, in Windows' string format, of a pipe only this user can open.
+    #[cfg(windows)]
+    pub(super) fn private_pipe(&self) -> String {
+        format!("D:P(A;;GA;;;{})", self.user)
     }
 
     /// Where the runtime listens.
@@ -221,11 +231,42 @@ impl Endpoint {
         })
     }
 
-    /// Named pipes have no folder to check, so any recorded pipe is tried.
-    // TODO(#282): the pipe isn't restricted to its user yet, so this trusts a pipe anyone made.
+    /// Named pipes have no folder to check, so any recorded pipe is tried: a session checks
+    /// who runs whatever answers, as it does on its own pipe.
     #[cfg(windows)]
     fn trusts(&self, _socket: &SocketPath) -> bool {
         true
+    }
+
+    /// Whether `peer`, the process at the other end of a socket, runs as this endpoint's user:
+    /// another user could make the pipe name first on Windows.
+    #[cfg(unix)]
+    pub(super) fn serves(&self, peer: interprocess::local_socket::PeerCreds) -> bool {
+        peer.euid() == Some(self.user)
+    }
+
+    /// Whether `peer`, the process at the other end of a socket, runs as this endpoint's user:
+    /// another user could make the pipe name first on Windows.
+    #[cfg(windows)]
+    pub(super) fn serves(&self, peer: interprocess::local_socket::PeerCreds) -> bool {
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+        let Some(pid) = peer.pid().map(Pid::from_u32) else {
+            return false;
+        };
+        let Ok(mut system) = System::new() else {
+            return false;
+        };
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[pid]),
+            false,
+            ProcessRefreshKind::nothing().with_user(UpdateKind::Always),
+        );
+        // A process this user can't read the owner of runs as someone else.
+        system
+            .process(pid)
+            .and_then(sysinfo::Process::user_id)
+            .is_some_and(|owner| owner.to_string() == self.user)
     }
 
     /// The key naming the runtime for `state`: stable across builds, so every build of `tj`

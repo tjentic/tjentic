@@ -265,11 +265,10 @@ impl Upgrade {
     }
 }
 
-/// The sessions connected now, since when none has been, and whether any has arrived yet.
+/// The sessions connected now, and since when none has been.
 struct Presence {
     open: Cell<usize>,
     idle_since: Cell<Instant>,
-    arrived: Cell<bool>,
 }
 
 impl Presence {
@@ -277,14 +276,11 @@ impl Presence {
         Self {
             open: Cell::new(0),
             idle_since: Cell::new(Instant::now()),
-            arrived: Cell::new(false),
         }
     }
 
-    /// Count a session in, saying whether it is the first this runtime has had.
-    fn arrive(&self) -> bool {
+    fn arrive(&self) {
         self.open.set(self.open.get() + 1);
-        !self.arrived.replace(true)
     }
 
     /// The grace starts again from the last session to leave, however briefly it stayed.
@@ -320,34 +316,47 @@ impl Attendant {
         let greeting = match timeout(GREETING, peer.greeting()).await {
             Ok(Ok(greeting)) => greeting,
             Ok(Err(GreetingError::Closed)) | Err(_) => return,
-            Ok(Err(error)) => return eprintln!("a session's greeting: {error:#}"),
-        };
-        if *leaving.borrow() || self.upgrade.happened() {
-            if !*leaving.borrow() {
-                eprintln!(
-                    "{} was replaced; retiring for a session of build {}",
-                    self.upgrade.program.display(),
-                    greeting.build
-                );
-                let _ = self.retire.send(true);
+            Ok(Err(error)) => {
+                eprintln!("a session's greeting: {error:#}");
+                // A later build's greeting may not read here, but its program still replaced
+                // this one's.
+                if !*leaving.borrow() && self.upgrade.happened() {
+                    self.retire_for(&mut peer, "a later build").await;
+                }
+                return;
             }
+        };
+        if *leaving.borrow() {
             let _ = peer.retire().await;
+            return;
+        }
+        if self.upgrade.happened() {
+            self.retire_for(&mut peer, &format!("build {}", greeting.build))
+                .await;
             return;
         }
         if peer.welcome(std::process::id()).await.is_err() || greeting.protocol != PROTOCOL {
             // A session of another protocol runs without a runtime; this one stays.
             return;
         }
-        // The session may have registered a wait: read it now. The first session is the one that
-        // started this runtime, whose waits the poller's first round already reads. A session the
-        // runtime retires for gets here never, so a retiring runtime starts no new round.
-        if !self.presence.arrive() {
-            let _ = self.signals.send(Signal::Poll);
-        }
+        self.presence.arrive();
+        // The session may have registered a wait: read it now. A session the runtime retires for
+        // gets here never, so a retiring runtime starts no new round of polling.
+        let _ = self.signals.send(Signal::Poll);
         if let Err(error) = self.serve(&mut peer, greeting.session, &mut leaving).await {
             eprintln!("serving a session: {error:#}");
         }
         self.presence.leave();
+    }
+
+    /// Retire this runtime, whose program was replaced, telling the session that found it.
+    async fn retire_for(&self, peer: &mut Peer, session: &str) {
+        eprintln!(
+            "{} was replaced; retiring for a session of {session}",
+            self.upgrade.program.display()
+        );
+        let _ = self.retire.send(true);
+        let _ = peer.retire().await;
     }
 
     async fn serve(

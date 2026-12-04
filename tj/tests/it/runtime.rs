@@ -398,6 +398,22 @@ mod unix {
     }
 
     #[test]
+    fn a_runtime_whose_state_folder_is_made_again_leaves() {
+        let rig = Rig::new();
+        let tokio = tokio();
+        let first = tokio
+            .block_on(rig.connector().connect(None))
+            .unwrap()
+            .process();
+
+        let state = rig.state();
+        fs::rename(&state, state.with_file_name("state-before")).unwrap();
+        fs::create_dir(&state).unwrap();
+
+        assert!(gone_within(first, Duration::from_secs(5)));
+    }
+
+    #[test]
     fn sessions_whose_environments_name_different_runtime_folders_share_one_runtime() {
         let root = TempDir::new().unwrap();
         let _reaper = Reaper(root.path());

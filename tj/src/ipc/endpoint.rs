@@ -125,7 +125,15 @@ impl Endpoint {
         let name = format!("runtime-{key}.sock");
         let private = |temp: &Path| temp.join(format!("tjentic-{user}"));
         let folder = match runtime {
-            Some(runtime) if runtime.is_absolute() && runtime.is_dir() => runtime.join("tjentic"),
+            // A runtime folder another user owns, as after `su` keeps the caller's environment,
+            // counts as unset too.
+            Some(runtime)
+                if runtime.is_absolute()
+                    && std::fs::metadata(runtime)
+                        .is_ok_and(|folder| folder.is_dir() && folder.uid() == user) =>
+            {
+                runtime.join("tjentic")
+            }
             // A temporary folder that is relative, gone or too deep for a socket falls back to
             // `/tmp`: a relative one would name another folder for the runtime, which runs in the
             // state folder, than for the session.
@@ -335,6 +343,25 @@ mod tests {
         assert_eq!(endpoint.recorded(), None);
         std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(endpoint.recorded().unwrap().as_path(), recorded);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_runtime_folder_another_user_owns_counts_as_unset() {
+        let temp = tempfile::tempdir().unwrap();
+        let user = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(temp.path()).unwrap());
+        // `/` belongs to root, so this holds for any other user.
+        if user == 0 {
+            return;
+        }
+
+        let endpoint =
+            Endpoint::locate(Some(Path::new("/")), temp.path(), user, Path::new("/state")).unwrap();
+
+        assert_eq!(
+            endpoint.socket().as_path().parent(),
+            Some(temp.path().join(format!("tjentic-{user}")).as_path())
+        );
     }
 
     #[cfg(unix)]

@@ -265,10 +265,11 @@ impl Upgrade {
     }
 }
 
-/// The sessions connected now, and since when none has been.
+/// The sessions connected now, since when none has been, and whether any has arrived yet.
 struct Presence {
     open: Cell<usize>,
     idle_since: Cell<Instant>,
+    arrived: Cell<bool>,
 }
 
 impl Presence {
@@ -276,11 +277,14 @@ impl Presence {
         Self {
             open: Cell::new(0),
             idle_since: Cell::new(Instant::now()),
+            arrived: Cell::new(false),
         }
     }
 
-    fn arrive(&self) {
+    /// Count a session in, saying whether it is the first this runtime has had.
+    fn arrive(&self) -> bool {
         self.open.set(self.open.get() + 1);
+        !self.arrived.replace(true)
     }
 
     /// The grace starts again from the last session to leave, however briefly it stayed.
@@ -334,10 +338,12 @@ impl Attendant {
             // A session of another protocol runs without a runtime; this one stays.
             return;
         }
-        self.presence.arrive();
-        // The session may have registered a wait: read it now. A session the runtime retires for
-        // gets here never, so a retiring runtime starts no new round of polling.
-        let _ = self.signals.send(Signal::Poll);
+        // The session may have registered a wait: read it now. The first session is the one that
+        // started this runtime, whose waits the poller's first round already reads. A session the
+        // runtime retires for gets here never, so a retiring runtime starts no new round.
+        if !self.presence.arrive() {
+            let _ = self.signals.send(Signal::Poll);
+        }
         if let Err(error) = self.serve(&mut peer, greeting.session, &mut leaving).await {
             eprintln!("serving a session: {error:#}");
         }

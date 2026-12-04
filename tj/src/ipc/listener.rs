@@ -30,6 +30,8 @@ pub struct Listener {
     socket: Socket,
     path: SocketPath,
     lock: File,
+    #[cfg(unix)]
+    lock_path: std::path::PathBuf,
 }
 
 impl Drop for Listener {
@@ -91,14 +93,31 @@ impl Listener {
             socket,
             path: endpoint.socket().clone(),
             lock,
+            #[cfg(unix)]
+            lock_path: endpoint.lock().to_path_buf(),
         })
     }
 
-    /// Whether sessions can still reach this listener: on Unix, whether its socket file is still
-    /// there, which the end of a login session can remove with the runtime's folder. A named pipe
-    /// has no file, so on Windows it always is.
+    /// Whether sessions can still reach this listener for its state folder: on Unix, whether its
+    /// socket file is still there, which the end of a login session can remove with the runtime's
+    /// folder, and its lock file is still the one it holds, which a state folder deleted and made
+    /// again replaces. A named pipe has no file, so on Windows it always is.
     pub fn reachable(&self) -> bool {
-        cfg!(windows) || self.path.as_path().exists()
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+
+            let same = |held: &std::fs::Metadata, named: &std::fs::Metadata| {
+                (held.dev(), held.ino()) == (named.dev(), named.ino())
+            };
+            self.path.as_path().exists()
+                && match (self.lock.metadata(), std::fs::metadata(&self.lock_path)) {
+                    (Ok(held), Ok(named)) => same(&held, &named),
+                    _ => false,
+                }
+        }
+        #[cfg(windows)]
+        true
     }
 
     /// Leave the socket's path alone when this listener drops: once its file is gone, another

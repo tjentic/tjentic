@@ -165,16 +165,16 @@ pub enum OpenError {
     /// The database requires another schema version.
     #[error("unsupported workflow schema version {0}")]
     Version(i64),
-    /// The database could not be copied before it is replaced.
-    #[error("cannot back up the workflow database before replacing it")]
+    /// The database could not be copied before it is changed.
+    #[error("cannot back up the workflow database before changing it")]
     Backup(#[source] StorageError),
     /// The copy's file could not be written or moved into place.
-    #[error("cannot write the workflow database copy before replacing it")]
+    #[error("cannot write the workflow database copy before changing it")]
     BackupFile(#[source] std::io::Error),
     /// The copy does not hold the schema it was taken from.
     #[error("the workflow database copy holds schema {saved}, not {found}")]
     BackupMismatch {
-        /// The schema being replaced.
+        /// The schema being changed.
         found: i64,
         /// The schema the copy holds.
         saved: i64,
@@ -476,7 +476,7 @@ impl DatabaseFile {
         PathBuf::from(name)
     }
 
-    /// Copy the database beside itself before replacing it, so returning to the build that
+    /// Copy the database beside itself before changing it, so returning to the build that
     /// wrote this schema is a file restore. The copy is checked before it replaces any earlier,
     /// possibly partial, one.
     fn preserve(&self, found: i64) -> Result<(), OpenError> {

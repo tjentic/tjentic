@@ -459,9 +459,9 @@ impl Launch {
     }
 
     /// Record the native session this launch started, and `branch`, the branch its folder holds
-    /// now. Nothing reads it yet; `tj recover` will compare it with the folder's branch (#150).
-    /// Recording the same session again is a retry and succeeds, keeping the branch recorded
-    /// first.
+    /// now. Recording the same session again is a retry and succeeds, keeping the branch
+    /// recorded first.
+    // TODO(#150): compare `branch` with the folder's branch in `tj recover`.
     pub fn bind(&mut self, session: Handle, branch: Option<String>) -> Result<(), BindError> {
         if session.host() != self.placement.host {
             return Err(BindError::Host {
@@ -597,7 +597,10 @@ pub enum TakeOverError {
     #[error("session {0} is closing")]
     Closing(Handle),
     /// The previous TJ terminal for this session is still running.
-    #[error("session {session} is already open in TJ process {pid}")]
+    #[error(
+        "session {session} is already open in TJ process {pid}; if you just closed its tab, try \
+         again in a few seconds"
+    )]
     Busy {
         /// The session.
         session: Handle,

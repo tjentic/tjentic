@@ -112,8 +112,8 @@ pub enum Tab {
     Open,
     /// Closed on purpose.
     Closed(Closer),
-    /// Stopped while it was open: nobody closed it. Nothing reopens it yet; `tj recover
-    /// --open` will (#150).
+    /// Stopped while it was open: nobody closed it.
+    // TODO(#150): reopen it with `tj recover --open`.
     Stopped(Stop),
     /// Ended before TJ recorded how.
     Unknown,

@@ -383,9 +383,10 @@ fn the_help_says_which_file_is_read() {
 
     let help = String::from_utf8(output.stdout).unwrap();
     assert!(output.status.success(), "{help}");
+    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
     for part in [
         "Only the [lanes] table of tjentic/config.toml",
-        "lanes.toml",
+        "its own built-in lanes, which a client's table in its lanes.toml replaces",
     ] {
         assert!(help.contains(part), "{part}: {help}");
     }

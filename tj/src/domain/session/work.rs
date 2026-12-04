@@ -762,11 +762,16 @@ impl Left {
 
     /// Whether nothing is left.
     pub fn is_nothing(&self) -> bool {
-        self.open.is_empty()
+        !self.has_work() && self.unknown.is_empty()
+    }
+
+    /// Whether work is left, apart from facts that couldn't be read. Only work reopens
+    /// finished work: a fact TJ can't read holds an automatic finish, but never undoes one.
+    pub fn has_work(&self) -> bool {
+        !(self.open.is_empty()
             && self.commits.is_empty()
             && self.worktrees.is_empty()
-            && self.checkouts.is_empty()
-            && self.unknown.is_empty()
+            && self.checkouts.is_empty())
     }
 
     /// Its open pull requests, by number.
@@ -988,6 +993,9 @@ mod tests {
         assert!(left.is_nothing());
         left.unknown("GitHub".into());
         assert!(!left.is_nothing());
+        assert!(!left.has_work(), "an unknown fact is not work");
+        left.open(NonZeroU32::new(5).unwrap());
+        assert!(left.has_work());
     }
 
     #[test]

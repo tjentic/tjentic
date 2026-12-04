@@ -103,17 +103,28 @@ A tab is closed when you quit the client or closed its tab, and **stopped while 
 TJ records whether each session's work is finished, apart from whether its tab is open. A session has work once it starts a worktree under `.worktrees/`, commits in one, has a linked item or has a pull request of its own. Its work finishes when:
 
 - its pull requests are all merged or closed, at least one merged, and nothing of its work is left anywhere else;
-- with no pull request, each of its linked GitHub issues closed after it was linked, and nothing is left; or
+- with no pull request, each of its linked GitHub issues was seen open by a `status` after it was linked, and has closed since, and nothing is left. An issue linked when it was already closed, or that closed before any `status` saw it open, doesn't finish it until it is reopened and closed again; or
 - you declare it finished.
 
-A pull request is a session's when `watch_pull_request` recorded it, or when its head carries a commit the session made in its worktree while it was the only session there, from a branch it had checked out there, that the pull request's base didn't already hold. Nothing is left when no pull request of its is open, every commit of its that a branch still reaches is merged, the worktree it was last in has no changes and a merged `HEAD`, and, in a checkout outside `.worktrees/` such as your primary one, every commit it made there alone is on a remote and no change it made there alone is still there.
+A pull request is a session's when `watch_pull_request` recorded it, or when its head carries a commit the session made in its worktree while it was the only session there, from a branch it had checked out there, that the pull request's base didn't already hold. Nothing is left when no pull request of its is open, every commit of its that a branch still reaches is merged, the worktree it was last in has no changes and a merged `HEAD`, and, in a checkout outside `.worktrees/` such as your primary one, every commit it made there alone is on a remote and no change it made there alone is still there. A worktree made again at the same path is a new worktree: the sessions of the old one were never in it.
+
+TJ dates the changes in a checkout outside `.worktrees/` by snapshots, taken when a launch there starts, binds or ends and at every `status`. A change counts against a session only when the session was there alone from the snapshot before the one that first saw it until that one. A change you make there while no session runs is yours.
+
+Some facts leave the work unfinished as unknown, which `status` lists, because TJ can't prove that nothing is left:
+
+- a checkout of the repository the session was in that Git can't read;
+- a pull request GitHub has no record of, such as a mistyped watched number;
+- a pull request, or a watched one, in another GitHub repository, and a commit in another repository's checkout that a branch still reaches. `status` reads one repository;
+- a branch with more pull requests than GitHub lists in one answer, 100, since one of them could be the session's.
+
+An unknown fact never makes finished work unfinished. New work does: a commit, a change or a pull request a finished session gains after it finished, whenever it runs again.
 
 ```sh
 tj-listener status
 tj-listener finish claude:SESSION_UUID --summary "Answered the question; nothing to change"
 ```
 
-`status` reads the current folder's repository: each checkout a session ran in, then GitHub in one request through your `gh`. It records what is new, then lists the finished sessions with how they finished, the unfinished ones with what is left, and open issues whose sessions have all finished. If GitHub can't be asked, nothing finishes and it says why. `finish` records your declaration without checking anything left. Until TJ ends finished sessions, both only record: the session keeps running, and its worktree stays.
+`status` reads the current folder's repository: each checkout a session ran in, then GitHub in one request through your `gh`. It records what is new, then lists the finished sessions with how they finished, the unfinished ones with what is left, and open issues whose sessions have all finished. If GitHub can't be asked, nothing finishes and it says why. `finish` records your declaration without checking anything left. If the look it makes first finds the session already finished, by its merge or its item, it says so and records that instead, without your summary. Until TJ ends finished sessions, both only record: the session keeps running, and its worktree stays.
 
 ## When the session database changes
 

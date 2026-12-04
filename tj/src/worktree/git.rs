@@ -12,7 +12,7 @@ use chrono::{DateTime, Utc};
 
 use super::{Answer, GitError, Worktree, checked_out_branch};
 use crate::domain::{
-    forge::Oid,
+    forge::{self, Oid},
     session::work::{
         Folder, HeadMove,
         ports::{Change, Checkout, Reach, Repository, WorktreeError, Worktrees},
@@ -97,6 +97,8 @@ fn head_log(root: &Path, branch: Option<String>) -> Result<Vec<HeadMove>, Worktr
         root,
         &[
             "log",
+            // `log.showSignature` would add a signature's lines to a signed commit's entry.
+            "--no-show-signature",
             "--walk-reflogs",
             "--date=unix",
             "--format=%H%x1f%ct%x1f%gd%x1f%gs",
@@ -156,10 +158,55 @@ fn status_paths(printed: &[u8]) -> Vec<String> {
     paths
 }
 
+/// The GitHub repository a remote's URL names, if it names one: `https://github.com/o/n`,
+/// `git@github.com:o/n` or `ssh://git@github.com/o/n`, with or without `.git`.
+fn github_repository(url: &str) -> Option<forge::Repository> {
+    let (host, path) = match url.split_once("://") {
+        Some((_, rest)) => rest.split_once('/')?,
+        None => url.split_once(':')?,
+    };
+    let host = host.rsplit('@').next()?;
+    let host = host.split(':').next()?;
+    if !host.eq_ignore_ascii_case("github.com") && !host.eq_ignore_ascii_case("www.github.com") {
+        return None;
+    }
+    let path = path.trim_end_matches('/');
+    forge::Repository::parse(path.strip_suffix(".git").unwrap_or(path)).ok()
+}
+
 impl Git {
-    /// The remote to fetch: the one whose `HEAD` names the default branch, else `origin`, else
-    /// the only remote.
-    fn remote(repository: &Repository) -> Result<String, WorktreeError> {
+    /// The remote that is `hosted`. When a remote's URL names a GitHub repository, it is the
+    /// one naming `hosted`, `origin` first, and none naming another is ever chosen in its
+    /// place. When none names one, as a local mirror's doesn't, it is the one whose `HEAD`
+    /// names the default branch, else `origin`, else the only remote.
+    fn remote(
+        repository: &Repository,
+        hosted: &forge::Repository,
+    ) -> Result<String, WorktreeError> {
+        let listed = text(git(&repository.root, &["remote"])?.printed()?)?;
+        let remotes: Vec<&str> = listed.lines().collect();
+        let mut named = Vec::new();
+        let mut on_github = false;
+        for remote in &remotes {
+            let key = format!("remote.{remote}.url");
+            let Some(url) = git(&repository.root, &["config", "--get", &key])?.found()? else {
+                continue;
+            };
+            if let Some(repository) = github_repository(text(url)?.trim()) {
+                on_github = true;
+                if repository.is(hosted) {
+                    named.push(*remote);
+                }
+            }
+        }
+        if on_github {
+            return named
+                .iter()
+                .find(|r| **r == "origin")
+                .or_else(|| named.first())
+                .map(|r| (*r).to_owned())
+                .ok_or_else(|| WorktreeError::Git(format!("no remote is {hosted}")));
+        }
         let tree =
             Worktree::discover(&repository.root).map_err(|e| WorktreeError::Git(e.to_string()))?;
         if let Some(head) = tree
@@ -168,8 +215,6 @@ impl Git {
         {
             return Ok(head.remote);
         }
-        let remotes = text(git(&repository.root, &["remote"])?.printed()?)?;
-        let remotes: Vec<&str> = remotes.lines().collect();
         match remotes.as_slice() {
             [only] => Ok((*only).to_owned()),
             _ if remotes.contains(&"origin") => Ok("origin".to_owned()),
@@ -252,6 +297,15 @@ impl Worktrees for Git {
         }))
     }
 
+    fn checkouts(&self, repository: &Repository) -> Result<Vec<PathBuf>, WorktreeError> {
+        let listed = text(git(&repository.root, &["worktree", "list", "--porcelain"])?.printed()?)?;
+        Ok(listed
+            .lines()
+            .filter_map(|line| line.strip_prefix("worktree "))
+            .map(PathBuf::from)
+            .collect())
+    }
+
     fn changes(&self, checkout: &Path) -> Result<Vec<Change>, WorktreeError> {
         let printed = git(
             checkout,
@@ -296,28 +350,43 @@ impl Worktrees for Git {
         Ok(changes)
     }
 
-    fn fetch(&self, repository: &Repository, pulls: &[NonZeroU32]) -> Result<(), WorktreeError> {
-        let remote = Self::remote(repository)?;
+    fn fetch(
+        &self,
+        repository: &Repository,
+        hosted: &forge::Repository,
+        pulls: &[NonZeroU32],
+    ) -> Result<(), WorktreeError> {
+        let remote = Self::remote(repository, hosted)?;
         let heads: Vec<String> = pulls
             .iter()
             .map(|n| format!("refs/pull/{n}/head"))
             .collect();
-        let mut arguments = vec!["fetch", "--quiet", "--no-write-fetch-head", remote.as_str()];
+        // Pruning drops the tracking branch of a branch the remote deleted, which no longer
+        // puts a commit on a remote.
+        let mut arguments = vec![
+            "fetch",
+            "--quiet",
+            "--prune",
+            "--no-write-fetch-head",
+            remote.as_str(),
+        ];
         arguments.extend(heads.iter().map(String::as_str));
         git(&repository.root, &arguments)?.printed()?;
         Ok(())
     }
 
-    fn default_head(&self, repository: &Repository) -> Result<Option<Oid>, WorktreeError> {
-        let tree =
-            Worktree::discover(&repository.root).map_err(|e| WorktreeError::Git(e.to_string()))?;
-        let Some(head) = tree
-            .remote_head()
-            .map_err(|e| WorktreeError::Git(e.to_string()))?
+    fn default_head(
+        &self,
+        repository: &Repository,
+        hosted: &forge::Repository,
+    ) -> Result<Option<Oid>, WorktreeError> {
+        let remote = Self::remote(repository, hosted)?;
+        let head = format!("refs/remotes/{remote}/HEAD");
+        let Some(target) = git(&repository.root, &["symbolic-ref", "--quiet", &head])?.found()?
         else {
             return Ok(None);
         };
-        let target = format!("{}^{{commit}}", head.target);
+        let target = format!("{}^{{commit}}", text(target)?.trim());
         git(
             &repository.root,
             &["rev-parse", "--verify", "--quiet", &target],
@@ -361,6 +430,20 @@ impl Worktrees for Git {
     }
 
     fn reaches(&self, repository: &Repository, commit: &Oid) -> Result<Reach, WorktreeError> {
+        let peeled = format!("{commit}^{{commit}}");
+        if git(
+            &repository.root,
+            &["rev-parse", "--verify", "--quiet", &peeled],
+        )?
+        .found()?
+        .is_none()
+        {
+            // Garbage collection pruned it, so nothing reaches it any more.
+            return Ok(Reach {
+                local: false,
+                remote: false,
+            });
+        }
         let refs = text(
             git(
                 &repository.root,
@@ -382,7 +465,12 @@ impl Worktrees for Git {
         if !reach.local {
             let listed =
                 text(git(&repository.root, &["worktree", "list", "--porcelain"])?.printed()?)?;
-            for head in listed.lines().filter_map(|l| l.strip_prefix("HEAD ")) {
+            // A checkout before its first commit lists a `HEAD` of zeros, which reaches nothing.
+            let heads = listed
+                .lines()
+                .filter_map(|l| l.strip_prefix("HEAD "))
+                .filter(|head| !head.bytes().all(|b| b == b'0'));
+            for head in heads {
                 if let Ok(head) = Oid::parse(head)
                     && self.contains(repository, &head, commit)?
                 {
@@ -421,6 +509,26 @@ mod tests {
             Some("old".to_owned())
         );
         assert_eq!(branch_before("commit: two", after.clone()), after);
+    }
+
+    #[test]
+    fn a_remote_url_names_its_github_repository() {
+        for url in [
+            "https://github.com/paper/widget.git",
+            "https://token@github.com/paper/widget",
+            "git@github.com:paper/widget.git",
+            "ssh://git@github.com/paper/widget.git/",
+            "ssh://git@github.com:22/paper/widget",
+        ] {
+            assert_eq!(
+                github_repository(url).map(|r| r.to_string()),
+                Some("paper/widget".to_owned()),
+                "{url}"
+            );
+        }
+        for url in ["/srv/git/widget.git", "https://gitlab.com/paper/widget.git"] {
+            assert!(github_repository(url).is_none(), "{url}");
+        }
     }
 
     #[test]

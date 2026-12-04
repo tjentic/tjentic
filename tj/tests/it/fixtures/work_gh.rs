@@ -3,16 +3,23 @@
 //! fact:
 //!
 //! ```text
-//! pull <number> <OPEN|CLOSED|MERGED> <head branch> <head oid> <head repository id> <base oid> <merge oid|-> <carried commits, comma-separated|->
+//! pull <number> <OPEN|CLOSED|MERGED> <head branch> <head oid> <head repository id> <base oid> <merge oid|-> <carried commits, comma-separated|-> [<base repository id> [<merged at>]]
 //! issue <number> <OPEN|CLOSED>
 //! ```
+//!
+//! A pull request's base repository is the one `repo` names unless given. It checks each query
+//! as GitHub does: a fragment must be both defined and used, and a list asks for at most 100.
+//! Like GitHub, it lists a branch's or commit's pull requests newest first, by number here, and
+//! says whether more follow; a branch's are those into the repository, a commit's any in its
+//! fork network. A pull request or issue it has no record of is null with a `NOT_FOUND` error
+//! beside the rest of the answer, and the CLI then exits with status 1, as `gh` does.
 //!
 //! Each call is appended to `calls`. While `signed-out` exists, every call exits with status 4.
 
 use std::{env, fs, io::Write, process};
 
 struct Pull {
-    number: String,
+    number: u32,
     state: String,
     branch: String,
     head: String,
@@ -20,20 +27,45 @@ struct Pull {
     base: String,
     merge: String,
     commits: Vec<String>,
+    into: String,
+    merged_at: String,
 }
 
 impl Pull {
     fn json(&self) -> String {
-        let merge = if self.merge == "-" {
-            "null".to_owned()
+        let (merge, merged_at) = if self.merge == "-" {
+            ("null".to_owned(), "null".to_owned())
         } else {
-            format!(r#"{{"oid":"{}"}}"#, self.merge)
+            (
+                format!(r#"{{"oid":"{}"}}"#, self.merge),
+                format!(r#""{}""#, self.merged_at),
+            )
         };
         format!(
-            r#"{{"number":{},"state":"{}","headRefName":"{}","headRefOid":"{}","headRepository":{{"id":"{}"}},"baseRefOid":"{}","mergeCommit":{merge}}}"#,
-            self.number, self.state, self.branch, self.head, self.origin, self.base
+            r#"{{"number":{},"state":"{}","headRefName":"{}","headRefOid":"{}","headRepository":{{"id":"{}"}},"baseRepository":{{"id":"{}"}},"baseRefOid":"{}","mergeCommit":{merge},"mergedAt":{merged_at}}}"#,
+            self.number, self.state, self.branch, self.head, self.origin, self.into, self.base
         )
     }
+}
+
+/// Refuse the query as GitHub does, printing its answer, and exit as `gh` does.
+fn refuse(message: &str) -> ! {
+    println!(r#"{{"errors":[{{"message":"{message}"}}]}}"#);
+    eprintln!("gh: {message}");
+    process::exit(1);
+}
+
+/// A list of `pulls`, newest first, cut to `page`.
+fn listed(mut pulls: Vec<&Pull>, page: usize, paged: bool) -> String {
+    pulls.sort_by_key(|p| std::cmp::Reverse(p.number));
+    let more = pulls.len() > page;
+    let nodes: Vec<String> = pulls.into_iter().take(page).map(Pull::json).collect();
+    let info = if paged {
+        format!(r#""pageInfo":{{"hasNextPage":{more}}},"#)
+    } else {
+        String::new()
+    };
+    format!(r#"{{{info}"nodes":[{}]}}"#, nodes.join(","))
 }
 
 fn main() {
@@ -49,10 +81,10 @@ fn main() {
         .open(directory.join("calls"))
         .unwrap();
     writeln!(calls, "{}", args.first().map_or("", String::as_str)).unwrap();
+    let repo = fs::read_to_string(directory.join("repo")).unwrap();
+    let (here, name) = repo.trim().split_once(' ').unwrap();
     if args.first().map(String::as_str) == Some("repo") {
-        let repo = fs::read_to_string(directory.join("repo")).unwrap();
-        let (id, name) = repo.trim().split_once(' ').unwrap();
-        println!(r#"{{"id":"{id}","nameWithOwner":"{name}"}}"#);
+        println!(r#"{{"id":"{here}","nameWithOwner":"{name}"}}"#);
         return;
     }
     let world = fs::read_to_string(directory.join("world")).unwrap_or_default();
@@ -61,9 +93,9 @@ fn main() {
     for line in world.lines() {
         let words: Vec<&str> = line.split_whitespace().collect();
         match words.as_slice() {
-            ["pull", number, state, branch, head, origin, base, merge, commits] => {
+            ["pull", number, state, branch, head, origin, base, merge, commits, rest @ ..] => {
                 pulls.push(Pull {
-                    number: (*number).to_owned(),
+                    number: number.parse().unwrap(),
                     state: (*state).to_owned(),
                     branch: (*branch).to_owned(),
                     head: (*head).to_owned(),
@@ -75,6 +107,11 @@ fn main() {
                         .filter(|c| *c != "-")
                         .map(str::to_owned)
                         .collect(),
+                    into: rest.first().map_or(here, |r| *r).to_owned(),
+                    merged_at: rest
+                        .get(1)
+                        .map_or("2026-12-03T12:00:00Z", |r| *r)
+                        .to_owned(),
                 });
             }
             ["issue", number, state] => issues.push(((*number).to_owned(), (*state).to_owned())),
@@ -95,24 +132,39 @@ fn main() {
             }
         }
     }
+    match (query.contains("fragment pull on"), query.contains("...pull")) {
+        (true, false) => refuse("Fragment pull was defined, but not used"),
+        (false, true) => refuse("Fragment pull was used, but not defined"),
+        _ => {}
+    }
+    let mut page = 100;
+    for (start, _) in query.match_indices("first:") {
+        let digits: String = query[start + 6..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        page = digits.parse().unwrap();
+        if page > 100 {
+            refuse(&format!(
+                "Requesting {page} records on the connection exceeds the `first` limit of 100 records."
+            ));
+        }
+    }
+    let paged = query.contains("pageInfo{hasNextPage}");
     let mut fields = Vec::new();
+    let mut errors = Vec::new();
     for (name, value) in &variables {
-        if let Some(_) = name.strip_prefix('b') {
-            let nodes: Vec<String> = pulls
+        if name.starts_with('b') {
+            let found = pulls
                 .iter()
-                .filter(|p| p.branch == *value)
-                .map(Pull::json)
+                .filter(|p| p.branch == *value && p.into == here)
                 .collect();
-            fields.push(format!(r#""{name}":{{"nodes":[{}]}}"#, nodes.join(",")));
+            fields.push(format!(r#""{name}":{}"#, listed(found, page, paged)));
         } else if name.starts_with('c') {
-            let nodes: Vec<String> = pulls
-                .iter()
-                .filter(|p| p.commits.contains(value))
-                .map(Pull::json)
-                .collect();
+            let found = pulls.iter().filter(|p| p.commits.contains(value)).collect();
             fields.push(format!(
-                r#""{name}":{{"associatedPullRequests":{{"nodes":[{}]}}}}"#,
-                nodes.join(",")
+                r#""{name}":{{"associatedPullRequests":{}}}"#,
+                listed(found, page, paged)
             ));
         }
     }
@@ -126,21 +178,33 @@ fn main() {
             }
             let rest = &query[start + kind.len()..];
             let number = &rest[..rest.find(')').unwrap()];
-            let value = if prefix == 'p' {
+            let found = if prefix == 'p' {
                 pulls
                     .iter()
-                    .find(|p| p.number == number)
-                    .map_or("null".to_owned(), Pull::json)
+                    .find(|p| p.number.to_string() == number && p.into == here)
+                    .map(Pull::json)
             } else {
                 issues
                     .iter()
                     .find(|(n, _)| n == number)
-                    .map_or("null".to_owned(), |(_, state)| {
-                        format!(r#"{{"state":"{state}"}}"#)
-                    })
+                    .map(|(_, state)| format!(r#"{{"state":"{state}"}}"#))
             };
+            let value = found.unwrap_or_else(|| {
+                let what = if prefix == 'p' { "a PullRequest" } else { "an Issue" };
+                errors.push(format!(
+                    r#"{{"type":"NOT_FOUND","path":["repository","{alias}"],"message":"Could not resolve to {what} with the number of {number}."}}"#
+                ));
+                "null".to_owned()
+            });
             fields.push(format!(r#""{alias}":{value}"#));
         }
     }
-    println!(r#"{{"data":{{"repository":{{{}}}}}}}"#, fields.join(","));
+    let data = format!(r#""data":{{"repository":{{{}}}}}"#, fields.join(","));
+    if errors.is_empty() {
+        println!("{{{data}}}");
+    } else {
+        println!(r#"{{{data},"errors":[{}]}}"#, errors.join(","));
+        eprintln!("gh: not found");
+        process::exit(1);
+    }
 }

@@ -11,8 +11,8 @@ use tj_listener::{
     domain::session::{
         Handle,
         work::{
-            Left, Link, Outcome, State, Summary,
-            service::{Look, Report, declare},
+            FinishError, Left, Link, Outcome, State, Summary,
+            service::{DeclareError, Look, Report, declare},
         },
     },
     github::pulls::Forge,
@@ -48,6 +48,7 @@ impl Finish {
         let session = store
             .session(handle)?
             .with_context(|| format!("session {handle} is not recorded"))?;
+        let finished_before = matches!(session.work(), State::Finished { .. });
         // Record what is new in its checkouts first, so its commits are its own before it
         // finishes. A look that can't run doesn't stop your declaration.
         if let Some(folder) = session.worktree().or(Some(session.cwd()))
@@ -56,8 +57,26 @@ impl Finish {
         {
             eprintln!("Couldn't look at {} first: {error:#}", folder.display());
         }
-        let finished = declare(&mut store, &Table, handle, summary, now)?;
-        println!("Finished {}: declared by you", finished.id());
+        match declare(&mut store, &Table, handle, summary.as_ref(), now) {
+            Ok(finished) => println!("Finished {}: declared by you", finished.id()),
+            // The look just made finished it, by its merge or its item: what you asked for.
+            Err(DeclareError::Finish(FinishError::AlreadyFinished(_))) if !finished_before => {
+                let found = store
+                    .session(handle)?
+                    .with_context(|| format!("session {handle} is not recorded"))?;
+                if let State::Finished { outcome: o, .. } = found.work() {
+                    println!(
+                        "Finished {}: {}",
+                        found.id(),
+                        outcome(None, o, found.pulls())
+                    );
+                }
+                if self.summary.is_some() {
+                    println!("It had already finished, so the summary wasn't recorded.");
+                }
+            }
+            Err(error) => return Err(error.into()),
+        }
         Ok(())
     }
 }
@@ -136,7 +155,11 @@ fn render(report: &Report) -> String {
     let repository = report.repository.as_ref().map(|r| &r.name);
     let mut text = String::new();
     if let Some(reason) = &report.offline {
-        let _ = writeln!(text, "Couldn't ask GitHub, so nothing finished: {reason}");
+        let _ = writeln!(
+            text,
+            "Couldn't ask GitHub, so nothing finished: {}",
+            reason.reason()
+        );
     }
     let finished: Vec<_> = report
         .sessions

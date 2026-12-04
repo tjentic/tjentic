@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
+    error::Error as _,
     num::NonZeroU32,
     path::{Path, PathBuf},
 };
@@ -37,12 +38,44 @@ pub enum LookError {
     Store(#[from] StoreError),
 }
 
+/// Why GitHub or the remote couldn't be asked, so that nothing finished.
+#[derive(Debug, Error)]
+pub enum Offline {
+    /// GitHub couldn't be asked, or its answer couldn't be read.
+    #[error(transparent)]
+    Forge(#[from] PullsError),
+    /// The remote couldn't be fetched.
+    #[error("cannot fetch the remote")]
+    Fetch(#[source] WorktreeError),
+    /// The remote's default branch couldn't be read once fetched.
+    #[error("cannot read the remote's default branch")]
+    DefaultBranch(#[source] WorktreeError),
+    /// The heads GitHub holds for the pull requests couldn't be fetched.
+    #[error("cannot fetch the pull requests' heads")]
+    PullHeads(#[source] WorktreeError),
+}
+
+impl Offline {
+    /// Why, with each cause in turn.
+    pub fn reason(&self) -> String {
+        let mut text = self.to_string();
+        let mut cause = self.source();
+        while let Some(error) = cause {
+            text.push_str(": ");
+            text.push_str(&error.to_string());
+            cause = error.source();
+        }
+        text
+    }
+}
+
 /// What one look found about one session.
 #[derive(Debug)]
 pub struct Verdict {
     /// The session, as now recorded.
     pub session: Session,
-    /// What is left of its work, for work not finished; `None` for work it doesn't check.
+    /// What is left of its work, for work not finished; `None` for work it doesn't check, or
+    /// whose record changed while it looked.
     pub left: Option<Left>,
 }
 
@@ -52,7 +85,7 @@ pub struct Report {
     /// The repository as GitHub knows it, when GitHub answered.
     pub repository: Option<Hosted>,
     /// Why GitHub or the remote couldn't be asked, in which case nothing finished.
-    pub offline: Option<String>,
+    pub offline: Option<Offline>,
     /// Each session of the repository TJ tracks, oldest first.
     pub sessions: Vec<Verdict>,
     /// Open items whose linked sessions have all finished.
@@ -68,36 +101,79 @@ pub enum DeclareError {
     /// Its work can't be finished.
     #[error(transparent)]
     Finish(#[from] FinishError),
+    /// Its record kept changing while the declaration was written.
+    #[error("session {0}'s work kept changing while it was declared finished; try again")]
+    Busy(Handle),
     /// TJ's records couldn't be read or written.
     #[error(transparent)]
     Store(#[from] StoreError),
 }
+
+/// A snapshot of a checkout couldn't be taken.
+#[derive(Debug, Error)]
+pub enum SnapshotError {
+    /// Git couldn't read the checkout.
+    #[error("cannot read the checkout")]
+    Git(#[from] WorktreeError),
+    /// TJ's records couldn't be read or written.
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+/// How many times a declaration is written again when a look recorded the session meanwhile.
+const DECLARE_ATTEMPTS: usize = 3;
 
 /// Record `session`'s work finished, declared by you: unchecked, because you decide yours.
 pub fn declare(
     store: &mut impl Store,
     processes: &impl Processes,
     session: Handle,
-    summary: Option<Summary>,
+    summary: Option<&Summary>,
     now: DateTime<Utc>,
 ) -> Result<Session, DeclareError> {
+    let launches = store.records()?.launches;
+    for _ in 0..DECLARE_ATTEMPTS {
+        let mut found = store
+            .session(session)?
+            .ok_or(DeclareError::NotRecorded(session))?;
+        let read = found.work().clone();
+        let running = is_running(&found, &launches, processes);
+        found.finish(
+            Outcome::Declared {
+                by: Declarer::You,
+                summary: summary.cloned(),
+            },
+            &Left::default(),
+            now,
+        )?;
+        if store.save_work(&mut found, &read, running, now)? {
+            return Ok(found);
+        }
+    }
+    Err(DeclareError::Busy(session))
+}
+
+/// Snapshot the checkout at `path`, as a launch there binds or ends, when it is outside
+/// `.worktrees/`: record what is new in it, and date the changes first seen now to the session
+/// alone there since the snapshot before, if one was. Between two snapshots the same sessions
+/// were there throughout.
+pub fn snapshot(
+    git: &impl Worktrees,
+    processes: &impl Processes,
+    store: &mut impl Store,
+    path: &Path,
+    now: DateTime<Utc>,
+) -> Result<(), SnapshotError> {
+    let Some(checkout) = git.checkout(path)? else {
+        return Ok(());
+    };
+    if Worktree::is_under_worktrees(&checkout.root) {
+        return Ok(());
+    }
     let records = store.records()?;
-    let mut found = records
-        .sessions
-        .into_iter()
-        .find(|s| s.id() == session)
-        .ok_or(DeclareError::NotRecorded(session))?;
-    let running = is_running(&found, &records.launches, processes);
-    found.finish(
-        Outcome::Declared {
-            by: Declarer::You,
-            summary,
-        },
-        &Left::default(),
-        now,
-    )?;
-    store.save_work(&mut found, running, now)?;
-    Ok(found)
+    let first = first_launches(&records.launches);
+    read_checkout(git, processes, store, &records, &first, checkout, now)??;
+    Ok(())
 }
 
 /// The adapters one look uses.
@@ -118,11 +194,26 @@ struct Read {
     starter: Option<Handle>,
 }
 
+/// A checkout of the repository Git couldn't read.
+struct Unreadable {
+    path: PathBuf,
+    error: WorktreeError,
+}
+
 /// What GitHub and the fetched remote said, once both answered.
 struct Online {
     hosted: Hosted,
     answer: Answer,
     default: Option<Oid>,
+}
+
+/// What one look found, for settling each session.
+struct Facts<'f> {
+    repository: &'f Repository,
+    reads: &'f [Read],
+    unreadable: &'f [Unreadable],
+    asked: Result<&'f Online, &'f Offline>,
+    launches: &'f [Launch],
 }
 
 impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
@@ -164,37 +255,49 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
             })
             .filter_map(|l| l.placement().parent.or(l.session()))
             .collect();
-        let mut sessions: Vec<Session> = records
+        let sessions: Vec<Session> = records
             .sessions
             .into_iter()
             .filter(|s| in_repository.contains(&s.id()))
             .collect();
-        let (online, offline) = match self.ask(store, &repository, &sessions, &reads) {
-            Ok(online) => (Some(online), None),
-            Err(reason) => (None, Some(reason)),
+        let asked = self.ask(store, &repository, &sessions, &reads)?;
+        let facts = Facts {
+            repository: &repository,
+            reads: &reads,
+            unreadable: &unreadable,
+            asked: asked.as_ref(),
+            launches: &records.launches,
         };
         let mut verdicts = Vec::new();
-        for mut session in sessions.drain(..) {
+        for mut session in sessions {
+            if *session.work() == State::Unknown {
+                verdicts.push(Verdict {
+                    session,
+                    left: None,
+                });
+                continue;
+            }
             let running = is_running(&session, &records.launches, self.processes);
-            let left = self.settle(
-                store,
-                &repository,
-                &mut session,
-                &reads,
-                &unreadable,
-                online.as_ref(),
-                offline.as_deref(),
-                running,
-                now,
-            )?;
+            let read = session.work().clone();
+            let mut left = self.settle(store, &facts, &mut session, running, now)?;
+            if !store.save_work(&mut session, &read, running, now)? {
+                // `finish` or another look recorded its work after this look read it, and wins.
+                if let Some(current) = store.session(session.id())? {
+                    session = current;
+                }
+                left = None;
+            }
             verdicts.push(Verdict { session, left });
         }
-        let open_items = online
-            .as_ref()
-            .map(|online| items_left_open(&verdicts, online))
-            .unwrap_or_default();
+        let (repository, offline, open_items) = match asked {
+            Ok(online) => {
+                let open = items_left_open(&verdicts, &online);
+                (Some(online.hosted), None, open)
+            }
+            Err(offline) => (None, Some(offline), Vec::new()),
+        };
         Ok(Report {
-            repository: online.map(|o| o.hosted),
+            repository,
             offline,
             sessions: verdicts,
             open_items,
@@ -202,14 +305,24 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
     }
 
     /// Read each checkout of `repository` a launch was in, and record what is new in each.
-    /// Returns those read, and the paths Git couldn't read.
+    /// Returns those read, and those of the repository Git couldn't read. A path Git can't read
+    /// that isn't known to be one of the repository's checkouts is another repository's
+    /// business.
     fn read_checkouts(
         &self,
         store: &mut impl Store,
         repository: &Repository,
         records: &Records,
         now: DateTime<Utc>,
-    ) -> Result<(Vec<Read>, Vec<PathBuf>), LookError> {
+    ) -> Result<(Vec<Read>, Vec<Unreadable>), LookError> {
+        let mut known = self.git.checkouts(repository).unwrap_or_default();
+        known.extend(
+            records
+                .worktrees
+                .iter()
+                .filter(|w| w.folder().git_dir().starts_with(&repository.common_dir))
+                .map(|w| w.path().to_path_buf()),
+        );
         let mut paths: Vec<&Path> = records
             .launches
             .iter()
@@ -217,81 +330,62 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
             .collect();
         paths.sort();
         paths.dedup();
-        let first_launches = first_launches(&records.launches);
+        let first = first_launches(&records.launches);
         let (mut reads, mut unreadable) = (Vec::new(), Vec::new());
         for path in paths {
             let checkout = match self.git.checkout(path) {
                 Ok(Some(checkout)) if checkout.common_dir == repository.common_dir => checkout,
                 Ok(_) => continue,
-                Err(_) => {
-                    unreadable.push(path.to_path_buf());
+                Err(error) => {
+                    if known.iter().any(|k| same_path(k, path)) {
+                        unreadable.push(Unreadable {
+                            path: path.to_path_buf(),
+                            error,
+                        });
+                    }
                     continue;
                 }
             };
-            let visits = visits(&checkout.root, &records.launches);
-            let mut worktree = records
-                .worktrees
-                .iter()
-                .find(|w| *w.folder() == checkout.folder)
-                .cloned()
-                .unwrap_or_else(|| Worktree::found(checkout.root.clone(), checkout.folder.clone()));
-            let unread = worktree.unread(&checkout.moves).to_vec();
-            worktree.start(&visits, |visit| {
-                visit
-                    .session()
-                    .is_some_and(|s| first_launches.get(&s) == Some(&visit.from()))
-            });
-            let changes = if worktree.is_tjs() {
-                None
-            } else {
-                let Ok(changes) = self.git.changes(&checkout.root) else {
-                    unreadable.push(checkout.root.clone());
-                    continue;
-                };
-                Some((
-                    changes,
-                    dated(&worktree, &checkout, &visits, records, self.processes, now),
-                ))
-            };
-            let reading = Reading {
-                commits: worktree.commits(&unread, &visits),
-                branches: worktree.branches(&unread, &visits),
-                changes,
-                worktree: {
-                    worktree.read(checkout.branch.clone(), checkout.head.clone(), &unread, now);
-                    worktree
-                },
-            };
-            store.record(&reading)?;
-            reads.push(Read {
+            match read_checkout(
+                self.git,
+                self.processes,
+                store,
+                records,
+                &first,
                 checkout,
-                visits,
-                starter: reading.worktree.starter(),
-            });
+                now,
+            )? {
+                Ok(read) => reads.push(read),
+                Err(error) => unreadable.push(Unreadable {
+                    path: path.to_path_buf(),
+                    error,
+                }),
+            }
         }
         Ok((reads, unreadable))
     }
 
     /// Ask GitHub, in one request, everything this look needs, after fetching the remote.
-    /// Returns why it couldn't.
+    /// Returns why it couldn't. A commit Git can't read is left out, and its session's
+    /// leftovers say so: one bad object never stops the look.
     fn ask(
         &self,
         store: &mut impl Store,
         repository: &Repository,
         sessions: &[Session],
         reads: &[Read],
-    ) -> Result<Online, String> {
-        let hosted = self
-            .forge
-            .identify(&repository.root)
-            .map_err(|e| e.to_string())?;
-        self.git
-            .fetch(repository, &[])
-            .map_err(|e| format!("cannot fetch the remote: {e}"))?;
-        let default = self
-            .git
-            .default_head(repository)
-            .map_err(|e| e.to_string())?;
+    ) -> Result<Result<Online, Offline>, LookError> {
+        let hosted = match self.forge.identify(&repository.root) {
+            Ok(hosted) => hosted,
+            Err(error) => return Ok(Err(error.into())),
+        };
+        if let Err(error) = self.git.fetch(repository, &hosted.name, &[]) {
+            return Ok(Err(Offline::Fetch(error)));
+        }
+        let default = match self.git.default_head(repository, &hosted.name) {
+            Ok(default) => default,
+            Err(error) => return Ok(Err(Offline::DefaultBranch(error))),
+        };
         let mut question = Question::default();
         for session in sessions.iter().filter(|s| *s.work() != State::Unknown) {
             for pull in session
@@ -301,7 +395,7 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
             {
                 question.numbers.push(pull.number());
             }
-            for watched in store.watched(session.id()).map_err(|e| e.to_string())? {
+            for watched in store.watched(session.id())? {
                 if watched.repository().is(&hosted.name)
                     && let Some(number) = NonZeroU32::new(watched.number())
                 {
@@ -313,24 +407,20 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
                     question.issues.push(number);
                 }
             }
-            for made in store.commits(session.id()).map_err(|e| e.to_string())? {
+            for made in store.commits(session.id())? {
                 if !made.folder.git_dir().starts_with(&repository.common_dir) {
                     continue;
                 }
                 if Worktree::is_under_worktrees(&made.path) {
-                    for branch in store
-                        .branches(session.id(), &made.folder)
-                        .map_err(|e| e.to_string())?
-                    {
-                        question.branches.push(branch);
-                    }
+                    question
+                        .branches
+                        .extend(store.branches(session.id(), &made.folder)?);
                 }
                 let oid = made.commit.oid();
-                let reached = self
-                    .git
-                    .reaches(repository, oid)
-                    .map_err(|e| e.to_string())?;
-                if reached.local && !in_head(self.git, repository, default.as_ref(), oid) {
+                if let Ok(reach) = self.git.reaches(repository, oid)
+                    && reach.local
+                    && !in_head(self.git, repository, default.as_ref(), oid)
+                {
                     question.commits.push(oid.clone());
                 }
             }
@@ -352,88 +442,90 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
         let answer = if question.is_empty() {
             Answer::default()
         } else {
-            self.forge
-                .ask(&hosted.name, &question)
-                .map_err(|e: PullsError| e.to_string())?
+            match self.forge.ask(&hosted, &question) {
+                Ok(answer) => answer,
+                Err(error) => return Ok(Err(error.into())),
+            }
         };
         let numbers: Vec<NonZeroU32> = answer.pulls().iter().map(|p| p.number).collect();
-        if !numbers.is_empty() {
-            self.git
-                .fetch(repository, &numbers)
-                .map_err(|e| format!("cannot fetch the pull requests' heads: {e}"))?;
+        if !numbers.is_empty()
+            && let Err(error) = self.git.fetch(repository, &hosted.name, &numbers)
+        {
+            return Ok(Err(Offline::PullHeads(error)));
         }
-        Ok(Online {
+        Ok(Ok(Online {
             hosted,
             answer,
             default,
-        })
+        }))
     }
 
-    /// Link, track, finish or reopen one session from what this look found, and record it.
-    /// Returns what is left of its work, if it checks any.
-    #[allow(clippy::too_many_arguments)]
+    /// Link, track, finish or reopen one session from what this look found. Returns what is
+    /// left of its work, if it checks any.
     fn settle(
         &self,
         store: &mut impl Store,
-        repository: &Repository,
+        facts: &Facts<'_>,
         session: &mut Session,
-        reads: &[Read],
-        unreadable: &[PathBuf],
-        online: Option<&Online>,
-        offline: Option<&str>,
         running: bool,
         now: DateTime<Utc>,
     ) -> Result<Option<Left>, LookError> {
-        if *session.work() == State::Unknown {
-            return Ok(None);
-        }
-        let made: Vec<Made> = store
+        let (made, elsewhere): (Vec<Made>, Vec<Made>) = store
             .commits(session.id())?
             .into_iter()
-            .filter(|m| m.folder.git_dir().starts_with(&repository.common_dir))
-            .collect();
-        if let Some(online) = online {
-            self.link(store, repository, session, &made, online, now)?;
+            .partition(|m| m.folder.git_dir().starts_with(&facts.repository.common_dir));
+        if let Ok(online) = facts.asked {
+            self.link(store, facts.repository, session, &made, online, now)?;
         }
         session.track_if_work();
-        let starts = reads.iter().any(|r| r.starter == Some(session.id()));
+        let starts = facts.reads.iter().any(|r| r.starter == Some(session.id()));
         if starts || made.iter().any(|m| Worktree::is_under_worktrees(&m.path)) {
             session.track();
         }
+        // Finished work is checked again whenever it may have gained work: always after a
+        // merge, whose worktree may change, and otherwise once it has run again.
         let since = match session.work() {
             State::Finished {
                 outcome: Outcome::Merged { .. },
                 ..
-            } => None,
-            State::Finished { at, .. } if running => Some(*at),
-            State::Finished { .. } | State::Untracked => {
-                store.save_work(session, running, now)?;
-                return Ok(None);
             }
-            _ => None,
+            | State::Unfinished
+            | State::Unknown => None,
+            State::Finished { at, .. }
+                if running || ran_since(session.id(), *at, facts.launches) =>
+            {
+                Some(*at)
+            }
+            State::Finished { .. } | State::Untracked => return Ok(None),
         };
         let mut left = Left::default();
-        for path in unreadable {
-            left.unknown(format!("Git couldn't read {}", path.display()));
+        for unreadable in facts
+            .unreadable
+            .iter()
+            .filter(|u| visited(session.id(), &u.path, facts.launches))
+        {
+            left.unknown(format!(
+                "Git couldn't read {}: {}",
+                unreadable.path.display(),
+                unreadable.error
+            ));
         }
-        match (online, offline) {
-            (Some(online), _) => {
-                self.leftovers(
-                    store, repository, session, &made, reads, online, since, &mut left,
-                )?;
+        self.left_elsewhere(&elsewhere, &mut left);
+        match facts.asked {
+            Ok(online) => {
+                self.leftovers(store, facts, session, &made, online, since, &mut left)?;
             }
-            (None, reason) => left.unknown(reason.unwrap_or("GitHub wasn't asked").to_owned()),
+            Err(offline) => left.unknown(offline.reason()),
         }
         if let State::Finished { .. } = session.work() {
-            if !left.is_nothing() && online.is_some() {
+            if left.has_work() {
                 session
                     .reopen_work()
                     .expect("only finished work is read again");
             }
-        } else if let Some(online) = online {
+        } else if let Ok(online) = facts.asked {
             decide(session, &left, online, now);
         }
-        store.save_work(session, running, now)?;
         Ok(Some(left))
     }
 
@@ -500,7 +592,9 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
     /// the base held when the pull request was opened. A fact Git can't read links nothing.
     fn brought(&self, repository: &Repository, pull: &Observed, own: &[&Commit]) -> Option<Oid> {
         let base = match &pull.state {
-            PullState::Merged(merge) => self.git.first_parent(repository, merge).ok()??,
+            PullState::Merged { commit, .. } => {
+                self.git.first_parent(repository, commit).ok()??
+            }
             PullState::Open | PullState::Closed => pull.base.clone(),
         };
         own.iter().find_map(|commit| {
@@ -513,49 +607,116 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
         })
     }
 
+    /// Add to `left` the work this look can't check because it is in another repository: a
+    /// commit there that a branch or `HEAD` still reaches, of those that count there, which
+    /// that repository's own look decides. A commit Git no longer has, or a repository gone, is
+    /// reached by nothing.
+    fn left_elsewhere(&self, made: &[Made], left: &mut Left) {
+        for m in made {
+            let Ok(Some(repository)) = self.git.repository(&m.path) else {
+                continue;
+            };
+            let in_worktree = Worktree::is_under_worktrees(&m.path);
+            if !in_worktree && m.commit.is_shared() {
+                continue;
+            }
+            match self.git.reaches(&repository, m.commit.oid()) {
+                Ok(reach) if !reach.local || (!in_worktree && reach.remote) => {}
+                Ok(_) => left.unknown(format!(
+                    "commit {} in {} is another repository's, which this look doesn't read",
+                    m.commit.oid().short(),
+                    m.path.display()
+                )),
+                Err(e) => left.unknown(format!(
+                    "Git couldn't tell what reaches commit {} in {}: {e}",
+                    m.commit.oid().short(),
+                    m.path.display()
+                )),
+            }
+        }
+    }
+
     /// Add to `left` what `session` still has anywhere in the repository: open pull requests,
     /// commits not merged, worktrees it was last in with changes or an unmerged `HEAD`, and what
     /// it left alone in checkouts outside `.worktrees/`. With `since`, for finished work that
-    /// runs again, only pull requests linked and commits made after it.
+    /// ran again, only pull requests linked, commits made and changes first seen after it.
+    /// Pull requests of other repositories, and branches whose pull requests GitHub listed only
+    /// in part, are unknown.
     #[allow(clippy::too_many_arguments)]
     fn leftovers(
         &self,
         store: &mut impl Store,
-        repository: &Repository,
+        facts: &Facts<'_>,
         session: &Session,
         made: &[Made],
-        reads: &[Read],
         online: &Online,
         since: Option<DateTime<Utc>>,
         left: &mut Left,
     ) -> Result<(), LookError> {
+        let repository = facts.repository;
         let after = |at: DateTime<Utc>| since.is_none_or(|since| at > since);
         for pull in session.pulls().iter().filter(|p| after(p.linked_at())) {
             if *pull.repository() != online.hosted.id {
+                left.unknown(format!(
+                    "pull request {} of another GitHub repository isn't looked at from {}",
+                    pull.number(),
+                    online.hosted.name
+                ));
                 continue;
             }
             match online.observed(pull.number()).map(|p| &p.state) {
                 Some(PullState::Open) => left.open(pull.number()),
                 Some(_) => {}
                 None => left.unknown(format!(
-                    "GitHub didn't describe pull request {}",
-                    pull.number()
+                    "GitHub has no pull request {} in {}",
+                    pull.number(),
+                    online.hosted.name
                 )),
             }
         }
-        let merged = |oid: &Oid| self.merged(repository, online, oid);
-        for m in made.iter().filter(|m| after(m.commit.committed_at())) {
-            let oid = m.commit.oid();
-            if Worktree::is_under_worktrees(&m.path) {
-                match (self.git.reaches(repository, oid), merged(oid)) {
-                    (Ok(reach), _) if !reach.local => {}
-                    (Ok(_), Ok(true)) => {}
-                    (Ok(_), Ok(false)) => left.commit(oid.clone()),
-                    (Err(e), _) | (_, Err(e)) => left.unknown(e.to_string()),
+        for watched in store.watched(session.id())? {
+            if !watched.repository().is(&online.hosted.name) {
+                left.unknown(format!(
+                    "{watched} is in another repository, which this look doesn't read"
+                ));
+            }
+        }
+        let mut folders: Vec<&Folder> = made
+            .iter()
+            .filter(|m| Worktree::is_under_worktrees(&m.path))
+            .map(|m| &m.folder)
+            .collect();
+        folders.dedup();
+        for folder in folders {
+            for branch in store.branches(session.id(), folder)? {
+                if online.answer.cut_branches.contains(&branch) {
+                    left.unknown(format!(
+                        "GitHub lists too many pull requests from branch {branch} to tell which \
+                         are its own"
+                    ));
                 }
             }
         }
-        for read in reads {
+        let merged = |oid: &Oid| self.merged(repository, online, oid);
+        for m in made
+            .iter()
+            .filter(|m| after(m.commit.committed_at()) && Worktree::is_under_worktrees(&m.path))
+        {
+            let oid = m.commit.oid();
+            match self.git.reaches(repository, oid) {
+                Ok(reach) if !reach.local => {}
+                Ok(_) => match merged(oid) {
+                    Ok(true) => {}
+                    Ok(false) => left.commit(oid.clone()),
+                    Err(e) => left.unknown(e.to_string()),
+                },
+                Err(e) => left.unknown(format!(
+                    "Git couldn't tell what reaches commit {}: {e}",
+                    oid.short()
+                )),
+            }
+        }
+        for read in facts.reads {
             let root = &read.checkout.root;
             let mine = read
                 .visits
@@ -572,12 +733,13 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
                 {
                     continue;
                 }
-                match self.git.changes(root) {
-                    Ok(changes) if !changes.is_empty() => {
-                        left.worktree(root.clone(), Leftover::Changes(changes.len()));
-                    }
-                    Ok(_) => {}
-                    Err(e) => left.unknown(e.to_string()),
+                let changes = store
+                    .changes(&read.checkout.folder)?
+                    .into_iter()
+                    .filter(|seen| after(seen.seen_at))
+                    .count();
+                if changes > 0 {
+                    left.worktree(root.clone(), Leftover::Changes(changes));
                 }
                 // A finished session running again leaves only what is new: its HEAD moves
                 // only by commits, which are counted above.
@@ -589,12 +751,9 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
                     }
                 }
             } else {
-                let new: Vec<Made> = made
-                    .iter()
-                    .filter(|m| after(m.commit.committed_at()))
-                    .cloned()
-                    .collect();
-                self.left_in_checkout(store, repository, session, &new, read, &merged, left)?;
+                self.left_in_checkout(
+                    store, repository, session, made, read, since, &merged, left,
+                )?;
             }
         }
         Ok(())
@@ -602,6 +761,7 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
 
     /// Add to `left` what `session` left alone in a checkout outside `.worktrees/`: commits
     /// still reached locally, on no remote and not merged, and changes dated to it still there.
+    /// With `since`, only commits made and changes first seen after it.
     #[allow(clippy::too_many_arguments)]
     fn left_in_checkout(
         &self,
@@ -610,15 +770,18 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
         session: &Session,
         made: &[Made],
         read: &Read,
+        since: Option<DateTime<Utc>>,
         merged: &impl Fn(&Oid) -> Result<bool, WorktreeError>,
         left: &mut Left,
     ) -> Result<(), LookError> {
+        let after = |at: DateTime<Utc>| since.is_none_or(|since| at > since);
         let root = &read.checkout.root;
         let mut commits = Vec::new();
-        for m in made
-            .iter()
-            .filter(|m| m.folder == read.checkout.folder && !m.commit.is_shared())
-        {
+        for m in made.iter().filter(|m| {
+            m.folder == read.checkout.folder
+                && !m.commit.is_shared()
+                && after(m.commit.committed_at())
+        }) {
             let oid = m.commit.oid();
             match self.git.reaches(repository, oid) {
                 Ok(reach) if !reach.local || reach.remote => {}
@@ -627,7 +790,10 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
                     Ok(false) => commits.push(oid.clone()),
                     Err(e) => left.unknown(e.to_string()),
                 },
-                Err(e) => left.unknown(e.to_string()),
+                Err(e) => left.unknown(format!(
+                    "Git couldn't tell what reaches commit {}: {e}",
+                    oid.short()
+                )),
             }
         }
         if !commits.is_empty() {
@@ -636,7 +802,7 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
         let changes = store
             .changes(&read.checkout.folder)?
             .into_iter()
-            .filter(|(_, by)| *by == Some(session.id()))
+            .filter(|seen| seen.by == Some(session.id()) && after(seen.seen_at))
             .count();
         if changes > 0 {
             left.checkout(root.clone(), Leftover::Changes(changes));
@@ -658,7 +824,7 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
             return Ok(true);
         }
         for pull in online.answer.pulls() {
-            if matches!(pull.state, PullState::Merged(_))
+            if matches!(pull.state, PullState::Merged { .. })
                 && self.git.contains(repository, &pull.head, oid)?
             {
                 return Ok(true);
@@ -669,10 +835,68 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
 }
 
 impl Online {
-    /// The pull request `number`, as the answer described it.
+    /// The repository's pull request `number`, as the answer described it.
     fn observed(&self, number: NonZeroU32) -> Option<&Observed> {
-        self.answer.pulls().into_iter().find(|p| p.number == number)
+        self.answer
+            .pulls()
+            .into_iter()
+            .find(|p| p.repository == self.hosted.id && p.number == number)
     }
+}
+
+/// Read one checkout of the repository and record what is new in it: the commits and branches
+/// its `HEAD` log shows since the last reading, its starter, and its changes, dated to the
+/// session alone there since the last reading. Returns why Git couldn't read its changes.
+fn read_checkout(
+    git: &impl Worktrees,
+    processes: &impl Processes,
+    store: &mut impl Store,
+    records: &Records,
+    first: &HashMap<Handle, DateTime<Utc>>,
+    checkout: Checkout,
+    now: DateTime<Utc>,
+) -> Result<Result<Read, WorktreeError>, StoreError> {
+    let changes = match git.changes(&checkout.root) {
+        Ok(changes) => changes,
+        Err(error) => return Ok(Err(error)),
+    };
+    let visits = visits(&checkout, &records.launches);
+    let mut worktree = records
+        .worktrees
+        .iter()
+        .find(|w| *w.folder() == checkout.folder)
+        .cloned()
+        .unwrap_or_else(|| Worktree::found(checkout.root.clone(), checkout.folder.clone()));
+    let unread = worktree.unread(&checkout.moves).to_vec();
+    worktree.start(&visits, |visit| {
+        visit
+            .session()
+            .is_some_and(|s| first.get(&s) == Some(&visit.from()))
+    });
+    let alone = dated(
+        &worktree,
+        &checkout,
+        &visits,
+        &records.launches,
+        processes,
+        now,
+    );
+    let reading = Reading {
+        commits: worktree.commits(&unread, &visits),
+        branches: worktree.branches(&unread, &visits),
+        changes,
+        alone,
+        worktree: {
+            worktree.read(checkout.branch.clone(), checkout.head.clone(), &unread, now);
+            worktree
+        },
+    };
+    store.record(&reading, now)?;
+    Ok(Ok(Read {
+        starter: reading.worktree.starter(),
+        checkout,
+        visits,
+    }))
 }
 
 /// Finish `session`'s work if an outcome holds: its pull requests all merged or closed, at
@@ -726,9 +950,12 @@ fn decide(session: &mut Session, left: &Left, online: &Online, now: DateTime<Utc
             }
             states
                 .iter()
-                .filter(|s| matches!(s.state, PullState::Merged(_)))
-                .max_by_key(|s| s.number)
-                .map(|last| Outcome::Merged {
+                .filter_map(|s| match s.state {
+                    PullState::Merged { at, .. } => Some((at, s)),
+                    PullState::Open | PullState::Closed => None,
+                })
+                .max_by_key(|(at, s)| (*at, s.number))
+                .map(|(_, last)| Outcome::Merged {
                     head: last.head.clone(),
                 })
         })
@@ -789,14 +1016,42 @@ fn first_launches(launches: &[Launch]) -> HashMap<Handle, DateTime<Utc>> {
     first
 }
 
-/// The visits of the launches in the checkout at `root`. A subagent counts as its parent. A
-/// launch ends at its recorded end, or when a later launch took its session over; one whose
-/// wrapper still runs, or that is gone with no ending, is counted as still there, so a stop TJ
-/// didn't see never makes another session's commit look like its own.
-fn visits(root: &Path, launches: &[Launch]) -> Vec<Visit> {
+/// Whether `launch` was in `checkout`: at its path, and since Git made its folder, so a worktree
+/// made again at the same path has none of the old one's launches.
+fn in_checkout(launch: &Launch, checkout: &Checkout) -> bool {
+    launch.placement().worktree.as_deref() == Some(checkout.root.as_path())
+        && launch.created_at() >= checkout.folder.created_at()
+}
+
+/// Whether a launch of `session`, or of its subagent, was at `path`.
+fn visited(session: Handle, path: &Path, launches: &[Launch]) -> bool {
+    launches.iter().any(|l| {
+        l.placement().worktree.as_deref() == Some(path)
+            && (l.session() == Some(session) || l.placement().parent == Some(session))
+    })
+}
+
+/// Whether `session`, or its subagent, was launched after `at`.
+fn ran_since(session: Handle, at: DateTime<Utc>, launches: &[Launch]) -> bool {
+    launches.iter().any(|l| {
+        (l.session() == Some(session) || l.placement().parent == Some(session))
+            && l.created_at() > at
+    })
+}
+
+/// Whether `a` and `b` name the same folder, whichever separators Git printed.
+fn same_path(a: &Path, b: &Path) -> bool {
+    a.components().eq(b.components())
+}
+
+/// The visits of the launches in `checkout`. A subagent counts as its parent. A launch ends at
+/// its recorded end, or when a later launch took its session over; one whose wrapper still
+/// runs, or that is gone with no ending, is counted as still there, so a stop TJ didn't see
+/// never makes another session's commit look like its own.
+fn visits(checkout: &Checkout, launches: &[Launch]) -> Vec<Visit> {
     let mut found: Vec<Visit> = launches
         .iter()
-        .filter(|l| l.placement().worktree.as_deref() == Some(root))
+        .filter(|l| in_checkout(l, checkout))
         .map(|launch| {
             let ended = match launch.state() {
                 LaunchState::Ended { at, .. } => Some(*at),
@@ -834,13 +1089,13 @@ fn dated(
     worktree: &Worktree,
     checkout: &Checkout,
     visits: &[Visit],
-    records: &Records,
+    launches: &[Launch],
     processes: &impl Processes,
     now: DateTime<Utc>,
 ) -> Option<Handle> {
     let since = worktree.seen_at()?;
-    let lost = records.launches.iter().any(|l| {
-        l.placement().worktree.as_deref() == Some(checkout.root.as_path())
+    let lost = launches.iter().any(|l| {
+        in_checkout(l, checkout)
             && !matches!(l.state(), LaunchState::Ended { .. })
             && !l.wrapper().is_running(processes).unwrap_or(true)
     });

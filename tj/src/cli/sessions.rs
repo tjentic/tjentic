@@ -14,13 +14,16 @@ use serde_json::json;
 use tj_listener::{
     domain::{
         owner::Host,
-        session::{Handle, Launch, Placement, Role, Terminal, Title, Wrapper, ending::Ending},
+        session::{
+            Handle, Launch, Placement, Role, Terminal, Title, Wrapper, ending::Ending,
+            work::service::snapshot,
+        },
         tracker::Reference,
     },
     history::{Conversation, claude, codex::AppServer},
     processes::Table,
     sqlite::Store,
-    worktree::{Worktree, checked_out_branch},
+    worktree::{Worktree, checked_out_branch, git::Git},
 };
 use uuid::Uuid;
 
@@ -132,6 +135,22 @@ fn folder_branch(placement: &Placement) -> Option<String> {
     checked_out_branch(&placement.cwd).ok().flatten()
 }
 
+/// Snapshot the changes in the checkout a launch is in, as it binds or ends, before the store
+/// records it, so each change is dated to whoever was there alone before. One that can't be
+/// taken leaves the changes since the last one undated, which counts none against a session.
+fn take_snapshot(store: &mut Store, placement: &Placement, now: DateTime<Utc>) {
+    let Some(path) = placement.worktree.as_deref() else {
+        return;
+    };
+    if let Err(error) = snapshot(&Git, &Table, store, path, now) {
+        eprintln!(
+            "Couldn't snapshot the changes in {}: {:#}",
+            path.display(),
+            anyhow::Error::from(error)
+        );
+    }
+}
+
 impl Open {
     /// Where the launch runs: `cwd`, its Git worktree, and the tab, title, item and parent given.
     fn placement(&self, cwd: PathBuf) -> Result<Placement> {
@@ -238,6 +257,7 @@ pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<
                 now,
             );
             let branch = handle.and_then(|_| folder_branch(launch.placement()));
+            take_snapshot(&mut store, launch.placement(), now);
             let opened = store.open_launch(launch, handle, branch, &Table, now)?;
             json!({
                 "directory": opened.launch.placement().cwd,
@@ -251,6 +271,7 @@ pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<
                 .launch(launch)?
                 .with_context(|| format!("launch {launch_id} is not recorded"))?;
             let placement = recorded.placement();
+            take_snapshot(&mut store, placement, now);
             let bound = store.bind_launch(
                 launch,
                 Handle::new(placement.host, session),
@@ -260,7 +281,11 @@ pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<
             json!({"session": json::Session::from(&bound)})
         }
         Command::End { launch_id, ending } => {
-            let ended = store.end_launch(TypedUuid::from_untyped_uuid(launch_id), &ending, now)?;
+            let launch = TypedUuid::from_untyped_uuid(launch_id);
+            if let Ok(Some(recorded)) = store.launch(launch) {
+                take_snapshot(&mut store, recorded.placement(), now);
+            }
+            let ended = store.end_launch(launch, &ending, now)?;
             json!({
                 "launch": json::Launch::from(&ended.launch),
                 "session": ended.session.as_ref().map(json::Session::from),

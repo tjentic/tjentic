@@ -751,10 +751,9 @@ impl Session {
             events: Vec::new(),
         };
         for link in saved.links {
-            if session.links.iter().any(|l| l.item == link.item) {
+            if let Err(link) = session.add_link(link) {
                 return Err(LinkedTwice(link.item));
             }
-            session.links.push(link);
         }
         Ok(session)
     }
@@ -855,16 +854,23 @@ impl Session {
         role: Role,
         linked_at: DateTime<Utc>,
     ) -> bool {
-        if self.links.iter().any(|link| link.item == item) {
-            return false;
-        }
-        self.links.push(Link {
+        self.add_link(Link {
             item,
             role,
             linked_at,
             was_open: None,
-        });
-        true
+        })
+        .is_ok()
+    }
+
+    /// Add `link` unless its item is already linked, the one link per item every path keeps.
+    /// Returns the link refused.
+    fn add_link(&mut self, link: Link) -> Result<(), Link> {
+        if self.links.iter().any(|own| own.item == link.item) {
+            return Err(link);
+        }
+        self.links.push(link);
+        Ok(())
     }
 
     /// Record that the session stopped.

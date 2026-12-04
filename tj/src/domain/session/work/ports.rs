@@ -7,9 +7,9 @@ use std::{
 use chrono::{DateTime, Utc};
 use thiserror::Error;
 
-use super::{Commit, Folder, HeadMove, Worktree};
+use super::{Commit, Folder, HeadMove, State, Worktree};
 use crate::domain::{
-    forge::{Oid, PullRef},
+    forge::{self, Oid, PullRef},
     session::{Handle, Launch, Session},
 };
 
@@ -49,6 +49,18 @@ pub struct Change {
     pub content: String,
 }
 
+/// A change a snapshot of a checkout recorded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Seen {
+    /// The change.
+    pub change: Change,
+    /// When the snapshot that first saw it was taken.
+    pub seen_at: DateTime<Utc>,
+    /// The session alone in the checkout since the snapshot before, to whom it is dated, if one
+    /// was.
+    pub by: Option<Handle>,
+}
+
 /// Where a commit is still reached from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Reach {
@@ -77,16 +89,31 @@ pub trait Worktrees {
     /// What Git says about the checkout at `path` now, or `None` when no checkout is there.
     fn checkout(&self, path: &Path) -> Result<Option<Checkout>, WorktreeError>;
 
+    /// The top folder of each checkout Git lists for `repository`.
+    fn checkouts(&self, repository: &Repository) -> Result<Vec<PathBuf>, WorktreeError>;
+
     /// The checkout's changes, as removal's gate 7 counts them: anything `git status` shows,
     /// untracked files whatever the configuration says, hidden index flags with their file
     /// present, and an operation in progress.
     fn changes(&self, checkout: &Path) -> Result<Vec<Change>, WorktreeError>;
 
-    /// Fetch the repository's remote, and the heads GitHub holds for `pulls`.
-    fn fetch(&self, repository: &Repository, pulls: &[NonZeroU32]) -> Result<(), WorktreeError>;
+    /// Fetch the remote that is `hosted`, pruning branches it no longer has, and the heads
+    /// GitHub holds for `pulls`. A remote whose URL names another GitHub repository is never
+    /// fetched in its place.
+    fn fetch(
+        &self,
+        repository: &Repository,
+        hosted: &forge::Repository,
+        pulls: &[NonZeroU32],
+    ) -> Result<(), WorktreeError>;
 
-    /// The remote's default branch as just fetched, or `None` when it has none.
-    fn default_head(&self, repository: &Repository) -> Result<Option<Oid>, WorktreeError>;
+    /// The default branch of the remote that is `hosted`, as last fetched, or `None` when it
+    /// has none.
+    fn default_head(
+        &self,
+        repository: &Repository,
+        hosted: &forge::Repository,
+    ) -> Result<Option<Oid>, WorktreeError>;
 
     /// Whether `head` contains `commit`. Either missing is an error, never a no.
     fn contains(
@@ -103,7 +130,8 @@ pub trait Worktrees {
         commit: &Oid,
     ) -> Result<Option<Oid>, WorktreeError>;
 
-    /// Which refs still reach `commit`.
+    /// Which refs, and which checkouts' `HEAD`, still reach `commit`. A commit Git no longer
+    /// has, as after garbage collection, is reached by none.
     fn reaches(&self, repository: &Repository, commit: &Oid) -> Result<Reach, WorktreeError>;
 }
 
@@ -127,9 +155,11 @@ pub struct Reading {
     pub commits: Vec<(Handle, Commit)>,
     /// Branches sessions had checked out there since the last reading.
     pub branches: Vec<(Handle, String)>,
-    /// Its changes now, for a checkout outside `.worktrees/`, with the session alone there
-    /// since the last reading, if one was, to date those first seen now.
-    pub changes: Option<(Vec<Change>, Option<Handle>)>,
+    /// Its changes now.
+    pub changes: Vec<Change>,
+    /// The session alone there since the last reading, if one was, to whom the changes first
+    /// seen now are dated.
+    pub alone: Option<Handle>,
 }
 
 /// A commit a session made in a checkout, with where.
@@ -148,8 +178,8 @@ pub trait Store {
     /// Every session, launch and checkout.
     fn records(&mut self) -> Result<Records, StoreError>;
 
-    /// Record a reading of one checkout.
-    fn record(&mut self, reading: &Reading) -> Result<(), StoreError>;
+    /// Record a reading of one checkout taken at `now`.
+    fn record(&mut self, reading: &Reading, now: DateTime<Utc>) -> Result<(), StoreError>;
 
     /// The commits `session` made, wherever.
     fn commits(&mut self, session: Handle) -> Result<Vec<Made>, StoreError>;
@@ -157,22 +187,27 @@ pub trait Store {
     /// The branches `session` had checked out in the checkout with Git folder `folder`.
     fn branches(&mut self, session: Handle, folder: &Folder) -> Result<Vec<String>, StoreError>;
 
-    /// The changes recorded in the checkout with Git folder `folder`, with the session each was
-    /// dated to.
-    fn changes(&mut self, folder: &Folder) -> Result<Vec<(Change, Option<Handle>)>, StoreError>;
+    /// The changes recorded in the checkout with Git folder `folder`.
+    fn changes(&mut self, folder: &Folder) -> Result<Vec<Seen>, StoreError>;
 
     /// The pull requests `watch_pull_request` recorded for `session`.
     fn watched(&mut self, session: Handle) -> Result<Vec<PullRef>, StoreError>;
 
+    /// One session, as now recorded.
+    fn session(&mut self, handle: Handle) -> Result<Option<Session>, StoreError>;
+
     /// Record `session`'s work, pull requests and item states, and the events it raised, in one
-    /// transaction. A `Finished` event raised while no launch of it is `running` is marked
-    /// taken by its session process at once, so resuming it later to read it never ends it.
+    /// transaction, if its recorded work is still `read`, as it was when the caller read it.
+    /// Returns whether it was recorded: work recorded meanwhile, by `finish` or another look,
+    /// wins. A `Finished` event raised while no launch of it is `running` is marked taken by
+    /// its session process at once, so resuming it later to read it never ends it.
     fn save_work(
         &mut self,
         session: &mut Session,
+        read: &State,
         running: bool,
         now: DateTime<Utc>,
-    ) -> Result<(), StoreError>;
+    ) -> Result<bool, StoreError>;
 }
 
 /// TJ's records could not be read or written.

@@ -1,5 +1,6 @@
 use std::{collections::HashMap, num::NonZeroU32, path::Path};
 
+use chrono::{DateTime, Utc};
 use thiserror::Error;
 
 use super::{Oid, Repository, RepositoryId};
@@ -20,14 +21,21 @@ pub enum PullState {
     Open,
     /// Closed without a merge.
     Closed,
-    /// Merged, by this commit on its base.
-    Merged(Oid),
+    /// Merged.
+    Merged {
+        /// The commit the merge made on its base.
+        commit: Oid,
+        /// When it merged.
+        at: DateTime<Utc>,
+    },
 }
 
 /// One pull request as GitHub described it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Observed {
-    /// Its number in the repository asked about.
+    /// The repository it would merge into, by GitHub's ID.
+    pub repository: RepositoryId,
+    /// Its number in that repository.
     pub number: NonZeroU32,
     /// Its state.
     pub state: PullState,
@@ -75,10 +83,14 @@ pub struct Answer {
     pub issues: HashMap<NonZeroU32, bool>,
     /// The pull requests that carry each commit asked about, as GitHub associates them.
     pub commits: HashMap<Oid, Vec<Observed>>,
+    /// Branches with more pull requests than GitHub listed in one answer.
+    pub cut_branches: Vec<String>,
+    /// Commits with more pull requests than GitHub listed in one answer.
+    pub cut_commits: Vec<Oid>,
 }
 
 impl Answer {
-    /// Every pull request the answer names, once each.
+    /// Every pull request the answer names, once each, by repository and number.
     pub fn pulls(&self) -> Vec<&Observed> {
         let mut found: Vec<&Observed> = Vec::new();
         let all = self
@@ -88,7 +100,10 @@ impl Answer {
             .chain(self.numbers.values())
             .chain(self.commits.values().flatten());
         for pull in all {
-            if !found.iter().any(|seen| seen.number == pull.number) {
+            if !found
+                .iter()
+                .any(|seen| seen.repository == pull.repository && seen.number == pull.number)
+            {
                 found.push(pull);
             }
         }
@@ -115,6 +130,8 @@ pub trait Pulls {
     /// The repository a checkout's remotes name, as GitHub knows it.
     fn identify(&self, checkout: &Path) -> Result<Hosted, PullsError>;
 
-    /// One request answering everything `question` asks about `repository`.
-    fn ask(&self, repository: &Repository, question: &Question) -> Result<Answer, PullsError>;
+    /// One request answering everything `question` asks about `repository`. A pull request
+    /// into another repository of its fork network is left out, and one GitHub has no record of
+    /// is absent rather than an error.
+    fn ask(&self, repository: &Hosted, question: &Question) -> Result<Answer, PullsError>;
 }

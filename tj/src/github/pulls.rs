@@ -2,8 +2,15 @@
 //! each recorded pull request, each linked issue's state and the pull requests that carry each
 //! commit not yet known merged.
 
-use std::{collections::HashMap, fmt::Write as _, num::NonZeroU32, path::Path, process::Command};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Write as _,
+    num::NonZeroU32,
+    path::Path,
+    process::Command,
+};
 
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -14,17 +21,25 @@ use crate::domain::forge::{
 
 /// The fields read of every pull request.
 const PULL: &str = "fragment pull on PullRequest{number state headRefName headRefOid \
-                    headRepository{id} baseRefOid mergeCommit{oid}}";
+                    headRepository{id} baseRepository{id} baseRefOid mergeCommit{oid} mergedAt}";
 
-/// The most pull requests read for one branch or one commit.
-const PAGE: u32 = 20;
+/// The most pull requests GitHub lists for one branch or one commit in one answer, newest first.
+/// A list with more is cut short, and the answer says so.
+const PAGE: &str = "first:100,orderBy:{field:CREATED_AT,direction:DESC}";
 
 /// The GitHub CLI, signed in as you.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Forge;
 
-/// Run `gh` with `arguments` in `folder`, and read what it printed.
-fn gh(folder: Option<&Path>, arguments: &[String]) -> Result<Vec<u8>, PullsError> {
+/// What `gh` printed, and whether it exited with success.
+struct Printed {
+    succeeded: bool,
+    stdout: Vec<u8>,
+    stderr: String,
+}
+
+/// Run `gh` with `arguments` in `folder`.
+fn gh(folder: Option<&Path>, arguments: &[String]) -> Result<Printed, PullsError> {
     let mut command = Command::new("gh");
     if let Some(folder) = folder {
         command.current_dir(folder);
@@ -34,14 +49,15 @@ fn gh(folder: Option<&Path>, arguments: &[String]) -> Result<Vec<u8>, PullsError
         .env_remove("GH_REPO")
         .output()
         .map_err(|e| PullsError::Unavailable(format!("could not run the GitHub CLI: {e}")))?;
-    match output.status.code() {
-        Some(0) => Ok(output.stdout),
-        // The CLI exits with 4 when authentication is required.
-        Some(4) => Err(PullsError::SignedOut),
-        _ => Err(PullsError::Unavailable(
-            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-        )),
+    // The CLI exits with 4 when authentication is required.
+    if output.status.code() == Some(4) {
+        return Err(PullsError::SignedOut);
     }
+    Ok(Printed {
+        succeeded: output.status.success(),
+        stdout: output.stdout,
+        stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+    })
 }
 
 #[derive(Deserialize)]
@@ -59,8 +75,10 @@ struct Node {
     head_ref_name: String,
     head_ref_oid: String,
     head_repository: Option<Id>,
+    base_repository: Option<Id>,
     base_ref_oid: String,
     merge_commit: Option<Commit>,
+    merged_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Deserialize)]
@@ -82,7 +100,15 @@ struct Commit {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PageInfo {
+    has_next_page: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Nodes {
+    page_info: PageInfo,
     nodes: Vec<Node>,
 }
 
@@ -100,7 +126,33 @@ struct Issue {
 #[derive(Deserialize)]
 struct Reply {
     data: Option<Data>,
-    errors: Option<Vec<serde::de::IgnoredAny>>,
+    #[serde(default)]
+    errors: Vec<Problem>,
+}
+
+/// One error GitHub reported, with the field it is about.
+#[derive(Deserialize)]
+struct Problem {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    #[serde(default)]
+    path: Vec<Value>,
+    message: String,
+}
+
+impl Problem {
+    /// The alias of a pull request or issue asked by number that GitHub has no record of, as
+    /// it reports one: `NOT_FOUND` at that field, beside the rest of the answer.
+    fn absent(&self) -> Option<&str> {
+        let [repository, alias] = self.path.as_slice() else {
+            return None;
+        };
+        let alias = alias.as_str()?;
+        (self.kind.as_deref() == Some("NOT_FOUND")
+            && repository.as_str() == Some("repository")
+            && (alias.starts_with('p') || alias.starts_with('i')))
+        .then_some(alias)
+    }
 }
 
 #[derive(Deserialize)]
@@ -112,36 +164,60 @@ fn malformed(error: &dyn std::fmt::Display) -> PullsError {
     PullsError::Malformed(error.to_string())
 }
 
-impl TryFrom<Node> for Observed {
-    type Error = PullsError;
-
-    fn try_from(node: Node) -> Result<Self, Self::Error> {
+impl Node {
+    /// The pull request, if it would merge into `repository`.
+    fn observed(self, repository: &RepositoryId) -> Result<Option<Observed>, PullsError> {
+        let base = self
+            .base_repository
+            .map(|r| RepositoryId::parse(&r.id).map_err(|e| malformed(&e)))
+            .transpose()?;
+        if base.as_ref() != Some(repository) {
+            return Ok(None);
+        }
         let oid = |text: &str| Oid::parse(text).map_err(|e| malformed(&e));
-        let state = match node.state {
+        let state = match self.state {
             NodeState::Open => PullState::Open,
             NodeState::Closed => PullState::Closed,
-            NodeState::Merged => PullState::Merged(oid(&node
-                .merge_commit
-                .ok_or_else(|| malformed(&"a merged pull request has no merge commit"))?
-                .oid)?),
+            NodeState::Merged => PullState::Merged {
+                commit: oid(&self
+                    .merge_commit
+                    .ok_or_else(|| malformed(&"a merged pull request has no merge commit"))?
+                    .oid)?,
+                at: self
+                    .merged_at
+                    .ok_or_else(|| malformed(&"a merged pull request has no merge time"))?,
+            },
         };
-        Ok(Self {
-            number: NonZeroU32::new(node.number).ok_or_else(|| malformed(&"pull request 0"))?,
+        Ok(Some(Observed {
+            repository: repository.clone(),
+            number: NonZeroU32::new(self.number).ok_or_else(|| malformed(&"pull request 0"))?,
             state,
-            head: oid(&node.head_ref_oid)?,
-            branch: node.head_ref_name,
-            origin: node
+            head: oid(&self.head_ref_oid)?,
+            branch: self.head_ref_name,
+            origin: self
                 .head_repository
                 .map(|r| RepositoryId::parse(&r.id).map_err(|e| malformed(&e)))
                 .transpose()?,
-            base: oid(&node.base_ref_oid)?,
-        })
+            base: oid(&self.base_ref_oid)?,
+        }))
+    }
+}
+
+impl Nodes {
+    /// The pull requests listed into `repository`, and whether the list was cut short.
+    fn listed(self, repository: &RepositoryId) -> Result<(Vec<Observed>, bool), PullsError> {
+        let mut pulls = Vec::new();
+        for node in self.nodes {
+            pulls.extend(node.observed(repository)?);
+        }
+        Ok((pulls, self.page_info.has_next_page))
     }
 }
 
 /// The GraphQL query for `question`, with an alias for each thing asked: `b<n>` for a branch,
 /// `p<n>` for a number, `i<n>` for an issue and `c<n>` for a commit. Branch names and commits
-/// are passed as variables, never written into the query.
+/// are passed as variables, never written into the query. The pull request fragment is defined
+/// only when a field uses it, since GitHub refuses a query with a fragment it doesn't use.
 fn query(question: &Question) -> String {
     let mut variables = String::from("$owner:String!,$name:String!");
     let mut fields = String::new();
@@ -149,7 +225,8 @@ fn query(question: &Question) -> String {
         let _ = write!(variables, ",$b{n}:String!");
         let _ = write!(
             fields,
-            " b{n}:pullRequests(headRefName:$b{n},first:{PAGE},states:[OPEN,CLOSED,MERGED]){{nodes{{...pull}}}}"
+            " b{n}:pullRequests(headRefName:$b{n},{PAGE},states:[OPEN,CLOSED,MERGED])\
+             {{pageInfo{{hasNextPage}} nodes{{...pull}}}}"
         );
     }
     for (n, number) in question.numbers.iter().enumerate() {
@@ -162,17 +239,41 @@ fn query(question: &Question) -> String {
         let _ = write!(variables, ",$c{n}:GitObjectID!");
         let _ = write!(
             fields,
-            " c{n}:object(oid:$c{n}){{...on Commit{{associatedPullRequests(first:{PAGE}){{nodes{{...pull}}}}}}}}"
+            " c{n}:object(oid:$c{n}){{...on Commit{{associatedPullRequests({PAGE})\
+             {{pageInfo{{hasNextPage}} nodes{{...pull}}}}}}}}"
         );
     }
-    format!("query({variables}){{repository(owner:$owner,name:$name){{{fields}}}}} {PULL}")
+    let uses_pull = !(question.branches.is_empty()
+        && question.numbers.is_empty()
+        && question.commits.is_empty());
+    let fragment = if uses_pull { PULL } else { "" };
+    format!("query({variables}){{repository(owner:$owner,name:$name){{{fields}}}}} {fragment}")
 }
 
-/// Read GitHub's reply to the query for `question`.
-fn answer(question: &Question, printed: &[u8]) -> Result<Answer, PullsError> {
-    let reply: Reply = serde_json::from_slice(printed).map_err(|e| malformed(&e))?;
-    if reply.errors.is_some_and(|errors| !errors.is_empty()) {
-        return Err(malformed(&"GitHub reported errors"));
+/// Read GitHub's reply to the query for `question` about `repository`. A field GitHub reports
+/// `NOT_FOUND`, a pull request or issue it has no record of, is left out; any other error, or
+/// a failed command that printed no such answer, decides nothing.
+fn answer(
+    question: &Question,
+    repository: &RepositoryId,
+    printed: &Printed,
+) -> Result<Answer, PullsError> {
+    let reply: Reply = match serde_json::from_slice(&printed.stdout) {
+        Ok(reply) => reply,
+        Err(_) if !printed.succeeded => {
+            return Err(PullsError::Unavailable(printed.stderr.clone()));
+        }
+        Err(e) => return Err(malformed(&e)),
+    };
+    if !printed.succeeded && reply.errors.is_empty() {
+        return Err(PullsError::Unavailable(printed.stderr.clone()));
+    }
+    let mut absent = HashSet::new();
+    for error in &reply.errors {
+        match error.absent() {
+            Some(alias) => absent.insert(alias.to_owned()),
+            None => return Err(malformed(&error.message)),
+        };
     }
     let mut fields = reply
         .data
@@ -183,18 +284,21 @@ fn answer(question: &Question, printed: &[u8]) -> Result<Answer, PullsError> {
     for (n, branch) in question.branches.iter().enumerate() {
         let nodes: Nodes =
             serde_json::from_value(take(format!("b{n}"))).map_err(|e| malformed(&e))?;
-        let pulls = nodes
-            .nodes
-            .into_iter()
-            .map(Observed::try_from)
-            .collect::<Result<_, _>>()?;
+        let (pulls, cut) = nodes.listed(repository)?;
+        if cut {
+            answer.cut_branches.push(branch.clone());
+        }
         answer.branches.insert(branch.clone(), pulls);
     }
     for (n, number) in question.numbers.iter().enumerate() {
         let node: Option<Node> =
             serde_json::from_value(take(format!("p{n}"))).map_err(|e| malformed(&e))?;
-        if let Some(node) = node {
-            answer.numbers.insert(*number, node.try_into()?);
+        if let Some(pull) = node
+            .map(|node| node.observed(repository))
+            .transpose()?
+            .flatten()
+        {
+            answer.numbers.insert(*number, pull);
         }
     }
     for (n, number) in question.issues.iter().enumerate() {
@@ -209,12 +313,13 @@ fn answer(question: &Question, printed: &[u8]) -> Result<Answer, PullsError> {
         let found: Option<Associated> =
             serde_json::from_value(take(format!("c{n}"))).map_err(|e| malformed(&e))?;
         let pulls = match found {
-            Some(found) => found
-                .associated_pull_requests
-                .nodes
-                .into_iter()
-                .map(Observed::try_from)
-                .collect::<Result<_, _>>()?,
+            Some(found) => {
+                let (pulls, cut) = found.associated_pull_requests.listed(repository)?;
+                if cut {
+                    answer.cut_commits.push(commit.clone());
+                }
+                pulls
+            }
             None => Vec::new(),
         };
         answer.commits.insert(commit.clone(), pulls);
@@ -233,14 +338,17 @@ impl Pulls for Forge {
                 "id,nameWithOwner".into(),
             ],
         )?;
-        let view: View = serde_json::from_slice(&printed).map_err(|e| malformed(&e))?;
+        if !printed.succeeded {
+            return Err(PullsError::Unavailable(printed.stderr));
+        }
+        let view: View = serde_json::from_slice(&printed.stdout).map_err(|e| malformed(&e))?;
         Ok(Hosted {
             id: RepositoryId::parse(&view.id).map_err(|e| malformed(&e))?,
             name: Repository::parse(&view.name_with_owner).map_err(|e| malformed(&e))?,
         })
     }
 
-    fn ask(&self, repository: &Repository, question: &Question) -> Result<Answer, PullsError> {
+    fn ask(&self, repository: &Hosted, question: &Question) -> Result<Answer, PullsError> {
         let mut arguments: Vec<String> = vec![
             "api".into(),
             "--hostname".into(),
@@ -249,9 +357,9 @@ impl Pulls for Forge {
             "-f".into(),
             format!("query={}", query(question)),
             "-f".into(),
-            format!("owner={}", repository.owner()),
+            format!("owner={}", repository.name.owner()),
             "-f".into(),
-            format!("name={}", repository.name()),
+            format!("name={}", repository.name.name()),
         ];
         for (n, branch) in question.branches.iter().enumerate() {
             arguments.extend(["-f".into(), format!("b{n}={branch}")]);
@@ -259,7 +367,7 @@ impl Pulls for Forge {
         for (n, commit) in question.commits.iter().enumerate() {
             arguments.extend(["-f".into(), format!("c{n}={commit}")]);
         }
-        answer(question, &gh(None, &arguments)?)
+        answer(question, &repository.id, &gh(None, &arguments)?)
     }
 }
 
@@ -268,11 +376,30 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn pull(number: u32, state: &str) -> Value {
+    const HERE: &str = "R_1";
+
+    fn pull(number: u32, state: &str, base: &str) -> Value {
         json!({"number": number, "state": state, "headRefName": "feature/x",
             "headRefOid": "a".repeat(40), "headRepository": {"id": "R_1"},
-            "baseRefOid": "b".repeat(40),
-            "mergeCommit": (state == "MERGED").then(|| json!({"oid": "c".repeat(40)}))})
+            "baseRepository": {"id": base}, "baseRefOid": "b".repeat(40),
+            "mergeCommit": (state == "MERGED").then(|| json!({"oid": "c".repeat(40)})),
+            "mergedAt": (state == "MERGED").then_some("2026-12-03T12:00:00Z")})
+    }
+
+    fn page(nodes: &[Value], more: bool) -> Value {
+        json!({"pageInfo": {"hasNextPage": more}, "nodes": nodes})
+    }
+
+    fn printed(reply: &Value, succeeded: bool) -> Printed {
+        Printed {
+            succeeded,
+            stdout: reply.to_string().into_bytes(),
+            stderr: "gh: failed".to_owned(),
+        }
+    }
+
+    fn here() -> RepositoryId {
+        RepositoryId::parse(HERE).unwrap()
     }
 
     #[test]
@@ -285,10 +412,12 @@ mod tests {
         };
         let text = query(&question);
         for alias in [
-            "b0:pullRequests(headRefName:$b0",
+            "b0:pullRequests(headRefName:$b0,first:100,orderBy:{field:CREATED_AT,direction:DESC}",
             "p0:pullRequest(number:7)",
             "i0:issue(number:9)",
             "c0:object(oid:$c0)",
+            "associatedPullRequests(first:100,orderBy:{field:CREATED_AT,direction:DESC})",
+            "fragment pull on PullRequest",
         ] {
             assert!(text.contains(alias), "{text}");
         }
@@ -297,28 +426,83 @@ mod tests {
             "branch names are variables: {text}"
         );
         let reply = json!({"data": {"repository": {
-            "b0": {"nodes": [pull(7, "MERGED")]},
-            "p0": pull(7, "MERGED"),
+            "b0": page(&[pull(7, "MERGED", HERE)], false),
+            "p0": pull(7, "MERGED", HERE),
             "i0": {"state": "CLOSED"},
             "c0": null,
         }}});
-        let answer = answer(&question, reply.to_string().as_bytes()).unwrap();
+        let answer = answer(&question, &here(), &printed(&reply, true)).unwrap();
         assert_eq!(answer.branches["feature/x"].len(), 1);
         assert!(matches!(
             answer.numbers[&question.numbers[0]].state,
-            PullState::Merged(_)
+            PullState::Merged { .. }
         ));
         assert!(!answer.issues[&question.issues[0]]);
         assert_eq!(answer.commits[&question.commits[0]], Vec::new());
+        assert!(answer.cut_branches.is_empty() && answer.cut_commits.is_empty());
     }
 
     #[test]
-    fn an_answer_with_errors_decides_nothing() {
+    fn a_query_about_issues_alone_defines_no_fragment() {
+        let question = Question {
+            issues: vec![NonZeroU32::new(9).unwrap()],
+            ..Question::default()
+        };
+        assert!(
+            !query(&question).contains("fragment"),
+            "{}",
+            query(&question)
+        );
+    }
+
+    #[test]
+    fn an_answer_with_other_errors_decides_nothing() {
         let question = Question::default();
         let reply = json!({"data": {"repository": {}}, "errors": [{"message": "x"}]});
         assert!(matches!(
-            answer(&question, reply.to_string().as_bytes()),
+            answer(&question, &here(), &printed(&reply, false)),
             Err(PullsError::Malformed(_))
         ));
+        let refused = json!({"errors": [{"message": "Fragment pull was defined, but not used"}]});
+        assert!(answer(&question, &here(), &printed(&refused, false)).is_err());
+    }
+
+    #[test]
+    fn a_number_github_has_no_record_of_is_absent_and_the_rest_is_read() {
+        let question = Question {
+            numbers: vec![NonZeroU32::new(7).unwrap()],
+            issues: vec![NonZeroU32::new(8).unwrap(), NonZeroU32::new(9).unwrap()],
+            ..Question::default()
+        };
+        let reply = json!({
+            "data": {"repository": {"p0": null, "i0": null, "i1": {"state": "OPEN"}}},
+            "errors": [
+                {"type": "NOT_FOUND", "path": ["repository", "p0"], "message": "no pull request"},
+                {"type": "NOT_FOUND", "path": ["repository", "i0"], "message": "no issue"},
+            ],
+        });
+        let answer = answer(&question, &here(), &printed(&reply, false)).unwrap();
+        assert!(answer.numbers.is_empty());
+        assert_eq!(answer.issues.len(), 1);
+        assert!(answer.issues[&question.issues[1]]);
+    }
+
+    #[test]
+    fn pull_requests_into_another_repository_are_left_out_and_cut_lists_are_named() {
+        let commit = Oid::parse(&"d".repeat(40)).unwrap();
+        let question = Question {
+            branches: vec!["feature/x".into()],
+            commits: vec![commit.clone()],
+            ..Question::default()
+        };
+        let reply = json!({"data": {"repository": {
+            "b0": page(&[pull(7, "OPEN", HERE), pull(812, "MERGED", "R_upstream")], true),
+            "c0": {"associatedPullRequests": page(&[pull(812, "MERGED", "R_upstream")], true)},
+        }}});
+        let answer = answer(&question, &here(), &printed(&reply, true)).unwrap();
+        assert_eq!(answer.branches["feature/x"].len(), 1);
+        assert_eq!(answer.commits[&commit], Vec::new());
+        assert_eq!(answer.cut_branches, ["feature/x"]);
+        assert_eq!(answer.cut_commits, [commit]);
     }
 }

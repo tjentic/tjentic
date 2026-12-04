@@ -38,7 +38,7 @@
 | 0, empty | Build Python's tables and the baseline | A new database |
 | 0, with only Python's tables, `items` keyed by `id` | Copy to `.v0.bak`, then build the baseline beside Python's tables | Python created them first. They are this schema's own, so their records stay. |
 | 0, with anything else | Copy to `.v0.bak`, drop every view and table, then build both | An unversioned older layout, such as Python's original `items` keyed by name, or listener tables left at 0 |
-| 1 to 4 | Copy to `.vN.bak`, drop every view and table, then build both | An older schema is replaced, never upgraded. That includes Python's workflow items and handoffs, which share the file. From version 7, step 2i of the [session lifecycle design](../session-lifecycle.md) upgrades in place instead, keeping a copy, because its sessions are what `tj recover --open` reopens; older versions are still replaced. |
+| 1 to 4 | Copy to `.vN.bak`, drop every view and table, then build both | An older schema is replaced, never upgraded. That includes Python's workflow items and handoffs, which share the file. |
 | Above 5 | Refuse, changing nothing | A newer build's data |
 
 - The copy uses the existing verified `VACUUM INTO` copy, which is staged, synced, checked and renamed into place before anything changes. If it fails, the transaction never changes the database.

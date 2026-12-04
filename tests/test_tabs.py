@@ -61,6 +61,16 @@ def test_an_items_reference_is_shown_once_without_a_tracker(tmp_path: Path) -> N
     assert title == "tjentic#150 Closeout"
 
 
+def test_a_reference_no_tracker_resolves_leads_the_callers_words(
+    tmp_path: Path,
+) -> None:
+    assert title_for_item(tmp_path, "AB#123", "Fix login") == "AB#123 Fix login"
+
+
+def test_an_item_named_as_kittys_reserved_title_gets_the_fallback(root: Path) -> None:
+    assert title_for_item(root, "current", None) == "Handoff"
+
+
 def test_an_item_stored_without_a_title_shows_its_reference_alone(root: Path) -> None:
     assert (
         title_for_item(root, "https://github.com/tjentic/tjentic/issues/150", None)

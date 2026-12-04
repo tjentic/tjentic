@@ -19,7 +19,7 @@ from tjentic.hosts.host import Host
 from tjentic.hosts.terminal import NATIVE
 from tjentic.listener import listener_path
 from tjentic.sessions.lease import profiles
-from tjentic.title import Title
+from tjentic.title import MAX_LENGTH, MAX_WORDS, Title
 from tjentic.update import Installation, require_current
 from tjentic.update.check import refusal
 from tjentic.update.installation import InstallationError
@@ -221,8 +221,9 @@ def main(
     )
     transfer.add_argument(
         "--title",
-        help="what the work is, in at most 6 words and 32 characters, to name its "
-        "tab and session. TJ puts a GitHub item's reference before it",
+        help=f"what the work is, in at most {MAX_WORDS} words and {MAX_LENGTH} "
+        "characters, to name its tab and session. TJ puts a GitHub item's reference "
+        "before it",
     )
     transfer.add_argument(
         "--lane",

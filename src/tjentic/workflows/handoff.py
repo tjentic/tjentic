@@ -19,7 +19,13 @@ from tjentic.sessions import claude
 from tjentic.sessions.codex import connect
 from tjentic.tabs import title_for_item
 from tjentic.terminal import Kitty
-from tjentic.title import MAX_LENGTH, MAX_WORDS, NEEDS_TITLE, Title
+from tjentic.title import (
+    MAX_LENGTH,
+    MAX_WORDS,
+    NEEDS_TITLE,
+    Title,
+    contains_url,
+)
 from tjentic.watch.native import Watch
 from tjentic.workflows.assignment import launch_assignment
 from tjentic.workflows.checks import verify_tree, worktree
@@ -590,9 +596,12 @@ async def handoff(
                         file=sys.stderr,
                         flush=True,
                     )
-                # A tracked item, and work a handoff created, are named by a title.
+                # A tracked item, whose reference, URL or number says nothing of the
+                # work, and work a handoff created are named by a title.
                 untitled = stored_title is None and (
                     is_reference(name)
+                    or contains_url(name)
+                    or name.strip().isdecimal()
                     or db.execute(
                         "SELECT 1 FROM offer_items WHERE item=?", (item_id,)
                     ).fetchone()

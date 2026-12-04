@@ -817,3 +817,21 @@ def test_an_offer_made_before_titles_is_repeated_without_one(
         db.execute("DELETE FROM item_titles")
 
     assert _run(_arguments("#150", None), state, config, terminal) == 0
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.parametrize(
+    "item_name", ["1234", "https://dev.azure.com/org/project/_workitems/edit/1234"]
+)
+def test_a_bound_item_known_only_by_number_or_url_needs_a_title(
+    tmp_path: Path, codex_handoff: tuple[Path, Path, MagicMock], item_name: str
+) -> None:
+    repo, config, terminal = codex_handoff
+    state = tmp_path / "state"
+    with database(state) as db:
+        bind_worktree(db, item_name, repo, thread="", host=Host.CODEX)
+
+    with pytest.raises(TjenticError, match="--title"):
+        _run(_arguments(item_name, None), state, config, terminal)
+
+    terminal.open_tab.assert_not_called()

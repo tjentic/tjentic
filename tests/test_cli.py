@@ -558,7 +558,7 @@ def test_a_bind_that_fails_in_the_last_look_still_names_the_other_threads(
     code = main(["codex"], codex_command=[sys.executable, str(FAKE), str(scenario)])
     assert code == 0
     assert launches(private_state) == [(None, "quit")]
-    assert "could not record the new Codex thread" in caplog.text
+    assert f"couldn't record thread {session_id}: the store is busy" in caplog.text
     error = capsys.readouterr().err
     # The bind that failed recorded none, so TJ says it tracks none and names all.
     assert "didn't record any thread" in error
@@ -593,7 +593,7 @@ def test_a_real_failure_survives_a_deadline_that_falls_in_the_servers_teardown(
             _, error = process.communicate(timeout=60)
         finally:
             process.kill()
-    assert "could not record the new Codex thread: the store is busy" in error
+    assert f"couldn't record thread {session_id}: the store is busy" in error
     assert "took more than" not in error
 
 
@@ -733,26 +733,61 @@ def test_a_signal_while_a_bind_outlasts_the_look_limit_waits_for_the_bind(
     session_id: str, tmp_path: Path, private_state: Path
 ) -> None:
     project = project_folder(tmp_path)
+    # Codex exits at once, so the last look has begun, and with it its limit, before
+    # its bind starts.
     scenario = running_codex_scenario(tmp_path, project, session_id, delay=0)
     binding = tmp_path / "binding"
-    # The look's limit is six seconds and its bind takes ten. The look waits for the
-    # bind past its limit, and a signal that comes then doesn't cancel it either.
+    # The look's limit is two seconds, the bind takes fourteen, and a signal that came
+    # after the limit would give an unprotected bind one second.
     with start_launcher(
         scenario,
         project,
         interval=60,
         bind_marker=binding,
-        bind_delay=10,
-        look_limit=6,
+        bind_delay=14,
+        look_limit=2,
+        signal_look=1,
     ) as process:
         try:
             wait_for_file(binding, empty=True)
-            time.sleep(2)
+            # Six seconds on, the limit has expired and the look waits for the bind.
+            time.sleep(6)
             process.send_signal(signal.SIGTERM)
             process.communicate(timeout=60)
         finally:
             process.kill()
+    assert process.returncode == 128 + signal.SIGTERM
+    # The bind was waited for, so it recorded the thread. Codex had exited on its own
+    # before the signal, so the ending is the exit's, not the signal's.
     assert launches(private_state) == [(session_id, "quit")]
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM is POSIX's")
+def test_a_terminate_signal_while_codex_runs_waits_for_a_bind_and_ends_terminated(
+    session_id: str, tmp_path: Path, private_state: Path
+) -> None:
+    project = project_folder(tmp_path)
+    scenario = running_codex_scenario(tmp_path, project, session_id, delay=0, linger=60)
+    binding = tmp_path / "binding"
+    # The running look's bind takes eight seconds, and the signal's deadline would give
+    # an unprotected bind one.
+    with start_launcher(
+        scenario,
+        project,
+        interval=0.05,
+        bind_marker=binding,
+        bind_delay=8,
+        signal_look=1,
+    ) as process:
+        try:
+            wait_for_file(binding, empty=True)
+            process.send_signal(signal.SIGTERM)
+            process.communicate(timeout=60)
+        finally:
+            process.kill()
+    assert process.returncode == 128 + signal.SIGTERM
+    assert launches(private_state) == [(session_id, "terminated")]
 
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
@@ -818,7 +853,7 @@ def test_a_bind_that_fails_after_the_look_limit_reports_its_own_error(
             _, error = process.communicate(timeout=60)
         finally:
             process.kill()
-    assert "could not record the new Codex thread: the store is busy" in error
+    assert f"couldn't record thread {session_id}: the store is busy" in error
     assert "ran out of time" not in error
 
 
@@ -1050,7 +1085,9 @@ def test_a_refused_bind_is_reported_as_that_and_not_as_a_failed_look(
     code = main(["codex"], codex_command=[sys.executable, str(FAKE), str(scenario)])
     assert code == 0
     assert launches(private_state) == [(None, "quit")]
-    assert f"couldn't record thread {session_id}: the store is busy" in caplog.text
+    # Both the running look's bind and the last look's were refused: one line.
+    assert caplog.text.count(f"couldn't record thread {session_id}") == 1
+    assert "could not record the new Codex thread" not in caplog.text
     assert "couldn't look for the new Codex thread" not in caplog.text
 
 

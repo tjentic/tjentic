@@ -1007,10 +1007,11 @@ class _Lookup:
     async def bind_new_thread(self) -> None:
         """Bind the launch's first thread if the look while Codex ran didn't. The
         threads it found are noted before the bind, so a bind that fails or that a
-        deadline cuts off still leaves them for `report` to name. A failure of the look
-        itself, or of the app server's start, is kept before the app server's teardown,
-        which a deadline can cancel, and the teardown comes after the work, which is
-        done by then.
+        deadline cuts off still leaves them for `report` to name. A refused bind is
+        queued as the running look's is, so one refused thread has one line however
+        many binds were refused. A failure of the look itself, or of the app server's
+        start, is kept before the app server's teardown, which a deadline can cancel,
+        and the teardown comes after the work, which is done by then.
         """
         failure: Exception | None = None
 
@@ -1019,14 +1020,23 @@ class _Lookup:
             failure = error
 
         finished = False
+        recording: UUID | None = None
         try:
             async with self.connect(started_badly) as codex:
                 try:
                     self.found = await self.threads(codex)
                     if self.found and self.held.session is None:
-                        await self.record(self.found[0])
+                        recording = self.found[0]
+                        await self.record(recording)
                 except (OSError, TjenticError) as error:
-                    failure = error
+                    if (
+                        recording is not None
+                        and isinstance(error, TjenticError)
+                        and not isinstance(error, ListenerTimeoutError)
+                    ):
+                        self.queue_failure(recording, error)
+                    else:
+                        failure = error
                 finished = True
         except asyncio.CancelledError:
             # A deadline that fell in the teardown found the work done or failed.

@@ -1,6 +1,6 @@
 # How `tj codex` tracks the thread it starts
 
-A new `tj codex` launch tracks one Codex thread: the oldest root thread it starts. Codex assigns the thread's ID, so TJ finds it by the launch's own UUID, which it puts in the developer instructions it gives Codex. The oldest thread whose rollout holds that exact message is the launch's. A user quotation or a fork can't claim the launch, and the directory and creation time only narrow the search.
+A new `tj codex` launch tracks one Codex thread: the oldest root thread it starts. [The session lifecycle design](../../designs/session-lifecycle/tabs-and-work.md#12-the-work) gives the reasons and the options it weighed for when and which thread is bound; this page describes what TJ does. Codex assigns the thread's ID, so TJ finds it by the launch's own UUID, which it puts in the developer instructions it gives Codex. The oldest thread whose rollout holds that exact message is the launch's. A user quotation or a fork can't claim the launch, and the directory and creation time only narrow the search.
 
 ## When TJ looks
 
@@ -25,7 +25,8 @@ A launch holds one session. Threads you start inside it, such as with `/new`, ar
 TJ says what the looks found only after Codex has stopped, so it never lands on Codex's screen. That includes a Ctrl+C during the last look, which still says what was and wasn't recorded. If you closed the tab there is no terminal to show it, and the names are lost: `tj recover` lists the conversations. When the last look fails or runs out of time, TJ warns that:
 
 - it couldn't look for the new thread, or couldn't record a thread it found, which it names by its ID, when a look while Codex ran failed and nothing recorded the thread later;
-- it couldn't record the new thread, with the look's own error when it failed, even if the 3 seconds ended while the app server shut down, or the look was cancelled while its bind was refused;
+- it couldn't record a thread, naming it, with the bind's own error, even if the 3 seconds ended while the app server shut down, or the look was cancelled while its bind was refused. A thread whose bind was refused twice, by the running look and the last look, has one line;
+- it couldn't record the new thread, with the look's own error, when the last look failed before it found one;
 - it couldn't confirm whether thread X was recorded, naming it, because its bind was cancelled at the deadline or the listener timed out on it, which is one line and not also a failure to record;
 - it couldn't check for other threads, when a look while Codex ran had already recorded the thread.
 

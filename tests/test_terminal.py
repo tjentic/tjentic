@@ -9,7 +9,8 @@ HOLD = "from tjentic.terminal import wait_for_key; wait_for_key(); print('closed
 
 
 @posix
-def test_a_tab_keeps_its_error_on_screen_until_a_key_is_pressed() -> None:
+@pytest.mark.parametrize("key", [b"x", b"\x1b", b"\x03"], ids=["key", "esc", "ctrl-c"])
+def test_a_tab_keeps_its_error_on_screen_until_a_key_is_pressed(key: bytes) -> None:
     import pty
 
     # The tab's program has a pseudo-terminal for its terminal, as Kitty gives it.
@@ -26,7 +27,7 @@ def test_a_tab_keeps_its_error_on_screen_until_a_key_is_pressed() -> None:
             assert program.stdout is not None
             assert "Press any key" in program.stderr.readline()
             assert program.poll() is None
-            os.write(terminal, b"x")
+            os.write(terminal, key)
             assert program.wait(timeout=10) == 0
             assert program.stdout.read().strip() == "closed"
     finally:

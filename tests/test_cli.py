@@ -14,6 +14,7 @@ from fake_install import Rig, posix
 
 from tjentic import standards
 from tjentic.cli import main
+from tjentic.errors import TjenticError
 from tjentic.hosts.codex.plugins import launch_options
 from tjentic.listener import launcher_path
 from tjentic.workflows import runner
@@ -565,19 +566,21 @@ def _fails_with(outcome: int | Exception) -> Callable[..., int]:
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
 @pytest.mark.parametrize(
-    ("outcome", "status", "waits"),
+    ("outcome", "status", "waits", "shown"),
     [
-        (0, 0, 0),
-        (3, 3, 1),
-        (RuntimeError("the client is gone"), 1, 1),
-        (KeyError(), 1, 1),
+        (0, 0, 0, ""),
+        (3, 3, 1, ""),
+        (TjenticError("the client is gone"), 1, 1, "tj: the client is gone"),
+        (RuntimeError("not expected"), 1, 1, "RuntimeError: not expected"),
+        (KeyError("x"), 1, 1, "KeyError: 'x'"),
     ],
-    ids=["quits", "exits-with-an-error", "unexpected-error", "error-with-no-message"],
+    ids=["quits", "exits-with-an-error", "tj-error", "unexpected", "key-error"],
 )
 def test_a_tj_tab_waits_for_a_key_when_its_client_fails_however_it_fails(
     outcome: int | Exception,
     status: int,
     waits: int,
+    shown: str,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -588,8 +591,8 @@ def test_a_tj_tab_waits_for_a_key_when_its_client_fails_however_it_fails(
     monkeypatch.chdir(tmp_path)
     assert main(["recover", "--resume", FIRST, "--pause-on-error"]) == status
     assert wait.call_count == waits
-    if isinstance(outcome, Exception):
-        assert capsys.readouterr().err.startswith("tj: ")
+    # An unexpected failure keeps its traceback, so it can be told what it was.
+    assert shown in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(

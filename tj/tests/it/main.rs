@@ -29,6 +29,8 @@ mod sessions;
 #[cfg(test)]
 mod waits;
 #[cfg(test)]
+mod worktrees;
+#[cfg(test)]
 mod write_outcomes;
 
 use diesel::{Connection, sqlite::SqliteConnection};

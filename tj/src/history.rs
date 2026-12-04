@@ -6,12 +6,15 @@ use std::{
 use chrono::{DateTime, Utc};
 use thiserror::Error;
 
-use crate::domain::{
-    owner::Host,
-    session::{
-        Handle,
-        ports::{ConversationError, Conversations},
+use crate::{
+    domain::{
+        owner::Host,
+        session::{
+            Handle,
+            ports::{ConversationError, Conversations},
+        },
     },
+    processes::Table,
 };
 
 /// Claude Code transcripts and its live-session records.
@@ -67,6 +70,21 @@ impl Conversations for Hosts {
                 .has_rollout(id)
                 .map_err(|e| ConversationError(Box::new(e))),
         }
+    }
+
+    fn is_open_outside_tj(&mut self, session: Handle) -> Result<bool, ConversationError> {
+        let id = session.native_id();
+        let pid = match session.host() {
+            Host::Claude => self
+                .claude
+                .running(id, &Table)
+                .map_err(|e| ConversationError(Box::new(e)))?,
+            // TJ's own launchers, this process and their ancestors are not outside TJ.
+            Host::Codex => Table
+                .codex_holding(id, std::process::id())
+                .map_err(|e| ConversationError(Box::new(e)))?,
+        };
+        Ok(pid.is_some())
     }
 }
 

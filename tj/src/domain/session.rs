@@ -570,20 +570,12 @@ impl Launch {
         self.client_started_at
     }
 
-    /// Whether the launch's client counts as started: the launcher marked it so, or the launch is
-    /// from before TJ recorded that, being unended then or ended under a name TJ did not record.
-    /// A launch whose client exited within moments of starting was never marked, and does not
-    /// count.
+    /// Whether the launch's client counts as started: the launcher marked it so, or the launch
+    /// ended with any ending but `not-started`. Launches from before the mark was recorded
+    /// have ended with one of those, and have no mark.
     pub fn did_start(&self) -> bool {
         self.client_started_at.is_some()
-            || self.cutover
-            || matches!(
-                self.state,
-                LaunchState::Ended {
-                    ending: Ending::Unrecorded(_),
-                    ..
-                }
-            )
+            || matches!(&self.state, LaunchState::Ended { .. }) && !self.never_started()
     }
 
     /// Whether the launch ended before its client started, as `tj recover --resume` ends one

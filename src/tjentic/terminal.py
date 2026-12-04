@@ -64,4 +64,8 @@ def wait_for_key() -> None:
     if not sys.stdin.isatty():
         return
     print("Press any key to close this tab.", file=sys.stderr, flush=True)
-    readchar.readkey()
+    try:
+        # One character, so Esc returns at once; Ctrl-C is a key like any other here.
+        readchar.readchar()
+    except KeyboardInterrupt:
+        return

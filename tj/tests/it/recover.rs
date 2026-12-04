@@ -37,6 +37,9 @@ struct Rig {
     repo: PathBuf,
     kitten: PathBuf,
     sessions: u32,
+    /// Whether a session's launches are marked started, as the launcher does. A launch from
+    /// before the mark was recorded has none.
+    marks_started: bool,
     /// Seconds `tj recover` waits for a reopened tab's client to start.
     timeout: u32,
 }
@@ -90,6 +93,7 @@ impl Rig {
             repo,
             kitten,
             sessions: 0,
+            marks_started: true,
             timeout: 10,
         }
     }
@@ -198,8 +202,10 @@ impl Rig {
         open.extend(profiles.iter().map(String::as_str));
         self.bench.ok(&open);
         // The launcher marks the client started once it has run on for a few seconds.
-        self.bench
-            .ok(&["sessions", "started", "--launch-id", &launch_id]);
+        if self.marks_started {
+            self.bench
+                .ok(&["sessions", "started", "--launch-id", &launch_id]);
+        }
         match launch {
             Launch::Ended(reason) => {
                 self.bench.ok(&[
@@ -993,7 +999,7 @@ fn a_session_with_nothing_to_open_needs_no_kitty() {
 }
 
 #[test]
-fn the_recorded_branch_is_the_last_started_launchs_and_never_an_older_ones() {
+fn the_recorded_branch_is_the_last_launchs_and_never_an_older_ones() {
     // Launched on `topic`, then on a detached `HEAD`: no branch is recorded, and the folder
     // opens as it is.
     let mut rig = Rig::new();
@@ -1004,16 +1010,79 @@ fn the_recorded_branch_is_the_last_started_launchs_and_never_an_older_ones() {
     let printed = succeeded(&rig.recover());
     assert_eq!(rig.opened(), set(&[&detached]), "{printed}");
     assert!(printed.contains("no branch was recorded"), "{printed}");
-    // A launch whose client never started does not decide either: the one before it does.
+}
+
+#[test]
+fn a_launch_from_before_the_mark_was_recorded_still_records_its_branch() {
+    // Its client has no mark, but the launch ended as any started one does.
     let mut rig = Rig::new();
+    rig.marks_started = false;
     let folder = rig.worktree("topic");
     let session = rig.session(&folder, Launch::Ended("hangup"), None);
-    git(&folder, &["switch", "--quiet", "-c", "other"]);
-    rig.relaunch(&session, 1, false, "crashed");
-    git(&folder, &["switch", "--quiet", "topic"]);
+    git(&folder, &["switch", "--quiet", "-c", "elsewhere"]);
+    let printed = reported(&rig.recover());
+    assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
+    assert!(printed.contains("holds elsewhere, not topic"), "{printed}");
+    // Deleted, it is made again from the branch the launch recorded.
+    git(
+        &rig.repo,
+        &["worktree", "remove", "--force", folder.to_str().unwrap()],
+    );
     let printed = succeeded(&rig.recover());
     assert_eq!(rig.opened(), set(&[&session]), "{printed}");
-    assert!(!printed.contains("no branch was recorded"), "{printed}");
+    assert!(
+        printed.contains("made again from the local branch topic"),
+        "{printed}"
+    );
+}
+
+#[test]
+fn a_session_a_process_outside_tj_has_open_is_listed_as_open_and_given_no_tab() {
+    let mut rig = Rig::new();
+    let (_, outside) = rig.in_worktree("outside", Launch::Ended("hangup"), None);
+    let (_, other) = rig.in_worktree("other", Launch::Ended("hangup"), None);
+    // Claude announces the session in a record of its own process, which started before it.
+    let process = rig.bench.process();
+    let recorded = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis()
+        + 5_000;
+    let records = rig.bench.path("claude/sessions");
+    fs::create_dir_all(&records).unwrap();
+    fs::write(
+        records.join(format!("{process}.json")),
+        serde_json::json!({"pid": process, "sessionId": outside, "startedAt": recorded})
+            .to_string(),
+    )
+    .unwrap();
+    let printed = succeeded(&rig.recover());
+    assert_eq!(rig.opened(), set(&[&other]), "{printed}");
+    assert!(
+        printed.contains(&format!("Already open   claude:{outside}")),
+        "{printed}"
+    );
+}
+
+#[test]
+fn another_repositorys_session_with_nothing_to_resume_is_not_counted_as_reopening_there() {
+    let mut rig = Rig::new();
+    let a = rig.worktree("a");
+    rig.session(&a, Launch::Ended("hangup"), None);
+    let counted = init(&rig.bench.path("counted"));
+    rig.session(&counted, Launch::Ended("hangup"), None);
+    let other = init(&rig.bench.path("other"));
+    let early = rig.session(&other, Launch::Ended("hangup"), None);
+    rig.forget(&early);
+    let printed = succeeded(&rig.recover());
+    assert!(
+        printed.contains(&format!(
+            "1 session in {} would also reopen",
+            counted.display()
+        )),
+        "{printed}"
+    );
+    assert!(!printed.contains(&other.display().to_string()), "{printed}");
 }
 
 #[test]

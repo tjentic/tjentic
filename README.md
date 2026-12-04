@@ -19,6 +19,7 @@ flowchart TB
     Client[Claude Code or Codex,<br>unmodified]:::outside
     Market[Plugin marketplace]:::outside
     Forge[GitHub and Azure Boards]:::outside
+    Kitty[Kitty window]:::outside
 
     You -->|1 tj claude or tj codex| Tj
     Tj -->|2 launches it with TJ's tools| Client
@@ -28,6 +29,7 @@ flowchart TB
     Listener -->|6 creates items, follows<br>linked pull requests| Forge
     Listener -->|7 notices| Client
     Client -->|8 installs the repository's<br>plugins at their pins| Market
+    Listener -->|9 tj recover --open opens<br>a tab for each session| Kitty
 
     classDef inside fill:#1F6FEB,stroke:#0B3D91,color:#FFFFFF
     classDef outside fill:#F2CC60,stroke:#9A6700,color:#1F2328
@@ -43,6 +45,7 @@ flowchart TB
 | 6 | Through your own `gh` sign-in, and Azure Boards' REST API |
 | 7 | A notice reaches the session when a watched pull request needs attention |
 | 8 | `tj plugins update` installs the plugins the repository selects, at the marketplace's pins |
+| 9 | `tj recover --open` reopens the sessions that were open at a shutdown or a crash, each in a tab of your Kitty window |
 
 [How TJentic is built](docs/architecture/README.md) has the detail.
 

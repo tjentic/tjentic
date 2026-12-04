@@ -137,6 +137,7 @@ impl Bench {
     }
 
     /// A transcript with a record of the session and no turn in it.
+    #[cfg(unix)]
     pub(crate) fn transcript_without_turns(&self, id: &str, cwd: &Path) {
         let path = self.path(&format!("claude/projects/fixture/{id}.jsonl"));
         fs::create_dir_all(path.parent().unwrap()).unwrap();

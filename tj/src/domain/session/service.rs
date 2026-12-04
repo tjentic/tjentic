@@ -286,6 +286,16 @@ struct Chosen {
     elsewhere: Vec<Elsewhere>,
 }
 
+/// What a session whose tab stopped is to get.
+enum Verdict {
+    /// A tab.
+    Open,
+    /// Nothing: a process outside TJ has it open.
+    Running,
+    /// Nothing: it cannot be resumed.
+    Skip(Skip),
+}
+
 /// A tab opened for a session, until its launch's client starts.
 struct Waiting {
     outcome: usize,
@@ -418,21 +428,33 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
                 seen: Vec::new(),
                 stop,
             };
-            if here {
-                if let Some(why) = self.nothing_to_resume(&candidate) {
-                    skipped.push(Skipped {
-                        session: candidate.session.id(),
-                        folder: candidate.session.cwd().to_path_buf(),
-                        why,
-                    });
-                    continue;
+            let session_here = (
+                candidate.session.id(),
+                candidate.session.cwd().to_path_buf(),
+            );
+            match (here, self.judge(&candidate)) {
+                (true, Verdict::Open) => {
+                    candidate.seen = self
+                        .records
+                        .branches(candidate.session.id(), candidate.root())?;
+                    candidates.push(candidate);
                 }
-                candidate.seen = self
-                    .records
-                    .branches(candidate.session.id(), candidate.root())?;
-                candidates.push(candidate);
-            } else if let Some(repository) = self.worktrees.repository_of(candidate.root()) {
-                *elsewhere.entry(repository).or_default() += 1;
+                (true, Verdict::Running) => running.push(Running {
+                    session: session_here.0,
+                    folder: session_here.1,
+                }),
+                (true, Verdict::Skip(why)) => skipped.push(Skipped {
+                    session: session_here.0,
+                    folder: session_here.1,
+                    why,
+                }),
+                // Another repository's sessions are counted only as it would reopen them.
+                (false, Verdict::Open) => {
+                    if let Some(repository) = self.worktrees.repository_of(candidate.root()) {
+                        *elsewhere.entry(repository).or_default() += 1;
+                    }
+                }
+                (false, _) => {}
             }
         }
         let elsewhere = elsewhere
@@ -450,21 +472,28 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
         })
     }
 
-    /// Why the session cannot be resumed, when it cannot: its last attempt to resume it ended
-    /// before its client started, which a tab would only repeat, or its host holds no
-    /// conversation to resume.
-    fn nothing_to_resume(&mut self, candidate: &Candidate) -> Option<Skip> {
+    /// What a session whose tab stopped is to get: a tab, or a note. A process outside TJ that
+    /// has it open means it is open, as `sessions open` would say. Otherwise it cannot be
+    /// resumed when its last attempt to resume it ended before its client started, which a tab
+    /// would only repeat, or when its host holds no conversation to resume.
+    fn judge(&mut self, candidate: &Candidate) -> Verdict {
+        let session = candidate.session.id();
+        match self.hosts.is_open_outside_tj(session) {
+            Ok(false) => {}
+            Ok(true) => return Verdict::Running,
+            Err(error) => return Verdict::Skip(Skip::Unreadable(error)),
+        }
         if candidate
             .launches
             .first()
             .is_some_and(Launch::never_started)
         {
-            return Some(Skip::AttemptFailed);
+            return Verdict::Skip(Skip::AttemptFailed);
         }
-        match self.hosts.is_resumable(candidate.session.id()) {
-            Ok(true) => None,
-            Ok(false) => Some(Skip::NoConversation),
-            Err(error) => Some(Skip::Unreadable(error)),
+        match self.hosts.is_resumable(session) {
+            Ok(true) => Verdict::Open,
+            Ok(false) => Verdict::Skip(Skip::NoConversation),
+            Err(error) => Verdict::Skip(Skip::Unreadable(error)),
         }
     }
 
@@ -479,7 +508,7 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
             .inspect(root)
             .map_err(NotOpened::Unreadable)?
         {
-            Folder::Missing => changes.recreated = Some(self.recreate(root, &branches)?),
+            Folder::Missing => self.recreate(root, &branches, changes)?,
             Folder::Other if candidate.is_placed() => return Err(NotOpened::NotAWorktree),
             Folder::Other => {}
             Folder::Worktree(checkout) => {
@@ -562,14 +591,28 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
         Ok(())
     }
 
-    /// Make the worktree at `root` again from the first of `branches` that exists.
-    fn recreate(&self, root: &Path, branches: &[String]) -> Result<Recreation, NotOpened> {
+    /// Make the worktree at `root` again from the first of `branches` that exists, and note in
+    /// `changes` that it was made, though git failed after making it.
+    fn recreate(
+        &self,
+        root: &Path,
+        branches: &[String],
+        changes: &mut Changes,
+    ) -> Result<(), NotOpened> {
         let mut last = None;
         for branch in branches {
             match self.worktrees.recreate(root, branch) {
-                Ok(recreation) => return Ok(recreation),
+                Ok(recreation) => {
+                    changes.recreated = Some(recreation);
+                    return Ok(());
+                }
                 Err(error @ RecreateError::NoBranch(_)) => last = Some(error),
-                Err(error) => return Err(NotOpened::Recreate(error)),
+                Err(error) => {
+                    if let RecreateError::Created { recreation, .. } = &error {
+                        changes.recreated = Some(recreation.clone());
+                    }
+                    return Err(NotOpened::Recreate(error));
+                }
             }
         }
         Err(last.map_or(NotOpened::NoBranch, NotOpened::Recreate))

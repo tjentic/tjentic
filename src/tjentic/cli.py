@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import sysconfig
+import traceback
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from importlib.metadata import distribution, version
@@ -100,13 +101,16 @@ def recover(
 def _held(run: Callable[[], int]) -> int:
     """Run what a tab TJ opened runs, and keep its last words on screen if it fails.
 
-    The tab has no shell behind it, so it closes with its program. Anything that goes
-    wrong is shown and waited on, not only the errors TJ expects.
+    The tab has no shell behind it, so it closes with its program. An error TJ expects
+    is shown by `main`, which waits too; any other failure is shown here with its
+    traceback.
     """
     try:
         status = run()
-    except Exception as error:  # noqa: BLE001 - the tab closes on any failure
-        print(f"tj: {_display(str(error) or type(error).__name__)}", file=sys.stderr)
+    except (OSError, TjenticError):
+        raise
+    except Exception:  # noqa: BLE001 - the tab closes on any failure, so show it first
+        traceback.print_exc()
         status = 1
     if status != 0:
         wait_for_key()

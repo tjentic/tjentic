@@ -132,6 +132,20 @@ pub enum RecreateError {
         #[source]
         source: Cause,
     },
+    /// Git made the worktree, and then failed, as when a hook refused it: the folder is there.
+    #[error("git made the worktree at {} and then failed", .folder.display())]
+    Created {
+        /// The folder made.
+        folder: PathBuf,
+        /// What it was made from.
+        recreation: Recreation,
+        /// Why git failed.
+        #[source]
+        source: Cause,
+    },
+    /// The folder's own registration is locked, so Git keeps it.
+    #[error("the worktree registered at {} is locked", .0.display())]
+    Locked(PathBuf),
     /// The folder is not one the repository's worktrees are made in.
     #[error(
         "{} is neither registered as a worktree of this repository nor directly under its .worktrees folder",
@@ -159,11 +173,15 @@ pub enum RecreateError {
 #[error("cannot read the host's saved conversations")]
 pub struct ConversationError(#[source] pub Cause);
 
-/// The conversations the hosts still hold, which a session can only be resumed from.
+/// The conversations the hosts hold, which a session can only be resumed from, and whether a
+/// host process has one open.
 pub trait Conversations {
     /// Whether the host still has the session's conversation, with at least one turn in it: the
     /// transcript for Claude, and the rollout of the recorded thread for Codex.
     fn is_resumable(&mut self, session: Handle) -> Result<bool, ConversationError>;
+
+    /// Whether a process outside TJ has the session open, as `sessions open` refuses.
+    fn is_open_outside_tj(&mut self, session: Handle) -> Result<bool, ConversationError>;
 }
 
 /// The repository whose sessions are reopened, as Git sees its worktrees.

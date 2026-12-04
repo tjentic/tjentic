@@ -28,13 +28,15 @@ SETTLE = "0.5"
 # A listener that answers `sessions open`, writes the ending `sessions end` records and
 # keeps the name of each command it runs, failing the ones it is told to.
 LISTENER = """#!{python}
-import json, os, sys
+import json, os, sys, time
 from pathlib import Path
 arguments = sys.argv[sys.argv.index("sessions") + 1 :]
 with Path({calls!r}).open("a") as calls:
     calls.write(arguments[0] + "\\n")
 if arguments[0] in {refuses!r}:
     sys.exit("TJ listener refused.")
+if arguments[0] in {blocks!r}:
+    time.sleep(8)
 if arguments[0] == "open":
     print(json.dumps({{"directory": os.getcwd()}}))
 elif arguments[0] == "end":
@@ -66,6 +68,8 @@ KILLED = STARTED + "import signal; os.kill(os.getpid(), signal.SIGKILL)"
 RUNS = STARTED + "import time; time.sleep(60)"
 # Runs past the few seconds after which a client counts as started, then quits.
 LINGERS = STARTED + "import time; time.sleep(4.5)"
+# Quits soon after the 3 seconds, while the record of the start is still being made.
+QUITS_SOON = STARTED + "import time; time.sleep(3.5)"
 # As Claude Code does, exit with status 0 once the terminal hangs up.
 EXITS_ON_HANGUP = (
     STARTED + "import select; p = select.poll(); p.register(0, 0)\n"
@@ -121,6 +125,7 @@ class Start(Protocol):
         answers: dict[str, str] | None = ...,
         missing: tuple[str, ...] = ...,
         refuses: tuple[str, ...] = ...,
+        blocks: tuple[str, ...] = ...,
     ) -> Launch: ...
 
 
@@ -138,6 +143,7 @@ def launch(tmp_path: Path) -> Iterator[Start]:
         answers: dict[str, str] | None = None,
         missing: tuple[str, ...] = (),
         refuses: tuple[str, ...] = (),
+        blocks: tuple[str, ...] = (),
     ) -> Launch:
         marker, ending = tmp_path / "started", tmp_path / "ending"
         calls = tmp_path / "calls"
@@ -150,6 +156,7 @@ def launch(tmp_path: Path) -> Iterator[Start]:
                 ending=str(ending),
                 calls=str(calls),
                 refuses=refuses,
+                blocks=blocks,
             ),
             encoding="utf-8",
         )
@@ -220,6 +227,17 @@ def test_a_client_that_exits_at_once_is_never_marked_started(
     running = launch(client)
     running.recorded()
     assert running.commands() == ["open", "end"]
+
+
+def test_a_hangup_while_the_start_is_being_recorded_does_not_change_a_clean_quit(
+    launch: Start,
+) -> None:
+    # The client quit, and the store is slow to take the record of its start. The tab
+    # then closes: what was seen as the client quit is what ends the launch.
+    running = launch(QUITS_SOON, linger=10, blocks=("started",))
+    time.sleep(4)
+    running.hang_up()
+    assert running.recorded() == "quit"
 
 
 def test_a_failure_to_record_the_start_leaves_the_client_running(

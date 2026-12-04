@@ -29,6 +29,8 @@ _SETTLE = 3.0
 # How long a client must run without exiting before its launch counts as started. A
 # client that fails at once, as one refusing a session does, never picked a session up.
 _CONFIRM = 3.0
+# How long to wait for that record to finish once the client is gone.
+_JOIN = 1.0
 # How long each question to logind and systemd may take.
 _QUERY_TIMEOUT = 1.0
 # The one terminal program whose process TJ knows owns its tabs, by its process name.
@@ -263,19 +265,23 @@ class Lease:
                 yield process
             finally:
                 leaving.set()
-                confirming.join()
+                if process.poll() is not None:
+                    # What was seen as the client exited is what ends the launch,
+                    # whatever arrives while the confirming thread, which may be
+                    # waiting on a slow store, is waited for.
+                    self.exit = _Exit(
+                        process.returncode,
+                        _Signals(list(self.signals.received), leaving=False),
+                        self.tty is not None and self.tty.hung_up(),
+                    )
+                # A call that blocks is left to finish: the thread is a daemon.
+                confirming.join(timeout=_JOIN)
                 if process.poll() is None:
                     process.terminate()
                     try:
                         process.wait(timeout=2)
                     except subprocess.TimeoutExpired:
                         process.kill()
-                else:
-                    self.exit = _Exit(
-                        process.returncode,
-                        _Signals(list(self.signals.received), leaving=False),
-                        self.tty is not None and self.tty.hung_up(),
-                    )
 
     def _confirm(
         self, process: subprocess.Popen[bytes], leaving: threading.Event

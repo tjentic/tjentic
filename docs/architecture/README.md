@@ -110,7 +110,7 @@ The crate is `tj-listener`, built into the Python wheel by `setuptools-rust` and
 | `domain::review` | A review of a pull request's exact head: its findings and status, the reviewer's brief, the ports for GitHub, the passes, the checkout and the backlog where findings outside the change are filed, and the use case from `pending` to the result |
 | `sqlite` | The database: its schema baseline, waits, receipts, sessions, item requests, reports and messages |
 | `github`, `azure` | GitHub Issues and closing pull requests through `gh`, a reviewed pull request's reading, comment and status in `github::pull`, with the filing of its findings outside the change in `github::pull::filing`, and Azure Boards through its REST API, with the servers the user approved |
-| `history` | Claude's and Codex's saved conversations |
+| `history` | Claude's and Codex's saved conversations, and which of them a session can still be resumed from or has open outside TJ (`history::Hosts`) |
 | `project`, `project::selection`, `project::review` | `.tjentic/tracker.toml`, the `review` settings of `.tjentic/config.toml` at a commit, and the plugins selected by both clients' settings and the personal layer |
 | `marketplace` | The marketplace's manifest, read from a copy of its repository |
 | `revisions` | A plugin revision's tree on disk, and the conventions and task skills read from it |
@@ -134,7 +134,7 @@ The domain modules do no I/O. The adapters around them do, and the binary wires 
 | `workflows` | `tj handoff` and `tj workflow`: lanes, checks, deliveries and the recipient's launch |
 | `review` | `tj review`: checks the plugins and runs `tj-listener review` with them |
 | `tracker`, `listener` | Creating items through `tj-listener items`, and finding the installed `tj-listener` |
-| `folders`, `locking`, `terminal`, `errors` | TJ's state and settings folders, file locks, Kitty tabs for handoffs, and errors |
+| `folders`, `locking`, `terminal`, `errors` | TJ's state and settings folders, file locks, Kitty tabs for handoffs, the wait for a key that keeps a failed tab on screen, and errors |
 
 ---
 

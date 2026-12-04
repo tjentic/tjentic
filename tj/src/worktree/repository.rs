@@ -32,6 +32,15 @@ pub enum DiscoverError {
     Common(#[source] GitError),
 }
 
+/// A worktree as Git registers it, though its folder may be missing.
+#[derive(Debug)]
+struct Registered {
+    folder: PathBuf,
+    /// The branch it holds. A worktree in the middle of a rebase or bisect holds none here.
+    branch: Option<String>,
+    locked: bool,
+}
+
 /// A repository, by one of its checkouts and every worktree Git registers for it.
 #[derive(Debug)]
 pub struct Repository {
@@ -61,8 +70,8 @@ impl Repository {
         Worktree::discover(folder).ok()?.common_dir().ok()
     }
 
-    /// The registered worktrees, each with its folder and branch.
-    fn registered(&self) -> Result<Vec<(PathBuf, Option<String>)>, GitError> {
+    /// The registered worktrees, as Git lists them.
+    fn registered(&self) -> Result<Vec<Registered>, GitError> {
         let listing = self
             .checkout
             .git(&["worktree", "list", "--porcelain"])?
@@ -72,15 +81,22 @@ impl Repository {
         for entry in listing.split("\n\n") {
             let mut folder = None;
             let mut branch = None;
+            let mut locked = false;
             for line in entry.lines() {
                 if let Some(path) = line.strip_prefix("worktree ") {
                     folder = Some(PathBuf::from(path));
                 } else if let Some(name) = line.strip_prefix("branch refs/heads/") {
                     branch = Some(name.to_owned());
+                } else if line == "locked" || line.starts_with("locked ") {
+                    locked = true;
                 }
             }
             if let Some(folder) = folder {
-                found.push((folder, branch));
+                found.push(Registered {
+                    folder,
+                    branch,
+                    locked,
+                });
             }
         }
         Ok(found)
@@ -110,9 +126,14 @@ impl Repository {
             return false;
         };
         self.registered().is_ok_and(|registered| {
-            registered
-                .iter()
-                .any(|(path, _)| path.canonicalize().as_ref().unwrap_or(path) == &checkout)
+            registered.iter().any(|entry| {
+                entry
+                    .folder
+                    .canonicalize()
+                    .as_ref()
+                    .unwrap_or(&entry.folder)
+                    == &checkout
+            })
         })
     }
 
@@ -161,6 +182,41 @@ impl Repository {
         path.resolve().unwrap_or_else(|| path.to_path_buf())
     }
 
+    /// Run `git worktree add` with `arguments`, never forced, so Git's own refusals stand: a
+    /// branch another worktree holds, even in the middle of a rebase or bisect. Git keeps the
+    /// registration of a folder deleted by hand, so it is pruned first when there is one; that
+    /// also forgets every other worktree whose folder is gone and that is not locked.
+    fn add(
+        &self,
+        folder: &Path,
+        arguments: &[String],
+        recreation: Recreation,
+        registered: bool,
+    ) -> Result<Recreation, RecreateError> {
+        let git = |error| Self::failed(folder, error);
+        if registered {
+            self.checkout
+                .git_changing(&["worktree", "prune"])
+                .and_then(Answer::printed)
+                .map_err(git)?;
+        }
+        let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+        match self
+            .checkout
+            .git_changing(&arguments)
+            .and_then(Answer::printed)
+        {
+            Ok(_) => Ok(recreation),
+            // A hook can refuse after Git made the folder, which is then there to be told of.
+            Err(error) if folder.exists() => Err(RecreateError::Created {
+                folder: folder.to_path_buf(),
+                recreation,
+                source: Box::new(error),
+            }),
+            Err(error) => Err(git(error)),
+        }
+    }
+
     fn failed(folder: &Path, source: GitError) -> RecreateError {
         RecreateError::Git {
             folder: folder.to_path_buf(),
@@ -170,13 +226,13 @@ impl Repository {
 
     /// Whether `folder` is directly under the `.worktrees` folder of the repository's primary
     /// checkout or of the checkout this was discovered from, where TJ places worktrees.
-    fn is_placed(&self, registered: &[(PathBuf, Option<String>)], folder: &Path) -> bool {
+    fn is_placed(&self, registered: &[Registered], folder: &Path) -> bool {
         let Some(parent) = folder.parent() else {
             return false;
         };
         registered
             .first()
-            .map(|(primary, _)| primary.as_path())
+            .map(|primary| primary.folder.as_path())
             .into_iter()
             .chain([self.checkout.root()])
             .any(|checkout| Self::resolved(&checkout.join(".worktrees")) == parent)
@@ -224,19 +280,24 @@ impl Worktrees for Repository {
         let git = |error| Self::failed(folder, error);
         let registered = self.registered().map_err(git)?;
         let here = Self::resolved(folder);
-        let registered_here = registered.iter().any(|(at, _)| Self::resolved(at) == here);
-        if !registered_here && !self.is_placed(&registered, &here) {
+        let own = registered
+            .iter()
+            .find(|entry| Self::resolved(&entry.folder) == here);
+        if own.is_none() && !self.is_placed(&registered, &here) {
             return Err(RecreateError::NotItsOwn(folder.to_path_buf()));
+        }
+        if own.is_some_and(|entry| entry.locked) {
+            return Err(RecreateError::Locked(folder.to_path_buf()));
         }
         // Whatever Git registers as holding the branch holds it, though its folder is missing or
         // locked: it may return, and a second checkout of the branch would leave the two stale.
-        let held = registered
-            .iter()
-            .find(|(at, held)| held.as_deref() == Some(branch) && Self::resolved(at) != here);
-        if let Some((at, _)) = held {
+        let held = registered.iter().find(|entry| {
+            entry.branch.as_deref() == Some(branch) && Self::resolved(&entry.folder) != here
+        });
+        if let Some(entry) = held {
             return Err(RecreateError::CheckedOut {
                 branch: branch.to_owned(),
-                at: at.clone(),
+                at: entry.folder.clone(),
             });
         }
         // Git would read a name that starts with a dash as an option.
@@ -251,36 +312,34 @@ impl Worktrees for Repository {
         if named.is_none() {
             return Err(RecreateError::NoBranch(branch.to_owned()));
         }
-        let folder_argument = folder.to_string_lossy();
-        // `-f` lets Git reuse this folder's own registration, which it keeps after the folder is
-        // deleted by hand. It is not given otherwise, and no other worktree holds the branch.
-        let force: &[&str] = if registered_here { &["-f"] } else { &[] };
-        if self.has_local(branch).map_err(git)? {
-            let arguments: [&[&str]; 3] = [
-                &["worktree", "add"],
-                force,
-                &["--", &folder_argument, branch],
+        let folder_argument = folder.to_string_lossy().into_owned();
+        let (recreation, arguments) = if self.has_local(branch).map_err(git)? {
+            let arguments = ["worktree", "add", "--", &folder_argument, branch];
+            (
+                Recreation::Local(branch.to_owned()),
+                arguments.map(str::to_owned).to_vec(),
+            )
+        } else {
+            let Some(remote) = self.remote_with(branch)? else {
+                return Err(RecreateError::NoBranch(branch.to_owned()));
+            };
+            let start = format!("refs/remotes/{remote}/{branch}");
+            let arguments = [
+                "worktree",
+                "add",
+                "--track",
+                "-b",
+                branch,
+                "--",
+                &folder_argument,
+                &start,
             ];
-            self.checkout
-                .git_changing(&arguments.concat())
-                .and_then(Answer::printed)
-                .map_err(git)?;
-            return Ok(Recreation::Local(branch.to_owned()));
-        }
-        let Some(remote) = self.remote_with(branch)? else {
-            return Err(RecreateError::NoBranch(branch.to_owned()));
+            (
+                Recreation::Remote(format!("{remote}/{branch}")),
+                arguments.map(str::to_owned).to_vec(),
+            )
         };
-        let start = format!("refs/remotes/{remote}/{branch}");
-        let arguments: [&[&str]; 3] = [
-            &["worktree", "add"],
-            force,
-            &["--track", "-b", branch, "--", &folder_argument, &start],
-        ];
-        self.checkout
-            .git_changing(&arguments.concat())
-            .and_then(Answer::printed)
-            .map_err(git)?;
-        Ok(Recreation::Remote(format!("{remote}/{branch}")))
+        self.add(folder, &arguments, recreation, own.is_some())
     }
 
     fn repository_of(&self, folder: &Path) -> Option<PathBuf> {
@@ -295,311 +354,5 @@ impl Worktrees for Repository {
             Some(name) if name == ".git" => common.parent()?.to_path_buf(),
             _ => common,
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::process::Command;
-
-    use super::*;
-
-    fn git(directory: &Path, args: &[&str]) {
-        let output = Command::new("git")
-            .arg("-C")
-            .arg(directory)
-            .args([
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.invalid",
-                "-c",
-                "commit.gpgsign=false",
-                "-c",
-                "init.defaultBranch=main",
-            ])
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{args:?}: {output:?}");
-    }
-
-    /// `path`, resolved, without the `\\?\` prefix Windows adds, which Git can't use.
-    fn plain(path: &Path) -> PathBuf {
-        let resolved = path.canonicalize().unwrap();
-        match resolved
-            .to_str()
-            .and_then(|text| text.strip_prefix(r"\\?\"))
-        {
-            Some(text) => PathBuf::from(text),
-            None => resolved,
-        }
-    }
-
-    /// The branch the worktree at `folder` holds.
-    fn branch_of(repository: &Repository, folder: &Path) -> Option<String> {
-        match repository.inspect(folder).unwrap() {
-            Folder::Worktree(checkout) => checkout.branch,
-            other => panic!("{other:?}"),
-        }
-    }
-
-    /// A worktree on a new branch `name`, at `folder`.
-    fn add(primary: &Path, folder: &Path, name: &str) {
-        git(
-            primary,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                "-b",
-                name,
-                folder.to_str().unwrap(),
-            ],
-        );
-    }
-
-    /// A repository with one commit, and the folder it sits in.
-    fn repository(root: &Path) -> PathBuf {
-        let primary = root.join("primary");
-        std::fs::create_dir(&primary).unwrap();
-        git(&primary, &["init", "-q"]);
-        git(
-            &primary,
-            &["commit", "-q", "--allow-empty", "-m", "Initial"],
-        );
-        plain(&primary)
-    }
-
-    #[test]
-    fn a_missing_worktree_is_recreated_from_its_local_branch_and_the_branch_stays_put() {
-        let tmp = tempfile::tempdir().unwrap();
-        let primary = repository(tmp.path());
-        let folder = primary.join(".worktrees/topic");
-        git(
-            &primary,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                "-b",
-                "topic",
-                folder.to_str().unwrap(),
-            ],
-        );
-        git(&folder, &["commit", "-q", "--allow-empty", "-m", "Work"]);
-        let tip = Command::new("git")
-            .arg("-C")
-            .arg(&primary)
-            .args(["rev-parse", "topic"])
-            .output()
-            .unwrap()
-            .stdout;
-        std::fs::remove_dir_all(&folder).unwrap();
-        let repository = Repository::discover(&primary).unwrap();
-        assert_eq!(repository.inspect(&folder).unwrap(), Folder::Missing);
-        assert_eq!(
-            repository.recreate(&folder, "topic").unwrap(),
-            Recreation::Local("topic".to_owned())
-        );
-        assert_eq!(branch_of(&repository, &folder), Some("topic".to_owned()));
-        let after = Command::new("git")
-            .arg("-C")
-            .arg(&primary)
-            .args(["rev-parse", "topic"])
-            .output()
-            .unwrap()
-            .stdout;
-        assert_eq!(tip, after);
-    }
-
-    #[test]
-    fn a_branch_held_by_a_worktree_that_exists_is_not_checked_out_twice() {
-        let tmp = tempfile::tempdir().unwrap();
-        let primary = repository(tmp.path());
-        let held = primary.join(".worktrees/held");
-        git(
-            &primary,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                "-b",
-                "topic",
-                held.to_str().unwrap(),
-            ],
-        );
-        let repository = Repository::discover(&primary).unwrap();
-        let error = repository
-            .recreate(&primary.join(".worktrees/other"), "topic")
-            .unwrap_err();
-        assert!(matches!(error, RecreateError::CheckedOut { .. }), "{error}");
-    }
-
-    #[test]
-    fn a_branch_held_by_a_registered_worktree_is_never_checked_out_again_whatever_its_state() {
-        for lock in [false, true] {
-            let tmp = tempfile::tempdir().unwrap();
-            let primary = repository(tmp.path());
-            let held = primary.join(".worktrees/held");
-            add(&primary, &held, "topic");
-            if lock {
-                git(&primary, &["worktree", "lock", held.to_str().unwrap()]);
-            }
-            // Its folder is gone, as when its drive is unmounted, and Git still registers it.
-            std::fs::remove_dir_all(&held).unwrap();
-            let repository = Repository::discover(&primary).unwrap();
-            let other = primary.join(".worktrees/other");
-            let error = repository.recreate(&other, "topic").unwrap_err();
-            assert!(
-                matches!(&error, RecreateError::CheckedOut { at, .. } if Repository::resolved(at) == Repository::resolved(&held)),
-                "locked: {lock}: {error}"
-            );
-            assert!(!other.exists(), "locked: {lock}");
-            // Its own registration may be reused, the one case that needs `-f`.
-            assert_eq!(repository.recreate(&held, "topic").is_err(), lock);
-        }
-    }
-
-    #[test]
-    fn only_a_registered_worktree_or_a_folder_under_worktrees_is_recreated() {
-        let tmp = tempfile::tempdir().unwrap();
-        let primary = repository(tmp.path());
-        git(&primary, &["branch", "feature"]);
-        let repository = Repository::discover(&primary).unwrap();
-        // A deleted nested repository or submodule is not a worktree of this one.
-        for elsewhere in [
-            primary.join("vendor/lib"),
-            primary.join(".worktrees/nested/deeper"),
-            primary.parent().unwrap().join("primary.worktrees/old"),
-            primary.parent().unwrap().join("unrelated"),
-        ] {
-            let error = repository.recreate(&elsewhere, "feature").unwrap_err();
-            assert!(matches!(error, RecreateError::NotItsOwn(_)), "{error}");
-            assert!(!elsewhere.exists(), "{}", elsewhere.display());
-        }
-        // A folder Git registers a worktree at is its own, wherever it is, though it is gone.
-        let registered = tmp.path().join("registered-elsewhere");
-        add(&primary, &registered, "topic");
-        std::fs::remove_dir_all(&registered).unwrap();
-        assert_eq!(
-            repository.recreate(&registered, "topic").unwrap(),
-            Recreation::Local("topic".to_owned())
-        );
-        let placed = primary.join(".worktrees/new");
-        assert_eq!(
-            repository.recreate(&placed, "feature").unwrap(),
-            Recreation::Local("feature".to_owned())
-        );
-    }
-
-    #[test]
-    fn a_worktree_made_again_at_the_same_path_is_another_identity() {
-        let tmp = tempfile::tempdir().unwrap();
-        let primary = repository(tmp.path());
-        let folder = primary.join(".worktrees/topic");
-        add(&primary, &folder, "topic");
-        let repository = Repository::discover(&primary).unwrap();
-        let identity = |repository: &Repository| match repository.inspect(&folder).unwrap() {
-            Folder::Worktree(checkout) => checkout.identity,
-            other => panic!("{other:?}"),
-        };
-        let first = identity(&repository);
-        assert_eq!(first, identity(&repository));
-        std::fs::remove_dir_all(&folder).unwrap();
-        git(&primary, &["worktree", "prune"]);
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        add(&primary, &folder, "other");
-        let second = identity(&repository);
-        assert!(!first.is_same_as(&second), "{first:?} {second:?}");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_worktree_is_made_in_a_partial_clone_by_fetching_the_files_it_lacks() {
-        let tmp = tempfile::tempdir().unwrap();
-        let upstream = repository(tmp.path());
-        git(&upstream, &["config", "uploadpack.allowFilter", "true"]);
-        git(
-            &upstream,
-            &["config", "uploadpack.allowAnySHA1InWant", "true"],
-        );
-        git(&upstream, &["switch", "-q", "-c", "fix/7"]);
-        std::fs::write(upstream.join("only-here"), "contents the clone lacks").unwrap();
-        git(&upstream, &["add", "only-here"]);
-        git(&upstream, &["commit", "-q", "-m", "Add a file"]);
-        git(&upstream, &["switch", "-q", "main"]);
-        let clone = tmp.path().join("clone");
-        git(
-            tmp.path(),
-            &[
-                "clone",
-                "-q",
-                "--filter=blob:none",
-                &format!("file://{}", upstream.display()),
-                clone.to_str().unwrap(),
-            ],
-        );
-        let clone = plain(&clone);
-        let repository = Repository::discover(&clone).unwrap();
-        let folder = clone.join(".worktrees/fix-7");
-        assert_eq!(
-            repository.recreate(&folder, "fix/7").unwrap(),
-            Recreation::Remote("origin/fix/7".to_owned())
-        );
-        assert_eq!(
-            std::fs::read_to_string(folder.join("only-here")).unwrap(),
-            "contents the clone lacks"
-        );
-    }
-
-    #[test]
-    fn a_branch_that_exists_nowhere_is_not_invented() {
-        let tmp = tempfile::tempdir().unwrap();
-        let primary = repository(tmp.path());
-        let repository = Repository::discover(&primary).unwrap();
-        let folder = primary.join(".worktrees/gone");
-        let error = repository.recreate(&folder, "nowhere").unwrap_err();
-        assert!(matches!(error, RecreateError::NoBranch(_)), "{error}");
-        assert!(!folder.exists());
-        assert!(matches!(
-            repository.recreate(&folder, "--detach").unwrap_err(),
-            RecreateError::NoBranch(_)
-        ));
-    }
-
-    #[test]
-    fn a_remote_branch_becomes_a_tracking_local_one_and_other_folders_are_told_apart() {
-        let tmp = tempfile::tempdir().unwrap();
-        let upstream = repository(tmp.path());
-        git(&upstream, &["branch", "fix/42"]);
-        let clone = tmp.path().join("clone");
-        git(
-            tmp.path(),
-            &[
-                "clone",
-                "-q",
-                upstream.to_str().unwrap(),
-                clone.to_str().unwrap(),
-            ],
-        );
-        let clone = plain(&clone);
-        let repository = Repository::discover(&clone).unwrap();
-        let folder = clone.join(".worktrees/fix-42");
-        assert_eq!(
-            repository.recreate(&folder, "fix/42").unwrap(),
-            Recreation::Remote("origin/fix/42".to_owned())
-        );
-        assert_eq!(branch_of(&repository, &folder), Some("fix/42".to_owned()));
-        // A plain folder, and another repository's worktree, are not this repository's.
-        let plain = clone.join(".worktrees/plain");
-        std::fs::create_dir_all(&plain).unwrap();
-        assert_eq!(repository.inspect(&plain).unwrap(), Folder::Other);
-        assert_eq!(repository.inspect(&upstream).unwrap(), Folder::Other);
-        assert_eq!(
-            repository.repository_of(&upstream.join(".worktrees/gone")),
-            Some(upstream)
-        );
-        assert_eq!(repository.repository_of(&clone.join("anything")), None);
     }
 }

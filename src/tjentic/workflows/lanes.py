@@ -79,15 +79,25 @@ def _presets(path: Path, provider: Host) -> dict[str, ModelSettings]:
     try:
         with path.open("rb") as stream:
             doc = tomllib.load(stream)
-    except FileNotFoundError:
+    except FileNotFoundError as error:
+        if path.is_symlink():
+            raise TjenticError(
+                f"The lane configuration {path} is a link to a missing file."
+            ) from error
         return defaults
     except tomllib.TOMLDecodeError as error:
         raise TjenticError(f"Invalid lane configuration in {path}: {error}") from error
+    unknown = sorted(set(doc) - {known.value for known in Host})
+    if unknown:
+        raise TjenticError(f"Unknown table {unknown[0]} in {path}.")
     host = doc.get(provider.value)
     if host is None:
         return defaults
     if not isinstance(host, dict):
         raise TjenticError(f"Invalid {provider} lanes in {path}.")
+    unknown = sorted(set(host) - set(Lane))
+    if unknown:
+        raise TjenticError(f"Unknown {provider} lane {unknown[0]} in {path}.")
     presets = dict(defaults)
     for lane in Lane:
         entry = host.get(lane)
@@ -95,6 +105,11 @@ def _presets(path: Path, provider: Host) -> dict[str, ModelSettings]:
             continue
         if not isinstance(entry, dict):
             raise TjenticError(f"Invalid {provider} lane {lane} in {path}.")
+        unknown = sorted(set(entry) - {"effort", "tier"})
+        if unknown:
+            raise TjenticError(
+                f"Unknown setting {unknown[0]} for {provider} lane {lane} in {path}."
+            )
         effort = entry.get("effort", defaults[lane].effort)
         if not isinstance(effort, str) or effort not in _EFFORTS:
             raise TjenticError(f"Invalid effort for {provider} lane {lane} in {path}.")

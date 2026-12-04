@@ -197,7 +197,6 @@ CREATE TABLE checkout_changes(
     session INTEGER REFERENCES sessions(id),
     PRIMARY KEY(checkout, path, content)
 );
--- A session's pull requests: recorded through one of TJ's tools, or corroborated by a commit.
 -- Commits a look found merged, by their repository's common Git folder: GitHub showed each in
 -- a merged pull request whose fetched head contains it. No look asks about them again.
 CREATE TABLE merged_commits(
@@ -205,6 +204,7 @@ CREATE TABLE merged_commits(
     oid TEXT NOT NULL,
     PRIMARY KEY(common_dir, oid)
 );
+-- A session's pull requests: recorded through one of TJ's tools, or corroborated by a commit.
 CREATE TABLE session_pulls(
     session INTEGER NOT NULL REFERENCES sessions(id),
     repository TEXT NOT NULL, number INTEGER NOT NULL CHECK(number > 0),

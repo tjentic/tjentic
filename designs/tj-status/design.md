@@ -30,7 +30,6 @@
 | Item | The session's linked items in the store (`session_links`), as full URLs; else `<repo>#<n>` in the tab's title, matched to the project's repository and marked as taken from the title | On 4 Dec 2026 no session had a stored link |
 | State, needs Tommy, since | Section 2 | |
 | Last moved | The later of the client's last status change and the transcript's last change | Pull requests' events aren't counted: a bot or CI run would hide a stalled session from [#309](https://github.com/tjentic/tjentic/issues/309) |
-| Would reopen | Absent until step 2k, which adds it from the same selection `tj recover` makes ([L13](https://github.com/tjentic/tjentic/blob/c8ff16ff9c09d8975aaa4b724309fb3f81fd36f4/designs/session-lifecycle/design.md#4-decisions)) | A guess before then would be wrong for open, finished and missing-worktree sessions |
 | Its pull requests | Before step 2i: the pull requests `watch_pull_request` recorded for the session's thread (`pr_waits`). The lifecycle counts these as recorded links ([tabs and work 2.1](https://github.com/tjentic/tjentic/blob/c8ff16ff9c09d8975aaa4b724309fb3f81fd36f4/designs/session-lifecycle/tabs-and-work.md#21-which-pull-requests-are-the-sessions)). From 2i: the session's own pull requests that #285 records (`session_pulls`). Any other pull request is "not tracked until 2i". | Not cross-references, and not the folder's branch. On 4 Dec 2026, #318 and #319 each cross-referenced both #322 and #328. All 9 stored launches shared one worktree, so matching by branch would have given all 9 sessions #328. |
 | Draft, ready, merged, CI | One GraphQL request per repository for all listed sessions' pull requests: state, draft, head, and the head's check runs and statuses, each read by name | `review` is never counted as CI |
 | Review | Section 3 | |
@@ -136,7 +135,7 @@ The order is: needs first, longest wait first; then by state, in the table's ord
 - `sources`: one `{name, read_at, error}` each;
 - `sessions`: each with R2's fields, and `pulls`, each with R3's.
 
-Every time is RFC 3339 UTC, and every item and pull request is a full URL. States, stages and results are lower-case words. Adding a field doesn't raise `schema`; changing or removing one does. Steps 2k, 3 and 4 add their fields this way.
+Every time is RFC 3339 UTC, and every item and pull request is a full URL. States, stages and results are lower-case words. Adding a field doesn't raise `schema`; changing or removing one does. Steps 3 and 4 add their fields this way.
 
 **Hand-over and exit.**
 
@@ -263,6 +262,7 @@ This design was checked against the code and live data on 4 Dec 2026. It wasn't 
 | 4 Dec 2026 | Proposed |
 | 4 Dec 2026 | From the dashboard tab's review: the store is opened read-only and never rebuilt, and a blocked review is no longer a need for Tommy. |
 | 4 Dec 2026 | From the first independent review: follows the lifecycle's `tj status`; launches matched to tabs by the launcher's process; stopped launchers and stale Claude files no longer live; a session's own pull requests, not cross-references; a GitHub cache; review counts per result; `pulldown-cmark`; unknown is never finished; the stream's handshake; "What could go wrong" and "Running it". |
+| 4 Dec 2026 | "Recoverable" removed at Tommy's word: a listed session is stored, so it can always be reopened, and the field said nothing. |
 | 4 Dec 2026 | From the second independent review: pull requests before 2i come only from `watch_pull_request`, not the folder's branch; every section of `tj status` reads only, so #285's look moves to the runtime (D1); decisions are found under today's headings with "no section" kept apart from zero, and a fixed section is proposed (D5); design changes are counted; each session is listed once, by its last launch, and stopped sessions leave after 7 days; endings follow the lifecycle's; "would reopen" waits for 2k; review results are unverified until review gate step 5; the protocol number isn't raised; the runtime gathers with the subscriber's environment, one gather at a time; the cache has a time budget and an OS lock. |
 
 </details>

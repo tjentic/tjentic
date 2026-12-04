@@ -61,7 +61,7 @@
 
 - `forge::Branch`, the existing `worktree::Branch` (a name and its commit) moved into the domain, because `work::Worktree` holds it: built only by the worktree adapter from what Git reports, so it has no parse.
 - The adapter passes names back to Git as full `refs/heads/<name>` refs, which can't be read as options.
-- `forge::Oid` and `forge::Pull`, kept; `Pull` gains its base branch, its description and its head repository's ID.
+- `forge::Oid` and `forge::Pull`, kept; `Pull` gains its base branch, its description, its head repository's ID and branch, and its commit list from GitHub (`PullRequest.commits`), which corroboration reads.
 - `work::HeadMove`: one `HEAD` log entry, the commit it moved to, when, that commit's committer time and the branch checked out, built only by the worktree adapter.
 - `work::Visit`: a session in a worktree from one time until another or still, built from launch records and the `worktree` tool's record.
 - `work::Pull { repository, number, link }` with `work::Link::{Recorded(Tool), Corroborated { commit }}` and `work::Tool::{PullRequest, WatchPullRequest}`.
@@ -208,7 +208,8 @@
 - Recording a launch as it opens gains the store's `sessions::OpenError::Removing`, and binding `BindError::Removing`, each for a worktree whose removal is `Removing`, or `Kept` with `Reason::Stuck`, and for no other `Kept`.
 - Each of `Removal`'s four transitions has its own error, because they fail for different reasons: `start` returns `cleanup::StartError::{Removing, Removed}`, `keep` returns `cleanup::KeepError::Removed`, `finish` returns `cleanup::FinishError::{Kept, Removed}`, and `gone` returns `cleanup::GoneError::{Removing, Removed, StillListed}`.
 - Across them, `Removing` is for a removal in that state, which only `keep` or `finish` ends, `Removed` for a removal already recorded, and `StillListed` when Git still lists the worktree or its folder is there.
-- `DeclareError` for the `finish` tool: `Left(work::Left)`, carrying what blocks it as `FinishError::Left` does, and `Store`.
+- `DeclareError` for the `finish` tool: `Left(work::Left)`, carrying what blocks it as `FinishError::Left` does, `AlreadyFinished { outcome }`, and `Store`.
+- On a finished session the tool releases a typed-turn hold in a held session's typed turn, as L15 says; otherwise it returns `AlreadyFinished` and changes nothing.
 - `OpenPullError` for the `pull_request` tool: `NotPushed`, `Body`, `Forge`, `Store`.
 - `RemoveError`: `Refused` with Git's message, `Residual`, `Git`, `Store`.
 - `ReopenError`: `NoTerminal`, `WindowGone`, `WorktreeGone`, `Launch`, `NotStarted`.

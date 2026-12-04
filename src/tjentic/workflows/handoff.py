@@ -366,6 +366,15 @@ async def open_recipient(
         with db:
             db.execute("DELETE FROM recipient_launches WHERE transfer=?", (identity,))
         raise
+    # Only now: a tab that never opened must not rename an existing session.
+    try:
+        await NATIVE[host].name_opened_tab(command, launch.session, title, environment)
+    except (OSError, TjenticError) as error:
+        # The tab is open, so the handoff goes on; a resume through TJ names it again.
+        print(
+            f'tj: the tab opened, but its session was not named "{title}": {error}',
+            file=sys.stderr,
+        )
     return title
 
 
@@ -642,7 +651,7 @@ async def handoff(
                             choice=choice,
                         )
                         print(
-                            f"Opened the recipient tab {tab!r} for {name}. "
+                            f'Opened the recipient tab "{tab}" for {name}. '
                             "Waiting for the assignment to reach it."
                         )
                         return 0

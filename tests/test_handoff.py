@@ -129,10 +129,9 @@ def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
     assert any(arg.startswith("mcp_servers.tj_watch.command=") for arg in command)
     assert command[-2:] == ["resume", str(RECEIVER)]
     host.create.assert_awaited_once()
-    # A retry names the recipient it reuses again, in case the first attempt
-    # stopped before naming it.
-    named = call(RECEIVER, "Parser review")
-    assert host.name.await_args_list == [named] * (2 if fail_first else 1)
+    # A new thread is named to save it, and again once its tab opens, which is
+    # when a retry's reused thread is named.
+    assert host.name.await_args_list == [call(RECEIVER, "Parser review")] * 2
     assert terminal.open_tab.call_args.args[1] == "Parser review"
     prompt = host.terminal_launch.await_args.args[3]
     assert prompt.endswith(f"Assignment:\n{task}")
@@ -681,9 +680,46 @@ def test_a_handoff_names_the_recipient_session_exactly_as_its_tab(
     _, tab, command, _ = terminal.open_tab.call_args.args
     assert tab == args.title
     assert command[5] == tab
-    assert repr(tab) in capsys.readouterr().out
+    assert f'"{tab}"' in capsys.readouterr().out
     if host is Host.CLAUDE:
         assert [a for a in command if a.startswith("--name")] == [f"--name={tab}"]
         assert ("--resume" in command) is requested
     else:
-        client.name.assert_awaited_once_with(RECEIVER, tab)
+        assert client.name.await_args_list == [call(RECEIVER, tab)] * (
+            1 if requested else 2
+        )
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_tab_that_never_opens_leaves_an_existing_codex_session_unnamed(
+    tmp_path: Path, codex_handoff: tuple[Path, Path, MagicMock]
+) -> None:
+    _, config, terminal = codex_handoff
+    args = _arguments("Review the parser", "Parser review")
+    args.to = RECEIVER
+    server = sys.modules["tjentic.sessions.codex"].connect
+    client = server.return_value.__aenter__.return_value
+    terminal.open_tab.side_effect = TjenticError("Kitty launch failed.")
+
+    with pytest.raises(TjenticError, match="Kitty launch failed"):
+        _run(args, tmp_path / "state", config, terminal)
+
+    client.name.assert_not_awaited()
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_naming_failure_after_the_tab_opened_is_reported_and_not_fatal(
+    tmp_path: Path,
+    codex_handoff: tuple[Path, Path, MagicMock],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _, config, terminal = codex_handoff
+    args = _arguments("Review the parser", "Parser review")
+    args.to = RECEIVER
+    server = sys.modules["tjentic.sessions.codex"].connect
+    client = server.return_value.__aenter__.return_value
+    client.name.side_effect = TjenticError("Codex timed out.")
+
+    assert _run(args, tmp_path / "state", config, terminal) == 0
+
+    assert 'was not named "Parser review"' in capsys.readouterr().err

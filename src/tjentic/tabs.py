@@ -7,7 +7,7 @@ from tjentic.references import (
     find_references,
     is_reference,
 )
-from tjentic.title import contains_url
+from tjentic.title import KITTY_RESERVED, contains_url
 from tjentic.tracker import github_repositories, issue_title
 
 MAX_LENGTH = 70
@@ -49,4 +49,5 @@ def title_for_item(root: Path, name: str, stored: str | None) -> str:
     if stored:
         return truncate(stored)
     # An item from before titles were stored: its text, unless that holds a URL.
-    return FALLBACK_TITLE if contains_url(name) else truncate(name)
+    unusable = contains_url(name) or truncate(name) == KITTY_RESERVED
+    return FALLBACK_TITLE if unusable else truncate(name)

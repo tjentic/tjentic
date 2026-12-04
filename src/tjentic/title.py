@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from tjentic.errors import TjenticError
 
 _URL = re.compile(r"[a-z][a-z0-9+.-]*://|\bwww\.|\bgithub\.com/", re.IGNORECASE)
+# Kitty copies the sender's tab title for this one, so no tab can be named it.
+KITTY_RESERVED = "current"
 NEEDS_TITLE = (
     "A task without a tracker item needs --title TITLE, a short name for its tab."
 )
@@ -27,6 +29,8 @@ class Title:
             raise TjenticError(NEEDS_TITLE)
         if not text.isprintable():
             raise TjenticError("A tab title holds only printable characters.")
+        if text == KITTY_RESERVED:
+            raise TjenticError(f"Kitty reserves the tab title {text!r}.")
         if contains_url(text):
             raise TjenticError("A tab title is a short name, not a URL.")
         object.__setattr__(self, "text", text)

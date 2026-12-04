@@ -169,9 +169,18 @@ The acceptance cases are in [their own page](cases.md): [TJ Agents' failures as 
 
 **Rolling back a part that changes the store.** Just before a part's migration runs, TJ copies the database with `VACUUM INTO` to a file beside it.
 
-- To roll back, close the session tabs and stop the runtime; install the previous build pinned to its commit, so self-update doesn't move it forward ([self-update's rollback](../self-update.md#8-running-it)); delete `store.sqlite3-wal`, `store.sqlite3-shm` and `store.sqlite3-journal`; carry 2j's journal, as the next bullet says; then copy the backup into place.
-- **A rollback carries 2j's journal.** Every rollback of a part installed once 2j has run copies `removals`, `removal_entries`, `removal_sessions`, `recreations` and `removal_owners` from the current database into the backup before putting it in place, so no worktree's saved refs, heads or recreation records, and no repository's removal owner, are lost.
-- 2i, 2k, 2l, 3b and 3c roll back this way, losing everything else they recorded since the copy. An Azure Boards transition already applied stays applied.
+To roll back, in this order:
+
+1. Stop everything: close the session tabs and stop the runtime, so nothing writes to the store.
+2. Open the current database with SQLite, which recovers its WAL or hot journal, so rows committed only there are read.
+3. Once 2j has run, carry its rows out into a separate file: `removals`, `removal_entries`, `removal_sessions`, `recreations` and `removal_owners`, with the `sessions` and `launches` rows they name.
+4. Close the database.
+5. Delete `store.sqlite3-wal`, `store.sqlite3-shm` and `store.sqlite3-journal`.
+6. Copy the backup into place.
+7. Insert the carried rows. A `sessions` or `launches` row the backup lacks is inserted first, with the columns the backup's schema has, so no carried row is left dangling.
+8. Install the previous build pinned to its commit, so self-update doesn't move it forward ([self-update's rollback](../self-update.md#8-running-it)).
+
+So no rollback of a part installed once 2j has run loses a worktree's saved refs, heads or recreation records, or a repository's removal owner. 2i, 2k, 2l, 3b and 3c roll back this way, losing everything else they recorded since the copy. An Azure Boards transition already applied stays applied.
 
 **Installing 2j** gives two guarantees: nothing is removed until Tommy has seen what will be, and a bad build can be rolled back without losing a worktree. How 2j meets them is designed and reviewed with 2j's own build, after the switch ([§6 of #330's design](../rust-only/design.md#6-delivery)).
 
@@ -237,7 +246,7 @@ Everything changed on 4 Dec 2026 awaits his acceptance with [#151](https://githu
 | Build and store | 2k's first pull requests, restoring in place, merge before 2j; the design is Built when 3c or 2l merges last | This design | [L9](decisions.md#9-l9-where-it-goes-in-the-build-order) |
 | Build and store | 2l uses the core's HTTP client as it is, through the ports, so it doesn't depend on step 4a | This design | [step 2l](../core.md#step-2l-azure-boards-items) |
 | Build and store | Declaring the session tables stable is recommended, so every part migrates forward and keeps every row | This design | [open questions](#8-open-questions) |
-| Build and store | Rows from #330's baseline convert: endings it wrote map to an `Ending`, unknown text kept as `Recorded`, whose tab is Unknown, and launches with no boot ID or start ticks are judged by their process ID and the boot | This design | [the tab](tabs-and-work.md#11-the-tab), [storage](checklists.md#1-rust) |
+| Build and store | Rows from #330's baseline convert: endings it wrote map to an `Ending`, unknown text kept as `Recorded`, whose tab is Unknown, and a launch with no boot ID or start ticks counts as running only while its process ID exists, the boot is unchanged and the process's start time matches `wrapper_started_at` | This design | [the tab](tabs-and-work.md#11-the-tab), [storage](checklists.md#1-rust) |
 | Build and store | A `VACUUM INTO` copy before each part's migration, and a rollback for each part | This design | [running it](#7-running-it) |
 | Build and store | A requirements page, with numbered Done when lines each case names; this design moved to `designs/session-lifecycle/` | This design | [requirements](requirements.md) |
 | The tab | Only Kitty is trusted as the terminal; a terminal refusing `tcgetattr` has hung up on every POSIX system; a signal after the client exited on its own leaves its ending; `procfs` and `zbus` read the facts | This design, from building 2i in [#278](https://github.com/tjentic/tjentic/pull/278) | [the tab](tabs-and-work.md#11-the-tab) |
@@ -256,7 +265,7 @@ Everything changed on 4 Dec 2026 awaits his acceptance with [#151](https://githu
 | Judged finish | L14's judged fallback | Tommy, 4 Dec 2026 | [L14](decisions.md#14-l14-a-judged-finish-when-no-fact-decides) |
 | Judged finish | Who is judged, the confinement, the checks as Judged is recorded, and the withdrawal by `turn_seq` | This design | [L14](decisions.md#14-l14-a-judged-finish-when-no-fact-decides) |
 | Removal | 2j's install stated as two guarantees, whose mechanics 2j's own build designs | Tommy, 4 Dec 2026 | [running it](#7-running-it) |
-| Removal | A store removes in a repository only once Tommy has confirmed its preview there, making the store its removal owner; one removal at a time per repository; a rollback carries 2j's journal | This design | [removal](removal.md#1-when), [running it](#7-running-it) |
+| Removal | A store removes in a repository only once Tommy has confirmed its preview there, making the store its removal owner; one removal at a time per repository; a rollback carries 2j's journal, recovered from the WAL first, with the session and launch rows it names | This design | [removal](removal.md#1-when), [running it](#7-running-it) |
 | Removal | A resumed removal uses `--force` only when tracked files are already missing, after rechecking the gates | This design | [finishing a removal](removal.md#42-finishing-a-removal-cut-off-halfway) |
 | Removal | Which session finished changes only a removal's timing; an open pull request keeps a worktree; gate 1 times the old sibling folders by the evidence | This design | [evidence](removal.md#2-evidence-that-permits-removal), [gates](removal.md#3-gates) |
 | Removal | Recreated evidence, read from `recreations`, holds until new work appears; a recreated worktree's branch is deleted only at its journalled head | This design | [evidence](removal.md#2-evidence-that-permits-removal) |

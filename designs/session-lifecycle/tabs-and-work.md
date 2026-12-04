@@ -48,7 +48,7 @@ The launcher decides the ending from how the client exited. A signal decides it 
 | Every other ending counts as stopped while open | A wrong "stopped" costs a tab that `tj recover --open` reopens and you close again. A wrong "closed" costs a session you wanted that doesn't come back. |
 | After a hangup the launcher waits those 3 seconds, writing nothing to the terminal, then records the ending and exits | The process that saw the ending records it. Killed meanwhile, as at a shutdown, it records nothing, which reads as `lost`. |
 | `lost` is derived, never stored | A stored `lost` is permanent: a check that went wrong once would end a running launch for good, its real ending would then be refused, and `--open` could open it a second time. Derived, it is right again at the next read. |
-| A launch from #330's baseline, with no boot ID or start ticks, counts as running while its process ID exists and the boot is unchanged, the current boot having begun before the launch started, and as lost otherwise | The baseline didn't record them. While it is unknown, nothing is removed. |
+| A launch from #330's baseline, with no boot ID or start ticks, counts as running only if its process ID exists, the boot is unchanged, the current boot having begun before the launch started, and the process's start time matches the launch's `wrapper_started_at`. A clear mismatch, or a gone process or a new boot, means lost. A small mismatch a clock step could explain, a few seconds, means unknown, and the worktree is kept | The baseline didn't record them, and a reused process ID must not read as running. While it is unknown, nothing is removed. |
 | A launch from #330's baseline keeps its ending: `not-started` reads `NotStarted`, and `closed`, which the baseline wrote however a started launch ended, or any other text, reads `Recorded` with its text, and the tab is Unknown, as [L10](design.md#4-decisions) treats a session recorded before 2i, so `tj recover --open` doesn't reopen it ([storage](checklists.md#1-rust)) | Restoring a row never fails, and an ending that says nothing more is never taken as a close or a stop |
 
 Where TJ can't see all four facts:
@@ -259,7 +259,7 @@ From [step 2i](../core.md#step-2i-finished-work). The background runtime does th
 
 **What the request asks,** each as an alias, with branch names passed as variables:
 
-- For each watched branch, whether any pull request from it is open (`states: OPEN`, `first: 1`), asked separately, so an open pull request is always seen.
+- For each watched branch, its open pull requests (`states: OPEN`), asked separately by the branch name, in pages. Only those whose head repository has this repository's ID are kept, and any page not read makes the branch's open pull requests unknown, so a fork's pull request on the same branch name never hides this repository's.
 - For each watched branch, its other pull requests, newest first, 5 a page.
 - Each recorded pull request, by number.
 - Each candidate pull request's commit list, its first 100 commits.
@@ -269,8 +269,8 @@ From [step 2i](../core.md#step-2i-finished-work). The background runtime does th
 
 **Bounds and paging.**
 
-- Every alias kind is bounded per request: at most 50 branches, each with its open-pull-request question and a page of 5 others; 50 recorded pull requests; 50 commits not yet known merged, each with its first 5 pull requests; and 50 issues. What doesn't fit waits for the next look, oldest first.
-- When a branch's page of pull requests is full and `hasNextPage` is set, follow-up requests read its further pages, newest first, as for commits.
+- Every alias kind is bounded per request: at most 50 branches, each with a page of its open pull requests and a page of 5 others; 50 recorded pull requests; 50 commits not yet known merged, each with its first 5 pull requests; and 50 issues. What doesn't fit waits for the next look, oldest first.
+- When a branch's page of open or other pull requests is full and `hasNextPage` is set, follow-up requests read its further pages, newest first, as for commits.
 - When a candidate's first 100 commits don't hold the session's commit and `hasNextPage` is set, follow-up requests read that pull request's further pages only, 100 at a time.
 - Follow-up requests are at most 10 a look.
 - **Nothing unread counts as none.** A page not yet read, or a request that failed, makes that branch's pull requests unknown. Unknown fails Merged evidence and the removal's [gate 10](removal.md#3-gates), so a branch reused for a new open pull request after an old merged one is never Merged.

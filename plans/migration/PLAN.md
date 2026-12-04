@@ -267,7 +267,7 @@ PR #143 also shipped code no caller needs, against personal's proportionate-impl
 | Review notices still use the listener's own outbox, `pr_decisions`, not `messages` | When the runtime routes them as messages |
 | Nothing deletes a message or a receipt | When the runtime forgets an ended session's rows |
 | One unreadable stored message fails every later `pending` for its session ([#239](https://github.com/tjentic/tjentic/issues/239)) | Step 3, as step 2f's gaps record |
-| `tj status` and TJ's tool results name pull requests only once they are built in Rust, so the full-link case covers them there | Step 2i for `tj status`, step 3 for the tool results |
+| `tj status` and TJ's tool results name pull requests only once they are built in Rust, so the full-link case covers them there | [#318](https://github.com/tjentic/tjentic/issues/318), which builds `tj status`, for `tj status`; step 3 for the tool results |
 
 ### Step 2f: tokio and the runtime
 

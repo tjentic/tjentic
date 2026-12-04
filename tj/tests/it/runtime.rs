@@ -469,6 +469,33 @@ mod unix {
     }
 
     #[test]
+    fn a_runtime_whose_runtime_folder_is_gone_listens_in_the_temporary_one_and_records_it() {
+        let rig = Rig::new();
+        let tokio = tokio();
+        let connector = rig.connector();
+        let first = tokio.block_on(connector.connect(None)).unwrap().process();
+        let user = fs::metadata(rig.root.path()).unwrap().uid();
+        let moved = std::env::temp_dir()
+            .join(format!("tjentic-{user}"))
+            .join(rig.endpoint.socket().as_path().file_name().unwrap());
+
+        // As a logout without lingering removes the whole runtime folder.
+        fs::remove_dir_all(rig.root.path().join("run")).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !moved.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(50));
+        }
+        let recorded = fs::read_to_string(rig.endpoint.lock()).unwrap();
+        let next = tokio.block_on(connector.connect(None));
+        kill(first);
+        let _ = fs::remove_file(&moved);
+
+        assert_eq!(recorded, moved.to_str().unwrap());
+        // The session's own socket is gone, so it reaches the runtime where it recorded.
+        assert_eq!(next.unwrap().process(), first);
+    }
+
+    #[test]
     fn a_runtime_whose_state_folder_is_made_again_leaves() {
         let rig = Rig::new();
         let tokio = tokio();

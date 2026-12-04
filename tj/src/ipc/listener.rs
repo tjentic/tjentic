@@ -2,7 +2,7 @@
 
 use std::{
     fs::{File, OpenOptions, TryLockError},
-    io::{self, Write},
+    io::{self, Seek, SeekFrom, Write},
 };
 
 use interprocess::local_socket::{
@@ -63,6 +63,20 @@ pub enum ListenError {
     /// The socket couldn't be bound.
     #[error("cannot listen on the runtime's socket")]
     Bind(#[source] io::Error),
+    /// The socket's path couldn't be written into the lock file.
+    #[error("cannot record the runtime's socket in its lock file")]
+    Record(#[source] io::Error),
+}
+
+/// The runtime, still holding its lock, couldn't listen again.
+#[derive(Debug, Error)]
+pub enum RebindError {
+    /// The socket couldn't be bound.
+    #[error("cannot listen on the runtime's socket")]
+    Bind(#[source] io::Error),
+    /// The socket's path couldn't be written into the lock file.
+    #[error("cannot record the runtime's socket in its lock file")]
+    Record(#[source] io::Error),
 }
 
 impl Listener {
@@ -82,8 +96,8 @@ impl Listener {
             Err(TryLockError::WouldBlock) => return Err(ListenError::Locked),
             Err(TryLockError::Error(error)) => return Err(ListenError::Lock(error)),
         }
-        let socket = Self::listen(endpoint)?;
-        Self::record(&lock, endpoint)?;
+        let socket = Self::listen(endpoint).map_err(ListenError::Bind)?;
+        Self::record(&lock, endpoint).map_err(ListenError::Record)?;
         Ok(Self {
             socket,
             #[cfg(unix)]
@@ -97,8 +111,8 @@ impl Listener {
     /// Bind again, at `endpoint`'s socket, once this listener's socket file has gone, as when a
     /// login session's end removes the runtime's folder. It still holds the lock, so no other
     /// runtime can have bound there. Call it inside a tokio runtime.
-    pub fn rebind(&mut self, endpoint: &Endpoint) -> Result<(), ListenError> {
-        let socket = Self::listen(endpoint)?;
+    pub fn rebind(&mut self, endpoint: &Endpoint) -> Result<(), RebindError> {
+        let socket = Self::listen(endpoint).map_err(RebindError::Bind)?;
         // The old socket's file is gone; whatever has its path now isn't this listener's.
         self.forsake();
         self.socket = socket;
@@ -106,16 +120,15 @@ impl Listener {
         {
             self.path = endpoint.socket().clone();
         }
-        Self::record(&self.lock, endpoint)
+        Self::record(&self.lock, endpoint).map_err(RebindError::Record)
     }
 
     /// Bind `endpoint`'s socket, replacing a file a crashed runtime left.
-    fn listen(endpoint: &Endpoint) -> Result<Socket, ListenError> {
+    fn listen(endpoint: &Endpoint) -> io::Result<Socket> {
         let name = endpoint
             .socket()
             .as_path()
-            .to_fs_name::<GenericFilePath>()
-            .map_err(ListenError::Bind)?;
+            .to_fs_name::<GenericFilePath>()?;
         let options = ListenerOptions::new().name(name).try_overwrite(true);
         // The pipe admits its user alone; a Unix socket's folder already does.
         #[cfg(windows)]
@@ -124,24 +137,22 @@ impl Listener {
                 local_socket::ListenerOptionsExt, security_descriptor::SecurityDescriptor,
             };
 
-            let text =
-                widestring::U16CString::from_str(endpoint.private_pipe()).map_err(|error| {
-                    ListenError::Bind(io::Error::new(io::ErrorKind::InvalidInput, error))
-                })?;
-            options.security_descriptor(
-                SecurityDescriptor::deserialize(&text).map_err(ListenError::Bind)?,
-            )
+            let text = widestring::U16CString::from_str(endpoint.private_pipe())
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+            options.security_descriptor(SecurityDescriptor::deserialize(&text)?)
         };
-        options.create_tokio().map_err(ListenError::Bind)
+        options.create_tokio()
     }
 
     /// Write the socket's path into the held lock file, where a session whose environment names
     /// another runtime folder finds it.
-    fn record(lock: &File, endpoint: &Endpoint) -> Result<(), ListenError> {
+    fn record(lock: &File, endpoint: &Endpoint) -> io::Result<()> {
         if let Some(path) = endpoint.socket().as_path().to_str() {
-            lock.set_len(0).map_err(ListenError::Lock)?;
             let mut lock = lock;
-            lock.write_all(path.as_bytes()).map_err(ListenError::Lock)?;
+            // From the start, since a rebind writes again through the same handle.
+            lock.set_len(0)?;
+            lock.seek(SeekFrom::Start(0))?;
+            lock.write_all(path.as_bytes())?;
         }
         Ok(())
     }

@@ -64,7 +64,7 @@ flowchart TB
 | TJ's tool server | The client, from the MCP options `tj` gave it | The client exits |
 | `tj-listener <command>` | `tj` or the tool server | The command finishes |
 | `claude -p`, a review pass | `tj-listener review`, in the review's repository | The pass finishes, its deadline passes or the review is stopped |
-| `tj-listener runtime` | `tj-listener ensure` or `register` when nothing answers on the runtime's socket, detached in a session of its own on Linux, or with no console and out of the tab's job on Windows. It holds the runtime's lock, so one runs for each state folder. | 30 seconds pass with no session connected and no wait left, or a session finds its program replaced by an update |
+| `tj-listener runtime` | `tj-listener ensure` or `register` when nothing answers on the runtime's socket, detached in a session of its own on Linux, or on Windows with no console window, and out of the tab's job where that job allows it, so closing a tab can end it otherwise. It holds the runtime's lock, so one runs for each state folder. | 30 seconds pass with no session connected and no wait left, or a session finds its program replaced by an update |
 | `tj watch` | Claude's monitor plugin, in a Claude session `tj` launched | The session ends |
 | `codex app-server daemon` | `tj-listener`, before it queues a notice for a Codex thread | Codex stops it |
 

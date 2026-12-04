@@ -40,11 +40,20 @@ use tj::{
         Pass,
         claude::{self, Claude},
     },
+    marketplace,
     project::{self, selection::Checkout},
     revisions::Tree,
     sqlite::Store,
     worktree::{Detached, Worktree},
 };
+
+/// The plugins `needed` names that `passed` lacks, by name.
+fn missing<'a>(needed: impl Iterator<Item = &'a Name>, passed: &[&str]) -> Vec<&'a str> {
+    needed
+        .map(Name::as_str)
+        .filter(|name| !passed.contains(name))
+        .collect()
+}
 
 /// A review is ordinary review, and the reviewed agent never picks its reviewer's model.
 const LANE: Lane = Lane::L4;
@@ -59,10 +68,14 @@ pub(super) struct Review {
     host: Client,
     /// A plugin a session in this clone loads, as IDENTITY=COMMIT=FOLDER, such as
     /// rust@tjentic=<commit>=<folder>. TJ doesn't yet read the selected plugins' trees itself,
-    /// so pass one for each plugin of the tjentic marketplace the clone selects; a review
-    /// without them is refused.
+    /// so pass one for each plugin of the tjentic marketplace the clone's sessions load, its
+    /// dependencies included; a review without them is refused.
     #[arg(long = "plugin", value_name = "IDENTITY=COMMIT=FOLDER")]
     plugins: Vec<String>,
+    /// A folder holding a copy of the tjentic/marketplace repository, which says what the
+    /// selected plugins depend on [needed when the clone selects plugins]
+    #[arg(long)]
+    marketplace: Option<PathBuf>,
     /// How many seconds each pass may run
     #[arg(long, hide = true, default_value_t = 30 * 60)]
     pass_seconds: u64,
@@ -300,23 +313,44 @@ impl Review {
         }
     }
 
-    /// Refuse a review missing a plugin `clone` selects, which would pass without that plugin's
-    /// conventions: TJ doesn't yet read the selected plugins' trees itself.
+    /// Refuse a review missing a plugin `clone` selects or one of their dependencies, which would
+    /// pass without that plugin's conventions: TJ doesn't yet read the selected plugins' trees
+    /// itself. A selection TJ can't read, such as one naming another marketplace's plugin, is
+    /// reported and reviewed with the plugins given.
     fn refuse_unread_plugins(&self, clone: &Worktree) -> Result<()> {
-        let selection = Checkout::new(clone.clone()).selection()?;
+        let selection = match Checkout::new(clone.clone()).selection() {
+            Ok(selection) => selection,
+            Err(error) if !self.plugins.is_empty() => {
+                let note = format!(
+                    "can't read which plugins this clone selects, so the review applies the --plugin ones: {:#}",
+                    anyhow::Error::new(error)
+                );
+                writeln!(std::io::stderr().lock(), "{}", note.for_terminal())
+                    .context("cannot print a note")?;
+                return Ok(());
+            }
+            Err(error) => {
+                return Err(error).context("can't read which plugins this clone selects");
+            }
+        };
+        if selection.names().next().is_none() {
+            return Ok(());
+        }
+        let marketplace = self.marketplace.as_deref().context(
+            "this clone selects plugins: pass --marketplace, a copy of tjentic/marketplace, so TJ \
+             knows which plugins they need",
+        )?;
+        let marketplace = marketplace::Folder::new(marketplace).read()?;
+        let needed = marketplace.resolve(&selection)?;
         let passed: Vec<&str> = self
             .plugins
             .iter()
             .filter_map(|text| text.split('=').next()?.strip_suffix("@tjentic"))
             .collect();
-        let missing: Vec<&str> = selection
-            .names()
-            .map(Name::as_str)
-            .filter(|name| !passed.contains(name))
-            .collect();
+        let missing = missing(needed.iter().map(|plugin| plugin.name()), &passed);
         ensure!(
             missing.is_empty(),
-            "this clone selects {}, which TJ can't yet read itself: pass --plugin for each",
+            "this clone's sessions load {}, which TJ can't yet read itself: pass --plugin for each",
             missing.join(", ")
         );
         Ok(())

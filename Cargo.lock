@@ -1924,6 +1924,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_with",
+ "shlex",
  "strum",
  "sysinfo",
  "tempfile",

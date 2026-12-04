@@ -36,7 +36,7 @@ flowchart TB
 | 1 | `tj` runs from a shell: `sessions` records a launch and leases its native session, `recover` finds saved conversations, `worktree` gives a worktree's identity, `items` creates an item, `register` records a wait on a linked pull request, `review` reviews a pull request, and `lanes`, `selection` and `report` print what TJ knows. |
 | 2 | Every command uses one SQLite store, as [where state lives](#where-state-lives) says. |
 | 3 | GitHub issues are created through the developer's own `gh`, and Azure Boards work items through its REST API. `tj review` reads the pull request and posts its comment and `review` status through the same `gh`, files each finding outside the change that doesn't block as an item, as far as it can, and fetches its base and head with `git` over HTTPS. |
-| 4 | `ensure` and `register`, after it records a wait, connect to the runtime over its local socket and start it when none answers ([the runtime](#the-runtime)). When none can be reached they go on with a warning, but `tj watch` fails, since it waits for notices only a runtime sends. |
+| 4 | `ensure` and `register`, after it records a wait, connect to the runtime over its local socket and start it when none answers ([the runtime](#the-runtime)). When none can be reached they go on with a warning, but `tj watch`, which ensures the runtime first, fails, since it waits for notices only a runtime sends. |
 | 5 | The runtime reads each waited issue's closing pull requests through `gh`, when a session connects, then after 15 seconds and at doubling intervals up to two minutes while waits remain. |
 | 6 | For Claude, `tj watch` prints each notice as a line of JSON. A Codex notice stays pending until TJ checks a thread before waking it, which stage 6b builds. |
 | 7 | `tj review` runs Claude's `claude -p` twice in a new repository holding only the pull request's commits: `/code-review`, then TJ's brief with the selected conventions. Claude gets only Read, Grep and Glob, and loads no settings, hooks or MCP servers. Codex is refused until it can be confined the same way. |
@@ -100,6 +100,7 @@ The crate is `tj`, at the repository's root. Each library module and each `domai
 | `revisions` | A plugin revision's tree on disk, and the conventions and task skills read from it |
 | `headless`, `headless::claude` | Claude's headless mode as a review runs it: one confined pass under a deadline, and in `headless::claude` the second pass's brief, its settled decisions and the diff's path |
 | `config` | The user's `config.toml` and its `[lanes]` table |
+| `folders` | TJ's default state and configuration folders and Claude Code's profile, from the platform's variables and the home folder, and folders created for their user alone |
 | `worktree`, `workspace` | A Git worktree, its filesystem identity and its default branch's files, the review's repository (`worktree::Detached`), and a project's worktrees |
 | `processes`, `child`, `escape`, `excerpt` | The process table, child processes run to completion or stopped when asked, text made safe for the terminal, and excerpts for error messages |
 
@@ -111,7 +112,7 @@ The domain modules do no I/O. The adapters around them do, and the binary wires 
 
 - `tj lanes` and `tj selection` work on their own, but nothing on this branch calls them yet.
 - Only `tj review` calls `revisions` and `domain::standards`, to brief the reviewer.
-- TJ doesn't yet read the selected plugins' trees itself, so `tj review` takes a `--plugin` for each plugin of the tjentic marketplace the clone selects, and refuses to review without them. Stage 4 reads them.
+- TJ doesn't yet read the selected plugins' trees itself, so `tj review` takes a `--plugin` for each plugin of the tjentic marketplace the clone's sessions load, and `--marketplace` to find their dependencies, and refuses to review without them. Stage 4 reads them.
 - Nothing records a report outside the tests and a store reset: step 3's driver and `report` tool will. `tj report` lists what is recorded.
 - Nothing sends a message outside the tests. The runtime delivers a session's pending messages when the session connects naming its conversation, and records each receipt. Review notices go through their own outbox, not `messages`.
 - The runtime's poll of pull-request waits blocks, on a thread of its own.

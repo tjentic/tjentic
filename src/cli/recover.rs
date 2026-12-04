@@ -153,7 +153,7 @@ pub(crate) fn run(state: &Path, args: &Recover, directory: &Path) -> Result<()> 
     };
     let mut conversations: Vec<Conversation> = args
         .profiles
-        .claude()
+        .claude()?
         .conversations(query.as_ref())?
         .into_iter()
         .filter(|c| within(c))

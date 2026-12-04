@@ -13,9 +13,9 @@ use url::{Host, Url};
 
 use crate::domain::tracker::{Collection, CollectionError};
 
-/// The comment `tj item allow` writes above the list.
+/// The comment `tj items allow` writes above the list.
 const HEADER: &str = "# Azure DevOps Server collections approved to receive your Azure credential.\n\
-                      # `tj item allow URL` adds one.\n";
+                      # `tj items allow URL` adds one.\n";
 
 /// An Azure DevOps Server collection a user can approve to receive their Azure credential: https,
 /// or http on a loopback address. A repository chooses the URL and TJ prints it, quoted, in a

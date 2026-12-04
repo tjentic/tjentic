@@ -17,6 +17,7 @@ use clap::{Args, Parser, Subcommand};
 use comfy_table::{Table, presets};
 use easy_ext::ext;
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet, hash_map::Entry},
     fs::{File, OpenOptions, TryLockError},
     hash::{DefaultHasher, Hash, Hasher},
@@ -76,15 +77,8 @@ impl Address {
 impl str {
     /// This text as one POSIX shell word, quoted when it holds anything but plain characters.
     fn shell_word(&self) -> String {
-        let plain = !self.is_empty()
-            && self
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "/._-:@%+=,".contains(c));
-        if plain {
-            self.to_owned()
-        } else {
-            format!("'{}'", self.replace('\'', r"'\''"))
-        }
+        // Only a NUL can't be quoted, and no path holds one.
+        shlex::try_quote(self).map_or_else(|_| self.to_owned(), Cow::into_owned)
     }
 }
 
@@ -536,6 +530,12 @@ impl Service {
                     candidate.revision().as_str(),
                     candidate.pr()
                 );
+                if owner.host() == Host::Codex && !Queue::CHECKS_THREADS {
+                    println!(
+                        "This build can't wake a Codex session yet: {}.",
+                        PrepareError::Unchecked
+                    );
+                }
                 if let Some(error) = unreached {
                     println!(
                         "Checking the background runtime failed, so the wait may not be polled until a session starts one: {error:#}"
@@ -545,6 +545,9 @@ impl Service {
             }
             Workflow::Watch { owner, once } => {
                 let owner = owner.into_owner()?;
+                // Only the runtime polls the waits whose notices this prints.
+                self.ensure()
+                    .context("tj watch needs the background runtime, which it couldn't reach")?;
                 match owner.host() {
                     Host::Claude => self.watch(&mut db, &Monitor, &owner, once),
                     Host::Codex => self.watch(&mut db, &Queue, &owner, once),

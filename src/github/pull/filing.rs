@@ -84,7 +84,7 @@ impl Target {
 }
 
 /// A review's findings outside the pull request's change, filed as items in a tracker
-/// through TJ's item service, as `tj item create` files them. A finding this pull request's
+/// through TJ's item service, as `tj items create` files them. A finding this pull request's
 /// reviews already filed, on the same file and rule, is linked to its open item instead.
 pub struct Filing<'a, R> {
     pull: &'a Pull,
@@ -496,7 +496,7 @@ impl<R: Requests> Backlog for Filing<'_, R> {
 }
 
 /// TJ's record of item requests, as a review files: waiting while another caller works on a
-/// request, such as `tj item create`, ends at a stop.
+/// request, such as `tj items create`, ends at a stop.
 struct Stoppable<'r, R> {
     requests: &'r mut R,
     interrupted: &'r AtomicBool,

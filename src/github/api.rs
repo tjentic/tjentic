@@ -15,6 +15,7 @@ use thiserror::Error;
 use crate::{
     child::{Group, Writing},
     excerpt::StrExt,
+    worktree::REPOSITORY_VARIABLES,
 };
 
 /// Longest a single GitHub request may run before its outcome is treated as unknown.
@@ -37,9 +38,9 @@ pub(super) fn api(args: &[&str], input: Option<&str>, stop: Stop<'_>) -> Result<
 }
 
 /// Run the GitHub API request `args` in `clone`, so `{owner}` and `{repo}` in its path name the
-/// repository the clone's remotes point to, and parse its successful reply. `GH_REPO` is
-/// ignored, since the clone is what the request asks about. The request stops as [`Stop`]
-/// says.
+/// repository the clone's remotes point to, and parse its successful reply. `GH_REPO` and Git's
+/// repository variables are ignored, since the clone is what the request asks about. The request
+/// stops as [`Stop`] says.
 pub(super) fn read_in<T: DeserializeOwned>(
     clone: &Path,
     args: &[&str],
@@ -47,6 +48,11 @@ pub(super) fn read_in<T: DeserializeOwned>(
 ) -> Result<T, RequestError> {
     let mut command = Command::new("gh");
     command.current_dir(clone).env_remove("GH_REPO");
+    // As inside a Git hook, an inherited repository location would make `gh` answer for another
+    // repository than the clone.
+    for variable in REPOSITORY_VARIABLES {
+        command.env_remove(variable);
+    }
     exchange(command, args, None, stop)
         .map_err(RequestError::Exchange)?
         .success()

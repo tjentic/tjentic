@@ -594,9 +594,11 @@ impl Store {
         }
         state.create_private().map_err(OpenError::Directory)?;
         let file = StoreFile::new(state);
-        let lock = file.lock().map_err(OpenError::Lock)?;
         let deadline = Instant::now() + BUSY;
         loop {
+            // Opened afresh each time, so a state folder moved aside and made again while this
+            // waits is locked where its store now is, rather than through the moved one's file.
+            let lock = file.lock().map_err(OpenError::Lock)?;
             lock.lock_shared().map_err(OpenError::Lock)?;
             let mut connection = file.0.connect()?;
             match Fit::read(&mut connection)? {

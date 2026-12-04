@@ -633,6 +633,79 @@ fn a_procedure_the_repository_does_not_select_or_hold_is_refused_before_any_stat
 }
 
 #[test]
+fn a_review_without_every_plugin_the_clone_loads_is_refused_before_any_status() {
+    let forge = Forge::new();
+    // The clone's personal layer selects diesel, which needs rust.
+    let personal = forge
+        .path()
+        .join("clone")
+        .join(".git")
+        .join("tjentic")
+        .join("config.toml");
+    fs::create_dir_all(personal.parent().unwrap()).unwrap();
+    fs::write(&personal, "plugins = [\"diesel@tjentic\"]\n").unwrap();
+    let manifest = forge
+        .path()
+        .join("marketplace")
+        .join(".claude-plugin")
+        .join("marketplace.json");
+    fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+    let entry = |name: &str, digit: char, dependencies: &str| {
+        format!(
+            r#"{{"name": "{name}", "source": {{"source": "url", "url": "https://example/{name}.git", "sha": "{}"}}, "dependencies": [{dependencies}]}}"#,
+            digit.to_string().repeat(40)
+        )
+    };
+    fs::write(
+        &manifest,
+        format!(
+            r#"{{"name": "tjentic", "plugins": [{}, {}]}}"#,
+            entry("diesel", '2', r#""rust""#),
+            entry("rust", '6', "")
+        ),
+    )
+    .unwrap();
+    let marketplace = forge.path().join("marketplace");
+    let marketplace = marketplace.to_str().unwrap();
+    let diesel = forge.plugin(
+        "diesel",
+        '2',
+        &[("skills/conventions/d/SKILL.md", "Diesel.")],
+    );
+    let rust = forge.plugin("rust", '6', &[("skills/conventions/r/SKILL.md", "Rust.")]);
+
+    let unknown = forge.review(&["--plugin", &diesel]);
+    let short = forge.review(&["--marketplace", marketplace, "--plugin", &diesel]);
+    let whole = forge.review(&[
+        "--marketplace",
+        marketplace,
+        "--plugin",
+        &diesel,
+        "--plugin",
+        &rust,
+    ]);
+
+    assert_eq!(code(&unknown), 2);
+    assert!(
+        stderr(&unknown).contains("pass --marketplace"),
+        "{}",
+        stderr(&unknown)
+    );
+    assert_eq!(code(&short), 2);
+    assert!(
+        stderr(&short).contains("load rust, which TJ can't yet read itself"),
+        "{}",
+        stderr(&short)
+    );
+    assert_eq!(code(&whole), 0, "{}", stderr(&whole));
+    let comment = &forge.comments()[0];
+    assert!(
+        comment.contains("Conventions: `diesel` at `222222222222`, `rust` at `666666666666`."),
+        "{comment}"
+    );
+}
+
+#[test]
 fn a_plugin_of_another_marketplace_is_named_and_not_applied() {
     let forge = Forge::new();
     let ours = forge.plugin("dev", 'a', &[("skills/conventions/x/SKILL.md", "One.")]);

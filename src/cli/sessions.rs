@@ -20,7 +20,10 @@ use tj::{
         },
         tracker::Reference,
     },
-    history::{Conversation, claude, codex::AppServer},
+    history::{
+        Conversation, claude,
+        codex::{AppServer, ServerError},
+    },
     processes::Table,
     sqlite::Store,
     worktree::Worktree,
@@ -30,22 +33,35 @@ use uuid::Uuid;
 /// Where each native host keeps its saved conversations.
 #[derive(Args, Clone)]
 pub(crate) struct Profiles {
-    /// The Claude Code profile directory.
+    /// The Claude Code profile directory [default: `$CLAUDE_CONFIG_DIR`, or `~/.claude`]
     #[arg(long)]
-    claude_profile: PathBuf,
-    /// The Codex command as a JSON array; Codex history is skipped without it.
+    claude_profile: Option<PathBuf>,
+    /// The Codex command as a JSON array [default: `["codex"]`; Codex history is skipped, saying
+    /// so, when that isn't on PATH]
     #[arg(long)]
     codex: Option<String>,
 }
 
 impl Profiles {
-    pub(crate) fn claude(&self) -> claude::Profile {
-        claude::Profile::new(self.claude_profile.clone())
+    pub(crate) fn claude(&self) -> Result<claude::Profile> {
+        let folder = self
+            .claude_profile
+            .clone()
+            .or_else(tj::folders::claude)
+            .context("Claude Code's profile folder isn't known: pass --claude-profile")?;
+        Ok(claude::Profile::new(folder))
     }
 
     pub(crate) fn codex(&self) -> Result<Option<AppServer>> {
         let Some(command) = &self.codex else {
-            return Ok(None);
+            return match AppServer::start(&[OsString::from("codex")], env!("CARGO_PKG_VERSION")) {
+                Ok(server) => Ok(Some(server)),
+                Err(ServerError::Start(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+                    eprintln!("Codex history is skipped: `codex` isn't on PATH.");
+                    Ok(None)
+                }
+                Err(error) => Err(error.into()),
+            };
         };
         let command: Vec<String> =
             serde_json::from_str(command).context("--codex must be a JSON array of strings")?;
@@ -56,7 +72,7 @@ impl Profiles {
     /// The saved conversation for an exact handle.
     pub(crate) fn find(&self, handle: Handle) -> Result<Option<Conversation>> {
         Ok(match handle.host() {
-            Host::Claude => self.claude().find(handle.native_id())?,
+            Host::Claude => self.claude()?.find(handle.native_id())?,
             Host::Codex => match self.codex()? {
                 Some(mut server) => server.find(handle.native_id())?,
                 None => bail!(
@@ -70,7 +86,7 @@ impl Profiles {
     /// The saved conversation with this id. Each host assigns its own UUIDs, so the first host
     /// that has the id owns it.
     pub(crate) fn resolve(&self, id: Uuid) -> Result<Conversation> {
-        if let Some(conversation) = self.claude().find(id)? {
+        if let Some(conversation) = self.claude()?.find(id)? {
             return Ok(conversation);
         }
         if let Some(mut server) = self.codex()?
@@ -261,7 +277,10 @@ pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<
             };
             if let Some(handle) = handle
                 && open.host == Host::Claude
-                && let Some(pid) = open.profiles.claude().running(handle.native_id(), &Table)?
+                && let Some(pid) = open
+                    .profiles
+                    .claude()?
+                    .running(handle.native_id(), &Table)?
             {
                 bail!(
                     "Claude session {} is already open in process {pid}.",

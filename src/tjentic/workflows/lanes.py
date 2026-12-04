@@ -32,13 +32,13 @@ UNRECORDED_LANE = (
 )
 
 _EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
-_TIERS = {
-    "L1": codex.Model.ASTRA,
-    "L2": codex.Model.SOL,
-    "L3": codex.Model.SOL,
-    "L4": codex.Model.TERRA,
-    "L5": codex.Model.LUNA,
-    "L6": codex.Model.LUNA,
+_CODEX_LANES = {
+    "L1": ModelSettings(codex.Model.ASTRA, "xhigh"),
+    "L2": ModelSettings(codex.Model.SOL, "xhigh"),
+    "L3": ModelSettings(codex.Model.SOL, "high"),
+    "L4": ModelSettings(codex.Model.TERRA, "high"),
+    "L5": ModelSettings(codex.Model.LUNA, "high"),
+    "L6": ModelSettings(codex.Model.LUNA, "medium"),
 }
 _CLAUDE_LANES = {
     "L1": ModelSettings(claude.Model.FABLE, "xhigh"),
@@ -74,35 +74,35 @@ class LaneDecision:
 
 
 def _presets(path: Path, provider: Host) -> dict[str, ModelSettings]:
+    """The host's built-in lanes, with each lane the file sets replacing its default."""
+    defaults = _CLAUDE_LANES if provider is Host.CLAUDE else _CODEX_LANES
     try:
         with path.open("rb") as stream:
             doc = tomllib.load(stream)
-    except FileNotFoundError as error:
-        if provider is Host.CLAUDE:
-            return _CLAUDE_LANES
-        raise TjenticError(
-            f"Create the workflow lane configuration at {path}."
-        ) from error
+    except FileNotFoundError:
+        return defaults
     except tomllib.TOMLDecodeError as error:
         raise TjenticError(f"Invalid lane configuration in {path}: {error}") from error
     host = doc.get(provider.value)
-    if provider is Host.CLAUDE and host is None:
-        return _CLAUDE_LANES
+    if host is None:
+        return defaults
     if not isinstance(host, dict):
-        raise TjenticError(f"Add {provider} lanes L1 to L6 in {path}.")
-    presets: dict[str, ModelSettings] = {}
+        raise TjenticError(f"Invalid {provider} lanes in {path}.")
+    presets = dict(defaults)
     for lane in Lane:
         entry = host.get(lane)
+        if entry is None:
+            continue
         if not isinstance(entry, dict):
-            raise TjenticError(f"Missing {provider} lane {lane} in {path}.")
-        effort = entry.get("effort")
+            raise TjenticError(f"Invalid {provider} lane {lane} in {path}.")
+        effort = entry.get("effort", defaults[lane].effort)
         if not isinstance(effort, str) or effort not in _EFFORTS:
             raise TjenticError(f"Invalid effort for {provider} lane {lane} in {path}.")
         try:
             model = (
-                claude.Model(entry.get("tier", _CLAUDE_LANES[lane].model))
+                claude.Model(entry.get("tier", defaults[lane].model))
                 if provider is Host.CLAUDE
-                else codex.Model(entry.get("tier", _TIERS[lane]))
+                else codex.Model(entry.get("tier", defaults[lane].model))
             )
         except ValueError as error:
             raise TjenticError(

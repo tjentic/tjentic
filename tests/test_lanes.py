@@ -197,3 +197,53 @@ def test_record_offer_refuses_a_different_lane_and_changes_nothing(
             host=Host.CODEX,
         )
     assert recorded(db, "key").lane == "L4"
+
+
+@pytest.mark.parametrize("host", [Host.CLAUDE, Host.CODEX])
+def test_select_uses_the_built_in_lanes_when_no_file_names_them(
+    db: sqlite3.Connection, tmp_path: Path, host: Host
+) -> None:
+    expected = {
+        Host.CLAUDE: {
+            Lane.L1: ModelSettings(claude.Model.FABLE, "xhigh"),
+            Lane.L2: ModelSettings(claude.Model.OPUS, "xhigh"),
+            Lane.L3: ModelSettings(claude.Model.OPUS, "high"),
+            Lane.L4: ModelSettings(claude.Model.SONNET, "high"),
+            Lane.L5: ModelSettings(claude.Model.SONNET, "medium"),
+            Lane.L6: ModelSettings(claude.Model.SONNET, "low"),
+        },
+        Host.CODEX: {
+            Lane.L1: ModelSettings(codex.Model.ASTRA, "xhigh"),
+            Lane.L2: ModelSettings(codex.Model.SOL, "xhigh"),
+            Lane.L3: ModelSettings(codex.Model.SOL, "high"),
+            Lane.L4: ModelSettings(codex.Model.TERRA, "high"),
+            Lane.L5: ModelSettings(codex.Model.LUNA, "high"),
+            Lane.L6: ModelSettings(codex.Model.LUNA, "medium"),
+        },
+    }[host]
+    for lane, settings in expected.items():
+        decision = select(
+            db,
+            f"key-{lane}",
+            LaneChoice(lane, "Because."),
+            tmp_path,
+            "Task",
+            tmp_path / "none.toml",
+            host=host,
+        )
+        assert decision.settings == settings
+
+
+def test_select_keeps_the_defaults_for_a_lane_the_file_leaves_out(
+    db: sqlite3.Connection, tmp_path: Path
+) -> None:
+    path = tmp_path / "lanes.toml"
+    path.write_text('[codex.L5]\neffort="low"\n', encoding="utf-8")
+    kept = select(
+        db, "a", LaneChoice(Lane.L4, "Why."), tmp_path, "Task", path, host=Host.CODEX
+    )
+    changed = select(
+        db, "b", LaneChoice(Lane.L5, "Why."), tmp_path, "Task", path, host=Host.CODEX
+    )
+    assert kept.settings == ModelSettings(codex.Model.TERRA, "high")
+    assert changed.settings == ModelSettings(codex.Model.LUNA, "low")

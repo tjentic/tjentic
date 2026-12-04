@@ -185,7 +185,12 @@ impl Pull {
             .flatten()
             .filter(|folder| folder.parent().is_some())
         {
-            let text = folder.display().to_string();
+            // Without a trailing separator, which `hide` would take for more of the path.
+            let text = folder
+                .display()
+                .to_string()
+                .trim_end_matches(['/', '\\'])
+                .to_owned();
             // Windows paths can reach the text with either separator, and with each backslash
             // doubled inside JSON, as the built-in reviewer's output is.
             for text in [text.replace('\\', "\\\\"), text.replace('\\', "/"), text] {
@@ -441,8 +446,10 @@ impl str {
         format!("{fence} {line} {fence}")
     }
 
-    /// The text with `folder` replaced by `shown` only where a path names it whole: a separator
-    /// or the end of the path follows it, so with `/home/al`, `/home/alice` stays. A folder of
+    /// The text with `folder` replaced by `shown` unless an ASCII letter or digit follows it,
+    /// alone or after a full stop, which makes another name, so with `/home/al`, `/home/alice`
+    /// stays, and with `/root`, `/root.d`. Anything else may end
+    /// the path, as `_` or `下` can in prose, so it is replaced, which leaks nothing. A folder of
     /// one name, such as `/root`, must also start a path, with no name running into it, so
     /// `src/root/a` stays. A longer one, such as `/home/alice`, is replaced whatever runs into
     /// it, as in `-isystem/home/alice`, since no path holds it by chance.
@@ -466,9 +473,10 @@ impl str {
             let mut after = self[end..].chars();
             // A full stop that ends a sentence ends the path; one before more of a name doesn't.
             let ends = match after.next() {
-                Some('.') => after.next().is_none_or(|c| !c.is_alphanumeric()),
-                next => next.is_none_or(|c| !is_name(c)),
-            };
+                Some('.') => after.next(),
+                next => next,
+            }
+            .is_none_or(|c| !c.is_ascii_alphanumeric());
             if starts && ends {
                 hidden.push_str(&self[kept..start]);
                 hidden.push_str(shown);
@@ -695,8 +703,9 @@ mod tests {
             hidden.apply(
                 r"+/home/alice/x \n/home/alice -isystem/home/alice _/home/alice_ @/home/alice..."
             ),
-            r"+~/x \n~ -isystem~ _/home/alice_ @~..."
+            r"+~/x \n~ -isystem~ _~_ @~..."
         );
+        assert_eq!(hidden.apply("目录/home/alice下"), "目录~下");
         let shorter = Hidden(vec![("/home/al".to_owned(), "~")]);
         assert_eq!(
             shorter.apply("/home/alice/x and /home/al/x"),
@@ -711,6 +720,15 @@ mod tests {
             .hiding(Path::new("/"), "~");
 
         assert_eq!(pull.hidden.apply("/a/b"), "/a/b");
+    }
+
+    #[test]
+    fn a_folder_given_with_a_trailing_separator_is_hidden_too() {
+        let pull = Pull::try_from(Returned::open("https://github.com/O/R/pull/3"))
+            .unwrap()
+            .hiding(Path::new("/home/alice/"), "~");
+
+        assert_eq!(pull.hidden.apply("/home/alice/notes.txt"), "~/notes.txt");
     }
 
     #[test]

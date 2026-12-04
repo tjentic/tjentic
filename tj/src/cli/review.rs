@@ -515,6 +515,11 @@ mod tests {
         fs::write(stuck.join("file"), "").unwrap();
         fs::write(folder.path().join(LOCK), "").unwrap();
         fs::set_permissions(&stuck, fs::Permissions::from_mode(0o555)).unwrap();
+        // Root writes into a read-only folder, so it can't hold a file in place.
+        if fs::write(stuck.join("probe"), "").is_ok() {
+            fs::set_permissions(&stuck, fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
 
         Scratch::remove(folder.path(), None);
         let kept = folder.path().join(LOCK).exists();

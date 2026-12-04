@@ -158,9 +158,9 @@ pub trait Passes {
     ) -> Result<Findings, PassError>;
 }
 
-/// The pass after which the checkout is checked.
+/// The review's stage at which the checkout is checked: after its first pass or its last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum After {
+pub enum Stage {
     /// The built-in reviewer's: a stop may end the check, since the review ends anyway.
     First,
     /// The second pass: a stop then only stops the filing, so the findings still need the
@@ -171,8 +171,8 @@ pub enum After {
 /// The checkout the passes run in.
 pub trait Checkout {
     /// Fail unless the checkout is still at the head, with nothing changed or added, when
-    /// checked `after` a pass.
-    fn require_unchanged(&self, after: After) -> Result<(), CheckoutError>;
+    /// checked at `stage`.
+    fn require_unchanged(&self, stage: Stage) -> Result<(), CheckoutError>;
 }
 
 /// GitHub could not do what the review asked, or didn't say whether it had.
@@ -243,7 +243,8 @@ pub trait Forge {
     /// Post the report as one comment, then set its status on the head, linked to the
     /// comment, so a verdict is never set without its findings: if either call fails,
     /// `pending` stays until [`Forge::abandon`] replaces it. Returns the comment's address. An
-    /// error for a comment that wasn't posted keeps its text, as [`ForgeError::report`].
+    /// error for a comment that wasn't posted, or that GitHub may have posted without saying
+    /// so, keeps its text, as [`ForgeError::report`]; [`ForgeError::maybe_posted`] says which.
     fn finish(&self, report: &Report<'_>) -> Result<String, ForgeError>;
 
     /// Set `error` on the head without a comment, saying `reason`, after a failure that

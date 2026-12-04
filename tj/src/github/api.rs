@@ -388,6 +388,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_refusal_for_the_request_s_own_fault_certainly_did_nothing() {
+        for (status, sent) in [
+            (403, false),
+            (404, false),
+            (422, false),
+            (408, true),
+            (500, true),
+            (502, true),
+        ] {
+            let error = RequestError::Rejected(Rejection {
+                status: StatusCode::from_u16(status).unwrap(),
+                said: None,
+            });
+            assert_eq!(error.sent(), sent, "{status}");
+        }
+        let malformed = serde_json::from_str::<u8>("x").unwrap_err();
+        assert!(RequestError::Malformed(Malformed(malformed)).sent());
+    }
+
+    #[test]
     fn the_cli_response_is_split_into_status_and_body() {
         let response =
             Response::parse("HTTP/2.0 201 Created\nContent-Type: json\n\n{\"number\":1}").unwrap();

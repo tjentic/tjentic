@@ -4,7 +4,7 @@ use crate::{
         forge::{Oid, OidError, PullRef},
         review::{
             Candidate, Change, Held, Rendering,
-            ports::{After, Checkout, CheckoutError, RENDERING_LIMIT, RENDERINGS},
+            ports::{Checkout, CheckoutError, RENDERING_LIMIT, RENDERINGS, Stage},
         },
     },
 };
@@ -1115,7 +1115,7 @@ impl Detached {
 }
 
 impl Checkout for Detached {
-    fn require_unchanged(&self, after: After) -> Result<(), CheckoutError> {
+    fn require_unchanged(&self, stage: Stage) -> Result<(), CheckoutError> {
         let unread = |source: GitError| match source {
             GitError::Interrupted { .. } => CheckoutError::Interrupted,
             source => CheckoutError::Unreadable(source.into()),
@@ -1123,12 +1123,12 @@ impl Checkout for Detached {
         // Git runs in its own process group, where the terminal's Ctrl-C doesn't reach it, so
         // only the flag can stop it.
         let never = AtomicBool::new(false);
-        let stop = match after {
-            After::First if self.interrupted.load(Ordering::SeqCst) => {
+        let stop = match stage {
+            Stage::First if self.interrupted.load(Ordering::SeqCst) => {
                 return Err(CheckoutError::Interrupted);
             }
-            After::First => &*self.interrupted,
-            After::Last => &never,
+            Stage::First => &*self.interrupted,
+            Stage::Last => &never,
         };
         let head = Self::run(self.root(), &["rev-parse", "HEAD"], stop)
             .and_then(Answer::line)
@@ -1249,9 +1249,9 @@ mod tests {
         detached.baseline = detached.status(&never).unwrap();
 
         assert!(matches!(
-            detached.require_unchanged(After::First),
+            detached.require_unchanged(Stage::First),
             Err(CheckoutError::Interrupted)
         ));
-        assert!(detached.require_unchanged(After::Last).is_ok());
+        assert!(detached.require_unchanged(Stage::Last).is_ok());
     }
 }

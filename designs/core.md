@@ -2,7 +2,7 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed 29 Nov 2026, revised 30 Nov 2026 and approved by Tommy that day in [PR #30](https://github.com/tjentic/tjentic/pull/30). He settled the seven [decisions before building](#decisions-before-building) on 30 Nov 2026. Step 1 merged in [PR #37](https://github.com/tjentic/tjentic/pull/37). Step 2a merged in [PR #38](https://github.com/tjentic/tjentic/pull/38), and its standards fixes in [PR #39](https://github.com/tjentic/tjentic/pull/39). Step 2b is delivered by [PR #136](https://github.com/tjentic/tjentic/pull/136), and step 2c by [PR #143](https://github.com/tjentic/tjentic/pull/143). Tommy accepted step 2d's design answers on 3 Dec 2026, and [PR #197](https://github.com/tjentic/tjentic/pull/197) builds it. Step 2e's design answers were written while building it on 3 Dec 2026, for Tommy to accept with [PR #238](https://github.com/tjentic/tjentic/pull/238), which merged before he accepted them. Step 2f's were written while building it on 3 Dec 2026, for Tommy to accept with its pull request. Parts 2i to 2l and step 3b, for finished sessions, worktree cleanup and `tj recover`, are in the [session lifecycle design](session-lifecycle/design.md) ([#150](https://github.com/tjentic/tjentic/issues/150)), accepted by Tommy on 3 Dec 2026; step 3c, the judged finish he decided on 4 Dec 2026, and the other 4 Dec changes there [await his acceptance](session-lifecycle/design.md#111-awaiting-tommys-acceptance) with [#151](https://github.com/tjentic/tjentic/pull/151). Each of those parts is built after [#330](https://github.com/tjentic/tjentic/issues/330)'s switch to a Rust-only TJ, on the Rust-only `tj`: #330's ten stages ([§6 of #330's design](rust-only/design.md#6-delivery)) don't include them. |
+| Status | Proposed 29 Nov 2026, revised 30 Nov 2026 and approved by Tommy that day in [PR #30](https://github.com/tjentic/tjentic/pull/30). He settled the seven [decisions before building](#decisions-before-building) on 30 Nov 2026. Step 1 merged in [PR #37](https://github.com/tjentic/tjentic/pull/37). Step 2a merged in [PR #38](https://github.com/tjentic/tjentic/pull/38), and its standards fixes in [PR #39](https://github.com/tjentic/tjentic/pull/39). Step 2b is delivered by [PR #136](https://github.com/tjentic/tjentic/pull/136), and step 2c by [PR #143](https://github.com/tjentic/tjentic/pull/143). Tommy accepted step 2d's design answers on 3 Dec 2026, and [PR #197](https://github.com/tjentic/tjentic/pull/197) builds it. Step 2e's design answers were written while building it on 3 Dec 2026, for Tommy to accept with [PR #238](https://github.com/tjentic/tjentic/pull/238), which merged before he accepted them. Step 2f's were written while building it on 3 Dec 2026, for Tommy to accept with its pull request. Parts 2i to 2l and step 3b, for finished sessions, worktree cleanup and `tj recover`, are in the [session lifecycle design](session-lifecycle/design.md) ([#150](https://github.com/tjentic/tjentic/issues/150)), accepted by Tommy on 3 Dec 2026; step 3c, the judged finish he decided on 4 Dec 2026, and the other 4 Dec changes there [await his acceptance](session-lifecycle/design.md#111-awaiting-tommys-acceptance) with [#151](https://github.com/tjentic/tjentic/pull/151). Each of those parts is built after [#330](https://github.com/tjentic/tjentic/issues/330)'s switch to a Rust-only TJ, on the Rust-only `tj`: #330's stages ([§6 of #330's design](rust-only/design.md#6-delivery)) don't include them. |
 | Owner | Tommy (maintainer) |
 | Scope | The core: the `tj` program, the Codex and Claude drivers, and the harness behind them |
 | Decided before this page | [Full control of Claude and Codex](../plans/migration/PLAN.md#full-control-of-claude-and-codex) and [Core rebuild](../plans/migration/PLAN.md#core-rebuild) |
@@ -18,7 +18,7 @@ Changes made while building, which Tommy accepts with the pull request that list
 | Date | Change |
 | --- | --- |
 | 4 Dec 2026 | [#330](https://github.com/tjentic/tjentic/issues/330)'s Rust-only switch, the [Rust-only design](rust-only/design.md), supersedes most of step 8: its Fresh install, Handoff and One command cases. It replaces running the Rust sessions beside the Python `tj`, and decides the `tj workflow` at cutover question: the Python command goes at the switch, and its loop is designed fresh as [#334](https://github.com/tjentic/tjentic/issues/334). |
-| 4 Dec 2026 | Session lifecycle, for Tommy's decision on installing 2j: the install states two guarantees, nothing removed until Tommy has seen what will be and a bad build rolled back without losing a worktree, and their mechanics are designed with 2j's own build. Its parts come after #330's ten stages ([§6 of #330's design](rust-only/design.md#6-delivery)). |
+| 4 Dec 2026 | Session lifecycle, for Tommy's decision on installing 2j: the install states two guarantees, nothing removed until Tommy has seen what will be and a bad build rolled back without losing a worktree, and their mechanics are designed with 2j's own build. Its parts come after #330's stages ([§6 of #330's design](rust-only/design.md#6-delivery)). |
 | 4 Dec 2026 | Session lifecycle, restructured for Tommy's Rust-only switch ([#330](https://github.com/tjentic/tjentic/issues/330)): parts 2i to 2l, 3b and 3c are built after #330's switch, their tables are added to TJ's fresh database, by forward migrations in place if Tommy declares the session tables stable, and the handoff's own worktree, once step 8's case, comes with 3b. Their earlier pull requests are reference implementations. |
 | 4 Dec 2026 | Session lifecycle, for Tommy to accept with [#151](https://github.com/tjentic/tjentic/pull/151), whose [one list](session-lifecycle/design.md#111-awaiting-tommys-acceptance) says what awaits acceptance: step 3 depends on 2i as well as 2h, because its launch endings need 2i's, and its recovery case on 2j and 2k; step 2k adds the forms of [L13](session-lifecycle/design.md#4-decisions) that #330's switch doesn't (the switch drops `--resume` and reopens one session by ID; a tab name comes once #310 names tabs), reports a session reopened only once its launch is confirmed, after its client has run a few seconds, and its first pull requests merge before 2j; `tj recover`'s bulk forms, `--list` and `--search` cover the sessions under the current folder, grouped by project, and never refuse outside a repository; step 7 follows 3b and 3c and gains the launch-endings and pause-on-error cases; the runtime also stays while a removal waits out its quiet hour or quiet day, or a tracker transition is pending; a new step 3c judges unfinished sessions no fact can finish, through a confined review ([L14](session-lifecycle/design.md#4-decisions)); every `tj finish` refuses while anything blocking is left, `tj finish` with no ID finishes the session it runs in, and `tj finish <session id> --abandon` needs an ID and is refused under any running TJ launcher ([L15](session-lifecycle/design.md#4-decisions)); the six native recovery harness steps are defined in the session lifecycle's cases; the session lifecycle design moved to `session-lifecycle/design.md`. |
 | 4 Dec 2026 | Step 2i, for Tommy to accept with the session lifecycle design: `procfs` reads a process's start on Linux ([session lifecycle](session-lifecycle/design.md)). |
@@ -1307,10 +1307,10 @@ Every step's pull request is reviewed with the Rust standards as a primary dimen
 | 2f | tokio, and the runtime with its socket, lock and lifecycle | 2e |
 | 2g | Process groups, ending a session, and the terminal's foreground | 2f |
 | 2h | HTTP on tokio, the marketplace read at launch, and plugin revisions on disk | 2g |
-| 2i | A session's tab and work: how each launch's tab ended, outcomes, which pull requests are a session's, and watching GitHub, in the runtime, for every session ([session lifecycle](session-lifecycle/design.md)). It is built after [#330](https://github.com/tjentic/tjentic/issues/330)'s switch, which builds 2g and 2h. | 8, which builds 2g and 2h |
-| 2j | Worktree removal, built and reviewed alone because it destroys data | 2i, 2g, 2k's first pull requests |
+| 2i | A session's tab and work: how each launch's tab ended, outcomes, which pull requests are a session's, and watching GitHub, in the runtime, for every session ([session lifecycle](session-lifecycle/design.md)). It is built after [#330](https://github.com/tjentic/tjentic/issues/330)'s switch, which builds 2g and 2h. | 8, which builds 2g and 2h; [#318](https://github.com/tjentic/tjentic/issues/318)'s `tj status` for the cases that observe it |
+| 2j | Worktree removal, built and reviewed alone because it destroys data | 2i, 2k's first pull requests; #318's `tj status` for the cases that observe it |
 | 2k | `tj recover` reopens sessions in tabs, by their work or their tab, or one by its ID. Its first pull requests restore registered worktrees in place and merge before 2j; recreation follows 2j. | 2i; 2j for recreation |
-| 2l | Azure Boards items: state and completion | 2h, 2i |
+| 2l | Azure Boards items: state and completion | 2i |
 | 3 | Codex driver and relay, after the `typify` spike, and the design of [review before ready](#7-open-questions). Its launch endings need 2i's, and its recovery case the forms and recreation of 2j and 2k. | 8, which builds 2h; 2i; 2j and 2k for its recovery case |
 | 3b | Ending finished Codex sessions, and TJ's `worktree`, `pull_request` and `finish` tools | 3, 2k |
 | 3c | A judged finish for unfinished Codex sessions no fact can finish, through a confined review ([L14](session-lifecycle/design.md#4-decisions)) | 3b |
@@ -1507,7 +1507,7 @@ The switch from `ureq` to `reqwest`, and what a session needs at launch:
 
 Accepted by Tommy on 3 Dec 2026 ([#150](https://github.com/tjentic/tjentic/issues/150)), except the 4 Dec changes [awaiting his acceptance](session-lifecycle/design.md#111-awaiting-tommys-acceptance).
 
-It is built after the switch of [#330](https://github.com/tjentic/tjentic/issues/330), which makes TJ Rust only, outside its ten stages ([§6 of #330's design](rust-only/design.md#6-delivery)). Open draft [#278](https://github.com/tjentic/tjentic/pull/278) and closed [#279](https://github.com/tjentic/tjentic/pull/279) and [#285](https://github.com/tjentic/tjentic/pull/285) are reference implementations, not merged work.
+It is built after the switch of [#330](https://github.com/tjentic/tjentic/issues/330), which makes TJ Rust only, outside its stages ([§6 of #330's design](rust-only/design.md#6-delivery)). Open draft [#278](https://github.com/tjentic/tjentic/pull/278) and closed [#279](https://github.com/tjentic/tjentic/pull/279) and [#285](https://github.com/tjentic/tjentic/pull/285) are reference implementations, not merged work.
 
 - **Tabs:** each launch records how its tab ended, and a tab counts as closed by you only on positive evidence.
 - **Outcomes:** the runtime records when a session's work is finished: its pull requests merged, its GitHub item closed when it has no pull request, or `tj finish`. Nothing may be left for the merge and item outcomes.
@@ -1523,7 +1523,7 @@ Its acceptance cases are in the design's [step 2i table](session-lifecycle/cases
 
 Accepted by Tommy on 3 Dec 2026, except the 4 Dec changes [awaiting his acceptance](session-lifecycle/design.md#111-awaiting-tommys-acceptance).
 
-It is built after the switch of [#330](https://github.com/tjentic/tjentic/issues/330), which makes TJ Rust only, outside its ten stages ([§6 of #330's design](rust-only/design.md#6-delivery)). It is built and reviewed alone because it destroys data.
+It is built after the switch of [#330](https://github.com/tjentic/tjentic/issues/330), which makes TJ Rust only, outside its stages ([§6 of #330's design](rust-only/design.md#6-delivery)). It is built and reviewed alone because it destroys data.
 
 - **What it removes:** worktrees that pass the design's [eleven gates](session-lifecycle/removal.md#3-gates), each only with merged, unused or recreated [evidence](session-lifecycle/removal.md#2-evidence-that-permits-removal). The quiet hour is waived only when the session finished by that merge.
 - **How:** it saves commits only Git's history reaches first, and deletes the local branch at the proven head.
@@ -1536,7 +1536,7 @@ It is built after the switch of [#330](https://github.com/tjentic/tjentic/issues
 
 Accepted by Tommy on 3 Dec 2026, except the 4 Dec changes [awaiting his acceptance](session-lifecycle/design.md#111-awaiting-tommys-acceptance), [L13](session-lifecycle/design.md#4-decisions) among them.
 
-It is built after the switch of [#330](https://github.com/tjentic/tjentic/issues/330), which makes TJ Rust only, outside its ten stages ([§6 of #330's design](rust-only/design.md#6-delivery)). Open draft [#326](https://github.com/tjentic/tjentic/pull/326) and closed [#287](https://github.com/tjentic/tjentic/pull/287) are reference implementations.
+It is built after the switch of [#330](https://github.com/tjentic/tjentic/issues/330), which makes TJ Rust only, outside its stages ([§6 of #330's design](rust-only/design.md#6-delivery)). Open draft [#326](https://github.com/tjentic/tjentic/pull/326) and closed [#287](https://github.com/tjentic/tjentic/pull/287) are reference implementations.
 
 - **Scope:** `tj recover` with no arguments covers the sessions whose recorded worktree is the current folder or below it, and every worktree of a repository with a checkout there, wherever it is. From `~` that is every project, and outside a repository it doesn't refuse.
 - **Asking first:** for each repository in turn it takes that repository's lock, skipping and reporting one another run holds, and asks the forge what finished.
@@ -1553,7 +1553,7 @@ It is built after the switch of [#330](https://github.com/tjentic/tjentic/issues
 
 Accepted by Tommy on 3 Dec 2026, except the 4 Dec changes [awaiting his acceptance](session-lifecycle/design.md#111-awaiting-tommys-acceptance).
 
-It is built after the switch of [#330](https://github.com/tjentic/tjentic/issues/330), which makes TJ Rust only, outside its ten stages ([§6 of #330's design](rust-only/design.md#6-delivery)).
+It is built after the switch of [#330](https://github.com/tjentic/tjentic/issues/330), which makes TJ Rust only, outside its stages ([§6 of #330's design](rust-only/design.md#6-delivery)).
 
 The Azure Boards adapter reads an item's state, so a session's Azure item can finish its work. Under `complete = "allow"`, it applies the Azure Boards app's default transition when a pull request that says `Fixes AB#<id>` merges into the default branch. It needs step 2h's HTTP. Its cases are in the design's [step 2l table](session-lifecycle/cases.md#24-step-2l-azure-boards-items).
 
@@ -1603,7 +1603,7 @@ The result settles [Codex wire types](#7-open-questions): `typify`, `codex-codes
 
 Accepted by Tommy on 3 Dec 2026, except the 4 Dec changes [awaiting his acceptance](session-lifecycle/design.md#111-awaiting-tommys-acceptance).
 
-It is built after the switch of [#330](https://github.com/tjentic/tjentic/issues/330), which makes TJ Rust only, outside its ten stages ([§6 of #330's design](rust-only/design.md#6-delivery)). Its cases are in the design's [step 3b table](session-lifecycle/cases.md#25-step-3b-ending-finished-sessions-and-tjs-worktree-tool); Claude follows in step 7.
+It is built after the switch of [#330](https://github.com/tjentic/tjentic/issues/330), which makes TJ Rust only, outside its stages ([§6 of #330's design](rust-only/design.md#6-delivery)). Its cases are in the design's [step 3b table](session-lifecycle/cases.md#25-step-3b-ending-finished-sessions-and-tjs-worktree-tool); Claude follows in step 7.
 
 - **Ending:** a finished Codex session ends as [ending a finished session](session-lifecycle/tabs-and-work.md#4-ending-a-finished-session) says, and only then does the runtime remove the worktree.
 - **Tools:** TJ's `worktree`, `pull_request` and `finish` tools arrive, as decisions [L4 and L12](session-lifecycle/design.md#4-decisions) decide, with [where a session's worktree and pull requests come from](session-lifecycle/recovery.md#2-where-a-sessions-worktree-and-pull-requests-come-from).
@@ -1614,7 +1614,7 @@ It is built after the switch of [#330](https://github.com/tjentic/tjentic/issues
 
 Decided by Tommy on 4 Dec 2026 ([L14](session-lifecycle/design.md#4-decisions)): the judged fallback itself. Its review additions are [awaiting his acceptance](session-lifecycle/design.md#111-awaiting-tommys-acceptance). It comes after 3b, and step 7 depends on it.
 
-It is built after the switch of [#330](https://github.com/tjentic/tjentic/issues/330), which makes TJ Rust only, outside its ten stages ([§6 of #330's design](rust-only/design.md#6-delivery)). Facts come first, then the agent's `finish` tool, then the judgement, then you.
+It is built after the switch of [#330](https://github.com/tjentic/tjentic/issues/330), which makes TJ Rust only, outside its stages ([§6 of #330's design](rust-only/design.md#6-delivery)). Facts come first, then the agent's `finish` tool, then the judgement, then you.
 
 The session lifecycle design owns its rules: who is judged, how the review is confined, the transaction that records Judged, withdrawal and the turn facts it reads from 3b, all in [L14](session-lifecycle/decisions.md#14-l14-a-judged-finish-when-no-fact-decides), and the columns in its [storage list](session-lifecycle/checklists.md#1-rust).
 
@@ -1702,7 +1702,7 @@ TJ's pin pull request and its merge under the marketplace's own `.tjentic/config
 
 | Case | Passes when | Tier |
 | --- | --- | --- |
-| In a real Claude sandbox | On Linux, an agent's bare `tj finish` run inside Claude's real sandbox finishes its session. If the sandbox uses a child PID namespace, the walk fails with `AncestryUnknown`, and the [session lifecycle's L15](session-lifecycle/decisions.md#15-l15-tj-finish-with-no-argument) rule is revisited | Native, Claude, Linux |
+| In a real Claude sandbox | On Linux, an agent's bare `tj finish` run inside Claude's real sandbox finishes its session. If the sandbox runs in a PID namespace other than the one the runtime recorded, by `/proc/self/ns/pid`, the walk fails with `AncestryUnknown`, and the [session lifecycle's L15](session-lifecycle/decisions.md#15-l15-tj-finish-with-no-argument) rule is revisited | Native, Claude, Linux |
 | `! tj finish` starts no turn in Claude | In a held Claude session's tab, once Claude's driver reports turns, typing `! tj finish` runs with no turn in progress, so it counts as yours and releases the hold; if Claude starts a turn for it, the [session lifecycle's L15](session-lifecycle/decisions.md#15-l15-tj-finish-with-no-argument) rule is revisited | Native, Claude |
 | Recovery | The six recovery harness steps pass for Claude's own screen | Native, `tmux` |
 | Delegate offered | Headless Claude and Claude's own screen both offer `delegate` and its six companion tools | Native |

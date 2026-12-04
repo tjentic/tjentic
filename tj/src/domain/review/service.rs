@@ -77,9 +77,15 @@ pub fn review(
     let report = Report::new(candidate, reviewer, standards, outcome);
     let cause = match &passed {
         Err(error) => Some(error.to_string_full()),
+        // Each path quoted and escaped, since the pull request names them.
         Ok((_, findings)) if !findings.unread().is_empty() => Some(format!(
             "the reviewer didn't read all of the change: {}",
-            findings.unread().join(", ")
+            findings
+                .unread()
+                .iter()
+                .map(|path| format!("{path:?}"))
+                .collect::<Vec<_>>()
+                .join(", ")
         )),
         Ok(_) => None,
     };
@@ -378,7 +384,7 @@ mod tests {
         let error = reviewed(&forge, &passes, 2).unwrap_err();
         assert_eq!(
             error.unfinished(),
-            Some("the reviewer didn't read all of the change: a.rs")
+            Some("the reviewer didn't read all of the change: \"a.rs\"")
         );
     }
 

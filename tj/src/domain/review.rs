@@ -358,9 +358,14 @@ impl Findings {
         self
     }
 
-    /// These findings, with each unread entry that `real` knows as another spelling of a path
-    /// given as that path, once.
-    pub(crate) fn unread_as(mut self, real: impl Fn(&str) -> Option<String>) -> Self {
+    /// These findings, with each finding's file and each unread entry that `real` knows as
+    /// another spelling of a path given as that path, and each unread path once.
+    pub(crate) fn spelled_as(mut self, real: impl Fn(&str) -> Option<String>) -> Self {
+        for finding in &mut self.kept {
+            if let Some(path) = real(&finding.location.file) {
+                finding.location.file = path;
+            }
+        }
         let mut unread: Vec<String> = Vec::with_capacity(self.unread.len());
         for entry in self.unread {
             let path = real(&entry).unwrap_or(entry);
@@ -1354,10 +1359,11 @@ mod tests {
     }
 
     #[test]
-    fn an_unread_entry_spelled_otherwise_is_its_path_once() {
-        let findings = Findings::new(Vec::new(), Vec::new(), Vec::new())
+    fn a_path_spelled_otherwise_is_its_path_and_unread_once() {
+        let findings = Findings::new(vec![outside("a＠b", "one")], Vec::new(), Vec::new())
             .also_unread(&["a＠b".to_owned(), "a@b".to_owned(), "c".to_owned()])
-            .unread_as(|entry| (entry == "a＠b").then(|| "a@b".to_owned()));
+            .spelled_as(|entry| (entry == "a＠b").then(|| "a@b".to_owned()));
         assert_eq!(findings.unread(), ["a@b", "c"]);
+        assert_eq!(findings.kept[0].location.file, "a@b");
     }
 }

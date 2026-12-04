@@ -3,10 +3,11 @@
 
 /// The Git boundary a look reads.
 pub mod ports;
-/// The look over a repository's checkouts and GitHub, and `tj-listener finish`.
+/// The look over a repository's checkouts and GitHub, and `tj finish`.
 pub mod service;
 
 use std::{
+    collections::{HashMap, HashSet},
     fmt,
     num::NonZeroU32,
     path::{Path, PathBuf},
@@ -90,7 +91,7 @@ impl Outcome {
 /// Who declared a session's work finished.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Declarer {
-    /// You, with `tj-listener finish`. Unchecked.
+    /// You, with `tj finish`. Unchecked.
     You,
     /// Its agent, with TJ's `finish` tool, once nothing is left.
     Agent,
@@ -454,18 +455,110 @@ impl Session {
     }
 }
 
-/// The links `session` holds of `sessions`: its own, and those of its subagents' sessions,
-/// which count as its own.
-pub fn held_links<'s>(
-    session: &'s Session,
-    sessions: &[&'s Session],
-) -> impl Iterator<Item = &'s super::Link> {
-    session.links().iter().chain(
+/// Who opened whom with `--parent`, among the recorded sessions: a subagent's session belongs
+/// to the main session at the top of its line, whose work its links and watched pull requests
+/// count toward.
+#[derive(Debug, Default)]
+pub struct Lineage {
+    parents: HashMap<Handle, Handle>,
+}
+
+impl Lineage {
+    /// The lineage of `sessions`.
+    pub fn of<'s>(sessions: impl IntoIterator<Item = &'s Session>) -> Self {
+        Self {
+            parents: sessions
+                .into_iter()
+                .filter_map(|s| Some((s.id(), s.parent()?)))
+                .collect(),
+        }
+    }
+
+    /// The main session `session` belongs to: its furthest ancestor through `--parent`, itself
+    /// when it has none. A loop of parents ends the walk at the session it started from.
+    pub fn main(&self, session: Handle) -> Handle {
+        let mut seen = HashSet::from([session]);
+        let mut at = session;
+        while let Some(parent) = self.parents.get(&at) {
+            if !seen.insert(*parent) {
+                return session;
+            }
+            at = *parent;
+        }
+        at
+    }
+
+    /// Whether `session` descends from `ancestor` through `--parent`, however deep. No session
+    /// descends from itself, even where parents loop.
+    pub fn descends(&self, session: Handle, ancestor: Handle) -> bool {
+        if session == ancestor {
+            return false;
+        }
+        let mut seen = HashSet::from([session]);
+        let mut at = session;
+        while let Some(parent) = self.parents.get(&at) {
+            if *parent == ancestor {
+                return true;
+            }
+            if !seen.insert(*parent) {
+                return false;
+            }
+            at = *parent;
+        }
+        false
+    }
+}
+
+impl Session {
+    /// Its crew among `sessions`: every session opened with `--parent` it, and theirs, however
+    /// deep, in the order of `sessions`. Their links and watched pull requests count as its own.
+    pub fn crew<'s>(&self, sessions: &[&'s Session]) -> Vec<&'s Session> {
+        let lineage = Lineage::of(sessions.iter().copied());
         sessions
             .iter()
-            .filter(move |s| s.parent() == Some(session.id()))
-            .flat_map(|s| s.links()),
-    )
+            .copied()
+            .filter(|s| lineage.descends(s.id(), self.id()))
+            .collect()
+    }
+
+    /// The links it holds: its own, and those of its `crew`.
+    pub fn held_links<'s>(&'s self, crew: &[&'s Session]) -> impl Iterator<Item = &'s super::Link> {
+        self.links()
+            .iter()
+            .chain(crew.iter().flat_map(|s| s.links()))
+    }
+
+    /// The items it holds with its crew among `sessions`, not recorded closed, whose main
+    /// sessions of `sessions` have all finished: what `tj finish` lists for items GitHub wasn't
+    /// asked about.
+    pub fn recorded_open(&self, sessions: &[&Session]) -> Vec<Reference> {
+        let crew = self.crew(sessions);
+        let mut items: Vec<Reference> = Vec::new();
+        for link in self
+            .held_links(&crew)
+            .filter(|link| link.seen_open() != Some(false))
+        {
+            if !items.contains(link.item()) && all_finished(link.item(), sessions) {
+                items.push(link.item().clone());
+            }
+        }
+        items
+    }
+}
+
+/// Whether every main session of `sessions` holding `item` has finished. A subagent's session
+/// holds none: its links are its main session's.
+pub fn all_finished(item: &Reference, sessions: &[&Session]) -> bool {
+    let lineage = Lineage::of(sessions.iter().copied());
+    let holders: HashSet<Handle> = sessions
+        .iter()
+        .filter(|s| s.links().iter().any(|l| l.item() == item))
+        .map(|s| lineage.main(s.id()))
+        .collect();
+    sessions
+        .iter()
+        .filter(|s| holders.contains(&s.id()))
+        .all(|s| matches!(s.work(), State::Finished { .. }))
 }
 
 /// The sessions present in a span, as visits record them.
@@ -753,12 +846,6 @@ impl Worktree {
         self.seen_at
     }
 
-    /// Record that Git now reports it at `path`, as after `git worktree move`: the same Git
-    /// folder, so the same worktree.
-    pub fn moved_to(&mut self, path: PathBuf) {
-        self.path = path;
-    }
-
     /// Whether it is under `.worktrees/`.
     pub fn is_tjs(&self) -> bool {
         Self::is_under_worktrees(&self.path)
@@ -1013,6 +1100,29 @@ mod tests {
 
     fn oid(c: char) -> Oid {
         Oid::parse(&c.to_string().repeat(40)).unwrap()
+    }
+
+    #[test]
+    fn a_subagent_however_deep_belongs_to_the_main_session_at_the_top_of_its_line() {
+        let lineage = Lineage {
+            parents: HashMap::from([(session(3), session(2)), (session(2), session(1))]),
+        };
+        assert_eq!(lineage.main(session(3)), session(1));
+        assert_eq!(lineage.main(session(1)), session(1));
+        assert!(lineage.descends(session(3), session(1)));
+        assert!(lineage.descends(session(3), session(2)));
+        assert!(!lineage.descends(session(1), session(3)));
+        assert!(!lineage.descends(session(1), session(1)));
+    }
+
+    #[test]
+    fn a_loop_of_parents_ends_the_walk() {
+        let lineage = Lineage {
+            parents: HashMap::from([(session(1), session(2)), (session(2), session(1))]),
+        };
+        assert_eq!(lineage.main(session(1)), session(1));
+        assert!(lineage.descends(session(1), session(2)));
+        assert!(!lineage.descends(session(1), session(1)));
     }
 
     fn session(n: u8) -> Handle {

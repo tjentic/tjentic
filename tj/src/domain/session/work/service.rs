@@ -13,8 +13,8 @@ use newtype_uuid::TypedUuid;
 use thiserror::Error;
 
 use super::{
-    Commit, Declarer, FinishError, Folder, Left, Leftover, Link, Outcome, Presence, Pull, State,
-    Stay, Summary, Tool, Visit, Worktree, held_links,
+    Commit, Declarer, FinishError, Folder, Left, Leftover, Lineage, Link, Outcome, Presence, Pull,
+    State, Stay, Summary, Tool, Visit, Worktree, all_finished,
     ports::{
         Basis, Checkout, CheckoutError, Occupancy, Reading, RecordedCommit, Records, Repository,
         SaveError, StaleReading, Store, StoreError, WorktreeError, Worktrees,
@@ -150,34 +150,7 @@ impl Report {
     }
 }
 
-/// Whether every session of `sessions` holding `item` has finished. A session opened with
-/// `--parent` holds none: its links are its parent's.
-fn all_finished(item: &Reference, sessions: &[&Session]) -> bool {
-    let holders: HashSet<Handle> = sessions
-        .iter()
-        .filter(|s| s.links().iter().any(|l| l.item() == item))
-        .map(|s| s.parent().unwrap_or(s.id()))
-        .collect();
-    sessions
-        .iter()
-        .filter(|s| holders.contains(&s.id()))
-        .all(|s| matches!(s.work(), State::Finished { .. }))
-}
-
-/// The items `finished` holds, with its subagents' sessions, not recorded closed, whose
-/// sessions of `sessions` have all finished: what `tj-listener finish` lists for items GitHub wasn't
-/// asked about.
-pub fn recorded_open(finished: &Session, sessions: &[&Session]) -> Vec<Reference> {
-    held_links(finished, sessions)
-        .filter(|link| link.seen_open() != Some(false))
-        .map(crate::domain::session::Link::item)
-        .unique()
-        .filter(|item| all_finished(item, sessions))
-        .cloned()
-        .collect()
-}
-
-/// `tj-listener finish` couldn't record the declaration.
+/// `tj finish` couldn't record the declaration.
 #[derive(Debug, Error)]
 pub enum DeclareError {
     /// No session has this handle.
@@ -215,6 +188,10 @@ pub enum SnapshotError {
     /// What the snapshot read couldn't be recorded.
     #[error("cannot record what the snapshot read")]
     Reading(#[source] SaveError),
+    /// The checkout is a worktree TJ read at another path, which `git worktree move` moved.
+    /// TJ doesn't follow it, so nothing of it is recorded.
+    #[error("the worktree TJ read at {} moved here, so TJ doesn't read it", .0.display())]
+    Moved(PathBuf),
     /// What the snapshot was read from changed before it could be recorded. The next snapshot
     /// or look reads the checkout again.
     #[error("cannot record what the snapshot read")]
@@ -243,11 +220,8 @@ pub fn declare(
             .session(session)
             .map_err(|e| DeclareError::Session(session, e))?
             .ok_or(DeclareError::NotRecorded(session))?;
-        let crew: Vec<&Session> = records
-            .sessions
-            .iter()
-            .filter(|s| s.parent() == Some(session))
-            .collect();
+        let everyone: Vec<&Session> = records.sessions.iter().collect();
+        let crew = found.crew(&everyone);
         let read = Basis::of(&found, &crew, &launches);
         let running = found.runs(&launches, processes);
         found.finish(
@@ -302,6 +276,9 @@ pub fn opening(
         return Ok(None);
     };
     let mut records = store.records().map_err(SnapshotError::Records)?;
+    if let Some(recorded) = records.moved(&checkout) {
+        return Err(SnapshotError::Moved(recorded.path().to_path_buf()));
+    }
     // The store checks the reading before it records the launch, so against what is recorded
     // now.
     let last_seen = records
@@ -364,6 +341,7 @@ pub fn snapshot(
     {
         Ok(inspection) => Ok(inspection.unrecorded),
         Err(Unread::Git(_, error)) => Err(SnapshotError::Changes(error)),
+        Err(Unread::Moved(from, _)) => Err(SnapshotError::Moved(from)),
         Err(_) => Err(SnapshotError::Stale(StaleReading)),
     }
 }
@@ -426,6 +404,15 @@ enum Unread {
     /// stayed in the old one after TJ last read it.
     #[error("the worktree TJ read at {} was removed and another made there", .0.display())]
     Replaced(PathBuf),
+    /// The worktree TJ read at the first path is now at the second, as `git worktree move`
+    /// leaves it. TJ doesn't follow it: what was done in it is unknown for every session that
+    /// ran at either path, and nothing more of it is read or recorded.
+    #[error(
+        "the worktree TJ read at {} moved to {}: declare its work finished with `tj finish`",
+        .0.display(),
+        .1.display()
+    )]
+    Moved(PathBuf, PathBuf),
     /// Launches came or left, or another reading was recorded, while Git read it. The next
     /// look reads it again.
     #[error("launches came to or left {} while the look read it", .0.display())]
@@ -459,17 +446,31 @@ struct Facts<'f> {
     /// The checkouts recorded before this look, with the starter of each worktree no longer
     /// read decided from its launches, so a removed worktree still tracks its session.
     worktrees: &'f [Worktree],
-    /// The sessions of the repository's sessions' subagents, as now recorded.
-    subagents: &'f [Session],
+    /// The crews of the repository's sessions.
+    crews: Crews<'f>,
+}
+
+/// The sessions of a repository's sessions' subagents, however deep, with who opened whom.
+#[derive(Clone, Copy)]
+struct Crews<'c> {
+    subagents: &'c [Session],
+    lineage: &'c Lineage,
+}
+
+impl<'c> Crews<'c> {
+    /// The crew of `session`, whose links count as its own.
+    fn of(&self, session: Handle) -> Vec<&'c Session> {
+        self.subagents
+            .iter()
+            .filter(|s| self.lineage.descends(s.id(), session))
+            .collect()
+    }
 }
 
 impl<'f> Facts<'f> {
-    /// The sessions of `session`'s subagents, whose links count as its own.
+    /// The sessions of `session`'s crew, whose links count as its own.
     fn crew(&self, session: Handle) -> Vec<&'f Session> {
-        self.subagents
-            .iter()
-            .filter(|s| s.parent() == Some(session))
-            .collect()
+        self.crews.of(session)
     }
 }
 
@@ -587,15 +588,18 @@ fn present(
     boot: Option<SystemBoot>,
 ) -> Present {
     let recorded: HashSet<Handle> = records.sessions.iter().map(Session::id).collect();
+    let lineage = Lineage::of(&records.sessions);
     let launches = &records.launches;
     let (mut lost, mut unrecorded) = (false, Vec::new());
     let (mut visits, mut began) = (Vec::new(), HashSet::new());
     for launch in launches.iter().filter(|l| l.was_in(root, folder)) {
-        let session = launch.credited();
-        if let Some(handle) = session.filter(|h| !recorded.contains(h)) {
+        let credited = launch.credited();
+        if let Some(handle) = credited.filter(|h| !recorded.contains(h)) {
             unrecorded.push(handle);
             continue;
         }
+        // A subagent's launch, however deep, counts as its main session's.
+        let session = credited.map(|h| lineage.main(h));
         let subagent = launch.placement().parent.is_some();
         // A launch opening now hasn't started its client, so it starts nothing yet.
         if let Some(handle) = session
@@ -670,6 +674,26 @@ impl Inspection {
 }
 
 impl Records {
+    /// The worktree TJ recorded that `checkout` is, by its Git folder, when TJ read it at
+    /// another path: `git worktree move` moved it, and TJ doesn't follow it.
+    fn moved(&self, checkout: &Checkout) -> Option<&Worktree> {
+        self.worktrees
+            .iter()
+            .find(|tree| *tree.folder() == checkout.folder && tree.path() != checkout.root)
+    }
+
+    /// The main sessions whose launches that started their client ran in the checkout at
+    /// `root` with Git folder `folder`.
+    fn ran_in(&self, root: &Path, folder: &Folder) -> HashSet<Handle> {
+        let lineage = Lineage::of(&self.sessions);
+        self.launches
+            .iter()
+            .filter(|l| l.was_in(root, folder))
+            .filter_map(Launch::credited)
+            .map(|h| lineage.main(h))
+            .collect()
+    }
+
     /// When each session's first launch began. One that never started its client is none.
     fn first_launches(&self) -> HashMap<Handle, DateTime<Utc>> {
         let mut first: HashMap<Handle, DateTime<Utc>> = HashMap::new();
@@ -717,7 +741,15 @@ impl<'a, G: Worktrees, P: Processes> Reader<'a, G, P> {
             .dedup()
             .collect();
         let first = records.first_launches();
+        let checked: HashSet<Handle> = records
+            .sessions
+            .iter()
+            .filter(|s| s.check(&records.launches, self.processes, self.boot) != Check::Nothing)
+            .map(Session::id)
+            .collect();
         let (mut inspections, mut unreadable) = (Vec::new(), Vec::new());
+        // The Git folders of the moved worktrees found, each reported once.
+        let mut moved: Vec<Folder> = Vec::new();
         for path in paths {
             if stop.load(Ordering::SeqCst) {
                 return Err(LookError::Interrupted);
@@ -725,6 +757,13 @@ impl<'a, G: Worktrees, P: Processes> Reader<'a, G, P> {
             let checkout = match self.git.checkout(path, READING_TIME) {
                 Ok(Some(checkout)) => checkout,
                 Ok(None) => {
+                    if let Some((recorded, now_at)) = self.moved_away(records, &checked, path) {
+                        if !moved.contains(recorded.folder()) {
+                            moved.push(recorded.folder().clone());
+                            unreadable.push(Self::moved(records, recorded, &now_at));
+                        }
+                        continue;
+                    }
                     let sessions = self.stayed_on(records, path, None);
                     if sessions.as_ref().is_none_or(|s| !s.is_empty()) {
                         unreadable.push(Unreadable {
@@ -744,6 +783,13 @@ impl<'a, G: Worktrees, P: Processes> Reader<'a, G, P> {
                     continue;
                 }
             };
+            if let Some(recorded) = records.moved(&checkout) {
+                if !moved.contains(&checkout.folder) {
+                    moved.push(checkout.folder.clone());
+                    unreadable.push(Self::moved(records, recorded, &checkout.root));
+                }
+                continue;
+            }
             if let Some(sessions) = self
                 .stayed_on(records, path, Some(&checkout.folder))
                 .filter(|s| !s.is_empty())
@@ -767,6 +813,58 @@ impl<'a, G: Worktrees, P: Processes> Reader<'a, G, P> {
             }
         }
         Ok((inspections, unreadable))
+    }
+
+    /// The worktree TJ last read at `path`, where nothing is now, and where Git lists it now,
+    /// found by its Git folder among the repository's checkouts, when it holds a session the
+    /// look checks: `git worktree move` moved it. `None` when Git lists it nowhere, as when it
+    /// was removed, or can't list the repository's checkouts.
+    fn moved_away<'r>(
+        &self,
+        records: &'r Records,
+        checked: &HashSet<Handle>,
+        path: &Path,
+    ) -> Option<(&'r Worktree, PathBuf)> {
+        let recorded = records
+            .worktrees
+            .iter()
+            .filter(|tree| tree.path() == path)
+            .max_by_key(|tree| tree.seen_at())?;
+        if records
+            .ran_in(recorded.path(), recorded.folder())
+            .is_disjoint(checked)
+        {
+            return None;
+        }
+        let repository = self
+            .git
+            .repository_at(recorded.folder().common_dir())
+            .ok()??;
+        self.git
+            .checkouts(&repository)
+            .ok()?
+            .into_iter()
+            .filter(|listed| listed != path)
+            .find(|listed| {
+                self.git
+                    .checkout(listed, READING_TIME)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|there| there.folder == *recorded.folder())
+            })
+            .map(|listed| (recorded, listed))
+    }
+
+    /// The worktree TJ read as `recorded`, now at `now_at`: unknown for every session that ran
+    /// at either path.
+    fn moved(records: &Records, recorded: &Worktree, now_at: &Path) -> Unreadable {
+        let mut sessions = records.ran_in(recorded.path(), recorded.folder());
+        sessions.extend(records.ran_in(now_at, recorded.folder()));
+        Unreadable {
+            path: recorded.path().to_path_buf(),
+            why: Unread::Moved(recorded.path().to_path_buf(), now_at.to_path_buf()),
+            sessions: Some(sessions),
+        }
     }
 
     /// The checkouts recorded before this look, each worktree this look didn't read and whose
@@ -824,6 +922,7 @@ impl<'a, G: Worktrees, P: Processes> Reader<'a, G, P> {
         if trees.is_empty() && there.is_none() {
             return None;
         }
+        let lineage = Lineage::of(&records.sessions);
         let mut sessions = HashSet::new();
         for (n, (tree, seen_at)) in trees.iter().enumerate() {
             if Some(tree.folder()) == there {
@@ -857,7 +956,8 @@ impl<'a, G: Worktrees, P: Processes> Reader<'a, G, P> {
                             Stay::Still | Stay::Lost => true,
                         }
                     })
-                    .filter_map(Launch::credited),
+                    .filter_map(Launch::credited)
+                    .map(|h| lineage.main(h)),
             );
         }
         Some(sessions)
@@ -876,6 +976,9 @@ impl<'a, G: Worktrees, P: Processes> Reader<'a, G, P> {
         now: DateTime<Utc>,
     ) -> Result<Result<Inspection, Unread>, SaveError> {
         let path = checkout.root.clone();
+        if let Some(recorded) = records.moved(&checkout) {
+            return Ok(Err(Unread::Moved(recorded.path().to_path_buf(), path)));
+        }
         let (reading, inspection) = match self.prepare(records, first, None, checkout, now) {
             Ok(prepared) => prepared,
             Err(error) => return Ok(Err(Unread::Git(path, error))),
@@ -904,8 +1007,6 @@ impl<'a, G: Worktrees, P: Processes> Reader<'a, G, P> {
             .find(|w| *w.folder() == checkout.folder)
             .cloned()
             .unwrap_or_else(|| Worktree::found(checkout.root.clone(), checkout.folder.clone()));
-        // Git reports a worktree `git worktree move` moved at its new path.
-        worktree.moved_to(checkout.root.clone());
         let basis = Occupancy::of(&worktree, worktree.seen_at(), &records.launches);
         let unread = worktree.unread(&checkout.moves).to_vec();
         worktree.start(&present.visits, |visit| {
@@ -1000,6 +1101,8 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
             )
             .chain(listed.iter().map(PathBuf::as_path))
             .collect();
+        // Main sessions only: a subagent's launch counts as its main session's.
+        let lineage = Lineage::of(&records.sessions);
         let in_repository: HashSet<Handle> = records
             .launches
             .iter()
@@ -1012,20 +1115,32 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
             })
             .filter_map(Launch::credited)
             .chain(named)
+            .map(|h| lineage.main(h))
             .collect();
         let (sessions, others): (Vec<Session>, Vec<Session>) = records
             .sessions
             .into_iter()
             .partition(|s| in_repository.contains(&s.id()));
-        // The sessions of its sessions' subagents, whose items count as their parents'.
+        // The sessions of its sessions' subagents, however deep, whose items count as their
+        // main sessions'.
         let (subagents, others): (Vec<Session>, Vec<Session>) = others
             .into_iter()
-            .partition(|s| s.parent().is_some_and(|p| in_repository.contains(&p)));
+            .partition(|s| in_repository.contains(&lineage.main(s.id())));
         let checks: Vec<Check> = sessions
             .iter()
             .map(|s| s.check(&records.launches, self.processes, reader.boot))
             .collect();
-        let asked = self.ask(store, repository, &sessions, &checks, &subagents, &reads)?;
+        let asked = self.ask(
+            store,
+            repository,
+            &sessions,
+            &checks,
+            Crews {
+                subagents: &subagents,
+                lineage: &lineage,
+            },
+            &reads,
+        )?;
         self.go_on()?;
         // Its subagents' sessions first: their items' states, so their parents decide from them,
         // later looks ask only about those not known closed, and `finish` lists those recorded
@@ -1057,7 +1172,10 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
             asked: asked.as_ref(),
             launches: &records.launches,
             worktrees: &worktrees,
-            subagents: &helpers,
+            crews: Crews {
+                subagents: &helpers,
+                lineage: &lineage,
+            },
         };
         let mut verdicts = Vec::new();
         for (mut session, check) in sessions.into_iter().zip(checks) {
@@ -1066,6 +1184,7 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
             let crew = facts.crew(id);
             let running = session.runs(&records.launches, self.processes);
             let read = Basis::of(&session, &crew, &records.launches);
+            let pulls = session.pulls().len();
             let (mut left, mut waiting) = if check == Check::Nothing {
                 // Its items' states, so later looks ask only about those not known closed.
                 match facts.asked {
@@ -1083,6 +1202,18 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
             } else {
                 self.settle(store, &facts, &mut session, check, now)?
             };
+            // Nothing to write when nothing it is recorded with changed: its work, its items'
+            // states and its pull requests.
+            if Basis::of(&session, &crew, &records.launches) == read
+                && session.pulls().len() == pulls
+            {
+                verdicts.push(Verdict {
+                    session,
+                    left,
+                    waiting,
+                });
+                continue;
+            }
             self.go_on()?;
             let saved = store
                 .save_work(&mut session, &read, running, now)
@@ -1162,17 +1293,32 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
         repository: &Repository,
         sessions: &[Session],
         checks: &[Check],
-        subagents: &[Session],
+        crews: Crews<'_>,
         reads: &[Inspection],
     ) -> Result<Result<Online, Offline>, LookError> {
         let hosted = match self.forge.identify(&repository.root) {
             Ok(hosted) => hosted,
             Err(error) => return Ok(Err(Offline::Identify(error))),
         };
-        if let Err(error) = self.git.fetch(repository, &hosted.name, &[]) {
+        // A remote may name the repository by a name it had before a rename.
+        let others: Vec<forge::Repository> = match self.git.named(repository) {
+            Ok(named) => named
+                .into_iter()
+                .filter(|name| !name.is(&hosted.name))
+                .collect(),
+            Err(error) => return Ok(Err(Offline::Fetch(error))),
+        };
+        let mut names = vec![hosted.name.clone()];
+        if !others.is_empty() {
+            match self.forge.known_as(&hosted, &others) {
+                Ok(earlier) => names.extend(earlier),
+                Err(error) => return Ok(Err(Offline::Ask(error))),
+            }
+        }
+        if let Err(error) = self.git.fetch(repository, &names, &[]) {
             return Ok(Err(Offline::Fetch(error)));
         }
-        let default = match self.git.default_head(repository, &hosted.name) {
+        let default = match self.git.default_head(repository, &names) {
             Ok(default) => default,
             Err(error) => return Ok(Err(Offline::DefaultBranch(error))),
         };
@@ -1186,15 +1332,11 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
             default_head: default.is_none(),
             ..Question::default()
         };
-        let crew = |id: Handle| -> Vec<&Session> {
-            subagents
-                .iter()
-                .filter(|s| s.parent() == Some(id))
-                .collect()
-        };
+        let crew = |id: Handle| crews.of(id);
         for (session, check) in sessions.iter().zip(checks) {
             question.issues.extend(
-                held_links(session, &crew(session.id()))
+                session
+                    .held_links(&crew(session.id()))
                     .filter(|link| check.asks() || link.seen_open() != Some(false))
                     .filter_map(|link| link.item().github_issue(&hosted.name)),
             );
@@ -1264,7 +1406,7 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
         let default = default.or_else(|| answer.default_head.clone());
         let numbers: Vec<NonZeroU32> = answer.pulls().iter().map(|p| p.number).collect();
         if !numbers.is_empty()
-            && let Err(error) = self.git.fetch(repository, &hosted.name, &numbers)
+            && let Err(error) = self.git.fetch(repository, &names, &numbers)
         {
             return Ok(Err(Offline::PullHeads(error)));
         }
@@ -1346,7 +1488,7 @@ impl<G: Worktrees, F: Pulls, P: Processes> Look<'_, G, F, P> {
             Some(sessions) => sessions.contains(&session.id()),
             None => facts.launches.iter().any(|l| {
                 l.did_start()
-                    && l.serves(session.id())
+                    && l.credited().map(|h| facts.crews.lineage.main(h)) == Some(session.id())
                     && l.placement().worktree.as_deref() == Some(u.path.as_path())
             }),
         }) {
@@ -1841,12 +1983,12 @@ impl Online {
         left: &Left,
         now: DateTime<Utc>,
     ) -> Option<Waiting> {
-        let states = self.states(held_links(session, crew));
+        let states = self.states(session.held_links(crew));
         self.observe(session);
         if *session.work() != State::Unfinished || !left.is_nothing() {
             return None;
         }
-        let links: Vec<crate::domain::session::Link> = held_links(session, crew).cloned().collect();
+        let links: Vec<crate::domain::session::Link> = session.held_links(crew).cloned().collect();
         let outcome = if session.pulls().is_empty() {
             let all_closed = !states.is_empty()
                 && links

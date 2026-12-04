@@ -81,7 +81,9 @@ impl Forge {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = Group::new(command).spawn().map_err(PullsError::Run)?;
+        let mut child = Group::new(command)
+            .spawn()
+            .map_err(|e| PullsError::Run(e.into()))?;
         // Written apart, so a CLI that stops reading never holds the deadline off. One that
         // exits first, as when signed out, is told by its status.
         let writing = child.stdin().map(|mut stdin| {
@@ -90,7 +92,7 @@ impl Forge {
         });
         let output = child
             .output_until(NETWORK_TIMEOUT, &self.stop)
-            .map_err(PullsError::Run)?
+            .map_err(|e| PullsError::Run(e.into()))?
             .ok_or(PullsError::Timeout {
                 minutes: NETWORK_TIMEOUT.as_secs() / 60,
             })?;
@@ -106,7 +108,7 @@ impl Forge {
         if let Err(error) = written
             && error.kind() != io::ErrorKind::BrokenPipe
         {
-            return Err(PullsError::Run(error));
+            return Err(PullsError::Run(error.into()));
         }
         Ok(Printed {
             succeeded: output.status.success(),
@@ -221,6 +223,60 @@ impl Problem {
             && (alias.starts_with('p') || alias.starts_with('i')))
         .then_some(alias)
     }
+}
+
+/// The query for the ID of each of `repositories`, as `r<n>`. GitHub resolves a name a
+/// repository had before a rename to the repository.
+fn identities(repositories: &[Repository]) -> String {
+    let mut query = String::from("query{");
+    for (n, repository) in repositories.iter().enumerate() {
+        // Their parts are ASCII letters, digits, `-`, `_` and `.`, which need no escaping.
+        let _ = write!(
+            query,
+            r#" r{n}:repository(owner:"{}",name:"{}"){{id}}"#,
+            repository.owner(),
+            repository.name()
+        );
+    }
+    query.push('}');
+    query
+}
+
+/// The ID GitHub gave each of `count` repositories [`identities`] asked about, `None` for one
+/// it has no record of.
+fn identified(count: usize, printed: &Printed) -> Result<Vec<Option<RepositoryId>>, PullsError> {
+    #[derive(Deserialize)]
+    struct Identities {
+        data: Option<HashMap<String, Option<Id>>>,
+        #[serde(default)]
+        errors: Vec<Problem>,
+    }
+    let reply: Identities = match serde_json::from_slice(&printed.stdout) {
+        Ok(reply) => reply,
+        Err(_) if !printed.succeeded => {
+            return Err(PullsError::Unavailable(printed.stderr.clone()));
+        }
+        Err(e) => return Err(malformed(&e)),
+    };
+    if !printed.succeeded && reply.errors.is_empty() {
+        return Err(PullsError::Unavailable(printed.stderr.clone()));
+    }
+    // A name GitHub has no record of is `NOT_FOUND` at its field, beside the rest.
+    if let Some(other) = reply.errors.iter().find(|e| {
+        e.kind.as_deref() != Some("NOT_FOUND")
+            || !matches!(e.path.as_slice(), [alias] if alias.as_str().is_some_and(|a| a.starts_with('r')))
+    }) {
+        return Err(malformed(&other.message));
+    }
+    let mut data = reply.data.ok_or_else(|| malformed(&"no data"))?;
+    (0..count)
+        .map(|n| {
+            data.remove(&format!("r{n}"))
+                .flatten()
+                .map(|found| RepositoryId::parse(&found.id).map_err(|e| malformed(&e)))
+                .transpose()
+        })
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -427,6 +483,33 @@ impl Pulls for Forge {
         })
     }
 
+    fn known_as(
+        &self,
+        repository: &Hosted,
+        others: &[Repository],
+    ) -> Result<Vec<Repository>, PullsError> {
+        let mut known = Vec::new();
+        for part in others.chunks(ALIASES) {
+            let arguments: Vec<String> = vec![
+                "api".into(),
+                "--hostname".into(),
+                "github.com".into(),
+                "graphql".into(),
+                "-F".into(),
+                "query=@-".into(),
+            ];
+            let printed = self.gh(None, &arguments, &identities(part))?;
+            let ids = identified(part.len(), &printed)?;
+            known.extend(
+                part.iter()
+                    .zip(ids)
+                    .filter(|(_, id)| id.as_ref() == Some(&repository.id))
+                    .map(|(other, _)| other.clone()),
+            );
+        }
+        Ok(known)
+    }
+
     fn ask(&self, repository: &Hosted, question: &Question) -> Result<Answer, PullsError> {
         let mut whole = Answer::default();
         for part in question.parts(ALIASES) {
@@ -485,6 +568,26 @@ mod tests {
 
     fn here() -> RepositoryId {
         RepositoryId::parse(HERE).unwrap()
+    }
+
+    #[test]
+    fn a_name_github_resolves_to_a_repository_gives_its_id_and_one_it_cant_gives_none() {
+        let names = [
+            Repository::parse("paper/old-widget").unwrap(),
+            Repository::parse("paper/gone").unwrap(),
+        ];
+        assert_eq!(
+            identities(&names),
+            r#"query{ r0:repository(owner:"paper",name:"old-widget"){id} r1:repository(owner:"paper",name:"gone"){id}}"#
+        );
+        let reply = json!({
+            "data": {"r0": {"id": HERE}, "r1": null},
+            "errors": [{"type": "NOT_FOUND", "path": ["r1"], "message": "Could not resolve"}],
+        });
+        let ids = identified(2, &printed(&reply, false)).unwrap();
+        assert_eq!(ids, [Some(here()), None]);
+        let other = json!({"errors": [{"type": "FORBIDDEN", "path": ["r0"], "message": "no"}]});
+        assert!(identified(1, &printed(&other, false)).is_err());
     }
 
     #[test]

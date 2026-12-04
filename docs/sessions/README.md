@@ -104,9 +104,11 @@ A tab is closed when you quit the client or closed its tab, and **stopped while 
 TJ records whether each session's work is finished, apart from whether its tab is open. To see which sessions of the current folder's repository have finished, and what is left of the others, run `status`. To declare a session's work finished yourself, run `finish` with its handle and, optionally, a summary.
 
 ```sh
-tj-listener status
-tj-listener finish claude:SESSION_UUID --summary "Answered the question; nothing to change"
+tj status
+tj finish claude:SESSION_UUID --summary "Answered the question; nothing to change"
 ```
+
+`tj` hands both to `tj-listener status` and `tj-listener finish` with your TJ state.
 
 `status` lists the finished sessions with how they finished, the unfinished ones with what is left, and open issues whose linked sessions have all finished, wherever they ran. If GitHub can't be asked, nothing finishes and it says why. `finish` records your declaration and lists the session's open issues whose sessions have now all finished. Both only record the outcome: the session keeps running, and its worktree stays. [How TJ decides a session's work is finished](../work/README.md)
 

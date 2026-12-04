@@ -23,9 +23,9 @@ use tj_listener::{
     domain::session::{
         Handle, Session,
         work::{
-            FinishError, Left, Link, Outcome, Pull, State, Summary, held_links,
+            FinishError, Left, Link, Outcome, Pull, State, Summary,
             ports::Store as _,
-            service::{DeclareError, Look, LookError, Report, Waiting, declare, recorded_open},
+            service::{DeclareError, Look, LookError, Report, Waiting, declare},
         },
     },
     domain::tracker::Reference,
@@ -133,7 +133,7 @@ impl Finish {
         let everyone: Vec<&Session> = sessions.iter().collect();
         let items = match report.as_ref().filter(|r| r.offline.is_none()) {
             Some(report) => report.open_after(&finished, &everyone),
-            None => recorded_open(&finished, &everyone),
+            None => finished.recorded_open(&everyone),
         };
         if !items.is_empty() {
             println!("Open items whose sessions have all finished");
@@ -301,14 +301,17 @@ impl Report {
     /// this look saw open, and those GitHub gave it no state of, such as another tracker's,
     /// not recorded closed.
     fn open_after(&self, finished: &Session, everyone: &[&Session]) -> Vec<Reference> {
-        let held: Vec<&Reference> = held_links(finished, everyone)
+        let crew = finished.crew(everyone);
+        let held: Vec<&Reference> = finished
+            .held_links(&crew)
             .map(tj_listener::domain::session::Link::item)
             .collect();
         self.left_open(everyone)
             .into_iter()
             .filter(|item| held.contains(&item))
             .chain(
-                recorded_open(finished, everyone)
+                finished
+                    .recorded_open(everyone)
                     .into_iter()
                     .filter(|item| !self.answered(item)),
             )
@@ -364,7 +367,7 @@ impl Report {
                         verdict
                             .waiting
                             .as_ref()
-                            .map(|w| waiting(w, verdict.session.id())),
+                            .map(|w| w.advice(verdict.session.id())),
                     )
                 {
                     let _ = writeln!(text, "    {line}");
@@ -381,48 +384,52 @@ impl Report {
     }
 }
 
-/// Why `session`'s unfinished work with nothing left didn't finish, and what to do.
-fn waiting(waiting: &Waiting, session: Handle) -> String {
-    let declare = format!("run `tj-listener finish {session} --summary \"…\"` if its work is done");
-    match waiting {
-        Waiting::Unmerged => {
-            format!("nothing is left, but its pull requests closed without merging: {declare}")
-        }
-        Waiting::Items {
-            open,
-            unseen,
-            unchecked,
-        } => {
-            let mut reasons = Vec::new();
-            if !open.is_empty() {
-                reasons.push(format!("{} not closed", names(open)));
+/// Why unfinished work with nothing left didn't finish, as `status` prints it.
+#[ext(WaitingExt)]
+impl Waiting {
+    /// Why `session`'s unfinished work with nothing left didn't finish, and what to do.
+    fn advice(&self, session: Handle) -> String {
+        let declare = format!("run `tj finish {session} --summary \"…\"` if its work is done");
+        match self {
+            Waiting::Unmerged => {
+                format!("nothing is left, but its pull requests closed without merging: {declare}")
             }
-            if !unseen.is_empty() {
-                reasons.push(format!(
-                    "{} closed before a look saw it open",
-                    names(unseen)
-                ));
-            }
-            if !unchecked.is_empty() {
-                reasons.push(format!(
-                    "{} can't be checked: not a GitHub issue of this repository",
-                    names(unchecked)
-                ));
-            }
-            let next = if unchecked.is_empty() {
-                format!(
-                    "it finishes once every item it links has been seen open and closed, or \
+            Waiting::Items {
+                open,
+                unseen,
+                unchecked,
+            } => {
+                let mut reasons = Vec::new();
+                if !open.is_empty() {
+                    reasons.push(format!("{} not closed", names(open)));
+                }
+                if !unseen.is_empty() {
+                    reasons.push(format!(
+                        "{} closed before a look saw it open",
+                        names(unseen)
+                    ));
+                }
+                if !unchecked.is_empty() {
+                    reasons.push(format!(
+                        "{} can't be checked: not a GitHub issue of this repository",
+                        names(unchecked)
+                    ));
+                }
+                let next = if unchecked.is_empty() {
+                    format!(
+                        "it finishes once every item it links has been seen open and closed, or \
                      {declare}"
-                )
-            } else {
-                declare
-            };
-            format!("nothing is left, but {}: {next}", reasons.join(", and "))
-        }
-        Waiting::Unlinked => format!(
-            "nothing is left, but it links no pull request or item, so nothing finishes it: \
+                    )
+                } else {
+                    declare
+                };
+                format!("nothing is left, but {}: {next}", reasons.join(", and "))
+            }
+            Waiting::Unlinked => format!(
+                "nothing is left, but it links no pull request or item, so nothing finishes it: \
              {declare}"
-        ),
+            ),
+        }
     }
 }
 

@@ -144,7 +144,7 @@ impl Answer {
 pub enum PullsError {
     /// The GitHub CLI could not be run.
     #[error("cannot run the GitHub CLI")]
-    Run(#[source] std::io::Error),
+    Run(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// GitHub or the GitHub CLI could not be reached or refused.
     #[error("cannot ask GitHub: {0}")]
     Unavailable(String),
@@ -171,6 +171,16 @@ pub trait Pulls {
     /// allow. A pull request into another repository of its fork network is left out, and one
     /// GitHub has no record of is absent rather than an error.
     fn ask(&self, repository: &Hosted, question: &Question) -> Result<Answer, PullsError>;
+
+    /// Which of `others`, the repositories a checkout's remotes name, GitHub says are
+    /// `repository` by an earlier name, as after a rename, which GitHub follows: those whose ID
+    /// is its ID. One GitHub has no record of is another repository. Asked in one request per
+    /// [`Question::parts`]' bound.
+    fn known_as(
+        &self,
+        repository: &Hosted,
+        others: &[Repository],
+    ) -> Result<Vec<Repository>, PullsError>;
 }
 
 #[cfg(test)]

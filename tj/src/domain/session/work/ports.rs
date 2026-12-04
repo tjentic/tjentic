@@ -1,7 +1,6 @@
 use std::{
     collections::HashSet,
     error::Error,
-    io,
     num::NonZeroU32,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -13,7 +12,7 @@ use thiserror::Error;
 
 use itertools::Itertools as _;
 
-use super::{Commit, Folder, HeadMove, State, Worktree, held_links};
+use super::{Commit, Folder, HeadMove, State, Worktree};
 use crate::domain::{
     forge::{self, Oid, PullRef},
     session::{Handle, Launch, LaunchState, Link, Session},
@@ -94,7 +93,7 @@ pub enum CheckoutError {
     Gone(PathBuf),
     /// A file of the checkout couldn't be read.
     #[error("cannot read {}", .0.display())]
-    File(PathBuf, #[source] io::Error),
+    File(PathBuf, #[source] Box<dyn Error + Send + Sync>),
     /// Git didn't finish reading the checkout by the reading's deadline, and was stopped.
     #[error("Git took too long to read {}", .0.display())]
     Late(PathBuf),
@@ -123,22 +122,27 @@ pub trait Worktrees {
     /// operation in progress, read by its deadline.
     fn changes(&self, checkout: &Checkout) -> Result<Vec<Change>, CheckoutError>;
 
-    /// Fetch the remote that is `hosted`, pruning branches it no longer has, and the heads
-    /// GitHub holds for `pulls`. A remote whose URL names another GitHub repository is never
-    /// fetched in its place.
+    /// The GitHub repositories the URLs of `repository`'s remotes name, as Git resolves them
+    /// with its `insteadOf` rewrites, each once.
+    fn named(&self, repository: &Repository) -> Result<Vec<forge::Repository>, WorktreeError>;
+
+    /// Fetch the remote that is the GitHub repository known by `names`, its name now first,
+    /// pruning branches it no longer has, and the heads GitHub holds for `pulls`. A remote
+    /// whose URL names another GitHub repository is never fetched in its place.
     fn fetch(
         &self,
         repository: &Repository,
-        hosted: &forge::Repository,
+        names: &[forge::Repository],
         pulls: &[NonZeroU32],
     ) -> Result<(), WorktreeError>;
 
-    /// The default branch of the remote that is `hosted`, as last fetched, or `None` when Git
-    /// doesn't know which branch it is, as without the remote's `HEAD`.
+    /// The default branch of the remote that is the GitHub repository known by `names`, as
+    /// last fetched, or `None` when Git doesn't know which branch it is, as without the
+    /// remote's `HEAD`.
     fn default_head(
         &self,
         repository: &Repository,
-        hosted: &forge::Repository,
+        names: &[forge::Repository],
     ) -> Result<Option<Oid>, WorktreeError>;
 
     /// Whether `head` contains `commit`. Either missing is an error, never a no.
@@ -309,9 +313,8 @@ pub trait Store {
     ) -> Result<bool, SaveError>;
 }
 
-/// What a decision about one session read: its work, its links and those of its subagents'
-/// sessions, `crew`, with the state each item was seen in, and its launches and its subagents'
-/// with their endings.
+/// What a decision about one session read: its work, its links and its crew's, with the state
+/// each item was seen in, and its launches and its crew's with their endings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Basis {
     work: State,
@@ -320,8 +323,8 @@ pub struct Basis {
 }
 
 impl Basis {
-    /// What deciding about `session` reads of it, of its subagents' sessions in `crew` and of
-    /// `launches`, every launch recorded.
+    /// What deciding about `session` reads of it, of its `crew`, every session opened with
+    /// `--parent` it however deep, and of `launches`, which holds at least theirs.
     pub fn of(session: &Session, crew: &[&Session], launches: &[Launch]) -> Self {
         let crew: Vec<&Session> = crew
             .iter()
@@ -330,8 +333,12 @@ impl Basis {
             .collect();
         Self {
             work: session.work().clone(),
-            links: held_links(session, &crew).cloned().collect(),
-            launches: states(launches.iter().filter(|l| l.serves(session.id()))),
+            links: session.held_links(&crew).cloned().collect(),
+            launches: states(
+                launches
+                    .iter()
+                    .filter(|l| l.serves(session.id()) || crew.iter().any(|c| l.serves(c.id()))),
+            ),
         }
     }
 }

@@ -1,12 +1,12 @@
 /// Rows of the session tables and their conversion to the session model.
 pub(super) mod rows;
 
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 
 use chrono::{DateTime, Utc};
 use diesel::{
-    ExpressionMethods, NullableExpressionMethods, OptionalExtension, QueryDsl, RunQueryDsl,
-    SelectableHelper,
+    BoolExpressionMethods, ExpressionMethods, NullableExpressionMethods, OptionalExtension,
+    QueryDsl, RunQueryDsl, SelectableHelper,
     dsl::auto_type,
     result::Error as DieselError,
     sqlite::{Sqlite, SqliteConnection},
@@ -244,6 +244,48 @@ impl Tables<'_> {
             .select(rows::Launch::as_select())
             .load(self.0)?;
         found.into_iter().map(Launch::try_from).collect()
+    }
+
+    /// The launches of the sessions stored as `rows`, and those opened with `--parent` one of
+    /// `parents`, handles as stored, oldest first.
+    pub(super) fn launches_serving(
+        &mut self,
+        rows: &[i64],
+        parents: &[String],
+    ) -> Result<Vec<Launch>, ReadError> {
+        let found: Vec<rows::Launch> = launches::table
+            .left_join(tracker_references::table)
+            .left_join(sessions::table)
+            .filter(
+                launches::session
+                    .eq_any(rows.to_vec())
+                    .or(launches::parent.eq_any(parents.to_vec())),
+            )
+            .order_by((launches::created_at, launches::id))
+            .select(rows::Launch::as_select())
+            .load(self.0)?;
+        found.into_iter().map(Launch::try_from).collect()
+    }
+
+    /// The sessions opened with `--parent` `session`, and theirs, however deep: its crew.
+    pub(super) fn crew_of(&mut self, session: Handle) -> Result<Vec<Session>, ReadError> {
+        let mut crew = Vec::new();
+        let mut seen = HashSet::from([session]);
+        let mut parents = vec![session.to_string()];
+        while !parents.is_empty() {
+            let found = self.sessions(
+                sessions::table
+                    .filter(sessions::parent.eq_any(std::mem::take(&mut parents)))
+                    .into_boxed(),
+            )?;
+            for subagent in found {
+                if seen.insert(subagent.id()) {
+                    parents.push(subagent.id().to_string());
+                    crew.push(subagent);
+                }
+            }
+        }
+        Ok(crew)
     }
 
     /// One recorded launch.

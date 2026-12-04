@@ -481,14 +481,20 @@ impl Tables<'_> {
         let stored = self
             .sessions(sessions::table.filter(sessions::id.eq(row)).into_boxed())
             .map_err(read_failed)?;
-        let launches = self.launches().map_err(read_failed)?;
-        let everyone = self
-            .sessions(sessions::table.into_boxed())
-            .map_err(read_failed)?;
-        let crew: Vec<&Session> = everyone
-            .iter()
-            .filter(|s| s.parent() == Some(session.id()))
+        // Only what its basis reads: its crew and their launches, and its own.
+        let crew = self.crew_of(session.id()).map_err(read_failed)?;
+        let mut rows = vec![row];
+        for subagent in &crew {
+            rows.push(self.0.session_row(subagent.id())?);
+        }
+        let parents: Vec<String> = std::iter::once(session.id())
+            .chain(crew.iter().map(Session::id))
+            .map(|h| h.to_string())
             .collect();
+        let launches = self
+            .launches_serving(&rows, &parents)
+            .map_err(read_failed)?;
+        let crew: Vec<&Session> = crew.iter().collect();
         if stored
             .first()
             .map(|s| Basis::of(s, &crew, &launches))

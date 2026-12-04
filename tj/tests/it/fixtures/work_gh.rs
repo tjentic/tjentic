@@ -24,6 +24,10 @@
 //! commit it asks about, `asked issue <number>` for each issue and `asked default` when it asks
 //! which commit the default branch names, which `default` answers. While `signed-out` exists, every call exits with status 4.
 //!
+//! A query for repositories' IDs answers from `repo` and from `renamed`, one `<owner/name> <id>`
+//! a line for a name a repository had before a rename, and appends `asked repository
+//! <owner/name>` for each; a name neither holds is `NOT_FOUND`.
+//!
 //! A call run with any of `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR` or `GH_REPO` set appends
 //! `env <name>` for each, as the real CLI would follow them to another repository, and
 //! `gh repo view` appends `cwd <folder>`, the folder it ran in. While `hang` exists, a call
@@ -176,6 +180,51 @@ fn main() {
             (_, "query", _) => refuse("TJ passed the query as an argument"),
             _ => variables.push((name.to_owned(), value.to_owned())),
         }
+    }
+    // A query for repositories' IDs, as `r0:repository(owner:"o",name:"n"){id}`, answered
+    // from `renamed`, one `<owner/name> <id>` a line, and `repo`, as GitHub follows a rename.
+    if query.contains(":repository(owner:\"") {
+        let count = query.matches(":repository(owner:").count();
+        if count > 50 {
+            refuse(&format!("TJ asked about {count} things in one request"));
+        }
+        let renamed = fs::read_to_string(directory.join("renamed")).unwrap_or_default();
+        let mut fields = Vec::new();
+        let mut errors = Vec::new();
+        for (start, _) in query.match_indices(":repository(owner:\"") {
+            let alias = &query[query[..start].rfind(' ').unwrap() + 1..start];
+            let rest = &query[start + ":repository(owner:\"".len()..];
+            let owner = &rest[..rest.find('"').unwrap()];
+            let rest = &rest[rest.find("name:\"").unwrap() + "name:\"".len()..];
+            let named = format!("{owner}/{}", &rest[..rest.find('"').unwrap()]);
+            writeln!(calls, "asked repository {named}").unwrap();
+            let id = if named.eq_ignore_ascii_case(name) {
+                Some(here.to_owned())
+            } else {
+                renamed.lines().find_map(|line| {
+                    let (old, id) = line.split_once(' ')?;
+                    old.eq_ignore_ascii_case(&named).then(|| id.to_owned())
+                })
+            };
+            match id {
+                Some(id) => fields.push(format!(r#""{alias}":{{"id":"{id}"}}"#)),
+                None => {
+                    fields.push(format!(r#""{alias}":null"#));
+                    errors.push(format!(
+                        r#"{{"type":"NOT_FOUND","path":["{alias}"],"message":"Could not resolve to a Repository with the name '{named}'."}}"#
+                    ));
+                }
+            }
+        }
+        let data = format!(r#""data":{{{}}}"#, fields.join(","));
+        if errors.is_empty() {
+            println!("{{{data}}}");
+        } else {
+            println!(r#"{{{data},"errors":[{}]}}"#, errors.join(","));
+            eprintln!("gh: not found");
+            process::exit(1);
+        }
+        return;
     }
     let aliases = variables
         .iter()

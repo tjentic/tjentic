@@ -18,6 +18,7 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use easy_ext::ext;
+use itertools::Itertools as _;
 use percent_encoding::{NON_ALPHANUMERIC, percent_encode};
 
 use super::{Answer, GitError, LOCAL_TIMEOUT, NETWORK_TIMEOUT};
@@ -187,6 +188,61 @@ impl Path {
             .into());
         }
         Ok(hashed)
+    }
+
+    /// The state of the repository in this folder, a submodule or one inside a checkout: its
+    /// `HEAD`, or `none` before its first commit, and the Git object name of its `git status`
+    /// with the content of each file it lists, so it changes whenever its commit or its
+    /// changes do.
+    fn nested_state(&self, until: Until<'_>) -> Result<String, CheckoutError> {
+        let head = self
+            .git_by(&["rev-parse", "--verify", "--quiet", "HEAD"], until)?
+            .found()?
+            .map_or_else(
+                || "none".to_owned(),
+                |head| String::from_utf8_lossy(&head).trim().to_owned(),
+            );
+        let status = self
+            .git_by(
+                &[
+                    "status",
+                    "--porcelain=v2",
+                    "-z",
+                    "--untracked-files=all",
+                    "--ignore-submodules=none",
+                ],
+                until,
+            )?
+            .printed()?;
+        // `git status` names a changed file, not what it holds, so each file's content too.
+        let files: Vec<PathBuf> = status
+            .status_paths()
+            .into_iter()
+            .map(|listed| listed.path)
+            .filter(|path| {
+                fs::symlink_metadata(self.join(path)).is_ok_and(|m| m.file_type().is_file())
+            })
+            .collect();
+        let named: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
+        let mut listing = status;
+        for name in self.hash_all(&named, until)? {
+            listing.extend_from_slice(name.as_bytes());
+            listing.push(0);
+        }
+        let mut command = self.git_command();
+        command.args(["hash-object", "--stdin"]);
+        let hashed = self
+            .run_by(
+                command,
+                "hash-object --stdin".to_owned(),
+                Some(listing),
+                until,
+            )?
+            .printed()?;
+        Ok(format!(
+            "repository:{head}:{}",
+            String::from_utf8_lossy(&hashed).trim()
+        ))
     }
 
     /// This path's bytes: on Windows, where Git lists paths as UTF-8, as UTF-8.
@@ -379,37 +435,51 @@ impl str {
 }
 
 impl Git {
-    /// The remote that is `hosted`: one whose URL, as Git resolves it with its `insteadOf`
-    /// rewrites, names `hosted`, `origin` first. Failing that, of the remotes whose URL names no
-    /// other GitHub repository, as an SSH host alias or a local mirror doesn't, the one whose
-    /// `HEAD` is set, `origin`'s first, else `origin`, else the only one. A remote naming
-    /// another GitHub repository is never chosen in its place.
-    fn remote(
+    /// Each remote of `repository`, by name, with the GitHub repository its URL names, as Git
+    /// resolves it with its `insteadOf` rewrites, if it names one.
+    fn remotes(
         &self,
         repository: &Repository,
-        hosted: &forge::Repository,
-    ) -> Result<String, WorktreeError> {
+    ) -> Result<Vec<(String, Option<forge::Repository>)>, WorktreeError> {
         let listed = repository
             .root
             .git(&self.stop, &["remote"])?
             .printed()?
             .text()?;
-        let remotes: Vec<&str> = listed.lines().collect();
-        let mut named = Vec::new();
-        let mut eligible = Vec::new();
-        for remote in &remotes {
+        let mut remotes = Vec::new();
+        for remote in listed.lines() {
             let url = repository
                 .root
                 .git(&self.stop, &["remote", "get-url", remote])?
                 .printed()?
                 .text()?;
-            match url.trim().github_repository() {
-                Some(other) if !other.is(hosted) => {}
+            remotes.push((remote.to_owned(), url.trim().github_repository()));
+        }
+        Ok(remotes)
+    }
+
+    /// The remote that is the GitHub repository known by `names`, its name now first: one
+    /// whose URL names it by one of them, `origin` first. Failing that, of the remotes whose
+    /// URL names no other GitHub repository, as an SSH host alias or a local mirror doesn't,
+    /// the one whose `HEAD` is set, `origin`'s first, else `origin`, else the only one. A
+    /// remote naming another GitHub repository is never chosen in its place.
+    fn remote(
+        &self,
+        repository: &Repository,
+        names: &[forge::Repository],
+    ) -> Result<String, WorktreeError> {
+        let remotes = self.remotes(repository)?;
+        let mut named = Vec::new();
+        let mut eligible = Vec::new();
+        for (remote, url_names) in &remotes {
+            let remote = remote.as_str();
+            match url_names {
+                Some(other) if !names.iter().any(|name| other.is(name)) => {}
                 Some(_) => {
-                    named.push(*remote);
-                    eligible.push(*remote);
+                    named.push(remote);
+                    eligible.push(remote);
                 }
-                None => eligible.push(*remote),
+                None => eligible.push(remote),
             }
         }
         if let Some(remote) = named.iter().find(|r| **r == "origin").or(named.first()) {
@@ -449,7 +519,10 @@ impl Git {
         }
         match eligible.as_slice() {
             [only] => Ok((*only).to_owned()),
-            _ => Err(unreadable(format!("no remote to fetch {hosted} from"))),
+            _ => Err(unreadable(format!(
+                "no remote to fetch {} from",
+                names.first().map_or_else(String::new, ToString::to_string)
+            ))),
         }
     }
 
@@ -549,7 +622,7 @@ impl Worktrees for Git {
         }
         let metadata = fs::metadata(git_dir).map_err(|e| match e.kind() {
             io::ErrorKind::NotFound => CheckoutError::Gone(path.to_path_buf()),
-            _ => CheckoutError::File(git_dir.clone(), e),
+            _ => CheckoutError::File(git_dir.clone(), e.into()),
         })?;
         let birth = match metadata.created() {
             Ok(created) => Birth::At(created.into()),
@@ -622,10 +695,20 @@ impl Worktrees for Git {
         paths.extend(Self::hidden(checkout, until)?);
         paths.sort_by(|a, b| a.path.cmp(&b.path));
         paths.dedup_by(|a, b| a.path == b.path);
+        // Each entry as itself, a link not followed, so its key changes whenever it does.
+        let kinds: Vec<Option<fs::FileType>> = paths
+            .iter()
+            .map(|listed| {
+                fs::symlink_metadata(checkout.join(&listed.path))
+                    .ok()
+                    .map(|m| m.file_type())
+            })
+            .collect();
         let files: Vec<&Path> = paths
             .iter()
-            .filter(|listed| checkout.join(&listed.path).is_file())
-            .map(|listed| listed.path.as_path())
+            .zip(&kinds)
+            .filter(|(_, kind)| kind.is_some_and(|k| k.is_file()))
+            .map(|(listed, _)| listed.path.as_path())
             .collect();
         let mut hashed: HashMap<&Path, String> = files
             .iter()
@@ -633,11 +716,20 @@ impl Worktrees for Git {
             .zip(checkout.hash_all(&files, until)?)
             .collect();
         let mut changes = Vec::with_capacity(paths.len());
-        for listed in &paths {
-            let content = match hashed.remove(listed.path.as_path()) {
-                Some(name) => name,
-                None if checkout.join(&listed.path).exists() => "folder".to_owned(),
-                None => "deleted".to_owned(),
+        for (listed, kind) in paths.iter().zip(kinds) {
+            let entry = checkout.join(&listed.path);
+            let content = match (hashed.remove(listed.path.as_path()), kind) {
+                (Some(name), _) => name,
+                (None, None) => "deleted".to_owned(),
+                // A link, dangling or not, by the text of its target.
+                (None, Some(kind)) if kind.is_symlink() => {
+                    let target = fs::read_link(&entry)
+                        .map_err(|e| CheckoutError::File(entry.clone(), e.into()))?;
+                    format!("link:{}", target.to_string_lossy())
+                }
+                // A submodule or a repository inside it, by its `HEAD` and its own changes.
+                (None, Some(_)) if entry.join(".git").exists() => entry.nested_state(until)?,
+                (None, Some(_)) => "folder".to_owned(),
             };
             changes.push(Change {
                 path: listed.stored.clone(),
@@ -656,13 +748,22 @@ impl Worktrees for Git {
         Ok(changes)
     }
 
+    fn named(&self, repository: &Repository) -> Result<Vec<forge::Repository>, WorktreeError> {
+        Ok(self
+            .remotes(repository)?
+            .into_iter()
+            .filter_map(|(_, named)| named)
+            .unique()
+            .collect())
+    }
+
     fn fetch(
         &self,
         repository: &Repository,
-        hosted: &forge::Repository,
+        names: &[forge::Repository],
         pulls: &[NonZeroU32],
     ) -> Result<(), WorktreeError> {
-        let remote = self.remote(repository, hosted)?;
+        let remote = self.remote(repository, names)?;
         let heads: Vec<String> = pulls
             .iter()
             .map(|n| format!("refs/pull/{n}/head"))
@@ -690,9 +791,9 @@ impl Worktrees for Git {
     fn default_head(
         &self,
         repository: &Repository,
-        hosted: &forge::Repository,
+        names: &[forge::Repository],
     ) -> Result<Option<Oid>, WorktreeError> {
-        let remote = self.remote(repository, hosted)?;
+        let remote = self.remote(repository, names)?;
         let head = format!("refs/remotes/{remote}/HEAD");
         let Some(target) = repository
             .root

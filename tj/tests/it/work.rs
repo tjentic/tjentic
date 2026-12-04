@@ -1406,6 +1406,48 @@ fn a_declared_session_that_ran_again_and_committed_is_unfinished() {
     assert_eq!(world.work(ONE), "unfinished", "{status}");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_link_retargeted_after_a_finish_is_new_work() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    fs::create_dir(tree.join("a")).unwrap();
+    fs::create_dir(tree.join("b")).unwrap();
+    fs::write(tree.join("a/keep"), "a\n").unwrap();
+    fs::write(tree.join("b/keep"), "b\n").unwrap();
+    git(&tree, &["add", "a", "b"]);
+    git(&tree, &["commit", "--quiet", "-m", "folders"]);
+    let first = world.launch(ONE, &tree, None);
+    std::os::unix::fs::symlink("a", tree.join("current")).unwrap();
+    world.end(&first);
+    world.world(&[]);
+    assert!(world.finish(ONE, None).status.success());
+    let again = world.launch(ONE, &tree, None);
+    fs::remove_file(tree.join("current")).unwrap();
+    std::os::unix::fs::symlink("b", tree.join("current")).unwrap();
+    world.end(&again);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "unfinished", "{status}");
+}
+
+#[test]
+fn a_repository_inside_a_worktree_changed_after_a_finish_is_new_work() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let inner = tree.join("inner");
+    git(&tree, &["init", "--quiet", "inner"]);
+    let first = world.launch(ONE, &tree, None);
+    fs::write(inner.join("notes.txt"), "one\n").unwrap();
+    world.end(&first);
+    world.world(&[]);
+    assert!(world.finish(ONE, None).status.success());
+    let again = world.launch(ONE, &tree, None);
+    fs::write(inner.join("notes.txt"), "one\ntwo\n").unwrap();
+    world.end(&again);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "unfinished", "{status}");
+}
+
 #[test]
 fn finishing_a_session_whose_pull_request_just_merged_reports_the_merge() {
     let mut world = World::new();
@@ -2067,6 +2109,79 @@ fn a_remote_github_names_differently_is_skipped_and_an_alias_is_used() {
     assert_eq!(world.work(ONE), "finished", "{status}");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_remote_naming_the_repository_before_a_rename_is_fetched() {
+    let mut world = World::new();
+    let checkout = world.checkout();
+    let github = world.github();
+    // `origin` names the repository as it was before a rename, which GitHub follows. Git
+    // fetches it over SSH, here from the stand-in repository, and pushes there directly.
+    git(
+        &checkout,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "git@github.com:paper/old-widget.git",
+        ],
+    );
+    git(
+        &checkout,
+        &[
+            "remote",
+            "set-url",
+            "--push",
+            "origin",
+            github.to_str().unwrap(),
+        ],
+    );
+    git(&checkout, &["config", "ssh.variant", "simple"]);
+    git(
+        &checkout,
+        &[
+            "config",
+            "core.sshCommand",
+            &format!("git upload-pack '{}' #", github.display()),
+        ],
+    );
+    let tree = world.worktree("x", "feature/x");
+    let base = world.main();
+    let launch = world.launch(ONE, &tree, None);
+    let commit = World::commit(&tree, "a.txt");
+    let head = World::publish(&tree, "feature/x", 5);
+    world.end(&launch);
+    let merge = world.merge(&head, "squash");
+    world.world(&[pull(
+        5,
+        "MERGED",
+        "feature/x",
+        &head,
+        &base,
+        &merge,
+        &[&commit],
+    )]);
+    // Until GitHub says the old name is this repository, no remote is.
+    let status = world.status();
+    assert!(
+        status.contains("no remote to fetch paper/widget from"),
+        "{status}"
+    );
+    fs::write(
+        world.bin.join("renamed"),
+        format!("paper/old-widget {REPOSITORY}\n"),
+    )
+    .unwrap();
+    let status = world.status();
+    assert!(!status.contains("Couldn't ask GitHub"), "{status}");
+    assert_eq!(world.work(ONE), "finished", "{status}");
+    let calls = fs::read_to_string(world.bin.join("calls")).unwrap();
+    assert!(
+        calls.contains("asked repository paper/old-widget"),
+        "{calls}"
+    );
+}
+
 #[test]
 fn a_launch_naming_an_unrecorded_parent_is_refused_and_a_stored_one_is_left_out() {
     let mut world = World::new();
@@ -2653,10 +2768,29 @@ fn a_subagent_sessions_item_is_asked_about_and_listed_through_its_parent() {
 /// Open session `TWO` in `folder` as a subagent of session `ONE`, with `item` linked if given.
 /// Returns its launch's id.
 fn subagent(world: &mut World, folder: &Path, item: Option<&str>) -> String {
-    let launch = "019a0000-0000-7000-8000-0000000000dd";
+    opened_by(
+        world,
+        ONE,
+        TWO,
+        "019a0000-0000-7000-8000-0000000000dd",
+        folder,
+        item,
+    )
+}
+
+/// Open session `id` in `folder` with launch `launch`, as a subagent of session `parent`, with
+/// `item` linked if given. Returns its launch's id.
+fn opened_by(
+    world: &mut World,
+    parent: &str,
+    id: &str,
+    launch: &str,
+    folder: &Path,
+    item: Option<&str>,
+) -> String {
     let pid = world.wrapper().to_string();
     let profile = world.root.path().join("claude");
-    let parent = format!("claude:{ONE}");
+    let parent = format!("claude:{parent}");
     let mut args = vec![
         "sessions",
         "open",
@@ -2673,13 +2807,52 @@ fn subagent(world: &mut World, folder: &Path, item: Option<&str>) -> String {
         "--parent",
         &parent,
         "--session",
-        TWO,
+        id,
     ];
     if let Some(item) = item {
         args.extend(["--item", item]);
     }
     world.ok(world.root.path(), &args);
     launch.to_owned()
+}
+
+#[test]
+fn a_subagent_of_a_subagent_counts_toward_the_main_session() {
+    let mut world = World::new();
+    let checkout = world.checkout();
+    let tree = world.worktree("x", "feature/x");
+    let main = world.launch(ONE, &checkout, None);
+    let helper = subagent(&mut world, &checkout, Some(ISSUE));
+    let grandchild = "019a0000-0000-7000-8000-00000000f003";
+    let deeper = opened_by(
+        &mut world,
+        TWO,
+        grandchild,
+        "019a0000-0000-7000-8000-0000000000ee",
+        &tree,
+        None,
+    );
+    world.end(&deeper);
+    world.end(&helper);
+    world.end(&main);
+    world.world(&["issue 7 OPEN".to_owned()]);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "unfinished", "{status}");
+    assert!(!status.contains(TWO), "{status}");
+    assert!(!status.contains(grandchild), "{status}");
+    world.world(&["issue 7 CLOSED".to_owned()]);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "finished", "{status}");
+    assert!(
+        status.contains("Item closed: github:github.com/paper/widget:7"),
+        "{status}"
+    );
+    // It runs again and commits: new work reopens it.
+    let again = world.launch(ONE, &tree, None);
+    World::commit(&tree, "a.txt");
+    world.end(&again);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "unfinished", "{status}");
 }
 
 #[test]
@@ -2775,7 +2948,42 @@ fn finish_asks_about_a_session_tj_never_launched() {
 }
 
 #[test]
-fn a_worktree_git_moved_is_read_at_its_new_path() {
+fn a_session_whose_worktree_moved_is_left_unknown() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let base = world.main();
+    let launch = world.launch(ONE, &tree, None);
+    let commit = World::commit(&tree, "a.txt");
+    let head = World::publish(&tree, "feature/x", 5);
+    let merge = world.merge(&head, "squash");
+    world.end(&launch);
+    // Moved after the session quit, with no launch since, and edited at its new path.
+    let moved = tree.with_file_name("y");
+    move_worktree(&world, &tree, &moved);
+    fs::write(moved.join("a.txt"), "edited\n").unwrap();
+    world.world(&[pull(
+        5,
+        "MERGED",
+        "feature/x",
+        &head,
+        &base,
+        &merge,
+        &[&commit],
+    )]);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "unfinished", "{status}");
+    assert!(
+        status.contains(&format!(
+            "unknown: the worktree TJ read at {} moved to {}",
+            shown(&tree),
+            shown(&moved)
+        )),
+        "{status}"
+    );
+}
+
+#[test]
+fn a_session_launched_in_a_moved_worktree_is_left_unknown_and_nothing_is_recorded() {
     #[derive(diesel::QueryableByName)]
     struct Row {
         #[diesel(sql_type = Text)]
@@ -2788,24 +2996,19 @@ fn a_worktree_git_moved_is_read_at_its_new_path() {
     world.world(&["issue 7 OPEN".to_owned()]);
     world.status();
     let moved = tree.with_file_name("y");
-    git(
-        &world.checkout(),
-        &[
-            "worktree",
-            "move",
-            tree.to_str().unwrap(),
-            moved.to_str().unwrap(),
-        ],
-    );
+    move_worktree(&world, &tree, &moved);
     world.launch(TWO, &moved, Some(ISSUE));
     let commit = World::commit(&moved, "b.txt");
     let status = world.status();
-    assert!(!status.contains("while the look read it"), "{status}");
-    assert_eq!(
-        commit_rows(&world, &commit),
-        [(TWO.to_owned(), false)],
-        "{status}"
+    let unknown = format!(
+        "unknown: the worktree TJ read at {} moved to {}",
+        shown(&tree),
+        shown(&moved)
     );
+    assert_eq!(status.matches(&unknown).count(), 2, "{status}");
+    assert_eq!(world.work(ONE), "unfinished", "{status}");
+    assert_eq!(world.work(TWO), "unfinished", "{status}");
+    assert_eq!(commit_rows(&world, &commit), [], "{status}");
     let mut db = super::open(&world.state().join("workflows.sqlite3"));
     let paths: Vec<String> = sql_query("SELECT path FROM worktrees WHERE path LIKE '%worktrees%'")
         .load::<Row>(&mut db)
@@ -2815,7 +3018,20 @@ fn a_worktree_git_moved_is_read_at_its_new_path() {
         .collect();
     // Git names it in its own form, so by its folder's name.
     let names: Vec<_> = paths.iter().map(|p| Path::new(p).file_name()).collect();
-    assert_eq!(names, [moved.file_name()], "{status}");
+    assert_eq!(names, [tree.file_name()], "{status}");
+}
+
+/// Move the worktree at `from` to `to` as `git worktree move` does.
+fn move_worktree(world: &World, from: &Path, to: &Path) {
+    git(
+        &world.checkout(),
+        &[
+            "worktree",
+            "move",
+            from.to_str().unwrap(),
+            to.to_str().unwrap(),
+        ],
+    );
 }
 
 #[test]
@@ -2849,8 +3065,7 @@ fn status_says_why_unfinished_work_with_nothing_left_has_not_finished() {
     world.end(&launch);
     world.world(&["issue 7 OPEN".to_owned()]);
     let status = world.status();
-    let declare =
-        format!("run `tj-listener finish claude:{ONE} --summary \"…\"` if its work is done");
+    let declare = format!("run `tj finish claude:{ONE} --summary \"…\"` if its work is done");
     assert!(
         status.contains(&format!(
             "nothing is left, but github:github.com/paper/widget:7 not closed: it finishes once \

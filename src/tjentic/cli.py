@@ -105,6 +105,16 @@ def sessions(
     return subprocess.run(native, env=environment, check=False).returncode
 
 
+def work(args: argparse.Namespace, state: Path, environment: Mapping[str, str]) -> int:
+    """Hand `tj status` or `tj finish` to the listener, which looks at this folder."""
+    native = [str(listener_path()), "--state", str(state), args.command]
+    if args.command == "finish":
+        native.append(args.session)
+        if args.summary is not None:
+            native.extend(["--summary", args.summary])
+    return subprocess.run(native, env=environment, check=False).returncode
+
+
 def items(operation: Sequence[str], state: Path, config: Path, directory: Path) -> int:
     """Create or resolve tracker items for the project containing `directory`."""
     native = [
@@ -247,6 +257,15 @@ def main(
         add_help=False,
     )
     store.add_argument("operation", nargs=argparse.REMAINDER)
+    commands.add_parser(
+        "status",
+        help="show which sessions' work here is finished, and what is left",
+    )
+    finish = commands.add_parser(
+        "finish", help="declare a session's work finished, after a look"
+    )
+    finish.add_argument("session", metavar="HOST:SESSION_ID")
+    finish.add_argument("--summary", help="one line saying what was done")
     tracked = commands.add_parser(
         "item",
         help="create a tracker item once in the tracker this project selects, or "
@@ -482,6 +501,8 @@ def main(
             return sessions(args.operation, codex_command, workflow_state, os.environ)
         if args.command == "item":
             return items(args.operation, workflow_state, config, Path.cwd())
+        if args.command in {"status", "finish"}:
+            return work(args, workflow_state, os.environ)
         return recover(args, codex_command, workflow_state, os.environ)
     except (OSError, TjenticError) as error:
         print(f"tj: {_display(str(error))}", file=sys.stderr)

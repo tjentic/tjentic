@@ -15,6 +15,7 @@ from uuid import UUID
 
 from tjentic import folders, review, standards
 from tjentic.errors import TjenticError
+from tjentic.forwarding import INTERRUPT, STOPS, run_forwarding
 from tjentic.git_environment import forget_git_location
 from tjentic.hosts.host import Host
 from tjentic.hosts.terminal import NATIVE
@@ -64,7 +65,17 @@ def recover(
     native.extend(profiles(environment, codex))
     if args.open:
         native.extend(["--open", "--launcher", str(launcher_path())])
-        return subprocess.run(native, env=environment, check=False).returncode
+        # Ctrl-C reaches the listener through the terminal, which prints what it did and
+        # exits 130; the other stops are handed on. Where the terminal doesn't reach the
+        # listener, as on Windows, Ctrl-C is handed on too.
+        windows = sys.platform == "win32"
+        return run_forwarding(
+            native,
+            Path.cwd(),
+            environment,
+            forwarded=[*STOPS, *([INTERRUPT] if windows else [])],
+            ignored=[] if windows else [INTERRUPT],
+        )
     if args.list:
         native.append("--list")
     if args.resume is None:

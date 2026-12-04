@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 
+use chrono::TimeDelta;
 use newtype_uuid::TypedUuid;
 use thiserror::Error;
 
@@ -20,6 +21,10 @@ use super::{
         RestoreError, Tabs, Worktrees,
     },
 };
+
+/// How long a client must run for its launcher to confirm it started, which `tj`'s launcher waits
+/// for before it records that: a run shorter than this is one that started and exited.
+const CONFIRMED_AFTER: TimeDelta = TimeDelta::seconds(3);
 
 /// How long to wait for the tabs just opened to start their clients, and how often to look.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -103,8 +108,8 @@ pub enum NotOpened {
     #[error("the directory it ran in, {}, is missing from its worktree", .0.display())]
     NoDirectory(PathBuf),
     /// The terminal refused the tab.
-    #[error("Kitty could not open its tab")]
-    Tab(#[source] OpenError),
+    #[error(transparent)]
+    Tab(OpenError),
     /// The tab opened and the session was not picked up.
     #[error("it was not picked up: {0}")]
     NotPickedUp(Saw),
@@ -214,7 +219,8 @@ pub struct Stopped {
 pub struct Report {
     /// The repository's sessions the form chose, oldest first.
     pub outcomes: Vec<Outcome>,
-    /// The sessions it found that it opened nothing for, because the terminal can't be driven.
+    /// The sessions it found that it opened nothing for, because the terminal can't be driven or
+    /// it was interrupted first.
     pub stopped: Vec<Stopped>,
     /// Why the terminal can't be driven, when it can't.
     pub terminal: Option<CheckError>,
@@ -475,7 +481,18 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
         let mut waiting = Vec::new();
         // A folder is written again once, whichever of its sessions comes first.
         let mut remade: BTreeMap<PathBuf, Remade> = BTreeMap::new();
+        // Sessions left unprepared when TJ is asked to stop, which stops it from restoring any
+        // more folders or opening any more tabs.
+        let mut stopped = Vec::new();
         for candidate in &candidates {
+            if self.interrupted() {
+                stopped.push(Stopped {
+                    session: candidate.session.id(),
+                    folder: candidate.session.cwd().to_path_buf(),
+                    stop: candidate.stop,
+                });
+                continue;
+            }
             let mut changes = Changes::default();
             let result = self
                 .prepare(candidate, &mut changes, &mut remade)
@@ -500,10 +517,10 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
                 result,
             });
         }
-        let interrupted = self.await_starts(&mut outcomes, waiting, patience);
+        let interrupted = self.await_starts(&mut outcomes, waiting, patience) || self.interrupted();
         Ok(Report {
             outcomes,
-            stopped: Vec::new(),
+            stopped,
             terminal: None,
             running,
             skipped,
@@ -531,7 +548,7 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
             let stop = match tab {
                 Tab::Stopped(stop) => stop,
                 Tab::Open => {
-                    if self.worktrees.contains(session.cwd()) {
+                    if self.worktrees.contains(session.root()) {
                         running.push(Running {
                             session: session.id(),
                             folder: session.cwd().to_path_buf(),
@@ -544,7 +561,7 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
             // Another repository's sessions are only counted, from TJ's records and the process
             // table: asking their hosts what they hold would cost a query for each, whichever
             // repository this is run in.
-            if !self.worktrees.contains(session.cwd()) {
+            if !self.worktrees.contains(session.root()) {
                 if let Some(repository) = self.worktrees.repository_of(session.root()) {
                     *elsewhere.entry(repository).or_default() += 1;
                 }
@@ -699,11 +716,14 @@ impl<'a, R: Records, W: Worktrees, T: Tabs, P: Processes, C: Clock, H: Conversat
                 match launches.first() {
                     Some(launch) if Some(launch.id()) != tab.replaces => {
                         let ended = matches!(launch.state(), LaunchState::Ended { .. });
-                        if launch.client_started_at().is_some() {
-                            // A client that ran on was seen running before it ended. One that
-                            // exited at once has its start written with its ending, in one
-                            // write, and is not a session picked up.
-                            if ended {
+                        if let Some(started) = launch.client_started_at() {
+                            // A client that ran as long as the launcher waits to confirm one was
+                            // reopened, whatever happened to it after. A shorter run has its
+                            // start written with its ending, in one write, and is not a session
+                            // picked up.
+                            if let LaunchState::Ended { at, .. } = launch.state()
+                                && at.signed_duration_since(started) < CONFIRMED_AFTER
+                            {
                                 outcomes[tab.outcome].result =
                                     Err(NotOpened::NotPickedUp(Saw::StartedThenEnded));
                             }

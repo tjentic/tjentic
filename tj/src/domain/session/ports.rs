@@ -85,6 +85,15 @@ pub struct InspectError {
     pub source: Cause,
 }
 
+/// `path` as a shell reads it as one word, for a command a person is told to run.
+fn quoted(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    match shlex::try_quote(&text) {
+        Ok(quoted) => quoted.into_owned(),
+        Err(_) => text.clone().into_owned(),
+    }
+}
+
 /// A worktree's folder could not be written again where Git still registers it.
 #[derive(Debug, Error)]
 pub enum RestoreError {
@@ -111,7 +120,7 @@ pub enum RestoreError {
     #[error("{} is not there, so the worktree is not written into it", .0.display())]
     NoParent(PathBuf),
     /// The worktree was moved by hand, and Git still registers it at its old path.
-    #[error("it was moved to {}: run `git worktree repair {}`", .0.display(), .0.display())]
+    #[error("it was moved to {}: run `git worktree repair {}`", .0.display(), quoted(.0))]
     Moved(PathBuf),
 }
 
@@ -133,7 +142,9 @@ pub trait Conversations {
 
 /// The repository whose sessions are reopened, as Git sees its worktrees.
 pub trait Worktrees {
-    /// Whether `folder` belongs to this repository, by its registered worktrees.
+    /// Whether `folder` belongs to this repository: one that is there, when its Git folder is
+    /// this one's, and one that is gone, when Git registered a worktree there or it was in a folder
+    /// TJ places worktrees in.
     fn contains(&self, folder: &Path) -> bool;
 
     /// What is at `folder`.
@@ -156,8 +167,8 @@ pub trait Worktrees {
 /// The terminal window cannot be driven, so no tab is opened.
 #[derive(Debug, Error)]
 pub enum CheckError {
-    /// TJ is not running in a terminal it can open tabs in.
-    #[error("not running in a Kitty window: {0}")]
+    /// TJ is not in a Kitty window it can use.
+    #[error("TJ is not in a Kitty window it can use: {0}")]
     NoTerminal(String),
     /// The window TJ runs in is not one the terminal lists.
     #[error("Kitty lists no window {window}")]
@@ -173,8 +184,8 @@ pub enum CheckError {
 /// A tab could not be opened.
 #[derive(Debug, Error)]
 pub enum OpenError {
-    /// TJ is not running in a terminal it can open tabs in.
-    #[error("not running in a Kitty window: {0}")]
+    /// TJ is not in a Kitty window it can use.
+    #[error("TJ is not in a Kitty window it can use: {0}")]
     NoTerminal(String),
     /// The terminal refused or failed to open the tab.
     #[error("Kitty could not open the tab")]

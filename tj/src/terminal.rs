@@ -29,23 +29,23 @@ const FORWARDED: [&str; 7] = [
 
 /// A Kitty window, by the numeric ID Kitty reports in `KITTY_WINDOW_ID`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Window(u32);
+struct Window(u32);
 
 /// `KITTY_WINDOW_ID` names no window.
 #[derive(Debug, Error, PartialEq, Eq)]
 #[error("KITTY_WINDOW_ID is `{0}`, not a window number")]
-pub struct WindowError(String);
+struct WindowError(String);
 
 impl Window {
     /// The window an environment variable names, or why it names none.
-    pub fn parse(text: &str) -> Result<Self, WindowError> {
+    fn parse(text: &str) -> Result<Self, WindowError> {
         text.parse()
             .map(Self)
             .map_err(|_| WindowError(text.to_owned()))
     }
 
     /// The window's number.
-    pub fn get(self) -> u32 {
+    fn get(self) -> u32 {
         self.0
     }
 }

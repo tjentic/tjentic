@@ -54,3 +54,48 @@ def in_a_tab(code: str, key: bytes | None, cwd: Path) -> tuple[int, str, bool]:
     finally:
         os.close(terminal)
         os.close(tab)
+
+
+def interrupted_in_a_terminal(code: str, ready: Path, cwd: Path) -> tuple[int, str]:
+    """Run `code` as the foreground program of a terminal of its own, and type Ctrl-C
+    once `ready` is written. Returns its status and what it showed. The terminal sends
+    the interrupt to every program in the foreground, as a user's does.
+    """
+    import pty
+    import select
+
+    master, slave = pty.openpty()  # type: ignore[attr-defined,unused-ignore]
+    # The program takes the terminal for its own, as a login shell's child does.
+    own = "import fcntl, termios\nfcntl.ioctl(0, termios.TIOCSCTTY, 0)\n"
+    shown = b""
+    try:
+        with subprocess.Popen(
+            [sys.executable, "-c", own + code],
+            stdin=slave,
+            stdout=slave,
+            stderr=slave,
+            cwd=cwd,
+            start_new_session=True,
+        ) as program:
+            for _ in range(600):
+                if ready.exists():
+                    break
+                time.sleep(0.05)
+            else:
+                raise AssertionError("the program never became ready")
+            os.write(master, b"\x03")
+            for _ in range(600):
+                if select.select([master], [], [], 0.05)[0]:
+                    try:
+                        chunk = os.read(master, 4096)
+                    except OSError:
+                        break
+                    if not chunk:
+                        break
+                    shown += chunk
+                if program.poll() is not None:
+                    break
+            return program.wait(timeout=20), shown.decode(errors="replace")
+    finally:
+        os.close(master)
+        os.close(slave)

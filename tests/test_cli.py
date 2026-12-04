@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import pytest
 from fake_install import Rig, posix
-from pty_tab import in_a_tab
+from pty_tab import in_a_tab, interrupted_in_a_terminal
 
 from tjentic import standards
 from tjentic.cli import main
@@ -557,27 +557,40 @@ def test_failed_start_in_a_tj_tab_waits_for_a_key(
 
 @posix
 @pytest.mark.parametrize(
-    ("run", "status", "asks", "shown"),
-    [
-        ("lambda: 0", 0, False, ""),
-        ("lambda: 3", 3, True, ""),
-        ("fails", 1, True, "KeyError: 'x'"),
-    ],
-    ids=["quits", "exits-with-an-error", "unexpected-failure"],
+    "failure",
+    ["state-is-not-a-folder", "listener-prints-garbage"],
 )
-def test_a_tj_tab_waits_for_a_key_when_its_client_fails_however_it_fails(
-    run: str, status: int, asks: bool, shown: str, tmp_path: Path
+def test_a_tj_tab_waits_for_a_key_when_its_start_fails_however_it_fails(
+    failure: str, tmp_path: Path
 ) -> None:
-    code = (
-        "import sys; from tjentic.cli import _held\n"
-        "def fails():\n    raise KeyError('x')\n"
-        f"sys.exit(_held({run}))"
+    listener = tmp_path / "tj-listener"
+    listener.write_text(
+        f"#!{sys.executable}\nprint('this is not JSON')\n", encoding="utf-8"
     )
-    got, written, asked = in_a_tab(code, b"x", tmp_path)
-    assert got == status
-    assert asked is asks
-    # An unexpected failure keeps its traceback, so it can be told what it was.
-    assert shown in written
+    listener.chmod(0o755)
+    state = tmp_path / "state-file"
+    state.write_text("", encoding="utf-8")
+    setup = (
+        f"os.environ['XDG_STATE_HOME'] = {str(state)!r}\n"
+        if failure == "state-is-not-a-folder"
+        else f"cli.listener_path = lambda: Path({str(listener)!r})\n"
+    )
+    # The public command, which in the second case fails in a way TJ didn't plan for.
+    code = (
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        "import tjentic.cli as cli\n"
+        f"{setup}"
+        f"sys.exit(cli.main(['recover', '--resume', {FIRST!r}, '--pause-on-error']))"
+    )
+    status, written, asked = in_a_tab(code, b"x", tmp_path)
+    assert status == 1
+    assert asked
+    # What failed is shown, and an unexpected failure keeps its traceback.
+    if failure == "listener-prints-garbage":
+        assert "JSONDecodeError" in written
+    else:
+        assert written.startswith("tj: ")
 
 
 @pytest.mark.parametrize(
@@ -950,3 +963,36 @@ def test_workflow_run_passes_the_session_that_runs_it(
     monkeypatch.setenv("CODEX_THREAD_ID", SECOND)
     assert main(["workflow", "status", "item"]) == 0
     assert callers == [("run", None), ("run", FIRST), ("status", None)]
+
+
+@posix
+def test_ctrl_c_while_tj_recover_open_waits_reaches_the_listener_and_not_tj(
+    tmp_path: Path,
+) -> None:
+    ready = tmp_path / "ready"
+    listener = tmp_path / "tj-listener"
+    # A listener that takes a moment to put together what it did, as one in the middle
+    # of a restore does, and then reports it and exits 130.
+    listener.write_text(
+        f"#!{sys.executable}\n"
+        "import signal, sys, time\n"
+        "def interrupted(number, frame):\n"
+        "    time.sleep(1)\n"
+        "    print('REPORT: what was done', flush=True)\n"
+        "    sys.exit(130)\n"
+        "signal.signal(signal.SIGINT, interrupted)\n"
+        f"open({str(ready)!r}, 'w').close()\n"
+        "time.sleep(60)\n",
+        encoding="utf-8",
+    )
+    listener.chmod(0o755)
+    code = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "import tjentic.cli as cli\n"
+        f"cli.listener_path = lambda: Path({str(listener)!r})\n"
+        f"sys.exit(cli.main(['recover', '--open']))"
+    )
+    status, shown = interrupted_in_a_terminal(code, ready, tmp_path)
+    assert "REPORT: what was done" in shown
+    assert status == 130

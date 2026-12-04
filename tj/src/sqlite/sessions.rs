@@ -27,7 +27,7 @@ use super::{
 use crate::domain::{
     session::{
         self, AdoptError, Handle, Launch, LaunchEnded, Link, Resume, Role, Session, TakeOverError,
-        Wrapper,
+        Work, Wrapper,
         ending::Ending,
         ports::{Processes, RecordError, Records},
     },
@@ -303,6 +303,22 @@ impl Tables<'_> {
         self.write_session(session, true).map(|_| ())
     }
 
+    /// A launch bound the session: work recorded before TJ recorded work is tracked from now on
+    /// ([`Session::resumed`]). Only that column is written, so nothing else the store holds of
+    /// the session, such as an outcome, is proposed again.
+    pub(super) fn track_resumed(&mut self, handle: Handle) -> Result<(), WriteError> {
+        diesel::update(
+            sessions::table
+                .filter(sessions::host.eq(handle.host().as_str()))
+                .filter(sessions::native_id.eq(handle.native_id().to_string()))
+                .filter(sessions::work.eq(Work::Unknown.name())),
+        )
+        .set(sessions::work.eq(Work::Untracked.name()))
+        .execute(self.0)
+        .map_err(WriteError::storage)?;
+        Ok(())
+    }
+
     /// Record a session and its links unless it is already recorded. Returns whether it was
     /// added.
     pub(super) fn insert_session(&mut self, session: &Session) -> Result<bool, WriteError> {
@@ -332,7 +348,6 @@ impl Tables<'_> {
                     sessions::closing_requested_at.eq(excluded(sessions::closing_requested_at)),
                     sessions::ended_at.eq(excluded(sessions::ended_at)),
                     sessions::end_reason.eq(excluded(sessions::end_reason)),
-                    sessions::work.eq(excluded(sessions::work)),
                 ))
                 .returning(sessions::id.assume_not_null())
                 .get_result(self.0)
@@ -563,6 +578,7 @@ impl Store {
                     None => (Session::begin(handle, &launch, now), None),
                 };
                 tables.save_session(&session).map_err(OpenError::Write)?;
+                tables.track_resumed(handle).map_err(OpenError::Write)?;
                 tables.insert_launch(&launch).map_err(OpenError::Write)?;
                 if let Some(resume) = resume {
                     let write = |e| OpenError::Write(WriteError::Storage(e));
@@ -615,6 +631,7 @@ impl Store {
                     None => Session::started_by(handle, &launch),
                 };
                 tables.save_session(&session).map_err(BindError::Write)?;
+                tables.track_resumed(handle).map_err(BindError::Write)?;
                 tables
                     .save_launch(&launch)
                     .map_err(|e| BindError::Write(WriteError::Storage(e)))?;
@@ -623,12 +640,12 @@ impl Store {
         )
     }
 
-    /// Record that a launch's client started, once its launcher's standards check and the client's
-    /// own start have passed. A second mark keeps the first.
+    /// Record that a launch's client started at `at`, once its launcher's standards check and the
+    /// client's own start have passed. A second mark keeps the first.
     pub fn start_client(
         &mut self,
         id: TypedUuid<Launch>,
-        now: DateTime<Utc>,
+        at: DateTime<Utc>,
     ) -> Result<Launch, StartError> {
         self.connection.write(
             |e| StartError::Write(StorageError::from(e)),
@@ -638,7 +655,7 @@ impl Store {
                     .launch(id)
                     .map_err(StartError::Read)?
                     .ok_or(StartError::Unknown(id))?;
-                launch.mark_client_started(now)?;
+                launch.mark_client_started(at)?;
                 tables.save_launch(&launch).map_err(StartError::Write)?;
                 Ok(launch)
             },

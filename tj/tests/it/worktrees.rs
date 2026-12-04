@@ -443,3 +443,19 @@ fn a_worktree_moved_by_hand_is_reported_where_it_went_and_nothing_is_written_at_
     );
     assert!(registered(&primary).contains("worktrees/a"));
 }
+
+#[test]
+fn the_repair_command_for_a_moved_worktree_is_quoted_for_a_shell() {
+    let tmp = tempfile::tempdir().unwrap();
+    let primary = repository(tmp.path());
+    let old = primary.join(".worktrees/a");
+    let new = primary.join(".worktrees/b c; echo");
+    add(&primary, &old, "topic");
+    std::fs::rename(&old, &new).unwrap();
+    let repository = Repository::discover(&primary).unwrap();
+    let error = repository.restore(&old).unwrap_err();
+    // Pasted into a shell, the path is one word, and not a command after a semicolon.
+    let said = error.to_string();
+    assert!(said.contains("git worktree repair '"), "{said}");
+    assert!(said.ends_with("b c; echo'`"), "{said}");
+}

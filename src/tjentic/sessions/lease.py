@@ -260,8 +260,10 @@ class Lease:
     signals: _Signals = field(repr=False)
     tty: _Terminal | None = field(repr=False)
     started: bool = False
-    # Whether the store has the record that the client started.
+    # Whether the store has the record that the client started, and when it was spawned,
+    # which is the time it records.
     marked: bool = False
+    spawned: datetime = field(default_factory=lambda: datetime.now(UTC))
     exit: _Exit | None = None
 
     @property
@@ -274,8 +276,10 @@ class Lease:
         self, command: Sequence[str], environment: Mapping[str, str]
     ) -> Iterator[subprocess.Popen[bytes]]:
         """Start the host under this lease and reap it before releasing the session."""
+        spawned = datetime.now(UTC)
         with subprocess.Popen(command, cwd=self.directory, env=environment) as process:
             self.started = True
+            self.spawned = spawned
             leaving = threading.Event()
             confirming: threading.Thread | None = None
             try:
@@ -318,7 +322,13 @@ class Lease:
             return
         try:
             self.watch.call(
-                "sessions", "started", "--launch-id", self.launch, capture=True
+                "sessions",
+                "started",
+                "--launch-id",
+                self.launch,
+                "--client-started-at",
+                self.spawned.isoformat(),
+                capture=True,
             )
         except (OSError, TjenticError):
             # Nothing is said: the client owns the screen. The session runs on, and the
@@ -458,5 +468,5 @@ def lease(
                 # A client that was started and exited before it had run for a few
                 # seconds did start: only one that never was has not. The start is
                 # written with the ending, so nothing reads it started and not ended.
-                end.extend(["--client-started-at", datetime.now(UTC).isoformat()])
+                end.extend(["--client-started-at", held.spawned.isoformat()])
             watch.call(*end, capture=True)

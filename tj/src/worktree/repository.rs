@@ -13,7 +13,7 @@ use crate::{
         Cause, Checkout, Folder, InspectError, Restoration, RestoreError, Worktrees,
     },
     workspace::PathExt as _,
-    workspace::{self, Registered, Workspace},
+    workspace::{self, Registered},
 };
 
 /// The folder is not in a Git repository.
@@ -25,9 +25,6 @@ pub enum DiscoverError {
     /// The checkout cannot be read, as when Git refuses it as not the user's own.
     #[error("cannot read the repository's checkout")]
     Checkout(#[source] super::DiscoverError),
-    /// Git cannot list the repository's worktrees.
-    #[error("cannot list the repository's worktrees")]
-    Listing(#[source] workspace::DiscoverError),
     /// Git cannot name the repository's shared folder.
     #[error("cannot find the repository's Git folder")]
     Common(#[source] GitError),
@@ -109,7 +106,6 @@ const RESTORING: &str = ".tj-restoring";
 pub struct Repository {
     checkout: Worktree,
     common: PathBuf,
-    workspace: Workspace,
 }
 
 impl Repository {
@@ -118,12 +114,7 @@ impl Repository {
         let checkout =
             Worktree::discover(directory).map_err(|error| Self::refused(error, directory))?;
         let common = checkout.common_dir().map_err(DiscoverError::Common)?;
-        let workspace = Workspace::discover(directory).map_err(DiscoverError::Listing)?;
-        Ok(Self {
-            checkout,
-            common,
-            workspace,
-        })
+        Ok(Self { checkout, common })
     }
 
     /// Why Git found no checkout in `directory`: only a folder in no repository is `Outside`,
@@ -180,49 +171,65 @@ impl Repository {
         }
     }
 
-    /// The folders `<checkout>.worktrees` beside each registered checkout, where worktrees were
-    /// once made.
-    fn sibling_folders(&self) -> Vec<PathBuf> {
-        let Ok(registered) = self.registered() else {
-            return Vec::new();
-        };
-        registered
-            .iter()
-            .filter(|entry| !entry.bare)
-            .filter_map(|entry| {
-                let checkout = entry.folder.resolved();
-                let mut name = checkout.file_name()?.to_os_string();
-                name.push(".worktrees");
-                Some(checkout.with_file_name(name))
-            })
+    /// The checkouts of this repository: the one this was discovered from, and each worktree
+    /// Git registers that has a folder of its own. Git lists a submodule's or a separate Git
+    /// folder's checkout as that folder itself, which is none.
+    fn checkouts(&self, registered: &[Registered]) -> Vec<PathBuf> {
+        let common = self.common.resolved();
+        std::iter::once(self.checkout.root().resolved())
+            .chain(
+                registered
+                    .iter()
+                    .filter(|entry| !entry.bare)
+                    .map(|entry| entry.folder.resolved())
+                    .filter(|folder| *folder != common),
+            )
             .collect()
     }
 
-    /// The folders TJ places worktrees in: `.worktrees` in the primary checkout and in the one
-    /// this was discovered from, and the sibling folders.
+    /// The folders TJ places worktrees in: `.worktrees` in each checkout, and
+    /// `<checkout>.worktrees` beside it, where worktrees were once made.
     fn placement_folders(&self, registered: &[Registered]) -> Vec<PathBuf> {
-        registered
-            .first()
-            .map(|primary| primary.folder.as_path())
-            .into_iter()
-            .chain([self.checkout.root()])
-            .map(|checkout| checkout.join(".worktrees").resolved())
-            .chain(self.sibling_folders())
+        self.checkouts(registered)
+            .iter()
+            .flat_map(|checkout| {
+                let mut name = checkout.file_name().map(std::ffi::OsStr::to_os_string);
+                let beside = name.as_mut().map(|name| {
+                    name.push(".worktrees");
+                    checkout.with_file_name(name)
+                });
+                [Some(checkout.join(".worktrees")), beside]
+            })
+            .flatten()
             .collect()
     }
 
-    /// Whether `folder`, or a folder above it, is directly in the old sibling folder of a
-    /// registered checkout, `<checkout>.worktrees`, where worktrees were once made. Git forgets
-    /// a worktree whose folder is gone once it prunes, and then no registration says a session
-    /// there belonged to this repository. It says only where the session was: what is there
-    /// now is checked before the session is opened.
-    fn is_in_a_sibling_folder(&self, folder: &Path) -> bool {
-        let siblings = self.sibling_folders();
-        folder.ancestors().any(|ancestor| {
-            ancestor
-                .parent()
-                .is_some_and(|parent| siblings.contains(&parent.resolved()))
-        })
+    /// Whether `folder` is the folder of a registered worktree, or directly in a folder TJ places
+    /// worktrees in: where a worktree Git no longer shows once its folder is gone was.
+    fn is_registered_or_placed(&self, folder: &Path, registered: &[Registered]) -> bool {
+        self.checkouts(registered)
+            .iter()
+            .any(|checkout| checkout == folder)
+            || folder.parent().is_some_and(|parent| {
+                self.placement_folders(registered)
+                    .iter()
+                    .any(|placement| placement == parent)
+            })
+    }
+
+    /// The Git folder shared by the repository `folder` is in, which is the same for every
+    /// worktree of it, or `None` when it is in none.
+    fn common_of(folder: &Path) -> Option<PathBuf> {
+        let mut git = Command::new("git");
+        git.arg("-C").arg(folder);
+        let line = Answer::ask(
+            git,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )
+        .ok()?
+        .line()
+        .ok()?;
+        Some(PathBuf::from(line).components().collect())
     }
 
     /// The folder in the repository's `worktrees` folder that holds the registration of the
@@ -349,7 +356,21 @@ impl Repository {
 
 impl Worktrees for Repository {
     fn contains(&self, folder: &Path) -> bool {
-        self.workspace.contains(folder) || self.is_in_a_sibling_folder(folder)
+        let folder = folder.resolved();
+        // A folder that is there belongs to the repository whose Git folder it is in, which for
+        // a worktree is shared and for a nested repository, a submodule or a separate Git
+        // folder's checkout is its own.
+        if folder.exists() {
+            return Self::common_of(&folder)
+                .is_some_and(|common| common.resolved() == self.common.resolved());
+        }
+        // One that is gone was where Git registers a worktree, or in a folder TJ places them
+        // in, or in a folder below one of those.
+        let registered = self.registered().unwrap_or_default();
+        folder
+            .ancestors()
+            .take_while(|ancestor| !ancestor.exists())
+            .any(|ancestor| self.is_registered_or_placed(ancestor, &registered))
     }
 
     fn inspect(&self, folder: &Path) -> Result<Folder, InspectError> {
@@ -437,32 +458,18 @@ impl Worktrees for Repository {
     }
 
     fn repository_of(&self, folder: &Path) -> Option<PathBuf> {
-        // A folder that is gone is in its repository's layout, which says whose it was; only
-        // one in neither layout is the nearest folder above it that is there.
-        let layout = folder
-            .layout_checkout()
-            .filter(|checkout| checkout.exists());
-        let nearest = match layout {
-            Some(checkout) if !folder.exists() => checkout,
-            _ => folder
-                .ancestors()
-                .find(|folder| folder.exists())?
-                .to_path_buf(),
+        // The repository the session's own folder is in, by its checkout. A folder that is gone
+        // is in the layout of the repository it was a worktree of, if it is in one.
+        let place = if folder.exists() {
+            folder.to_path_buf()
+        } else {
+            folder
+                .layout_checkout()
+                .filter(|checkout| checkout.exists())?
         };
-        let checkout = Worktree::discover(&nearest).ok()?;
-        let common = checkout.common_dir().ok()?;
-        if common == self.common {
-            return None;
-        }
-        // Git lists the main checkout first. A bare repository has none, and Git lists a
-        // submodule's or a separate Git folder's checkout as that folder itself: neither is a
-        // checkout, so the first one that is stands in, and else the checkout the folder is in.
-        let listed = Self::listed(&checkout).ok()?;
-        let main = listed
-            .into_iter()
-            .find(|entry| !entry.bare && entry.folder.resolved() != common.resolved())
-            .map(|entry| entry.folder);
-        Some(main.unwrap_or_else(|| checkout.root().to_path_buf()))
+        let tree = Worktree::discover(&place).ok()?;
+        let other = tree.common_dir().ok()?.resolved() != self.common.resolved();
+        other.then(|| tree.root().to_path_buf())
     }
 }
 

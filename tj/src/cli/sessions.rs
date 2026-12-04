@@ -192,6 +192,9 @@ pub(crate) enum Command {
     Started {
         #[arg(long)]
         launch_id: Uuid,
+        /// When the client was started, if the launcher says; otherwise now.
+        #[arg(long, value_name = "TIME")]
+        client_started_at: Option<DateTime<Utc>>,
     },
     /// Record how a launch's terminal finished: `quit`, `tab-closed`, `hangup`, `terminated`,
     /// `crashed` or `finished` after its host ran, or `not-started` when it was refused first.
@@ -204,7 +207,7 @@ pub(crate) enum Command {
         ending: Ending,
         /// When its client started, if it did and the launcher had not yet recorded that: written
         /// with the ending, so a launch is never seen started and not ended.
-        #[arg(long, value_name = "TIME", value_parser = parse_time)]
+        #[arg(long, value_name = "TIME")]
         client_started_at: Option<DateTime<Utc>>,
     },
     /// Link a session to a tracker item, recording a native session found outside TJ.
@@ -227,11 +230,6 @@ pub(crate) enum Command {
         #[arg(long)]
         item: String,
     },
-}
-
-/// A time as RFC 3339 writes it.
-fn parse_time(text: &str) -> Result<DateTime<Utc>, chrono::ParseError> {
-    DateTime::parse_from_rfc3339(text).map(|time| time.with_timezone(&Utc))
 }
 
 pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<()> {
@@ -292,8 +290,14 @@ pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<
             )?;
             json!({"session": json::Session::from(&bound)})
         }
-        Command::Started { launch_id } => {
-            let started = store.start_client(TypedUuid::from_untyped_uuid(launch_id), now)?;
+        Command::Started {
+            launch_id,
+            client_started_at,
+        } => {
+            let started = store.start_client(
+                TypedUuid::from_untyped_uuid(launch_id),
+                client_started_at.unwrap_or(now),
+            )?;
             json!({"launch": json::Launch::from(&started)})
         }
         Command::End {

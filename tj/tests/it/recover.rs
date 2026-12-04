@@ -707,7 +707,7 @@ fn two_registered_folders_outside_worktrees_are_both_restored_in_one_run() {
 }
 
 #[test]
-fn a_missing_folder_that_was_a_nested_repository_is_not_made_a_worktree_of_this_one() {
+fn a_deleted_nested_repository_is_not_a_worktree_of_this_one_and_not_this_repositorys_session() {
     let mut rig = Rig::new();
     git(&rig.repo, &["branch", "feature"]);
     let nested = rig.repo.join("vendor/lib");
@@ -719,14 +719,9 @@ fn a_missing_folder_that_was_a_nested_repository_is_not_made_a_worktree_of_this_
     let printed = succeeded(&rig.recover());
     assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
     assert!(!nested.exists());
-    assert!(
-        printed.contains(&format!("Not opened     claude:{session}")),
-        "{printed}"
-    );
-    assert!(
-        printed.contains("Git no longer registers it, so TJ can't restore it"),
-        "{printed}"
-    );
+    // It was in no worktree of this repository, and in neither folder TJ places them in, so
+    // its session is not this repository's to reopen or to list.
+    assert!(!printed.contains(&session), "{printed}");
 }
 
 #[test]
@@ -1483,7 +1478,7 @@ fn a_codex_server_that_did_not_answer_is_not_asked_again_for_each_session() {
 }
 
 #[test]
-fn an_old_sibling_folder_that_now_holds_something_else_is_refused() {
+fn an_old_sibling_folder_that_now_holds_something_else_is_not_opened() {
     let mut rig = Rig::new();
     let clone = rig.bench.path("proj");
     git(&rig.repo, &["branch", "fix/1"]);
@@ -1517,7 +1512,7 @@ fn an_old_sibling_folder_that_now_holds_something_else_is_refused() {
         let session = rig.session(&folder, Launch::Ended("hangup"), None);
         (folder, session)
     };
-    let (unrelated, one) = sibling("fix-1", "fix/1");
+    let (unrelated, _) = sibling("fix-1", "fix/1");
     let (plain, two) = sibling("fix-2", "fix/2");
     // Git has forgotten both, and the paths hold another repository and a plain folder.
     fs::remove_dir_all(&unrelated).unwrap();
@@ -1525,21 +1520,18 @@ fn an_old_sibling_folder_that_now_holds_something_else_is_refused() {
     git(&clone, &["worktree", "prune"]);
     init(&unrelated);
     fs::create_dir(&plain).unwrap();
-    let printed = reported(&rig.recover_in(&clone, r#"{"id":7}"#, &[]));
+    let printed = succeeded(&rig.recover_in(&clone, r#"{"id":7}"#, &[]));
     assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
-    for session in [&one, &two] {
-        assert!(
-            printed.contains(&format!("Not opened     claude:{session}")),
-            "{printed}"
-        );
-    }
-    assert_eq!(
-        printed
-            .matches("its folder is no worktree of this repository now")
-            .count(),
-        2,
+    // The other repository is another's, and named; the plain folder is in no repository, so
+    // nothing opens there or is said of it.
+    assert!(
+        printed.contains(&format!(
+            "1 session in {} may also reopen",
+            unrelated.display()
+        )),
         "{printed}"
     );
+    assert!(!printed.contains(&two), "{printed}");
 }
 
 #[test]
@@ -1798,4 +1790,185 @@ fn a_deleted_worktree_in_another_repositorys_sibling_folder_names_that_repositor
         )),
         "{printed}"
     );
+}
+
+#[test]
+fn a_client_that_ran_for_the_confirm_period_and_then_quit_before_the_first_look_was_reopened() {
+    use chrono::{Duration, SecondsFormat, Utc};
+
+    let mut rig = Rig::new();
+    let (_, session) = rig.in_worktree("topic", Launch::Ended("hangup"), None);
+    // It started ten seconds ago, ran on, and was quit before TJ first looked: only a run
+    // shorter than the few seconds that confirm a client is one that started and exited.
+    let started = (Utc::now() - Duration::seconds(10)).to_rfc3339_opts(SecondsFormat::Secs, true);
+    let printed = succeeded(&rig.recover_in(
+        &rig.repo,
+        r#"{"id":7}"#,
+        &[
+            ("FAKE_KITTEN_EXIT_AT_ONCE", "1"),
+            ("FAKE_KITTEN_STARTED_AT", &started),
+        ],
+    ));
+    assert_eq!(rig.opened(), set(&[&session]), "{printed}");
+    assert!(
+        printed.contains(&format!("Reopened       claude:{session}")),
+        "{printed}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_interrupt_while_folders_are_restored_stops_before_the_next_session_and_exits_130() {
+    use std::{os::unix::fs::PermissionsExt, process::Stdio};
+
+    let mut rig = Rig::new();
+    fs::write(rig.repo.join("tracked"), "committed").unwrap();
+    git(&rig.repo, &["add", "tracked"]);
+    git(&rig.repo, &["commit", "--quiet", "-m", "Tracked"]);
+    let first_folder = rig.worktree("first");
+    let first = rig.session(&first_folder, Launch::Ended("hangup"), None);
+    let (_, second) = rig.in_worktree("second", Launch::Ended("hangup"), None);
+    fs::remove_dir_all(&first_folder).unwrap();
+    // A `git` that takes a while to write the files, and says when it has begun.
+    let real = String::from_utf8(
+        Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let stand_in = rig.bench.path("slow-git");
+    fs::create_dir_all(&stand_in).unwrap();
+    let begun = rig.bench.path("begun");
+    let script = stand_in.join("git");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = checkout-index ]; then touch '{}'; sleep 2; fi\ndone\nexec {} \"$@\"\n",
+            begun.display(),
+            real.trim()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}:{}",
+        stand_in.display(),
+        rig.kitten.display(),
+        std::env::var("PATH").unwrap()
+    );
+    let running = rig
+        .command_in(
+            &rig.repo,
+            r#"{"id":7}"#,
+            &["--open", "--launcher", LAUNCHER, "--start-timeout", "30"],
+            &[("PATH", &path), ("FAKE_KITTEN_BIND", "")],
+        )
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    for _ in 0..400 {
+        if begun.exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(begun.exists());
+    Command::new("kill")
+        .args(["-INT", &running.id().to_string()])
+        .status()
+        .unwrap();
+    let output = running.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(130), "{}", stderr(&output));
+    let printed = stdout(&output);
+    // The folder being written was finished and its tab opened, and the next session was
+    // left alone and listed.
+    assert_eq!(rig.tabs().len(), 1, "{printed}");
+    assert!(
+        printed.contains(&format!("Not opened     claude:{first}")),
+        "{printed}"
+    );
+    assert!(
+        printed.contains(&format!("Stopped        claude:{second}")),
+        "{printed}"
+    );
+}
+
+#[test]
+fn a_submodules_session_is_reopened_from_inside_it_and_counted_from_another_repository() {
+    let mut rig = Rig::new();
+    let origin = init(&rig.bench.path("lib-origin"));
+    let outer = init(&rig.bench.path("outer"));
+    git(
+        &outer,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "--quiet",
+            origin.to_str().unwrap(),
+            "lib",
+        ],
+    );
+    // Git lists the submodule's Git folder as its main worktree, and has no checkout there.
+    let lib = outer.join("lib").canonicalize().unwrap();
+    let session = rig.session(&lib, Launch::Ended("hangup"), None);
+    let printed = succeeded(&rig.recover());
+    assert!(
+        printed.contains(&format!("1 session in {} may also reopen", lib.display())),
+        "{printed}"
+    );
+    assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
+    let printed = succeeded(&rig.recover_in(&lib, r#"{"id":7}"#, &[]));
+    assert_eq!(rig.opened(), set(&[&session]), "{printed}");
+}
+
+#[test]
+fn a_repository_with_its_git_folder_elsewhere_and_a_linked_worktree_is_reopened_from_inside() {
+    let mut rig = Rig::new();
+    let main = rig.bench.path("main");
+    fs::create_dir_all(&main).unwrap();
+    git(
+        &main,
+        &[
+            "init",
+            "--quiet",
+            "--separate-git-dir",
+            rig.bench.path("separate").to_str().unwrap(),
+        ],
+    );
+    git(
+        &main,
+        &["commit", "--quiet", "--allow-empty", "-m", "start"],
+    );
+    let linked = rig.bench.path("linked");
+    git(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "side",
+            linked.to_str().unwrap(),
+        ],
+    );
+    let linked = linked.canonicalize().unwrap();
+    let session = rig.session(&linked, Launch::Ended("hangup"), None);
+    let printed = succeeded(&rig.recover());
+    assert!(
+        printed.contains(&format!(
+            "1 session in {} may also reopen",
+            linked.display()
+        )),
+        "{printed}"
+    );
+    assert_eq!(rig.opened(), BTreeSet::new(), "{printed}");
+    // From the main checkout, whose Git folder Git lists in its place.
+    let main = main.canonicalize().unwrap();
+    let printed = succeeded(&rig.recover_in(&main, r#"{"id":7}"#, &[]));
+    assert_eq!(rig.opened(), set(&[&session]), "{printed}");
 }

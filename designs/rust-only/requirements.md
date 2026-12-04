@@ -76,10 +76,11 @@ Tommy, who starts every session through `tj` and learns Rust from the core, and 
 
 ## 7. Blast radius and proposed level
 
-**Full,** from three of `design:levels`' factors:
-- **One-way door:** it replaces the installed `tj` on Tommy's machine and deletes the Python package.
-- **Vision floor:** it changes the critical Rust core's structure and a store schema installed builds depend on.
-- **Departs from an accepted design:** the core design's build order, shared store and step 8 migrations.
+**Full,** from `design:levels`' factors and this repository's floor:
+- **B1 Reversibility:** it replaces the installed `tj` on Tommy's machine and deletes the Python package.
+- **B2 Dependents:** every command, its settings keys and other repositories' `.tjentic/` files change.
+- **B3 Shared data:** TJ's database starts over in a new file.
+- **The vision's floor:** it changes the critical Rust core's structure. It also departs from the core design's build order, shared store and step 8 migrations.
 
 ---
 
@@ -96,7 +97,7 @@ Tommy, 4 Dec 2026, each recorded in the design's decisions:
 - Done-when 4 and the data non-goal leave Python's database untouched (R13).
 - Review lanes by kind join the switch (R9); every setting follows the configuration convention, [dev-standards#38](https://github.com/tjentic/dev-standards/issues/38) (R10).
 - TJ asks Codex's trust question and trusts its own pinned hooks (R14). Stages design their own mechanisms (R15).
-- `tj recover <session id or name>` is the one way to resume, as #151's L13 decided, and every `--resume` flag goes (R17).
+- `tj recover` takes #151's L13 forms: `tj recover <session id>` resumes, `--search` searches, and every `--resume` flag goes (R17).
 
 ---
 

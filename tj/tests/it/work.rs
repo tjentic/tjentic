@@ -281,10 +281,16 @@ impl World {
     /// Launch session `id` (a UUID) in `folder`, with `item` linked if given. Returns the
     /// launch's id.
     fn launch(&mut self, id: &str, folder: &Path, item: Option<&str>) -> String {
+        self.open(Some(id), folder, item)
+    }
+
+    /// Open a launch in `folder` of session `id`, or of none yet, as a new Codex session's is
+    /// until it binds, with `item` linked if given. Returns the launch's id.
+    fn open(&mut self, id: Option<&str>, folder: &Path, item: Option<&str>) -> String {
         let pid = self.wrapper().to_string();
         let launch = uuid::Uuid::new_v5(
             &uuid::Uuid::NAMESPACE_OID,
-            format!("{id}/{}", self.children.len()).as_bytes(),
+            format!("{}/{}", id.unwrap_or("new"), self.children.len()).as_bytes(),
         )
         .to_string();
         let mut args = vec![
@@ -296,8 +302,6 @@ impl World {
             "claude",
             "--wrapper-pid",
             &pid,
-            "--session",
-            id,
             "--cwd",
             folder.to_str().unwrap(),
             "--claude-profile",
@@ -305,6 +309,9 @@ impl World {
         let profile = self.root.path().join("claude");
         let profile = profile.to_str().unwrap().to_owned();
         args.push(&profile);
+        if let Some(id) = id {
+            args.extend(["--session", id]);
+        }
         if let Some(item) = item {
             args.extend(["--item", item]);
         }
@@ -312,6 +319,14 @@ impl World {
         // A HEAD log entry has whole seconds: start the session's work in a later one.
         thread::sleep(Duration::from_millis(1100));
         launch
+    }
+
+    /// Bind a launch to session `id`, as `tj codex` does once Codex has made the conversation.
+    fn bind(&self, launch: &str, id: &str) {
+        self.ok(
+            self.root.path(),
+            &["sessions", "bind", "--launch-id", launch, "--session", id],
+        );
     }
 
     /// End a launch, as its launcher does when you quit.
@@ -1681,5 +1696,185 @@ fn github_is_never_asked_again_about_a_merged_commit_or_finished_work() {
         world.graphql_calls(),
         calls,
         "finished work that didn't run again"
+    );
+}
+
+#[test]
+fn a_session_bound_after_its_launch_ran_has_its_changes_dated_to_it() {
+    let mut world = World::new();
+    let checkout = world.checkout();
+    let launch = world.open(None, &checkout, Some(ISSUE));
+    fs::write(checkout.join("notes.txt"), "notes\n").unwrap();
+    thread::sleep(Duration::from_millis(1100));
+    world.bind(&launch, ONE);
+    world.end(&launch);
+    world.world(&["issue 7 OPEN".to_owned()]);
+    world.status();
+    world.world(&["issue 7 CLOSED".to_owned()]);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "unfinished", "{status}");
+    assert!(status.contains("1 change not committed"), "{status}");
+}
+
+#[test]
+fn a_launch_that_never_bound_takes_nothing_from_the_session_before() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let base = world.main();
+    let one = world.launch(ONE, &tree, None);
+    let commit = World::commit(&tree, "a.txt");
+    let head = World::publish(&tree, "feature/x", 5);
+    fs::write(tree.join("draft.txt"), "draft\n").unwrap();
+    world.end(&one);
+    // A new Codex session quit before it made a conversation.
+    let quit = world.open(None, &tree, None);
+    world.end(&quit);
+    let merge = world.merge(&head, "squash");
+    world.world(&[pull(
+        5,
+        "MERGED",
+        "feature/x",
+        &head,
+        &base,
+        &merge,
+        &[&commit],
+    )]);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "unfinished", "{status}");
+    assert!(
+        status.contains(&format!("{}: 1 change not committed", shown(&tree))),
+        "{status}"
+    );
+}
+
+#[test]
+fn a_removed_checkout_outside_worktrees_still_holds_its_unpushed_commits() {
+    let mut world = World::new();
+    let checkout = world.checkout();
+    let path = world.root.path().join("widget-fix");
+    git(
+        &checkout,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "fix",
+            path.to_str().unwrap(),
+        ],
+    );
+    let fix = PathBuf::from(git(&path, &["rev-parse", "--show-toplevel"]));
+    let launch = world.launch(ONE, &fix, Some(ISSUE));
+    World::commit(&fix, "fix.txt");
+    world.end(&launch);
+    world.world(&["issue 7 OPEN".to_owned()]);
+    world.status();
+    // The branch stays, unpushed.
+    git(
+        &checkout,
+        &["worktree", "remove", "--force", fix.to_str().unwrap()],
+    );
+    world.world(&["issue 7 CLOSED".to_owned()]);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "unfinished", "{status}");
+    assert!(
+        status.contains(&format!(
+            "{}: 1 commit on no remote and not merged",
+            shown(&fix)
+        )),
+        "{status}"
+    );
+}
+
+#[test]
+fn an_open_item_whose_sessions_all_finished_stays_listed_until_it_closes() {
+    let mut world = World::new();
+    let launch = world.launch(ONE, &world.checkout(), Some(ISSUE));
+    world.end(&launch);
+    world.world(&["issue 7 OPEN".to_owned()]);
+    assert!(world.finish(ONE, None).status.success());
+    let listed = "Open items whose sessions have all finished\n  github:github.com/paper/widget:7";
+    let status = world.status();
+    assert!(status.contains(listed), "{status}");
+    world.world(&["issue 7 CLOSED".to_owned()]);
+    let status = world.status();
+    assert!(!status.contains("Open items"), "{status}");
+    // Known closed, it isn't asked about again.
+    let asked = world.graphql_calls();
+    world.status();
+    assert_eq!(world.graphql_calls(), asked);
+}
+
+#[test]
+fn finish_lists_open_items_when_its_own_look_finished_the_session() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let base = world.main();
+    let one = world.launch(ONE, &tree, Some(ISSUE));
+    let commit = World::commit(&tree, "a.txt");
+    let head = World::publish(&tree, "feature/x", 5);
+    world.end(&one);
+    let merge = world.merge(&head, "squash");
+    world.world(&[
+        pull(5, "MERGED", "feature/x", &head, &base, &merge, &[&commit]),
+        "issue 7 OPEN".to_owned(),
+    ]);
+    let output = world.finish(ONE, None);
+    let said = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{said}");
+    assert!(said.contains("Merged at"), "{said}");
+    assert!(
+        said.contains(
+            "Open items whose sessions have all finished\n  github:github.com/paper/widget:7"
+        ),
+        "{said}"
+    );
+}
+
+#[test]
+fn an_ending_is_recorded_when_its_snapshot_fails_and_the_failure_is_logged() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let launch = world.launch(ONE, &tree, None);
+    fs::write(tree.join(".git"), "gitdir: /nowhere\n").unwrap();
+    world.end(&launch);
+    let mut db = super::open(&world.state().join("workflows.sqlite3"));
+    let ended: Option<String> = dsl::sql::<diesel::sql_types::Nullable<Text>>(
+        "SELECT ended_at FROM launches WHERE launch_id = ",
+    )
+    .bind::<Text, _>(&launch)
+    .get_result(&mut db)
+    .unwrap();
+    assert!(ended.is_some());
+    let log = fs::read_to_string(world.state().join("pr-listener.log")).unwrap();
+    assert!(
+        log.contains(&format!(
+            "Couldn't snapshot the changes in {}",
+            shown(&tree)
+        )),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_worktree_removed_before_any_look_still_holds_its_unpushed_commit() {
+    let mut world = World::new();
+    let tree = world.worktree("x", "feature/x");
+    let launch = world.launch(ONE, &tree, Some(ISSUE));
+    let commit = World::commit(&tree, "a.txt");
+    world.end(&launch);
+    // Tidied up before any look, with its branch kept.
+    git(
+        &world.checkout(),
+        &["worktree", "remove", "--force", tree.to_str().unwrap()],
+    );
+    world.world(&["issue 7 OPEN".to_owned()]);
+    world.status();
+    world.world(&["issue 7 CLOSED".to_owned()]);
+    let status = world.status();
+    assert_eq!(world.work(ONE), "unfinished", "{status}");
+    assert!(
+        status.contains(&format!("commit {} is not merged", &commit[..7])),
+        "{status}"
     );
 }

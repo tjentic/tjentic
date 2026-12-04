@@ -181,21 +181,21 @@ impl Boot {
     }
 }
 
-/// The boot the system runs in now: its ID and when it began.
+/// The boot the system runs in now: its ID, where the system names boots, and when it began.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SystemBoot {
-    id: Uuid,
+    id: Option<Uuid>,
     began: DateTime<Utc>,
 }
 
 impl SystemBoot {
-    /// The boot with ID `id`, which began at `began`.
-    pub fn new(id: Uuid, began: DateTime<Utc>) -> Self {
+    /// The boot with ID `id`, if the system names it, which began at `began`.
+    pub fn new(id: Option<Uuid>, began: DateTime<Utc>) -> Self {
         Self { id, began }
     }
 
-    /// The boot's ID, as the kernel reports it.
-    pub fn id(self) -> Uuid {
+    /// The boot's ID, as the kernel reports it: Linux's only.
+    pub fn id(self) -> Option<Uuid> {
         self.id
     }
 
@@ -341,6 +341,7 @@ pub struct Link {
     role: Role,
     linked_at: DateTime<Utc>,
     was_open: Option<bool>,
+    seen_open: Option<bool>,
 }
 
 impl Link {
@@ -349,12 +350,14 @@ impl Link {
         role: Role,
         linked_at: DateTime<Utc>,
         was_open: Option<bool>,
+        seen_open: Option<bool>,
     ) -> Self {
         Self {
             item,
             role,
             linked_at,
             was_open,
+            seen_open,
         }
     }
 
@@ -376,6 +379,12 @@ impl Link {
     /// Whether the item was open at TJ's first look after the link, or `None` before then.
     pub fn was_open(&self) -> Option<bool> {
         self.was_open
+    }
+
+    /// Whether the item was open at the latest look that asked about it, or `None` before one
+    /// did.
+    pub fn seen_open(&self) -> Option<bool> {
+        self.seen_open
     }
 }
 
@@ -870,6 +879,7 @@ impl Session {
                 role,
                 linked_at: now,
                 was_open: None,
+                seen_open: None,
             }),
         }
     }
@@ -887,6 +897,7 @@ impl Session {
             role,
             linked_at,
             was_open: None,
+            seen_open: None,
         })
         .is_ok()
     }
@@ -1044,10 +1055,12 @@ impl Session {
         true
     }
 
-    /// Record `item`'s state as a look saw it. The first look's state is kept, except that an
-    /// item seen open later, reopened for a follow-up, can finish it by closing again.
+    /// Record `item`'s state as a look saw it. For finishing, the first look's state is kept,
+    /// except that an item seen open later, reopened for a follow-up, can finish it by closing
+    /// again; the latest state is kept too, so later looks ask only about items not known closed.
     pub fn observe_item(&mut self, item: &Reference, open: bool) {
         if let Some(link) = self.links.iter_mut().find(|link| link.item == *item) {
+            link.seen_open = Some(open);
             if open {
                 link.was_open = Some(true);
             } else {

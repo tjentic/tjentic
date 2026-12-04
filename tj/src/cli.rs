@@ -35,6 +35,10 @@ use tj_listener::{
 };
 use uuid::Uuid;
 
+/// TJ's log in its state folder: the background watcher's output, and snapshots that couldn't be
+/// taken.
+const LOG_FILE: &str = "pr-listener.log";
+
 #[derive(Parser)]
 struct Cli {
     #[arg(long)]
@@ -303,7 +307,7 @@ impl Service {
         let log = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(self.state.join("pr-listener.log"))?;
+            .open(self.state.join(LOG_FILE))?;
         let mut child = Command::new(program);
         child
             .arg("--state")

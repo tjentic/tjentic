@@ -897,6 +897,11 @@ const NEW_CHECKS: &[(&str, &str, &str)] = &[
         "VALUES(90,1,'owner','t',2)",
     ),
     (
+        "INSERT INTO session_links(session,reference,role,linked_at,item_open)",
+        "VALUES(90,1,'owner','t',0)",
+        "VALUES(90,1,'owner','t',2)",
+    ),
+    (
         "INSERT INTO launches(launch_id,host,cwd,wrapper_pid,wrapper_started_at,created_at,
                               wrapper_boot_id,wrapper_start_ticks)",
         "VALUES('l1','claude','/w',1,'t','t','boot',7)",

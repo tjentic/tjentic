@@ -146,6 +146,12 @@ pub enum PullsError {
     /// The GitHub CLI is signed out.
     #[error("the GitHub CLI is signed out")]
     SignedOut,
+    /// The GitHub CLI didn't answer in time, and was stopped.
+    #[error("the GitHub CLI did not answer within {minutes} minutes")]
+    Timeout {
+        /// How long it was given.
+        minutes: u64,
+    },
     /// GitHub's answer was incomplete or not what was asked for.
     #[error("GitHub's answer could not be read: {0}")]
     Malformed(String),

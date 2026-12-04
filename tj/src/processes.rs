@@ -5,9 +5,10 @@ use easy_ext::ext;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use uuid::Uuid;
 
-use crate::domain::session::ports::{ProcessTableError, Processes};
 #[cfg(target_os = "linux")]
-use crate::domain::session::{Boot, SystemBoot};
+use crate::domain::session::Boot;
+use crate::domain::session::SystemBoot;
+use crate::domain::session::ports::{ProcessTableError, Processes};
 
 /// Seconds since the Unix epoch at which sysinfo saw a process start; zero means it could not
 /// inspect the process.
@@ -76,6 +77,22 @@ impl Processes for Table {
     fn this_boot(&self) -> Result<Option<SystemBoot>, ProcessTableError> {
         linux::this_boot().map(Some)
     }
+
+    /// The boot's start as sysinfo reads it, which names no boot.
+    #[cfg(not(target_os = "linux"))]
+    fn this_boot(&self) -> Result<Option<SystemBoot>, ProcessTableError> {
+        let seconds = System::boot_time().map_err(|e| ProcessTableError(Box::new(e)))?;
+        let began = i64::try_from(seconds)
+            .ok()
+            .filter(|seconds| *seconds > 0)
+            .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
+            .ok_or_else(|| {
+                ProcessTableError(Box::new(std::io::Error::other(format!(
+                    "boot time {seconds} is unknown or out of range"
+                ))))
+            })?;
+        Ok(Some(SystemBoot::new(None, began)))
+    }
 }
 
 /// Linux reports each process's start in clock ticks after boot, in `/proc`, read through
@@ -122,7 +139,7 @@ mod linux {
             .ok()
             .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
             .ok_or_else(|| failed(format!("boot time {began} is out of range")))?;
-        Ok(SystemBoot::new(boot_id()?, began))
+        Ok(SystemBoot::new(Some(boot_id()?), began))
     }
 }
 
@@ -206,14 +223,16 @@ mod tests {
         assert!(stepped.is_running(&Table).unwrap());
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn this_boot_is_the_one_this_process_started_in_and_began_before_it() {
         let me = Wrapper::running(std::process::id(), &Table)
             .unwrap()
             .unwrap();
         let boot = Table.this_boot().unwrap().unwrap();
-        assert_eq!(Some(boot.id()), me.boot().map(Boot::id));
+        #[cfg(target_os = "linux")]
+        assert_eq!(boot.id(), me.boot().map(Boot::id));
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(boot.id(), None, "only Linux names its boots");
         assert!(boot.began() <= me.started_at());
     }
 

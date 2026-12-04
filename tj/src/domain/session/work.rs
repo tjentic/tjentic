@@ -367,9 +367,11 @@ impl Launch {
 
     /// How long it stayed in its checkout. It left when it ended, or when a later launch of its
     /// session took the session over, whether or not its wrapper still runs. A lost one left
-    /// before `boot` began if its wrapper started in an earlier boot, since nothing from an
-    /// earlier boot runs now. One of the cutover, which its old launcher should have ended, left
-    /// as it began: TJ can't tell when it went, and it began before TJ's first snapshot.
+    /// before `boot` began if it is of an earlier boot, since nothing from an earlier boot runs
+    /// now: its wrapper's boot ID isn't this boot's, or, where the system names no boots, it
+    /// was made before this boot began. One of the cutover, which its old launcher should have
+    /// ended, left as it began: TJ can't tell when it went, and it began before TJ's first
+    /// snapshot.
     pub fn stay(
         &self,
         launches: &[Launch],
@@ -395,10 +397,14 @@ impl Launch {
         if self.wrapper().is_running(processes).unwrap_or(true) {
             return Stay::Still;
         }
-        if let (Some(started), Some(boot)) = (self.wrapper().boot(), boot)
-            && started.id() != boot.id()
-        {
-            return Stay::Until(boot.began().max(self.created_at()));
+        if let Some(boot) = boot {
+            let earlier = match (self.wrapper().boot(), boot.id()) {
+                (Some(started), Some(now)) => started.id() != now,
+                _ => self.created_at() < boot.began(),
+            };
+            if earlier {
+                return Stay::Until(boot.began().max(self.created_at()));
+            }
         }
         if self.is_cutover() {
             return Stay::Until(self.created_at());
@@ -698,16 +704,16 @@ impl Worktree {
     }
 
     /// Set its starter from `visits`, oldest first, once: the session of the first launch since
-    /// Git made the folder, if that launch began its session (`began`). A worktree outside
-    /// `.worktrees/`, or whose first launch resumed a session, has none. A first launch not yet
-    /// bound decides nothing yet.
+    /// Git made the folder that bound a session, if that launch began its session (`began`). A
+    /// launch that never bound is no session's visit. A worktree outside `.worktrees/`, or
+    /// whose first such launch resumed a session, has none.
     pub fn start(&mut self, visits: &[Visit], began: impl Fn(&Visit) -> bool) {
         if self.starter.is_some() || !self.is_tjs() {
             return;
         }
         let Some(first) = visits
             .iter()
-            .filter(|visit| visit.from >= self.folder.created_at)
+            .filter(|visit| visit.session.is_some() && visit.from >= self.folder.created_at)
             .min_by_key(|visit| visit.from)
         else {
             return;
@@ -1074,6 +1080,15 @@ mod tests {
         );
         outside.start(&[visit(1, 10, None)], |_| true);
         assert_eq!(outside.starter(), None);
+
+        let mut unbound_first = tree();
+        let never_bound = Visit::new(None, at(5), Some(at(8)), None);
+        unbound_first.start(&[never_bound, visit(2, 10, None)], |_| true);
+        assert_eq!(
+            unbound_first.starter(),
+            Some(session(2)),
+            "a launch that never bound starts nothing"
+        );
     }
 
     #[test]
@@ -1157,8 +1172,9 @@ mod tests {
         }
     }
 
-    /// A launch of session `n` created at `second`, its wrapper started in boot `boot`.
-    fn launch(n: u8, second: u32, boot: u128, cutover: bool) -> Launch {
+    /// A launch of session `n` created at `second`, its wrapper started in boot `boot`, if the
+    /// system reports boots.
+    fn launch(n: u8, second: u32, boot: Option<u128>, cutover: bool) -> Launch {
         use super::super::{Boot, Host, Placement, Wrapper};
         use newtype_uuid::{GenericUuid, TypedUuid};
         Launch::restore(
@@ -1175,7 +1191,7 @@ mod tests {
             Wrapper::new(
                 7,
                 at(second),
-                Some(Boot::new(uuid::Uuid::from_u128(boot), 1)),
+                boot.map(|boot| Boot::new(uuid::Uuid::from_u128(boot), 1)),
             ),
             at(second),
             Some((session(n), None)),
@@ -1187,20 +1203,20 @@ mod tests {
 
     #[test]
     fn a_lost_launch_counts_as_there_until_something_shows_it_went() {
-        let now = Some(SystemBoot::new(uuid::Uuid::from_u128(2), at(40)));
-        let lost = launch(1, 10, 2, false);
+        let now = Some(SystemBoot::new(Some(uuid::Uuid::from_u128(2)), at(40)));
+        let lost = launch(1, 10, Some(2), false);
         assert_eq!(
             lost.stay(std::slice::from_ref(&lost), &Empty, now),
             Stay::Lost
         );
         // A later launch of its session took it over, as resuming after a power cut does.
-        let resumed = launch(1, 30, 2, false);
+        let resumed = launch(1, 30, Some(2), false);
         assert_eq!(
             lost.stay(&[lost.clone(), resumed], &Empty, now),
             Stay::Until(at(30))
         );
         // Its wrapper started in an earlier boot, so it went before this one began.
-        let earlier = launch(1, 10, 1, false);
+        let earlier = launch(1, 10, Some(1), false);
         assert_eq!(
             earlier.stay(std::slice::from_ref(&earlier), &Empty, now),
             Stay::Until(at(40))
@@ -1210,10 +1226,23 @@ mod tests {
             Stay::Lost,
             "a system that reports no boot shows nothing"
         );
-        let cutover = launch(1, 10, 2, true);
+        let cutover = launch(1, 10, Some(2), true);
         assert_eq!(
             cutover.stay(std::slice::from_ref(&cutover), &Empty, now),
             Stay::Until(at(10))
+        );
+        // Without boot IDs, as on macOS and Windows, a launch made before this boot began is
+        // of an earlier one.
+        let unnamed = Some(SystemBoot::new(None, at(40)));
+        let before = launch(1, 10, None, false);
+        assert_eq!(
+            before.stay(std::slice::from_ref(&before), &Empty, unnamed),
+            Stay::Until(at(40))
+        );
+        let since = launch(1, 50, None, false);
+        assert_eq!(
+            since.stay(std::slice::from_ref(&since), &Empty, unnamed),
+            Stay::Lost
         );
     }
 

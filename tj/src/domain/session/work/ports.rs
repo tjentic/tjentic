@@ -101,9 +101,9 @@ pub trait Worktrees {
     /// The top folder of each checkout Git lists for `repository`.
     fn checkouts(&self, repository: &Repository) -> Result<Vec<PathBuf>, WorktreeError>;
 
-    /// The checkout's changes, as removal's gate 7 counts them: anything `git status` shows,
-    /// untracked files whatever the configuration says, hidden index flags with their file
-    /// present, and an operation in progress.
+    /// The checkout's changes: anything `git status` shows, untracked files whatever the
+    /// configuration says, files a hidden index flag keeps from it that are present, and an
+    /// operation in progress.
     fn changes(&self, checkout: &Path) -> Result<Vec<Change>, WorktreeError>;
 
     /// Fetch the remote that is `hosted`, pruning branches it no longer has, and the heads

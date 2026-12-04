@@ -3,12 +3,15 @@ mod json;
 
 use std::{
     ffi::OsString,
+    fs::OpenOptions,
+    io::Write as _,
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use clap::{Args, Subcommand};
+use display_full_error::DisplayFullErrorExt;
 use easy_ext::ext;
 use newtype_uuid::{GenericUuid, TypedUuid};
 use serde_json::json;
@@ -27,6 +30,8 @@ use tj_listener::{
     worktree::{PathExt, Worktree, git::Git},
 };
 use uuid::Uuid;
+
+use super::LOG_FILE;
 
 /// Where each native host keeps its saved conversations.
 #[derive(Args, Clone)]
@@ -141,19 +146,40 @@ impl Placement {
     }
 }
 
-/// Snapshot the changes in the checkout a launch is in, as it binds or ends, before the store
-/// records it, so each change is dated to whoever was there alone before. One that can't be
-/// taken leaves the changes since the last one undated, which counts none against a session.
-fn take_snapshot(store: &mut Store, placement: &Placement, now: DateTime<Utc>) {
-    let Some(path) = placement.worktree.as_deref() else {
-        return;
-    };
-    if let Err(error) = snapshot(&Git, &Table, store, path, now) {
-        eprintln!(
-            "Couldn't snapshot the changes in {}: {:#}",
-            path.display(),
-            anyhow::Error::from(error)
-        );
+/// Snapshots of the checkouts launches are in, as each opens, binds or ends.
+struct Snapshots<'a> {
+    /// TJ's state folder, whose log records a snapshot that couldn't be taken.
+    state: &'a Path,
+}
+
+impl Snapshots<'_> {
+    /// Snapshot the checkout `placement` is in at `now`, so each change is dated to whoever was
+    /// there alone before. A launch opening is snapshotted before the store records it; one
+    /// binding or ending after, at the same `now`, so its ending is never lost to a slow
+    /// snapshot and the snapshot counts its session. One that can't be taken leaves the changes
+    /// since the last one undated, which counts none against a session, and is written to TJ's
+    /// log and to standard error.
+    fn take(&self, store: &mut Store, placement: &Placement, now: DateTime<Utc>) {
+        let Some(path) = placement.worktree.as_deref() else {
+            return;
+        };
+        if let Err(error) = snapshot(&Git, &Table, store, path, now) {
+            let line = format!(
+                "{} Couldn't snapshot the changes in {}: {}",
+                now.to_rfc3339(),
+                path.display(),
+                error.to_string_full()
+            );
+            eprintln!("{line}");
+            let logged = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(self.state.join(LOG_FILE))
+                .and_then(|mut log| writeln!(log, "{line}"));
+            if let Err(error) = logged {
+                eprintln!("Couldn't write TJ's log: {error}");
+            }
+        }
     }
 }
 
@@ -228,6 +254,7 @@ pub(crate) enum Command {
 
 pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<()> {
     let mut store = Store::open(state, &Table)?;
+    let snapshots = Snapshots { state };
     let output = match command {
         Command::Open(open) => {
             let handle = open.session.map(|id| Handle::new(open.host, id));
@@ -263,7 +290,7 @@ pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<
                 now,
             );
             let branch = handle.and_then(|_| launch.placement().folder_branch());
-            take_snapshot(&mut store, launch.placement(), now);
+            snapshots.take(&mut store, launch.placement(), now);
             let opened = store.open_launch(launch, handle, branch, &Table, now)?;
             json!({
                 "directory": opened.launch.placement().cwd,
@@ -277,21 +304,19 @@ pub(crate) fn run(state: &Path, command: Command, now: DateTime<Utc>) -> Result<
                 .launch(launch)?
                 .with_context(|| format!("launch {launch_id} is not recorded"))?;
             let placement = recorded.placement();
-            take_snapshot(&mut store, placement, now);
             let bound = store.bind_launch(
                 launch,
                 Handle::new(placement.host, session),
                 placement.folder_branch(),
                 &Table,
             )?;
+            snapshots.take(&mut store, placement, now);
             json!({"session": json::Session::from(&bound)})
         }
         Command::End { launch_id, ending } => {
             let launch = TypedUuid::from_untyped_uuid(launch_id);
-            if let Ok(Some(recorded)) = store.launch(launch) {
-                take_snapshot(&mut store, recorded.placement(), now);
-            }
             let ended = store.end_launch(launch, &ending, now)?;
+            snapshots.take(&mut store, ended.launch.placement(), now);
             json!({
                 "launch": json::Launch::from(&ended.launch),
                 "session": ended.session.as_ref().map(json::Session::from),

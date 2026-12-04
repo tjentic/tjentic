@@ -87,3 +87,11 @@ pub(super) struct Change {
     #[diesel(embed)]
     pub(super) by: JoinedSession,
 }
+
+/// A change a checkout's record holds: its path and content.
+#[derive(Queryable, Selectable)]
+#[diesel(table_name = checkout_changes, check_for_backend(Sqlite))]
+pub(super) struct Content {
+    pub(super) path: String,
+    pub(super) content: String,
+}

@@ -20,6 +20,7 @@ use super::{
     DateTimeExt, ReadError, SqliteConnectionExt, StorageError, Store,
     schema::{launches, session_links, session_resumes, sessions, tracker_references},
     stored::Stored,
+    work::SqliteConnectionExt as _,
 };
 use crate::domain::{
     session::{
@@ -222,7 +223,7 @@ impl Tables<'_> {
                     .order_by((session_links::linked_at, tracker_references::id))
                     .select(rows::Link::as_select())
                     .load(self.0)?;
-                let work = super::work::work_of(self.0, row.id()?)?;
+                let work = self.0.work_of(row.id()?)?;
                 Session::try_from((row, links, work))
             })
             .collect()

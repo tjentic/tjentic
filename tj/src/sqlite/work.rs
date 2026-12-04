@@ -16,10 +16,12 @@ use diesel::{
     ExpressionMethods, JoinOnDsl, NullableExpressionMethods, OptionalExtension, QueryDsl,
     RunQueryDsl, SelectableHelper, sqlite::SqliteConnection, upsert::excluded,
 };
+use easy_ext::ext;
 use uuid::Uuid;
 
 use super::{
-    DateTimeExt, ReadError, SqliteConnectionExt, StorageError, Store,
+    DateTimeExt, ReadError, SqliteConnectionExt as _, StorageError, Store,
+    rows::ReferenceColumns,
     schema::{
         checkout_changes, merged_commits, pr_waits, session_branches, session_commits,
         session_links, session_pulls, sessions, tracker_references, work_events, worktrees,
@@ -48,29 +50,33 @@ fn invalid(field: &'static str, text: impl Into<String>) -> ReadError {
     ReadError::invalid(field, Invalid(text.into()))
 }
 
-fn time(field: &'static str, text: &str) -> Result<DateTime<Utc>, ReadError> {
-    DateTime::parse_from_rfc3339(text)
-        .map(|t| t.with_timezone(&Utc))
-        .map_err(|e| ReadError::invalid(field, e))
+/// Text the work tables store.
+#[ext(StrExt)]
+impl str {
+    /// The time this text holds in `field`.
+    fn time(&self, field: &'static str) -> Result<DateTime<Utc>, ReadError> {
+        DateTime::parse_from_rfc3339(self)
+            .map(|t| t.with_timezone(&Utc))
+            .map_err(|e| ReadError::invalid(field, e))
+    }
+
+    /// The object name this text holds in `field`.
+    fn oid(&self, field: &'static str) -> Result<Oid, ReadError> {
+        Oid::parse(self).map_err(|e| ReadError::invalid(field, e))
+    }
 }
 
-fn oid(field: &'static str, text: &str) -> Result<Oid, ReadError> {
-    Oid::parse(text).map_err(|e| ReadError::invalid(field, e))
-}
-
-fn handle(host: &str, native_id: &str) -> Result<Handle, ReadError> {
-    Ok(Handle::new(
-        Host::parse(host).map_err(|e| ReadError::invalid("host", e))?,
-        Uuid::from_str(native_id).map_err(|e| ReadError::invalid("native_id", e))?,
-    ))
-}
-
-/// The session a joined row names, if any.
-fn joined(row: rows::JoinedSession) -> Result<Option<Handle>, ReadError> {
-    match (row.host, row.native_id) {
-        (Some(host), Some(native)) => Ok(Some(handle(&host, &native)?)),
-        (None, None) => Ok(None),
-        _ => Err(invalid("session", "a host without its UUID")),
+impl rows::JoinedSession {
+    /// The session this joined row names, if any.
+    fn session(self) -> Result<Option<Handle>, ReadError> {
+        match (self.host, self.native_id) {
+            (Some(host), Some(native)) => Ok(Some(Handle::new(
+                Host::parse(&host).map_err(|e| ReadError::invalid("host", e))?,
+                Uuid::from_str(&native).map_err(|e| ReadError::invalid("native_id", e))?,
+            ))),
+            (None, None) => Ok(None),
+            _ => Err(invalid("session", "a host without its UUID")),
+        }
     }
 }
 
@@ -82,131 +88,129 @@ fn write_failed(error: impl Into<StorageError>) -> StoreError {
     StoreError("write", Box::new(error.into()))
 }
 
-/// The `sessions` row of a handle.
-fn session_row(db: &mut SqliteConnection, session: Handle) -> Result<i64, ReadError> {
-    sessions::table
-        .filter(sessions::host.eq(session.host().as_str()))
-        .filter(sessions::native_id.eq(session.native_id().to_string()))
-        .select(sessions::id)
-        .first::<Option<i64>>(db)?
-        .ok_or_else(|| invalid("session", "no row id"))
-}
+/// Reads of sessions' work that other records need too.
+#[ext(SqliteConnectionExt)]
+pub(super) impl SqliteConnection {
+    /// The `sessions` row of a handle.
+    fn session_row(&mut self, session: Handle) -> Result<i64, ReadError> {
+        sessions::table
+            .filter(sessions::host.eq(session.host().as_str()))
+            .filter(sessions::native_id.eq(session.native_id().to_string()))
+            .select(sessions::id)
+            .first::<Option<i64>>(self)?
+            .ok_or_else(|| invalid("session", "no row id"))
+    }
 
-/// The `worktrees` row of a Git folder, if recorded.
-fn worktree_row(db: &mut SqliteConnection, folder: &Folder) -> Result<Option<i64>, ReadError> {
-    let git_dir = folder
-        .git_dir()
-        .text()
-        .map_err(|e| ReadError::invalid("git_dir", e))?;
-    Ok(worktrees::table
-        .filter(worktrees::git_dir.eq(git_dir))
-        .filter(worktrees::git_dir_created_at.eq(folder.created_at().stamp()))
-        .select(worktrees::id)
-        .first::<Option<i64>>(db)
-        .optional()?
-        .flatten())
-}
+    /// The `worktrees` row of a Git folder, if recorded.
+    fn worktree_row(&mut self, folder: &Folder) -> Result<Option<i64>, ReadError> {
+        let git_dir = folder
+            .git_dir()
+            .text()
+            .map_err(|e| ReadError::invalid("git_dir", e))?;
+        Ok(worktrees::table
+            .filter(worktrees::git_dir.eq(git_dir))
+            .filter(worktrees::git_dir_created_at.eq(folder.created_at().stamp()))
+            .select(worktrees::id)
+            .first::<Option<i64>>(self)
+            .optional()?
+            .flatten())
+    }
 
-/// A session's stored work.
-fn state_of(db: &mut SqliteConnection, row: i64) -> Result<work::State, ReadError> {
-    let stored: rows::WorkColumns = sessions::table
-        .filter(sessions::id.eq(row))
-        .select(rows::WorkColumns::as_select())
-        .first(db)?;
-    Ok(
-        match (
-            stored.work.as_str(),
-            stored.outcome.as_deref(),
-            stored.finished_at,
-        ) {
-            ("unknown", None, None) => work::State::Unknown,
-            ("untracked", None, None) => work::State::Untracked,
-            ("unfinished", None, None) => work::State::Unfinished,
-            ("finished", Some(outcome), Some(at)) => work::State::Finished {
-                at: time("finished_at", &at)?,
-                outcome: match outcome {
-                    "merged" => Outcome::Merged {
-                        head: oid(
-                            "outcome_head",
-                            stored.outcome_head.as_deref().unwrap_or_default(),
-                        )?,
-                    },
-                    "item-closed" => {
-                        let id = stored
-                            .outcome_item
-                            .ok_or_else(|| invalid("outcome_item", "missing"))?;
-                        let (provider, scope, native_id): (String, String, String) =
-                            tracker_references::table
+    /// A session's stored work.
+    fn state_of(&mut self, row: i64) -> Result<work::State, ReadError> {
+        let stored: rows::WorkColumns = sessions::table
+            .filter(sessions::id.eq(row))
+            .select(rows::WorkColumns::as_select())
+            .first(self)?;
+        Ok(
+            match (
+                stored.work.as_str(),
+                stored.outcome.as_deref(),
+                stored.finished_at,
+            ) {
+                ("unknown", None, None) => work::State::Unknown,
+                ("untracked", None, None) => work::State::Untracked,
+                ("unfinished", None, None) => work::State::Unfinished,
+                ("finished", Some(outcome), Some(at)) => work::State::Finished {
+                    at: at.time("finished_at")?,
+                    outcome: match outcome {
+                        "merged" => Outcome::Merged {
+                            head: stored
+                                .outcome_head
+                                .as_deref()
+                                .unwrap_or_default()
+                                .oid("outcome_head")?,
+                        },
+                        "item-closed" => {
+                            let id = stored
+                                .outcome_item
+                                .ok_or_else(|| invalid("outcome_item", "missing"))?;
+                            let stored: ReferenceColumns = tracker_references::table
                                 .filter(tracker_references::id.eq(id))
-                                .select((
-                                    tracker_references::provider,
-                                    tracker_references::scope,
-                                    tracker_references::native_id,
-                                ))
-                                .first(db)?;
-                        Outcome::ItemClosed {
-                            item: Reference::new(&provider, &scope, &native_id)
-                                .map_err(|e| ReadError::invalid("outcome_item", e))?,
+                                .select(ReferenceColumns::as_select())
+                                .first(self)?;
+                            stored.check()?;
+                            Outcome::ItemClosed {
+                                item: Option::<Reference>::try_from(stored)?
+                                    .ok_or_else(|| invalid("outcome_item", "no reference"))?,
+                            }
                         }
-                    }
-                    "declared" => Outcome::Declared {
-                        by: stored
-                            .declarer
-                            .as_deref()
-                            .and_then(Declarer::parse)
-                            .ok_or_else(|| {
-                                invalid("declarer", stored.declarer.clone().unwrap_or_default())
-                            })?,
-                        summary: stored
-                            .summary
-                            .as_deref()
-                            .map(Summary::parse)
-                            .transpose()
-                            .map_err(|e| ReadError::invalid("summary", e))?,
+                        "declared" => Outcome::Declared {
+                            by: stored
+                                .declarer
+                                .as_deref()
+                                .and_then(Declarer::parse)
+                                .ok_or_else(|| {
+                                    invalid("declarer", stored.declarer.clone().unwrap_or_default())
+                                })?,
+                            summary: stored
+                                .summary
+                                .as_deref()
+                                .map(Summary::parse)
+                                .transpose()
+                                .map_err(|e| ReadError::invalid("summary", e))?,
+                        },
+                        other => return Err(invalid("outcome", other)),
                     },
-                    other => return Err(invalid("outcome", other)),
                 },
+                (other, _, _) => return Err(invalid("work", other)),
             },
-            (other, _, _) => return Err(invalid("work", other)),
-        },
-    )
-}
+        )
+    }
 
-/// A session's stored work and pull requests.
-pub(super) fn work_of(
-    db: &mut SqliteConnection,
-    row: i64,
-) -> Result<(work::State, Vec<Pull>), ReadError> {
-    let state = state_of(db, row)?;
-    let stored: Vec<rows::Pull> = session_pulls::table
-        .filter(session_pulls::session.eq(row))
-        .order_by((session_pulls::linked_at, session_pulls::number))
-        .select(rows::Pull::as_select())
-        .load(db)?;
-    let pulls = stored
-        .into_iter()
-        .map(|pull| {
-            let link = match (pull.link.as_str(), pull.oid) {
-                ("pull-request", None) => Link::Recorded(Tool::PullRequest),
-                ("watch-pull-request", None) => Link::Recorded(Tool::WatchPullRequest),
-                ("corroborated", Some(commit)) => Link::Corroborated {
-                    commit: oid("oid", &commit)?,
-                },
-                (other, _) => return Err(invalid("link", other)),
-            };
-            Ok(Pull::new(
-                RepositoryId::parse(&pull.repository)
-                    .map_err(|e| ReadError::invalid("repository", e))?,
-                u32::try_from(pull.number)
-                    .ok()
-                    .and_then(NonZeroU32::new)
-                    .ok_or_else(|| invalid("number", pull.number.to_string()))?,
-                link,
-                time("linked_at", &pull.linked_at)?,
-            ))
-        })
-        .collect::<Result<_, ReadError>>()?;
-    Ok((state, pulls))
+    /// A session's stored work and pull requests.
+    fn work_of(&mut self, row: i64) -> Result<(work::State, Vec<Pull>), ReadError> {
+        let state = self.state_of(row)?;
+        let stored: Vec<rows::Pull> = session_pulls::table
+            .filter(session_pulls::session.eq(row))
+            .order_by((session_pulls::linked_at, session_pulls::number))
+            .select(rows::Pull::as_select())
+            .load(self)?;
+        let pulls = stored
+            .into_iter()
+            .map(|pull| {
+                let link = match (pull.link.as_str(), pull.oid) {
+                    ("pull-request", None) => Link::Recorded(Tool::PullRequest),
+                    ("watch-pull-request", None) => Link::Recorded(Tool::WatchPullRequest),
+                    ("corroborated", Some(commit)) => Link::Corroborated {
+                        commit: commit.oid("oid")?,
+                    },
+                    (other, _) => return Err(invalid("link", other)),
+                };
+                Ok(Pull::new(
+                    RepositoryId::parse(&pull.repository)
+                        .map_err(|e| ReadError::invalid("repository", e))?,
+                    u32::try_from(pull.number)
+                        .ok()
+                        .and_then(NonZeroU32::new)
+                        .ok_or_else(|| invalid("number", pull.number.to_string()))?,
+                    link,
+                    pull.linked_at.time("linked_at")?,
+                ))
+            })
+            .collect::<Result<_, ReadError>>()?;
+        Ok((state, pulls))
+    }
 }
 
 impl Tables<'_> {
@@ -222,8 +226,8 @@ impl Tables<'_> {
             .map(|tree| {
                 let read = match (tree.head_log_at, tree.head_log_oid) {
                     (Some(at), Some(commit)) => Some(work::Read::new(
-                        time("head_log_at", &at)?,
-                        oid("head_log_oid", &commit)?,
+                        at.time("head_log_at")?,
+                        commit.oid("head_log_oid")?,
                     )),
                     _ => None,
                 };
@@ -232,13 +236,13 @@ impl Tables<'_> {
                     Folder::new(
                         PathBuf::from(tree.git_dir),
                         PathBuf::from(tree.common_dir),
-                        time("git_dir_created_at", &tree.git_dir_created_at)?,
+                        tree.git_dir_created_at.time("git_dir_created_at")?,
                     ),
                     tree.branch,
-                    tree.head.as_deref().map(|h| oid("head", h)).transpose()?,
-                    joined(tree.starter)?,
+                    tree.head.as_deref().map(|h| h.oid("head")).transpose()?,
+                    tree.starter.session()?,
                     read,
-                    time("seen_at", &tree.seen_at)?,
+                    tree.seen_at.time("seen_at")?,
                 ))
             })
             .collect()
@@ -256,7 +260,7 @@ impl Tables<'_> {
             .map_err(write_failed_path)?;
         let starter = tree
             .starter()
-            .map(|s| session_row(self.0, s))
+            .map(|s| self.0.session_row(s))
             .transpose()
             .map_err(read_failed)?;
         let seen_at = now.stamp();
@@ -294,7 +298,7 @@ impl Tables<'_> {
             .map_err(write_failed)?;
         let checkout = row.ok_or_else(|| read_failed(invalid("worktrees", "no row id")))?;
         for (session, commit) in &reading.commits {
-            let session = session_row(self.0, *session).map_err(read_failed)?;
+            let session = self.0.session_row(*session).map_err(read_failed)?;
             diesel::insert_into(session_commits::table)
                 .values((
                     session_commits::session.eq(session),
@@ -321,7 +325,7 @@ impl Tables<'_> {
                 .map_err(write_failed)?;
         }
         for (session, branch) in &reading.branches {
-            let session = session_row(self.0, *session).map_err(read_failed)?;
+            let session = self.0.session_row(*session).map_err(read_failed)?;
             diesel::insert_into(session_branches::table)
                 .values((
                     session_branches::session.eq(session),
@@ -335,20 +339,22 @@ impl Tables<'_> {
         }
         let dated = reading
             .alone
-            .map(|s| session_row(self.0, s))
+            .map(|s| self.0.session_row(s))
             .transpose()
             .map_err(read_failed)?;
-        let present: Vec<(String, String)> = reading
-            .changes
-            .iter()
-            .map(|c| (c.path.clone(), c.content.clone()))
-            .collect();
-        let recorded: Vec<(String, String)> = checkout_changes::table
+        let present = &reading.changes;
+        let recorded: Vec<Change> = checkout_changes::table
             .filter(checkout_changes::checkout.eq(checkout))
-            .select((checkout_changes::path, checkout_changes::content))
+            .select(rows::Content::as_select())
             .load(self.0)
-            .map_err(read_failed)?;
-        for (path, content) in recorded.iter().filter(|r| !present.contains(r)) {
+            .map_err(read_failed)?
+            .into_iter()
+            .map(|row: rows::Content| Change {
+                path: row.path,
+                content: row.content,
+            })
+            .collect();
+        for Change { path, content } in recorded.iter().filter(|r| !present.contains(r)) {
             diesel::delete(
                 checkout_changes::table
                     .filter(checkout_changes::checkout.eq(checkout))
@@ -358,7 +364,7 @@ impl Tables<'_> {
             .execute(self.0)
             .map_err(write_failed)?;
         }
-        for (path, content) in present.iter().filter(|p| !recorded.contains(p)) {
+        for Change { path, content } in present.iter().filter(|p| !recorded.contains(p)) {
             diesel::insert_into(checkout_changes::table)
                 .values((
                     checkout_changes::checkout.eq(checkout),
@@ -382,8 +388,8 @@ impl Tables<'_> {
         running: bool,
         now: DateTime<Utc>,
     ) -> Result<bool, StoreError> {
-        let row = session_row(self.0, session.id()).map_err(read_failed)?;
-        if state_of(self.0, row).map_err(read_failed)? != *read {
+        let row = self.0.session_row(session.id()).map_err(read_failed)?;
+        if self.0.state_of(row).map_err(read_failed)? != *read {
             return Ok(false);
         }
         let (outcome, item, head, declarer, summary, finished_at) = match session.work() {
@@ -426,17 +432,17 @@ impl Tables<'_> {
             ))
             .execute(self.0)
             .map_err(write_failed)?;
-        for link in session.links() {
-            let Some(open) = link.was_open() else {
-                continue;
-            };
+        for link in session.links().iter().filter(|l| l.seen_open().is_some()) {
             let reference = self.0.reference_id(link.item()).map_err(write_failed)?;
             diesel::update(
                 session_links::table
                     .filter(session_links::session.eq(row))
                     .filter(session_links::reference.eq(reference)),
             )
-            .set(session_links::item_was_open.eq(open))
+            .set((
+                session_links::item_was_open.eq(link.was_open()),
+                session_links::item_open.eq(link.seen_open()),
+            ))
             .execute(self.0)
             .map_err(write_failed)?;
         }
@@ -524,15 +530,15 @@ impl work::ports::Store for Store {
                     folder: Folder::new(
                         PathBuf::from(made.git_dir),
                         PathBuf::from(made.common_dir),
-                        time("git_dir_created_at", &made.git_dir_created_at)?,
+                        made.git_dir_created_at.time("git_dir_created_at")?,
                     ),
                     commit: Commit::new(
-                        oid("oid", &made.oid)?,
+                        made.oid.oid("oid")?,
                         made.branch,
-                        time("committed_at", &made.committed_at)?,
+                        made.committed_at.time("committed_at")?,
                         made.shared,
                     ),
-                    recorded_at: time("recorded_at", &made.recorded_at)?,
+                    recorded_at: made.recorded_at.time("recorded_at")?,
                 })
             })
             .collect::<Result<_, ReadError>>()
@@ -541,8 +547,8 @@ impl work::ports::Store for Store {
 
     fn branches(&mut self, session: Handle, folder: &Folder) -> Result<Vec<String>, StoreError> {
         let (Some(checkout), row) = (
-            worktree_row(&mut self.connection, folder).map_err(read_failed)?,
-            session_row(&mut self.connection, session).map_err(read_failed)?,
+            self.connection.worktree_row(folder).map_err(read_failed)?,
+            self.connection.session_row(session).map_err(read_failed)?,
         ) else {
             return Ok(Vec::new());
         };
@@ -556,8 +562,7 @@ impl work::ports::Store for Store {
     }
 
     fn changes(&mut self, folder: &Folder) -> Result<Vec<Seen>, StoreError> {
-        let Some(checkout) = worktree_row(&mut self.connection, folder).map_err(read_failed)?
-        else {
+        let Some(checkout) = self.connection.worktree_row(folder).map_err(read_failed)? else {
             return Ok(Vec::new());
         };
         let stored: Vec<rows::Change> = checkout_changes::table
@@ -570,8 +575,8 @@ impl work::ports::Store for Store {
             .into_iter()
             .map(|seen| {
                 Ok(Seen {
-                    seen_at: time("seen_at", &seen.seen_at)?,
-                    by: joined(seen.by)?,
+                    seen_at: seen.seen_at.time("seen_at")?,
+                    by: seen.by.session()?,
                     change: Change {
                         path: seen.path,
                         content: seen.content,
@@ -593,7 +598,7 @@ impl work::ports::Store for Store {
             .map_err(read_failed)?;
         stored
             .iter()
-            .map(|commit| oid("oid", commit))
+            .map(|commit| commit.oid("oid"))
             .collect::<Result<_, ReadError>>()
             .map_err(read_failed)
     }

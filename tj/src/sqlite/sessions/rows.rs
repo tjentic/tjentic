@@ -450,6 +450,7 @@ pub(in crate::sqlite) struct Link {
     role: Stored<String>,
     linked_at: Stored<String>,
     item_was_open: Stored<Option<bool>>,
+    item_open: Stored<Option<bool>>,
 }
 
 impl Link {
@@ -475,6 +476,7 @@ impl TryFrom<Link> for session::Link {
             Role::parse(&row.role.read("role")?).map_err(|e| ReadError::invalid("role", e))?,
             linked_at,
             row.item_was_open.read("item_was_open")?,
+            row.item_open.read("item_open")?,
         ))
     }
 }

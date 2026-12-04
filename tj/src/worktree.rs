@@ -591,7 +591,7 @@ impl Worktree {
 }
 
 /// How long a fetch, or the question before it, may take.
-const NETWORK_TIMEOUT: Duration = Duration::from_mins(10);
+pub(crate) const NETWORK_TIMEOUT: Duration = Duration::from_mins(10);
 /// How long one local Git command of a review may take, such as the checkout of a large head.
 const LOCAL_TIMEOUT: Duration = Duration::from_mins(10);
 

@@ -270,14 +270,14 @@ The acceptance cases are in [their own page](cases.md): [TJ Agents' failures as 
 
 | Part | Roll back by | Lost, besides other rows recorded since |
 | --- | --- | --- |
-| 2i | Reinstalling the build before 2i, and restoring the copy taken before 2i's migration | Launch endings, work, outcomes, pull-request links, `finish_items` and looks recorded since |
+| 2i | Reinstalling the build before 2i, and restoring the copy taken before 2i's migration | Launch endings, work, outcomes, pull-request links and `finish_items` recorded since |
 | 2k | Reinstalling the build before 2k, and restoring the copy taken before 2k's migration | Launch confirmations recorded since |
 | 2l | Reinstalling the build before 2l, and restoring the copy taken before 2l's migration | Azure Boards transitions recorded since; one already applied stays applied in Azure Boards |
 | 3b | Reinstalling the build before 3b, and restoring the copy taken before 3b's migration | Turn facts recorded since |
 | 3c | Reinstalling the build before 3c, and restoring the copy taken before 3c's migration | Judgements and their withdrawals recorded since |
 | 2j | The two guarantees below | No worktree; the rest is designed with 2j's own build |
 
-**No rollback loses the removal journal.** Rolling back any part installed after 2j keeps every row of the removal journal (`removals` and `removal_entries`) written since that part's copy, so no worktree's saved refs and heads are lost. This is a guarantee; each part's build designs how it keeps them.
+**No rollback of any part loses the removal journal.** Once 2j has removed anything, rolling back any part, 2i, 2k, 2l, 3b or 3c, whether installed before 2j or after it, keeps every `removals` and `removal_entries` row, so no worktree's saved refs and heads are lost. This is a guarantee owned by 2j's build, which designs how every rollback keeps them.
 
 **Installing 2j** gives two guarantees:
 
@@ -396,14 +396,16 @@ Everything changed on 4 Dec 2026 awaits his acceptance with [#151](https://githu
 | Each part's tables and columns are added to TJ's fresh database after #330's switch; `repositories` and `branch_facts` among them | TJ's reviews of #151 | [checklists](checklists.md#1-rust) |
 | Declaring `sessions` and `launches` stable from #330's baseline, 2i included, so every part migrates forward and keeps every row: recommended | TJ's reviews of #151 | [open questions](#8-open-questions) |
 | A `VACUUM INTO` copy before each part's migration, and a rollback for each part that changes the store | TJ's reviews of #151 | [running it](#7-running-it) |
-| Rolling back any part installed after 2j keeps every removal journal row written since its copy, so no worktree's saved refs and heads are lost | TJ's reviews of #151 | [running it](#7-running-it) |
-| The ancestry walk stops at `codex app-server` for every form of `tj finish`, so no session is found through the shared Codex daemon | TJ's reviews of #151 | [L15](decisions.md#15-l15-tj-finish-with-no-argument) |
-| A wake launch records its watching runtime, and is `lost` when that runtime is gone or the boot changed; gate 5 counts it as ended | TJ's reviews of #151 | [the tab](tabs-and-work.md#11-the-tab) |
+| No rollback of any part, before or after 2j, loses a `removals` or `removal_entries` row once 2j has removed anything; 2j's build owns the guarantee | TJ's reviews of #151 | [running it](#7-running-it) |
+| The ancestry walk passes a Codex session's own app-server, which its launch records, and stops at any other, the shared daemon, for every form of `tj finish` | TJ's reviews of #151 | [L15](decisions.md#15-l15-tj-finish-with-no-argument) |
+| A wake launch records the daemon, ends when the daemon reports its turn ended, and is `lost` only when the daemon is gone or the boot changed; while its state can't be read it counts as running, and `tj status` shows "wake turn state unknown" | TJ's reviews of #151 | [the tab](tabs-and-work.md#11-the-tab) |
 | A linked worktree outside `.worktrees/` opens only while it holds the session's recorded branch; a primary checkout opens as before | TJ's reviews of #151 | [recovery](recovery.md) |
+| New work in a recreated worktree is measured against the head it was recreated at, so one recreated detached goes again once its session stops unchanged | TJ's reviews of #151, for L6 | [evidence](removal.md) |
+| Codex can't be confined for the judged finish, recorded as a plan gap with its next step | TJ's reviews of #151 | [plan](../../plans/migration/PLAN.md#current-checkpoint) |
 | Each link stores `seen_open`, never cleared, and item-closed evidence is the item closed now with `seen_open` | TJ's reviews of #151 | [the work](tabs-and-work.md#2-how-tj-learns-the-work-is-finished) |
 | `tj finish` from the agent, in a turn you typed, releases the hold | TJ's reviews of #151, for L15 | [L15](decisions.md#15-l15-tj-finish-with-no-argument) |
 | An ended launch stores a `LaunchEnding`, a client or a wake ending | TJ's reviews of #151 | [checklists](checklists.md#1-rust) |
-| 2i retires `Claim` and `worktree_claims` by its forward migration, since its binding replaces claims; #330's switch keeps them until then | TJ's reviews of #151 | [checklists](checklists.md#1-rust) |
+| 2i retires `Claim` and `worktree_claims`, by its forward migration if the session tables are declared stable, otherwise by its baseline rewrite, since its binding replaces claims; #330's switch keeps them until then | TJ's reviews of #151 | [checklists](checklists.md#1-rust) |
 | 3b adds the turn columns its driver writes, and 3c only reads them | TJ's reviews of #151 | [L14](decisions.md#14-l14-a-judged-finish-when-no-fact-decides), [checklists](checklists.md#1-rust) |
 | A launch in a worktree being removed, or kept as stuck, is refused when it opens and when it binds, and a change snapshot is taken when it opens | TJ's reviews of #151 | [the work](tabs-and-work.md#12-the-work), [checklists](checklists.md#1-rust) |
 | `Session::release_hold` returns its own `ReleaseError`, and `Removal::gone` its own `GoneError` | TJ's reviews of #151 | [checklists](checklists.md#1-rust) |

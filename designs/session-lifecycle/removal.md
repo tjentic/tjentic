@@ -40,7 +40,7 @@ Each is proven by Git and GitHub, never by which session finished.
   So a tab still starting is never left without its folder, and one recreated for a session nobody reopened doesn't stay for ever. Until the last of these holds, a recreated worktree is removed on this evidence only: merged or unused evidence doesn't make it eligible, whatever its session's outcome. It came back only so a finished session could be read in place, as [L6](design.md#4-decisions) intends.
 
   - **The comparison point** is the head the first removal recorded in its journal, which is the commit the worktree is recreated at, whether that removal rested on merged or unused evidence. The second removal deletes the branch only when its tip is still that head, unchanged since the recreation; whether it equals the merge doesn't matter.
-  - **New work:** a recreated worktree whose branch tip has moved past that point holds new work. Recreated evidence no longer holds, and it is kept until new merged or unused evidence does.
+  - **New work** is measured against the head the worktree was recreated at, not its branch's tip: its `HEAD` has moved from that head, or it has changes. A worktree recreated detached, after its branch moved on, holds no new work while neither is true, so it goes again once its session stops unchanged, as [L6](design.md#4-decisions) says. One that holds new work no longer meets recreated evidence, and is kept until new merged or unused evidence holds.
   - **Saved refs** keep any commit the default branch doesn't reach before a later removal, as for any removal.
 
 ---

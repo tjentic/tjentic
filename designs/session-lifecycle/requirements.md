@@ -7,6 +7,14 @@
 | Item | [#150](https://github.com/tjentic/tjentic/issues/150) |
 | Design | [design.md](design.md), which holds the detail: the [problem](design.md#1-the-problem), [what could go wrong](design.md#5-what-could-go-wrong) and the [acceptance cases](cases.md) |
 
+### In 30 seconds
+
+- When a session's work is finished, TJ ends the session, removes its worktree and branch, and updates its tracker item: nobody by hand, and no agent asked.
+- A closed tab and unfinished work are different things, and closing a tab never finishes work.
+- `tj recover` reopens every unfinished session, `--open` those whose tabs were open, and `<session id>` one session, each in its recorded worktree.
+- Nothing is removed that Git and GitHub don't prove finished, and any doubt keeps a worktree and says why.
+- No client hooks, nothing asked of agents, and Rust only, after [#330](https://github.com/tjentic/tjentic/issues/330)'s switch.
+
 ---
 
 ## 1. Outcome
@@ -36,7 +44,7 @@ It serves the vision's [experience](../../VISION.md#2-the-experience), where you
 - Each session's work stays unfinished until a fact finishes it: merged, item closed, declared, abandoned, or, where no fact decides, judged.
 - A finished session ends between turns.
 - A worktree and its local branch are removed only on evidence Git and GitHub prove, never on which session finished: merged, unused, or recreated and unchanged. In the old sibling folders, only merged and recreated ones go.
-- The tracker follows what a merged pull request declares: GitHub closes its own issues; an Azure Boards item moves to done only for `Fixes AB#<id>` and only where the project allows it; any other finish leaves the item open, and TJ says so.
+- The tracker follows what a merged pull request declares: GitHub closes its own issues; an Azure Boards item moves to done only for `fix`, `fixes` or `fixed`, in any case, directly before `AB#<id>`, and only where the project allows it; any other finish leaves the item open, and TJ says so.
 - `tj recover` reopens unfinished sessions, `--open` those whose tabs stopped while open, and `<session id>` one session, each in its recorded worktree, recreated if it has gone.
 
 ---
@@ -66,7 +74,7 @@ Each part passes its [acceptance cases](cases.md):
 - **2i:** tabs, work and outcomes are recorded; `tj finish` and `tj status` work.
 - **2j:** worktrees go only on proven evidence, and a missing one is recreated.
 - **2k:** the bulk forms reopen sessions in the current Kitty window, grouped by project, each reported only once confirmed; `<session id>` reopens one in the current terminal; `--list` and `--search` open nothing.
-- **2l:** an Azure Boards item named by `Fixes AB#<id>` moves to done once, only where allowed.
+- **2l:** an Azure Boards item named by `fix`, `fixes` or `fixed`, in any case, directly before `AB#<id>` moves to done once, only where allowed.
 - **3b:** a finished Codex session ends between turns, and agents get TJ's tools for worktrees, pull requests and finishing work.
 - **3c:** a judged finish is recorded only where no fact decides, and never during a turn.
 

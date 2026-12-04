@@ -10,7 +10,7 @@
 - Each case is something to observe, in the earliest part that can pass it. Where a case has a half an earlier part can pass and a half that needs a later part, each half is a case in its own part.
 - Every failure found in TJ Agents' closeout, cleanup and recovery is a case.
 - Cases for the Rust drivers of steps 3, 5, 7 and 9 live in those steps' tables in the core design.
-- The cases are language-neutral: TJ is Rust only from [#330](https://github.com/tjentic/tjentic/issues/330), and each case passes against the part's Rust build in the stage #330's plan gives it.
+- The cases are language-neutral: TJ is Rust only from [#330](https://github.com/tjentic/tjentic/issues/330), and each case passes against the part's Rust build after #330's switch.
 
 ---
 
@@ -109,8 +109,6 @@ Every failure found in TJ Agents' closeout, cleanup and recovery becomes a case.
 
 ### 2.2 Step 2j: worktree removal
 
-Every case that expects a removal within minutes seeds the store's first-runtime time more than an hour in the past, so the first hour after 2j installs doesn't hold it. Only "First hour removes nothing" starts from a fresh install.
-
 | Case | Passes when | Tier |
 | --- | --- | --- |
 | Kept, then removed by hand | A worktree kept with a reason is removed by hand; the next look records it removed, and a new worktree at the same path binds | Integration, real Git |
@@ -134,22 +132,21 @@ Every case that expects a removal within minutes seeds the store's first-runtime
 | Quiet hour | A merged worktree where no session finished by that merge is kept for an hour after TJ first saw the merge, and kept while its files or `HEAD` change. TJ's own reads don't count. GitHub's `mergedAt` is never compared with local times. | Integration, the clock passed in |
 | Branch | Deleted only when its tip is in the merge, with the tip just read. A branch behind the merged head is deleted. A branch the agent already deleted is fine. A branch with commits the merge lacks, one moved between the read and the delete, one another worktree holds, the default branch and a ruleset-protected branch are all kept, with the reason. In every case the removal ends as removed, never stuck in `Removing`, and `tj status` lists a kept branch as a remainder. | Integration, real Git, fake `gh` |
 | Fresh base | With local `main` behind `origin/main`, a merged worktree is still removed | Integration, real Git |
-| Journal | A runtime killed between `Removing` and `Removed` finishes the removal at its next start; nothing is recorded removed early. The journal holds the path, head, branch and saved refs before Git deletes anything. | Integration, real Git, SQLite and processes |
+| Journal | A runtime killed between `Removing` and `Removed` finishes the removal at its next start; nothing is recorded removed early. | Integration, real Git, SQLite and processes |
 | 2i's records kept | Installing 2j's build over a database 2i wrote keeps every session, its work and outcome, and its pull-request links, and the first sweep decides from them: a session finished by its merge has its worktree removed, and an unfinished one keeps its worktree | Integration, real Git and SQLite, fake `gh` |
-| Rollback restores a half-done removal | With one removal `Removed` and one cut off in `Removing` with its folder partly deleted, the rollback steps restore both from the exported journal: the partial folder is moved to `<path>.tj-partial`, and each worktree is recreated on its branch at the recorded head, or detached there when the branch has moved; a `Kept` row is left alone | By hand, rehearsed on scratch folders, recorded in the plan |
 | Cut off, then restored | A removal cut off halfway finishes with `--force` when only deletions remain. If someone restored the worktree and wrote a file, an edited `skip-worktree` file or a repository inside a listed cache meanwhile, it is kept, and what they wrote survives. | Integration, real Git |
 | Cut off after `.git` | A removal cut off after Git deleted the `.git` file is kept as stuck, with what remains, reported once, and the runtime still exits when idle. Another worktree of the repository whose folder is missing is untouched. | Integration, real Git |
 | No launch while removing | A launch in a worktree being removed is refused, saying so | Integration |
-| First hour removes nothing | Right after 2j installs, with a merged worktree whose session finished by that merge, the first sweep records its verdict, `tj status` shows it, and nothing is removed for an hour, by the clock passed in. With every session closed, the runtime stays running through that hour. After the hour the worktree is removed with no further quiet hour. | Integration, real Git, the clock passed in |
 | Runtime stays for a removal | With the last session closed and a removal waiting on a process, the runtime stays and removes the worktree once the process leaves. With a merged hand-made worktree waiting out its quiet hour, it stays and removes it when the hour is up. | Integration, real processes, the clock passed in |
 | Windows | A folder held by a process TJ can name stays `Removing` and is retried; one held by a process TJ can't name is kept as stuck; neither is recorded removed; a path over 260 characters is removed | Integration, Windows CI |
 | Links | A link inside a worktree to another checkout is removed as a link, and its target is untouched | Integration, real files |
 | Used from elsewhere | A merged, quiet worktree in an old sibling folder that holds the executable, plugin folder or an open file of a process working elsewhere is kept, naming the process | Integration, real processes |
-| Verdicts without the runtime | On a copy of TJ's database made with `VACUUM INTO`, as 2i leaves it, opened by 2j's build with scratch state folders and no runtime started, plain `tj status` shows a merged worktree not yet fetched as unknown until the first look, and fetches and writes nothing. `tj status --look` then runs one look, which fetches and records the merge and the fetch time, and lists the worktrees the sweep would remove, with the merge and fetch each rests on, and each kept one's reason, from the same gate evaluation the sweep runs. One whose quiet hour hasn't started still shows as unknown. Nothing is removed and no runtime starts. A look whose fetch fails records the error, and `tj status` shows it. | Integration, real Git and SQLite, fake `gh` |
+| Verdicts without the runtime | With no runtime started, `tj status` lists the worktrees the sweep would remove, with the merge and fetch each rests on, and each kept one's reason, from the same gate evaluation the sweep runs; a merged worktree not yet fetched shows as unknown until the first look. It fetches, writes and removes nothing. A look whose fetch fails records the error, and `tj status` shows it. | Integration, real Git and SQLite, fake `gh` |
 | Missing worktree recreated | One TJ removed is recreated from its journal, on its branch, or detached at its journalled head when the branch now names another commit, and the session opens there. Any other that Git no longer registers, with [#307](https://github.com/tjentic/tjentic/issues/307), is recreated from its local branch, else its remote one; one of those whose branch now names another commit is reported and not opened. Each recreation is reported. Two sessions recorded in one worktree both reopen there, and a missing one is recreated once, on the branch of the latest launch there. `tj recover <session id>` does the same for its one session. | Integration, real Git |
 | Sibling folder | A missing worktree recorded in an old sibling folder is recreated at its recorded path, and no new worktree is made there | Integration, real Git |
 | Harness at 2j | The [native recovery harness](#3-the-native-recovery-harness)'s deleted folder is reported in 2j's words | Native, installed entry point |
-| Installed | `tj status --look` on this machine lists each worktree with its verdict, and the runtime removes exactly those it says it would | By hand, recorded in the plan |
+| Seen before removed | Installing 2j removes nothing until Tommy has seen what it will remove, on this machine's worktrees; then the runtime removes exactly those he saw | By hand, recorded in the plan, by the means 2j's own build designs |
+| Rolled back without loss | A bad 2j build, rolled back after it has removed worktrees and with one removal cut off halfway, loses no worktree: each comes back with its branch, head and saved refs | By hand, rehearsed on scratch folders, by the means 2j's own build designs |
 
 ### 2.3 Step 2k: `tj recover` reopens sessions, by work, tab or ID
 
@@ -200,8 +197,6 @@ Every case that expects a removal within minutes seeds the store's first-runtime
 
 ### 2.5 Step 3b: ending finished sessions, and TJ's worktree tool
 
-Cases here that expect a removal seed the store's first-runtime time more than an hour in the past, as 2j's do.
-
 | Case | Passes when | Tier |
 | --- | --- | --- |
 | Work reopened while ending | A merge finishes a session, and the agent commits during the quiet wait; the session isn't ended, and its work reads unfinished | Integration, fake app-server |
@@ -209,7 +204,7 @@ Cases here that expect a removal seed the store's first-runtime time more than a
 | An event expires | A `Finished` event is recorded while a launch runs, and you close its tab before the safe point. The event is marked expired, not taken; the session's next launch doesn't take it and isn't ended for it | Integration, real store, fake app-server |
 | A launcher that can't end it | From 3b, `tj finish` on a finished Claude session running under `tj claude` before step 7, whose launch records that it takes no `Finished` events and reports no turns, prints `recorded`, not `ending`, says the tab stays until you close it, and writes no `HoldReleased` event | Integration, real launcher and store |
 | `tj finish` waits for the safe point | `tj finish` on an unfinished running session records Declared and prints `declared`; the session ends only after its turn ends and a minute of quiet, and not while its tab is in front on Kitty | Integration, fake app-server and `kitten` |
-| Finished without the agent | With the store's first-runtime time seeded more than an hour ago, a stub Codex agent that never mentions closing opens a pull request, and it merges. Within 3 minutes plus the quiet minute, the session's processes are gone, its tab is closed, and its worktree and branch are removed. No agent turn follows its final answer. | Native, `tmux` |
+| Finished without the agent | A stub Codex agent that never mentions closing opens a pull request, and it merges. Within 3 minutes plus the quiet minute, the session's processes are gone, its tab is closed, and its worktree and branch are removed. No agent turn follows its final answer. | Native, `tmux` |
 | Report before close | A merge mid-turn ends the session only after the turn; the final message shows in `tj status` and in the resumed conversation | Native |
 | `tj finish` on a held session (L15) | On a session already finished that a turn you typed holds open, `tj finish` takes a fresh look, makes the checks, records nothing again, releases the hold and prints `ending`. The session ends only after the minute of quiet. When the fresh look finds a new unpushed commit, the session is unfinished again and `tj finish` refuses, naming the commit, as for any unfinished session. | Integration, fake app-server |
 | A hold released over abandoned work (L15) | A session abandoned with a changed file in `.worktrees/x`, as in step 2i's "Abandoned over a changed file" case, is resumed and held open by a turn you type. `tj finish` releases the hold through `release_hold`, since the file is subtracted from what blocks, and writes `HoldReleased`; the session ends at the next safe point, and stays Abandoned | Integration, real Git, fake app-server |

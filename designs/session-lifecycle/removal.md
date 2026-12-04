@@ -20,7 +20,7 @@ From [step 2j](../core.md#step-2j-worktree-removal), in the runtime. Only one ru
 
 After a session finishes and its processes are gone; for every other worktree under `.worktrees/`, or in an old sibling folder, of a repository TJ has run a session in, at each look; and every minute while a removal waits for a process to leave.
 
-**The first hour after 2j installs removes nothing.** The sweep records each verdict, which `tj status` shows, and removes nothing until an hour after the first runtime of the new build started, recorded in the store. The runtime stays running through that hour. Then the normal rules apply, including the waiver of the quiet hour for a worktree whose session finished by its merge. A wrong verdict can be seen, and the runtime stopped, before anything goes.
+**Installing 2j** guarantees that nothing is removed until Tommy has seen what will be, and that a bad build can be rolled back without losing a worktree. How, is designed and reviewed with 2j's own build ([running it](design.md#7-running-it)).
 
 ---
 
@@ -49,10 +49,10 @@ Each is proven by Git and GitHub, never by which session finished.
 
 Every one must hold. All are checked again right before Git runs. The sweep and `tj status` evaluate them through one read-only evaluation, so `status` shows each worktree's would-be verdict without the runtime.
 
-- **Plain `tj status` never fetches and never writes.** It evaluates the gates on what the store and Git already hold.
-- **`tj status --look` first runs one look,** as the runtime's: it fetches, which updates only remote-tracking refs, as every look does, and records what it reads. Then it evaluates the gates read-only, as `tj status` does. It never removes. Each repository's last fetch time and its last look's error are recorded, and `tj status` shows them.
+- **`tj status` never fetches and never writes.** It evaluates the gates on what the store and Git already hold.
+- **Each repository's last fetch time and its last look's error** are recorded, and `tj status` shows them.
 - **Each verdict shows what it rests on:** the merge, the fetch and the quiet hour it used, or the gate that keeps the worktree.
-- **A verdict that needs a fact not yet gathered** shows as "unknown until the first look", such as a merge not yet fetched, or a quiet hour that hasn't started. Only a look gathers it, the runtime's or `tj status --look`'s, and the sweep decides then. TJ reads Git with `--no-optional-locks`, so its own reads never rewrite a worktree's index ✔ by the reviewer.
+- **A verdict that needs a fact not yet gathered** shows as "unknown until the first look", such as a merge not yet fetched, or a quiet hour that hasn't started. Only the runtime's look gathers it, and the sweep decides then. TJ reads Git with `--no-optional-locks`, so its own reads never rewrite a worktree's index ✔ by the reviewer.
 
 | # | Gate | Refused when | Why |
 | --- | --- | --- | --- |
@@ -74,7 +74,7 @@ Every one must hold. All are checked again right before Git runs. The sweep and 
 
 The store row is the journal, so a removal cut off halfway resumes rather than repeats.
 
-1. Record `Removing`, with the path, the head, the branch and the ignored entries that will go. Nothing is deleted until the journal holds the path, head, branch and every saved ref of step 2, so a rollback can restore the worktree from it.
+1. Record `Removing`, with the path, the head, the branch and the ignored entries that will go.
 2. **Save commits only Git's history reaches.** Some commits in the worktree's `HEAD` log or its branch's log may be reachable from no other ref and not from the merged head, or, for unused evidence, which has no merge, not from the default branch: work on a detached `HEAD`, or commits a reset dropped. For each newest such commit, TJ writes a ref `refs/tj/saved/<removal>/<n>`, and the record lists them. Removing the worktree and the branch deletes both logs, and Git would later prune the commits ✔.
 3. Check every gate again.
 4. Run `git worktree remove <path>`, without `--force`, so Git checks once more.

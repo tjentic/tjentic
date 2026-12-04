@@ -12,7 +12,7 @@
 
 ### In 30 seconds
 
-- **Nothing moves an item between tabs.** `--successor` is gone. A session can't hand off its own item, and a shell can't take it. A full context is compacted where it is, with the tab's item in the text each client rebuilds afterwards. A closed tab is resumed with `tj recover`, as [decision L13 in #151](https://github.com/tjentic/tjentic/blob/docs/150-session-lifecycle/designs/session-lifecycle.md#4-decisions) says.
+- **Nothing moves an item between tabs.** `--successor` is gone. A session can't hand off its own item, and a shell can't take it. A full context is compacted where it is, with the tab's item in the text each client rebuilds afterwards. A closed tab is resumed with `tj recover`, as [decision L13 in #151](https://github.com/tjentic/tjentic/blob/docs/150-session-lifecycle/designs/session-lifecycle/decisions.md#13-l13-tj-recovers-forms-for-one-session-listing-and-search) says.
 - **A tab's session owns one item in its life.** Every `create_item` says whether its item is this tab's or separate, and a pull-request wait or merge binds a tab that owns nothing. After that the tab files only separate work, and TJ refuses its wait or merge for any other item. New work after its item closes goes to a new tab.
 - **A subagent writes only where its item's work needs.** It may read anywhere. A write outside its item's worktree and tool folders fails or asks a person, and it gets no tool or command that creates separate work.
 - **Tabs sync by short messages, rarely.** A tab sends another a one-line TJ message, addressed by the item that tab owns. It arrives at the recipient's next turn.
@@ -81,7 +81,7 @@ The rules:
 ### 2.2 Nothing moves an item (built in step 1)
 
 - `tj handoff` has no `--successor`. A session's handoff that names an item it owns is refused, with one exception: a rerun of its own unanswered offer of a new task after a failed launch. The exception covers only an item TJ created for that task, so an older build's offer of an item its sender owned can't be rerun.
-- A shell's handoff of an item a session owns is refused. The refusal names how to resume the owning session ([L13 in #151](https://github.com/tjentic/tjentic/blob/docs/150-session-lifecycle/designs/session-lifecycle.md#4-decisions)).
+- A shell's handoff of an item a session owns is refused. The refusal names how to resume the owning session ([L13 in #151](https://github.com/tjentic/tjentic/blob/docs/150-session-lifecycle/designs/session-lifecycle/decisions.md#13-l13-tj-recovers-forms-for-one-session-listing-and-search)).
 - The refusal carries the guidance at the moment it applies: "This session already owns ITEM, so its work stays in this tab: investigation it needs goes to a subagent, and a full context is compacted here. TJ never moves an item to another tab."
 - The hints TJ injects keep only the command's syntax. The handoff's assignment ends with how to open a task in a tab of its own.
 - `--retry` and `--cancel` of a saved transfer are unchanged.

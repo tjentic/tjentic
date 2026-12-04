@@ -132,6 +132,23 @@ def test_select_uses_the_built_in_codex_lanes_when_the_file_has_no_codex_table(
     assert decision.settings == ModelSettings(codex.Model.TERRA, "high")
 
 
+@pytest.mark.parametrize("text", ['[Codex.L1]\neffort="low"\n', "lanes = 1\n"])
+def test_select_refuses_an_unknown_table(
+    db: sqlite3.Connection, tmp_path: Path, text: str
+) -> None:
+    path = tmp_path / "lanes.toml"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(TjenticError, match="Unknown table"):
+        select(db, "key", CHOICE, tmp_path, "Task", path, host=Host.CODEX)
+
+
+def test_select_refuses_a_broken_link(db: sqlite3.Connection, tmp_path: Path) -> None:
+    path = tmp_path / "lanes.toml"
+    path.symlink_to(tmp_path / "gone.toml")
+    with pytest.raises(TjenticError, match="broken link"):
+        select(db, "key", CHOICE, tmp_path, "Task", path, host=Host.CODEX)
+
+
 def test_select_records_nothing_until_the_launch_does(
     db: sqlite3.Connection, config: Path, tmp_path: Path
 ) -> None:

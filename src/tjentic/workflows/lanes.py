@@ -75,6 +75,8 @@ class LaneDecision:
 
 def _presets(path: Path, provider: Host) -> dict[str, ModelSettings]:
     defaults = _CLAUDE_LANES if provider is Host.CLAUDE else _CODEX_LANES
+    if path.is_symlink() and not path.exists():
+        raise TjenticError(f"{path} is a broken link: fix or remove it.")
     try:
         with path.open("rb") as stream:
             doc = tomllib.load(stream)
@@ -82,6 +84,11 @@ def _presets(path: Path, provider: Host) -> dict[str, ModelSettings]:
         return defaults
     except tomllib.TOMLDecodeError as error:
         raise TjenticError(f"Invalid lane configuration in {path}: {error}") from error
+    unknown = sorted(set(doc) - {host.value for host in Host})
+    if unknown:
+        raise TjenticError(
+            f"Unknown table {unknown[0]!r} in {path}: use claude or codex."
+        )
     host = doc.get(provider.value)
     if host is None:
         return defaults

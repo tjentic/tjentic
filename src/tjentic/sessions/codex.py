@@ -6,8 +6,13 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import AsyncIterator, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from contextlib import (
+    AbstractAsyncContextManager,
+    AsyncExitStack,
+    asynccontextmanager,
+    suppress,
+)
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -420,6 +425,7 @@ async def connect(
     directory: Path | None = None,
     environment: Mapping[str, str],
     detach: bool = False,
+    failed: Callable[[Exception], None] | None = None,
 ) -> AsyncIterator[Codex]:
     """Start an app server whose threads load the selection for `directory`.
 
@@ -430,6 +436,8 @@ async def connect(
     itself on those signals should detach it. A cancel then kills the server and what
     it started at once, as does a teardown that outlasts 2 seconds, and what a server
     started is swept when the server ends, for a wrapper can exit and leave its child.
+    A server that won't start is reported to `failed` before it is torn down, which a
+    cancel can cut short.
     """
     selection = (
         await asyncio.to_thread(launch_options, directory, environment)
@@ -453,17 +461,22 @@ async def connect(
     assert process.stdout is not None and process.stdin is not None
     client = Codex(process.stdout, process.stdin, environment)
     try:
-        await client.request(
-            "initialize",
-            {
-                "clientInfo": {
-                    "name": "tjentic",
-                    "title": "TJentic",
-                    "version": version("tjentic"),
+        try:
+            await client.request(
+                "initialize",
+                {
+                    "clientInfo": {
+                        "name": "tjentic",
+                        "title": "TJentic",
+                        "version": version("tjentic"),
+                    },
+                    "capabilities": {"experimentalApi": True},
                 },
-                "capabilities": {"experimentalApi": True},
-            },
-        )
+            )
+        except Exception as error:
+            if failed is not None:
+                failed(error)
+            raise
         process.stdin.write(b'{"method":"initialized"}\n')
         yield client
     except asyncio.CancelledError:
@@ -599,9 +612,9 @@ async def terminal(
                         await lookup.finish_looking(looking)
                         looking = None
                 except BaseException:
-                    # Not the normal end: nobody will wait on the look.
-                    if looking is not None:
-                        looking.cancel()
+                    # Not the normal end, such as a Ctrl+C: nobody waits on the look.
+                    if lookup is not None and looking is not None:
+                        await lookup.abandon(looking)
                     raise
             if lookup is not None and looking is not None:
                 await lookup.finish_looking(looking)
@@ -729,16 +742,35 @@ class _Lookup:
     signalled: asyncio.Event
     warnings: list[str] = field(default_factory=list)
     retrying: str | None = None
-    refused: str | None = None
+    refused: tuple[UUID, str] | None = None
     found: list[UUID] = field(default_factory=list)
     unsure: dict[asyncio.Task[None], UUID] = field(default_factory=dict)
     protected: set[asyncio.Task[None]] = field(default_factory=set)
 
-    def connect(self) -> AbstractAsyncContextManager[Codex]:
+    def connect(
+        self, failed: Callable[[Exception], None]
+    ) -> AbstractAsyncContextManager[Codex]:
         """An app server the launcher ends itself, so a signal to its terminal's group
-        doesn't kill it.
+        doesn't kill it. A server that won't start is reported to `failed`.
         """
-        return connect(self.command, environment=self.environment, detach=True)
+        return connect(
+            self.command, environment=self.environment, detach=True, failed=failed
+        )
+
+    def queue_failure(self, recording: UUID | None, error: BaseException) -> None:
+        """Queue a failed look of the running look for `report`: a failed listing or
+        start, or a bind of `recording` that was refused. A bind that timed out isn't
+        refused, for its outcome is unknown, which `unsure` keeps.
+        """
+        reason = (
+            f"it took more than {_LOOK_LIMIT:g} seconds"
+            if isinstance(error, TimeoutError)
+            else error
+        )
+        if recording is None:
+            self.retrying = f"couldn't look for the new Codex thread: {reason}"
+        elif not isinstance(error, ListenerTimeoutError):
+            self.refused = (recording, f"couldn't record thread {recording}: {reason}")
 
     async def threads(self, codex: Codex) -> list[UUID]:
         """The threads this launch started. A listing that works means the looking no
@@ -780,6 +812,16 @@ class _Lookup:
                 return
             stop.set()
             raise
+
+    async def abandon(self, looking: asyncio.Task[None]) -> None:
+        """Give up on the running look, as a Ctrl+C does. Its bind is abandoned now, not
+        when the loop closes, and its listener is gone before the ending is recorded.
+        """
+        looking.cancel()
+        await asyncio.wait({looking}, timeout=1)
+        binds = [bind for bind in self.unsure if not bind.done()]
+        if binds:
+            await asyncio.wait(binds, timeout=1)
 
     async def settle_protected(self) -> None:
         """Wait for the binds that started before a signal, each ending in at most
@@ -827,9 +869,11 @@ class _Lookup:
         """Say what the looks found wrong. A write to a closed tab is lost."""
         # What a later look made moot has nothing left to say.
         if self.held.session is None:
-            for queued in (self.retrying, self.refused):
-                if queued is not None:
-                    _log.warning("%s", queued)
+            if self.retrying is not None:
+                _log.warning("%s", self.retrying)
+            # A thread has one line: a bind of it that ended unknown replaces a refusal.
+            if self.refused is not None and self.refused[0] not in self.unsure.values():
+                _log.warning("%s", self.refused[1])
         for text in self.warnings:
             _log.warning("%s", text)
         others = [thread for thread in self.found if thread != self.held.session]
@@ -904,6 +948,7 @@ class _Lookup:
             last = asyncio.create_task(self.bind_new_thread())
             finished = await self.within_deadline(last)
         except asyncio.CancelledError:
+            await self.abandon(looking)
             if last is None or not last.done() or last.cancelled():
                 self.could_not_look("it was interrupted")
             raise
@@ -916,43 +961,46 @@ class _Lookup:
         """Bind the launch's first thread once Codex has written it.
 
         The caller cancels this when Codex exits. A look, a bind or an app server that
-        fails is replaced after the next wait, and a listing that takes more than
-        `_LOOK_LIMIT` seconds counts as failed. Codex owns the terminal, so a failure is
-        only queued, for `report` to say after Codex has stopped unless a later look
-        made it moot: a failed listing in `retrying`, which a working listing clears,
-        and a refused bind in `refused`, which only recording the thread clears. A bind
-        that timed out isn't refused: its outcome is unknown, which `unsure` keeps. The
-        look after Codex exits is the fallback.
+        fails is replaced after the next wait. Starting the app server and listing the
+        threads take at most `_LOOK_LIMIT` seconds together, and each later listing as
+        long. Codex owns the terminal, so a failure is only queued, before the app
+        server is torn down, for `report` to say after Codex has stopped unless a later
+        look made it moot: a failed listing in `retrying`, which a working listing
+        clears, and a refused bind in `refused`, which only recording the thread clears.
+        The look after Codex exits is the fallback.
         """
         interval = _BIND_INTERVAL
         # A Codex that exits within one interval never starts a second server.
         await asyncio.sleep(interval)
         while True:
-            recording: UUID | None = None
             try:
-                async with self.connect() as codex:
+                async with AsyncExitStack() as stack:
+                    codex: Codex | None = None
                     while True:
-                        recording = None
-                        async with asyncio.timeout(_LOOK_LIMIT):
-                            threads = await self.threads(codex)
-                        self.found = threads
-                        if threads:
-                            recording = threads[0]
-                            await self.record(recording)
-                            return
+                        recording: UUID | None = None
+                        try:
+                            async with asyncio.timeout(_LOOK_LIMIT):
+                                if codex is None:
+                                    codex = await stack.enter_async_context(
+                                        self.connect(
+                                            lambda error: self.queue_failure(
+                                                None, error
+                                            )
+                                        )
+                                    )
+                                threads = await self.threads(codex)
+                            self.found = threads
+                            if threads:
+                                recording = threads[0]
+                                await self.record(recording)
+                                return
+                        except (OSError, TjenticError, TimeoutError) as error:
+                            self.queue_failure(recording, error)
+                            raise
                         interval = min(interval * 2, _BIND_LIMIT)
                         await asyncio.sleep(interval)
             except (OSError, TjenticError, TimeoutError) as error:
                 _log.debug("a look for the new Codex thread failed: %s", error)
-                reason = (
-                    f"it took more than {_LOOK_LIMIT:g} seconds"
-                    if isinstance(error, TimeoutError)
-                    else error
-                )
-                if recording is None:
-                    self.retrying = f"couldn't look for the new Codex thread: {reason}"
-                elif not isinstance(error, ListenerTimeoutError):
-                    self.refused = f"couldn't record thread {recording}: {reason}"
             interval = min(interval * 2, _BIND_LIMIT)
             await asyncio.sleep(interval)
 
@@ -960,13 +1008,19 @@ class _Lookup:
         """Bind the launch's first thread if the look while Codex ran didn't. The
         threads it found are noted before the bind, so a bind that fails or that a
         deadline cuts off still leaves them for `report` to name. A failure of the look
-        itself is kept past the app server's teardown, which a deadline can cancel, and
-        the teardown comes after the work, which is done by then.
+        itself, or of the app server's start, is kept before the app server's teardown,
+        which a deadline can cancel, and the teardown comes after the work, which is
+        done by then.
         """
-        failure: OSError | TjenticError | None = None
+        failure: Exception | None = None
+
+        def started_badly(error: Exception) -> None:
+            nonlocal failure
+            failure = error
+
         finished = False
         try:
-            async with self.connect() as codex:
+            async with self.connect(started_badly) as codex:
                 try:
                     self.found = await self.threads(codex)
                     if self.found and self.held.session is None:
@@ -975,8 +1029,8 @@ class _Lookup:
                     failure = error
                 finished = True
         except asyncio.CancelledError:
-            # A deadline that fell in the teardown found the work done.
-            if not finished:
+            # A deadline that fell in the teardown found the work done or failed.
+            if not finished and failure is None:
                 raise
         except (OSError, TjenticError) as error:
             failure = failure or error

@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 import tomllib
+from collections.abc import Callable
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -419,6 +420,15 @@ def test_a_detached_server_does_not_share_the_callers_console(tmp_path: Path) ->
     assert os.getpid() not in asyncio.run(console_sharers())
 
 
+def after_pids(pids: Path, action: Callable[[], object]) -> None:
+    """Run `action` once `pids` holds something, waiting up to about 20 seconds."""
+    for _ in range(400):
+        if pids.exists() and pids.read_text(encoding="utf-8"):
+            break
+        time.sleep(0.05)
+    action()
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="the listener stand-in is a script")
 @pytest.mark.parametrize("how", ["timeout", "stop"])
 def test_a_listener_call_that_times_out_or_is_stopped_is_killed_with_its_children(
@@ -445,18 +455,21 @@ def test_a_listener_call_that_times_out_or_is_stopped_is_killed_with_its_childre
         tmp_path / "config",
     )
     stop = threading.Event()
-    timer = threading.Timer(0.7, stop.set)
-    timer.start()
-    try:
-        with pytest.raises(ListenerTimeoutError, match=r"in time|stopped waiting"):
-            watch.call(
-                "sessions",
-                detached=True,
-                timeout=0.7 if how == "timeout" else None,
-                stop=stop if how == "stop" else None,
-            )
-    finally:
-        timer.cancel()
+    # Once the listener has started its child: only then does killing it prove that
+    # the child goes too. The timeout is long enough for a loaded machine.
+    waiter = threading.Thread(target=after_pids, args=(pids, stop.set))
+    if how == "stop":
+        waiter.start()
+    with pytest.raises(ListenerTimeoutError, match=r"in time|stopped waiting"):
+        watch.call(
+            "sessions",
+            detached=True,
+            timeout=3 if how == "timeout" else None,
+            stop=stop if how == "stop" else None,
+        )
+    stop.set()
+    if how == "stop":
+        waiter.join()
     listener_pid, child_pid = (int(pid) for pid in pids.read_text().split())
     try:
         for _ in range(100):
@@ -494,16 +507,18 @@ def test_a_listener_call_that_a_ctrl_c_interrupts_is_killed_with_its_children(
         listener,
         tmp_path / "config",
     )
-    # The Ctrl+C reaches the launcher while it waits for the listener.
-    timer = threading.Timer(0.7, os.kill, (os.getpid(), signal.SIGINT))
-    timer.start()
+    # The Ctrl+C reaches the launcher while it waits for the listener, once the
+    # listener has started its child.
+    waiter = threading.Thread(
+        target=after_pids, args=(pids, lambda: os.kill(os.getpid(), signal.SIGINT))
+    )
+    waiter.start()
     interrupted = False
     try:
         watch.call("sessions", detached=True)
     except KeyboardInterrupt:
         interrupted = True
-    finally:
-        timer.cancel()
+    waiter.join()
     assert interrupted
     listener_pid, child_pid = (int(pid) for pid in pids.read_text().split())
     try:

@@ -7,10 +7,12 @@ says in turn: "error" fails it, "die" exits the server, "stall" never answers an
 "slow" answers after 1.5 seconds, while any other answer or a listing past the end of
 the list is real. The listings are counted across servers, and `after_release` is
 the answer to every listing once `.release` exists, as it does when a bind was tried.
-A server writes its process ID to `.pids` when it gets a listing. A terminal with
-`announce_stop` says so on stderr when it is terminated. A server that has listed
-threads takes `server_exit_delay` seconds to exit once its input closes. A terminal
-sends its parent `signal_parent`, a signal number, just before it exits.
+A server whose number, from 0 with the terminal's own, is in `stall_initialize` never
+answers `initialize`. A server writes its process ID to `.pids` when it gets a
+listing. A terminal with `announce_stop` says so on stderr when it is terminated. A
+server that has listed threads takes `server_exit_delay` seconds to exit once its
+input closes. A terminal sends its parent `signal_parent`, a signal number, just
+before it exits.
 """
 
 import json
@@ -70,7 +72,10 @@ def main() -> int:
         if "signal_parent" in config:
             os.kill(os.getppid(), config["signal_parent"])
         return int(config.get("exit_code", 0))
-    with scenario.with_suffix(".servers").open("a", encoding="utf-8") as stream:
+    servers = scenario.with_suffix(".servers")
+    # The terminal's own server is the first, and each look starts another.
+    started = len(servers.read_text().splitlines()) if servers.exists() else 0
+    with servers.open("a", encoding="utf-8") as stream:
         print(json.dumps(sys.argv[2:]), file=stream)
     listed = False
     for line in sys.stdin:
@@ -83,6 +88,8 @@ def main() -> int:
         params = msg["params"]
         payload: dict[str, object]
         if method == "initialize":
+            if started in config.get("stall_initialize", []):
+                time.sleep(60)
             payload = {"result": {"userAgent": "synthetic"}}
         elif method == "thread/resume" and "resume_error" in config:
             payload = {"error": {"code": -32600, "message": config["resume_error"]}}
@@ -145,6 +152,8 @@ def main() -> int:
             payload = {"result": {"data": rows, "nextCursor": cursor}}
         print(json.dumps({"id": msg["id"], **payload}), flush=True)
     if listed:
+        # Its input has closed, which is its teardown, and some tests act then.
+        scenario.with_suffix(".closed").touch()
         time.sleep(config.get("server_exit_delay", 0))
     return 0
 

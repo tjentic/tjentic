@@ -2,13 +2,11 @@
 
 use std::fmt;
 
-use icu_properties::{
-    CodePointMapData, CodePointSetData,
-    props::{DefaultIgnorableCodePoint, GeneralCategory, GeneralCategoryGroup},
-};
-
 use super::{DIFF, WHOLE_DIFF};
-use crate::domain::review::{Candidate, Change, Standards, ports::RENDERING_LIMIT};
+use crate::{
+    domain::review::{Candidate, Change, Standards, ports::RENDERING_LIMIT},
+    escape::StrExt,
+};
 
 /// The most paths a list in the brief names: the diff names every one.
 const LISTED: usize = 300;
@@ -84,36 +82,14 @@ impl fmt::Display for Quote<'_> {
     }
 }
 
-/// A path the pull request controls, as a brief names it: a [`Quote`] on one line, with only
-/// the characters that could break or hide text escaped, so the reviewer can use it as it is
-/// except for `＠`. Those are the characters of Unicode's "other" group (control, format,
-/// such as tag characters, private-use, surrogate and unassigned), every separator but the
-/// space, a mark that starts the path, and the rest of Unicode's default-ignorable code points,
-/// which show nothing, such as variation selectors and Hangul fillers. A visible mark after
-/// another character stays, as in a decomposed `é`.
+/// A path the pull request controls, as a brief names it: a [`Quote`] of its
+/// [`StrExt::visible`] form, on one line, so the reviewer can use it as it is except for `＠`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Spelling<'a>(&'a str);
 
 impl fmt::Display for Spelling<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let shown: String = self
-            .0
-            .chars()
-            .enumerate()
-            .map(|(index, c)| {
-                let category = CodePointMapData::<GeneralCategory>::new().get(c);
-                let hidden = CodePointSetData::new::<DefaultIgnorableCodePoint>().contains(c)
-                    || GeneralCategoryGroup::Other.contains(category)
-                    || (GeneralCategoryGroup::Separator.contains(category) && c != ' ')
-                    || (GeneralCategoryGroup::Mark.contains(category) && index == 0);
-                match c {
-                    _ if !hidden => c.to_string(),
-                    _ if c.is_control() => c.escape_debug().to_string(),
-                    _ => c.escape_unicode().to_string(),
-                }
-            })
-            .collect();
-        write!(f, "{}", Quote(&shown))
+        write!(f, "{}", Quote(&self.0.visible()))
     }
 }
 

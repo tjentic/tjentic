@@ -220,9 +220,10 @@ impl Finding {
         self.exposes || self.severity.blocks()
     }
 
-    /// What makes a later review's finding the same item: its file as the reviewer named it,
-    /// and the convention it breaks, `<plugin>:<name>`, or none. A reviewer words a finding
-    /// afresh each run, and may rate its kind afresh, so neither can.
+    /// What makes a later review's finding the same item: its file, the changed path when the
+    /// reviewer named it as the brief spells it and otherwise as the reviewer named it, and the
+    /// convention it breaks, `<plugin>:<name>`, or none. A reviewer words a finding afresh each
+    /// run, and may rate its kind afresh, so neither can.
     pub(crate) fn subject(&self) -> (&str, &str) {
         (
             &self.location.file,

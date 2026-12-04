@@ -1,67 +1,85 @@
 //! One request to GitHub's REST API through the authenticated GitHub CLI, and what came back.
 
 use std::{
-    fmt,
-    io::{self, Write},
+    fmt, io,
     path::Path,
     process::{Command, Stdio},
     sync::atomic::AtomicBool,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use http::StatusCode;
 use serde::{Deserialize, de::DeserializeOwned};
 use thiserror::Error;
 
-use crate::{child::ChildExt, excerpt::StrExt};
+use crate::{
+    child::{Group, Writing},
+    excerpt::StrExt,
+};
 
 /// Longest a single GitHub request may run before its outcome is treated as unknown.
 const TIMEOUT: Duration = Duration::from_mins(1);
+/// How long the write to an exited CLI's stdin gets to end.
+const WRITE_RELEASE: Duration = Duration::from_secs(1);
 
-/// Run the GitHub API request `args` and parse its successful reply. The request stops once
-/// `stop` is set.
-pub(super) fn read<T: DeserializeOwned>(
-    args: &[&str],
-    stop: &AtomicBool,
-) -> Result<T, RequestError> {
+/// Run the GitHub API request `args` and parse its successful reply. The request stops as
+/// [`Stop`] says.
+pub(super) fn read<T: DeserializeOwned>(args: &[&str], stop: Stop<'_>) -> Result<T, RequestError> {
     api(args, None, stop)
         .map_err(RequestError::Exchange)?
         .success()
 }
 
 /// Run `gh api -i` with `args`, writing `input` to its stdin, and read the HTTP status and body
-/// it printed. The request stops once `stop` is set.
-pub(super) fn api(
-    args: &[&str],
-    input: Option<&str>,
-    stop: &AtomicBool,
-) -> Result<Response, Failure> {
+/// it printed. The request stops as [`Stop`] says.
+pub(super) fn api(args: &[&str], input: Option<&str>, stop: Stop<'_>) -> Result<Response, Failure> {
     exchange(Command::new("gh"), args, input, stop)
 }
 
 /// Run the GitHub API request `args` in `clone`, so `{owner}` and `{repo}` in its path name the
 /// repository the clone's remotes point to, and parse its successful reply. `GH_REPO` is
-/// ignored, since the clone is what the request asks about. The request stops once
-/// `interrupted` is set.
+/// ignored, since the clone is what the request asks about. The request stops as [`Stop`]
+/// says.
 pub(super) fn read_in<T: DeserializeOwned>(
     clone: &Path,
     args: &[&str],
-    interrupted: &AtomicBool,
+    stop: Stop<'_>,
 ) -> Result<T, RequestError> {
     let mut command = Command::new("gh");
     command.current_dir(clone).env_remove("GH_REPO");
-    exchange(command, args, None, interrupted)
+    exchange(command, args, None, stop)
         .map_err(RequestError::Exchange)?
         .success()
 }
 
+/// How a request stops, besides at its deadline.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Stop<'a> {
+    /// With TJ, when the terminal's Ctrl-C reaches both: for a command that doesn't handle
+    /// Ctrl-C itself.
+    WithTerminal,
+    /// Once the flag is set, apart from the terminal, so its Ctrl-C doesn't reach the request:
+    /// for a command whose Ctrl-C handler sets the flag, or a never-set flag for a request
+    /// that must finish.
+    Apart(&'a AtomicBool),
+}
+
+impl<'a> From<Option<&'a AtomicBool>> for Stop<'a> {
+    /// [`Stop::Apart`] with a flag, and [`Stop::WithTerminal`] without one.
+    fn from(flag: Option<&'a AtomicBool>) -> Self {
+        flag.map_or(Self::WithTerminal, Self::Apart)
+    }
+}
+
+/// Run `command` with `args`, stopped at the deadline or as `stop` says. `input` goes to its
+/// stdin from another thread, so a CLI that never reads it still meets the deadline.
 fn exchange(
     mut command: Command,
     args: &[&str],
     input: Option<&str>,
-    stop: &AtomicBool,
+    stop: Stop<'_>,
 ) -> Result<Response, Failure> {
-    let mut child = command
+    command
         .args(["api", "-i", "--hostname", "github.com"])
         .args(args)
         .stdin(if input.is_some() {
@@ -70,18 +88,21 @@ fn exchange(
             Stdio::null()
         })
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(Failure::Start)?;
-    let mut unwritten = None;
-    if let Some(input) = input {
-        let mut stdin = child.stdin.take().expect("stdin is piped");
-        // A CLI that stops reading early, such as a signed-out one, fails this write. Its exit
-        // status then says whether it could have sent anything; dropping stdin closes it.
-        unwritten = stdin.write_all(input.as_bytes()).err();
-    }
+        .stderr(Stdio::piped());
+    let never = AtomicBool::new(false);
+    let (group, flag) = match stop {
+        Stop::WithTerminal => (Group::shared(command), &never),
+        Stop::Apart(flag) => (Group::new(command), flag),
+    };
+    let mut child = group.spawn().map_err(Failure::Start)?;
+    // A CLI that stops reading early, such as a signed-out one, fails this write. Its exit
+    // status then says whether it could have sent anything; the write closes stdin.
+    let writing = input.map(|input| {
+        let stdin = child.stdin().expect("stdin is piped");
+        Writing::start(stdin, input.as_bytes().to_vec())
+    });
     let output = child
-        .output_until(TIMEOUT, stop)
+        .output_until(TIMEOUT, flag)
         .map_err(|error| {
             if error.kind() == io::ErrorKind::Interrupted {
                 Failure::Interrupted
@@ -90,6 +111,9 @@ fn exchange(
             }
         })?
         .ok_or(Failure::Timeout)?;
+    // The CLI has exited, so its stdin is closed and the write has ended or soon fails.
+    let unwritten =
+        writing.and_then(|writing| writing.finish_by(Instant::now() + WRITE_RELEASE).err());
     // The CLI exits with 4 when authentication is required, before it sends anything.
     let signed_out = output.status.code() == Some(4);
     match (
@@ -423,5 +447,33 @@ mod tests {
         ] {
             assert!(failure.sent(), "{failure}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_that_never_reads_its_input_is_still_stopped() {
+        use std::{
+            sync::{Arc, mpsc},
+            thread,
+        };
+
+        // More than a pipe holds, to a CLI that never reads it.
+        let input = "x".repeat(4 * 1024 * 1024);
+        let stop = Arc::new(AtomicBool::new(false));
+        let (sender, receiver) = mpsc::channel();
+        let asked = Arc::clone(&stop);
+        thread::spawn(move || {
+            let mut cli = Command::new("sh");
+            cli.args(["-c", "sleep 30", "sh"]);
+            let _ = sender.send(exchange(cli, &[], Some(&input), Stop::Apart(&asked)));
+        });
+        thread::sleep(Duration::from_millis(300));
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+
+        let outcome = receiver
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the request ended once stopped");
+
+        assert!(matches!(outcome, Err(Failure::Interrupted)));
     }
 }

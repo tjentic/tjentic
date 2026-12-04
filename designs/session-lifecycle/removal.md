@@ -8,7 +8,7 @@
 
 ### In 30 seconds
 
-- The runtime removes a worktree only under `.worktrees/`, or a merged one in an old sibling folder, timed by [the evidence](#2-evidence-that-permits-removal), or one `tj recover` recreated there, and only when Git and GitHub prove that everything in it is merged or in the default branch.
+- The runtime removes only a worktree its own store recorded, one repository at a time under a lock in Git's common directory, and only under `.worktrees/`, or a merged one in an old sibling folder, timed by [the evidence](#2-evidence-that-permits-removal), or one `tj recover` recreated there, and only when Git and GitHub prove that everything in it is merged or in the default branch.
 - Eleven gates must hold, and are checked again just before Git runs. Any doubt keeps the worktree, and `tj status` says why.
 - Commits only Git's history reaches are saved as refs first, and the store row is a journal, so a removal cut off halfway resumes rather than repeats.
 
@@ -16,7 +16,10 @@
 
 ## 1. When
 
-From [step 2j](../core.md#step-2j-worktree-removal), in the runtime. Only one runtime runs, so only one process ever removes.
+From [step 2j](../core.md#step-2j-worktree-removal), in the runtime.
+
+- **One removal at a time per repository.** A sweep holds a lock in the repository's Git common directory, `<git-common-dir>/tjentic-removal.lock`, so no two runtimes ever remove in one repository at once, whatever their state folders.
+- **Only its own worktrees.** A runtime removes only worktrees its own store recorded: ones it created, or ones a session in its store used. Any other worktree is kept as unknown, by [gate 11](#3-gates), so a runtime with scratch state never sweeps a real repository's worktrees, and a worktree made by hand is removed only once a session has used it.
 
 After a session finishes and its processes are gone; for every other worktree under `.worktrees/`, or in an old sibling folder, of a repository TJ has run a session in, at each look; and every minute while a removal waits for a process to leave.
 
@@ -66,7 +69,7 @@ Every one must hold. All are checked again right before Git runs. The sweep and 
 | 8 | Ignored | It holds an ignored entry that is neither a cache, meaning a folder with a [`CACHEDIR.TAG`](https://bford.info/cachedir/), nor matches the `disposable` patterns the project declares in its `.tjentic/config.toml` ([L11](decisions.md#11-l11-ignored-files-in-a-worktree)). TJ has no built-in list: this repository's own patterns, `dist/`, `build/`, `*.egg-info/` and `__pycache__/`, are declared in its `.tjentic/config.toml` like any project's | A local `.env` or notes in an ignored folder can be someone's only copy. Cargo's `target/`, uv's `.venv/`, and pytest's, mypy's and Ruff's caches mark themselves ✔. |
 | 9 | Evidence | Merged, unused, quiet or recreated, as above, doesn't hold. A detached `HEAD` has no branch, so it has no merge evidence. | [How TJ learns the work is finished](tabs-and-work.md#2-how-tj-learns-the-work-is-finished) |
 | 10 | Open pull request | An open pull request of the repository has the worktree's branch as its head branch, or its head commit is the worktree's `HEAD`, whoever opened it (`cleanup::Reason::OpenPull`) | Work under review is ended by its merge, never by a removal. Merged evidence from an earlier pull request could otherwise hold for a branch with a second one still open. |
-| 11 | Known | Any fact above couldn't be read | Unknown is not gone |
+| 11 | Known | Any fact above couldn't be read, or this runtime's store doesn't record the worktree: it neither created it nor recorded a session there | Unknown is not gone, and another store's worktree isn't this runtime's to judge |
 
 ---
 

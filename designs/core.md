@@ -1555,7 +1555,7 @@ Accepted by Tommy on 3 Dec 2026, except the 4 Dec changes [awaiting his acceptan
 
 It is built after the switch of [#330](https://github.com/tjentic/tjentic/issues/330), which makes TJ Rust only, outside its stages ([§6 of #330's design](rust-only/design.md#6-delivery)).
 
-The Azure Boards adapter reads an item's state, so a session's Azure item can finish its work. Under `complete = "allow"`, it applies the Azure Boards app's default transition when a pull request that says `Fixes AB#<id>` merges into the default branch. It needs step 2h's HTTP. Its cases are in the design's [step 2l table](session-lifecycle/cases.md#24-step-2l-azure-boards-items).
+The Azure Boards adapter reads an item's state, so a session's Azure item can finish its work. Under `complete = "allow"`, it applies the Azure Boards app's default transition when a pull request that says `Fixes AB#<id>` merges into the default branch. It uses the core's HTTP client as it is, `ureq` per #330's [R8](rust-only/design.md#3-decisions), until step 4a swaps it, and reaches it through the forge and tracker ports, so the swap doesn't change 2l, and 2l doesn't depend on 4a. Its cases are in the design's [step 2l table](session-lifecycle/cases.md#24-step-2l-azure-boards-items).
 
 ### 6.3 Step 3: Codex driver and relay
 

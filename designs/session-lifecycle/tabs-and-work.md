@@ -234,10 +234,51 @@ From [step 2i](../core.md#step-2i-finished-work). The background runtime does th
 
 | When | What the runtime does | Why |
 | --- | --- | --- |
-| While it runs | For each repository with a reason to look, one GraphQL request through `gh`. A repository has one while it has an unfinished session, a running session of any outcome, a Merged or Judged session's worktree not yet removed, a pending tracker transition, an open item whose sessions have all finished, a pending removal or a worktree to sweep. It asks for the pull requests of every watched branch, one alias per branch, with branch names passed as variables, for each recorded pull request by number, with each candidate's commit list, for the pull requests of each commit not yet known merged, and for the state of every linked issue, each as an alias of the same request. Every alias kind is bounded per request: at most 50 branches, each with its first 5 pull requests; 50 recorded pull requests; 50 commits not yet known merged, each with its first 5 pull requests; and 50 issues. Each pull request it returns brings its first 100 commits. What doesn't fit waits for the next look, oldest first. When a candidate's first 100 commits don't hold the session's commit and `hasNextPage` is set, follow-up requests read that pull request's further pages only, 100 at a time, at most 10 pages a look. A watched branch is one the `HEAD` log shows checked out in a worktree under `.worktrees/` that an unfinished or running session is or was in; for an unfinished session, each branch in its `session_branches` and the branch of each of its `session_commits`, so a worktree removed by hand doesn't hide them; the branch of a Merged or Judged session's worktree not yet removed, or the branch of any worktree due for a sweep, including hand-made ones and those in the old sibling folders, so their merges are seen too. Before it asks, it reads each such worktree's branch, head and new `HEAD` log entries, two quick Git reads, and records its starter and any commits that are a session's own. It uses the wait loop's existing cadence: every 15 seconds, backing off to 2 minutes while nothing changes. | One request per repository, not per session. At the fastest cadence that is 240 requests an hour per repository. The whole request's budget: GitHub charges about one point per hundred connections a request asks for, and a full request asks for about 400 (50 branches' pull requests, up to 250 commit lists, 50 recorded pull requests' commit lists and 50 commits' pull requests), so it costs about 4 points. That is at most about 1,000 points an hour per repository, plus a point for each follow-up page, against GitHub's GraphQL limit of 5,000. |
+| While it runs | A look: one GraphQL request through `gh` for each repository with a reason to look, as the lists under this table say, at the wait loop's existing cadence: every 15 seconds, backing off to 2 minutes while nothing changes, and slower still as the budget runs down | One request per repository, not per session |
 | When it starts | The same, at once | Catches merges made while no TJ ran |
 | Before `tj recover` chooses or lists | The same, for every repository in scope, each with its own 10-second limit | A session whose pull request merged overnight isn't reopened only to close again |
 | Before it exits idle | The same, once more | A tab closed last is cleaned up before the runtime leaves |
+
+**Which repositories a look covers.** A repository has a reason to look while it has:
+
+- an unfinished session, or a running session of any outcome;
+- a Merged or Judged session's worktree not yet removed;
+- a pending tracker transition;
+- an open item whose sessions have all finished, until a look sees it closed;
+- a pending removal, or a worktree to sweep.
+
+**Which branches it watches.**
+
+- Each branch the `HEAD` log shows checked out in a worktree under `.worktrees/` that an unfinished or running session is or was in.
+- For an unfinished session, each branch in its `session_branches` and the branch of each of its `session_commits`, so a worktree removed by hand doesn't hide them.
+- The branch of a Merged or Judged session's worktree not yet removed.
+- The branch of any worktree due for a sweep, including ones made by hand that a session in this store has used, and those in the old sibling folders, so their merges are seen too.
+- Before it asks, it reads each such worktree's branch, head and new `HEAD` log entries, two quick Git reads, and records its starter and any commits that are a session's own.
+
+**What the request asks,** each as an alias, with branch names passed as variables:
+
+- For each watched branch, whether any pull request from it is open (`states: OPEN`, `first: 1`), asked separately, so an open pull request is always seen.
+- For each watched branch, its other pull requests, newest first, 5 a page.
+- Each recorded pull request, by number.
+- Each candidate pull request's commit list, its first 100 commits.
+- The pull requests of each commit not yet known merged.
+- The state of every linked issue.
+- `rateLimit { remaining resetAt }`, which every request reads.
+
+**Bounds and paging.**
+
+- Every alias kind is bounded per request: at most 50 branches, each with its open-pull-request question and a page of 5 others; 50 recorded pull requests; 50 commits not yet known merged, each with its first 5 pull requests; and 50 issues. What doesn't fit waits for the next look, oldest first.
+- When a branch's page of pull requests is full and `hasNextPage` is set, follow-up requests read its further pages, newest first, as for commits.
+- When a candidate's first 100 commits don't hold the session's commit and `hasNextPage` is set, follow-up requests read that pull request's further pages only, 100 at a time.
+- Follow-up requests are at most 10 a look.
+- **Nothing unread counts as none.** A page not yet read, or a request that failed, makes that branch's pull requests unknown. Unknown fails Merged evidence and the removal's [gate 10](removal.md#3-gates), so a branch reused for a new open pull request after an old merged one is never Merged.
+
+**One budget for you, not per repository.**
+
+- GitHub's GraphQL limit of 5,000 points an hour is yours, across every repository and your own `gh` use, so the runtime spends from one budget across all repositories.
+- A full request asks for about 550 connections (50 branches' open and other pull requests, up to 300 commit lists, 50 recorded pull requests' commit lists and 50 commits' pull requests), and GitHub charges about one point per hundred, so it costs about 6 points; each follow-up page costs about 1.
+- Each request reads `rateLimit { remaining resetAt }`. As `remaining` falls, looks slow down, spread so the rest lasts until `resetAt`.
+- Looks stop above a reserve of 1,000 points, left for your other `gh` use, and resume after `resetAt`. While they are stopped, nothing finishes and nothing is removed, and `tj status` says why.
 
 - **The repository is GitHub's, not the remote's spelling.** TJ asks `gh repo view` once per repository for its name and ID, following renames. Here `origin` still says `tjdevkit/tjterm`, which GitHub forwards to `tjentic/tjentic`. A pull request counts only when its head repository has that ID.
 - **The runtime stays running** while a session is open, an unfinished session has an open pull request, a tracker transition is pending ([completing the tracker item](#5-completing-the-tracker-item)), a [wake turn](#11-the-tab) is running, a removal is in progress, waiting for a process to leave, or waiting out its quiet hour or quiet day. This widens [step 2f](../core.md#starting-and-stopping-the-runtime)'s "no pull-request wait remains", so a merged hand-made worktree goes when its hour is up, not when the next session starts a runtime.
@@ -285,11 +326,17 @@ From [step 2i](../core.md#step-2i-finished-work) for GitHub and [step 2l](../cor
 | Tracker | What happens | Why |
 | --- | --- | --- |
 | GitHub Issues | GitHub closes an issue named by a closing keyword, such as `Closes #150`, in a pull request merged into the default branch. TJ reads the state. It writes nothing. | GitHub already does it. A design pull request says `Refs #150`, and its issue stays open for the build. |
-| Azure Boards | For a pull request merged into the default branch, each `fix`, `fixes` or `fixed` directly before `AB#<id>`, in any case, moves that one item. The target is the first state of its type in the `Resolved` category, or the first in `Completed` when there is none, read from the [states API](https://learn.microsoft.com/en-us/rest/api/azure/devops/wit/work-item-type-states/list?view=azure-devops-rest-7.1). An item already in a `Resolved`, `Completed` or `Removed` category state isn't written. The write adds a history line naming the pull request and the merge commit. | This is the [Azure Boards app](https://learn.microsoft.com/en-us/azure/devops/boards/github/link-to-from-github?view=azure-devops)'s default rule ✔. A state or category name before `AB#`, such as `Closed AB#7`, is left to the app, so TJ only ever does what the app would do. Where the app is installed it acts first, and TJ finds nothing to write. |
+| Azure Boards | For a pull request linked to a session TJ tracks and merged into the default branch after that link was recorded, as [below](#5-completing-the-tracker-item), each `fix`, `fixes` or `fixed` directly before `AB#<id>`, in any case, moves that one item. The target is the first state of its type in the `Resolved` category, or the first in `Completed` when there is none, read from the [states API](https://learn.microsoft.com/en-us/rest/api/azure/devops/wit/work-item-type-states/list?view=azure-devops-rest-7.1). An item already in a `Resolved`, `Completed` or `Removed` category state isn't written. The write adds a history line naming the pull request and the merge commit. | This is the [Azure Boards app](https://learn.microsoft.com/en-us/azure/devops/boards/github/link-to-from-github?view=azure-devops)'s default rule ✔. A state or category name before `AB#`, such as `Closed AB#7`, is left to the app, so TJ only ever does what the app would do. Where the app is installed it acts first, and TJ finds nothing to write. |
 | Policy | TJ writes to Azure Boards only when the tracker's settings say `complete = "allow"`, as `create = "allow"` gates creating items ([L8](design.md#4-decisions)) | The plan asks TJ to consult the project's policy before transitioning the tracker |
 | The item stays open | When every session linked to an item has finished and the item is still open, `tj status` says so. The item stays in the runtime's batched look until a look sees it closed, so its state doesn't go stale | A final pull request that said `Refs` instead of `Closes` would otherwise leave the item open unnoticed. Closing it is a judgement, so TJ shows it rather than closing it. |
 
 **How this fits `dev:work-items`.** The convention says "a merged PR alone does not resolve it". A closing keyword is the pull request's author declaring that merging meets the item's resolution condition. The convention decides whether to write one, and TJ only carries out what was written, as GitHub does. A one-sentence clarification of this is proposed to `dev:work-items` ([delivery](design.md#9-delivery)).
+
+**Which merges owe a transition.**
+
+- A transition is owed only for a pull request linked to a session TJ tracks, merged after that link was recorded.
+- It is never owed for a branch no tracked session used, or for a merge from before TJ tracked it, such as an old merge the first look finds.
+- Each is owed once, by pull request and item. If a person moves the item back afterwards, TJ doesn't move it again.
 
 TJ records each transition it owes as pending as soon as it sees the merge, and as applied once written, by pull request and item.
 

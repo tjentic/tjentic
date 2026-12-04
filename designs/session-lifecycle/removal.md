@@ -52,7 +52,7 @@ Every one must hold. All are checked again right before Git runs. The sweep and 
 - **`tj status` never fetches and never writes.** It evaluates the gates on what the store and Git already hold.
 - **Each repository's last fetch time and its last look's error** are recorded, and `tj status` shows them.
 - **Each verdict shows what it rests on:** the merge, the fetch and the quiet hour it used, or the gate that keeps the worktree.
-- **A verdict that needs a fact not yet gathered** shows as "unknown until the first look", such as a merge not yet fetched, or a quiet hour that hasn't started. Only the runtime's look gathers it, and the sweep decides then. TJ reads Git with `--no-optional-locks`, so its own reads never rewrite a worktree's index ✔ by the reviewer.
+- **Verdicts read what the looks recorded,** each branch's merge, open pull request and when TJ first saw the merge among them, so `tj status` needs no fetch. **A verdict that needs a fact not yet gathered** shows as "unknown until the first look", such as a merge not yet fetched, or a quiet hour that hasn't started. Only the runtime's look gathers it, and the sweep decides then. TJ reads Git with `--no-optional-locks`, so its own reads never rewrite a worktree's index ✔ by the reviewer.
 
 | # | Gate | Refused when | Why |
 | --- | --- | --- | --- |

@@ -62,6 +62,7 @@
   - After the switch, the parts that change the schema are 2i, 2j, 2k, 2l, 3b and 3c.
   - `personal:migrations` allows forward migrations only once a schema is declared stable, and #330's development rule rewrites its baseline and resets an older database until then.
   - So whether these parts add their tables and columns by forward migrations in place, keeping every row, depends on the [open question](design.md#8-open-questions): declaring `sessions` and `launches` stable from #330's baseline, 2i included, which is recommended. Otherwise 2i's change resets the rows #330's launcher wrote since the switch, and each later part's resets the records 2j decides from.
+  - Just before a part's migration runs, TJ copies the database with `VACUUM INTO` beside it, which that part's rollback restores ([running it](design.md#7-running-it)).
   - One immediate transaction per finish, per link, per worktree record and per removal state change; network and Git calls stay outside transactions. Busy maps to unavailable and is retried on the next look. A unique path among removals not yet removed maps to conflict.
   - A launch is checked twice: when it opens, against its folder, before the client starts, and when it binds, in the binding transaction. Each refuses a worktree whose removal is `Removing`, or `Kept` with `Reason::Stuck`; any other `Kept` doesn't refuse it.
   - `Session`, `Worktree` and `Removal` are restored from their rows.
@@ -78,7 +79,7 @@
   - `work_events` (session, kind, the launch it belongs to, when, when the session process and the runtime each took it, and when it expired).
   - `session_links` records whether each linked item was open at TJ's first look after the link, and whether it was open at the latest look that asked.
 - **2k** adds `launches.client_confirmed_at`, when the launch was confirmed.
-- **2j** adds `removals`, each with the evidence it was removed on, and `removal_entries` (discarded entries and saved refs).
+- **2j** adds `removals`, each with the evidence it was removed on, `removal_entries` (discarded entries and saved refs), and `branch_facts` (repository, branch, the merged pull request's number and merged head, an open pull request's number, when the merge was first seen, when last looked at), which a look writes and `tj status`'s verdicts without a fetch and the quiet hour read.
 - **2l** adds `item_transitions` (pull request, item, target state, `pending`, `applied` or `failed`, tries, next try, first seen, when applied, last error), so a transition is applied once, retried while pending and given up after 7 days.
 - **3b** adds `sessions.turn_seq`, `sessions.turn_in_progress` and `sessions.last_typed_turn_ended_at`, which its Codex driver writes, and step 7's Claude driver later; a launch records that it reports turns only if its build writes them.
 - **3c** reads 3b's turn columns, and adds the `Judged` outcome and the reason to `sessions`, `sessions.judgement_withdrawn_at`, `sessions.judged_from_look`, and `looks` (ID, repository, when), with `sessions.work_look` naming the latest look that changed each session's work.

@@ -254,7 +254,7 @@ From [step 3b](../core.md#step-3b-ending-finished-sessions-and-tjs-worktree-tool
 - **A running launcher that can't take events,** as its launch records: a Claude session before step 7's driver, or any launch whose launcher doesn't take `Finished` events, has no session process to end it. On a finished session `tj finish` records nothing new and returns `recorded`, not `ending`; on an unfinished one it records the declaration and returns `declared`. Either way it says the tab stays until you close it, or until a launcher that can end it runs the session.
 - **With work left:** `tj finish <session id> --abandon`, run where no TJ launcher, nor any `codex app-server` process, is among its parent processes, records Abandoned, with what was left, and returns `abandoned`.
 - **A finished session with nothing to end,** because no launch of it runs: it records nothing new and returns `recorded`.
-- **Until step 3b** no launcher takes events, so every `tj finish` returns `declared` or `recorded`; the worktree waits until you close the tab.
+- **Until step 3b** no launcher takes events, so `tj finish` returns `declared`, `recorded` or `abandoned`, and nothing returns `ending`; the worktree waits until you close the tab.
 
 ---
 

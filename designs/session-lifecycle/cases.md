@@ -51,6 +51,7 @@ Each table's Done when column names the [requirements' line](requirements.md#5-d
 
 | Case | Passes when | Tier | Done when |
 | --- | --- | --- | --- |
+| Upgraded from #330's baseline | Depends on the session tables' stability, an [open question](design.md#8-open-questions). 2i's build over a database #330's launcher wrote keeps every session, launch and link row, adds 2i's tables and columns, and drops `worktree_claims` | Integration, real SQLite | D2 |
 | A signal, not a closed tab | `kill -HUP` reaches the launcher while its terminal stays open; the launch ends `hangup`, not `tab-closed`, and its tab reads as stopped while open | Integration, stand-in terminal | D1 |
 | Left in your checkout, tab closed | A session in the primary checkout leaves an unpushed commit made alone there, its tab is closed, and its item closes. It stays unfinished. | Integration, real Git, fake `gh` | D2 |
 | Several items | A session linked to two GitHub issues, with no pull request and nothing left, stays unfinished when one closes and finishes when the second closes | Integration, fake `gh` | D2 |
@@ -146,7 +147,7 @@ Each table's Done when column names the [requirements' line](requirements.md#5-d
 | Fresh base | With local `main` behind `origin/main`, a merged worktree is still removed | Integration, real Git | D4 |
 | Journal | A runtime killed between `Removing` and `Removed` finishes the removal at its next start; nothing is recorded removed early. | Integration, real Git, SQLite and processes | D4 |
 | 2i's records kept | Depends on Tommy declaring the session tables stable, an [open question](design.md#8-open-questions); without it, #330's development rule resets the database and this case can't pass. Installing 2j's build over a database 2i wrote keeps every session, its work and outcome, and its pull-request links, and the first sweep decides from them: a session finished by its merge has its worktree removed, and an unfinished one keeps its worktree | Integration, real Git and SQLite, fake `gh` | D4 |
-| Cut off, then restored | A removal cut off halfway finishes with `--force` when only deletions remain. If someone restored the worktree and wrote a file, an edited `skip-worktree` file or a repository inside a listed cache meanwhile, it is kept, and what they wrote survives. | Integration, real Git | D5 |
+| Cut off, then restored | A removal cut off halfway finishes with `--force` when only deletions remain. If someone restored the worktree and wrote a file, an edited `skip-worktree` file or a repository inside a listed cache meanwhile, it is kept, and what they wrote survives. | Integration, real Git | D4 |
 | Cut off after `.git` | A removal cut off after Git deleted the `.git` file is kept as stuck, with what remains, reported once, and the runtime still exits when idle. Another worktree of the repository whose folder is missing is untouched. | Integration, real Git | D4 |
 | No launch while removing | A launch in a worktree being removed, or kept as stuck, is refused, saying so; a launch in a worktree kept for changed files binds | Integration | D4 |
 | Refused before the client starts | A new Codex launch, unbound, whose folder is a worktree in `Removing` is refused when it opens: the fake Codex never starts, and no launch is recorded | Integration, real store, fake Codex | D4 |
@@ -168,6 +169,7 @@ Each table's Done when column names the [requirements' line](requirements.md#5-d
 
 | Case | Passes when | Tier | Done when |
 | --- | --- | --- | --- |
+| Upgraded from 2j | Depends on the session tables' stability, an [open question](design.md#8-open-questions). 2k's build over a database 2j wrote keeps every row, the removal journal included, and adds the launch confirmation column | Integration, real SQLite | D6 |
 | `--list` opens nothing | `tj recover --list` in a project's folder lists that project's sessions with unfinished work, whatever their tab, each with its ID, name, tab and work, ends with the hint `tj recover SESSION_ID`, and opens nothing. Finished, untracked and unknown sessions and other projects' sessions aren't listed. | Integration | D6 |
 | By ID | `tj recover <session id>` reopens a Claude session and a Codex thread by ID, finished and untracked ones too, each in its recorded worktree | Integration, real processes | D6 |
 | No match | An argument that is no session's ID says so and opens nothing; a tab name is no match until [#310](https://github.com/tjentic/tjentic/issues/310) | Integration | D6 |
@@ -207,6 +209,7 @@ Each table's Done when column names the [requirements' line](requirements.md#5-d
 
 | Case | Passes when | Tier | Done when |
 | --- | --- | --- | --- |
+| Upgraded from 2k | Depends on the session tables' stability, an [open question](design.md#8-open-questions). 2l's build over a database 2k wrote keeps every row and adds `item_transitions` | Integration, real SQLite | D7 |
 | Item closed | A session with a linked Azure Boards item, no pull request and nothing left finishes when the item reaches a `Completed` or `Removed` category state | Integration, local HTTP server for Azure | D7 |
 | The app's rule | A pull request into the default branch saying `Fixes AB#7, fixes AB#8, AB#9` merges. With `complete = "allow"`, 7 and 8 move to the first `Resolved` state, or `Completed` when the type has none, each with a history line naming the pull request; 9 doesn't move. `Closed AB#10` moves nothing. An item already there, no write. Without the setting, no write, and `tj status` says so. A pull request into another branch changes nothing. | Integration, local HTTP server for Azure | D7 |
 | Lost answer | A write whose answer was lost isn't repeated: TJ reads the state first | Integration, local HTTP server dropping one answer | D7 |
@@ -216,6 +219,7 @@ Each table's Done when column names the [requirements' line](requirements.md#5-d
 
 | Case | Passes when | Tier | Done when |
 | --- | --- | --- | --- |
+| Upgraded from 2l | Depends on the session tables' stability, an [open question](design.md#8-open-questions). 3b's build over a database 2l wrote keeps every row and adds the turn columns | Integration, real SQLite | D8 |
 | Work reopened while ending | A merge finishes a session, and the agent commits during the quiet wait; the session isn't ended, and its work reads unfinished | Integration, fake app-server | D8 |
 | Resumed to read | A Codex session whose launch records that its launcher takes no `Finished` events, a stand-in, finishes by a merge while it runs; its `Finished` event is never taken, and is marked expired when that launch ends. Resumed with `tj recover <session id>` through step 3b's Codex driver, it is not ended after a minute of quiet. `tj finish` run in it then prints `ending`, and it ends at the next safe point. | Integration, real launcher and store, fake app-server | D8 |
 | An event expires | A `Finished` event is recorded while a launch runs, and you close its tab before the safe point. The event is marked expired, not taken; the session's next launch doesn't take it and isn't ended for it | Integration, real store, fake app-server | D8 |
@@ -223,9 +227,9 @@ Each table's Done when column names the [requirements' line](requirements.md#5-d
 | `tj finish` waits for the safe point | `tj finish` on an unfinished running session records Declared and prints `declared`; the session ends only after its turn ends and a minute of quiet, and not while its tab is in front on Kitty | Integration, fake app-server and `kitten` | D8 |
 | Finished without the agent | A stub Codex agent that never mentions closing opens a pull request, and it merges. Within 3 minutes plus the quiet minute, the session's processes are gone, its tab is closed, and its worktree and branch are removed. No agent turn follows its final answer. | Native, `tmux` | D8 |
 | Report before close | A merge mid-turn ends the session only after the turn; the final message shows in `tj status` and in the resumed conversation | Native | D8 |
+| A Claude agent with no turns passes the ID (L15) | Session A is held open by a turn you typed. In a Claude session under `tj claude` before step 7, whose launcher reports no turns, the agent runs `tj finish <A's id>`: it is an agent's call, refused with `NotTyped`, saying to close the tab or run `tj finish` from your own terminal; A's hold stays | Integration, fake client | D3 |
 | Another session's agent passes the ID (L15) | Session A is held open by a turn you typed. An agent of session B, in a turn of B, runs `tj finish <A's id>`: its walk reaches B's launcher with a turn in progress, so it is an agent's call, not under A's launcher, and is refused with `NotTyped`; A's hold stays | Integration, fake app-server | D3 |
 | `! tj finish` starts no turn in Codex | In a held Codex session's tab, typing `! tj finish` runs with no turn in progress, so it counts as yours and releases the hold. If Codex starts a turn for it, the rule is revisited in 3b | Native, Codex | D3 |
-| `! tj finish` starts no turn in Claude | The same in a held Claude session's tab, once Claude's driver reports turns | Native, Claude | D3 |
 | `tj finish` on a held session (L15) | On a session already finished that a turn you typed holds open, `tj finish` takes a fresh look, makes the checks, records nothing again, releases the hold and prints `ending`. The session ends only after the minute of quiet. When the fresh look finds a new unpushed commit, the session is unfinished again and `tj finish` refuses, naming the commit, as for any unfinished session. | Integration, fake app-server | D3 |
 | An agent's `tj finish` in an untyped turn (L15) | A finished session is held open by a turn you typed, then TJ starts a turn in its own tab to deliver a message from another session. The agent's bare `tj finish` in that untyped turn is refused with `NotTyped`, and the hold stays; in a turn you typed it releases the hold | Integration, fake app-server | D3 |
 | Killed mid-turn | A session is killed with `SIGKILL` during a turn. The next look derives its launch `lost`, clears `turn_in_progress`, and is fresh, so `tj finish <session id>` ends it as for any idle session | Integration, real store and processes, fake app-server | D3 |
@@ -255,9 +259,9 @@ Each table's Done when column names the [requirements' line](requirements.md#5-d
 
 | Case | Passes when | Tier | Done when |
 | --- | --- | --- | --- |
-| An `unclear` verdict or a failed run waits for a turn (L14) | The judge answers `unclear`, and TJ stores the session's `turn_seq` with no outcome. Later looks with no new turn don't run the judge again; once a turn ends and `turn_seq` is higher, it is judged again. A run that times out stores its turn the same way | Integration, real store, fake judge | D9 |
+| Upgraded from 3b | Depends on the session tables' stability, an [open question](design.md#8-open-questions). 3c's build over a database 3b wrote keeps every row and adds `looks` and the Judged columns | Integration, real SQLite | D9 |
+| Unclear or failed, so it stays (L14) | The fake review answers `unclear`, and TJ stores the session's `turn_seq` with no outcome; the session stays open and unfinished. Later looks with no new turn don't run the judge again. After a new turn it is judged again and fails outright, which also records no outcome and stores its turn, as a timeout does | Integration, real store, fake judge | D9 |
 | Judged finished and ended | An unfinished Codex session, in a worktree it started, with no pull request, no item and nothing left goes idle; a fake review run answers "done"; the session records Judged with the reason, ends after the quiet minute, not while in front, and `tj status` shows "judged finished" | Integration, fake app-server | D9 |
-| Judged unclear, so it stays | The fake review answers "unclear", then, after a new turn, fails outright; each run records no outcome and stores its turn, and the session stays open and unfinished | Integration, fake app-server | D9 |
 | An open pull request is never judged | A session with an open pull request, and one with an unmerged commit, go idle; no review runs and neither finishes | Integration, fake app-server, fake `gh` | D9 |
 | A plain chat is never judged | An Untracked session, a question asked in the primary checkout, and an Unknown one go idle; no review runs | Integration, fake app-server | D9 |
 | Any other answer is unclear | A review that prints prose, a verdict outside `done`, `not_done` and `unclear`, or malformed JSON records no outcome and stores its turn, as `unclear` does | Integration, fake client | D9 |

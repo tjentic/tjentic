@@ -406,6 +406,12 @@ Everything changed on 4 Dec 2026 awaits his acceptance with [#151](https://githu
 | A recreated worktree is held to recreated evidence only until new work appears in it, then is an ordinary worktree | TJ's reviews of #151, for L6 | [evidence](removal.md#2-evidence-that-permits-removal) |
 | Finishing a half-done removal redoes saving history-only commits before `git worktree remove --force` | TJ's reviews of #151 | [removing](removal.md#42-finishing-a-removal-cut-off-halfway) |
 | How 2i retires `worktree_claims` is stated once, in the open question | TJ's reviews of #151 | [open questions](#8-open-questions) |
+| A call is yours only under no launcher, or under the named session's own launcher while it reports turns and has none in progress; every other call is an agent's, and `By::Agent` carries the session it is under | Tommy, on TJ's reviews of #151, for L15 | [L15](decisions.md#15-l15-tj-finish-with-no-argument) |
+| A worktree TJ recreated opens for every session whose records hold it | TJ's reviews of #151 | [recovery](recovery.md) |
+| The launcher, as a child subreaper, waits on what it adopts | TJ's reviews of #151, for L15 | [checklists](checklists.md#1-rust) |
+| Gate 1 times a sibling folder's merged worktree by the evidence rules | TJ's reviews of #151 | [gates](removal.md#3-gates) |
+| Each part that changes the store has an upgrade case from the part before | TJ's reviews of #151 | [cases](cases.md#2-cases-by-part) |
+| The plan's gaps link [#369](https://github.com/tjentic/tjentic/issues/369), [#370](https://github.com/tjentic/tjentic/issues/370) and [#371](https://github.com/tjentic/tjentic/issues/371) | TJ's reviews of #151 | [plan](../../plans/migration/PLAN.md#current-checkpoint) |
 | New work in a recreated worktree is measured against the head it was recreated at, so one recreated detached goes again once its session stops unchanged | TJ's reviews of #151, for L6 | [evidence](removal.md) |
 | Codex can't be confined for the judged finish, recorded as a plan gap with its next step | TJ's reviews of #151 | [plan](../../plans/migration/PLAN.md#current-checkpoint) |
 | Each link stores `seen_open`, set when the item is read open as it is linked or at any later look, never cleared, and item-closed evidence is the item closed now with `seen_open` | TJ's reviews of #151 | [the work](tabs-and-work.md#2-how-tj-learns-the-work-is-finished) |

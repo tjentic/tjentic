@@ -195,19 +195,25 @@ class _Signals:
     """The hangup and terminate signals that reached this process, in the order they
     came.
 
-    The first one ends the launch by raising `SystemExit` while `leaving` holds. Once
-    the launch is ending, later ones are only remembered, so recording the ending isn't
-    cut short.
+    The first one ends the launch by raising `SystemExit` while `leaving` holds, which
+    starts once the launch can record its ending. Before then, and once the launch is
+    ending, they are only remembered, so recording the ending isn't cut short.
     """
 
     received: list[int] = field(default_factory=list)
-    leaving: bool = True
+    leaving: bool = False
 
     def handle(self, signum: int, frame: FrameType | None) -> None:
         del frame
         self.received.append(signum)
         if self.leaving and len(self.received) == 1:
             raise SystemExit(128 + signum)
+
+    def leave(self) -> None:
+        """Let the first signal end the launch, as one that already came does now."""
+        self.leaving = True
+        if self.received:
+            raise SystemExit(128 + self.received[0])
 
     @property
     def hung_up(self) -> bool:
@@ -269,7 +275,7 @@ class Lease:
                 else:
                     self.exit = _Exit(
                         process.returncode,
-                        _Signals(list(self.signals.received), leaving=False),
+                        _Signals(list(self.signals.received)),
                         self.tty is not None and self.tty.hung_up(),
                     )
 
@@ -283,7 +289,7 @@ class Lease:
         tab stays open. After a hangup this waits up to `settle` seconds for
         the terminal process, writing nothing to the terminal. A terminate signal that
         arrives at any point before the decision, during that wait included, makes it
-        `terminated`.
+        `terminated`, as does TJ stopping the host itself, after an error or a Ctrl+C.
         """
         if not self.started:
             return Ending.NOT_STARTED
@@ -305,6 +311,8 @@ class Lease:
             if self.signals.terminated:
                 return Ending.TERMINATED
             return Ending.TAB_CLOSED if closed else Ending.HANGUP
+        if self.exit is None:
+            return Ending.TERMINATED
         return Ending.QUIT if self.status == 0 else Ending.CRASHED
 
     def bind(self, watch: Watch, session: UUID) -> None:
@@ -389,13 +397,15 @@ def lease(
         arguments.extend(["--cwd", str(directory)])
     opened = json.loads(watch.call(*arguments, capture=True))
     with _terminal() as terminal, _orderly_exit() as signals:
-        held = Lease(launch, Path(opened["directory"]), signals, terminal)
+        held: Lease | None = None
         try:
+            signals.leave()
+            held = Lease(launch, Path(opened["directory"]), signals, terminal)
             yield held
         finally:
             signals.leaving = False
             # A terminal refused before its host started must not count as managing it.
-            ending = held.ending(settle=settle)
+            ending = Ending.NOT_STARTED if held is None else held.ending(settle=settle)
             watch.call(
                 "sessions",
                 "end",

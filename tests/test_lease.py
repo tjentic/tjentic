@@ -6,7 +6,6 @@ with a stand-in client and stand-in `busctl` and `systemctl` on an otherwise emp
 """
 
 import os
-import select
 import signal
 import subprocess
 import sys
@@ -17,8 +16,6 @@ from pathlib import Path
 from typing import Protocol
 
 import pytest
-
-from tjentic.sessions import lease
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "linux", reason="hangups and logind are Linux's"
@@ -109,7 +106,7 @@ class Start(Protocol):
         name: str = ...,
         linger: float = ...,
         settle: float = ...,
-        owner: bool = ...,
+        condition: str = ...,
         role: str = ...,
         answers: dict[str, str] | None = ...,
         missing: tuple[str, ...] = ...,
@@ -127,7 +124,7 @@ def launch(tmp_path: Path) -> Iterator[Start]:
         name: str = "kitty",
         linger: float = 0,
         settle: float = SETTLE,
-        owner: bool = True,
+        condition: str = "usual",
         role: str = "leader",
         answers: dict[str, str] | None = None,
         missing: tuple[str, ...] = (),
@@ -165,7 +162,7 @@ def launch(tmp_path: Path) -> Iterator[Start]:
                 str(listener),
                 str(settle),
                 str(linger),
-                "found" if owner else "unavailable",
+                condition,
                 client.format(marker=str(marker)),
             ],
             stdin=subprocess.PIPE,
@@ -174,7 +171,8 @@ def launch(tmp_path: Path) -> Iterator[Start]:
         )
         started.append(terminal)
         running = Launch(terminal, marker, ending)
-        wait_for(marker)
+        if condition != "early-terminate":
+            wait_for(marker)
         return running
 
     yield start
@@ -186,26 +184,6 @@ def launch(tmp_path: Path) -> Iterator[Start]:
         except subprocess.TimeoutExpired:
             terminal.kill()
             terminal.wait()
-
-
-def test_a_hung_up_terminal_says_so_when_asked_without_polling(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # As on macOS, where `poll` reports nothing for a terminal.
-    if sys.platform != "win32":  # Always, as the module skips others; mypy needs it.
-        master, device = os.openpty()
-        terminal = lease._Terminal(device, None)
-        try:
-            assert not terminal.hung_up()
-            os.close(master)
-
-            def refuse() -> None:
-                raise AssertionError("polled the terminal")
-
-            monkeypatch.setattr(select, "poll", refuse)
-            assert terminal.hung_up()
-        finally:
-            os.close(device)
 
 
 def test_quit_ends_with_quit(launch: Start) -> None:
@@ -227,9 +205,13 @@ def test_hangup_with_the_terminal_running_ends_tab_closed(launch: Start) -> None
     assert running.recorded() == "tab-closed"
 
 
-def test_client_exiting_zero_on_hangup_ends_tab_closed(launch: Start) -> None:
-    # The launcher gets no hangup signal: only its terminal reports the hangup.
-    running = launch(EXITS_ON_HANGUP, role="shell")
+@pytest.mark.parametrize("condition", ["usual", "no-poll"])
+def test_client_exiting_zero_on_hangup_ends_tab_closed(
+    launch: Start, condition: str
+) -> None:
+    # The launcher gets no hangup signal: only its terminal reports the hangup, without
+    # a poll that says so too, as on macOS.
+    running = launch(EXITS_ON_HANGUP, role="shell", condition=condition)
     running.hang_up()
     assert running.recorded() == "tab-closed"
 
@@ -273,7 +255,7 @@ def test_hangup_without_the_owner_lookup_ends_hangup(
     launch: Start, client: str, role: str
 ) -> None:
     # As on macOS: TJ polls the terminal but can't look up the Kitty that owns it.
-    running = launch(client, role=role, owner=False)
+    running = launch(client, role=role, condition="no-owner")
     running.hang_up()
     assert running.recorded() == "hangup"
 
@@ -320,6 +302,17 @@ def test_terminate_ends_terminated(launch: Start) -> None:
     running = launch(RUNS)
     os.kill(running.launcher, signal.SIGTERM)
     assert running.recorded() == "terminated"
+
+
+def test_ctrl_c_while_the_client_starts_ends_terminated(launch: Start) -> None:
+    # TJ stops the client it started, so the client didn't crash.
+    running = launch(RUNS)
+    os.kill(running.launcher, signal.SIGINT)
+    assert running.recorded() == "terminated"
+
+
+def test_terminate_as_the_lease_starts_ends_not_started(launch: Start) -> None:
+    assert launch(RUNS, condition="early-terminate").recorded() == "not-started"
 
 
 @pytest.mark.parametrize("client", [FAILS, KILLED])

@@ -19,9 +19,11 @@ through the stand-in `LISTENER`, running `CLIENT`, Python source, as its host. W
 - `usual`, nothing unusual;
 - `no-owner`, TJ can't look up the process that owns the terminal, as off Linux;
 - `no-poll`, polling the terminal never reports a hangup, as on macOS;
-- `early-terminate`, a terminate signal arrives as the lease starts, before the host.
+- `early-terminate`, a terminate signal arrives as the lease starts, before the host;
+- `asyncio`, the lease runs inside `asyncio.run`, as `tj codex`'s does.
 """
 
+import asyncio
 import contextlib
 import fcntl
 import os
@@ -100,16 +102,27 @@ def launch(
     client: str,
 ) -> int:
     watch = Watch(Host.CLAUDE, here, here, Path(listener), here)
-    with (
-        under(condition),
-        lease(watch, None, environment, directory=here, settle=float(settle)) as held,
-    ):
-        with held.terminal([sys.executable, "-c", client], environment) as process:
-            status = process.wait()
-        if float(linger) > 0:
-            (here / "exited").write_text(str(status), encoding="utf-8")
-            time.sleep(float(linger))
-        return status
+
+    def leased() -> int:
+        with (
+            under(condition),
+            lease(
+                watch, None, environment, directory=here, settle=float(settle)
+            ) as held,
+        ):
+            with held.terminal([sys.executable, "-c", client], environment) as process:
+                status = process.wait()
+            if float(linger) > 0:
+                (here / "exited").write_text(str(status), encoding="utf-8")
+                time.sleep(float(linger))
+            return status
+
+    async def in_loop() -> int:
+        # Without awaiting, so only the client's exit ends the wait, not the loop
+        # cancelling this task on a Ctrl+C.
+        return leased()
+
+    return asyncio.run(in_loop()) if condition == "asyncio" else leased()
 
 
 def main() -> int:

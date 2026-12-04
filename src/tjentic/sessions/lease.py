@@ -15,7 +15,6 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from types import FrameType
-from typing import NoReturn
 from uuid import UUID, uuid4
 
 import psutil
@@ -191,10 +190,7 @@ def _stopping() -> bool:
     return False
 
 
-def _leave_for(signum: int) -> NoReturn:
-    if signum == signal.SIGINT:
-        raise KeyboardInterrupt
-    raise SystemExit(128 + signum)
+type _Handler = Callable[[int, FrameType | None], object] | int | signal.Handlers | None
 
 
 @dataclass(slots=True)
@@ -203,8 +199,9 @@ class Signals:
     order they came.
 
     The first one ends the launch while `leaving` holds, which starts once the launch
-    can record its ending: an interrupt, a Ctrl+C, by raising `KeyboardInterrupt` as
-    Python does, any other by raising `SystemExit`. Before then, and once the launch is
+    can record its ending. An interrupt, a Ctrl+C, goes on to the handler it replaced,
+    `interrupted`: Python's raises `KeyboardInterrupt` and `asyncio.run`'s cancels its
+    task. Any other signal raises `SystemExit`. Before then, and once the launch is
     ending, they are only remembered, so recording the ending isn't cut short.
     """
 
@@ -212,20 +209,21 @@ class Signals:
     leaving: bool = False
     wake: Callable[[], object] | None = None
     first_at: float | None = None
+    interrupted: _Handler = field(default=None, repr=False)
 
     def handle(self, signum: int, frame: FrameType | None) -> None:
         """Remember the signal at once. With `wake` set, the launcher runs an event
-        loop and exits by `leave()` once it has finished what it was doing, so this
-        only wakes it; otherwise the first signal exits here.
+        loop and exits by `leave()` once it has finished what it was doing, so any
+        signal but a Ctrl+C only wakes it. A Ctrl+C goes on to the handler it replaced,
+        whose cancel is how the loop stops, and any signal with no `wake` exits here.
         """
-        del frame
         if not self.received:
             self.first_at = time.monotonic()
         self.received.append(signum)
-        if self.wake is not None:
+        if self.wake is not None and signum != signal.SIGINT:
             self.wake()
         elif self.leaving and len(self.received) == 1:
-            _leave_for(signum)
+            self._leave(signum, frame)
 
     def time_left(self, limit: float) -> float | None:
         """Seconds until `limit` seconds have passed since the first signal, or None if
@@ -239,7 +237,15 @@ class Signals:
         """Let the first signal end the launch, as one that already came does now."""
         self.leaving = True
         if self.received:
-            _leave_for(self.received[0])
+            self._leave(self.received[0], None)
+
+    def _leave(self, signum: int, frame: FrameType | None) -> None:
+        if signum != signal.SIGINT:
+            raise SystemExit(128 + signum)
+        if callable(self.interrupted):
+            self.interrupted(signum, frame)
+        else:
+            raise KeyboardInterrupt
 
     @property
     def hung_up(self) -> bool:
@@ -374,9 +380,6 @@ class Lease:
         self.session = session
 
 
-type _Handler = Callable[[int, FrameType | None], object] | int | signal.Handlers | None
-
-
 @contextmanager
 def _orderly_exit() -> Iterator[Signals]:
     """Turn a closed tab, a terminate request or a Ctrl+C into an exit that still ends
@@ -393,14 +396,32 @@ def _orderly_exit() -> Iterator[Signals]:
             if isinstance(number, int):
                 previous[number] = signal.signal(number, signals.handle)
         # A Ctrl+C reaches the client too, which can exit first, so it is remembered,
-        # unless something else already handles it, such as a shell that ignores it.
-        if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
+        # unless this process ignores it.
+        interrupted = signal.getsignal(signal.SIGINT)
+        if interrupted != signal.SIG_IGN:
+            signals.interrupted = interrupted
             previous[signal.SIGINT] = signal.signal(signal.SIGINT, signals.handle)
     try:
         yield signals
     finally:
         for number, handler in previous.items():
             signal.signal(number, handler)
+
+
+@contextmanager
+def _uninterrupted() -> Iterator[None]:
+    """Ignore Ctrl+C in this process, and in the commands it starts, until the block
+    ends: a Ctrl+C reaches the whole terminal, the listener recording the ending too.
+    """
+    main = threading.current_thread() is threading.main_thread()
+    previous = signal.signal(signal.SIGINT, signal.SIG_IGN) if main else None
+    try:
+        yield
+    finally:
+        if main:
+            signal.signal(
+                signal.SIGINT, signal.SIG_DFL if previous is None else previous
+            )
 
 
 def profiles(environment: Mapping[str, str], codex: Sequence[str] | None) -> list[str]:
@@ -456,13 +477,14 @@ def lease(
             signals.leaving = False
             # A terminal refused before its host started must not count as managing it.
             ending = Ending.NOT_STARTED if held is None else held.ending(settle=settle)
-            watch.call(
-                "sessions",
-                "end",
-                "--launch-id",
-                launch,
-                "--reason",
-                ending.value,
-                capture=True,
-                detached=True,
-            )
+            with _uninterrupted():
+                watch.call(
+                    "sessions",
+                    "end",
+                    "--launch-id",
+                    launch,
+                    "--reason",
+                    ending.value,
+                    capture=True,
+                    detached=True,
+                )

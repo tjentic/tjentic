@@ -1516,6 +1516,11 @@ fn a_change_made_after_another_session_ended_is_dated_to_the_one_still_there() {
     assert!(status.contains("1 change not committed"), "{status}");
 }
 
+/// A path as TJ prints it: Git's `/` separators become the platform's.
+fn shown(path: &Path) -> String {
+    path.components().collect::<PathBuf>().display().to_string()
+}
+
 #[test]
 fn a_worktree_whose_git_file_broke_holds_its_session_as_unknown() {
     let mut world = World::new();
@@ -1530,7 +1535,7 @@ fn a_worktree_whose_git_file_broke_holds_its_session_as_unknown() {
     let status = world.status();
     assert_eq!(world.work(ONE), "unfinished", "{status}");
     assert!(
-        status.contains(&format!("unknown: Git couldn't read {}", tree.display())),
+        status.contains(&format!("unknown: Git couldn't read {}", shown(&tree))),
         "{status}"
     );
 }
@@ -1568,7 +1573,7 @@ fn a_commit_in_a_removed_worktree_of_another_repository_holds_its_session() {
     let status = world.status();
     assert_eq!(world.work(ONE), "unfinished", "{status}");
     assert!(
-        status.contains(&format!("commit {} in {}", &commit[..7], tree.display())),
+        status.contains(&format!("commit {} in {}", &commit[..7], shown(&tree))),
         "{status}"
     );
     // With the other repository gone, its commit is still unknown.
@@ -1604,7 +1609,7 @@ fn changes_left_in_another_repository_hold_a_session_its_merge_would_finish() {
     let status = world.status();
     assert_eq!(world.work(ONE), "unfinished", "{status}");
     assert!(
-        status.contains(&format!("{}: 1 change not committed", other.display())),
+        status.contains(&format!("{}: 1 change not committed", shown(&other))),
         "{status}"
     );
 }

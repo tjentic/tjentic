@@ -79,6 +79,8 @@ Given up: a tab closed by quitting Kitty, including by closing the last tab Kitt
 | --- | --- | --- |
 | `.worktrees/`, and merged or recreated worktrees in the old sibling `<checkout>.worktrees/` folders; eleven gates; history-only commits saved as refs; Git's own check; `--force` only to finish a journalled removal that can hold nothing new | Yes | |
 | Only worktrees TJ created | | None exist until step 3b, so every worktree piling up until then would stay. The gates make the location rule enough. |
+| **A store removes only in repositories it has claimed** in `<git-common-dir>/tjentic-store`, and there on evidence for every worktree | Yes | |
+| Only worktrees the runtime's own store recorded | | The old sibling folders' merged worktrees, which no session of the store used, would never go, against Tommy's acceptance of 2 Dec 2026 |
 | Any merged worktree, anywhere | | Would remove `~/projects/tjentic/tjentic`, a linked worktree whose pull request merged, and with it the `.worktrees/` inside it |
 | Keep a worktree whose history holds commits reachable nowhere else | | Every amend and rebase leaves such commits, so most worktrees would stay. A saved ref costs nothing and keeps them. |
 | `--force` to finish a cut-off removal after checking the worktree's identity | | Git can't prove identity: a worktree removed and added again at the same path looks the same. Allowing only deletions makes identity unnecessary. |
@@ -268,12 +270,12 @@ Given up: each idle turn of a session the fallback applies to costs one short he
 
 | Rule | What it means |
 | --- | --- |
-| Which session | `tj finish <session id>` names one. `tj finish` with no ID, run as `! tj finish` in a session's own tab in either client, finishes the session it runs in. Outside a TJ session, `tj finish` with no ID refuses and says why: no TJ launch is running among its parent processes. Under the shared Codex daemon every form refuses with `UnderDaemon`, as the walk below says. |
+| Which session | `tj finish <session id>` names one. `tj finish` with no ID, run as `! tj finish` in a session's own tab in either client, finishes the session it runs in. Outside a TJ session, `tj finish` with no ID refuses and says why: no TJ launch is running among its parent processes. Under the shared Codex daemon it refuses with `UnderDaemon`, as the walk below says. |
 | Checked, whoever runs it | Every `tj finish` that records a declaration or ends a session, bare or with an ID, typed by you or run by an agent, first takes a fresh look, on an unfinished session as on a held one, then makes [L4](#4-l4-a-session-that-never-opens-a-pull-request)'s checks: it refuses while anything [blocking](tabs-and-work.md#2-how-tj-learns-the-work-is-finished) is left, naming it, and accepts while listing what is left in a checkout outside `.worktrees/`. Finding the session through its parent processes only says which session; it confers no authority. |
 | Who ran it | Decided by its ancestry, not by its form, as the list under this table says |
 | A finished session still running | `tj finish` releases the hold, as the list under this table says |
 | An agent finishes only its own session | An agent's call may finish, declare or release only the session whose launcher it is under (`By::Agent { under: Some(S) }`, naming S), whether S is finished or not. One naming any other session, or with `under: None`, under the daemon, is refused with `NotOwnSession` before any look, and nothing is recorded. A wake turn's agent uses the `finish` tool from 3b, which carries its thread. |
-| What it returns | `declared`, with what it listed; `abandoned`, with what was left; `ending`, for a finished session whose running launcher takes `Finished` events and was asked to end it, from 3b; or `recorded`, for a finished session with no running launch, or whose running launch records that its launcher doesn't take events, such as Claude before step 7. With `recorded` for a running session, it says the tab stays until you close it, or until a launcher that can end it runs the session. A refusal exits non-zero and names its reason. |
+| What it returns | `declared`, with what it listed; `abandoned`, with what was left; `ending`, for a finished session whose running launcher takes `Finished` events and was asked to end it, from 3b; or `recorded`, for a finished session with no running launch, or whose running launch records that its launcher doesn't take events, such as Claude before step 7. With `recorded` for a running session, it says the tab stays until you close it, or until a launcher that can end it runs the session. Until step 3b no launcher takes events, so nothing returns `ending`. A refusal exits non-zero and names its reason, as the refusals below say. |
 | Abandoning | `tj finish <session id> --abandon` finishes a session with work left, recorded as Abandoned, with what was left. A declaration records whether `tj finish` or the `finish` tool made it, never "by you": an agent can run `tj finish` too. It needs the session ID: there is no bare `--abandon`. It is refused whenever any running TJ launcher, of any session, is among its parent processes, so you run it from a plain terminal tab, and no agent abandons. Like every form, it is refused when the ancestry is unknown. Nothing else records a declaration without the checks. |
 | The threat it meets | Mistakes, not escapes: an agent finishing itself, by habit or misreading, with work left. An agent that sets out to bypass it can, for example by having a process outside its launcher's tree run the command, such as a `systemd-run` unit or a terminal it opens, or by writing to TJ's store. `setsid` alone doesn't escape: it changes a process's session, not its parent, so under the launcher's subreaper the process stays a descendant. Preventing an agent's mistake TJ could prevent is TJ's job; a deliberate escape is the sandbox's. |
 
@@ -291,7 +293,7 @@ Given up: each idle turn of a session the fallback applies to costs one short he
 - The hold check applies only when a hold exists. A launcher that reports no turns never places a typed-turn hold, so on a finished Claude session before step 7 `! tj finish` makes L4's checks and returns `recorded`, and `NotTyped` arises only for a held session.
 - Releasing takes a fresh look and makes the checks again, on what is left minus what the finish recorded. Anything else blocking, a running subagent included, refuses it and keeps the hold.
 - If the fresh look finds new work, the session is unfinished and the rules above apply.
-- Otherwise it records nothing again, and the session ends at [L5](#5-l5-how-does-a-finished-session-end)'s safe point: after its turn, a minute of quiet, and never while its tab is in front of you. So `! tj finish` typed in the tab in front ends the session once you move away from it, not at once.
+- Otherwise it records nothing again, writes a `HoldReleased` event to the `work_events` outbox for the running launch and returns `ending`, and the session ends at [L5](#5-l5-how-does-a-finished-session-end)'s safe point: after its turn, a minute of quiet, and never while its tab is in front of you. So `! tj finish` typed in the tab in front ends the session once you move away from it, not at once.
 - So the hold is released when you close the tab, when you run `tj finish`, or when the agent runs it in a turn you typed.
 
 **How it knows its session.** Each launch already records its launcher's process ID and start time, the wrapper that `tj recover` checks to tell a running launch from a lost one.
@@ -307,7 +309,7 @@ Given up: each idle turn of a session the fallback applies to costs one short he
 - From step 3, each `tj codex` starts its own app-server ([core §3.2](../core.md#32-codex-driver)), and each Codex `client` launch records that app-server's process ID and start ticks.
 - At a `codex app-server` among the parents, the walk goes on if the next launcher above it runs a launch that recorded this app-server, so the agent's `tj finish` and your `! tj finish` in a Codex session find their session.
 - Any other app-server is the shared daemon, which can run under one session's launcher, since a session's runtime starts it.
-- The walk stops at the daemon with `UnderDaemon`, for every form of `tj finish`. The message says to use the agent's `finish` tool, from 3b, which carries its thread, or to run `tj finish <session id>` from your own terminal.
+- The walk stops at the daemon, and the call is an agent's under no session (`By::Agent { under: None }`). Bare `tj finish` there refuses with `UnderDaemon`, whose message says to use the agent's `finish` tool, from 3b, which carries its thread, or to run `tj finish <session id>` from your own terminal. One naming a session is refused with `NotOwnSession`.
 
 **The launcher keeps its descendants,** so an exited parent can't hide it.
 
@@ -333,6 +335,21 @@ Given up: each idle turn of a session the fallback applies to costs one short he
 - a process that exists couldn't be read, such as access denied;
 - a parent below the walk's normal end is missing or reused;
 - the caller's PID namespace isn't the one the runtime recorded, or can't be read.
+
+**Refusals,** checked in this order, each recording nothing. The error types are in the [checklists](checklists.md#1-rust).
+
+| Refusal | When |
+| --- | --- |
+| `AncestryUnknown` | The walk can't be checked, as above: every form |
+| `UnderDaemon` | Bare `tj finish` whose walk stops at the shared daemon |
+| `NotInSession` | Bare `tj finish` with no TJ launch among its parent processes |
+| `Unbound` | Bare `tj finish` under a launch not yet bound to its conversation |
+| `InsideSession`, `UnderClient` | `--abandon` under any running TJ launcher, or under any `codex app-server` |
+| `NoSession` | The ID names no session |
+| `NotOwnSession` | An agent's call naming any session but its own, or naming any session from under the daemon, before any look, whether that session is finished or not |
+| `NotTyped` | An agent's call on its own held session in a turn you didn't type |
+| `NotHeld`, `NotFinished` | Releasing a hold where no launch of the session runs, or on a session with no outcome, which a declaration serves instead |
+| `Left` | Anything blocking is left, named, after the fresh look |
 
 | Option | What it means |
 | --- | --- |

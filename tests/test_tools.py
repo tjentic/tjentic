@@ -1,10 +1,15 @@
+import os
+import signal
 import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from uuid import UUID
 
 import pytest
 
 from tjentic import tracker
+from tjentic.errors import TjenticError
 from tjentic.hosts.host import Host
 from tjentic.listener import listener_path
 from tjentic.watch.native import Watch
@@ -130,3 +135,52 @@ def test_item_creation_reports_why_nothing_was_created(tmp_path: Path) -> None:
     assert isinstance(result, dict)
     assert result["isError"] is True
     assert "this project selects no tracker" in result["content"][0]["text"]
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="the fake listener is a shell script"
+)
+def test_a_call_returns_while_a_runtime_it_started_keeps_the_listener_output(
+    tmp_path: Path,
+) -> None:
+    listener = tmp_path / "listener"
+    stays = tmp_path / "runtime.pid"
+    listener.write_text(
+        "#!/bin/sh\n"
+        f"sleep 600 & echo $! >> {stays}\n"
+        "echo Registered\n"
+        'echo "it went wrong" >&2\n'
+        'test "$5" = ensure\n'
+    )
+    listener.chmod(0o755)
+    watch = Watch(Host.CODEX, tmp_path, tmp_path, listener, tmp_path)
+    try:
+        with ThreadPoolExecutor() as pool:
+            # With pipes, each call would wait for the lingering child to exit.
+            captured = pool.submit(watch.call, "ensure", capture=True)
+            assert captured.result(timeout=30) == "Registered\n"
+            failed = pool.submit(watch.call, "register")
+            with pytest.raises(TjenticError, match="it went wrong"):
+                failed.result(timeout=30)
+    finally:
+        # Repeats the skip for mypy, which doesn't read it.
+        if sys.platform != "win32":
+            for pid in stays.read_text().split():
+                os.kill(int(pid), signal.SIGKILL)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="the fake listener is a shell script"
+)
+def test_a_session_starts_without_the_runtime_and_says_why(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    listener = tmp_path / "listener"
+    listener.write_text(
+        "#!/bin/sh\necho 'no runtime answered within 5 seconds' >&2\nexit 1\n"
+    )
+    listener.chmod(0o755)
+
+    Watch(Host.CODEX, tmp_path, tmp_path, listener, tmp_path).ensure()
+
+    assert "no runtime answered within 5 seconds" in capsys.readouterr().err

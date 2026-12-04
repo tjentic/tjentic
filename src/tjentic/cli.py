@@ -86,7 +86,7 @@ def recover(
         listener_path(),
         folders.config(environment),
     )
-    watch.call("ensure")
+    watch.ensure()
     command = (codex if host is Host.CODEX else None) or host.command()
     return NATIVE[host].launch(command, args.resume, environment, watch=watch)
 
@@ -236,12 +236,6 @@ def main(
         "--reason", help="why the delegation has that lane. Required with --lane"
     )
     transfer.add_argument(
-        "--successor",
-        action="store_true",
-        help="hand over an item this session owns because its context is spent; "
-        "this session stops working on it",
-    )
-    transfer.add_argument(
         "--host",
         type=Host,
         choices=list(Host),
@@ -334,7 +328,6 @@ def main(
             or args.title
             or args.lane
             or args.reason
-            or args.successor
         ):
             transfer.error("retry or cancel takes the saved transfer ID alone")
     if args.command == "recover":
@@ -391,7 +384,12 @@ def main(
                 listener_path(),
                 config,
             )
-            watch.call("ensure", *(["--for-watch"] if owner is not None else []))
+            if owner is None:
+                watch.ensure()
+            else:
+                # A watch waits for notices that only a runtime sends, so it can't go on
+                # without one.
+                watch.call("ensure", "--for-watch", capture=True)
             if owner is not None:
                 watch.call(
                     "watch",

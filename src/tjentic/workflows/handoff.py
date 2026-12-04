@@ -32,7 +32,7 @@ from tjentic.workflows.lanes import (
     select,
 )
 from tjentic.workflows.ownership import (
-    OWN_ITEM_SUCCESSOR,
+    OWN_ITEM,
     owned_items_named,
     require_session_id,
 )
@@ -49,12 +49,9 @@ from tjentic.workflows.store import (
 )
 
 SHELL_MOVE = (
-    "Session {thread} owns {name}. Run this handoff from that session, or pass "
-    "--successor to take {name} from it."
-)
-SUCCESSOR = (
-    "When the recipient accepts {name}, this session no longer owns it: stop working "
-    "on it, and tell the user this tab has finished with it."
+    "Session {thread} owns {name}, so its work stays in that session's tab: TJ "
+    "never moves an item to another tab. Resume that session with "
+    "tj recover --resume {thread}."
 )
 
 
@@ -65,11 +62,11 @@ def refuse_owned_work(
     root: Path,
     existing: sqlite3.Row | None,
 ) -> None:
-    """Refuse a handoff of work its session still owns, or a shell's move of it.
+    """Refuse a handoff of work a session owns: an item stays in its owner's tab.
 
-    A session may hand off only the exact item it owns, as a successor, or rerun its
-    own unanswered offer. A shell may move an item a session owns only as a successor,
-    and only its item argument counts, so it may mention an owned item in a task's text.
+    A session may only rerun its own unanswered offer of the exact item. A shell may
+    never move an item a session owns, and only its item argument counts, so it may
+    mention an owned item in a task's text.
     """
     texts = [args.item] if caller is None else [args.item, args.next]
     for owned in owned_items_named(
@@ -81,12 +78,11 @@ def refuse_owned_work(
     ):
         exact = existing is not None and existing["id"] == owned["id"]
         if caller is None:
-            if not (exact and args.successor):
-                raise TjenticError(
-                    SHELL_MOVE.format(thread=owned["thread"], name=owned["name"])
-                )
-        elif not (exact and (args.successor or offered_by(db, owned, caller))):
-            raise TjenticError(OWN_ITEM_SUCCESSOR.format(name=owned["name"]))
+            raise TjenticError(
+                SHELL_MOVE.format(thread=owned["thread"], name=owned["name"])
+            )
+        if not (exact and offered_by(db, owned, caller)):
+            raise TjenticError(OWN_ITEM.format(name=owned["name"]))
 
 
 def transfer(db: sqlite3.Connection, identity: str) -> sqlite3.Row:
@@ -99,9 +95,14 @@ def transfer(db: sqlite3.Connection, identity: str) -> sqlite3.Row:
 
 
 def offered_by(db: sqlite3.Connection, row: sqlite3.Row, caller: str) -> bool:
-    """Whether `caller` has an unanswered offer of the item, which a rerun repeats."""
+    """Whether `caller` has an unanswered offer of a new task, which a rerun repeats.
+
+    Only a new task's item qualifies: an older build's offer of an item the caller
+    already owned would move that item to another tab.
+    """
     last: sqlite3.Row | None = db.execute(
-        "SELECT sender,state FROM transfers WHERE item=? ORDER BY rowid DESC LIMIT 1",
+        "SELECT sender,state FROM transfers WHERE item=? "
+        "AND item IN (SELECT item FROM offer_items) ORDER BY rowid DESC LIMIT 1",
         (row["id"],),
     ).fetchone()
     return last is not None and last["state"] == "offered" and last["sender"] == caller
@@ -257,11 +258,10 @@ def record_decision(
                 f"TJ assignment {action}\nTransfer {identity} accepted. "
                 f"You own only item {owner['name']} in {owner['worktree']}.\n"
                 f"Carry out this next action: {request['next_action']}\n"
-                "Report the result here. This item's work stays in this session, "
-                "with subagents for parts that need a fresh context. Hand off only "
-                "separate work, when requested, with tj handoff 'TASK' --lane LANE "
-                "--reason 'WHY', where LANE is the lane the agent:lanes skill "
-                "chose, L1 to L6. TJ sets the model and effort."
+                "Report the result here. tj handoff 'TASK' --title 'TAB NAME' --lane "
+                "LANE --reason 'WHY' opens a task in a tab of its own, where LANE is "
+                "the lane the agent:lanes skill chose, L1 to L6. TJ sets the model "
+                "and effort."
             )
             db.execute(
                 "INSERT INTO deliveries(id,thread,directory,prompt) VALUES(?,?,?,?)",
@@ -575,8 +575,6 @@ async def handoff(
                     caller,
                     decide=decide,
                 )
-                if args.successor and caller:
-                    print(SUCCESSOR.format(name=name), file=sys.stderr, flush=True)
             identity = request["id"]
             if args.cancel:
                 sent = db.execute(

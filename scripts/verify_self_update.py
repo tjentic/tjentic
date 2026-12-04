@@ -17,11 +17,12 @@ import os
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import time
 from collections.abc import Mapping
 from contextlib import closing
 from pathlib import Path
+
+from native_hosts.process import scratch
 
 PASSED_THROUGH = (
     "PATH",
@@ -79,6 +80,8 @@ def scratch_environment(root: Path, inherited: Mapping[str, str]) -> dict[str, s
         "CODEX_HOME": "codex",
         "UV_TOOL_DIR": "tools",
         "UV_TOOL_BIN_DIR": "bin",
+        # The runtime's socket, so it stays in the scratch folder too.
+        "XDG_RUNTIME_DIR": "run",
     }
     environment = {name: str(root / folder) for name, folder in folders.items()}
     for folder in environment.values():
@@ -203,8 +206,8 @@ def verify(root: Path, inherited: Mapping[str, str]) -> None:
 
 
 def main() -> None:
-    with tempfile.TemporaryDirectory(prefix="tj-self-update-") as directory:
-        verify(Path(directory), os.environ)
+    with scratch("tj-self-update-") as directory:
+        verify(directory, os.environ)
 
 
 if __name__ == "__main__":

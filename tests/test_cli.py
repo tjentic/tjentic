@@ -14,6 +14,7 @@ from fake_install import Rig, posix
 
 from tjentic import standards
 from tjentic.cli import main
+from tjentic.errors import TjenticError
 from tjentic.hosts.codex.plugins import launch_options
 from tjentic.watch.native import Watch
 from tjentic.workflows import runner
@@ -636,11 +637,34 @@ def test_only_tj_watch_asks_ensure_to_wait_out_a_long_lock(
     listener = MagicMock(return_value="")
     monkeypatch.setattr(Watch, "call", listener)
     assert main(["watch"]) == 0
-    assert listener.call_args_list[0] == call("ensure", "--for-watch")
+    assert listener.call_args_list[0] == call("ensure", "--for-watch", capture=True)
     listener.reset_mock()
     # No provider is installed, so the launch stops after its `ensure`.
     assert main(["claude"]) == 1
-    assert listener.call_args_list == [call("ensure")]
+    assert listener.call_args_list == [call("ensure", capture=True)]
+
+
+def test_watch_fails_when_the_runtime_cannot_be_reached(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    for variable in ("CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "TJ_HOST"):
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setenv("CODEX_THREAD_ID", str(uuid4()))
+    for variable in ("XDG_STATE_HOME", "LOCALAPPDATA", "CODEX_HOME"):
+        monkeypatch.setenv(variable, str(tmp_path / variable))
+    calls: list[str] = []
+
+    def call(watch: Watch, command: str, *arguments: object, **options: object) -> str:
+        calls.append(command)
+        raise TjenticError("the runtime folder is open to other users")
+
+    monkeypatch.setattr(Watch, "call", call)
+
+    assert main(["watch", "--once"]) == 1
+    assert "open to other users" in capsys.readouterr().err
+    assert calls == ["ensure"]
 
 
 REFUSAL = (
@@ -679,6 +703,16 @@ def test_a_command_that_launches_a_session_refuses_a_delegation_with_no_lane(
     with pytest.raises(SystemExit, match="2"):
         main(arguments)
     assert REFUSAL in capsys.readouterr().err
+    assert not (private_state / "xdg_state_home").exists()
+
+
+def test_a_handoff_cannot_name_a_successor(
+    private_state: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # 3 December 2026: a full context is compacted in its tab, never handed on.
+    with pytest.raises(SystemExit, match="2"):
+        main(["handoff", "#150", "--successor", *LANE])
+    assert "unrecognized arguments: --successor" in capsys.readouterr().err
     assert not (private_state / "xdg_state_home").exists()
 
 

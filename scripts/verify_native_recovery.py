@@ -20,7 +20,6 @@ import re
 import shutil
 import signal
 import subprocess
-import tempfile
 import threading
 import time
 from dataclasses import dataclass
@@ -29,7 +28,7 @@ from uuid import uuid4
 
 import pexpect
 from native_hosts.installation import refuse_tracking_tj
-from native_hosts.process import run
+from native_hosts.process import run, scratch
 from native_hosts.registry import Client, Fixture
 from native_project_switches import retire_selection
 from verify_native_startup import (
@@ -41,7 +40,7 @@ from verify_native_startup import (
 
 TOOL = "watch_pull_request"
 IDENTITY = {
-    Client.CLAUDE: "A handoff is for separate work: a different item or goal.",
+    Client.CLAUDE: "tj handoff opens work in a tab of its own:",
     Client.CODEX: "This TJ-enabled terminal supports task handoff",
 }
 TRUST = re.compile(r"[Dd]o you trust|[Tt]rust (the|this) (files|folder|directory)")
@@ -652,7 +651,7 @@ def main() -> None:
     root = Path(__file__).resolve().parents[1]
     refuse_tracking_tj(os.environ["PATH"])
     with (
-        tempfile.TemporaryDirectory(prefix="tj-recovery-") as directory,
+        scratch("tj-recovery-") as directory,
         Capture() as server,
     ):
         worker = threading.Thread(target=server.serve_forever, daemon=True)
@@ -661,13 +660,13 @@ def main() -> None:
             logs = os.environ.get("TJ_RECOVERY_LOGS")
             verify(
                 root,
-                Path(directory),
+                directory,
                 server,
                 os.environ["PATH"],
                 Path(logs) if logs else None,
             )
         finally:
-            stop_codex_daemon(Path(directory) / "user" / ".codex")
+            stop_codex_daemon(directory / "user" / ".codex")
             server.shutdown()
             worker.join()
 

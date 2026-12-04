@@ -14,7 +14,6 @@ from typing import NoReturn
 from tjentic import folders
 from tjentic.errors import TjenticError
 from tjentic.hosts.host import Host
-from tjentic.listener import request_handover
 from tjentic.locking import wait
 from tjentic.update.git import SourceError, head
 from tjentic.update.installation import (
@@ -105,7 +104,9 @@ def require_current(
     if os.name == "nt":
         raise refusals.error(
             f"this build ({old}) is behind {new}, and Windows can't replace tj while "
-            "it runs. Nothing started. Close every tj and tj-listener, then run: "
+            "any tj-listener runs, its background runtime included. Nothing started. "
+            "Close every tj session and wait for any tj review to finish, then stop "
+            "the rest with: taskkill /IM tj-listener.exe /F, and run: "
             f"{_UPGRADE}"
         )
     if not installation.has_receipt:
@@ -142,16 +143,8 @@ def require_current(
             f"tj: updated to {installed.short}. Starting {refusals.command}.",
             file=sys.stderr,
         )
-        try:
-            request_handover(state)
-        except OSError as error:
-            # The new build is installed, so a rerun would not ask again: go on.
-            print(
-                f"tj: warning: can't ask the PR listener to hand over: {error}. It "
-                "keeps the old build until its waits end. To restart it now, stop it "
-                "with pkill -f 'tj-liste[n]er.*serve'; the next tj starts a new one.",
-                file=sys.stderr,
-            )
+    # The new build's first `tj-listener ensure` finds the runtime's program
+    # replaced, so the old runtime retires and the new build starts its own.
     launcher = str(installed.launcher)
     sys.stderr.flush()
     try:

@@ -2,7 +2,7 @@ use display_full_error::DisplayFullErrorExt;
 use thiserror::Error;
 
 use super::{
-    Brief, Candidate, Change, Outcome, Report, Standards, Status,
+    Candidate, Change, Held, Outcome, Report, Standards, Status,
     ports::{Backlog, Checkout, Forge, ForgeError, Passes, Unfinished},
 };
 
@@ -13,9 +13,26 @@ pub enum ReviewError {
     #[error("could not start the review")]
     Start(#[source] ForgeError),
     /// The comment or the final status could not be posted. TJ tried once more to set
-    /// `error`, so the head doesn't keep `pending`.
+    /// `error`, so the head doesn't keep `pending`. An unposted comment's text is
+    /// [`ForgeError::report`], so its findings aren't lost.
     #[error("could not report the review")]
-    Finish(#[source] ForgeError),
+    Finish {
+        /// Why posting failed.
+        #[source]
+        source: ForgeError,
+        /// Why the review itself didn't finish, when it didn't, for the terminal.
+        unfinished: Option<String>,
+    },
+}
+
+impl ReviewError {
+    /// Why the review itself didn't finish, when it got that far and didn't.
+    pub fn unfinished(&self) -> Option<&str> {
+        match self {
+            Self::Start(_) => None,
+            Self::Finish { unfinished, .. } => unfinished.as_deref(),
+        }
+    }
 }
 
 /// How a reported review ended.
@@ -27,6 +44,8 @@ pub struct Concluded {
     pub verdict: String,
     /// Where the comment is on GitHub.
     pub comment: String,
+    /// Why the review didn't finish, with every error behind it, for the terminal only.
+    pub cause: Option<String>,
 }
 
 /// Review `candidate`: set `pending`, run the built-in pass and the second pass in the
@@ -47,7 +66,7 @@ pub fn review(
     let reviewer = passes.reviewer();
     if let Err(error) = forge.start(candidate, reviewer) {
         // `pending` may have reached GitHub before the reply was lost.
-        let _ = forge.abandon(candidate, &error.to_string_full());
+        let _ = forge.abandon(candidate, &error.to_string());
         return Err(ReviewError::Start(error));
     }
     let passed = run(passes, checkout, backlog, candidate, change, standards);
@@ -56,16 +75,24 @@ pub fn review(
         Err(error) => Outcome::Incomplete(error),
     };
     let report = Report::new(candidate, reviewer, standards, outcome);
+    let cause = passed
+        .as_ref()
+        .err()
+        .map(DisplayFullErrorExt::to_string_full);
     match forge.finish(&report) {
         Ok(comment) => Ok(Concluded {
             status: report.status(),
             verdict: report.to_string(),
             comment,
+            cause,
         }),
         Err(error) => {
             // The second attempt fails too if GitHub is down; the first error explains why.
-            let _ = forge.abandon(candidate, &error.to_string_full());
-            Err(ReviewError::Finish(error))
+            let _ = forge.abandon(candidate, &error.to_string());
+            Err(ReviewError::Finish {
+                source: error,
+                unfinished: cause,
+            })
         }
     }
 }
@@ -82,11 +109,10 @@ fn run(
 ) -> Result<(String, super::Findings), Unfinished> {
     let native = passes.native(candidate).map_err(Unfinished::Pass)?;
     checkout.require_unchanged().map_err(Unfinished::Checkout)?;
-    let brief = Brief::new(candidate, change, &native, standards).to_string();
     let mut findings = passes
-        .judge(&brief)
+        .judge(candidate, change, &native, standards)
         .map_err(Unfinished::Pass)?
-        .read_in_full(change.held())
+        .read_in_full(change.held().iter().map(Held::path))
         .also_unread(change.unrendered());
     checkout.require_unchanged().map_err(Unfinished::Checkout)?;
     // A review that didn't read the whole change ends in error, so it files nothing.
@@ -175,8 +201,14 @@ mod tests {
             }
         }
 
-        fn judge(&self, brief: &str) -> Result<Findings, PassError> {
-            assert!(brief.contains("<native-review>"));
+        fn judge(
+            &self,
+            _: &Candidate,
+            _: &Change,
+            native: &str,
+            _: &Standards,
+        ) -> Result<Findings, PassError> {
+            assert_eq!(native, "[P1] wrong");
             Ok(Findings::new(self.findings.clone(), Vec::new(), Vec::new()))
         }
     }
@@ -316,10 +348,23 @@ mod tests {
         };
         let passes = Told::new(false, Vec::new());
         let error = reviewed(&forge, &passes, 2).unwrap_err();
-        assert!(matches!(error, ReviewError::Finish(_)));
+        assert!(matches!(error, ReviewError::Finish { .. }));
+        assert_eq!(error.unfinished(), None);
         let calls = forge.calls.borrow();
         assert_eq!(calls[0], "pending");
         assert!(calls[1].starts_with("error: GitHub could not post the comment"));
+    }
+
+    #[test]
+    fn why_a_review_did_not_finish_outlives_a_failed_report() {
+        let forge = Recorded {
+            refuse_finish: true,
+            ..Recorded::default()
+        };
+        let passes = Told::new(false, Vec::new());
+        let error = reviewed(&forge, &passes, 0).unwrap_err();
+        let unfinished = error.unfinished().unwrap();
+        assert!(unfinished.contains("changed the checkout"), "{unfinished}");
     }
 
     #[test]

@@ -32,8 +32,9 @@ const PAGE: usize = 100;
 pub struct Issues {
     repository: Repository,
     destination: Destination,
-    /// Set to stop a request under way.
-    stop: Arc<AtomicBool>,
+    /// Set to stop a request under way, by a command that handles Ctrl-C itself. Without it,
+    /// the terminal's Ctrl-C stops a request with TJ.
+    stop: Option<Arc<AtomicBool>>,
 }
 
 impl Issues {
@@ -44,7 +45,7 @@ impl Issues {
         Self {
             repository,
             destination: Destination::new(tracker, ""),
-            stop: Arc::new(AtomicBool::new(false)),
+            stop: None,
         }
     }
 
@@ -53,15 +54,19 @@ impl Issues {
         &self.repository
     }
 
-    /// The same issues, with each request stopping once `stop` is set.
+    /// The same issues, with each request apart from the terminal and stopping once `stop`
+    /// is set.
     #[must_use]
     pub fn stopped_by(self, stop: Arc<AtomicBool>) -> Self {
-        Self { stop, ..self }
+        Self {
+            stop: Some(stop),
+            ..self
+        }
     }
 
     /// Run the GitHub API request `args` and parse its successful reply.
     fn read<T: DeserializeOwned>(&self, args: &[&str]) -> Result<T, RequestError> {
-        api::read(args, &self.stop)
+        api::read(args, self.stop.as_deref().into())
     }
 
     /// Whether the repository has Issues turned on.
@@ -128,7 +133,7 @@ impl Tracker for Issues {
             tracker: TRACKER,
             parent: parent.clone(),
         };
-        let Some(issue) = Issue::from_reference(parent, &self.stop).filter(|issue| {
+        let Some(issue) = Issue::from_reference(parent, self.stop.as_ref()).filter(|issue| {
             issue
                 .repository
                 .owner()
@@ -161,11 +166,12 @@ impl Tracker for Issues {
             title: draft.title().as_str(),
             body: draft.description(),
         };
-        // Never stopped, so a stop during it keeps the issue it creates.
+        // Never stopped by the flag, so a stop during it keeps the issue it creates.
+        let never = AtomicBool::new(false);
         let response = api::api(
             &["--method", "POST", &self.path(), "--input", "-"],
             Some(&serde_json::to_string(&body).expect("an issue body serializes")),
-            &AtomicBool::new(false),
+            self.stop.as_ref().map(|_| &never).into(),
         )
         .map_err(Failure::into_send)?;
         if response.status != StatusCode::CREATED {
@@ -281,7 +287,7 @@ impl Tracker for Issues {
             source,
         };
         let issue = |reference: &Reference| {
-            Issue::from_reference(reference, &self.stop)
+            Issue::from_reference(reference, self.stop.as_ref())
                 .ok_or_else(|| failed(Foreign(reference.clone()).into()))
         };
         let (child, parent) = (issue(item)?, issue(parent)?);
@@ -304,13 +310,13 @@ impl Tracker for Issues {
 struct Issue {
     repository: Repository,
     number: u64,
-    /// Set to stop a request under way.
-    stop: Arc<AtomicBool>,
+    /// As [`Issues`]' flag.
+    stop: Option<Arc<AtomicBool>>,
 }
 
 impl Issue {
     /// The GitHub issue `item` names, if it names one.
-    fn from_reference(item: &Reference, stop: &Arc<AtomicBool>) -> Option<Self> {
+    fn from_reference(item: &Reference, stop: Option<&Arc<AtomicBool>>) -> Option<Self> {
         if item.provider().as_str() != Provider::GITHUB {
             return None;
         }
@@ -320,7 +326,7 @@ impl Issue {
         Some(Self {
             repository,
             number,
-            stop: Arc::clone(stop),
+            stop: stop.cloned(),
         })
     }
 
@@ -330,12 +336,12 @@ impl Issue {
 
     /// Run the GitHub API request `args` and parse its successful reply.
     fn read<T: DeserializeOwned>(&self, args: &[&str]) -> Result<T, RequestError> {
-        api::read(args, &self.stop)
+        api::read(args, self.stop.as_deref().into())
     }
 
     /// Run the GitHub API request `args` with `input` and read its reply.
     fn api(&self, args: &[&str], input: Option<&str>) -> Result<Response, Failure> {
-        api::api(args, input, &self.stop)
+        api::api(args, input, self.stop.as_deref().into())
     }
 
     /// The issue as GitHub returns it.
@@ -664,9 +670,7 @@ mod tests {
 
     #[test]
     fn only_github_issue_references_are_addressable() {
-        let of = |text: &str| {
-            Issue::from_reference(&Reference::parse(text, None).unwrap(), &Arc::default())
-        };
+        let of = |text: &str| Issue::from_reference(&Reference::parse(text, None).unwrap(), None);
         assert_eq!(
             of("github:github.com/paper/widget:7").map(|issue| issue.path()),
             Some("repos/paper/widget/issues/7".to_owned())

@@ -77,7 +77,7 @@ An item is a GitHub or Azure Boards URL, any other absolute URL, or `provider:sc
 
 ## How a TJ terminal's ending is recorded
 
-When a `tj claude`, `tj codex` or `tj recover --resume` terminal ends, TJ records how, and `tj sessions show` reports it as the session's `end_reason`:
+When a `tj claude`, `tj codex` or `tj recover --resume` terminal ends, TJ records how, and `tj sessions show` reports it as the session's `end_reason`. One case gets no session record yet: a new `tj codex` conversation whose tab closed, hung up or was terminated before TJ bound it, because TJ finds a new Codex conversation only after Codex exits ([#286](https://github.com/tjentic/tjentic/issues/286)). Its launch keeps the ending, but no session shows it.
 
 | Ending | When |
 | --- | --- |
@@ -97,7 +97,7 @@ A hang-up counts as a closed tab only on Linux, and only when all of these hold:
 
 TJ asks logind through `busctl` and systemd through `systemctl`, allowing each one second. When either command is missing, fails or takes longer, TJ can't confirm, and the ending is `hangup`. Quitting the terminal program, logging out and shutting down therefore record `hangup` or `terminated`, never `tab-closed`. While TJ waits, the session is still open, so resuming it straight after closing its tab is refused as already open; try again a few seconds later. On macOS every hang-up is `hangup`. On Windows TJ watches no terminal and gets no hang-up: closing a console records `terminated` when the launcher receives the console's break signal first, otherwise `quit` or `crashed` by the client's exit status, and nothing at all when Windows ends the launcher before it can record.
 
-A tab is closed when you quit the client or closed its tab, and **stopped while open** when it ended any other way: a hang-up TJ couldn't confirm, a terminate signal, a crash, or a launcher that disappeared without recording anything, as at a power cut. A stopped tab still held your work when it stopped. A launch whose ending is `closed`, which TJ builds before schema version 8 recorded for every ending, has an unknown tab.
+A tab is closed when you quit the client or closed its tab, and **stopped while open** when it ended any other way: a hang-up TJ couldn't confirm, a terminate signal, a crash, or a launcher that disappeared without recording anything, as at a power cut. A stopped tab still held your work when it stopped. A launch whose ending is `closed`, which TJ builds before schema version 8 recorded for every ending, has an unknown tab, unless it belongs to the upgrade's cutover (below): a cutover launch stopped while open however it ended, `closed` included.
 
 ## When the session database changes
 

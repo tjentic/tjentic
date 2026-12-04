@@ -280,11 +280,12 @@ class Lease:
         if signals.first not in {None, _HANGUP}:
             return Ending.TERMINATED
         if signals.hung_up or hung_up:
+            # A terminate signal already decides it, so it skips the settle wait.
             closed = (
                 hung_up
+                and not signals.terminated
                 and self.tty is not None
                 and self.tty.outlives(settle)
-                and not signals.terminated
                 and not _stopping()
             )
             return Ending.TAB_CLOSED if closed else Ending.HANGUP

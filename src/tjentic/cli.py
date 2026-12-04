@@ -18,7 +18,6 @@ from tjentic.git_environment import forget_git_location
 from tjentic.hosts.host import Host
 from tjentic.hosts.terminal import NATIVE
 from tjentic.listener import listener_path
-from tjentic.references import is_reference
 from tjentic.sessions.lease import profiles
 from tjentic.title import Title
 from tjentic.update import Installation, require_current
@@ -222,8 +221,8 @@ def main(
     )
     transfer.add_argument(
         "--title",
-        help="a short name for the tab of a task without a tracker item. "
-        "A tracked item is named from its tracker",
+        help="what the work is, in at most 6 words and 32 characters, to name its "
+        "tab and session. TJ puts a tracked item's reference before it",
     )
     transfer.add_argument(
         "--lane",
@@ -314,8 +313,6 @@ def main(
         if args.title is not None:
             if args.item is None:
                 transfer.error("--title goes with a task")
-            if is_reference(args.item):
-                transfer.error("a tracked item's tab is named from its tracker")
             try:
                 Title(args.title)
             except TjenticError as error:

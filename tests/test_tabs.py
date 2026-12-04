@@ -1,4 +1,3 @@
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -6,12 +5,8 @@ import pytest
 from tjentic.cli import main
 from tjentic.hosts.codex.options import interactive_options
 from tjentic.hosts.host import Host
-from tjentic.references import Reference, Repository
 from tjentic.tabs import title_for_item, truncate
 from tjentic.watch.native import Watch
-
-ISSUE = Reference(Repository("tjentic", "tjentic"), 150)
-TITLE = "Finished agents close themselves and tj recover reopens"
 
 
 @pytest.fixture
@@ -34,52 +29,20 @@ def root(tmp_path: Path) -> Path:
         "#150",
     ],
 )
-def test_every_spelling_of_an_item_gets_the_same_tab_title(
-    root: Path, monkeypatch: pytest.MonkeyPatch, name: str
-) -> None:
-    asked: list[Reference] = []
-
-    def read(reference: Reference) -> str:
-        asked.append(reference)
-        return TITLE
-
-    monkeypatch.setattr("tjentic.tabs.issue_title", read)
-
-    assert title_for_item(root, name, None) == f"tjentic#150 {TITLE}"
-    assert asked == [ISSUE]
-
-
 @pytest.mark.parametrize(
-    "failure", [None, OSError("no gh"), subprocess.TimeoutExpired("gh", 10)]
+    "stored", ["Closeout and tj recover", "tjentic#150 Closeout and tj recover"]
 )
-def test_an_unreadable_title_leaves_the_short_reference_alone(
-    root: Path, monkeypatch: pytest.MonkeyPatch, failure: Exception | None
+def test_every_spelling_of_an_item_gets_the_same_tab_title(
+    root: Path, name: str, stored: str
 ) -> None:
-    def run(*_: object, **__: object) -> subprocess.CompletedProcess[str]:
-        if failure is not None:
-            raise failure
-        return subprocess.CompletedProcess([], 1, "", "")
+    assert title_for_item(root, name, stored) == "tjentic#150 Closeout and tj recover"
 
-    monkeypatch.setattr("tjentic.tracker.subprocess.run", run)
 
+def test_an_item_stored_without_a_title_shows_its_reference_alone(root: Path) -> None:
     assert (
         title_for_item(root, "https://github.com/tjentic/tjentic/issues/150", None)
         == "tjentic#150"
     )
-
-
-def test_a_long_item_title_is_cut_at_a_word_boundary(
-    root: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    long = "Finished agents close themselves and tj recover reopens the tab " * 3
-    monkeypatch.setattr("tjentic.tabs.issue_title", lambda _: long)
-
-    title = title_for_item(root, "#150", None)
-
-    assert len(title) <= 70
-    assert title.endswith("…")
-    assert title.startswith("tjentic#150 Finished agents close themselves")
-    assert not title.removesuffix("…").endswith(("th", "t"))
 
 
 def test_truncation_keeps_short_text_and_a_single_long_word() -> None:

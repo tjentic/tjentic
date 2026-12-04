@@ -266,7 +266,7 @@ PR #143 also shipped code no caller needs, against personal's proportionate-impl
 
 ### Session names
 
-[#310](https://github.com/tjentic/tjentic/issues/310): a handoff passes one title to Kitty's tab, Claude's `--name` and Codex's `thread/name/set`, and records it so a resume through TJ passes it again. An existing Codex thread is renamed once its tab opens; codex-cli 0.172 allowed that while another app server held the thread. Kitty reads the title `current` as the sender's tab title, so TJ refuses it. Seen on Claude Code 2.1.336: `ListAgents` showed the title exactly, with its `#`, `=`, apostrophe and `…`. Seen on codex-cli 0.172: a thread name of 200 characters read back unchanged.
+[#310](https://github.com/tjentic/tjentic/issues/310): a tab's title is a tracked item's reference and the few words the handoff gives, never the tracker's long title (Tommy, 4 December 2026). A handoff passes one title to Kitty's tab, Claude's `--name` and Codex's `thread/name/set`, and records it so a resume through TJ passes it again. An existing Codex thread is renamed once its tab opens; codex-cli 0.172 allowed that while another app server held the thread. Kitty reads the title `current` as the sender's tab title, so TJ refuses it. Seen on Claude Code 2.1.336: `ListAgents` showed the title exactly, with its `#`, `=`, apostrophe and `…`. Seen on codex-cli 0.172: a thread name of 200 characters read back unchanged.
 
 | Gap left | Closes in |
 | --- | --- |

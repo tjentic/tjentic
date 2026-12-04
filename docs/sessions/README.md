@@ -18,7 +18,7 @@ To resume a **known session ID**, run `tj claude --resume SESSION_UUID` or `tj c
 
 ## Session names
 
-A handoff opens a Kitty tab with a title, and TJ gives the session in it that exact name. Claude Code shows it in its prompt box and session picker, and other sessions list and message it by that name. Codex stores it as the thread's name. TJ records the name, so resuming the session through TJ gives it again, replacing a name you set in the client since.
+A handoff opens a Kitty tab with a [title](../workflows/README.md#hand-off-a-task), and TJ gives the session in it that exact name. Claude Code shows it in its prompt box and session picker, and other sessions list and message it by that name. Codex stores it as the thread's name. TJ records the name, so resuming the session through TJ gives it again, replacing a name you set in the client since.
 
 TJ titles no tab for `tj claude` or `tj codex`, so a session started that way keeps the name its client gives it.
 

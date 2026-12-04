@@ -15,8 +15,10 @@ from tjentic.watch.native import Watch
 HANDOFF_HINT = (
     "tj handoff opens work in a tab of its own: tj handoff 'TASK' --title 'TAB NAME' "
     "--lane LANE --reason 'WHY', or for a tracked item no session owns tj handoff "
-    "ITEM --next ACTION --lane LANE --reason 'WHY'. LANE is the agent:lanes skill's "
-    "choice, L1 to L6: run it first. TJ sets the model and effort."
+    "ITEM --next ACTION --title 'TAB NAME' --lane LANE --reason 'WHY'. TAB NAME says "
+    "what the work is in a few words, at most 6; TJ puts a tracked item's reference "
+    "before it. LANE is the agent:lanes skill's choice, L1 to L6: run it first. TJ "
+    "sets the model and effort."
 )
 
 # The `=` form keeps this variadic flag from swallowing the next argument.

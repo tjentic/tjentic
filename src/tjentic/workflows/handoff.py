@@ -19,7 +19,7 @@ from tjentic.sessions import claude
 from tjentic.sessions.codex import connect
 from tjentic.tabs import title_for_item
 from tjentic.terminal import Kitty
-from tjentic.title import Title
+from tjentic.title import NEEDS_TITLE, Title
 from tjentic.watch.native import Watch
 from tjentic.workflows.assignment import launch_assignment
 from tjentic.workflows.checks import verify_tree, worktree
@@ -546,8 +546,7 @@ async def handoff(
                 title = None
                 is_new = existing is None
                 if existing is None:
-                    if not is_reference(name):
-                        title = Title(args.title or "")
+                    title = Title(args.title or "")
                     # Cancelling this offer leaves the item nobody's work.
                     if caller and host is Host.CODEX:
                         existing = await bind(
@@ -583,6 +582,12 @@ async def handoff(
                         )
                 elif host != existing["host"]:
                     raise TjenticError("This item belongs to a different provider.")
+                elif (
+                    is_reference(name)
+                    and args.title is None
+                    and item_title(db, existing["id"]) is None
+                ):
+                    raise TjenticError(NEEDS_TITLE)
                 if not is_new and args.title is not None:
                     given = Title(args.title)
                     stored_title = item_title(db, existing["id"])

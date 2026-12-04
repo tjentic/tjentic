@@ -652,7 +652,7 @@ def test_a_handoff_names_the_recipient_session_exactly_as_its_tab(
     profile = tmp_path / "claude"
     args = _arguments(
         "Review the parser",
-        "-Review the parser's errors, = signs and every caller that reads them",
+        "-Parser's errors, = and callers",
     )
     if requested:
         args.to = RECEIVER
@@ -738,3 +738,31 @@ def test_an_unconfirmed_tab_still_names_the_existing_codex_session(
         _run(args, tmp_path / "state", config, terminal)
 
     client.name.assert_awaited_once_with(RECEIVER, "Parser review")
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.parametrize("bound", [False, True])
+def test_a_tracked_item_is_named_by_its_reference_and_the_callers_words(
+    tmp_path: Path, codex_handoff: tuple[Path, Path, MagicMock], bound: bool
+) -> None:
+    repo, config, terminal = codex_handoff
+    state = tmp_path / "state"
+    item_name = "tjentic/tjentic#150"
+    (repo / ".tjentic").mkdir()
+    (repo / ".tjentic" / "tracker.toml").write_text(
+        '[trackers.main]\nprovider = "github"\nrepository = "tjentic/tjentic"\n',
+        encoding="utf-8",
+    )
+    if bound:
+        with database(state) as db:
+            bind_worktree(db, item_name, repo, thread="", host=Host.CODEX)
+
+    with pytest.raises(TjenticError, match="--title"):
+        _run(_arguments(item_name, None), state, config, terminal)
+    terminal.open_tab.assert_not_called()
+    assert (
+        _run(_arguments(item_name, "Closeout and tj recover"), state, config, terminal)
+        == 0
+    )
+
+    assert terminal.open_tab.call_args.args[1] == "tjentic#150 Closeout and tj recover"

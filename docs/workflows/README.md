@@ -62,8 +62,14 @@ after resolving the reason.
 From a managed Claude or Codex session in a Kitty tab in your Git worktree, run the following command.
 
 ```sh
-tj handoff "Review the parser change" --lane L4 --reason "Ordinary review of an agreed change"
+tj handoff "Review the parser change" --title "Parser change review" --lane L4 --reason "Ordinary review of an agreed change"
 ```
+
+`--title` says what the work is in plain words, at most 6 words and 32
+characters. It names the recipient's tab and [its session](../sessions/README.md#session-names).
+For a tracked item, TJ puts the item's reference before it, as in
+`tjentic#150 Closeout and tj recover`; the tracker's own title is too long for a
+tab. TJ keeps the title with the item, so a later handoff may leave it out.
 
 Choose the lane with the `agent:lanes` skill. TJ refuses a handoff without
 `--lane` and `--reason`, and it sets the model and effort from the lane.
@@ -104,7 +110,7 @@ and transfers ownership when the native session records it.
 Your original tab carries on with its own item while the recipient starts.
 
 For a tracked item that no session owns, use
-`tj handoff ITEM --next "Review the parser change" --lane L4 --reason "WHY"`.
+`tj handoff ITEM --next "Review the parser change" --title "Parser change review" --lane L4 --reason "WHY"`.
 An item a session owns can't be offered: its work stays in that session's tab.
 `--to THREAD` resumes an existing recipient in a new tab on the lane's model
 and effort, so it takes a lane too. TJ refuses `--to` the thread that already

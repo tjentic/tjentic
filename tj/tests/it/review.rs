@@ -1314,6 +1314,48 @@ fn moving_a_binary_file_over_the_rendering_limit_passes() {
     );
 }
 
+/// The reviewer may name a held file as the brief spells it, with `＠`: that is still the
+/// held file, which the diff holds in full.
+#[test]
+fn a_held_file_named_as_the_brief_spells_it_is_read() {
+    let mut forge = Forge::new();
+    let author = forge.author();
+    let bytes: Vec<u8> = (0..300 * 1024u32)
+        .map(|n| u8::try_from(n % 251).unwrap())
+        .collect();
+    git(&author, &["checkout", "--quiet", "main"]);
+    fs::write(author.join("big.bin"), &bytes).unwrap();
+    forge.base = commit(&author, &[], "A large binary file");
+    git(&author, &["push", "--quiet", &forge.bare(), "main"]);
+    git(&author, &["checkout", "--quiet", "feature"]);
+    git(&author, &["merge", "--quiet", "--no-edit", "main"]);
+    git(&author, &["mv", "big.bin", "mo@ved.bin"]);
+    forge.publish(&[]);
+    forge.answer(
+        "findings.json",
+        r#"{"findings":[],"dismissed":[],"gaps":[],"unread":["mo＠ved.bin"]}"#,
+    );
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(forge.states(), ["pending", "success"]);
+}
+
+#[test]
+fn the_diff_names_a_path_of_other_than_ascii_as_it_is() {
+    let mut forge = Forge::new();
+    fs::write(forge.author().join("café.txt"), "Bonjour.\n").unwrap();
+    forge.publish(&[]);
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let calls = forge.calls();
+    let diff = calls[0]["diff"].as_str().unwrap();
+    assert!(diff.contains("b/café.txt"), "{diff}");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_binary_file_whose_name_is_not_utf_8_is_rendered_for_review() {
@@ -1373,6 +1415,8 @@ fn the_developer_s_model_and_effort_variables_do_not_reach_a_pass() {
         .command(&["7", "--host", "claude"])
         .env("CLAUDE_CODE_EFFORT_LEVEL", "low")
         .env("ANTHROPIC_MODEL", "haiku")
+        .env("ANTHROPIC_DEFAULT_MODEL", "haiku")
+        .env("ANTHROPIC_DEFAULT_FABLE_MODEL", "haiku")
         .output()
         .unwrap();
 

@@ -2,7 +2,10 @@
 
 use std::fmt;
 
-use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
+use icu_properties::{
+    CodePointMapData, CodePointSetData,
+    props::{DefaultIgnorableCodePoint, GeneralCategory, GeneralCategoryGroup},
+};
 
 use super::{DIFF, WHOLE_DIFF};
 use crate::domain::review::{Candidate, Change, Standards, ports::RENDERING_LIMIT};
@@ -98,27 +101,11 @@ impl fmt::Display for Spelling<'_> {
             .chars()
             .enumerate()
             .map(|(index, c)| {
-                // Default_Ignorable_Code_Point (Unicode 17's DerivedCoreProperties.txt) outside
-                // the "other" group.
-                let ignorable = matches!(
-                    c,
-                    '\u{34f}'
-                        | '\u{115f}'..='\u{1160}'
-                        | '\u{17b4}'..='\u{17b5}'
-                        | '\u{180b}'..='\u{180d}'
-                        | '\u{180f}'
-                        | '\u{3164}'
-                        | '\u{fe00}'..='\u{fe0f}'
-                        | '\u{ffa0}'
-                        | '\u{e0100}'..='\u{e01ef}'
-                );
-                let hidden = ignorable
-                    || match c.general_category_group() {
-                        GeneralCategoryGroup::Other => true,
-                        GeneralCategoryGroup::Separator => c != ' ',
-                        GeneralCategoryGroup::Mark => index == 0,
-                        _ => false,
-                    };
+                let category = CodePointMapData::<GeneralCategory>::new().get(c);
+                let hidden = CodePointSetData::new::<DefaultIgnorableCodePoint>().contains(c)
+                    || GeneralCategoryGroup::Other.contains(category)
+                    || (GeneralCategoryGroup::Separator.contains(category) && c != ' ')
+                    || (GeneralCategoryGroup::Mark.contains(category) && index == 0);
                 match c {
                     _ if !hidden => c.to_string(),
                     _ if c.is_control() => c.escape_debug().to_string(),
@@ -167,9 +154,10 @@ impl fmt::Display for Brief<'_> {
             f,
             "TJ is reviewing the whole change {} in this checkout, which is detached at the \
              head and holds only the pull request's commits. You have no shell: the change's \
-             diff is in {DIFF}. {WHOLE_DIFF} The diff names paths as Git stores them, so a \
-             path there can hold characters the list below escapes. It touches these \
-             paths:\n{}\n\n\
+             diff is in {DIFF}. {WHOLE_DIFF} The diff names a path with other than ASCII as \
+             it is, but quotes one with a quote, a backslash or a control character, so a \
+             path there can be spelled otherwise than in the list below; name a path as the \
+             list spells it. It touches these paths:\n{}\n\n\
              TJ has already run the client's built-in reviewer on that range and resolved the \
              conventions the repository selects. Don't run either again. The built-in \
              reviewer's output follows, and its findings count from 0 in the order given.\n\n\

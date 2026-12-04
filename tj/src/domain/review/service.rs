@@ -75,10 +75,14 @@ pub fn review(
         Err(error) => Outcome::Incomplete(error),
     };
     let report = Report::new(candidate, reviewer, standards, outcome);
-    let cause = passed
-        .as_ref()
-        .err()
-        .map(DisplayFullErrorExt::to_string_full);
+    let cause = match &passed {
+        Err(error) => Some(error.to_string_full()),
+        Ok((_, findings)) if !findings.unread().is_empty() => Some(format!(
+            "the reviewer didn't read all of the change: {}",
+            findings.unread().join(", ")
+        )),
+        Ok(_) => None,
+    };
     match forge.finish(&report) {
         Ok(comment) => Ok(Concluded {
             status: report.status(),
@@ -170,6 +174,7 @@ mod tests {
     struct Told {
         interrupted: bool,
         findings: Vec<Finding>,
+        unread: Vec<String>,
         reviewer: Reviewer,
     }
 
@@ -178,6 +183,7 @@ mod tests {
             Self {
                 interrupted,
                 findings,
+                unread: Vec::new(),
                 reviewer: Reviewer::new(
                     Client::Claude,
                     Lane::L4,
@@ -209,7 +215,8 @@ mod tests {
             _: &Standards,
         ) -> Result<Findings, PassError> {
             assert_eq!(native, "[P1] wrong");
-            Ok(Findings::new(self.findings.clone(), Vec::new(), Vec::new()))
+            Ok(Findings::new(self.findings.clone(), Vec::new(), Vec::new())
+                .also_unread(&self.unread))
         }
     }
 
@@ -365,6 +372,14 @@ mod tests {
         let error = reviewed(&forge, &passes, 0).unwrap_err();
         let unfinished = error.unfinished().unwrap();
         assert!(unfinished.contains("changed the checkout"), "{unfinished}");
+
+        let mut passes = Told::new(false, Vec::new());
+        passes.unread = vec!["a.rs".to_owned()];
+        let error = reviewed(&forge, &passes, 2).unwrap_err();
+        assert_eq!(
+            error.unfinished(),
+            Some("the reviewer didn't read all of the change: a.rs")
+        );
     }
 
     #[test]

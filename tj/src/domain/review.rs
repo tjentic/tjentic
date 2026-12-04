@@ -359,13 +359,16 @@ impl Findings {
     }
 
     /// These findings, with each unread entry that `real` knows as another spelling of a path
-    /// given as that path.
+    /// given as that path, once.
     pub(crate) fn unread_as(mut self, real: impl Fn(&str) -> Option<String>) -> Self {
-        for entry in &mut self.unread {
-            if let Some(path) = real(entry) {
-                *entry = path;
+        let mut unread: Vec<String> = Vec::with_capacity(self.unread.len());
+        for entry in self.unread {
+            let path = real(&entry).unwrap_or(entry);
+            if !unread.contains(&path) {
+                unread.push(path);
             }
         }
+        self.unread = unread;
         self
     }
 
@@ -1348,5 +1351,13 @@ mod tests {
         assert!(!Change::new(Vec::new()).is_documentation());
         assert!(Change::new(vec!["docs/.md".to_owned(), "A.MD".to_owned()]).is_documentation());
         assert!(!Change::new(vec!["md".to_owned()]).is_documentation());
+    }
+
+    #[test]
+    fn an_unread_entry_spelled_otherwise_is_its_path_once() {
+        let findings = Findings::new(Vec::new(), Vec::new(), Vec::new())
+            .also_unread(&["a＠b".to_owned(), "a@b".to_owned(), "c".to_owned()])
+            .unread_as(|entry| (entry == "a＠b").then(|| "a@b".to_owned()));
+        assert_eq!(findings.unread(), ["a@b", "c"]);
     }
 }

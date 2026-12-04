@@ -50,6 +50,7 @@ def test_title_keeps_a_short_phrase(title: str) -> None:
         "tjentic#150 Finished agents close themselves and tj recover reopens",
         "tjentic#150",
         "#150",
+        "1234",
     ],
 )
 def test_title_refuses_what_a_tab_cannot_show_or_say(title: str) -> None:

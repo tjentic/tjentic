@@ -38,7 +38,7 @@ class Title:
             raise TjenticError(f"Kitty reserves the tab title {text!r}.")
         if contains_url(text):
             raise TjenticError("A tab title is a short name, not a URL.")
-        if is_reference(text):
+        if is_reference(text) or text.isdecimal():
             raise TjenticError(
                 "A tab title says what the work is, not only its number."
             )

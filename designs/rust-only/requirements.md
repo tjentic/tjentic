@@ -2,10 +2,10 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed, 4 Dec 2026 |
-| Level | Full, proposed: see [blast radius](#blast-radius-and-proposed-level) |
+| Status | Accepted by Tommy, 4 Dec 2026 |
+| Level | Full, confirmed by Tommy on 4 Dec 2026: see [blast radius](#blast-radius-and-proposed-level) |
 | Item | [#330](https://github.com/tjentic/tjentic/issues/330), with [#331](https://github.com/tjentic/tjentic/issues/331) as an acceptance case |
-| Design | Written once these are accepted |
+| Design | [design.md](design.md), being written |
 
 ### In 30 seconds
 
@@ -86,9 +86,10 @@ What an audit of `main` at `f2ac792` found on 4 Dec 2026:
 - [Vision](../../VISION.md): TJ controls the clients itself, nothing is kept current by hand, and the core is the code Tommy learns Rust from
 - Unmerged [PR #195](https://github.com/tjentic/tjentic/pull/195), "new code goes in Rust", which this replaces
 
-## Open questions
+## Decisions
 
-| Question | Owner | Recommendation |
-| --- | --- | --- |
-| The open pull requests built on Python, [#279](https://github.com/tjentic/tjentic/pull/279), [#285](https://github.com/tjentic/tjentic/pull/285) and [#287](https://github.com/tjentic/tjentic/pull/287), and their design [#151](https://github.com/tjentic/tjentic/pull/151) | Tommy | Close the three. Their Rust parts return as Rust-only work after the switch. Keep #151 for its decisions. |
-| Does other code wait for the switch? | Tommy | Yes: nothing merges to `main` except the switch and fixes that keep sessions starting. Designs can continue. |
+Tommy, 4 Dec 2026:
+
+- `tj workflow`'s Python command goes at the switch. Its loop is designed fresh, for both clients, as [#334](https://github.com/tjentic/tjentic/issues/334).
+- [#279](https://github.com/tjentic/tjentic/pull/279), [#285](https://github.com/tjentic/tjentic/pull/285) and [#287](https://github.com/tjentic/tjentic/pull/287) are closed. Their Rust parts come back as Rust-only work after the switch. [#151](https://github.com/tjentic/tjentic/pull/151) stays open for its decisions.
+- `main` is frozen until the switch. Only the switch and fixes that keep sessions starting merge, each fix with Tommy's approval. Designs continue.

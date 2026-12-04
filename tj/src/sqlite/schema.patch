@@ -63,16 +63,18 @@
          recorded_at -> Text,
      }
  }
-@@ -223,7 +223,7 @@
+@@ -223,8 +223,8 @@
          reference -> BigInt,
          role -> Text,
          linked_at -> Text,
 -        item_was_open -> Nullable<Integer>,
+-        item_open -> Nullable<Integer>,
 +        item_was_open -> Nullable<Bool>,
++        item_open -> Nullable<Bool>,
      }
  }
  
-@@ -231,7 +231,7 @@
+@@ -232,7 +232,7 @@
      session_pulls (session, repository, number) {
          session -> BigInt,
          repository -> Text,
@@ -81,7 +83,7 @@
          link -> Text,
          oid -> Nullable<Text>,
          linked_at -> Text,
-@@ -255,7 +255,7 @@
+@@ -256,7 +256,7 @@
          worktree -> Nullable<Text>,
          terminal_kind -> Nullable<Text>,
          terminal_id -> Nullable<Text>,
@@ -90,7 +92,7 @@
          wrapper_started_at -> Nullable<Text>,
          title -> Nullable<Text>,
          parent -> Nullable<Text>,
-@@ -265,7 +265,7 @@
+@@ -266,7 +266,7 @@
          ended_at -> Nullable<Text>,
          end_reason -> Nullable<Text>,
          wrapper_boot_id -> Nullable<Text>,
@@ -99,7 +101,7 @@
          work -> Text,
          outcome -> Nullable<Text>,
          outcome_item -> Nullable<BigInt>,
-@@ -344,7 +344,7 @@
+@@ -345,7 +345,7 @@
  
  diesel::view! {
      pr_deliverable {
@@ -108,7 +110,7 @@
          item_key -> Nullable<Text>,
          item -> Nullable<Text>,
          pr -> Nullable<Text>,
-@@ -364,7 +364,7 @@
+@@ -365,7 +365,7 @@
          issue -> Nullable<Text>,
          pr -> Nullable<Text>,
          revision -> Nullable<Text>,
@@ -117,7 +119,7 @@
          host -> Nullable<Text>,
          profile -> Nullable<Text>,
          thread -> Nullable<Text>,
-@@ -377,10 +377,10 @@
+@@ -378,10 +378,10 @@
          issue -> Nullable<Text>,
          pr -> Nullable<Text>,
          revision -> Nullable<Text>,

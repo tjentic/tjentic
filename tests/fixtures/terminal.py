@@ -11,27 +11,34 @@ session and the kernel sends it the hangup. `shell COMMAND...` takes the termina
 runs `COMMAND` as a shell would, but passes no hangup on, so `COMMAND` sees only its
 terminal hang up.
 
-`launch LISTENER SETTLE LINGER OWNER CLIENT` holds a lease as `tj claude` does, through
-the stand-in `LISTENER`, running `CLIENT`, Python source, as its host. With a `LINGER`
-above 0 seconds it then writes `exited` and stays in the lease that long, as `tj codex`
-does while it binds a new thread. With an `OWNER` of `unavailable`, TJ can't look up the
-process that owns the terminal, as off Linux.
+`launch LISTENER SETTLE LINGER CONDITION CLIENT` holds a lease as `tj claude` does,
+through the stand-in `LISTENER`, running `CLIENT`, Python source, as its host. With a
+`LINGER` above 0 seconds it then writes `exited` and stays in the lease that long, as
+`tj codex` does while it binds a new thread. `CONDITION` is one of:
+
+- `usual`, nothing unusual;
+- `no-owner`, TJ can't look up the process that owns the terminal, as off Linux;
+- `no-poll`, polling the terminal never reports a hangup, as on macOS;
+- `early-terminate`, a terminate signal arrives as the lease starts, before the host.
 """
 
 import contextlib
 import fcntl
 import os
+import select
 import signal
 import subprocess
 import sys
 import termios
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from unittest import mock
 
+import psutil
+
 from tjentic.hosts.host import Host
-from tjentic.sessions.lease import lease
+from tjentic.sessions.lease import Lease, lease
 from tjentic.watch.native import Watch
 
 # A pseudo-terminal, a controlling terminal and a hangup are POSIX only. The tests that
@@ -58,23 +65,43 @@ def take_terminal() -> None:
     fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
 
+def terminate(*_: object, **__: object) -> object:
+    os.kill(os.getpid(), signal.SIGTERM)
+    return mock.DEFAULT
+
+
+@contextlib.contextmanager
+def under(condition: str) -> Iterator[None]:
+    with contextlib.ExitStack() as stack:
+        if condition == "no-owner":
+            stack.enter_context(
+                mock.patch.object(
+                    psutil.Process, "ppid", side_effect=psutil.AccessDenied
+                )
+            )
+        elif condition == "no-poll":
+            stack.enter_context(mock.patch.object(select, "POLLHUP", 0))
+        elif condition == "early-terminate":
+            stack.enter_context(
+                mock.patch(
+                    "tjentic.sessions.lease.Lease", side_effect=terminate, wraps=Lease
+                )
+            )
+        yield
+
+
 def launch(
     here: Path,
     environment: Mapping[str, str],
     listener: str,
     settle: str,
     linger: str,
-    owner: str,
+    condition: str,
     client: str,
 ) -> int:
     watch = Watch(Host.CLAUDE, here, here, Path(listener), here)
-    lookup = (
-        mock.patch("tjentic.sessions.lease._owner", return_value=None)
-        if owner == "unavailable"
-        else contextlib.nullcontext()
-    )
     with (
-        lookup,
+        under(condition),
         lease(watch, None, environment, directory=here, settle=float(settle)) as held,
     ):
         with held.terminal([sys.executable, "-c", client], environment) as process:
@@ -90,8 +117,10 @@ def main() -> int:
     if role == "terminal":
         return terminal(arguments[0], arguments[1], arguments[2:])
     if role == "launch":
-        listener, settle, linger, owner, client = arguments
-        return launch(Path.cwd(), os.environ, listener, settle, linger, owner, client)
+        listener, settle, linger, condition, client = arguments
+        return launch(
+            Path.cwd(), os.environ, listener, settle, linger, condition, client
+        )
     take_terminal()
     if role == "leader":
         os.execv(arguments[0], arguments)

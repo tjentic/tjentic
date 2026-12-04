@@ -224,6 +224,7 @@ diesel::table! {
         role -> Text,
         linked_at -> Text,
         item_was_open -> Nullable<Bool>,
+        item_open -> Nullable<Bool>,
     }
 }
 

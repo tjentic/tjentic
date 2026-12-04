@@ -116,6 +116,8 @@ CREATE TABLE session_links(
     role TEXT NOT NULL, linked_at TEXT NOT NULL,
     -- Whether the item was open at TJ's first look after the link, until then NULL.
     item_was_open INTEGER CHECK(item_was_open IN (0,1)),
+    -- Whether the item was open at TJ's latest look that asked about it, until then NULL.
+    item_open INTEGER CHECK(item_open IN (0,1)),
     PRIMARY KEY(session, reference)
 );
 CREATE INDEX session_links_reference ON session_links(reference);

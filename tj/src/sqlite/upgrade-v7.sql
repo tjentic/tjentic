@@ -22,6 +22,7 @@ ALTER TABLE sessions ADD COLUMN summary TEXT CHECK(summary IS NULL OR outcome IS
 ALTER TABLE sessions ADD COLUMN finished_at TEXT CHECK((finished_at IS NULL) = (outcome IS NULL));
 
 ALTER TABLE session_links ADD COLUMN item_was_open INTEGER CHECK(item_was_open IN (0,1));
+ALTER TABLE session_links ADD COLUMN item_open INTEGER CHECK(item_open IN (0,1));
 
 ALTER TABLE launches ADD COLUMN wrapper_boot_id TEXT;
 ALTER TABLE launches ADD COLUMN wrapper_start_ticks INTEGER

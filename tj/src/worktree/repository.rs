@@ -337,6 +337,18 @@ mod tests {
         assert!(output.status.success(), "{args:?}: {output:?}");
     }
 
+    /// `path`, resolved, without the `\\?\` prefix Windows adds, which Git can't use.
+    fn plain(path: &Path) -> PathBuf {
+        let resolved = path.canonicalize().unwrap();
+        match resolved
+            .to_str()
+            .and_then(|text| text.strip_prefix(r"\\?\"))
+        {
+            Some(text) => PathBuf::from(text),
+            None => resolved,
+        }
+    }
+
     /// The branch the worktree at `folder` holds.
     fn branch_of(repository: &Repository, folder: &Path) -> Option<String> {
         match repository.inspect(folder).unwrap() {
@@ -369,7 +381,7 @@ mod tests {
             &primary,
             &["commit", "-q", "--allow-empty", "-m", "Initial"],
         );
-        primary.canonicalize().unwrap()
+        plain(&primary)
     }
 
     #[test]
@@ -453,7 +465,7 @@ mod tests {
             let other = primary.join(".worktrees/other");
             let error = repository.recreate(&other, "topic").unwrap_err();
             assert!(
-                matches!(&error, RecreateError::CheckedOut { at, .. } if at == &held),
+                matches!(&error, RecreateError::CheckedOut { at, .. } if resolved(at) == resolved(&held)),
                 "locked: {lock}: {error}"
             );
             assert!(!other.exists(), "locked: {lock}");
@@ -541,7 +553,7 @@ mod tests {
                 clone.to_str().unwrap(),
             ],
         );
-        let clone = clone.canonicalize().unwrap();
+        let clone = plain(&clone);
         let repository = Repository::discover(&clone).unwrap();
         let folder = clone.join(".worktrees/fix-7");
         assert_eq!(
@@ -584,7 +596,7 @@ mod tests {
                 clone.to_str().unwrap(),
             ],
         );
-        let clone = clone.canonicalize().unwrap();
+        let clone = plain(&clone);
         let repository = Repository::discover(&clone).unwrap();
         let folder = clone.join(".worktrees/fix-42");
         assert_eq!(

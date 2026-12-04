@@ -181,7 +181,11 @@ Not used, because each is one signal that is wrong on its own:
 - **New work is measured against what the finish recorded,** with one subtraction everywhere: what is left, minus the session's `finish_items`, what its declaration listed or `--abandon` left. A look uses it to decide whether a Declared or Abandoned session has new work, and `tj finish` and releasing a hold use it for their checks, so work given up with `--abandon` neither reopens the session at the next look nor blocks releasing its hold. Each item is recorded so new work can be told from it:
   - a change, by its path and content hash, so a recorded file whose content has changed since is new work;
   - a commit, by its ID;
-  - an open pull request, by its number.
+  - an open pull request, by its number;
+  - an unknown fact, by its kind and path, such as a moved worktree by the path TJ recorded;
+  - a running subagent, by its ID.
+
+  Every blocking kind is recorded, so subtracting `finish_items` covers everything `--abandon` gave up, and a hold over abandoned work can always be released.
 - **A finished session that runs again is read again.** While a launch of a finished session runs, after `tj recover <session id>` for example, every look reads the checkouts it is in. A new own commit, a new pull request of its own, or changes in a worktree only it is in, beyond what its finish recorded, make its work unfinished again, whatever its outcome, so `tj recover` reopens it after a shutdown.
 - **TJ reads each checkout's branch, head, new `HEAD` log entries, local commits and changes at every look**, and records what it finds, for every checkout of the repository that:
   - a session neither finished nor unknown is in or was in;

@@ -36,18 +36,6 @@ For migration work, start with the [current checkpoint](plans/migration/PLAN.md#
 
 Keep shared fixes and project configuration in Git. When a change requires machine setup, ship the steps through the repo’s installer (`install.sh` on Unix and `install.ps1` on Windows). Verify from a fresh clone with a clean user profile.
 
-Run the checks from the TJentic checkout.
-
-```sh
-uv sync --locked
-uv run --locked ruff format --check
-uv run --locked ruff check
-uv run --locked mypy
-uv run --locked pytest
-uv build
-uv run --locked tj plugins update --help
-```
-
 Verify the installed entry point when a change affects a provider or a user’s terminal.
 
 Don't test a development build of TJentic against your real data. A build with a new schema replaces TJ's database the first time it runs, after copying the old one to a `.vN.bak` file beside it, and the installed `tj` may then refuse to open it. Before a manual run, point `XDG_STATE_HOME`, `LOCALAPPDATA`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME` at empty scratch folders. Back up the live database before switching to a new build. The tests already isolate themselves; manual runs don't.

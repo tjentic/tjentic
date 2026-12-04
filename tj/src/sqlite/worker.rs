@@ -23,6 +23,14 @@ pub struct Worker {
     thread: Option<JoinHandle<()>>,
 }
 
+/// The store's thread couldn't be started.
+#[derive(Debug, Error)]
+pub enum SpawnError {
+    /// The system refused the thread.
+    #[error("cannot start the store's thread")]
+    Thread(#[source] io::Error),
+}
+
 /// The store's thread has ended, so the job never ran or its reply was lost.
 #[derive(Debug, Error)]
 #[error("the store's thread has stopped")]
@@ -30,7 +38,7 @@ pub struct Stopped;
 
 impl Worker {
     /// Move `store` onto a thread of its own.
-    pub fn spawn(mut store: Store) -> io::Result<Self> {
+    pub fn spawn(mut store: Store) -> Result<Self, SpawnError> {
         let (jobs, queue) = mpsc::channel::<Job>();
         let thread = thread::Builder::new()
             .name("store".to_owned())
@@ -38,7 +46,8 @@ impl Worker {
                 for job in queue {
                     job(&mut store);
                 }
-            })?;
+            })
+            .map_err(SpawnError::Thread)?;
         Ok(Self {
             jobs: Some(jobs),
             thread: Some(thread),

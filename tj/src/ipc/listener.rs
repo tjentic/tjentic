@@ -70,6 +70,23 @@ pub enum ListenError {
     Record(#[source] io::Error),
 }
 
+/// No session could be accepted, as when the process is out of file handles.
+#[derive(Debug, Error)]
+pub enum AcceptError {
+    /// The socket's accept failed.
+    #[error("cannot accept a session")]
+    Accept(#[source] io::Error),
+}
+
+/// A frame to a session couldn't be written, so the session has gone. Welcoming, retiring and
+/// delivering share it: each writes one frame.
+#[derive(Debug, Error)]
+pub enum ReplyError {
+    /// The write failed.
+    #[error("cannot write to the session")]
+    Write(#[source] io::Error),
+}
+
 /// The runtime, still holding its lock, couldn't listen again.
 #[derive(Debug, Error)]
 pub enum RebindError {
@@ -192,8 +209,9 @@ impl Listener {
     }
 
     /// The next session to connect. Cancel-safe.
-    pub async fn accept(&self) -> io::Result<Peer> {
-        let (reader, writer) = tokio::io::split(self.socket.accept().await?);
+    pub async fn accept(&self) -> Result<Peer, AcceptError> {
+        let stream = self.socket.accept().await.map_err(AcceptError::Accept)?;
+        let (reader, writer) = tokio::io::split(stream);
         Ok(Peer {
             frames: Frames::new(reader),
             writer: Sink::new(writer),
@@ -292,27 +310,30 @@ impl Peer {
     }
 
     /// Answer the greeting with this runtime's protocol, build and process ID.
-    pub async fn welcome(&mut self, process: u32) -> io::Result<()> {
+    pub async fn welcome(&mut self, process: u32) -> Result<(), ReplyError> {
         let hello = Down::Hello {
             protocol: PROTOCOL,
             build: BUILD.to_owned(),
             process,
         };
-        self.writer.send(&hello).await
+        self.writer.send(&hello).await.map_err(ReplyError::Write)
     }
 
     /// Tell the session this runtime is exiting for a newer build.
-    pub async fn retire(&mut self) -> io::Result<()> {
-        self.writer.send(&Down::Retiring).await
+    pub async fn retire(&mut self) -> Result<(), ReplyError> {
+        self.writer
+            .send(&Down::Retiring)
+            .await
+            .map_err(ReplyError::Write)
     }
 
     /// Give the session a message.
-    pub async fn deliver(&mut self, message: &Message) -> io::Result<()> {
+    pub async fn deliver(&mut self, message: &Message) -> Result<(), ReplyError> {
         let frame = Down::Deliver {
             id: message.id().to_string(),
             body: message.body().as_str().to_owned(),
         };
-        self.writer.send(&frame).await
+        self.writer.send(&frame).await.map_err(ReplyError::Write)
     }
 
     /// The next message the session says it has. Cancel-safe.

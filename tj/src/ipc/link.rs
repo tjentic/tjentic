@@ -254,6 +254,14 @@ impl Connector {
     }
 }
 
+/// The runtime couldn't be told the session has a message, so it has gone.
+#[derive(Debug, Error)]
+pub enum AcknowledgeError {
+    /// The write failed.
+    #[error("cannot write to the runtime")]
+    Write(#[source] io::Error),
+}
+
 /// A session's connection to the runtime.
 pub struct Link {
     frames: Frames<ReadHalf<Stream>>,
@@ -311,7 +319,10 @@ impl Link {
     }
 
     /// Tell the runtime this session has the message, so it isn't delivered again.
-    pub async fn acknowledge(&mut self, id: TypedUuid<Message>) -> io::Result<()> {
-        self.writer.send(&Up::Received { id: id.to_string() }).await
+    pub async fn acknowledge(&mut self, id: TypedUuid<Message>) -> Result<(), AcknowledgeError> {
+        self.writer
+            .send(&Up::Received { id: id.to_string() })
+            .await
+            .map_err(AcknowledgeError::Write)
     }
 }

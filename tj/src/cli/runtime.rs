@@ -20,7 +20,7 @@ use tj_listener::{
         PROTOCOL,
         endpoint::Endpoint,
         link::{Connector, Link},
-        listener::{GreetingError, ListenError, Listener, Lost, Peer, ReceiptError},
+        listener::{AcceptError, GreetingError, ListenError, Listener, Lost, Peer, ReceiptError},
     },
     sqlite::{Store, worker::Worker},
 };
@@ -155,7 +155,7 @@ impl Service {
                         };
                         sessions.spawn_local(attendant.attend(peer));
                     }
-                    Err(error) => eprintln!("accepting a session: {error}"),
+                    Err(error) => eprintln!("{:#}", anyhow::Error::from(error)),
                 },
                 _ = retired.changed() => break,
                 // A runtime that no longer polls leaves, so the next session starts one that does.
@@ -278,7 +278,7 @@ impl Service {
 /// `select!` never drops an accept half done.
 fn accept(
     listener: &Rc<Listener>,
-    arrivals: tokio::sync::mpsc::UnboundedSender<std::io::Result<Peer>>,
+    arrivals: tokio::sync::mpsc::UnboundedSender<Result<Peer, AcceptError>>,
 ) -> tokio::task::JoinHandle<()> {
     let listener = Rc::clone(listener);
     tokio::task::spawn_local(async move {

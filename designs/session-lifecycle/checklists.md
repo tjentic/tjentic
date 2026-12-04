@@ -78,7 +78,7 @@
   - `checkout_changes` (checkout, path, content hash, the snapshot that first saw it, and the session running there alone since the one before, if any), for checkouts outside `.worktrees/`.
   - `session_pulls` (session, repository ID, number, how it was linked, the commit for a corroborated link, when).
   - `work_events` (session, kind, the launch it belongs to, when, when the session process and the runtime each took it, and when it expired).
-  - `session_links` records `seen_open`, set once any look after the link sees the item open and never cleared, and whether it was open at the latest look that asked.
+  - `session_links` records `seen_open`, never cleared: set when TJ reads the item open as the link is made, or, if that read fails or finds it closed, when any later look sees it open; and whether it was open at the latest look that asked.
 - **2k** adds `launches.client_confirmed_at`, when the launch was confirmed.
 - **2j** adds `removals`, each with the evidence it was removed on, `removal_entries` (discarded entries and saved refs), and `branch_facts` (repository, branch, the merged pull request's number and merged head, an open pull request's number, when the merge was first seen, when last looked at), which a look writes and `tj status`'s verdicts without a fetch and the quiet hour read.
 - **2l** adds `item_transitions` (pull request, item, target state, `pending`, `applied` or `failed`, tries, next try, first seen, when applied, last error), so a transition is applied once, retried while pending and given up after 7 days.

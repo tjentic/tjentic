@@ -102,8 +102,7 @@ Each part passes its [acceptance cases](cases.md):
 
 The design's [open questions](design.md#8-open-questions) hold the recommendations.
 
-- [ ] **Keeping session records across updates** (owner: Tommy, before 2i). Whether TJ's session and launch records are declared stable from #330's baseline, 2i included, so every part keeps them. Recommended.
-- [ ] **`watch_pull_request` after 2i** (owner: Tommy, when step 3 rebuilds TJ's tools). Whether the tool stays.
+- [ ] **Keeping session records across updates** (owner: Tommy, before 2i). Whether TJ's session, launch and link records, and every table a session lifecycle part adds, from the part that adds it, are declared stable, so no part resets them: the [open question](design.md#8-open-questions) names each table. Recommended.
 - [ ] **tmux and Windows Terminal tabs** (owner: Tommy). When to support them.
 - [ ] **Logout and shutdown** (owner: Tommy, before 2i's launch endings merge). Whether quitting Kitty, a logout or a shutdown would be recorded as a close.
 - [ ] **Claude's screen and its turns** (owner: step 7's builder). Whether turn boundaries are reliable enough to end a Claude screen session.

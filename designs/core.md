@@ -1657,7 +1657,7 @@ The withheld commands are the same in both clients:
 - `gh issue create`, `gh issue new`, `gh pr create` and `gh pr new`, in any spelling, such as `gh -R OWNER/REPO pr create`;
 - `az boards work-item create` and `az repos pr create`;
 - `tj handoff`, `tj item create`, `tj review`, `tj workflow run`, `tj workflow start` and `tj workflow resume`;
-- `tj recover` ([L13 in #151](https://github.com/tjentic/tjentic/pull/151)), `tj claude` and `tj codex`;
+- `tj recover` ([L13 in #151](https://github.com/tjentic/tjentic/blob/docs/150-session-lifecycle/designs/session-lifecycle.md#4-decisions)), `tj claude` and `tj codex`;
 - `tj-listener codex`, `tj-listener claude`, `tj-listener register`, `tj-listener items` and `tj-listener review`;
 - `claude` and `codex`.
 
@@ -1768,7 +1768,7 @@ The Rust `tj` replaces the Python package; publishers drop their SessionStart ho
 | Every tab gets every gate | Tabs opened by `tj codex`, `tj claude`, a handoff recipient and `tj recover` pass the gate cases of steps 3 and 7. A handoff that names an item's tracker reference is matched to its owner, and the filing tab's `tj workflow run` or `tj workflow start --thread` for its own separate item is refused. | Native |
 | Identity isn't read from the environment | From an agent's shell with its session variable removed, a handoff whose `--from` names another session, or one that moves an owned item, is refused, also when `tj` starts through `systemd-run --user`, `setsid -f` or `tmux new -d` | Integration, real processes |
 | The handoff tool | A subagent's tool list has no handoff tool | Native |
-| Tab messages after recovery | A tab that `tj recover` reopens ([L13 in #151](https://github.com/tjentic/tjentic/pull/151)) gets its pending tab messages at its next turn | Native |
+| Tab messages after recovery | A tab that `tj recover` reopens ([L13 in #151](https://github.com/tjentic/tjentic/blob/docs/150-session-lifecycle/designs/session-lifecycle.md#4-decisions)) gets its pending tab messages at its next turn | Native |
 | Any repository, no text | Step 3's case, in every tab | Native |
 | Release | Once TJ can tell a person from an agent ([review before ready](#7-open-questions), O7), only a person releases an item, and only one whose session can't be resumed. Its owner becomes none, the store's `pr_owner_changed` trigger ✔ parks its waits until a tab binds it, and the released session, if resumed, binds nothing new. | Set by that design |
 | Clearing a reference | On the same condition, only a person clears the reference an untracked item took: its wait on that issue ends, and the session keeps its item | Set by that design |

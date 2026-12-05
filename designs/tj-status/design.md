@@ -2,20 +2,21 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed, 4 Dec 2026 |
+| Status | Proposed, 5 Dec 2026 |
 | Requirements | [Requirements](requirements.md) |
 | Item | [#318](https://github.com/tjentic/tjentic/issues/318) |
-| Follows | The [session lifecycle design](https://github.com/tjentic/tjentic/blob/c8ff16ff9c09d8975aaa4b724309fb3f81fd36f4/designs/session-lifecycle/design.md), accepted 3 Dec 2026. It already puts a `tj status` in core step 2i, covering finished sessions, kept worktrees and open items, with its rule that unknown is never finished. Its step 2i is in review in [#278](https://github.com/tjentic/tjentic/pull/278) and [#285](https://github.com/tjentic/tjentic/pull/285). This design adds the live sessions to that command, and takes "finished", endings and a session's own pull requests from it. It also follows the [Rust-only design](https://github.com/tjentic/tjentic/blob/7655285/designs/rust-only/design.md), accepted 4 Dec 2026, which lists `tj status` among the items whose build follows its stages: it is built in the Rust `tj`, with no Python. |
-| Shares | The model with `tj dashboard` ([#319](https://github.com/tjentic/tjentic/issues/319), [its design](https://github.com/tjentic/tjentic/pull/322)), whose tab wrote a first draft of the model on 4 Dec 2026. Section 5 says what this design changes in it, and that tab has agreed. This tab builds the model, `tj status` and the stream; the #319 tab builds the screen on them (a decision for Tommy to check, listed on the pull request). |
-| Code read | `main` at `f2ac792`; `rust-only` at `7655285`; #285 at `a45357e`; the lifecycle design at `c8ff16f`; the dashboard tab's draft; and, read only, the live store, Kitty's tabs, Claude 2.1.336's session files and the open pull requests' descriptions, 4 Dec 2026. The live store held no `session_links` and no `pr_waits` rows. |
+| Follows | The [Rust-only design](../rust-only/design.md), accepted 4 Dec 2026: `tj status` is one of the items whose build follows its stages, in the Rust `tj`. [Core](../core.md) for the runtime and its socket. |
+| Agrees with | The [session lifecycle design](https://github.com/tjentic/tjentic/blob/214c005ba845cb8641ac5a96c8399594a5f9fd92/designs/session-lifecycle/design.md), proposed again on 4 Dec 2026 for Tommy's acceptance. It builds after the Rust-only switch, leaves `tj status`'s command and output to #318, and says `tj status` never fetches and never writes. This design follows its tab endings, its rule for which pull requests are a session's, and its rules for watching GitHub, so that its parts later add records to this command rather than a second one. |
+| Shares | The model with `tj dashboard` ([#319](https://github.com/tjentic/tjentic/issues/319), [its design](https://github.com/tjentic/tjentic/pull/322)). #318 builds the model, `tj status` and the stream; #319 builds the screen on them. |
+| Code read | `rust-only` at `7655285`; the lifecycle design at `214c005`; Claude 2.1.336's session files and the live process table, read only; GitHub's GraphQL timings for tjentic/tjentic, 5 Dec 2026 |
 
 ### In 30 seconds
 
-- `tj status` stays one command, and it only reads. A new **Sessions** section comes first: every session TJ launched, in every project, with its state, what it needs from Tommy, its own pull requests and when it last moved. The lifecycle's sections follow. `--json` prints the same data.
-- One function, `domain::status::service::gather`, builds the model. `tj status` and `tj dashboard` both call it.
-- Each session's state comes from its own client. Claude reports waiting in a status file TJ reads. Codex reports nothing until [core step 3](../core.md#63-step-3-codex-driver-and-relay), so it shows "unknown", and the plan records the gap.
-- A pull request is shown for the session TJ recorded it for, or before step 2i for its item, by branch name. Decisions and design changes come from a block TJ's own tool writes, which Tommy ticks off. GitHub is read at most once a minute, whoever asks.
-- Later, TJ's runtime streams each change to subscribers over its socket.
+- `tj status` lists every session TJ launched, in every project: its state, what it needs from Tommy and since when, its pull requests and when it last moved. `--json` prints the same. One function, `gather`, builds the model, and `tj dashboard` calls it too.
+- `tj status` only reads: TJ's store, the clients' own status, and what TJ's runtime last fetched from GitHub. It never fetches or writes, so it answers in under 2 seconds whatever GitHub does.
+- Claude reports a waiting prompt in a status file TJ reads. Codex reports nothing until [core step 3](../core.md#63-step-3-codex-driver-and-relay), so it shows "unknown", and the plan records the gap.
+- Agents ask Tommy for decisions through a TJ tool. TJ records each ask and posts it as a comment he ticks off on GitHub, so a need clears when he answers.
+- Later, the runtime streams each change to subscribers over its socket.
 
 ---
 
@@ -23,19 +24,19 @@
 
 | Field | Source | Notes |
 | --- | --- | --- |
-| Which sessions | TJ's store, all projects: for each session, its last started launch, which is its tab by the lifecycle's rule; and each launch whose session hasn't bound yet. A launch another launch took over (`Detached`) isn't listed. | Only what TJ recorded is listed, so a plain `claude` tab isn't. On 4 Dec 2026, 6 of the 15 tabs running TJ's launcher were launched before version 7 replaced the store on 3 Dec, so they aren't listed; they go when closed, and the plan records the gap. |
-| Its tab | The Kitty window id in the launcher's own environment (`KITTY_WINDOW_ID`, read from `/proc/<pid>/environ`), once the launcher is matched by PID and start time. No `kitten` call is needed. | Kitty is the only terminal TJ trusts ([lifecycle change log, 4 Dec 2026](https://github.com/tjentic/tjentic/blob/c8ff16ff9c09d8975aaa4b724309fb3f81fd36f4/designs/session-lifecycle/design.md#11-status-and-change-log)). `kitten @ ls` took 2.5 to 25 seconds on 4 Dec 2026, so it is used only for titles (next row). With no window id, as on Windows, the session shows without a tab. |
-| Title | The launch's title in the store; else the Kitty tab's title from a shared titles cache, which `kitten @ ls` refreshes at most every 30 seconds under a lock; else the session's id | On 4 Dec 2026 no stored launch had a title, so today the tab's title shows |
+| Which sessions | TJ's store, all projects: for each session, its last started launch, which is its tab by the lifecycle's rule; and each launch whose session hasn't bound yet. A launch another launch took over (`Detached`) isn't listed. | Only what TJ launched is listed, so a plain `claude` tab isn't. The Rust store starts empty at the switch, so sessions started before it aren't listed until `tj recover` reopens them. |
+| Its tab | The launch's recorded terminal: its kind, Kitty's socket and the window id, keyed by socket and window together, since window ids repeat across Kitty instances | The launch records these. `launches.terminal_kind` and `terminal_id` already exist; the socket is new. If [Rust-only stage 5a](../rust-only/design.md#6-delivery) doesn't record it, step 1 adds it (section 5). |
+| Title | The launch's title, which [#310](https://github.com/tjentic/tjentic/issues/310) makes the session's one name; else the session's id | No `kitten @ ls` call: it took 2.5 to 25 seconds on 4 Dec 2026 |
 | Project | The item's repository, when there is an item; else the GitHub repository the folder's remote names; else the folder, as `~/…` | |
-| Item | The session's linked items in the store (`session_links`), as full URLs; else `<repo>#<n>` in the tab's title, matched to the project's repository and marked as taken from the title | On 4 Dec 2026 no session had a stored link |
-| State, needs Tommy, since | Section 2 | |
+| Item | The session's linked items in the store (`session_links`), as full URLs | |
+| State, needs, since | Section 2 | |
 | Last moved | The later of the client's last status change and the transcript's last change | Pull requests' events aren't counted: a bot or CI run would hide a stalled session from [#309](https://github.com/tjentic/tjentic/issues/309) |
-| Its pull requests | From step 2i: the session's own pull requests that #285 records (`session_pulls`), whose repository IDs the cache's GraphQL resolves to names (`nodes(ids:)`). Before 2i: the pull request `watch_pull_request` recorded for the session's thread (`pr_waits`, one per item), and the item's pull requests found by branch name: a pull request of the item's repository whose head branch's last segment starts with the item's number followed by `-`, as `design/318-tj-status` does for #318. Those are the item's, not one session's, and are marked "by branch name". | Not cross-references, and not the folder's branch. On 4 Dec 2026 #318 and #319 each cross-referenced both #322 and #328, and all 9 stored launches shared one worktree. `pr_waits` held no rows, so without the branch-name rule no session would show a pull request before 2i. The rule relies on how branches are named, so the plan records it as a gap that 2i ends. |
-| Draft, ready, merged, CI | One GraphQL request per repository for all listed sessions' and items' pull requests: state, draft, head, the head's check runs and statuses, each read by name, and the developer's latest review | `review` is never counted as CI |
-| Review | Section 3 | |
-| Decisions, design changes | Section 3 | |
-| Azure Boards and plain-URL items | Shown with their URL and "not read", with no pull requests. Step 2l reads Azure state. | |
-| Source health | Each source's last successful read and its last error | R9 |
+| Its pull requests | Until the lifecycle records a session's own pull requests: the pull request `watch_pull_request` recorded for the session (`pr_waits`), and the item's pull requests found by branch name. A pull request matches by branch name when its head repository is the item's repository, by GitHub's repository ID, not a fork's, and its head branch's last segment is the item's number followed by `-`, as `design/318-tj-status` is for #318. Those are the item's, not one session's, and are marked "by branch name". Once the lifecycle records them, its links replace both. | Not cross-references: on 4 Dec 2026 #318 and #319 each cross-referenced both #322 and #328. Not the folder's branch: nine sessions shared one worktree that day. The branch-name rule relies on how branches are named, so the plan records it as a gap that the lifecycle's links end. |
+| Draft, open, closed, merged, CI | What TJ's runtime last fetched (section 4.3): state, draft, head, and the head's check runs and statuses by name | `review` is never counted as CI |
+| Review | Section 3.1 | |
+| Asks | Section 3.2 | |
+| Azure Boards and plain-URL items | Shown with their URL and "not read", with no pull requests, until the lifecycle's step 2l reads Azure | |
+| Source health | Each source's last success and its last error, the runtime's GitHub fetch included | R9 |
 
 ---
 
@@ -43,48 +44,54 @@
 
 ### 2.1 States
 
-The state is the first that holds:
+Two things are read separately: whether the launch's launcher is still running, and what the client reports. The state is the first row that holds:
 
 | State | When |
 | --- | --- |
-| Ended | The launch's ending is one #285's `Ending::tab()` counts as a closed tab: `quit`, `tab-closed` or `finished`. Shown only with `--all`. |
-| Stopped | The launch's ending is the lifecycle's `lost`, derived from its recorded process identity and never stored, as on `main` a launch with no ending whose launcher isn't running; or `Ending::tab()` counts its ending as stopped while open (`hangup`, `terminated`, `crashed`, and any ending of a cutover launch); or the ending is one TJ doesn't know, shown as "ending unknown". The model's `ending` field carries the lifecycle's own word, such as `lost`; "stopped" is the state that groups them. The default list hides a stopped session 7 days after it last moved and says how many it hid; `--all` shows them, and `tj recover` still reaches them. |
+| Ended | The launch has an ending the lifecycle counts as a closed tab (its [tab endings](https://github.com/tjentic/tjentic/blob/214c005ba845cb8641ac5a96c8399594a5f9fd92/designs/session-lifecycle/tabs-and-work.md#11-the-tab)) |
+| Stopped | The launch has an ending the lifecycle counts as stopped while open; or it has no ending and its launcher isn't running, which the lifecycle calls `lost`; or its ending is one TJ doesn't know, shown as "ending unknown". The model's `ending` field carries the lifecycle's own word. |
 | Waiting | The client reports a permission prompt or a question |
 | Running | The client reports it is busy, or running a command |
-| Finished | The lifecycle records the session's work finished, from its facts, such as its pull request merging, and the client isn't known to be busy or waiting. A Codex session can be finished, with its activity shown as unknown beside it. Before step 2i, no session is finished. |
-| Unknown | The client reports nothing TJ can read, and the work isn't recorded finished. Unknown work is never finished, as the lifecycle says. |
+| Finished | The lifecycle records the session's work finished, and the client isn't known to be busy or waiting. A Codex session can be finished, with its activity shown as unknown beside it. Until the lifecycle records work, no session is finished. |
+| Unknown | The client reports nothing TJ can read, or TJ can't read the process table |
 | Idle | The client reports its turn is over |
 
-- **Liveness.** Before 2i, TJ checks the launcher with `session::Wrapper::is_running`, by PID and start time. From 2i, it uses the lifecycle's own check, by boot ID and start ticks, which a clock change can't move.
-- **A process table TJ can't read** gives Unknown, never Stopped, as the `Processes` port says.
-- **A gap before 2i.** A launcher may record `closed` for a client that was killed, the same as a quit, as the Python launcher does on `main`. Until 2i's endings tell the two apart, `closed` counts as Ended and that session isn't shown as stopped. The plan records the gap.
+- **Liveness** is the launcher's PID and start time through `session::Wrapper::is_running`, or the lifecycle's own check once it is built.
+- **An unknown process table** gives Unknown, never Stopped, as the `Processes` port says.
+- **Ended and stopped sessions in the default list.** Ended sessions show only with `--all`. A stopped session shows until it is reopened, until its work is recorded finished, or for 7 days after it last moved; after that only `--all` shows it, and the list says how many it hid. `tj recover` still reaches them.
 
 ### 2.2 Waiting, per client
 
 | Client | How TJ knows | Gap |
 | --- | --- | --- |
-| Claude | Claude writes `sessions/<pid>.json` in its settings folder for each interactive process. TJ finds the file by the Claude process that is the launcher's child, not by session id, which can change inside a tab. The file's fields: `status` is `busy`, `shell`, `waiting` or `idle`; `statusUpdatedAt` gives "waiting since"; `waitingFor` gives the reason, `permission prompt` or `input needed`, and any other value reads as "waiting, reason unknown". TJ trusts a file only when its `procStart`, in clock ticks since boot, equals the start ticks of that PID in `/proc/<pid>/stat`, so a killed Claude's last `waiting` never shows. TJ reads these files and never writes or hooks them. | The file is Claude's own and undocumented, so a release can change it; an unreadable file gives Unknown. TJ reads the settings folder `CLAUDE_CONFIG_DIR` names, else `~/.claude`, and the store doesn't record which folder a launch used, so a session under another folder shows Unknown. On Windows the file's format is unread, so Claude there is Unknown. The plan records each gap. TJ's Claude driver, which sees each prompt itself ([core step 6](../core.md#66-step-6-claude-driver-headless)), closes them. |
-| Codex | Nothing: the Codex screen reports no activity TJ can read | Unknown, unless the lifecycle records its work finished, and the plan records the gap. In [core step 3](../core.md#63-step-3-codex-driver-and-relay), TJ's runtime connects to the app-server for each thread, and a connection that resumes a thread receives its pending `requestApproval` ([core design, decisions](../core.md#4-decisions)). That gives Waiting and its time. |
+| Claude | `history::claude::Profile::running` finds the running Claude process for the session in the launch's recorded Claude folder. Claude writes `sessions/<pid>.json` for it. `status` is `busy`, `shell`, `waiting` or `idle`; `statusUpdatedAt` gives "waiting since"; `waitingFor` gives the reason, `permission prompt` or `input needed`, and any other value reads as "waiting, reason unknown". `Profile::running` checks the process's start time, so a killed Claude's last `waiting` never shows. TJ reads the file and never writes or hooks it. | The file is Claude's own and undocumented, so a release can change it; an unreadable file gives Unknown. The plan records the gap, and TJ's Claude driver, which sees each prompt itself ([core step 6](../core.md#66-step-6-claude-driver-headless)), ends it. |
+| Codex | Nothing: the Codex screen reports no activity TJ can read | Unknown, and the plan records the gap. In [core step 3](../core.md#63-step-3-codex-driver-and-relay), TJ's runtime connects to the app-server for each thread. A connection that resumes a thread receives its pending `requestApproval` ([core 3.8](../core.md#38-permission-prompts-in-subagents)), which gives Waiting and its time. |
 
 ### 2.3 What needs Tommy
 
-Needs Tommy holds only what he must do himself, as R5 says:
+Only what he must do himself, as R5 says:
 
 1. **The client is waiting.** For example: "permission prompt, waiting 14h".
-2. **An open pull request has unresolved decisions.** For example: "decide 2 points on https://github.com/…/pull/328".
-3. **A ready pull request has design changes not yet accepted.** For example: "accept 3 design changes on https://github.com/…/pull/285".
+2. **A pull request has decisions he hasn't answered.** For example: "decide 2 points on https://github.com/tjentic/tjentic/pull/328".
+3. **A ready pull request has design changes he hasn't accepted.** For example: "accept 3 design changes on https://github.com/tjentic/tjentic/pull/285".
 
-A pull request's need is shown once: on the session it belongs to, or, for one found by branch name, on its item's most recently moved session. A blocked or failed review is the agent's to fix, so it shows on the pull request and isn't a need.
+A pull request's need shows once: on the session it belongs to, or, for one found by branch name, on its item's most recently moved session. A blocked or failed review is the agent's to fix, so it shows on the pull request and isn't a need.
 
-The order is: needs first, longest wait first; then by state, in the table's order; then the longest still first.
+### 2.4 Order
+
+The list's order is separate from the state table's precedence:
+
+1. Sessions that need Tommy come first, longest wait first.
+2. Then Running, Idle, Unknown, Stopped and Finished, each the longest still first.
+3. Ended sessions come last, under `--all`.
 
 ---
 
-## 3. Review and decisions
+## 3. Review and asks
 
 ### 3.1 The review result
 
-`tj review` writes its result into the `review` status description ([review gate 2.5](../review-gate/design.md#25-the-comment-and-the-status)). The model keeps each result with the counts it reports:
+`tj review` writes its result into the `review` status's description ([review gate 2.5](../review-gate/design.md#25-the-comment-and-the-status)). The model keeps each result with the counts it reports:
 
 | Result | Counts |
 | --- | --- |
@@ -94,16 +101,30 @@ The order is: needs first, longest wait first; then by state, in the table's ord
 | Running | None |
 | Missing | None |
 
-- **Parsing.** `Verdict::parse` sits beside the code that writes each description: `Display for Report` in the review domain, and the pending and abandoned descriptions in `github::pull`. A test writes every result, passes it through the same `fit` that cuts it to GitHub's 140 characters, and parses it back.
-- **A description it can't read** gives that result with "counts unknown" (`Option` counts), never zero.
-- **Unverified until review gate step 5.** An agent's shell holds the same `gh` login, so it could set a `review` status by hand. Until [review gate](../review-gate/design.md) step 5 moves the result to a check run from TJ's GitHub App, every result is marked unverified. From step 5, TJ reads only that App's check run, by its app ID. The plan records the gap.
+- **`review::Verdict`** is that type, in the review domain. Its parser lives beside `Display for Report` and reads the pending and abandoned descriptions `github::pull` writes too. A test writes every result, cuts it with the same `fit` to GitHub's 140 characters, and parses it back.
+- **A description it can't read** gives that result with its counts unknown, never zero.
+- **Unverified until review gate step 5.** An agent's shell holds the same `gh` login, so it could set a `review` status by hand. Until [review gate](../review-gate/design.md) step 5 moves the result to a check run from TJ's GitHub App, every result is marked unverified. From then, TJ reads only that App's check run, by its app ID. The plan records the gap.
 
-### 3.2 Decisions and design changes
+### 3.2 Asking Tommy
 
-- **TJ's own block.** A new tool, `ask_on_pull_request`, in TJ's MCP server beside `watch_pull_request` and `create_item`, which the Rust-only design's stage 5c builds in Rust with `rmcp`, records a pull request's decisions and design changes. It writes them into the description as one block TJ owns, between `<!-- tj:asks -->` markers, as a task list: `- [ ] Decide: …` and `- [ ] Design change: …`. Tommy resolves an item by ticking it on GitHub. TJ counts only unticked items, so a need clears as soon as he answers. It works in every repository, whatever standards it selects, and no agent has to type a heading right ([D5](#7-for-tommy-to-decide)).
-- **Parsing.** TJ reads the block with `pulldown-cmark`, with task lists on. A marker inside a code block is not a marker.
-- **Pull requests without the block.** As a stopgap while agents still write these sections by hand, TJ counts the sections open pull requests use today, by exact heading forms in one constant: `For <name> to decide` (#322, #328), `Needs <name>` with one word after it (#151), `Asked of <name>` (#278), and headings beginning `Design changes` (#285, #151). It counts their top-level list items and table rows, or only unticked items if they are task lists. Such a count clears when the developer approves the pull request at its current head. The plan records the stopgap as a gap, removed once agents write through the tool.
-- **No block and no section** means "no section", which differs from zero. It shows on the pull request and isn't a need.
+- **The tool.** `ask_tommy` in `tj mcp`, the MCP server that Rust-only stage 5c builds with `rmcp`, takes a pull request and a list of asks, each a decision or a design change with its text.
+- **TJ's record.** TJ records each ask in its store first: the pull request, the kind, the text, when it was asked and the asking session. This record is what counts.
+- **The comment.** TJ then posts the open asks as one comment of its own on the pull request, a task list between `<!-- tj:asks -->` markers, and records the comment's id. Tommy ticks an item on GitHub to answer it.
+- **Later calls merge.** An ask whose text is already recorded keeps its tick. A new one is added. Asks are never removed by a call. TJ reads the comment just before it writes, so a tick Tommy made a moment earlier is kept.
+- **Reading the answers.** The runtime's fetch (section 4.3) reads the comment by its id. An ask is answered when its item is ticked.
+  - If the comment was deleted or its items edited away, the recorded asks stay open, and the need says "asks comment removed".
+  - Agents rewrite pull request descriptions routinely, but not TJ's comment, so nothing an agent does to the description loses an ask.
+- **Errors.** `AskError` is `NotFound` (no such pull request), `TooLong` (over GitHub's 65,536 characters), `Conflict` (the comment changed during the write, retried once), `SignedOut` or `Failed` with `gh`'s cause.
+- **Why a tool and not a heading.** It works in every repository, whatever standards it selects, and no agent has to type a heading right (D5).
+
+### 3.3 Pull requests that ask by heading
+
+As a stopgap while agents still write these sections by hand, TJ also counts the sections open pull requests use today:
+
+- **Which headings.** One constant holds exact heading forms, where `<name>` is any single word: `For <name> to decide` (#322, #328), `Needs <name>` (#151), `Asked of <name>` (#278), and headings beginning `Design changes` (#285, #151).
+- **What counts.** TJ parses the description with `pulldown-cmark`, with tables and task lists on, so a heading in a code block isn't one. It counts the section's unticked task items, or, if it isn't a task list, its top-level list items and table rows. The count clears when the items are ticked or the section is removed. From core step 3, Tommy's approval through TJ's App at the head also clears it.
+- **No asks and no section** means "nothing asked", which differs from zero, and isn't a need.
+- **Retiring it.** The plan records the stopgap as a gap. It is removed once agents ask through `ask_tommy`.
 
 ---
 
@@ -113,58 +134,55 @@ The order is: needs first, longest wait first; then by state, in the table's ord
 
 `tj status [SESSION] [--under DIR] [--all] [--json]`
 
-- With no argument, it covers every project.
-- `SESSION` is a launch id, a session id or a title. A title several sessions share lists them all.
-- `--under DIR` narrows every section to what [L13](https://github.com/tjentic/tjentic/blob/c8ff16ff9c09d8975aaa4b724309fb3f81fd36f4/designs/session-lifecycle/design.md#4-decisions)'s scope covers from that folder: the sessions under it, with each covered repository's worktrees wherever they are.
-- `--all` adds ended sessions, and stopped sessions hidden after 7 days.
-
-**Text form.**
-
-- The Sessions section comes first, needs first. Each session's block gives:
+- **No argument.** It covers every project.
+- **`SESSION`** is a launch id, a session id or a title. If several sessions share it, all of them are listed.
+- **`--under DIR`** narrows the list to what the lifecycle's [L13](https://github.com/tjentic/tjentic/blob/214c005ba845cb8641ac5a96c8399594a5f9fd92/designs/session-lifecycle/design.md#4-decisions) scope covers from that folder: the sessions under it, with each covered repository's worktrees wherever they are.
+- **`--all`** adds ended sessions, and stopped sessions hidden after 7 days.
+- **Text form.** One block per session, in section 2.4's order:
   - its title, project, state and item;
   - what it needs, and since when;
   - when it last moved;
-  - one line per pull request: its URL, stage, CI, review result and counts, decisions and design changes.
-- The sources that failed come next.
-- The lifecycle's sections follow, as that design shows them.
+  - one line per pull request: its URL, stage, CI, review result and counts, and open asks.
 
-**JSON form.** `--json` prints one object:
+  Then each source that failed, with when it last succeeded. The lifecycle's records follow once that design builds them.
+- **Exit status.** It exits 0 when it prints, failed sources included. It exits 1 when `SESSION` matches nothing or it can't print. Usage errors keep `clap`'s 2, as every command does.
+- **It never fetches and never writes**, as the lifecycle requires. It is a command of the Rust `tj`, on Rust-only stage 3's command module. It starts no session, so it doesn't update a build that is behind first.
+
+### 4.2 `--json`
+
+One object:
 
 - `schema: 1` and `read_at`;
-- `sources`: one `{name, read_at, error}` each;
+- `sources`: one `{name, ok_at, error}` each;
 - `sessions`: each with R2's fields, and `pulls`, each with R3's.
 
-Every time is RFC 3339 UTC, and every item and pull request is a full URL. States, stages and results are lower-case words. Adding a field doesn't raise `schema`; changing or removing one does. Steps 3 and 4 add their fields this way.
+Every time is RFC 3339 UTC, and every item and pull request is a full URL. States, stages and results are lower-case words. Adding a field doesn't raise `schema`; changing or removing one does. The lifecycle's records and core steps 3 and 4's "behind" fields are added this way.
 
-**Hand-over and exit.**
+### 4.3 The runtime's GitHub fetch
 
-- `tj status` is a command of the Rust `tj`, built on the Rust-only design's stage 3 command module, so it finds its folders and prints as every command does. It starts no session, so it doesn't update a build that is behind first.
-- It exits 0 whenever it prints, failed sources included, and 2 when it can't print at all.
-- Every section reads only, as the lifecycle already requires: "`tj status` never fetches and never writes" ([removal](https://github.com/tjentic/tjentic/blob/c8ff16ff9c09d8975aaa4b724309fb3f81fd36f4/designs/session-lifecycle/removal.md)).
+`tj status` never fetches, so TJ's runtime does. Its fetch follows the lifecycle's [rules for watching GitHub](https://github.com/tjentic/tjentic/blob/214c005ba845cb8641ac5a96c8399594a5f9fd92/designs/session-lifecycle/tabs-and-work.md#3-watching-for-it), so that the lifecycle's look later extends the same request rather than adding a second poller:
 
-### 4.2 The GitHub cache
+- **What it asks.** One GraphQL request per repository, for every listed session's and item's pull requests and every recorded asks comment.
+- **The budget.** It spends from one budget across all repositories, and stops above a reserve of 1,000 points until GitHub's reset time.
+- **The cadence.** It refreshes each repository at most once a minute, while a reader has asked in the last 10 minutes or a subscriber is connected.
+- **One run at a time.** Each refresh runs to completion within 60 seconds. On 5 Dec 2026 this repository's request took 1.3 to 11.8 seconds, and twice over 30.
+- **Where it writes.** The answers go to `status-github.json` in TJ's cache folder, written atomically with `atomic-write-file`. They hold each repository's answer, its time, and its last error, signed-out and rate-limited included. An answer with GraphQL errors and no data counts as a failure.
+- **How a reader asks.** `tj status` sends `status_wanted` to the runtime, through `ensure`, as sessions reach it. It doesn't wait for the fetch. It reads the cache and names its age. With no runtime, it shows the cache's last answers and names the source.
+- **The lifecycle's repository rule** applies to every match: GitHub's repository ID, renames, and the head repository.
 
-- **The file.** Every reader shares `status-github.json` in TJ's state folder. It is keyed by pull request URL, and holds each pull request's last answer, the time of that answer, and each repository's last error.
-- **Refreshing.** A refresh asks about the pull requests of every listed session in every project, whatever the reader's scope, so any reader's refresh serves all readers.
-- **When.** A repository is refreshed at most once a minute, timed from its last attempt, whether that attempt answered, failed or timed out, so a slow repository isn't asked again by every reader. A reader that finds a repository due takes an OS lock on a file beside the cache (`File::try_lock`, as the runtime's lock does), checks again, and refreshes. It writes the cache atomically with `atomic-write-file`. A reader that finds the lock held uses what the cache holds.
-- **Time budget.** One deadline of 1.5 seconds covers the whole gather. Repositories are asked in parallel, one `gh` process each. A repository that hasn't answered by then keeps its cached answer, marked stale, and its `gh` is stopped; its next attempt waits the minute.
-- **Errors.** An answer with GraphQL errors and no data is a failure, whatever `gh` exits with. A rate-limited answer stops refreshes until GitHub's reset time.
-- **Cost.** GitHub charges per query, about one point a repository, so even 20 repositories once a minute cost about 1,200 of the 5,000 points an hour that all `gh` use shares, whoever is reading.
+### 4.4 The event stream
 
-### 4.3 The event stream
+The stream comes after the one-shot form, on the runtime of [step 2f](../core.md#step-2f-tokio-and-the-runtime):
 
-The stream comes after the one-shot form, on the runtime of [step 2f](../core.md#step-2f-tokio-and-the-runtime).
-
-- **Subscribing.** A subscriber sends `hello` as a session does, then `subscribe_status { under, kitty_socket, claude_config }`, so the runtime reads the subscriber's terminal and Claude folder, not those of the session that started it.
-- **The protocol number.** It isn't raised. This changes the rule in `ipc.rs` and `wire.rs`, which today raise it on any change the other side can't read: from this step, a new frame or field doesn't raise it, and each side ignores frames and fields it doesn't know. An older runtime still closes the connection on `subscribe_status`. A subscriber treats that close, a dropped connection or a `retiring` frame the same way: it reconnects after 1, 2, 4 and up to 30 seconds, calling `gather` itself every 2 seconds meanwhile.
-- **What it receives.** The runtime answers with `status { model }`, the whole model as `--json` prints it. After that it sends:
+- **Subscribing.** A subscriber sends `hello`, then `subscribe_status { under }`.
+- **No protocol bump.** No session sends or receives these frames, so they are compatible under core's rule and the protocol number isn't raised. An older runtime closes the connection on `subscribe_status`. A subscriber treats that close, a dropped connection or `retiring` the same way: it reconnects after 1, 2, 4 and up to 30 seconds, and calls `gather` itself every 2 seconds meanwhile.
+- **What it receives.** The runtime answers with `status { overview }`, the whole model as `--json` prints it. After that it sends:
   - `status_changed { session }` for each session whose fields changed;
   - `status_removed { id }` for one that left the scope;
   - `sources { … }` when a source's health changes.
 - **The runtime's side.**
   - A subscriber counts as presence, so the runtime doesn't exit while one is connected.
-  - While any subscriber is connected, the runtime runs `gather` every 2 seconds on tokio's blocking pool: one gather for each distinct terminal socket and Claude folder, each skipping a tick while it runs, with each subscriber's scope filtered from its result.
-  - The titles cache and the GitHub cache bound the slow reads, so a gather never waits on `kitten @ ls`, or on `gh` past its deadline.
+  - The runtime runs `gather` every 2 seconds on tokio's blocking pool, one at a time, skipping a tick while one runs, and filters each subscriber's scope from the result.
 
 ---
 
@@ -172,34 +190,37 @@ The stream comes after the one-shot form, on the runtime of [step 2f](../core.md
 
 | Question | Answer |
 | --- | --- |
-| Crates | The `tj` crate at the repository's root, as the Rust-only design's stage 1 left it. One new crate, `pulldown-cmark`. |
-| Modules | `domain::status`: the model, state, needs and order. `domain::status::ports`: the ports. `domain::status::service`: `gather`. Adapters, each named for what it adapts: `sqlite::status`, a read-only query of current launches, links, waits and, from 2i, own pull requests and work; `history::claude`, existing, reads activity; `history::codex` returns Unknown; Kitty's tab listing, which goes in the `terminal` module [#287](https://github.com/tjentic/tjentic/pull/287) adds, or creates it if this merges first; `github::status`, pull requests through the cache. `cli::status` is the command, with `cli::status::json` owning the wire types, as `cli::sessions::json` does. `github::asks` writes and reads the asks block for the `ask_on_pull_request` tool in `tj mcp`. |
-| Visibility | `domain::status` and its service are `pub`, for `cli::status` and `cli::dashboard`. Fields are private with getters. Wire and row types are private to their adapter. |
-| Domain types | `status::Session` holds `launch: TypedUuid<Launch>`, `session: Option<session::Handle>`, `client: Client`, `title: Title`, `project: Project`, `window: Option<WindowId>`, `activity: Activity`, `moved_at: DateTime<Utc>`, `item: Option<LinkedItem>`, `pulls: Vec<Pull>`, `ending: Option<Ending>` and, from 2i, `work: Option<work::State>`. `Activity` is `Busy`, `Waiting { since, reason: Option<Prompt> }`, `Idle`, `Stopped` or `Unknown`; `Prompt` is `Permission` or `Question`. `WindowId` is Kitty's window id, a positive integer, checked when parsed. `LinkedItem` is a `tracker::Reference` with `from: Store` or `Title`. `Pull` holds a `forge::PullRef`, `Stage`, `Checks`, `Review`, `decisions: Section` and `design_changes: Section`. `Section` is `Absent` or `Listed { count }`. `Review` has one variant per result with `Option` counts and `verified: bool`. `Project` is a `forge::Repository` or a folder. `Model` holds `read_at`, `sources: Sources` and `sessions`. Each source has a `Health { read_at, error }`. No domain type derives serde. These replace the dashboard draft's `Tab`, `Item` and `status::Repository`. |
-| Behaviour | `Session::state()`, `Session::needs()` and the order are methods on the model, since they read only its fields. `gather` is a free function, since it joins several ports. |
-| Events | None in the domain: `tj status` reads and changes nothing. The stream's frames are a published contract in `ipc::wire`; both sides ignore frames and fields they don't know. |
-| Ports | `Launches` (the store), `Activities` (one per client), `Tabs` (the terminal), `Pulls` (GitHub, through the cache), `Repositories` (`git` remotes), and the existing `Processes`. Each stands for an external boundary and has a fake in tests. `cli::status` reads the clock once and passes it in. |
-| Storage | Reads only. `Store::open` resets a store from an older baseline, so `gather` never calls it. A new `ReadOnlyStore::open` opens `store.sqlite3` in SQLite's `mode=ro` and checks it with `baseline::Fit`: an exact fit reads; a newer or older baseline gives `ReadOnlyOpenError::OtherVersion { found }` and leaves the file untouched; no store yet gives `Ok(None)`; `Busy` and `Unavailable` cover the rest. `ReadOnlyStore` has only reads, so a write can't compile. No migration. |
-| Errors | `gather` doesn't fail: each port's error goes into `Sources`. `LaunchesError` is `Store(ReadOnlyOpenError)` or `Query`. `PullsError` is `SignedOut`, `RateLimited { until }`, `Timeout` or `Failed`. `ActivityError`, `TabsError` and `RepositoriesError` each wrap their cause. |
+| Crates | The `tj` crate at the repository's root. One new crate, `pulldown-cmark`. |
+| Modules | `domain::status`: the model, its state, needs and order. `domain::status::ports`: the ports. `domain::status::service`: `gather`. `domain::asks`, with its ports and service: recording and merging asks. Adapters, each named for what it adapts: `sqlite::status` reads current launches, links, waits and asks, read-only; `sqlite::asks` records asks; `history::claude`, existing, reads activity; `history::codex` returns Unknown; `github::fetch`, the runtime's GitHub fetch and its cache file; `github::asks`, the asks comment. `cli::status` is the command, with `cli::status::json` owning its wire types. `mcp` gains `ask_tommy`. |
+| Visibility | `domain::status`, `domain::asks` and their services are `pub`, for `cli::status`, `cli::dashboard` and `mcp`. Fields are private with getters. Wire and row types are private to their adapter. |
+| Domain types | `status::Overview` holds `read_at`, `sources` and `sessions`. `status::Session` holds `launch: TypedUuid<Launch>`, `session: Option<session::Handle>`, `client: Client`, `title: Title`, `project: Project`, `tab: Option<Tab>`, `liveness: Liveness`, `activity: Activity`, `ending: Option<EndReason>`, `moved_at: DateTime<Utc>`, `item: Option<tracker::Reference>`, `pulls: Vec<Pull>`, and, once the lifecycle builds it, its work. `state()` returns `status::State`, the table in 2.1. `Liveness` is `Running`, `Gone` or `Unknown`. `Activity` is `Busy`, `Waiting { since, reason: Option<Prompt> }`, `Idle` or `Unknown`; `Prompt` is `Permission` or `Question`. `Tab` is a Kitty socket and a `WindowId`, a positive integer checked when parsed. `Pull` holds a `forge::PullRef`, `forge::State`, `draft`, `Checks`, `review: Option<review::Verdict>` with `verified`, `asks: Asks` and `matched: Recorded` or `ByBranch`. `Asks` is `NoneAsked` or `Open { decisions, design_changes, comment_removed }`. `Project` is a `forge::Repository` or a folder. `asks::Ask` holds its pull request, `Kind` (`Decision` or `DesignChange`), text, time and asking session. No domain type derives serde. |
+| Behaviour | `Session::state()`, `needs()` and the order are methods on the model, since they read only its fields. `gather` and `asks::service::ask` are free functions, since each joins several ports. |
+| Events | None in the domain: `tj status` reads and changes nothing, and an ask is read back through the store. The stream's frames are a published contract in `ipc::wire`. |
+| Ports | `Launches` and `AskRecords` (the store), `Activities` (one per client), `Fetched` (the cache file), `AsksComment` (GitHub), `Repositories` (`git` remotes), and the existing `Processes`. Each stands for an external boundary and has a fake in tests. Callers read the clock once and pass it in. |
+| Storage | `gather` never calls `Store::open`, which resets a store from an older baseline. It uses a new `ReadOnlyStore::open`, which takes the store's shared lock as `Store::open` does, so no reset runs during a read, and opens `store.sqlite3` in SQLite's `mode=ro`. It then checks `baseline::Fit`. `Current` reads. `Behind`, meaning migrations to apply, asks the runtime, which opens the store normally and migrates it forward, then reads once more. `Older` or `Newer` gives `OtherVersion { found }` and leaves the file untouched. No store yet gives `Ok(None)`. A held exclusive lock gives `Busy`. `ReadOnlyStore` has only reads, so a write can't compile. Writes for asks go through `Store` in `sqlite::asks`, one transaction per call. Step 1's migration adds the `asks` table, and the launch's Kitty socket and Claude folder if Rust-only stage 5a hasn't, under the [store's rules while in development](../rust-only/design.md#28-the-store). |
+| Errors | `gather` doesn't fail: each port's error goes into `Sources`. `LaunchesError` is `Store(ReadOnlyOpenError)` or `Query`. `FetchedError` is `Unreadable` or `Corrupt`, and a missing file is `Ok(None)`. `FetchError`, in the runtime, is `SignedOut`, `RateLimited { until }`, `Timeout` or `Failed`. `ActivityError` and `RepositoriesError` wrap their cause. `AskError` is in section 3.2. |
 | Panics | None beyond the crate's lint policy |
-| Crate choice | For the description's Markdown, compared on crates.io on 4 Dec 2026: `pulldown-cmark` 0.13.6 (released 30 Oct 2026, 2,269 direct dependents), `comrak` 1.3.0 (3 Dec 2026, 352) and `markdown` 1.0.0 (Apr 2025, 245). TJ chooses `pulldown-cmark`: it is the most used, maintained, and has tables and task lists. No screen crate here; that is [#322](https://github.com/tjentic/tjentic/pull/322)'s choice. |
-| Python | None. The Rust-only design removes the Python launcher in its stage 1, so there is no hand-over. |
+| Crate choice | For the description's Markdown, compared on crates.io on 4 Dec 2026: `pulldown-cmark` 0.13.6 (30 Oct 2026, 2,269 direct dependents), `comrak` 1.3.0 (3 Dec 2026, 352) and `markdown` 1.0.0 (Apr 2025, 245). `pulldown-cmark` is the most used, is maintained, and has tables and task lists. The screen's crate is [#322](https://github.com/tjentic/tjentic/pull/322)'s. |
 | Toolchain | No change |
 
 ### 5.1 Tests
 
 | Acceptance line | Test | Tier |
 | --- | --- | --- |
-| Lists each once | A session reopened in a new launch appears once, with the new launch's window id from its launcher's environment. A detached launch doesn't appear. An unbound launch does. A plain `claude` process doesn't. | Integration, real SQLite, fake processes |
-| Claude waiting | The launcher's Claude child's file, with `status: waiting`, `procStart` equal to its start ticks and `waitingFor: permission prompt`, gives Waiting since `statusUpdatedAt`, for a permission prompt. A file whose `procStart` differs is ignored. | Unit, `history::claude` |
-| Codex unknown | A Codex session gives Unknown while its work isn't recorded finished, and Finished, with activity unknown, once it is | Unit, `domain::status` |
-| Stopped | A launch with no ending whose launcher isn't running gives Stopped with ending `lost`; one ended `quit` gives Ended; a cutover launch ended `closed` gives Stopped; an unknown ending gives Stopped, "ending unknown"; a process-table error gives Unknown; a stopped session 8 days still is hidden and counted | Unit |
-| Review counts | Every result's description, after `fit`, parses back to its counts; an unreadable one gives counts unknown; every result is unverified | Unit, beside the writers |
-| Decisions and design changes | Unticked items in TJ's block count and ticked ones don't, for both kinds; a marker in a code block doesn't count; each stopgap heading counts its list and table, and `## Needs a rebase` doesn't; the developer's approval at the head clears a stopgap count; no block or section gives `Absent`; a ready pull request with unaccepted design changes is a need, a draft one isn't; a pull request found by branch name shows its need once, on the item's most recently moved session | Unit |
+| Lists each once | A session reopened in a new launch appears once, with the new launch's tab. A detached launch doesn't appear, and an unbound launch does. | Integration, real SQLite |
+| Narrowing and lookup | `--under` covers a repository's worktree outside the folder. A title two sessions share lists both. An unknown id exits 1. | Integration |
+| Claude waiting | A running Claude's file with `status: waiting` and `waitingFor: permission prompt` gives Waiting since `statusUpdatedAt`, for a permission prompt. A file of a process with another start time is ignored. | Unit, `history::claude` |
+| Codex | Unknown while its work isn't recorded finished; Finished, with activity unknown, once it is | Unit, `domain::status` |
+| Stopped and ended | A launch with no ending and a gone launcher gives Stopped, `lost`. A closed-tab ending gives Ended, and an unknown ending gives Stopped, "ending unknown". A process-table error gives Unknown. A session stopped 8 days is hidden and counted. | Unit |
+| Order | Needs first, longest wait first; then Running, Idle, Unknown, Stopped, Finished | Unit |
+| Review counts | Every result's description, after `fit`, parses back to its counts. An unreadable one gives counts unknown, and every result is unverified. | Unit, `domain::review` |
+| Asks | A call records and posts. A second call keeps a tick and adds a new ask. A tick answers an ask. A deleted comment leaves the asks open, marked removed. An oversized call is refused. | Integration, real SQLite, fake `gh` |
+| Heading stopgap | Each heading form counts its unticked items, list or table. `## Needs a rebase` doesn't count, and neither does a heading in a code block. Ticking clears it. A section with no asks gives "nothing asked". | Unit |
+| Branch rule | `design/318-tj-status` matches #318. `fix/310-names` doesn't match #31. A fork's branch doesn't match. A merged pull request still matches. Its need shows once. | Unit |
 | Same data | A fixed model's text and JSON name the same sessions and fields, every URL full; the JSON matches a checked file | Unit, `cli::status` |
-| One refresh, fast | Ten `gather`s in a minute against a fake `gh` that counts calls make one call; a fake that sleeps 5 seconds still gives an answer in under 2, with that repository stale; a rate-limited answer names the source and keeps the last pull requests | Integration |
-| Read-only store | A store of another version is left byte for byte unchanged and named in `Sources`; no store gives no sessions and no failure | Integration, real SQLite |
-| Installed | The installed `tj status --json`, with a Claude tab at a permission prompt, shows it waiting, with its tab's title | Native, recorded in the pull request |
+| One fetch, fast answer | Ten readers in a minute cause one fetch. A fetch that takes 20 seconds doesn't delay any reader past 2 seconds. A rate-limited answer names the source and when it last succeeded, and the last pull requests stay. | Integration, fake `gh` |
+| Read-only store | A store of another baseline is left byte for byte unchanged and named in `Sources`. A behind store is migrated by the runtime, then read. No store gives no sessions and no failure. | Integration, real SQLite |
+| Installed | The installed `tj status --json`, with a Claude tab at a permission prompt, shows it waiting, with its tab's title, against real `gh` | Native, recorded in the pull request |
 
 The stream's tests come with its step.
 
@@ -211,18 +232,18 @@ The stream's tests come with its step.
 | --- | --- |
 | Claude changes its session file | An unreadable file gives Unknown and names the source. Nothing shows as running or idle unless TJ read it. |
 | A reused PID after a reboot | Launchers and Claude are matched by start time too, so a new process doesn't match |
-| Kitty's remote control is off, or the reader runs outside Kitty | Sessions show without tabs, and titles fall back to ids. The terminal source says why. |
-| `gh` is signed out, rate-limited or offline | The last answers stay, with their time, and the GitHub source names the failure |
-| A development build | It opens the store read-only and refuses another version, so it never replaces the live store |
+| GitHub is slow, signed out, rate-limited or offline | Readers answer from the cache at once, and the source names the failure and the last success. The fetch stops above the reserve. |
+| A development build | It opens the store read-only and refuses another baseline, so it never resets the live store |
 | An agent sets a `review` status by hand | It shows as unverified until review gate step 5 |
-| A pull request's description uses a heading not on the list | It shows "no section", not zero, and isn't a need. D5 and step 3b end this. |
+| An agent rewrites a description | Asks live in TJ's store and TJ's own comment, so nothing is lost. A deleted comment leaves the asks open, marked removed. |
+| Tommy ticks while TJ writes the comment | TJ reads the comment just before it writes and keeps every tick it finds. If the comment changed during the write, TJ retries once. |
 | An agent reads every project | The model names only what TJ launched for this user, which any of that user's processes can already read. D3 asks about it. |
 
 ### 6.1 Running it
 
-- **Tabs** need Kitty's remote control (`allow_remote_control` and `listen_on`), which TJ's handoffs already need.
-- **Pull requests** need `gh` signed in.
-- **Rolling back** is a revert. TJ writes only the cache file, which the reverted build ignores.
+- **Pull requests** need `gh` signed in where the runtime runs.
+- **Asking** posts comments on GitHub, which a revert doesn't take back. A revert stops new asks, and the comments stay as a record.
+- **Rolling back** `tj status` is a revert. The cache file and the `asks` table are left unused, and the store's development rules reset the table with the next baseline.
 
 ---
 
@@ -232,11 +253,11 @@ All five are undecided.
 
 | # | Decision | Options, and what each gives up | Recommendation |
 | --- | --- | --- | --- |
-| D1 | How `tj status` relates to the lifecycle's `tj status` | **One command.** This design's Sessions section comes first, then the lifecycle's sections. The lifecycle already says `tj status` never fetches or writes, so #285's `status`, which runs a look first, becomes read-only once the runtime runs the looks. **Two commands.** Nothing in #285 changes, but there are two status commands and two meanings of finished. | One command. Step 1 builds on `rust-only`. The lifecycle's sections become read-only only with or after the runtime's look, so no look is lost; that look is a lifecycle step the plan must schedule, owned by #285's author. |
-| D2 | How TJ tells when Claude is waiting before its Claude driver exists | Read Claude's own `sessions/<pid>.json`, recording the gap. Or show Claude as Unknown until step 6, which gives up seeing prompts at all until then. | Read it. It is the only way TJ can see a 14-hour prompt today. |
-| D3 | Default scope | Every project for every caller. Or the caller's own project when an agent inside a session calls it, which gives up nothing Tommy uses but adds a rule. | Every project. Tommy asked for every project, and the model names only what TJ launched. |
+| D1 | When it is built | **After Rust-only's switch, into `main`,** as the lifecycle reads "items whose build follows these stages". That gives up having it before the switch. **Into `rust-only` once stages 1, 3, 5a, 5b and 5c have merged,** so it ships with the switch, which adds an item outside the stages to the branch. | After the switch, as the lifecycle does, so both build on the same ground. The dashboard runs from a branch build until then ([#322](https://github.com/tjentic/tjentic/pull/322)). |
+| D2 | How TJ tells when Claude is waiting before its Claude driver exists | Read Claude's own `sessions/<pid>.json`, recording the gap. Or show Claude as Unknown until core step 6, which gives up seeing prompts at all until then. | Read it. It is the only way TJ can see a 14-hour prompt now. |
+| D3 | Default scope | Every project for every caller. Or the caller's own project when an agent inside a session calls it, which adds a rule. | Every project. Tommy asked for every project, and the model names only what TJ launched. |
 | D4 | The stream's transport | The runtime's socket. Or a WebSocket, a second transport. | The socket. No reader needs a WebSocket. |
-| D5 | Where a pull request's decisions and design changes are written | **A TJ tool** writes them as a block TJ owns, and Tommy ticks each off. **A heading in the `dev` standards**, which only works where that optional standard is selected and agents type it right. | The TJ tool, in step 1. The heading stopgap counts today's pull requests until agents use it. |
+| D5 | How agents ask Tommy | **`ask_tommy`,** with TJ's record and a comment he ticks off. **A heading in the optional `dev` standards,** which only works where it is selected and agents type it right. | `ask_tommy`, with today's headings counted until agents use it |
 
 ---
 
@@ -244,12 +265,12 @@ All five are undecided.
 
 | Step | What | State |
 | --- | --- | --- |
-| 1 | The model, `tj status` and `--json`, the read-only store, the titles and GitHub caches, the review and section parsers, `ask_on_pull_request`, the hand-over, `docs/sessions/`, and the plan's gaps. Built as a pull request into `rust-only` once the stages it uses have merged: 1 (the store), 3 (the command module) and 5c (`tj mcp`, for the tool), stacked on their open branches if they haven't, as the Rust-only design's delivery allows. Acceptance: section 5.1 apart from the stream. | Waiting for acceptance |
-| 2 | The event stream (section 4.3), with its tests | Not started |
-| 3 | Finished, endings and own pull requests from step 2i, and the lifecycle's sections read-only, with or after the runtime's look | Not started |
+| 1 | The model, `tj status` and `--json`, the read-only store, the runtime's GitHub fetch and cache, the review parser, `ask_tommy` and its record, the heading stopgap, `docs/sessions/`, and the plan's gaps. It depends on Rust-only stages 1, 3, 5a, 5b and 5c, and lands as D1 decides. Acceptance: section 5.1 apart from the stream. | Waiting for acceptance |
+| 2 | The event stream (section 4.4), with its tests | Not started |
+| 3 | The lifecycle's records: its endings, its pull-request links in place of the branch rule, finished work, and its sections, as its parts build them | Not started; follows the lifecycle |
 | 4 | Codex waiting, with core step 3's app-server connection | Not started |
 
-This design was checked against the code and live data on 4 Dec 2026. It wasn't checked on Windows, and its Claude facts hold for Claude 2.1.336.
+This design was checked against `rust-only`'s code and live data on 5 Dec 2026. It wasn't checked on Windows, and its Claude facts hold for Claude 2.1.336.
 
 ---
 
@@ -261,10 +282,11 @@ This design was checked against the code and live data on 4 Dec 2026. It wasn't 
 | 4 Dec 2026 | Proposed |
 | 4 Dec 2026 | From the dashboard tab's review: the store is opened read-only and never rebuilt, and a blocked review is no longer a need for Tommy. |
 | 4 Dec 2026 | From the first independent review: follows the lifecycle's `tj status`; launches matched to tabs by the launcher's process; stopped launchers and stale Claude files no longer live; a session's own pull requests, not cross-references; a GitHub cache; review counts per result; `pulldown-cmark`; unknown is never finished; the stream's handshake; "What could go wrong" and "Running it". |
+| 4 Dec 2026 | From the second independent review: pull requests come from `watch_pull_request`, not the folder's branch; every section reads only; decisions found under today's headings, "no section" kept apart from zero; design changes counted; each session listed once, by its last launch; endings follow the lifecycle's; review results unverified until review gate step 5; the cache has a time budget and an OS lock. |
 | 4 Dec 2026 | "Recoverable" removed at Tommy's word: a listed session is stored, so it can always be reopened, and the field said nothing. |
-| 4 Dec 2026 | From the third independent review and the dashboard's live run: before 2i, an item's pull requests are also found by branch name, since `pr_waits` was empty; tabs come from the launcher's `KITTY_WINDOW_ID`, and `kitten @ ls` only refreshes a titles cache, since it took up to 25 seconds; unrecorded tabs are no longer listed; decisions and design changes go through a TJ tool that writes a block Tommy ticks off (D5), with today's headings as a stopgap; endings follow #285's `Ending::tab()`; the cache times each repository from its last attempt under one deadline; the protocol rule changes so new frames are ignored, not refused; the lifecycle's own read-only rule is cited, and its read-only sections wait for the runtime's look (D1). |
-| 4 Dec 2026 | Reconciled with the session lifecycle ([#151](https://github.com/tjentic/tjentic/pull/328#issuecomment-7425528151)): "finished" is the lifecycle's, from its facts, so a Codex session can be finished while its activity is unknown; a gone launcher's ending is the lifecycle's derived `lost`, shown under the state "stopped". |
-| 5 Dec 2026 | Aligned with the accepted Rust-only design: built in the Rust `tj` on `rust-only`, after stages 1, 3 and 5c; no Python hand-over; the tool lives in `tj mcp`; the read-only open checks the store's baseline. |
-| 4 Dec 2026 | From the second independent review: pull requests before 2i come only from `watch_pull_request`, not the folder's branch; every section of `tj status` reads only, so #285's look moves to the runtime (D1); decisions are found under today's headings with "no section" kept apart from zero, and a fixed section is proposed (D5); design changes are counted; each session is listed once, by its last launch, and stopped sessions leave after 7 days; endings follow the lifecycle's; "would reopen" waits for 2k; review results are unverified until review gate step 5; the protocol number isn't raised; the runtime gathers with the subscriber's environment, one gather at a time; the cache has a time budget and an OS lock. |
+| 4 Dec 2026 | From the third independent review and the dashboard's live run: an item's pull requests are also found by branch name, since `pr_waits` was empty; `kitten @ ls` was too slow for every read; decisions go through a TJ tool. |
+| 4 Dec 2026 | Reconciled with the session lifecycle ([#151](https://github.com/tjentic/tjentic/pull/328#issuecomment-7425528151)): "finished" is the lifecycle's, so a Codex session can be finished while its activity is unknown; a gone launcher's ending is the lifecycle's `lost`, shown as "stopped". |
+| 5 Dec 2026 | Aligned with the accepted Rust-only design: built in the Rust `tj`, no Python hand-over, the tool in `tj mcp`, the read-only open checked against the store's baseline. |
+| 5 Dec 2026 | From the fourth independent review: anchored on the lifecycle design, whose earlier pull requests closed unmerged, rather than on their code; `tj status` never fetches, and the runtime's GitHub fetch follows the lifecycle's watching rules, so slow GitHub never delays a reader; asks live in TJ's store and a comment TJ owns, which description rewrites can't lose, and clear when ticked; the launch records its tab and Claude folder, and `Profile::running` finds Claude, instead of reading `/proc`; the protocol rule is unchanged; a behind store is migrated by the runtime; the display order is separate from precedence; exit codes follow the other commands; D1 asks whether it is built before or after the switch. |
 
 </details>

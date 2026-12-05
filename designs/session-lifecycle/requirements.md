@@ -48,7 +48,7 @@ Each line is checked by at least one [acceptance case](cases.md), which names it
 - **D5:** a missing worktree is recreated from its removal journal, and its session reopens there.
 - **D6:** `tj recover`, `--open` and `<session id>` reopen in recorded worktrees; `--list` and `--search` open nothing.
 - **D7:** an Azure Boards item a merged pull request names moves once, only where the project allows it.
-- **D8:** a finished Codex session ends between turns, never while its tab is in front of you, and outside Kitty only when its tab closes or on `tj finish`; agents get TJ's worktree, pull request and finish tools.
+- **D8:** a finished Codex session ends between turns, never while its tab is in front of you where TJ can tell (Kitty, tmux), and where it can't, only when the tab closes or you run `tj finish`; agents get TJ's worktree, pull request and finish tools.
 - **D9:** a judged finish is recorded only where no fact decides, never during a turn.
 
 ---

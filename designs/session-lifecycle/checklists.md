@@ -78,7 +78,7 @@
 - `cleanup::Checkout`: what Git and the process table say about one worktree, built only by the adapter.
 - `cleanup::Evidence::{Merged { pull, head }, Unused, Recreated { from: TypedUuid<Removal> }}`.
 - `cleanup::Verdict::{Remove(Evidence), Keep(Reason)}`.
-- `cleanup::Reason::{Outside, Unregistered, Primary, Locked, Nested(path), Unfinished(session), Held(item), OpenPull(pull), InUse { pid, name }, Changed(count), Hidden(path), Ignored(paths), NoEvidence, NotLanded, Quiet(until), GitRefused { git }, Stuck { git, remaining }, BranchAhead, NotOwner, BaseDeleted, Unknown(fact)}`, `NotOwner` for gate 11 when this store isn't the repository's removal owner.
+- `cleanup::Reason::{Outside, Unregistered, Primary, Locked, Nested(path), Unfinished(session), Running(session), Held(item), OpenPull(pull), InUse { pid, name }, Changed(count), Hidden(path), Ignored(paths), NoEvidence, NotLanded, Quiet(until), GitRefused { git }, Stuck { git, remaining }, BranchAhead, NotOwner, BaseDeleted, Unknown(fact)}`, `NotOwner` for gate 11 when this store isn't the repository's removal owner.
 - `terminal::Window`, a Kitty window ID, numeric, checked against `kitten @ ls`.
 - `Summary`, the agent's line for `finish`: non-empty, at most 200 characters, with `SummaryError`.
 - The `complete` setting reuses `project::Policy`, as `create` does.

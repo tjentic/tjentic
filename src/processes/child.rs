@@ -117,8 +117,8 @@ impl Child {
             foreground,
         };
         #[cfg(unix)]
-        if let Some(terminal) = &child.foreground
-            && let Err(source) = terminal.hand(leader)
+        if child.foreground.is_some()
+            && let Err(source) = Foreground::hand(leader)
         {
             // Dropping it kills it and takes the terminal back.
             drop(child);

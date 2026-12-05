@@ -28,8 +28,13 @@ pub enum EndError {
         source: io::Error,
     },
     /// Whether the group's leader still runs couldn't be read.
-    #[error(transparent)]
-    Table(#[from] ProcessTableError),
+    #[error("cannot read whether process group {group}'s leader still runs")]
+    Table {
+        /// The group's ID.
+        group: u32,
+        /// Why.
+        source: ProcessTableError,
+    },
 }
 
 /// End `children` together, as a session ends: on Unix `SIGTERM` to every group, up to 5 seconds
@@ -99,7 +104,12 @@ mod imp {
         /// Send `signal` to the group if it is still this one; `false` when it is gone.
         fn signal(&mut self, signal: Option<Signal>, table: &Table) -> Result<bool, EndError> {
             self.collect();
-            let standing = self.group.standing(table.started_at(self.group.leader())?);
+            let leader = self.group.leader();
+            let started_at = table.started_at(leader).map_err(|source| EndError::Table {
+                group: leader,
+                source,
+            })?;
+            let standing = self.group.standing(started_at);
             if standing == Standing::Reused {
                 return Ok(false);
             }
@@ -263,18 +273,24 @@ mod imp {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
     use super::{Child, EndError, Ended, Group, Table};
-    use crate::domain::session::{Standing, ports::Processes as _};
+    use crate::domain::session::{
+        Standing,
+        ports::{ProcessTableError, Processes as _},
+    };
 
     pub(super) fn end_recorded(group: Group, table: &Table) -> Result<Ended, EndError> {
-        if group.standing(table.started_at(group.leader())?) != Standing::Led {
+        let leader = group.leader();
+        let table_error = |source| EndError::Table {
+            group: leader,
+            source,
+        };
+        if group.standing(table.started_at(leader).map_err(table_error)?) != Standing::Led {
             return Ok(Ended::Gone);
         }
-        let pid = Pid::from_u32(group.leader());
-        let mut system = System::new().map_err(|e| {
-            EndError::Table(crate::domain::session::ports::ProcessTableError(Box::new(
-                e,
-            )))
-        })?;
+        let pid = Pid::from_u32(leader);
+        let mut system = System::new()
+            .map_err(|e| ProcessTableError(Box::new(e)))
+            .map_err(table_error)?;
         system.refresh_processes_specifics(
             ProcessesToUpdate::Some(&[pid]),
             true,

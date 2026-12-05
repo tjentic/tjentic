@@ -869,15 +869,21 @@ fn a_finding_the_tracker_refuses_is_not_filed_and_leaves_the_status_alone() {
         "TJ filed no more of the findings outside this change: ` could not file a finding outside the change",
         "**1 blocking finding.**",
         "HIGH change",
-        "outside this change, not filed yet, so tracked as R1-2: the next run of `tj review` files it: `",
+        "outside this change, not filed, so tracked as R1-2, until File R1-2 is ticked: `",
         "- [ ] File R1-2",
     ] {
         assert!(comment.contains(expected), "{expected}\n{comment}");
     }
 
-    // Once the tracker takes it, the next run files it, with nothing pushed or ticked.
+    // A run with nothing new or ticked doesn't retry: it only sets the status again.
     fs::remove_file(forge.path().join("gh/refuse-issues")).unwrap();
     let passes = forge.passes();
+    assert_eq!(code(&forge.review(&[])), 1);
+    assert_eq!(forge.comments().len(), 1);
+    assert_eq!(forge.issues(), Vec::<Value>::new());
+
+    // A tick files it.
+    forge.tick("File R1-2");
     let output = forge.review(&[]);
 
     assert_eq!(code(&output), 1, "{}", stderr(&output));
@@ -885,7 +891,6 @@ fn a_finding_the_tracker_refuses_is_not_filed_and_leaves_the_status_alone() {
     assert_eq!(forge.issues().len(), 1);
     let note = forge.comments().last().unwrap().clone();
     assert!(note.contains("filed R1-2 as"), "{note}");
-    assert!(!note.contains("File R1-2"), "{note}");
 }
 
 #[test]
@@ -1120,7 +1125,7 @@ fn a_tracker_selection_tj_cannot_use_files_nothing_and_does_not_block() {
     let [comment] = forge.comments().try_into().unwrap();
     for expected in [
         "TJ filed no more of the findings outside this change: ` .tjentic/tracker.toml on the base branch lists several trackers (a, b) and no default: name one as its default",
-        "outside this change, not filed yet, so tracked as R1-1: the next run of `tj review` files it: `",
+        "outside this change, not filed, so tracked as R1-1: `",
     ] {
         assert!(comment.contains(expected), "{expected}\n{comment}");
     }
@@ -2838,4 +2843,34 @@ fn a_record_too_large_for_a_comment_prints_the_findings_and_sets_error() {
     assert!(stderr.contains("HIGH on app.py:1."), "{stderr}");
     assert_eq!(forge.comments(), Vec::<String>::new());
     assert_eq!(forge.states(), ["pending", "error"]);
+}
+
+#[test]
+fn a_base_branch_force_pushed_back_reads_the_whole_pull_request_again() {
+    let mut forge = Forge::new();
+    let before = forge.base.clone();
+    forge.advance_main(&[("more.md", "more\n")]);
+    forge.merge_main();
+    forge.answer("findings.json", &findings(&[]));
+    assert_eq!(code(&forge.review(&[])), 0);
+    let passes = forge.passes();
+    let author = forge.author();
+    git(
+        &author,
+        &[
+            "push",
+            "--quiet",
+            "--force",
+            &forge.bare(),
+            &format!("{before}:refs/heads/main"),
+        ],
+    );
+    forge.base = before;
+    forge.write_pull();
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert!(forge.passes() > passes, "the reviewer ran");
+    assert_eq!(forge.since(), None);
 }

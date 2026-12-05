@@ -242,10 +242,6 @@ pub trait Forge {
     /// skipped.
     fn record(&self) -> Result<Option<Posted>, ForgeError>;
 
-    /// The newest record, when its comment came after the one in `read`, or after none:
-    /// another review finished first.
-    fn newer(&self, read: Option<&Comment>) -> Result<Option<Posted>, ForgeError>;
-
     /// Report a run that reviewed nothing: post a comment with the record when the run changed
     /// it, then set the status on its head. Returns the comment's address, which is the
     /// earlier one when it posts none.

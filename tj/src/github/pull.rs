@@ -535,12 +535,6 @@ impl Forge for Pull {
         self.newest()
     }
 
-    fn newer(&self, read: Option<&kept::Comment>) -> Result<Option<Posted>, ForgeError> {
-        Ok(self
-            .newest()?
-            .filter(|newest| read.is_none_or(|read| newest.comment().id() > read.id())))
-    }
-
     fn settle(&self, settlement: &Settlement<'_>) -> Result<String, ForgeError> {
         let url = if settlement.posts() {
             let tail = Tail::new(settlement.ledger(), settlement.follows_up(), &self.hidden)

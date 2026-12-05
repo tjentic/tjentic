@@ -208,6 +208,7 @@ struct Entry {
     file: String,
     line: Option<u32>,
     label: String,
+    convention: Option<String>,
     summary: String,
     consequence: String,
     blocks: bool,
@@ -299,6 +300,9 @@ impl Entry {
             file: hidden.apply(wording.location().file()),
             line: wording.location().line(),
             label: hidden.apply(wording.label()),
+            convention: wording
+                .convention()
+                .map(|convention| hidden.apply(convention)),
             summary: hidden.apply(wording.summary()),
             consequence: hidden.apply(wording.consequence()),
             blocks: effect.blocks(),
@@ -344,7 +348,8 @@ impl TryFrom<Entry> for Tracked {
             entry.summary,
             entry.consequence,
         )
-        .map_err(Unreadable::Blank)?;
+        .map_err(Unreadable::Blank)?
+        .breaking(entry.convention);
         let recommendation = entry.recommendation.map(|advice| {
             let action = match advice.action {
                 Act::Fix => Action::Fix,
@@ -436,7 +441,8 @@ mod tests {
         );
         let body = format!("Findings.\n\n{block}\n");
         let (read, decisions) = read(&body, PULL).unwrap().unwrap();
-        assert_eq!(read, record);
+        // Every field, each finding's wording, effect and standing included.
+        assert_eq!(format!("{read:?}"), format!("{record:?}"));
         assert!(decisions.is_empty());
     }
 

@@ -543,10 +543,11 @@ impl Findings {
     }
 
     /// File the findings outside the change that don't block with `file`, those with one
-    /// `subject` as one item, until the first it can't or a stop. Filing never changes the
-    /// review's status, so a finding that doesn't block never blocks the merge: the comment says
-    /// why the rest weren't filed, and the next review files them. An item a request filed as
-    /// the stop came stays named.
+    /// `subject` as one item, until the first it can't or a stop. A finding the record tracks,
+    /// such as one that names a waived or reopened finding, is never filed here. Filing never
+    /// changes the review's status, so a finding that doesn't block never blocks the merge: the
+    /// comment says why the rest weren't filed. An item a request filed as the stop came stays
+    /// named.
     pub(crate) fn file(
         &mut self,
         subject: impl Fn(&Finding) -> String,
@@ -554,7 +555,7 @@ impl Findings {
     ) {
         let mut subjects: Vec<(String, Vec<usize>)> = Vec::new();
         for (at, finding) in self.kept.iter().enumerate() {
-            if !finding.to_file() || finding.filed.is_some() {
+            if !finding.to_file() || finding.filed.is_some() || finding.tracked.is_some() {
                 continue;
             }
             let key = subject(finding);
@@ -603,23 +604,18 @@ impl Findings {
         }
     }
 
-    /// How many findings that don't block are the author's to fix, how many items TJ filed or
-    /// linked for the rest, and how many of the rest it didn't file.
-    pub(crate) fn followed_up(&self) -> (usize, usize, usize) {
-        let fix = self.others().filter(|finding| finding.in_change()).count();
-        let mut places: Vec<&str> = self
-            .others()
+    /// How many items TJ filed or linked for the findings outside the change that don't block,
+    /// and how many of those findings it didn't file.
+    pub(crate) fn followed_up(&self) -> (usize, usize) {
+        let outside = || self.others().filter(|finding| !finding.in_change());
+        let mut places: Vec<&str> = outside()
             .filter_map(Finding::filed)
             .map(Filed::place)
             .collect();
         let filed_findings = places.len();
         places.sort_unstable();
         places.dedup();
-        (
-            fix,
-            places.len(),
-            self.others().count() - fix - filed_findings,
-        )
+        (places.len(), outside().count() - filed_findings)
     }
 
     /// The built-in findings the second pass dropped.
@@ -1168,68 +1164,48 @@ impl fmt::Display for Report<'_> {
                 Counted(findings.unread().len(), "path")
             ),
             Outcome::Reviewed { findings, .. } => {
-                if let Some(round) = self.round {
-                    let record = round.record();
-                    let blocking = record.blockers().count();
-                    if record.handover() {
-                        return write!(
-                            f,
-                            "Handed over after round {}: {} in {range} wait for a decision",
-                            record.round(),
-                            Counted(blocking, "blocking finding")
-                        );
-                    }
-                    if blocking > 0 {
-                        return write!(
-                            f,
-                            "{} in {range} after round {}",
-                            Counted(blocking, "blocking finding"),
-                            record.round()
-                        );
-                    }
-                }
-                // A finished review's record has no blocking finding open by now.
-                let blocking = match self.round {
-                    Some(_) => 0,
-                    None => findings.blocking().count(),
-                };
-                if blocking == 0 {
-                    write!(f, "No blocking findings in {range}")?;
-                    let (mut fix, filed, unfiled) = findings.followed_up();
-                    // With a record, what the author has to fix is what it holds open in the
-                    // change, whichever round found it.
-                    if let Some(round) = self.round {
-                        fix = round
-                            .record()
-                            .open()
-                            .filter(|tracked| !tracked.blocks() && tracked.effect().in_change())
-                            .count();
-                    }
-                    return match (fix, filed, unfiled) {
-                        (0, 0, 0) => Ok(()),
-                        (fix, filed, 0) => write!(f, ": {fix} to fix in this PR, {filed} filed"),
-                        (fix, filed, unfiled) => write!(
-                            f,
-                            ": {fix} to fix in this PR, {filed} filed, {unfiled} not filed"
-                        ),
+                // TJ merges every review that read all of the change into the record, so only a
+                // test reports one without a round.
+                let Some(round) = self.round else {
+                    return match findings.blocking().count() {
+                        0 => write!(f, "No blocking findings in {range}"),
+                        blocking => {
+                            write!(f, "{} in {range}", Counted(blocking, "blocking finding"))
+                        }
                     };
-                }
-                let counted = |kind| {
-                    findings
-                        .blocking()
-                        .filter(|finding| finding.kind == kind)
-                        .count()
                 };
-                write!(
-                    f,
-                    "{} in {range}: {}, {}",
-                    Counted(blocking, "blocking finding"),
-                    Counted(counted(Kind::Defect), "defect"),
-                    Counted(counted(Kind::Standards), "standards finding")
-                )?;
-                match counted(Kind::Preference) {
-                    0 => Ok(()),
-                    other => write!(f, ", {}", Counted(other, "other finding")),
+                let record = round.record();
+                let blocking = record.blockers().count();
+                if record.handover() {
+                    return write!(
+                        f,
+                        "Handed over after round {}: {} in {range} wait for a decision",
+                        record.round(),
+                        Counted(blocking, "blocking finding")
+                    );
+                }
+                if blocking > 0 {
+                    return write!(
+                        f,
+                        "{} in {range} after round {}",
+                        Counted(blocking, "blocking finding"),
+                        record.round()
+                    );
+                }
+                write!(f, "No blocking findings in {range}")?;
+                // What the author has to fix is what the record holds open in the change,
+                // whichever round found it.
+                let fix = record
+                    .open()
+                    .filter(|tracked| !tracked.blocks() && tracked.effect().in_change())
+                    .count();
+                match (fix, findings.followed_up()) {
+                    (0, (0, 0)) => Ok(()),
+                    (fix, (filed, 0)) => write!(f, ": {fix} to fix in this PR, {filed} filed"),
+                    (fix, (filed, unfiled)) => write!(
+                        f,
+                        ": {fix} to fix in this PR, {filed} filed, {unfiled} not filed"
+                    ),
                 }
             }
         }
@@ -1507,7 +1483,18 @@ mod tests {
     }
 
     #[test]
-    fn the_verdict_counts_blocking_findings_by_kind() {
+    fn a_finding_the_record_tracks_is_never_filed_as_one_outside_the_change() {
+        let mut waived = rated(Kind::Defect, Severity::Low).reaching(Scope::Outside, false);
+        waived.tracked = Some(FindingId::parse("R1-1").unwrap());
+        let mut findings = Findings::new(vec![waived], Vec::new(), Vec::new());
+
+        findings.file(|_| "subject".to_owned(), |_| unreachable!("never filed"));
+
+        assert_eq!(findings.kept[0].filed, None);
+    }
+
+    #[test]
+    fn a_review_that_did_not_finish_says_why() {
         let candidate = candidate();
         let reviewer = Reviewer::new(
             Client::Claude,
@@ -1516,44 +1503,6 @@ mod tests {
             Effort::new("high".to_owned()).unwrap(),
         );
         let standards = Standards::new(Vec::new(), Conventions::new([]), None);
-        let line = |findings: &Findings| {
-            Report::new(
-                &candidate,
-                &reviewer,
-                &standards,
-                Outcome::Reviewed {
-                    findings,
-                    native: "",
-                },
-            )
-            .to_string()
-        };
-        let one = Findings::new(vec![finding(Kind::Defect)], Vec::new(), Vec::new());
-        assert_eq!(
-            line(&one),
-            "1 blocking finding in aaaaaaa..bbbbbbb: 1 defect, 0 standards findings"
-        );
-        let none = Findings::new(
-            vec![rated(Kind::Preference, Severity::Low)],
-            Vec::new(),
-            Vec::new(),
-        );
-        assert_eq!(
-            line(&none),
-            "No blocking findings in aaaaaaa..bbbbbbb: 1 to fix in this PR, 0 filed"
-        );
-        let clean = Findings::new(Vec::new(), Vec::new(), Vec::new());
-        assert_eq!(line(&clean), "No blocking findings in aaaaaaa..bbbbbbb");
-        let exposing = Findings::new(
-            vec![rated(Kind::Preference, Severity::Low).reaching(Scope::Change, true)],
-            Vec::new(),
-            Vec::new(),
-        );
-        assert_eq!(
-            line(&exposing),
-            "1 blocking finding in aaaaaaa..bbbbbbb: 0 defects, 0 standards findings, 1 other \
-             finding"
-        );
         let failed = ports::Unfinished::Pass(ports::PassError::Interrupted);
         let report = Report::new(
             &candidate,

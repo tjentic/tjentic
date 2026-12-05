@@ -86,8 +86,9 @@ fn follows_up(backlog: &impl Backlog, ledger: &Ledger) -> bool {
 /// A pass that gives no result TJ can trust, or an answer missing a verdict, ends the review
 /// with `error`, reported like a verdict, and posts no record. A failure to report leaves no
 /// `pending` behind if GitHub accepts one more status, and an unposted comment's findings
-/// for the terminal. When another review posted a newer
-/// record first, this one posts nothing and leaves that record's status.
+/// for the terminal. When another review posted a newer record first, this one posts nothing
+/// and leaves that record's status; boxes ticked meanwhile on the comment it read are applied
+/// before it posts.
 pub fn review<F: Forge, P: Passes, C: Checkout, B: Backlog>(
     ports: &Ports<'_, F, P, C, B>,
     candidate: &Candidate,
@@ -116,6 +117,19 @@ pub fn review<F: Forge, P: Passes, C: Checkout, B: Backlog>(
         standards,
         ledger.record_mut(),
     );
+    // Just before posting: a newer record wins, and boxes ticked on the comment read while the
+    // review ran are applied to the merged record, so no tick is lost.
+    let newest = forge.record();
+    if let Ok(Some(newest)) = &newest {
+        if ledger.is_behind(newest) {
+            return yielded(forge, newest.clone(), candidate.head());
+        }
+        if matches!(&passed, Ok((_, _, Some(_)))) {
+            ledger.tick_late(newest, |tracked, comment| {
+                backlog.follow_up(tracked, comment)
+            });
+        }
+    }
     let follows_up = passed.is_ok() && follows_up(backlog, &ledger);
     let cause = passed
         .as_ref()
@@ -139,10 +153,8 @@ pub fn review<F: Forge, P: Passes, C: Checkout, B: Backlog>(
     };
     // Without knowing which record is newest, none can be posted, so the findings go to the
     // terminal instead.
-    match forge.newer(ledger.read()) {
-        Ok(Some(newer)) => return yielded(forge, newer, candidate.head()),
-        Ok(None) => {}
-        Err(error) => return Err(failed(error.unposted(forge.draft(&report)), cause)),
+    if let Err(error) = newest {
+        return Err(failed(error.unposted(forge.draft(&report)), cause));
     }
     match forge.finish(&report) {
         Ok(comment) => Ok(Concluded {
@@ -176,9 +188,9 @@ pub fn conclude(
     ledger: &Ledger,
     head: &Oid,
 ) -> Result<Concluded, ReviewError> {
-    match forge.newer(ledger.read()) {
-        Ok(Some(newer)) => return yielded(forge, newer, head),
-        Ok(None) => {}
+    match forge.record() {
+        Ok(Some(newest)) if ledger.is_behind(&newest) => return yielded(forge, newest, head),
+        Ok(_) => {}
         Err(source) => {
             let _ = forge.abandon(head, &source.to_string());
             return Err(ReviewError::Finish {
@@ -293,10 +305,11 @@ mod tests {
     struct Recorded {
         calls: RefCell<Vec<String>>,
         refuse_finish: bool,
-        /// Whether reading the comments for a newer record fails.
-        refuse_newer: bool,
-        /// A record another review posts before this one reports.
-        newer: Option<Posted>,
+        /// Whether reading the newest record fails.
+        refuse_newest: bool,
+        /// The newest record on GitHub when the review reports: another review's, or the one
+        /// it read, with whatever boxes are ticked by then.
+        newest: Option<Posted>,
     }
 
     impl Forge for Recorded {
@@ -319,14 +332,10 @@ mod tests {
         }
 
         fn record(&self) -> Result<Option<Posted>, ForgeError> {
-            Ok(None)
-        }
-
-        fn newer(&self, _: Option<&Comment>) -> Result<Option<Posted>, ForgeError> {
-            if self.refuse_newer {
+            if self.refuse_newest {
                 return Err(ForgeError::new("read the review record", "HTTP 502".into()));
             }
-            Ok(self.newer.clone())
+            Ok(self.newest.clone())
         }
 
         fn draft(&self, report: &Report<'_>) -> String {
@@ -560,6 +569,24 @@ mod tests {
     }
 
     #[test]
+    fn a_box_ticked_while_the_review_runs_is_applied_before_it_posts() {
+        let backlog = Numbered::default();
+        let ledger = decide(&backlog, posted(Decisions::default()));
+        let waive = FindingId::parse("R1-1").unwrap();
+        let forge = Recorded {
+            newest: Some(posted(Decisions::new(false, vec![waive], Vec::new()))),
+            ..Recorded::default()
+        };
+        let mut passes = Told::new(false, Vec::new());
+        passes.verdicts = vec![(waive, false)];
+
+        let concluded = reviewed_on(&backlog, &forge, &passes, 2, ledger).unwrap();
+
+        assert_eq!(concluded.status, Status::Success, "{}", concluded.verdict);
+        assert_eq!(*forge.calls.borrow(), ["pending", "success"]);
+    }
+
+    #[test]
     fn a_defect_moves_pending_to_failure() {
         let forge = Recorded::default();
         let passes = Told::new(false, vec![defect()]);
@@ -606,7 +633,7 @@ mod tests {
     #[test]
     fn findings_that_cannot_be_posted_for_want_of_the_newest_record_reach_the_terminal() {
         let forge = Recorded {
-            refuse_newer: true,
+            refuse_newest: true,
             ..Recorded::default()
         };
         let passes = Told::new(false, vec![defect()]);
@@ -766,7 +793,7 @@ mod tests {
     #[test]
     fn a_review_that_finds_a_newer_record_leaves_that_record_s_status() {
         let forge = Recorded {
-            newer: Some(posted(Decisions::default())),
+            newest: Some(posted(Decisions::default())),
             ..Recorded::default()
         };
         let passes = Told::new(false, Vec::new());
@@ -820,7 +847,10 @@ mod tests {
             earlier.comment().clone(),
         );
         let ledger = decide(&backlog, ticked);
-        assert_eq!(ledger.next(&oid('c'), "main"), Next::Recount);
+        assert_eq!(
+            ledger.next(&Candidate::new("main".to_owned(), oid('a'), oid('c'))),
+            Next::Recount
+        );
         assert_eq!(*backlog.filed.borrow(), ["R2-1"]);
         let forge = Recorded::default();
         let concluded = conclude(&forge, &backlog, Settled::Recount, &ledger, &oid('c')).unwrap();

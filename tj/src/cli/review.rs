@@ -122,24 +122,6 @@ impl Review {
                 None => pull,
             }
         };
-        // Nothing ticked or left to file: a pull request that waits, or has nothing new at the
-        // same head and base branch, needs no checkout.
-        if let Some(posted) = &posted
-            && posted.decisions().is_empty()
-            && !posted.record().awaits_filing()
-        {
-            let settled = match posted.record().next(pull.head(), pull.base().name(), false) {
-                Next::Wait => Some(Settled::Wait),
-                Next::Again => Some(Settled::Again),
-                Next::Recount | Next::Proceed => None,
-            };
-            if let Some(settled) = settled {
-                let ledger = Ledger::kept(posted.clone());
-                let pull = hide(pull);
-                let concluded = service::restate(&pull, settled, &ledger, pull.head());
-                return Ok(report::<Store>(concluded, None, &pull, pull.head()));
-            }
-        }
         let (candidate, checkout) = Detached::fetch(
             &pull.clone_url(),
             pull.reference(),
@@ -176,7 +158,8 @@ impl Review {
             Some(posted) => service::decide(&backlog, posted),
             None => Ledger::first(Record::new(pull.number(), Cap::default(), &candidate)),
         };
-        let settled = match ledger.next(candidate.head(), candidate.base()) {
+        // A fetch first even with nothing ticked: "nothing new" needs the merge base too.
+        let settled = match ledger.next(&candidate) {
             Next::Wait => Some(Settled::Wait),
             Next::Again => Some(Settled::Again),
             Next::Recount => Some(Settled::Recount),

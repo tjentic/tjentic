@@ -1,10 +1,4 @@
-use std::{
-    collections::BTreeMap,
-    fmt,
-    hash::{Hash, Hasher},
-    num::NonZeroU32,
-    ops::RangeInclusive,
-};
+use std::{collections::BTreeMap, fmt, num::NonZeroU32, ops::RangeInclusive};
 
 use strum::Display;
 use thiserror::Error;
@@ -181,6 +175,8 @@ impl Verdict {
 pub struct Wording {
     location: Location,
     label: String,
+    /// The convention it breaks, which with its file makes it one item when filed.
+    convention: Option<String>,
     summary: String,
     consequence: String,
 }
@@ -200,13 +196,25 @@ impl Wording {
         Ok(Self {
             location,
             label,
+            convention: None,
             summary,
             consequence,
         })
     }
 
+    /// This wording, naming the `convention` the finding breaks, if any.
+    #[must_use]
+    pub fn breaking(self, convention: Option<String>) -> Self {
+        Self { convention, ..self }
+    }
+
     pub(crate) fn location(&self) -> &Location {
         &self.location
+    }
+
+    /// The convention it breaks, `<plugin>:<name>`, if any.
+    pub(crate) fn convention(&self) -> Option<&str> {
+        self.convention.as_deref()
     }
 
     /// The reviewer's label, such as `HIGH · defect`, shown and never read.
@@ -313,7 +321,8 @@ pub struct TransitionError {
 }
 
 /// A finding the record tracks by its ID across reviews. A [`Finding`] is one review's output.
-/// It is an entity: two are the same finding when their IDs are equal, whatever each says.
+/// It is an entity: two are the same finding when their [`Tracked::id`]s are equal, whatever
+/// each says.
 #[derive(Debug, Clone)]
 pub struct Tracked {
     id: FindingId,
@@ -321,20 +330,6 @@ pub struct Tracked {
     effect: Effect,
     standing: Standing,
     recommendation: Option<Recommendation>,
-}
-
-impl PartialEq for Tracked {
-    fn eq(&self, other: &Self) -> bool {
-        self.id == other.id
-    }
-}
-
-impl Eq for Tracked {}
-
-impl Hash for Tracked {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.id.hash(state);
-    }
 }
 
 impl Tracked {
@@ -368,6 +363,7 @@ impl Tracked {
             wording: Wording {
                 location: finding.location().relative(checkout),
                 label: format!("{} · {}{convention}", finding.severity(), finding.kind()),
+                convention: finding.convention().map(str::to_owned),
                 summary: finding.summary().to_owned(),
                 consequence: finding.consequence().to_owned(),
             },
@@ -405,12 +401,6 @@ impl Tracked {
 
     pub(crate) fn is_open(&self) -> bool {
         self.standing == Standing::Open
-    }
-
-    /// Whether TJ files it without a tick: it is open, outside the change and doesn't block,
-    /// so a review that found it couldn't file it.
-    pub(crate) fn waits_to_be_filed(&self) -> bool {
-        self.is_open() && !self.effect.in_change && !self.effect.blocks
     }
 
     /// Whether it blocks the merge now: it blocks, and it is open.
@@ -607,6 +597,21 @@ impl Decisions {
     pub fn is_empty(&self) -> bool {
         !self.another_round && self.waive.is_empty() && self.file.is_empty()
     }
+
+    /// The boxes ticked here that weren't in `earlier`, a read of the same comment.
+    fn since(&self, earlier: &Self) -> Self {
+        let new = |ids: &[FindingId], before: &[FindingId]| {
+            ids.iter()
+                .filter(|id| !before.contains(id))
+                .copied()
+                .collect()
+        };
+        Self {
+            another_round: self.another_round && !earlier.another_round,
+            waive: new(&self.waive, &earlier.waive),
+            file: new(&self.file, &earlier.file),
+        }
+    }
 }
 
 /// What applying the decisions did.
@@ -620,6 +625,16 @@ pub struct Decided {
 }
 
 impl Decided {
+    /// Add what `later` decided, the boxes ticked after these were applied.
+    fn add(&mut self, later: Self) {
+        self.another_round |= later.another_round;
+        self.waived.extend(later.waived);
+        self.filed.extend(later.filed);
+        if later.unfiled.is_some() {
+            self.unfiled = later.unfiled;
+        }
+    }
+
     /// Whether nothing was decided.
     pub fn is_empty(&self) -> bool {
         !self.another_round
@@ -774,7 +789,7 @@ pub struct Saved {
 /// A pull request's review record: every finding tracked by ID, the reviews so far, the cap
 /// and whether it waits for a decision. TJ keeps it at the end of its comment on the pull
 /// request, so every machine sees it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone)]
 pub struct Record {
     pull: NonZeroU32,
     round: u32,
@@ -929,14 +944,18 @@ impl Record {
         }
     }
 
-    /// What a run at `head`, against the branch named `base`, does once the ticked decisions
-    /// are applied: a handed over pull request waits, the head and base the record covers are
-    /// not reviewed again, and a new head or base is. `changed` says whether the ticked
+    /// What a run of `candidate` does once the ticked decisions are applied: a handed over
+    /// pull request waits, the change the record covers, at the same head, base branch and
+    /// merge base, is not reviewed again, and any other is. `changed` says whether the ticked
     /// decisions changed anything, so it must be posted.
-    pub fn next(&self, head: &Oid, base: &str, changed: bool) -> Next {
+    pub fn next(&self, candidate: &Candidate, changed: bool) -> Next {
         let next = if self.handover {
             Next::Wait
-        } else if self.round > 0 && *head == self.head && base == self.base {
+        } else if self.round > 0
+            && *candidate.head() == self.head
+            && candidate.base() == self.base
+            && *candidate.merge_base() == self.merge_base
+        {
             Next::Again
         } else {
             Next::Proceed
@@ -948,13 +967,12 @@ impl Record {
     }
 
     /// Apply the `decisions` ticked in the record's comment: file each finding ticked to follow
-    /// up with `follow_up`, and each one outside the change that an earlier review couldn't
-    /// file unless it is ticked to waive, waive each ticked to waive, and, at a handover, allow
-    /// another round when ticked. Following up wins over waiving one finding. Only an open
-    /// finding is settled, and one that could expose something is never filed. Filing stops at
-    /// the first that fails, leaving the rest open; an item filed before a stop is kept. A handed over pull request still waits while a
-    /// blocking finding is open, unless another round is allowed: exactly one more failing
-    /// review, however many failed before.
+    /// up with `follow_up`, waive each ticked to waive, and, at a handover, allow another round
+    /// when ticked. Following up wins over waiving one finding. Only an open finding is
+    /// settled, and one that could expose something is never filed. Filing stops at the first
+    /// that fails, leaving the rest open; an item filed before a stop is kept. A handed over
+    /// pull request still waits while a blocking finding is open, unless another round is
+    /// allowed: exactly one more failing review, however many failed before.
     pub(crate) fn apply(
         &mut self,
         decisions: &Decisions,
@@ -966,9 +984,7 @@ impl Record {
             if !tracked.is_open() {
                 continue;
             }
-            let files = decisions.file.contains(&tracked.id)
-                || (tracked.waits_to_be_filed() && !decisions.waive.contains(&tracked.id));
-            if files && !tracked.effect.exposes {
+            if decisions.file.contains(&tracked.id) && !tracked.effect.exposes {
                 if let Some((unfiled, _)) = &mut decided.unfiled {
                     unfiled.push(tracked.id);
                     continue;
@@ -1126,7 +1142,7 @@ impl Record {
     }
 
     /// Track each of `findings` outside the change that this round couldn't file, so none is
-    /// lost: open, not blocking, filed by a tick or by the next run. Its path is read as
+    /// lost: open, not blocking, and filed once someone ticks to file it. Its path is read as
     /// [`Record::merge`] reads one.
     pub(crate) fn keep_unfiled(&mut self, findings: &mut Findings, checkout: &[String]) {
         let Some(round) = NonZeroU32::new(self.round) else {
@@ -1156,12 +1172,6 @@ impl Record {
             self.tracked.push(Tracked::raised(id, finding, checkout));
             finding.tracked = Some(id);
         }
-    }
-
-    /// Whether a run must file one of its findings though nothing new was pushed or ticked:
-    /// one outside the change that an earlier review couldn't file.
-    pub fn awaits_filing(&self) -> bool {
-        self.tracked.iter().any(Tracked::waits_to_be_filed)
     }
 
     /// Move the record to `candidate`, whose author changed nothing since its head: only the
@@ -1196,7 +1206,7 @@ impl Record {
 }
 
 /// A record as TJ posted it, with the boxes ticked in its comment since.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone)]
 pub struct Posted {
     record: Record,
     decisions: Decisions,
@@ -1268,11 +1278,13 @@ impl Comment {
 
 /// The record a run builds on, the comment it was read from, the newer records skipped as
 /// unreadable, and the decisions applied to it since.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone)]
 pub struct Ledger {
     record: Record,
     read: Option<Comment>,
     skipped: usize,
+    /// The boxes of that comment already applied to the record.
+    ticked: Decisions,
     decided: Decided,
 }
 
@@ -1283,6 +1295,7 @@ impl Ledger {
             record,
             read: None,
             skipped: 0,
+            ticked: Decisions::default(),
             decided: Decided::default(),
         }
     }
@@ -1293,6 +1306,7 @@ impl Ledger {
             record: posted.record,
             read: Some(posted.comment),
             skipped: posted.skipped,
+            ticked: Decisions::default(),
             decided: Decided::default(),
         }
     }
@@ -1315,8 +1329,44 @@ impl Ledger {
             record,
             read: Some(comment),
             skipped,
+            ticked: decisions,
             decided,
         }
+    }
+
+    /// Whether `newest`, the newest record on GitHub, was posted after the one this ledger
+    /// read, or after none: another review finished first.
+    pub(crate) fn is_behind(&self, newest: &Posted) -> bool {
+        self.read
+            .as_ref()
+            .is_none_or(|read| newest.comment().id() > read.id())
+    }
+
+    /// Apply the boxes ticked on the comment this ledger read since it was read, as `newest`,
+    /// that comment read again, shows them, filing with `follow_up`, so a tick made during a
+    /// review isn't lost when its comment stops counting.
+    pub(crate) fn tick_late(
+        &mut self,
+        newest: &Posted,
+        mut follow_up: impl FnMut(&Tracked, &Comment) -> Result<Filed, FileError>,
+    ) {
+        if self
+            .read
+            .as_ref()
+            .is_none_or(|read| read.id() != newest.comment().id())
+        {
+            return;
+        }
+        let late = newest.decisions().since(&self.ticked);
+        if late.is_empty() {
+            return;
+        }
+        let comment = newest.comment();
+        let decided = self
+            .record
+            .apply(&late, |tracked| follow_up(tracked, comment));
+        self.decided.add(decided);
+        self.ticked = newest.decisions().clone();
     }
 
     /// The record.
@@ -1342,10 +1392,9 @@ impl Ledger {
         &self.decided
     }
 
-    /// What a run at `head`, against the branch named `base`, does next, with the decisions
-    /// applied.
-    pub fn next(&self, head: &Oid, base: &str) -> Next {
-        self.record.next(head, base, !self.decided.is_empty())
+    /// What a run of `candidate` does next, with the decisions applied.
+    pub fn next(&self, candidate: &Candidate) -> Next {
+        self.record.next(candidate, !self.decided.is_empty())
     }
 
     /// Move the record to `candidate`, whose author changed nothing since its head.
@@ -1681,7 +1730,8 @@ mod tests {
             .unwrap_err(),
             RoundError::Unknown(id("R1-3"))
         );
-        assert_eq!(record, before);
+        // Every field, each finding's wording, effect and standing included.
+        assert_eq!(format!("{record:?}"), format!("{before:?}"));
         assert_eq!(
             RoundError::Missing(vec![id("R1-1"), id("R1-2")]).to_string(),
             "the reviewer gave no verdict on R1-1, R1-2"
@@ -1813,7 +1863,7 @@ mod tests {
     }
 
     #[test]
-    fn a_finding_outside_the_change_that_wasnt_filed_is_kept_and_filed_next_run() {
+    fn a_finding_outside_the_change_that_wasnt_filed_is_kept_until_ticked() {
         let mut record = record();
         let mut findings = reviewed(
             vec![
@@ -1832,14 +1882,14 @@ mod tests {
         let kept = record.find(id("R1-1")).unwrap();
         assert!(kept.is_open() && !kept.blocks() && !kept.effect().in_change());
         assert_eq!(record.status(), Status::Success);
-        assert!(record.awaits_filing());
-
-        // The next run files it with nothing ticked.
-        let decided = record.apply(&Decisions::default(), |tracked| {
-            Ok(Filed::new(format!("#{}", tracked.id()), None))
-        });
+        // Nothing ticked files nothing; a tick files it.
+        let decided = record.apply(&Decisions::default(), |_| unreachable!("not ticked"));
+        assert!(decided.is_empty());
+        let decided = record.apply(
+            &Decisions::new(false, Vec::new(), vec![id("R1-1")]),
+            |tracked| Ok(Filed::new(format!("#{}", tracked.id()), None)),
+        );
         assert_eq!(decided.filed()[0].0, id("R1-1"));
-        assert!(!record.awaits_filing());
     }
 
     #[test]
@@ -1918,12 +1968,16 @@ mod tests {
     }
 
     #[test]
-    fn another_base_branch_at_the_same_head_is_reviewed_again() {
+    fn another_base_branch_or_merge_base_at_the_same_head_is_reviewed_again() {
         let mut record = record();
         merge(&mut record, 'b', Vec::new(), &[]).unwrap();
-        assert_eq!(record.next(&oid('b'), "main", false), Next::Again);
-        assert_eq!(record.next(&oid('b'), "release", false), Next::Proceed);
-        assert_eq!(record.next(&oid('b'), "release", true), Next::Proceed);
+        assert_eq!(record.next(&candidate('b'), false), Next::Again);
+        let retargeted = Candidate::new("release".to_owned(), oid('a'), oid('b'));
+        assert_eq!(record.next(&retargeted, false), Next::Proceed);
+        assert_eq!(record.next(&retargeted, true), Next::Proceed);
+        // The base branch was force-pushed back, so the pull request holds commits no round read.
+        let rewound = Candidate::new("main".to_owned(), oid('9'), oid('b'));
+        assert_eq!(record.next(&rewound, false), Next::Proceed);
     }
 
     #[test]
@@ -1965,8 +2019,8 @@ mod tests {
         let record = handed_over();
         assert_eq!((record.round(), record.failing()), (3, 3));
         assert!(record.handover());
-        assert_eq!(record.next(&oid('d'), "main", false), Next::Wait);
-        assert_eq!(record.next(&oid('e'), "main", false), Next::Wait);
+        assert_eq!(record.next(&candidate('d'), false), Next::Wait);
+        assert_eq!(record.next(&candidate('e'), false), Next::Wait);
     }
 
     #[test]
@@ -1995,13 +2049,13 @@ mod tests {
     fn what_a_run_does_follows_from_the_record_once_decisions_apply() {
         let mut record = record();
         assert_eq!(
-            record.next(&oid('b'), "main", false),
+            record.next(&candidate('b'), false),
             Next::Proceed,
             "nothing reviewed yet"
         );
         merge(&mut record, 'b', vec![high("a.rs", 1)], &[]).unwrap();
-        assert_eq!(record.next(&oid('b'), "main", false), Next::Again);
-        assert_eq!(record.next(&oid('c'), "main", false), Next::Proceed);
+        assert_eq!(record.next(&candidate('b'), false), Next::Again);
+        assert_eq!(record.next(&candidate('c'), false), Next::Proceed);
 
         let waive = |ids: &[&str]| {
             Decisions::new(false, ids.iter().map(|text| id(text)).collect(), Vec::new())
@@ -2010,18 +2064,18 @@ mod tests {
         all.apply(&waive(&["R3-1"]), |_| {
             unreachable!("nothing is followed up")
         });
-        assert_eq!(all.next(&oid('d'), "main", true), Next::Recount);
-        assert_eq!(all.next(&oid('e'), "main", true), Next::Proceed);
+        assert_eq!(all.next(&candidate('d'), true), Next::Recount);
+        assert_eq!(all.next(&candidate('e'), true), Next::Proceed);
         let mut another = handed_over();
         another.apply(&Decisions::new(true, Vec::new(), Vec::new()), |_| {
             unreachable!("nothing is followed up")
         });
-        assert_eq!(another.next(&oid('e'), "main", true), Next::Proceed);
+        assert_eq!(another.next(&candidate('e'), true), Next::Proceed);
         let mut partly = handed_over();
         partly.apply(&waive(&["R9-9"]), |_| {
             unreachable!("nothing is followed up")
         });
-        assert_eq!(partly.next(&oid('e'), "main", false), Next::Wait);
+        assert_eq!(partly.next(&candidate('e'), false), Next::Wait);
     }
 
     #[test]
@@ -2128,7 +2182,7 @@ mod tests {
         let decided = record.apply(&follow_up, |_| unreachable!("never filed"));
         assert!(decided.is_empty());
         assert_eq!(standing(&record, "R1-1"), Standing::Open);
-        assert_eq!(record.next(&oid('e'), "main", false), Next::Wait);
+        assert_eq!(record.next(&candidate('e'), false), Next::Wait);
     }
 
     #[test]
@@ -2169,8 +2223,8 @@ mod tests {
             .is_ok()
         );
         assert_eq!(
-            Record::restore(saved(0, 0, Vec::new())),
-            Err(RestoreError::NoRound)
+            Record::restore(saved(0, 0, Vec::new())).unwrap_err(),
+            RestoreError::NoRound
         );
         assert!(matches!(
             Record::restore(saved(1, 2, Vec::new())),
@@ -2180,8 +2234,9 @@ mod tests {
             Record::restore(Saved {
                 limit: 2,
                 ..saved(1, 1, Vec::new())
-            }),
-            Err(RestoreError::Limit { limit: 2, cap: 3 })
+            })
+            .unwrap_err(),
+            RestoreError::Limit { limit: 2, cap: 3 }
         );
         assert_eq!(
             Record::restore(saved(
@@ -2191,8 +2246,9 @@ mod tests {
                     tracked("R1-1", Standing::Open),
                     tracked("R1-1", Standing::Open)
                 ]
-            )),
-            Err(RestoreError::Twice(id("R1-1")))
+            ))
+            .unwrap_err(),
+            RestoreError::Twice(id("R1-1"))
         );
         // Raised after the record's round, settled after it, and settled before it was raised.
         for (round, text, standing) in [

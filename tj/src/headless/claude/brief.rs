@@ -244,9 +244,9 @@ impl fmt::Display for Brief<'_> {
                 "\n\nEarlier reviews of this pull request found these findings, which TJ tracks \
                  by ID. For each open one, give a verdict in \"verdicts\", keyed by its ID: \
                  \"fixed\" true only when the code at this head fixes it, and your \"evidence\" \
-                 either way. Give no verdict on any other. Don't list an open one again in \
-                 \"findings\", even on a full read: its verdict covers it, and TJ takes a finding \
-                 at an open one's file and line as that one.\n<earlier-findings>\n{}\n\
+                 either way. Give no verdict on any other. Don't repeat an open finding; give \
+                 its verdict instead. Report any different problem as a new finding, even at the \
+                 same line.\n<earlier-findings>\n{}\n\
                  </earlier-findings>",
                 Listing {
                     lines: &earlier,
@@ -614,7 +614,10 @@ mod tests {
         );
         assert!(text.contains("- R1-2 (fixed in round 2)"), "{text}");
         assert!(
-            text.contains("Don't list an open one again in \"findings\""),
+            text.contains(
+                "Don't repeat an open finding; give its verdict instead. Report any different \
+                 problem as a new finding, even at the same line."
+            ),
             "{text}"
         );
     }

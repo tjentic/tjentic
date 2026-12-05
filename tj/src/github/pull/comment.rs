@@ -198,10 +198,17 @@ impl<'a> Comment<'a> {
                 None => {
                     let why = cell(all.not_filed_because().unwrap_or("TJ didn't reach it"));
                     match finding.tracked() {
-                        Some(id) => format!(
-                            "{row} outside this change, not filed yet, so tracked as {id}: \
-                             the next run of `tj review` files it: {why} |"
-                        ),
+                        Some(id) => {
+                            let tick = if self.0.round().is_some_and(|round| round.follows_up()) {
+                                format!(", until File {id} is ticked")
+                            } else {
+                                String::new()
+                            };
+                            format!(
+                                "{row} outside this change, not filed, so tracked as \
+                                 {id}{tick}: {why} |"
+                            )
+                        }
                         None => format!("{row} outside this change, not filed: {why} |"),
                     }
                 }
@@ -266,12 +273,16 @@ impl<'a> Comment<'a> {
                     self.inline(reason)
                 ),
                 String::new(),
-                if round.is_some() {
-                    "That doesn't change the status. TJ tracks each one it didn't file, with a File \
-                     box: the next run of `tj review` files it, and so does ticking the box and \
-                     running it."
-                } else {
-                    "That doesn't change the status."
+                match round {
+                    Some(round) if round.follows_up() => {
+                        "That doesn't change the status. TJ tracks each one it didn't file, open \
+                         and not blocking: tick its File box and run `tj review` again to file it."
+                    }
+                    Some(_) => {
+                        "That doesn't change the status. TJ tracks each one it didn't file, open \
+                         and not blocking."
+                    }
+                    None => "That doesn't change the status.",
                 }
                 .to_owned(),
                 String::new(),
@@ -503,12 +514,18 @@ impl Shown<'_> {
     /// The round, the failing rounds against the cap, and whether it waits for a decision.
     fn standing(&self) -> Vec<String> {
         let record = self.0.record();
-        let mut lines = vec![format!(
-            "Round {}, failing {} of {}.",
-            record.round(),
-            record.failing(),
-            record.limit()
-        )];
+        // Waiving or filing every blocker ends a handover without raising the limit, so a later
+        // failing review can pass it.
+        let failing = if record.failing() > record.limit() {
+            format!(
+                "failing {} (limit {} reached)",
+                record.failing(),
+                record.limit()
+            )
+        } else {
+            format!("failing {} of {}", record.failing(), record.limit())
+        };
+        let mut lines = vec![format!("Round {}, {failing}.", record.round())];
         if record.handover() {
             lines.push(format!(
                 "**Handed over: waiting for your decision.** {} open, and no reviewer runs until \

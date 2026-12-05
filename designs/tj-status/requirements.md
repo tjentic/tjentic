@@ -3,7 +3,7 @@
 | Fact | Value |
 | --- | --- |
 | Status | Proposed, 4 Dec 2026 |
-| Level | Full, compact: it adds modules and a command to the Rust core, which [the vision](../../VISION.md#5-how-work-happens) floors at full. It only reads, so it reverts cleanly (B1) and changes no shared data (B3). Scripts, agents and `tj dashboard` read its output (B2). Tommy confirmed the level on 4 Dec 2026. |
+| Level | Full, compact: it adds modules and a command to the Rust core, which [the vision](../../VISION.md#5-how-work-happens) floors at full. It only reads, so it reverts cleanly (B1) and changes no shared data (B3), provided the launch details it reads are recorded before the switch ([design D6](design.md#7-for-tommy-to-decide)). Scripts, agents and `tj dashboard` read its output (B2). Tommy confirmed the level on 4 Dec 2026. |
 | Item | [#318](https://github.com/tjentic/tjentic/issues/318), which these mirror, with the scope Tommy set on 4 Dec 2026 |
 | Serves | The vision's "`tj status` shows what is waiting or behind" ([VISION.md](../../VISION.md#2-the-experience)) |
 | Design | [The `tj status` design](design.md) |
@@ -61,7 +61,7 @@
 - `tj status` lists every session TJ launched with R2's fields, and lists each once, a session that was reopened included. A folder narrows it, and a name or id that several sessions share lists them all.
 - A Claude session at a permission prompt shows waiting for Tommy, with the time it started waiting, on the next read. A Codex session shows unknown, and the plan records the gap until TJ can see it.
 - A session whose launcher was killed, or whose tab closed without TJ seeing it, shows stopped, never running or waiting.
-- A pull request's review counts match its `review` status, and its open asks are the unticked items under its ask headings, until [#406](https://github.com/tjentic/tjentic/issues/406).
+- A pull request's review counts match its `review` status, and its open asks are the unticked task items, or the list items and table rows, under its ask headings, until [#406](https://github.com/tjentic/tjentic/issues/406).
 - `tj status --json` prints the same sessions and fields as `tj status`.
 - Ten readers in one minute cause one tracker refresh, and each answers in under 2 seconds even while GitHub is slow; a rate-limited or signed-out `gh` is named as the failed source, with when it last succeeded, and the last pull requests stay.
 - What needs Tommy comes first, longest wait first, and an ask in a task list clears once he ticks it on GitHub.

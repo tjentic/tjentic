@@ -100,7 +100,7 @@ impl Archives {
 
 /// Why the copies couldn't be read or written.
 #[derive(Debug, Error)]
-pub enum CopiesError {
+pub enum ShelfError {
     /// A file or folder couldn't be read.
     #[error("cannot read {}", .path.display())]
     Read {
@@ -135,7 +135,7 @@ enum UnpackError {
     #[error("the tarball has no files in {0}")]
     Empty(String),
     #[error(transparent)]
-    Copies(CopiesError),
+    Copies(ShelfError),
 }
 
 /// The plugin copies the runtime writes for one state folder, and the process that holds the
@@ -250,7 +250,7 @@ impl<'a> Copies<'a> {
     /// Remove what a crash or a reset left behind, then every copy no process holds that isn't
     /// the newest of its plugin in its place. `homes` are Codex profiles to sweep besides those
     /// the store names. A staging folder is removed only here, while no copy is being written.
-    pub fn sweep(&mut self, homes: &[PathBuf]) -> Result<(), CopiesError> {
+    pub fn sweep(&mut self, homes: &[PathBuf]) -> Result<(), ShelfError> {
         let records = self.store.copies()?;
         let mut codex: BTreeSet<PathBuf> = homes.iter().cloned().collect();
         codex.extend(records.iter().filter_map(|each| each.codex_home.clone()));
@@ -370,13 +370,13 @@ impl<'a> Copies<'a> {
             )
             .map_err(|error| UnpackError::Copies(error.into()))?;
         own.create_private().map_err(|source| {
-            UnpackError::Copies(CopiesError::Write {
+            UnpackError::Copies(ShelfError::Write {
                 path: own.clone(),
                 source,
             })
         })?;
         fs::rename(&tree, &record.folder).map_err(|source| {
-            UnpackError::Copies(CopiesError::Write {
+            UnpackError::Copies(ShelfError::Write {
                 path: record.folder.clone(),
                 source,
             })
@@ -386,8 +386,8 @@ impl<'a> Copies<'a> {
 }
 
 /// A new folder in `staging`, removed when dropped.
-fn staged(staging: &Path) -> Result<tempfile::TempDir, CopiesError> {
-    let write = |source| CopiesError::Write {
+fn staged(staging: &Path) -> Result<tempfile::TempDir, ShelfError> {
+    let write = |source| ShelfError::Write {
         path: staging.to_path_buf(),
         source,
     };
@@ -399,8 +399,8 @@ fn staged(staging: &Path) -> Result<tempfile::TempDir, CopiesError> {
 }
 
 /// Each folder directly in `folder`, none when it doesn't exist.
-fn children(folder: &Path) -> Result<Vec<PathBuf>, CopiesError> {
-    let read = |source| CopiesError::Read {
+fn children(folder: &Path) -> Result<Vec<PathBuf>, ShelfError> {
+    let read = |source| ShelfError::Read {
         path: folder.to_path_buf(),
         source,
     };
@@ -420,9 +420,9 @@ fn children(folder: &Path) -> Result<Vec<PathBuf>, CopiesError> {
 }
 
 /// Remove the folder at `path` and everything in it, if it is there.
-fn remove(path: &Path) -> Result<(), CopiesError> {
+fn remove(path: &Path) -> Result<(), ShelfError> {
     match fs::remove_dir_all(path) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(CopiesError::Write {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(ShelfError::Write {
             path: path.to_path_buf(),
             source: error,
         }),
@@ -445,7 +445,7 @@ fn executable(mode: u32) -> bool {
 /// folders are kept; links and anything outside go. Returns what it unpacked.
 fn unpack(tarball: impl Read, folder: Option<&str>, into: &Path) -> Result<Contents, UnpackError> {
     let write = |path: &Path, source| {
-        UnpackError::Copies(CopiesError::Write {
+        UnpackError::Copies(ShelfError::Write {
             path: path.to_path_buf(),
             source,
         })
@@ -510,11 +510,11 @@ fn unpack(tarball: impl Read, folder: Option<&str>, into: &Path) -> Result<Conte
 }
 
 /// What the folder `root` holds now.
-fn read_contents(root: &Path) -> Result<Contents, CopiesError> {
+fn read_contents(root: &Path) -> Result<Contents, ShelfError> {
     let mut contents = Contents::default();
     let mut pending = vec![(root.to_path_buf(), String::new())];
     while let Some((folder, prefix)) = pending.pop() {
-        let read = |source| CopiesError::Read {
+        let read = |source| ShelfError::Read {
             path: folder.clone(),
             source,
         };
@@ -531,7 +531,7 @@ fn read_contents(root: &Path) -> Result<Contents, CopiesError> {
                 pending.push((entry.path(), relative));
             } else if kind.is_file() {
                 let path = entry.path();
-                let bytes = fs::read(&path).map_err(|source| CopiesError::Read {
+                let bytes = fs::read(&path).map_err(|source| ShelfError::Read {
                     path: path.clone(),
                     source,
                 })?;
@@ -604,12 +604,12 @@ impl Shelf for Copies<'_> {
                 .fold(from.folder().to_path_buf(), |at, part| at.join(part));
             let target = path.split('/').fold(tree.clone(), |at, part| at.join(part));
             if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent).map_err(|source| CopiesError::Write {
+                fs::create_dir_all(parent).map_err(|source| ShelfError::Write {
                     path: parent.to_path_buf(),
                     source,
                 })?;
             }
-            fs::copy(&source, &target).map_err(|error| CopiesError::Read {
+            fs::copy(&source, &target).map_err(|error| ShelfError::Read {
                 path: source.clone(),
                 source: error,
             })?;
@@ -636,7 +636,7 @@ impl Shelf for Copies<'_> {
         let plugin = marketplace.join(revision.plugin().as_str());
         let write = |path: &Path| {
             let path = path.to_path_buf();
-            move |source| CopiesError::Write { path, source }
+            move |source| ShelfError::Write { path, source }
         };
         fs::create_dir_all(&plugin).map_err(write(&plugin))?;
         fs::rename(&tree, plugin.join(&short)).map_err(write(&plugin))?;

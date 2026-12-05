@@ -32,7 +32,7 @@ pub struct Remote {
 
 /// Why GitHub gave no marketplace.
 #[derive(Debug, Error)]
-pub enum RemoteError {
+pub enum GitHubError {
     /// The request failed before GitHub answered.
     #[error("cannot ask {url}")]
     Request {
@@ -114,7 +114,7 @@ impl Remote {
         path: &str,
         accept: &str,
         etag: Option<&str>,
-    ) -> Result<(u16, Option<String>, String), RemoteError> {
+    ) -> Result<(u16, Option<String>, String), GitHubError> {
         let url = self
             .api
             .join(path)
@@ -130,7 +130,7 @@ impl Remote {
         if let Some(etag) = etag {
             request = request.header("If-None-Match", etag);
         }
-        let mut response = request.call().map_err(|source| RemoteError::Request {
+        let mut response = request.call().map_err(|source| GitHubError::Request {
             url: url.clone(),
             source,
         })?;
@@ -144,12 +144,12 @@ impl Remote {
             return Ok((status, etag, String::new()));
         }
         if !response.status().is_success() {
-            return Err(RemoteError::Status { url, status });
+            return Err(GitHubError::Status { url, status });
         }
         let body = response
             .body_mut()
             .read_to_string()
-            .map_err(|source| RemoteError::Body {
+            .map_err(|source| GitHubError::Body {
                 url: url.clone(),
                 source,
             })?;
@@ -157,7 +157,7 @@ impl Remote {
     }
 
     /// The default branch's commit, or that it is unchanged since `last`.
-    fn head(&self, last: Option<&MarketplaceRead>) -> Result<Head, RemoteError> {
+    fn head(&self, last: Option<&MarketplaceRead>) -> Result<Head, GitHubError> {
         let (status, etag, body) = self.get(
             &format!("{REPOSITORY}/commits/HEAD"),
             "application/vnd.github.sha",
@@ -167,12 +167,12 @@ impl Remote {
             return Ok(Head::Unchanged);
         }
         let text = body.trim();
-        let commit = Oid::parse(text).map_err(|_| RemoteError::Commit(text.to_owned()))?;
+        let commit = Oid::parse(text).map_err(|_| GitHubError::Commit(text.to_owned()))?;
         Ok(Head::At(commit, etag))
     }
 
     /// The marketplace's manifest at `commit`.
-    fn manifest(&self, commit: &Oid) -> Result<String, RemoteError> {
+    fn manifest(&self, commit: &Oid) -> Result<String, GitHubError> {
         let (_, _, body) = self.get(
             &format!(
                 "{REPOSITORY}/contents/.claude-plugin/marketplace.json?ref={}",
@@ -249,15 +249,15 @@ impl Remote {
 }
 
 /// The marketplace `text`, its manifest at `commit`, lists.
-fn parse(commit: &Oid, text: &str) -> Result<Marketplace, RemoteError> {
+fn parse(commit: &Oid, text: &str) -> Result<Marketplace, GitHubError> {
     let manifest: Manifest =
         serde_json::from_str(text.without_byte_order_mark()).map_err(|source| {
-            RemoteError::Parse {
+            GitHubError::Parse {
                 commit: commit.as_str().to_owned(),
                 source,
             }
         })?;
-    Marketplace::try_from(manifest).map_err(|source| RemoteError::Manifest {
+    Marketplace::try_from(manifest).map_err(|source| GitHubError::Manifest {
         commit: commit.as_str().to_owned(),
         source,
     })

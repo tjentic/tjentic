@@ -636,19 +636,18 @@ impl Selection {
 
     /// Refuse a plugin that `other`, the selection `theirs` gave, lacks.
     fn check_within(&self, other: &Self, theirs: &Versions) -> Result<(), SelectError> {
-        match self
-            .names
-            .iter()
-            .find(|(name, _)| !other.names.contains_key(name))
-        {
+        // Neither client's files select what TJ requires, so only a file's plugin can differ.
+        let missing = self.names.iter().find_map(|(name, origin)| match origin {
+            Origin::File(present_in) if !other.names.contains_key(name) => Some((name, present_in)),
+            _ => None,
+        });
+        match missing {
             None => Ok(()),
-            Some((plugin, Origin::File(present_in))) => Err(SelectError::Differ {
+            Some((plugin, present_in)) => Err(SelectError::Differ {
                 plugin: plugin.clone(),
                 present_in: present_in.clone(),
                 missing_from: theirs.file_lacking(plugin).clone(),
             }),
-            // Neither client's files select what TJ requires.
-            Some((_, Origin::Required)) => Ok(()),
         }
     }
 

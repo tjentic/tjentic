@@ -72,7 +72,6 @@ impl Mcp {
 }
 
 /// The MCP server for one client session.
-#[derive(Clone)]
 struct Server(Arc<Tools>);
 
 /// TJ's tools for one session: who they act for, and how.

@@ -19,7 +19,7 @@ use super::{ISSUE, NEXT, THREAD};
 const CLAUDE: &[(&str, &str)] = &[("CLAUDECODE", "1"), ("CLAUDE_CODE_SESSION_ID", THREAD)];
 
 /// How long a test waits for one reply.
-const REPLY: Duration = Duration::from_secs(60);
+const REPLY: Duration = Duration::from_mins(1);
 
 /// A running `tj mcp`, past MCP's handshake.
 struct Server {
@@ -58,7 +58,7 @@ impl Server {
         };
         let initialized = server.request(
             "initialize",
-            json!({
+            &json!({
                 "protocolVersion": "2025-06-18",
                 "capabilities": {},
                 "clientInfo": {"name": "test", "version": "1"},
@@ -78,7 +78,7 @@ impl Server {
     }
 
     /// The reply to a request.
-    fn request(&mut self, method: &str, params: Value) -> Value {
+    fn request(&mut self, method: &str, params: &Value) -> Value {
         self.next += 1;
         let id = self.next;
         self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
@@ -91,12 +91,12 @@ impl Server {
     }
 
     /// Call `tool`: whether it failed, and its text.
-    fn call(&mut self, tool: &str, arguments: Value, meta: Option<Value>) -> (bool, String) {
+    fn call(&mut self, tool: &str, arguments: &Value, meta: Option<Value>) -> (bool, String) {
         let mut params = json!({"name": tool, "arguments": arguments});
         if let Some(meta) = meta {
             params["_meta"] = meta;
         }
-        let reply = self.request("tools/call", params);
+        let reply = self.request("tools/call", &params);
         let result = &reply["result"];
         assert!(result.is_object(), "{reply}");
         (
@@ -153,7 +153,7 @@ fn both_clients_are_offered_the_same_tools() {
         let mut server =
             Server::start(mcp(root.path(), root.path(), arguments).envs(markers.iter().copied()));
 
-        let listed = server.request("tools/list", json!({}));
+        let listed = server.request("tools/list", &json!({}));
 
         let tools = listed["result"]["tools"].as_array().unwrap();
         let names: Vec<&str> = tools
@@ -203,11 +203,12 @@ fn an_item_needs_no_session_and_the_tool_says_why_nothing_was_created() {
         let mut server =
             Server::start(mcp(root.path(), &project, arguments).envs(markers.iter().copied()));
 
-        let (failed, text) = server.call("create_item", json!({"title": "Fix the login"}), None);
+        let (failed, text) = server.call("create_item", &json!({"title": "Fix the login"}), None);
 
         assert!(failed, "{text}");
         assert!(text.contains("this project selects no tracker"), "{text}");
-        let (failed, text) = server.call("create_item", json!({"title": "A", "owner": "me"}), None);
+        let (failed, text) =
+            server.call("create_item", &json!({"title": "A", "owner": "me"}), None);
         assert!(failed, "{text}");
         assert!(text.contains("unknown field `owner`"), "{text}");
     }
@@ -218,7 +219,7 @@ fn a_codex_wait_needs_the_calling_thread_and_records_nothing_without_it() {
     let root = TempDir::new().unwrap();
     let mut server = Server::start(&mut mcp(root.path(), root.path(), &["--host", "codex"]));
 
-    let (failed, text) = server.call("watch_pull_request", json!({"issue": ISSUE}), None);
+    let (failed, text) = server.call("watch_pull_request", &json!({"issue": ISSUE}), None);
 
     assert!(failed, "{text}");
     assert_eq!(text, "Codex did not supply the calling thread ID");
@@ -230,7 +231,7 @@ fn an_unknown_tool_is_refused() {
     let root = TempDir::new().unwrap();
     let mut server = Server::start(mcp(root.path(), root.path(), &[]).envs(CLAUDE.iter().copied()));
 
-    let reply = server.request("tools/call", json!({"name": "register", "arguments": {}}));
+    let reply = server.request("tools/call", &json!({"name": "register", "arguments": {}}));
 
     assert_eq!(reply["error"]["code"], -32602, "{reply}");
 }
@@ -295,14 +296,14 @@ fn a_wait_is_for_the_calling_session_and_never_one_the_arguments_name() {
     let mut codex = Server::start(&mut codex);
     let (failed, text) = codex.call(
         "watch_pull_request",
-        json!({"issue": ISSUE, "item": "gadget", "thread": NEXT}),
+        &json!({"issue": ISSUE, "item": "gadget", "thread": NEXT}),
         Some(json!({"threadId": THREAD})),
     );
     assert!(failed, "{text}");
     assert!(text.contains("unknown field `thread`"), "{text}");
     let (failed, text) = codex.call(
         "watch_pull_request",
-        json!({"issue": ISSUE, "item": "gadget"}),
+        &json!({"issue": ISSUE, "item": "gadget"}),
         Some(json!({"threadId": THREAD})),
     );
     assert!(!failed, "{text}");
@@ -317,7 +318,7 @@ fn a_wait_is_for_the_calling_session_and_never_one_the_arguments_name() {
     // Claude names its session in the environment; a `_meta` thread is Codex's, and ignored.
     let (failed, text) = claude.call(
         "watch_pull_request",
-        json!({"issue": ISSUE, "item": "gizmo"}),
+        &json!({"issue": ISSUE, "item": "gizmo"}),
         Some(json!({"threadId": NEXT})),
     );
     assert!(!failed, "{text}");

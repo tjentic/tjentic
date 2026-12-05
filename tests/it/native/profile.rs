@@ -8,17 +8,26 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
+    sync::mpsc::{self, Receiver},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
+#[cfg(windows)]
+use process_wrap::std::JobObject;
+#[cfg(unix)]
+use process_wrap::std::ProcessGroup;
+use process_wrap::std::{CommandWrap, KillOnDrop};
 use tempfile::TempDir;
-use wait_timeout::ChildExt;
 
 use super::model::Model;
 
 /// How long one command may run: a print-mode turn takes seconds.
 const DEADLINE: Duration = Duration::from_mins(2);
+/// How often a run checks whether its command has ended.
+const POLL: Duration = Duration::from_millis(100);
+/// How long a run waits for the output still in its pipes once its command has ended.
+const GRACE: Duration = Duration::from_secs(10);
 
 /// The prefixes of the variables a parent session or the developer's own setup may have set for
 /// a client or for TJ, which a scratch user starts without.
@@ -131,42 +140,67 @@ impl Profile {
 
     /// This build's `tj`, as this user runs it in `folder`.
     pub(super) fn tj(&self, folder: &Path, args: &[&str]) -> Output {
-        run(self
-            .command(env!("CARGO_BIN_EXE_tj"))
-            .args(args)
-            .current_dir(folder))
+        let mut command = self.command(env!("CARGO_BIN_EXE_tj"));
+        command.args(args).current_dir(folder);
+        run(command)
     }
 }
 
-/// Runs `command` to its end, or kills it after the deadline and fails with what it printed.
-pub(super) fn run(command: &mut Command) -> Output {
-    let mut child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+/// Runs `command` to its end, in a process group of its own on Unix or a job on Windows, and
+/// then ends whatever it left running, so no process it started holds its output open. Fails
+/// with what it printed when it runs past the deadline.
+pub(super) fn run(mut command: Command) -> Output {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let shown = format!("{command:?}");
+    let mut wrapped = CommandWrap::from(command);
+    #[cfg(unix)]
+    wrapped.wrap(ProcessGroup::leader());
+    #[cfg(windows)]
+    wrapped.wrap(JobObject);
+    wrapped.wrap(KillOnDrop);
+    let mut child = wrapped
         .spawn()
-        .unwrap_or_else(|error| panic!("start {command:?}: {error}"));
-    let drain = |mut pipe: Box<dyn Read + Send>| {
-        thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let _ = pipe.read_to_end(&mut bytes);
-            bytes
-        })
+        .unwrap_or_else(|error| panic!("start {shown}: {error}"));
+    let stdout = drain(child.stdout().take().unwrap());
+    let stderr = drain(child.stderr().take().unwrap());
+    let deadline = Instant::now() + DEADLINE;
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
+        }
+        if Instant::now() >= deadline {
+            break None;
+        }
+        thread::sleep(POLL);
     };
-    let stdout = drain(Box::new(child.stdout.take().unwrap()));
-    let stderr = drain(Box::new(child.stderr.take().unwrap()));
-    let Some(status) = child.wait_timeout(DEADLINE).unwrap() else {
-        let _ = child.kill();
-        child.wait().unwrap();
+    // Ending the whole group closes the pipes, so both reads end soon after.
+    let _ = child.start_kill();
+    let _ = child.wait();
+    let stdout = stdout.recv_timeout(GRACE).unwrap_or_default();
+    let stderr = stderr.recv_timeout(GRACE).unwrap_or_default();
+    let Some(status) = status else {
         panic!(
-            "{command:?} ran past {DEADLINE:?}: {}",
-            String::from_utf8_lossy(&stderr.join().unwrap())
+            "{shown} ran past {DEADLINE:?}:\n{}\n{}",
+            String::from_utf8_lossy(&stdout),
+            String::from_utf8_lossy(&stderr)
         );
     };
     Output {
         status,
-        stdout: stdout.join().unwrap(),
-        stderr: stderr.join().unwrap(),
+        stdout,
+        stderr,
     }
+}
+
+/// Reads `pipe` to its end on a thread of its own, and sends what it read.
+fn drain(mut pipe: impl Read + Send + 'static) -> Receiver<Vec<u8>> {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = pipe.read_to_end(&mut bytes);
+        let _ = sender.send(bytes);
+    });
+    receiver
 }
 
 /// Fails with what `output` printed unless its command succeeded, and returns its standard

@@ -13,7 +13,6 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::Utc;
-use easy_ext::ext;
 use newtype_uuid::{GenericUuid as _, TypedUuid};
 use tj::{
     domain::{
@@ -341,7 +340,7 @@ impl Opened {
             self.worker
                 .run(move |store| store.end_launch(launch, &reason, Utc::now())),
         );
-        if let Err(error) = ended.settled() {
+        if let Err(error) = settled(ended) {
             report(&error.context("recording the launch's end"));
         }
         ran
@@ -354,13 +353,13 @@ impl Opened {
         let launch = self.launch;
         let bound = match runtime.block_on(driver.bind()) {
             Ok(Some(handle)) => {
-                let bound = runtime
-                    .block_on(
+                let bound = settled(
+                    runtime.block_on(
                         self.worker
                             .run(move |store| store.bind_launch(launch, handle, &Table)),
-                    )
-                    .settled()
-                    .map(drop);
+                    ),
+                )
+                .map(drop);
                 if bound.is_ok() {
                     self.accept(runtime, handle);
                 }
@@ -396,7 +395,7 @@ impl Opened {
         if claims.is_empty() {
             return;
         }
-        let settled = runtime.block_on(self.worker.run(move |store| {
+        let finished = runtime.block_on(self.worker.run(move |store| {
             claims.into_iter().try_for_each(|claim| {
                 let outcome: Submission<NotStarted> = if started {
                     Ok(Receipt::Prompted)
@@ -406,7 +405,7 @@ impl Opened {
                 store.finish(claim, &outcome)
             })
         }));
-        if let Err(error) = settled.settled() {
+        if let Err(error) = settled(finished) {
             report(&error.context("recording what became of the held review notices"));
         }
     }
@@ -421,7 +420,7 @@ impl Opened {
             self.worker
                 .run(move |store| store.accept_transfer(id, handle)),
         );
-        if let Err(error) = accepted.settled() {
+        if let Err(error) = settled(accepted) {
             report(&error.context(format!("the recipient couldn't take transfer {id}")));
         }
     }
@@ -451,7 +450,7 @@ impl Opened {
             self.worker
                 .run(move |store| store.record_group(wrapper, group)),
         );
-        if let Err(error) = recorded.settled() {
+        if let Err(error) = settled(recorded) {
             report(&error.context("recording the client's process group"));
         }
         let waited = child.wait_unless(endings);
@@ -459,7 +458,7 @@ impl Opened {
             report(&anyhow::Error::new(error).context("ending what the client started"));
         }
         let forgot = runtime.block_on(self.worker.run(move |store| store.forget_group(group)));
-        if let Err(error) = forgot.settled() {
+        if let Err(error) = settled(forgot) {
             report(&error.context("forgetting the client's process group"));
         }
         Ok(match waited? {
@@ -528,17 +527,13 @@ fn hold_notices(
     Ok(claims)
 }
 
-/// The result of work run on the store's worker: the work's own, or the worker's failure.
-#[ext(WorkedExt)]
-impl<T, E, W> Result<Result<T, E>, W>
+/// The value of work run on the store's worker, or why the work or the worker failed.
+fn settled<T, E, W>(worked: Result<Result<T, E>, W>) -> Result<T>
 where
     E: std::error::Error + Send + Sync + 'static,
     W: std::error::Error + Send + Sync + 'static,
 {
-    /// The work's value, or why the work or the worker failed.
-    fn settled(self) -> Result<T> {
-        self?.map_err(anyhow::Error::new)
-    }
+    worked?.map_err(anyhow::Error::new)
 }
 
 /// Tell the developer about a failure that doesn't change how the session ended.

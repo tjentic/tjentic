@@ -60,7 +60,7 @@ pub enum Error {
     Server(#[from] server::Error),
     /// Another process writes the thread.
     #[error(
-        "Codex already has session {0} loaded, in another Codex terminal or in its app-server daemon after that terminal closed. Close the other terminal. If none is open, run codex app-server daemon stop once no other Codex work is running, then retry."
+        "Codex already has session {0} loaded, in another Codex terminal or in its app-server daemon after that terminal closed. Close the other terminal. If none is open, run codex app-server daemon stop once no other Codex work is running, then retry"
     )]
     Held(Uuid),
     /// Codex resumed another thread or folder than the one asked for.

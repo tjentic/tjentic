@@ -117,7 +117,9 @@ One pull request, from its first review to the maintainer's decision.
 
 Round 2's comment from the example, shortened:
 
-> **TJ review: round 2, failing 2 of 3, `failure`**
+> **TJ review of `e41d07c`**
+>
+> Round 2, failing 2 of 3. `failure`.
 >
 > Reviewed what changed since round 1, `9f2c1ab..e41d07c`, with the whole pull request `a1b2c3d..e41d07c` for context.
 >
@@ -146,7 +148,9 @@ Round 2's comment from the example, shortened:
 
 At the handover, round 3's comment says why it stopped, gives each open finding a recommendation, and adds one box:
 
-> **TJ review: round 3, failing 3 of 3: waiting for your decision**
+> **TJ review of `5c0ffee`**
+>
+> Round 3, failing 3 of 3: waiting for your decision.
 >
 > | ID | Recommendation |
 > | --- | --- |
@@ -386,7 +390,7 @@ Pass 2's answer gains `verdicts`, and a recommendation on each finding:
 ```
 
 - `verdicts` must list exactly the open IDs. The schema says so, and TJ checks it too.
-- `action` is `fix`, `waive` or `file`. `file` on an exposing finding is refused.
+- `action` is `fix`, `waive` or `file`. `file` on an exposing finding becomes `fix`, rather than ending the round in `error`.
 
 A tracked finding's standing:
 
@@ -407,10 +411,10 @@ stateDiagram-v2
 | Decision | Answer |
 | --- | --- |
 | Crates | The existing `tj-listener` package. No new dependency |
-| Modules | `domain::review::record`: the record and its rules, pure. `github::pull::record`: the record's JSON and the comment's blocks. Listing comments and permissions joins the existing `Forge` adapter. `worktree::Detached::since` and `worktree::Hunks`: the range and its line spans. `headless`: verdicts and recommendations. `cli::review`: lock, record, next step |
+| Modules | `domain::review::record`: the record and its rules, pure. `github::pull::record`: the record's JSON and the comment's blocks. Listing comments and permissions joins the existing `Forge` adapter. `worktree::Detached::since`: the range. `Hunks`, the range's line spans, lives in `domain::review::record`, since the domain reads it and may not name an adapter. `headless`: verdicts and recommendations. `cli::review`: lock, record, next step |
 | Visibility | Domain types `pub` within the crate's domain; wire types private to their adapter module |
 | Names | `Record`: the domain's word for what TJ remembers between rounds, as requirement 11 uses it. `Tracked`: a finding with an ID, where `Finding` stays one round's output. `FindingId`: the ID a finding gets once tracked. `Standing` (`Open`, `Fixed`, `Waived`, `Filed`), `Verdict`, `Recommendation`, `Decisions`, `Next` (`Wait`, `Again`, `Recount`, `Proceed`), `Cap`, `Hunks` |
-| Wiring | Ticks are applied, then `Record::next` picks the step, before any fetch. `Wait`, `Again` and `Recount` go to `service::conclude` with no checkout; a recount with a "File" tick fetches the base to read the tracker selection. `Proceed` fetches; an empty range goes to `service::conclude` as a carry, anything else to `service::review` |
+| Wiring | Ticks are applied, then `Record::next` picks the step, before any fetch. With nothing ticked, `Wait` and `Again` go to `service::conclude` with no checkout. Any tick fetches the base, so the next comment knows whether "File" boxes can be offered. `Proceed` fetches; an empty range goes to `service::conclude` as a carry, anything else to `service::review` |
 | Values | `FindingId::parse` (`R<round>-<n>`, both at least 1), `Cap::new` (at least 1; 3 until the setting arrives), `Hunks::covers(file, line)` |
 | Entities and aggregate | `Record`, keyed by the pull request, is the aggregate. `Tracked` is its entity and changes only through `Record`'s methods. `Record::restore` checks a record read from GitHub: the same pull request, unique IDs, round at least 1, `failing` at most the round |
 | Behaviour | `Record::apply` (ticks), `Record::next`, `Record::merge` (a round's answer), `Record::carry`, `Record::handover` |
@@ -460,6 +464,7 @@ Proposed, 4 Dec 2026; revised 5 Dec 2026.
 | --- | --- |
 | 4 Dec 2026 | Proposed. Two independent L1 reviews; every finding fixed (listed in [#374](https://github.com/tjentic/tjentic/pull/374)). Rewritten for readability, and renamed from `rounds.md` |
 | 5 Dec 2026 | Easier to read: words defined first, a worked example, what you see on GitHub rendered, the rules in plain tables, and the Git and Rust detail last |
+| 5 Dec 2026 | From the build: `Hunks` lives in the domain; a "file" recommendation on an exposing finding becomes "fix"; any tick fetches the base; the comment's heading kept as today |
 | 5 Dec 2026 | From a third independent L1 review: boxes on every failing comment; small findings in the change tracked with verdicts; retargets and conflicted merges read the whole pull request; no "File" for an exposing finding; ticks applied first; a recommendation on every not-fixed verdict; both passes read the same range; filing on a recount; level, departures, running it, delivery and open questions added |
 
 - **Verified,** Git 2.56.1, 4 Dec 2026: after a pull request merged `main` and changed one line, the diff from `git merge-tree` held only that line. Retarget and conflicted-merge cases reproduced 5 Dec 2026 by the reviewer.

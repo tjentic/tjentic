@@ -122,10 +122,11 @@ impl Review {
                 None => pull,
             }
         };
-        // Nothing ticked: a pull request that waits, or has nothing new at the same head and base
-        // branch, needs no checkout.
+        // Nothing ticked or left to file: a pull request that waits, or has nothing new at the
+        // same head and base branch, needs no checkout.
         if let Some(posted) = &posted
             && posted.decisions().is_empty()
+            && !posted.record().awaits_filing()
         {
             let settled = match posted.record().next(pull.head(), pull.base().name(), false) {
                 Next::Wait => Some(Settled::Wait),

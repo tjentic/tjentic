@@ -1195,7 +1195,17 @@ impl fmt::Display for Report<'_> {
                 };
                 if blocking == 0 {
                     write!(f, "No blocking findings in {range}")?;
-                    return match findings.followed_up() {
+                    let (mut fix, filed, unfiled) = findings.followed_up();
+                    // With a record, what the author has to fix is what it holds open in the
+                    // change, whichever round found it.
+                    if let Some(round) = self.round {
+                        fix = round
+                            .record()
+                            .open()
+                            .filter(|tracked| !tracked.blocks() && tracked.effect().in_change())
+                            .count();
+                    }
+                    return match (fix, filed, unfiled) {
                         (0, 0, 0) => Ok(()),
                         (fix, filed, 0) => write!(f, ": {fix} to fix in this PR, {filed} filed"),
                         (fix, filed, unfiled) => write!(

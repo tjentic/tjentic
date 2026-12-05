@@ -2,7 +2,10 @@ use std::fmt;
 
 use thiserror::Error;
 
-use super::{CUT, Hidden, StrExt as _, record};
+use super::{
+    CUT, Hidden, StrExt as _,
+    record::{self, MarkerExt as _},
+};
 use crate::domain::review::{
     Counted, Filed, Finding, Findings, Outcome, Report, Round,
     record::{Ledger, Record, Settled, Settlement, Tracked},
@@ -192,10 +195,16 @@ impl<'a> Comment<'a> {
                     format!("{row} not tracked: on lines this round didn't change |")
                 }
                 None if finding.in_change() => format!("{row} fix in this PR |"),
-                None => format!(
-                    "{row} outside this change, not filed: {} |",
-                    cell(all.not_filed_because().unwrap_or("TJ didn't reach it"))
-                ),
+                None => {
+                    let why = cell(all.not_filed_because().unwrap_or("TJ didn't reach it"));
+                    match finding.tracked() {
+                        Some(id) => format!(
+                            "{row} outside this change, not filed yet, so tracked as {id}: \
+                             the next run of `tj review` files it: {why} |"
+                        ),
+                        None => format!("{row} outside this change, not filed: {why} |"),
+                    }
+                }
             }
         }));
         rows
@@ -257,9 +266,14 @@ impl<'a> Comment<'a> {
                     self.inline(reason)
                 ),
                 String::new(),
-                "That doesn't change the status. Once the cause is gone, the next review files \
-                 them and links any filed already."
-                    .to_owned(),
+                if round.is_some() {
+                    "That doesn't change the status. TJ tracks each one it didn't file, with a File \
+                     box: the next run of `tj review` files it, and so does ticking the box and \
+                     running it."
+                } else {
+                    "That doesn't change the status."
+                }
+                .to_owned(),
                 String::new(),
             ]);
         }
@@ -533,7 +547,9 @@ impl Shown<'_> {
                 String::new(),
             ]);
         }
-        if let Some((ids, why)) = decided.unfiled() {
+        if let Some((ids, why)) = decided.unfiled()
+            && !ids.is_empty()
+        {
             let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
             lines.extend([
                 format!(
@@ -684,7 +700,7 @@ impl fmt::Display for Note<'_> {
         lines.push(format!("**{settlement}.**"));
         let lines = Body(lines).within(LIMIT - self.2.len());
         for line in lines {
-            writeln!(f, "{}", record::respell(&line))?;
+            writeln!(f, "{}", line.respell())?;
         }
         for line in &self.2.0 {
             writeln!(f, "{line}")?;
@@ -715,7 +731,7 @@ impl fmt::Display for Comment<'_> {
             }
         };
         for line in lines {
-            writeln!(f, "{}", record::respell(&line))?;
+            writeln!(f, "{}", line.respell())?;
         }
         for line in self.2.iter().flat_map(|tail| &tail.0) {
             writeln!(f, "{line}")?;
@@ -781,19 +797,30 @@ impl Details<'_> {
 struct Body(Vec<String>);
 
 impl Body {
-    /// The lines that fit in `limit` bytes, and a note of how many didn't.
+    /// The lines that fit in `limit` bytes, and a note of how many didn't. A cut inside a
+    /// `<details>` block closes it, so it folds nothing after it.
     fn within(self, limit: usize) -> Vec<String> {
-        let mut used = CUT.len() + 40;
+        const CLOSE: &str = "</details>";
+        let mut used = CUT.len() + 40 + CLOSE.len() + 2;
         let total = self.0.len();
         let mut kept = Vec::with_capacity(total);
+        let mut open = false;
         for (index, line) in self.0.into_iter().enumerate() {
             used += line.len() + 1;
             if used > limit {
+                if open {
+                    kept.extend([String::new(), CLOSE.to_owned()]);
+                }
                 kept.extend([
                     String::new(),
                     format!("{CUT} {} more lines.", total - index),
                 ]);
                 return kept;
+            }
+            if line.starts_with("<details>") {
+                open = true;
+            } else if line == CLOSE {
+                open = false;
             }
             kept.push(line);
         }
@@ -828,6 +855,24 @@ mod tests {
             None,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_cut_inside_a_folded_block_closes_it() {
+        let lines = vec![
+            "Before.".to_owned(),
+            "<details><summary>Folded</summary>".to_owned(),
+            String::new(),
+            "x".repeat(200),
+            "</details>".to_owned(),
+        ];
+        let kept = Body(lines).within(CUT.len() + 40 + 12 + 60);
+        assert_eq!(
+            kept.iter().filter(|line| *line == "</details>").count(),
+            1,
+            "{kept:?}"
+        );
+        assert!(kept.last().unwrap().starts_with(CUT), "{kept:?}");
     }
 
     struct Fixture {
@@ -977,7 +1022,7 @@ mod tests {
         });
         for expected in [
             "TJ filed no more of the findings outside this change: ` could not file a finding outside the change `",
-            "That doesn't change the status. Once the cause is gone, the next review files them and links any filed already.",
+            "That doesn't change the status.",
             "**1 blocking finding.**",
             "` Old leak. It breaks. ` | outside this change, filed as #9 |",
             "` Old race. It breaks. ` | outside this change, not filed: ` could not file a finding outside the change ` |",

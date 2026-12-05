@@ -146,8 +146,9 @@ pub trait Backlog {
     /// Whether TJ can file here at all, so a comment offers boxes to follow findings up.
     fn files(&self) -> bool;
 
-    /// File `tracked`, which the maintainer ticked to file in `comment`, as its
-    /// own item, or link the one filed for it from that comment already.
+    /// File `tracked` as its own item, or link the one filed for it already: one the
+    /// maintainer ticked to file in `comment`, or one outside the change that TJ couldn't file
+    /// before.
     fn follow_up(&self, tracked: &Tracked, comment: &Comment) -> Result<Filed, FileError>;
 }
 
@@ -156,7 +157,8 @@ pub trait Passes {
     /// Who reviews: the client, its lane, model and effort.
     fn reviewer(&self) -> &Reviewer;
 
-    /// The client's built-in review of the whole of `candidate`, as the text it ends with.
+    /// The client's built-in review of the range `candidate`'s round reads: the whole pull
+    /// request, or the change since the last review, as the text it ends with.
     fn native(&self, candidate: &Candidate) -> Result<String, PassError>;
 
     /// The second pass: `candidate`, which touches `change`, checked against `standards` after
@@ -236,11 +238,12 @@ pub trait Forge {
     fn abandon(&self, head: &Oid, reason: &str) -> Result<(), ForgeError>;
 
     /// The newest record posted by someone with write access, with the boxes ticked in its
-    /// comment when it handed over. A record that doesn't parse is skipped.
+    /// comment, which has them while any finding is open. A record that doesn't parse is
+    /// skipped.
     fn record(&self) -> Result<Option<Posted>, ForgeError>;
 
-    /// The newest record, when it is newer than the one in `read`, or than none: another
-    /// review finished first.
+    /// The newest record, when its comment came after the one in `read`, or after none:
+    /// another review finished first.
     fn newer(&self, read: Option<&Comment>) -> Result<Option<Posted>, ForgeError>;
 
     /// Report a run that reviewed nothing: post a comment with the record when the run changed

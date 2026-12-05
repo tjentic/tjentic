@@ -501,15 +501,15 @@ impl<R: Requests> Filing<'_, R> {
         filed
     }
 
-    /// The word TJ writes into the item for `tracked`, filed from the boxes of `comment`, so
-    /// a rerun after a failure links the item instead of filing another.
-    fn ticked_marker(&self, tracked: &Tracked, comment: &Comment) -> String {
+    /// The word TJ writes into the item for `tracked`: the pull request and the finding's ID,
+    /// whichever comment it was ticked in, so a rerun after a failure, or a tick on a newer
+    /// comment, links the item instead of filing another.
+    fn ticked_marker(&self, tracked: &Tracked) -> String {
         let subject = format!(
-            "{}#{}\n{}\n{}",
+            "{}#{}\n{}",
             self.pull.repository(),
             self.pull.reference().number(),
             tracked.id(),
-            comment.id()
         );
         format!(
             "{MARK}{}",
@@ -517,8 +517,9 @@ impl<R: Requests> Filing<'_, R> {
         )
     }
 
-    /// The item for `tracked`, which the maintainer ticked to file in `comment`, naming the
-    /// `earlier` item TJ filed for it, which its search no longer finds open.
+    /// The item for `tracked`, which the maintainer ticked to file in `comment`, or which TJ
+    /// found outside the change and files again, naming the `earlier` item TJ filed for it,
+    /// which its search no longer finds open.
     fn ticked_draft(
         &self,
         tracked: &Tracked,
@@ -558,9 +559,25 @@ impl<R: Requests> Filing<'_, R> {
         let earlier = earlier
             .map(|earlier| format!("TJ filed {earlier} for this before, which its search no longer finds open, so this item tracks it now.\n\n"))
             .unwrap_or_default();
+        let why = if tracked.effect().in_change() {
+            format!(
+                "The maintainer ticked \"File {}\" on TJ's review of {} ({}), so this finding is \
+                 fixed here rather than in the pull request.",
+                tracked.id(),
+                self.pull.reference(),
+                comment.url()
+            )
+        } else {
+            format!(
+                "TJ's review of {} ({}) found {} outside the pull request's change, so it is \
+                 fixed here.",
+                self.pull.reference(),
+                comment.url(),
+                tracked.id()
+            )
+        };
         let description = format!(
-            "The maintainer ticked \"File {}\" on TJ's review of {} ({}), so this finding is \
-             fixed here rather than in the pull request.\n\n\
+            "{why}\n\n\
              - Where: {}\n\
              - Rated: {}\n\
              - Finding: {}\n\
@@ -569,9 +586,6 @@ impl<R: Requests> Filing<'_, R> {
              Close it once the code no longer has what it describes.\n\n\
              {earlier}\
              TJ links this finding here again instead of filing another: {marker}\n",
-            tracked.id(),
-            self.pull.reference(),
-            comment.url(),
             shown(&wording.location().to_string()),
             shown(wording.label()),
             shown(wording.summary()),
@@ -602,7 +616,7 @@ impl<R: Requests> Backlog for Filing<'_, R> {
     }
 
     fn follow_up(&self, tracked: &Tracked, comment: &Comment) -> Result<Filed, FileError> {
-        let marker = self.ticked_marker(tracked, comment);
+        let marker = self.ticked_marker(tracked);
         self.filed(&marker, |earlier| {
             self.ticked_draft(tracked, comment, &marker, earlier)
         })
@@ -719,12 +733,16 @@ mod tests {
             Created, Destination,
             ports::{CheckError, FindError, LinkError, MarkedError, SendError},
         },
-        review::{Kind, Location, Scope, Severity},
+        review::{
+            Kind, Location, Scope, Severity,
+            record::{Effect, FindingId, Standing, Wording},
+        },
         tracker::Selection,
     };
     use crate::sqlite::Store;
 
-    /// A tracker that finds no item and records the description of each it creates.
+    /// A tracker that records the description of each item it creates, and finds an item by
+    /// its marker alone.
     struct Recording {
         destination: Destination,
         created: Rc<RefCell<Vec<String>>>,
@@ -764,8 +782,22 @@ mod tests {
             Ok(Vec::new())
         }
 
-        fn open_marked(&self, _: &str) -> Result<Vec<Created>, MarkedError> {
-            Ok(Vec::new())
+        /// Each item it created whose description holds `marker`, as GitHub's search finds it.
+        fn open_marked(&self, marker: &str) -> Result<Vec<Created>, MarkedError> {
+            Ok(self
+                .created
+                .borrow()
+                .iter()
+                .enumerate()
+                .filter(|(_, description)| description.contains(marker))
+                .map(|(index, _)| {
+                    Created::new(
+                        Reference::new("github", "github.com/o/r", &(index + 1).to_string())
+                            .unwrap(),
+                        None,
+                    )
+                })
+                .collect())
         }
 
         fn link_parent(&self, _: &Reference, _: &Reference) -> Result<(), LinkError> {
@@ -858,6 +890,41 @@ mod tests {
             "{long}"
         );
         assert!(long.ends_with('…'), "{long}");
+    }
+
+    #[test]
+    fn a_finding_ticked_again_on_a_newer_comment_links_the_item_already_filed() {
+        let pull = pull("https://github.com/o/r/pull/7");
+        let state = tempfile::tempdir().unwrap();
+        let created = Rc::new(RefCell::new(Vec::new()));
+        let filing = pull.filing(
+            Target::Tracker(Box::new(Recording::new(&created))),
+            Some(Store::open(state.path()).unwrap()),
+            state.path().join("review.lock"),
+            Utc::now,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let tracked = Tracked::restore(
+            FindingId::parse("R1-2").unwrap(),
+            Wording::new(
+                Location::new("a.rs".to_owned(), Some(1)).unwrap(),
+                "LOW · defect".to_owned(),
+                "Slow.".to_owned(),
+                "It waits.".to_owned(),
+            )
+            .unwrap(),
+            Effect::new(false, false, true),
+            Standing::Open,
+            None,
+        );
+        let older = Comment::new(1, "https://github.com/o/r/pull/7#issuecomment-1".to_owned());
+        let newer = Comment::new(2, "https://github.com/o/r/pull/7#issuecomment-2".to_owned());
+
+        let first = filing.follow_up(&tracked, &older).unwrap();
+        let second = filing.follow_up(&tracked, &newer).unwrap();
+
+        assert_eq!(created.borrow().len(), 1);
+        assert_eq!(first.place(), second.place());
     }
 
     #[test]

@@ -263,6 +263,8 @@ fn run(
         |finding| backlog.subject(finding),
         |subject| backlog.file(candidate, subject),
     );
+    // Whatever couldn't be filed is kept, so a tick or the next run files it.
+    record.keep_unfiled(&mut findings, &checkout.folder());
     Ok((native, findings, Some(progress)))
 }
 

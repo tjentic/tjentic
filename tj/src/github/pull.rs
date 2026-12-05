@@ -538,7 +538,7 @@ impl Forge for Pull {
     fn newer(&self, read: Option<&kept::Comment>) -> Result<Option<Posted>, ForgeError> {
         Ok(self
             .newest()?
-            .filter(|newest| read.is_none_or(|read| newest.comment().id() != read.id())))
+            .filter(|newest| read.is_none_or(|read| newest.comment().id() > read.id())))
     }
 
     fn settle(&self, settlement: &Settlement<'_>) -> Result<String, ForgeError> {

@@ -1,4 +1,10 @@
-use std::{collections::BTreeMap, fmt, num::NonZeroU32, ops::RangeInclusive};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    hash::{Hash, Hasher},
+    num::NonZeroU32,
+    ops::RangeInclusive,
+};
 
 use strum::Display;
 use thiserror::Error;
@@ -307,13 +313,28 @@ pub struct TransitionError {
 }
 
 /// A finding the record tracks by its ID across reviews. A [`Finding`] is one review's output.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// It is an entity: two are the same finding when their IDs are equal, whatever each says.
+#[derive(Debug, Clone)]
 pub struct Tracked {
     id: FindingId,
     wording: Wording,
     effect: Effect,
     standing: Standing,
     recommendation: Option<Recommendation>,
+}
+
+impl PartialEq for Tracked {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Eq for Tracked {}
+
+impl Hash for Tracked {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.id.hash(state);
+    }
 }
 
 impl Tracked {
@@ -386,6 +407,12 @@ impl Tracked {
         self.standing == Standing::Open
     }
 
+    /// Whether TJ files it without a tick: it is open, outside the change and doesn't block,
+    /// so a review that found it couldn't file it.
+    pub(crate) fn waits_to_be_filed(&self) -> bool {
+        self.is_open() && !self.effect.in_change && !self.effect.blocks
+    }
+
     /// Whether it blocks the merge now: it blocks, and it is open.
     pub(crate) fn blocks(&self) -> bool {
         self.is_open() && self.effect.blocks
@@ -427,16 +454,6 @@ impl Tracked {
         )?;
         *self = Self::raised(self.id, finding, checkout);
         Ok(())
-    }
-
-    /// Take in `finding`, a later review's finding at the same place while this one is open: it
-    /// blocks, and could expose something, when either does.
-    fn absorb(&mut self, finding: &Finding) {
-        self.effect.blocks |= finding.blocks();
-        if finding.exposes && !self.effect.exposes {
-            self.effect.exposes = true;
-            self.recommendation = self.recommendation.take().map(Recommendation::for_exposing);
-        }
     }
 
     fn waive(&mut self, round: u32) -> Result<(), TransitionError> {
@@ -567,7 +584,8 @@ impl Since {
     }
 }
 
-/// The boxes ticked in a handover's comment.
+/// The boxes ticked in a record's comment: to waive or file an open finding, and at a
+/// handover to allow another round.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Decisions {
     another_round: bool,
@@ -930,10 +948,11 @@ impl Record {
     }
 
     /// Apply the `decisions` ticked in the record's comment: file each finding ticked to follow
-    /// up with `follow_up`, waive each ticked to waive, and, at a handover, allow another round
-    /// when ticked. Following up wins over waiving one finding. Only an open finding is
-    /// settled, and one that could expose something is never filed. Filing stops at the first
-    /// that fails, leaving the rest open. A handed over pull request still waits while a
+    /// up with `follow_up`, and each one outside the change that an earlier review couldn't
+    /// file unless it is ticked to waive, waive each ticked to waive, and, at a handover, allow
+    /// another round when ticked. Following up wins over waiving one finding. Only an open
+    /// finding is settled, and one that could expose something is never filed. Filing stops at
+    /// the first that fails, leaving the rest open; an item filed before a stop is kept. A handed over pull request still waits while a
     /// blocking finding is open, unless another round is allowed: exactly one more failing
     /// review, however many failed before.
     pub(crate) fn apply(
@@ -947,7 +966,9 @@ impl Record {
             if !tracked.is_open() {
                 continue;
             }
-            if decisions.file.contains(&tracked.id) && !tracked.effect.exposes {
+            let files = decisions.file.contains(&tracked.id)
+                || (tracked.waits_to_be_filed() && !decisions.waive.contains(&tracked.id));
+            if files && !tracked.effect.exposes {
                 if let Some((unfiled, _)) = &mut decided.unfiled {
                     unfiled.push(tracked.id);
                     continue;
@@ -957,6 +978,14 @@ impl Record {
                         if tracked.file(round, item.clone()).is_ok() {
                             decided.filed.push((tracked.id, item));
                         }
+                    }
+                    // The item was filed before the stop came: it's kept, and no more is filed.
+                    Err(FileError::Interrupted(Some(item))) => {
+                        if tracked.file(round, item.clone()).is_ok() {
+                            decided.filed.push((tracked.id, item));
+                        }
+                        decided.unfiled =
+                            Some((Vec::new(), FileError::Interrupted(None).to_string()));
                     }
                     Err(error) => decided.unfiled = Some((vec![tracked.id], error.to_string())),
                 }
@@ -977,13 +1006,11 @@ impl Record {
     /// Merge one finished review of `candidate`, which returned `findings`, into the record as
     /// its next round. Each open finding needs exactly one verdict. A finding that reopens a
     /// fixed one reopens it under its ID, as the new finding says it; one that names a waived
-    /// or filed finding stays settled, as the maintainer left it. A finding TJ would track at
-    /// the file and line of an earlier one still open is that one, so one problem is tracked
-    /// once. Paths are compared
-    /// from the repository's root, given each spelling of the `checkout` folder the reviewer
-    /// read. A new finding is tracked when it blocks, or
-    /// is in the change and in what this round reviewed: the whole pull request, or the change
-    /// since the last reviewed head. Each finding tracked gets its ID. The pull request is
+    /// or filed finding stays settled, as the maintainer left it, and one that names a finding
+    /// already open is tracked as its own. Paths are read from the repository's root, given
+    /// each spelling of the `checkout` folder the reviewer read. A new finding is tracked when
+    /// it blocks, or is in the change and in what this round reviewed: the whole pull request,
+    /// or the change since the last reviewed head. Each finding tracked gets its ID. The pull request is
     /// handed over when this review fails at the limit, or fixed none of the blocking findings
     /// it began with and raised a new one.
     ///
@@ -1042,29 +1069,30 @@ impl Record {
         let mut raised = 0;
         let mut raised_blocking = false;
         for finding in &mut findings.kept {
+            // A finding that names one already open, such as one reopened by an earlier finding
+            // of this answer, is tracked as its own, so neither is lost.
+            let mut named_open = false;
             if let Some(named) = finding.reopens
                 && let Some(tracked) = self.tracked.iter_mut().find(|tracked| tracked.id == named)
             {
-                // A finding still open, or settled by a decision, is tracked once already.
-                let _ = tracked.reopen(finding, checkout);
-                finding.tracked = Some(named);
-                continue;
+                match tracked.standing {
+                    Standing::Fixed { .. } => {
+                        tracked
+                            .reopen(finding, checkout)
+                            .map_err(RoundError::Transition)?;
+                        finding.tracked = Some(named);
+                        continue;
+                    }
+                    // Settled by a decision: it stays as the maintainer left it.
+                    Standing::Waived { .. } | Standing::Filed { .. } => {
+                        finding.tracked = Some(named);
+                        continue;
+                    }
+                    Standing::Open => named_open = true,
+                }
             }
-            // An earlier finding the reviewer listed again. One outside the change that
-            // doesn't block is filed, never tracked, so it is never that one.
-            let place = finding.location().relative(checkout);
-            if (finding.blocks() || finding.in_change())
-                && let Some(same) = self.tracked.iter_mut().find(|tracked| {
-                    tracked.is_open()
-                        && earlier.contains(&tracked.id)
-                        && tracked.wording.location == place
-                })
-            {
-                same.absorb(finding);
-                finding.tracked = Some(same.id);
-                continue;
-            }
-            let counts = finding.blocks()
+            let counts = named_open
+                || finding.blocks()
                 || (finding.in_change()
                     && pushed.is_none_or(|hunks| hunks.covers(finding.location(), checkout)));
             if !counts {
@@ -1095,6 +1123,45 @@ impl Record {
                 .all(|id| self.find(*id).is_some_and(Tracked::is_open));
         self.handover = failing && (self.failing >= self.limit() || stalled);
         Ok(Progress { earlier, stalled })
+    }
+
+    /// Track each of `findings` outside the change that this round couldn't file, so none is
+    /// lost: open, not blocking, filed by a tick or by the next run. Its path is read as
+    /// [`Record::merge`] reads one.
+    pub(crate) fn keep_unfiled(&mut self, findings: &mut Findings, checkout: &[String]) {
+        let Some(round) = NonZeroU32::new(self.round) else {
+            return;
+        };
+        let mut raised = self
+            .tracked
+            .iter()
+            .filter(|tracked| tracked.id.round == round)
+            .count();
+        for finding in &mut findings.kept {
+            if finding.in_change()
+                || finding.blocks()
+                || finding.filed().is_some()
+                || finding.tracked.is_some()
+            {
+                continue;
+            }
+            raised += 1;
+            let id = FindingId {
+                round,
+                number: u32::try_from(raised)
+                    .ok()
+                    .and_then(NonZeroU32::new)
+                    .expect("counted from 1, and far fewer than u32::MAX"),
+            };
+            self.tracked.push(Tracked::raised(id, finding, checkout));
+            finding.tracked = Some(id);
+        }
+    }
+
+    /// Whether a run must file one of its findings though nothing new was pushed or ticked:
+    /// one outside the change that an earlier review couldn't file.
+    pub fn awaits_filing(&self) -> bool {
+        self.tracked.iter().any(Tracked::waits_to_be_filed)
     }
 
     /// Move the record to `candidate`, whose author changed nothing since its head: only the
@@ -1693,33 +1760,116 @@ mod tests {
     }
 
     #[test]
-    fn a_finding_at_an_open_ones_file_and_line_is_that_one() {
+    fn a_finding_at_an_open_ones_file_and_line_is_tracked_as_its_own() {
         let mut record = record();
-        merge(&mut record, 'b', vec![high("a.rs", 1)], &[]).unwrap();
-        let checkout = ["/review/checkout".to_owned()];
-        let mut findings = reviewed(
-            vec![
-                finding("/review/checkout/a.rs", 1, Severity::Low, Scope::Change)
-                    .reaching(Scope::Change, true),
-            ],
-            &[("R1-1", false)],
-        );
+        merge(
+            &mut record,
+            'b',
+            vec![finding("a.rs", 10, Severity::Low, Scope::Change)],
+            &[],
+        )
+        .unwrap();
+        let leak = finding("a.rs", 10, Severity::Low, Scope::Change).reaching(Scope::Change, true);
 
-        let progress = record
-            .merge(&candidate('c'), &mut findings, &checkout)
-            .unwrap();
+        let (_, findings) = merge(&mut record, 'c', vec![leak], &[("R1-1", false)]).unwrap();
+
+        assert_eq!(findings.kept[0].tracked, Some(id("R2-1")));
+        let leak = record.find(id("R2-1")).unwrap();
+        assert!(leak.blocks() && leak.effect().exposes());
+        // Fixing the first leaves the second blocking.
+        merge(
+            &mut record,
+            'd',
+            Vec::new(),
+            &[("R1-1", true), ("R2-1", false)],
+        )
+        .unwrap();
+        assert_eq!(record.status(), Status::Failure);
+    }
+
+    #[test]
+    fn two_findings_reopening_one_id_reopen_it_once_and_track_the_other() {
+        let mut record = record();
+        merge(
+            &mut record,
+            'b',
+            vec![finding("a.rs", 1, Severity::Low, Scope::Change)],
+            &[],
+        )
+        .unwrap();
+        merge(&mut record, 'c', Vec::new(), &[("R1-1", true)]).unwrap();
+        let mut small = finding("a.rs", 1, Severity::Low, Scope::Change);
+        small.reopens = Some(id("R1-1"));
+        let mut serious = high("a.rs", 2);
+        serious.reopens = Some(id("R1-1"));
+
+        let (_, findings) = merge(&mut record, 'd', vec![small, serious], &[]).unwrap();
 
         assert_eq!(findings.kept[0].tracked, Some(id("R1-1")));
-        assert_eq!(record.tracked().len(), 1);
-        assert!(!progress.stalled() && !record.handover());
-        let tracked = record.find(id("R1-1")).unwrap();
-        assert!(tracked.blocks() && tracked.effect().exposes());
-        assert_eq!(tracked.recommendation().unwrap().action(), Action::Fix);
-        // Waiving it leaves nothing blocking: no copy of it was tracked.
-        record.apply(&Decisions::new(false, vec![id("R1-1")], Vec::new()), |_| {
-            unreachable!("nothing is followed up")
-        });
+        assert_eq!(findings.kept[1].tracked, Some(id("R3-1")));
+        assert_eq!(standing(&record, "R1-1"), Standing::Open);
+        assert!(record.find(id("R3-1")).unwrap().blocks());
+        assert_eq!(record.status(), Status::Failure);
+    }
+
+    #[test]
+    fn a_finding_outside_the_change_that_wasnt_filed_is_kept_and_filed_next_run() {
+        let mut record = record();
+        let mut findings = reviewed(
+            vec![
+                finding("old.rs", 1, Severity::Low, Scope::Outside),
+                finding("filed.rs", 1, Severity::Low, Scope::Outside),
+            ],
+            &[],
+        );
+        record.merge(&candidate('b'), &mut findings, &[]).unwrap();
+        findings.kept[1].filed = Some(Filed::new("#4".to_owned(), None));
+
+        record.keep_unfiled(&mut findings, &[]);
+
+        assert_eq!(findings.kept[0].tracked, Some(id("R1-1")));
+        assert_eq!(findings.kept[1].tracked, None);
+        let kept = record.find(id("R1-1")).unwrap();
+        assert!(kept.is_open() && !kept.blocks() && !kept.effect().in_change());
         assert_eq!(record.status(), Status::Success);
+        assert!(record.awaits_filing());
+
+        // The next run files it with nothing ticked.
+        let decided = record.apply(&Decisions::default(), |tracked| {
+            Ok(Filed::new(format!("#{}", tracked.id()), None))
+        });
+        assert_eq!(decided.filed()[0].0, id("R1-1"));
+        assert!(!record.awaits_filing());
+    }
+
+    #[test]
+    fn an_item_filed_before_a_stop_settles_its_finding_and_files_no_more() {
+        let mut record = record();
+        merge(
+            &mut record,
+            'b',
+            vec![high("a.rs", 1), high("b.rs", 1)],
+            &[],
+        )
+        .unwrap();
+        let mut asked = Vec::new();
+
+        let decided = record.apply(
+            &Decisions::new(false, Vec::new(), vec![id("R1-1"), id("R1-2")]),
+            |tracked| {
+                asked.push(tracked.id());
+                Err(FileError::Interrupted(Some(Filed::new(
+                    "#8".to_owned(),
+                    None,
+                ))))
+            },
+        );
+
+        assert_eq!(asked, [id("R1-1")]);
+        assert_eq!(decided.filed()[0].0, id("R1-1"));
+        assert!(matches!(standing(&record, "R1-1"), Standing::Filed { .. }));
+        assert_eq!(decided.unfiled().unwrap().0, [id("R1-2")]);
+        assert_eq!(standing(&record, "R1-2"), Standing::Open);
     }
 
     #[test]

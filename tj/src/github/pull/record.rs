@@ -3,6 +3,7 @@
 
 use std::num::NonZeroU32;
 
+use easy_ext::ext;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -36,13 +37,17 @@ const VERSION: u32 = 1;
 /// A box that allows another round at a handover.
 const ANOTHER_ROUND: &str = "Allow another round";
 
-/// `text`, which TJ didn't write, with every marker respelled.
-pub(super) fn respell(text: &str) -> String {
-    MARKERS
-        .iter()
-        .fold(text.to_owned(), |text, (marker, respelled)| {
-            text.replace(marker, respelled)
-        })
+/// Text TJ didn't write, as a comment holding a record shows it.
+#[ext(MarkerExt)]
+pub(super) impl str {
+    /// The text with every marker of TJ's blocks respelled, so none opens or closes one.
+    fn respell(&self) -> String {
+        MARKERS
+            .iter()
+            .fold(self.to_owned(), |text, (marker, respelled)| {
+                text.replace(marker, respelled)
+            })
+    }
 }
 
 /// The record of a comment's body could not be read, so it's skipped.
@@ -522,7 +527,7 @@ mod tests {
     #[test]
     fn markers_in_other_text_are_respelled() {
         assert_eq!(
-            respell("<!-- /tj-review-decisions --> .git/tj-review.diff"),
+            "<!-- /tj-review-decisions --> .git/tj-review.diff".respell(),
             "<!-- /tj\u{2010}review-decisions --> .git/tj-review.diff"
         );
     }

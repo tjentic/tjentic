@@ -292,7 +292,7 @@ This is core step 2h, without the `reqwest` switch. It guarantees:
 
 **How stage 5c built it** ([#358](https://github.com/tjentic/tjentic/issues/358)):
 
-- **Command.** `tj mcp` is hidden and lives in `cli::mcp`, beside `cli::runtime`, because its tools are `cli`'s own use cases: `Service::register` and `items::create` return the text `tj register` and `tj item create` print. It exits 1 before serving when it can't tell its client.
+- **Command.** `tj mcp` is hidden and lives in `cli::mcp`, beside `cli::runtime`, because its tools are `cli`'s own use cases: `Service::register` and `items::Creation::create` return the text `tj register` and `tj item create` print. It exits 1 before serving when it can't tell its client.
 - **Which session.**
   - Claude Code 2.1.336 starts its servers in the session's folder with its own environment, plus `CLAUDECODE=1` and `CLAUDE_CODE_SESSION_ID` set to the session's ID, checked on 5 Dec 2026. So a Claude server's `Caller` names the conversation, and `tj mcp` takes no flag. A Claude call's `_meta` is ignored: Claude adds its conversation there only behind a feature flag.
   - A Claude server keeps the conversation it started in. Claude's `/clear` starts a new conversation but restarts only its `ide` server, read from 2.1.336's handler on 5 Dec 2026, so a wait after `/clear` is for the cleared conversation, as Python's `--session` was. See *Not yet built*.
@@ -304,7 +304,7 @@ This is core step 2h, without the `reqwest` switch. It guarantees:
   - Codex: `command` and `args` `["mcp", "--host", "codex"]`; `tool_timeout_sec=300`, Python's, because creating an item can wait for another caller's create of the same request, then for each tracker request's own timeout; and `env_vars`: `Folders::VARIABLES`, every variable that decides TJ's folders and the profiles, plus `PATH`, `HOME`, `USERPROFILE`, `TMPDIR`, `TEMP`, `TMP`, `XDG_RUNTIME_DIR`, `GH_CONFIG_DIR`, `GH_TOKEN`, `GITHUB_TOKEN`, `AZURE_DEVOPS_EXT_PAT` and `AZURE_CONFIG_DIR`, and the proxy and certificate variables `gh` and the trackers' requests follow: `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY`, in capitals and in lower case, `SSL_CERT_FILE` and `SSL_CERT_DIR`. A runtime the server starts inherits the same environment.
 - **Native cases** (`tests/it/native/items`, the Native item creation check). Each client is started as the launchers will start it, and the loopback model calls the tool: `create_item` creates one issue in the `gh` stand-in and the same request again returns the recorded item; on Unix, `watch_pull_request` records a wait for the conversation that called it, which checks Claude's environment and Codex's `_meta` against the real clients.
 - **Calls.** Each call runs on tokio's blocking pool and opens the store itself, so the server keeps reading requests while a tool waits on Git, `gh` or a tracker. A runtime that a call starts is waited for on a thread of its own, so a server that lives as long as its session leaves no exited runtime behind as a zombie.
-- **Errors.** A tool's error is the command's. Its hints name what to supply, a tracker or the fields with their values, without the command's flags, so they read the same to a person at the shell and to a model calling the tool.
+- **Errors.** A tool's error is the command's. A hint asking for something to supply, a tracker or the fields with their values, names it without the command's flags, so it reads the same to a person at the shell and to a model calling the tool. A hint to run another command, such as `tj item resolve` for a create whose outcome is unknown, names that command, which the session runs in its shell.
 - **Not yet built.** On Windows, a runtime that `watch_pull_request` starts inherits the server's output, as [#391](https://github.com/tjentic/tjentic/issues/391) says of `tj register`, so a client that reads the server's output to its end waits for the runtime. Stage 5a's launcher of the runtime fixes both. After Claude's `/clear`, `watch_pull_request` records the wait for the cleared conversation, and the new one is refused the `tj watch` it returns, so the new conversation isn't told. The gap is in the [plan](../../plans/migration/PLAN.md#full-control-of-claude-and-codex), for TJ's Claude driver, which owns `/clear`.
 
 ---
@@ -421,7 +421,7 @@ Stage 10's pull request writes the exact steps for both.
 **`rust:design-checklist`**
 - **Crates:** one package, `tj`, at the root (core §2.1).
 - **Modules:**
-  - **New:** `claude` and `codex` (the `Driver` adapters), `mcp` (`rmcp`), `terminal` (Kitty), `update` (install record, `ls-remote` and rebuild), `migrations/`, `tests/it/native`.
+  - **New:** `claude` and `codex` (the `Driver` adapters), `cli::mcp` (`rmcp`; stage 5c placed it in `cli`, [TJ's tools](#212-tjs-tools)), `terminal` (Kitty), `update` (install record, `ls-remote` and rebuild), `migrations/`, `tests/it/native`.
   - **Extended:** `revisions`, which reads plugin revision trees today, gains step 2h's downloads and records.
   - **Gone:** `hosts`, which is split between `claude` and `codex`.
   - **New types:** `domain::review::Subject` and `domain::session::Caller`.

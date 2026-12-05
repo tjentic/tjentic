@@ -53,7 +53,7 @@ flowchart TB
 | `claude -p`, a review pass | `tj review`, in the review's repository | The pass finishes, its deadline passes or the review is stopped |
 | `tj runtime` | `tj ensure`, `register` or `watch`, or `tj mcp`'s `watch_pull_request`, when nothing answers on the runtime's socket, detached in a session of its own on Linux, or on Windows with no console window, and out of the tab's job where that job allows it, so closing a tab can end it otherwise. It holds the runtime's lock, so one runs for each state folder. | 30 seconds pass with no session connected and no wait left, or a session finds its program replaced by an update |
 | `tj watch` | A Claude session | The session ends |
-| `tj mcp` | A Claude or Codex session configured to start it as its `tj` MCP server, from the session's folder; the launchers of stages 5a and 5b configure it | The session closes its input |
+| `tj mcp` | Nothing on this branch yet. Once stages 5a and 5b build the launchers, each Claude or Codex session they start runs it as its `tj` MCP server, from the session's folder | The session closes its input |
 | `codex app-server` | `tj recover` and `tj sessions link`, to read Codex's saved threads, through `codex` on PATH | That command finishes |
 
 ### The runtime

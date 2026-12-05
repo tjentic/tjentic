@@ -172,12 +172,13 @@ struct Toolchain {
 impl Source {
     /// The commit the source's branch or tag names now, read with `git ls-remote` from
     /// `folder`. Only the full name matches, since `ls-remote` would also match a branch
-    /// `x/main` for `main`, and a tag gives the commit it points to.
+    /// `x/main` for `main`, and a tag gives the commit it points to, which `ls-remote` lists
+    /// only when asked for its `^{}` name.
     pub(super) fn head(&self, folder: &Path, unattended: &Unattended) -> Result<Oid, HeadError> {
         let wanted = self.reference.full_name();
         let peeled = format!("{wanted}^{{}}");
         let listed = unattended
-            .run(folder, &["ls-remote", "--", &self.url, &wanted], LIST)
+            .run(folder, &["ls-remote", "--", &self.url, &wanted, &peeled], LIST)
             .map_err(HeadError::Git)?;
         let listed = String::from_utf8_lossy(&listed);
         let commit = |name: &str| {

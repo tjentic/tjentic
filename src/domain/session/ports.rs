@@ -30,8 +30,14 @@ pub trait Driver {
     /// The client it drives.
     const CLIENT: Client;
 
+    /// Why the folder's trust can't be told.
+    type AdmitError: std::error::Error + Send + Sync + 'static;
+
     /// Why the screen can't be started.
-    type Error: std::error::Error + Send + Sync + 'static;
+    type StartError: std::error::Error + Send + Sync + 'static;
+
+    /// Why the conversation the screen opened can't be told.
+    type BindError: std::error::Error + Send + Sync + 'static;
 
     /// Where the client loads plugin copies from, which TJ holds at their pins there.
     fn place(&self) -> Place;
@@ -39,15 +45,15 @@ pub trait Driver {
     /// Whether the repository's own plugin selection may load in `folder`. When not, the
     /// session loads only the plugins TJ requires. Codex asks the trust question here, on the
     /// terminal, when neither Codex nor TJ's record answers it (R14).
-    async fn admits(&mut self, folder: &Path) -> Result<bool, Self::Error>;
+    async fn admits(&mut self, folder: &Path) -> Result<bool, Self::AdmitError>;
 
     /// The client's own screen for `start`: its program, arguments and environment, with TJ's
     /// plugins, conventions and tools, and the conversation it opens when the driver names it
     /// before it starts. It may write files the screen reads into `start.scratch`.
-    async fn start(&mut self, start: &Start) -> Result<Screen, Self::Error>;
+    async fn start(&mut self, start: &Start) -> Result<Screen, Self::StartError>;
 
     /// The conversation the screen opened, once its client has exited, for a screen that
     /// couldn't name it before it started ([`Screen::conversation`] was `None`); `None` when it
-    /// can't be told, as when two conversations could be it.
-    async fn bind(&mut self) -> Result<Option<Handle>, Self::Error>;
+    /// opened none, as when the client was closed before its first message.
+    async fn bind(&mut self) -> Result<Option<Handle>, Self::BindError>;
 }

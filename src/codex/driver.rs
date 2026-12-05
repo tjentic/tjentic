@@ -36,9 +36,9 @@ use crate::{
 /// answer, or `None` when no one can be asked, as when standard input isn't a terminal.
 pub type Question = Box<dyn FnMut(&Path) -> Option<bool>>;
 
-/// Codex couldn't be started as TJ starts it.
+/// Whether a folder's repository selection may load couldn't be told.
 #[derive(Debug, Error)]
-pub enum Error {
+pub enum AdmitError {
     /// Codex's settings couldn't be read.
     #[error(transparent)]
     Settings(#[from] ReadError),
@@ -53,6 +53,14 @@ pub enum Error {
     /// TJ's store couldn't be reached.
     #[error("cannot reach TJ's store")]
     Store(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// A folder can't be recorded, since TJ's store holds paths as text.
+    #[error("TJ can't record a folder that isn't Unicode text")]
+    Text(#[from] NotUnicodeError),
+}
+
+/// Codex couldn't be started as TJ starts it.
+#[derive(Debug, Error)]
+pub enum StartError {
     /// A folder can't be passed to Codex, whose settings hold only text.
     #[error("Codex can't be given a folder that isn't Unicode text")]
     Text(#[from] NotUnicodeError),
@@ -79,26 +87,37 @@ pub enum Error {
     /// The command line is too long to start.
     #[error(transparent)]
     TooLong(#[from] TooLongError),
-    /// The thread a new launch started couldn't be searched for.
+    /// The lane's model couldn't be chosen.
     #[error(transparent)]
-    Search(#[from] SearchError),
+    Model(#[from] ModelError),
+}
+
+/// The newest model of a lane's family couldn't be chosen.
+#[derive(Debug, Error)]
+pub enum ModelError {
+    /// Codex's app-server failed.
+    #[error(transparent)]
+    Server(#[from] server::Error),
     /// Codex offers no model of the lane's family.
     #[error("Codex offers no {0} model, by a name such as gpt-5.5-{lower}", lower = .0.to_string().to_lowercase())]
     NoModel(Family),
     /// Codex's model list repeated a page.
     #[error("Codex's model list repeated the page at {0}")]
     RepeatedPage(String),
-    /// No one thread is the launch's.
-    #[error("{}", unbound(*.0))]
-    Unbound(Found),
 }
 
-/// Why a launch's thread wasn't found.
-fn unbound(found: Found) -> &'static str {
-    match found {
-        Found::Several => "more than one Codex thread carries this launch's instructions",
-        Found::Nothing | Found::One(_) => "no Codex thread carries this launch's instructions",
-    }
+/// The thread a new launch started couldn't be told.
+#[derive(Debug, Error)]
+pub enum BindError {
+    /// Codex's app-server failed.
+    #[error(transparent)]
+    Server(#[from] server::Error),
+    /// The threads couldn't be searched.
+    #[error(transparent)]
+    Search(#[from] SearchError),
+    /// More than one thread carries the launch's instructions.
+    #[error("more than one Codex thread carries this launch's instructions")]
+    Several,
 }
 
 /// What a new launch's screen needs to be found by after it exits.
@@ -145,14 +164,16 @@ impl Driver {
     /// Where the folder's trust is asked and recorded: its worktree's root, which Codex records
     /// when trusted, or the folder outside Git. And the folders whose record Codex takes, nearest
     /// first: the folder, its worktree's root and the main worktree's.
-    fn places(folder: &Path) -> Result<(PathBuf, Vec<PathBuf>), Error> {
+    fn places(folder: &Path) -> Result<(PathBuf, Vec<PathBuf>), AdmitError> {
         let Ok(worktree) = Worktree::discover(folder) else {
             return Ok((folder.to_path_buf(), vec![folder.to_path_buf()]));
         };
-        let main = worktree.main_root().map_err(|source| Error::Repository {
-            folder: folder.to_path_buf(),
-            source,
-        })?;
+        let main = worktree
+            .main_root()
+            .map_err(|source| AdmitError::Repository {
+                folder: folder.to_path_buf(),
+                source,
+            })?;
         let root = worktree.root().to_path_buf();
         let candidates = [Some(folder.to_path_buf()), Some(root.clone()), main]
             .into_iter()
@@ -162,26 +183,26 @@ impl Driver {
     }
 
     /// The answer the user last gave TJ for `place` in the profile `profile`.
-    async fn answered(&self, profile: String, place: String) -> Result<Option<bool>, Error> {
+    async fn answered(&self, profile: String, place: String) -> Result<Option<bool>, AdmitError> {
         self.worker
             .run(move |store| store.trust(&profile, &place))
             .await
-            .map_err(|stopped| Error::Store(Box::new(stopped)))?
-            .map_err(|error| Error::Store(Box::new(error)))
+            .map_err(|stopped| AdmitError::Store(Box::new(stopped)))?
+            .map_err(|error| AdmitError::Store(Box::new(error)))
     }
 
     /// Record the user's `answer` for `place` in the profile `profile`.
-    async fn answer(&self, profile: String, place: String, answer: bool) -> Result<(), Error> {
+    async fn answer(&self, profile: String, place: String, answer: bool) -> Result<(), AdmitError> {
         let at = Utc::now();
         self.worker
             .run(move |store| store.record_trust(&profile, &place, answer, at))
             .await
-            .map_err(|stopped| Error::Store(Box::new(stopped)))?
-            .map_err(|error| Error::Store(Box::new(error)))
+            .map_err(|stopped| AdmitError::Store(Box::new(stopped)))?
+            .map_err(|error| AdmitError::Store(Box::new(error)))
     }
 
     /// Start an app-server that loads what `loading` says.
-    fn server(&self, loading: &Loading) -> Result<Server, Error> {
+    fn server(&self, loading: &Loading) -> Result<Server, StartError> {
         let mut command = self.program.command();
         command.args(settings::arguments(&loading.settings()?));
         Ok(Server::start(command, env!("CARGO_PKG_VERSION"))?)
@@ -189,7 +210,7 @@ impl Driver {
 
     /// Refuse to resume `thread` while another process writes it: an app-server takes the
     /// thread's writer, which Codex refuses while another holds it, and lets it go on closing.
-    fn check_free(&self, loading: &Loading, thread: Uuid, folder: &Path) -> Result<(), Error> {
+    fn check_free(&self, loading: &Loading, thread: Uuid, folder: &Path) -> Result<(), StartError> {
         let mut server = self.server(loading)?;
         let resumed = match server.call(&ThreadResume {
             thread_id: thread.to_string(),
@@ -197,7 +218,7 @@ impl Driver {
             exclude_turns: true,
         }) {
             Err(server::Error::Rejected { message, .. }) if message.contains("active writer") => {
-                return Err(Error::Held(thread));
+                return Err(StartError::Held(thread));
             }
             answer => answer?,
         };
@@ -208,7 +229,7 @@ impl Driver {
         if same {
             Ok(())
         } else {
-            Err(Error::Resumed {
+            Err(StartError::Resumed {
                 thread,
                 folder: folder.to_path_buf(),
                 found: resumed.thread.id,
@@ -220,7 +241,9 @@ impl Driver {
 
 impl Port for Driver {
     const CLIENT: Client = Client::Codex;
-    type Error = Error;
+    type AdmitError = AdmitError;
+    type StartError = StartError;
+    type BindError = BindError;
 
     fn place(&self) -> Place {
         Place::Codex(self.home.clone())
@@ -230,7 +253,7 @@ impl Port for Driver {
     /// it, or the user told TJ to; otherwise TJ asks, records the answer and keeps asking each
     /// start until the answer is yes ([R14]). A folder TJ didn't get a yes for is passed to
     /// Codex as untrusted, so Codex doesn't ask again.
-    async fn admits(&mut self, folder: &Path) -> Result<bool, Error> {
+    async fn admits(&mut self, folder: &Path) -> Result<bool, AdmitError> {
         let (asked, candidates) = Self::places(folder)?;
         if trust::recorded(&self.home, &candidates)? == Some(Trust::Trusted) {
             self.trust = None;
@@ -259,20 +282,20 @@ impl Port for Driver {
     /// TJ's tools, and the user's developer instructions joined with the launch's label and the
     /// conventions, read from an app-server loading the same plugins. A resume is refused while
     /// another process writes the thread.
-    fn start(&mut self, start: &Start) -> impl Future<Output = Result<Screen, Error>> {
+    fn start(&mut self, start: &Start) -> impl Future<Output = Result<Screen, StartError>> {
         std::future::ready(self.screen(start))
     }
 
     /// The thread the last new launch started, found by its instructions among the threads
     /// the CLI started in its folder since.
-    fn bind(&mut self) -> impl Future<Output = Result<Option<Handle>, Error>> {
+    fn bind(&mut self) -> impl Future<Output = Result<Option<Handle>, BindError>> {
         std::future::ready(self.bound())
     }
 }
 
 impl Driver {
     /// Codex's screen for `start`, as [`Port::start`] gives it.
-    fn screen(&mut self, start: &Start) -> Result<Screen, Error> {
+    fn screen(&mut self, start: &Start) -> Result<Screen, StartError> {
         let since = Utc::now().timestamp();
         let first = Loading::new(self.trust.clone(), &start.plugins, &BTreeMap::new());
         if let Conversation::Resume(handle) = start.conversation {
@@ -348,7 +371,7 @@ impl Driver {
     }
 
     /// The thread the last new launch started, as [`Port::bind`] gives it.
-    fn bound(&mut self) -> Result<Option<Handle>, Error> {
+    fn bound(&mut self) -> Result<Option<Handle>, BindError> {
         let Some(launched) = self.launched.take() else {
             return Ok(None);
         };
@@ -363,14 +386,16 @@ impl Driver {
         server.close();
         match found {
             Found::One(thread) => Ok(Some(Handle::new(Client::Codex, thread))),
-            Found::Nothing | Found::Several => Err(Error::Unbound(found)),
+            // Codex was closed before its first message, so it started no thread.
+            Found::Nothing => Ok(None),
+            Found::Several => Err(BindError::Several),
         }
     }
 }
 
 /// The newest model of `family` Codex offers, as `-m` takes it: `gpt-<release>-<family>`, the
 /// highest release by its numbers.
-fn newest(server: &mut Server, family: Family) -> Result<String, Error> {
+fn newest(server: &mut Server, family: Family) -> Result<String, ModelError> {
     let mut models = Vec::new();
     let mut cursor = None;
     let mut seen = std::collections::HashSet::new();
@@ -382,11 +407,11 @@ fn newest(server: &mut Server, family: Family) -> Result<String, Error> {
         models.extend(page.data);
         match page.next_cursor {
             None => break,
-            Some(next) if !seen.insert(next.clone()) => return Err(Error::RepeatedPage(next)),
+            Some(next) if !seen.insert(next.clone()) => return Err(ModelError::RepeatedPage(next)),
             Some(next) => cursor = Some(next),
         }
     }
-    choose(&models, family).ok_or(Error::NoModel(family))
+    choose(&models, family).ok_or(ModelError::NoModel(family))
 }
 
 /// The name of the model of `family` in `models` with the highest release.

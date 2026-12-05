@@ -5,6 +5,7 @@ mod monitor;
 
 use std::{
     collections::BTreeMap,
+    convert::Infallible,
     ffi::OsString,
     fs, io,
     path::{Path, PathBuf},
@@ -25,7 +26,7 @@ use monitor::Monitor;
 const HANDOFF_HINT: &str = "tj handoff opens work in a tab of its own: tj handoff 'TASK' --title 'TAB NAME' \
 --lane LANE --reason 'WHY', or for a tracked item no session owns tj handoff ITEM --next ACTION \
 --title 'TAB NAME' --lane LANE --reason 'WHY'. TAB NAME says what the work is in at most 6 words \
-and 50 characters; TJ puts a GitHub item's reference before it. LANE is the agent:lanes skill's \
+and 32 characters, and is more than a number. LANE is the agent:lanes skill's \
 choice, L1 to L6: run it first. TJ sets the model and effort.";
 
 /// The tools a TJ session never offers: Claude's feedback to its vendor, since TJ's `report`
@@ -168,7 +169,9 @@ impl Driver {
 impl ports::Driver for Driver {
     const CLIENT: Client = Client::Claude;
 
-    type Error = StartError;
+    type AdmitError = Infallible;
+    type StartError = StartError;
+    type BindError = Infallible;
 
     /// TJ's own folder of revisions, which `--plugin-dir` reads.
     fn place(&self) -> Place {
@@ -176,7 +179,7 @@ impl ports::Driver for Driver {
     }
 
     /// Claude asks nothing before loading a repository's plugins.
-    fn admits(&mut self, _: &Path) -> impl Future<Output = Result<bool, StartError>> {
+    fn admits(&mut self, _: &Path) -> impl Future<Output = Result<bool, Infallible>> {
         std::future::ready(Ok(true))
     }
 
@@ -185,7 +188,7 @@ impl ports::Driver for Driver {
     }
 
     /// Claude takes the conversation's ID TJ gives it, so there is nothing to find.
-    fn bind(&mut self) -> impl Future<Output = Result<Option<Handle>, StartError>> {
+    fn bind(&mut self) -> impl Future<Output = Result<Option<Handle>, Infallible>> {
         std::future::ready(Ok(None))
     }
 }

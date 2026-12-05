@@ -176,7 +176,7 @@ pub enum OfferError {
         owner: uuid::Uuid,
     },
     /// The item runs on the other client.
-    #[error("{0} belongs to a session of the other client; hand it off from that client")]
+    #[error("{0} runs on the other client: hand it off from that client, or pass its --host")]
     OtherClient(String),
     /// The item's work is finished.
     #[error("{0} is closed")]
@@ -218,6 +218,7 @@ impl Transfer {
     /// names an item a session owns; or the offer can't be made as asked.
     pub fn offer(
         item: &Item,
+        client: Client,
         caller: Option<Handle>,
         next_action: &str,
         to: Option<Handle>,
@@ -230,7 +231,7 @@ impl Transfer {
         if !item.open {
             return Err(OfferError::Closed(name));
         }
-        if caller.is_some_and(|caller| caller.client() != item.client()) {
+        if client != item.client() || caller.is_some_and(|caller| caller.client() != client) {
             return Err(OfferError::OtherClient(name));
         }
         if let Some(owner) = item.owner().filter(|_| item.is_owned()) {
@@ -467,7 +468,14 @@ mod tests {
     fn a_session_cannot_hand_off_an_item_it_owns() {
         let owner = handle(Client::Claude);
 
-        let refused = Transfer::offer(&item(Some(owner), false), Some(owner), "go", None, None);
+        let refused = Transfer::offer(
+            &item(Some(owner), false),
+            Client::Claude,
+            Some(owner),
+            "go",
+            None,
+            None,
+        );
 
         assert_eq!(
             refused.unwrap_err(),
@@ -479,8 +487,15 @@ mod tests {
     fn a_shell_is_told_which_session_owns_an_item_and_how_to_reopen_it() {
         let owner = handle(Client::Claude);
 
-        let refused =
-            Transfer::offer(&item(Some(owner), false), None, "go", None, None).unwrap_err();
+        let refused = Transfer::offer(
+            &item(Some(owner), false),
+            Client::Claude,
+            None,
+            "go",
+            None,
+            None,
+        )
+        .unwrap_err();
 
         assert!(
             refused
@@ -494,7 +509,8 @@ mod tests {
         let sender = handle(Client::Claude);
         let task = item(Some(sender), true);
 
-        let offered = Transfer::offer(&task, Some(sender), "go", None, None).unwrap();
+        let offered =
+            Transfer::offer(&task, Client::Claude, Some(sender), "go", None, None).unwrap();
 
         assert!(!task.is_owned());
         assert_eq!(offered.state(), State::Offered);
@@ -505,9 +521,16 @@ mod tests {
         let sender = handle(Client::Codex);
         let mut task = item(Some(sender), true);
         task.client = Client::Codex;
-        let first = Transfer::offer(&task, Some(sender), "go", None, None).unwrap();
+        let first = Transfer::offer(&task, Client::Claude, Some(sender), "go", None, None).unwrap();
 
-        let refused = Transfer::offer(&task, Some(sender), "other", None, Some(&first));
+        let refused = Transfer::offer(
+            &task,
+            Client::Claude,
+            Some(sender),
+            "other",
+            None,
+            Some(&first),
+        );
 
         assert!(matches!(refused, Err(OfferError::Outstanding { .. })));
         assert!(first.repeats(Some(sender), "go", None));
@@ -517,6 +540,7 @@ mod tests {
     fn a_session_of_the_other_client_cannot_offer_the_item() {
         let refused = Transfer::offer(
             &item(None, true),
+            Client::Codex,
             Some(handle(Client::Codex)),
             "go",
             None,
@@ -532,8 +556,15 @@ mod tests {
     #[test]
     fn only_the_named_recipient_accepts_and_a_cancelled_offer_takes_no_one() {
         let named = handle(Client::Claude);
-        let mut offered =
-            Transfer::offer(&item(None, true), None, "go", Some(named), None).unwrap();
+        let mut offered = Transfer::offer(
+            &item(None, true),
+            Client::Claude,
+            None,
+            "go",
+            Some(named),
+            None,
+        )
+        .unwrap();
 
         assert!(matches!(
             offered.accept(handle(Client::Claude)),

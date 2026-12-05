@@ -44,7 +44,17 @@ impl<'a> Profiles<'a> {
     /// PATH.
     pub(crate) fn codex(&self) -> Result<Option<AppServer>> {
         let profile = self.folders.codex()?;
-        match AppServer::start(&["codex".into()], profile, env!("CARGO_PKG_VERSION")) {
+        // Found as `tj codex` finds it, so Windows' npm install starts its program, not `codex.cmd`.
+        let program = match tj::codex::Program::find() {
+            Ok(program) => program,
+            Err(tj::codex::FindError::Missing) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        match AppServer::start(
+            &[program.path().as_os_str().to_owned()],
+            profile,
+            env!("CARGO_PKG_VERSION"),
+        ) {
             Ok(server) => Ok(Some(server)),
             // The caller says what it does without Codex's history.
             Err(ServerError::Start(error)) if error.kind() == std::io::ErrorKind::NotFound => {

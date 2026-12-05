@@ -47,6 +47,7 @@ use tj::{
     worktree::Worktree,
 };
 
+use super::handoff::RecipientClaim;
 use super::{Invocation, Service, plugins::GitHubApi, selection, tokio, update};
 
 /// The exit code of a session TJ was asked to end: the client was ended with `SIGTERM`, so
@@ -229,6 +230,14 @@ pub(super) fn open<D: Driver>(
         .block_on(service.connector()?.connect(None))
         .context("cannot reach TJ's background runtime")?;
     let worker = Arc::new(Worker::spawn(Store::open(state)?)?);
+    // One recipient opens a transfer at a time, and its sender can't cancel it meanwhile.
+    let claim = opening
+        .transfer
+        .map(|id| {
+            RecipientClaim::take(state, id)?
+                .with_context(|| format!("transfer {id} already has a recipient opening it"))
+        })
+        .transpose()?;
     let opening = opening.resolve(&runtime, &worker, D::CLIENT)?;
     if !opening.folder.is_dir() {
         bail!(
@@ -288,6 +297,7 @@ pub(super) fn open<D: Driver>(
         worker,
         transfer: opening.transfer,
         held: RefCell::new(held),
+        _claim: claim,
     };
     let ran = opened.run(
         &runtime,
@@ -321,6 +331,8 @@ struct Opened {
     /// The review notices claimed for a resumed Codex session's first prompt, until what became
     /// of them is recorded.
     held: RefCell<Vec<Claim>>,
+    /// The hold on the transfer this launch is the recipient of, for as long as it runs.
+    _claim: Option<RecipientClaim>,
 }
 
 impl Opened {
@@ -352,11 +364,15 @@ impl Opened {
             self.worker
                 .run(move |store| store.open_launch(record, conversation, &Table, Utc::now())),
         )??;
-        if let Some(handle) = conversation {
-            self.accept(runtime, handle);
-        }
         let unnamed = conversation.is_none();
-        let ran = self.foreground(runtime, &screen, &start.folder, wrapper, endings);
+        let ran = self.foreground(
+            runtime,
+            &screen,
+            &start.folder,
+            wrapper,
+            endings,
+            conversation,
+        );
         if unnamed && ran.is_ok() {
             self.bind(runtime, driver);
         }
@@ -394,7 +410,8 @@ impl Opened {
                 }
                 bound
             }
-            Ok(None) => Err(anyhow!("no one conversation could be told for it")),
+            // The client was closed before it opened any conversation.
+            Ok(None) => Ok(()),
             Err(error) => Err(anyhow::Error::new(error)),
         };
         if let Err(error) = bound {
@@ -456,7 +473,8 @@ impl Opened {
 
     /// Run `screen` in `folder`, in the foreground in a process group of its own, recorded under
     /// `wrapper` so the runtime ends it if this process dies, until it exits or this process is
-    /// asked to end; then end everything it started.
+    /// asked to end; then end everything it started. Once the client has started, a handoff's
+    /// recipient whose conversation is already known, `conversation`, takes the item.
     fn foreground(
         &self,
         runtime: &tokio::runtime::Runtime,
@@ -464,6 +482,7 @@ impl Opened {
         folder: &Path,
         wrapper: Wrapper,
         endings: &Endings,
+        conversation: Option<Handle>,
     ) -> Result<ExitCode> {
         let mut command = Command::new(&screen.program);
         command.args(&screen.arguments).current_dir(folder);
@@ -474,6 +493,9 @@ impl Opened {
         command.envs(screen.environment.iter().map(|(name, value)| (name, value)));
         let mut child = Child::start(command, Seat::Terminal)?;
         self.settle_held(runtime, true);
+        if let Some(handle) = conversation {
+            self.accept(runtime, handle);
+        }
         let group = child.group();
         let recorded = runtime.block_on(
             self.worker

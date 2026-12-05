@@ -145,31 +145,7 @@ pub(crate) fn run(args: &Recover, invocation: &Invocation) -> Result<ExitCode> {
 fn resume(text: &str, invocation: &Invocation, api: &GitHubApi) -> Result<ExitCode> {
     let id = Uuid::parse_str(text)
         .with_context(|| format!("{text} is not a session ID, which is a UUID"))?;
-    let profiles = Profiles::new(&invocation.folders);
-    let claude = profiles.claude()?;
-    let found = match claude.find(id)? {
-        Some(conversation) => Some(conversation),
-        None => match profiles.codex()? {
-            Some(mut server) => server.find(id)?,
-            None => None,
-        },
-    };
-    let Some(conversation) = found else {
-        bail!("no saved Claude or Codex session has the ID {id}");
-    };
-    let handle = conversation.handle();
-    let folder = conversation.directory().to_path_buf();
-    if !folder.is_dir() {
-        bail!(
-            "cannot resume {id}: the folder it was recorded in, {}, is gone",
-            folder.display()
-        );
-    }
-    if handle.client() == Client::Claude
-        && let Some(pid) = claude.running(id, &Table)?
-    {
-        bail!("cannot resume {id}: Claude Code process {pid} has it open");
-    }
+    let (handle, folder) = saved(id, None, invocation)?;
     let opening = Opening {
         conversation: Opened::Resume(handle),
         folder,
@@ -182,6 +158,51 @@ fn resume(text: &str, invocation: &Invocation, api: &GitHubApi) -> Result<ExitCo
         Client::Claude => super::claude(invocation, opening, api),
         Client::Codex => codex::run(invocation, opening, api),
     }
+}
+
+/// The saved conversation `id`, of `client` when one is given: its handle and the folder it was
+/// recorded in. Refused when the folder is gone, or while a Claude Code process has it open.
+pub(super) fn saved(
+    id: Uuid,
+    client: Option<Client>,
+    invocation: &Invocation,
+) -> Result<(Handle, PathBuf)> {
+    let profiles = Profiles::new(&invocation.folders);
+    let claude = profiles.claude()?;
+    let in_codex = || -> Result<_> {
+        Ok(match profiles.codex()? {
+            Some(mut server) => server.find(id)?,
+            None => None,
+        })
+    };
+    let found = match client {
+        Some(Client::Claude) => claude.find(id)?,
+        Some(Client::Codex) => in_codex()?,
+        None => match claude.find(id)? {
+            Some(conversation) => Some(conversation),
+            None => in_codex()?,
+        },
+    };
+    let Some(conversation) = found else {
+        match client {
+            Some(client) => bail!("no saved {} session has the ID {id}", client.product()),
+            None => bail!("no saved Claude or Codex session has the ID {id}"),
+        }
+    };
+    let handle = conversation.handle();
+    let folder = conversation.directory().to_path_buf();
+    if !folder.is_dir() {
+        bail!(
+            "cannot open session {id}: the folder it was recorded in, {}, is gone",
+            folder.display()
+        );
+    }
+    if handle.client() == Client::Claude
+        && let Some(pid) = claude.running(id, &Table)?
+    {
+        bail!("cannot open session {id}: Claude Code process {pid} has it open");
+    }
+    Ok((handle, folder))
 }
 
 /// List the scope's conversations, or those whose text holds the search.

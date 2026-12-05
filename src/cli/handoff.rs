@@ -2,7 +2,13 @@
 //! own, on the lane's model and effort; and `tj item status`, which shows what became of it.
 
 use std::{
-    ffi::OsString, fmt::Write as _, ops::ControlFlow, process::ExitCode, sync::atomic::AtomicBool,
+    ffi::OsString,
+    fmt::Write as _,
+    fs::{File, OpenOptions, TryLockError},
+    ops::ControlFlow,
+    path::Path,
+    process::ExitCode,
+    sync::atomic::AtomicBool,
 };
 
 use anyhow::{Context, Result, bail};
@@ -18,6 +24,7 @@ use tj::{
         lane::Lane,
         session::Handle,
     },
+    folders::PathExt as _,
     sqlite::{
         Store,
         handoffs::{NewItem, Offer},
@@ -89,20 +96,65 @@ pub(crate) struct StatusArgs {
     json: bool,
 }
 
+/// A recipient's hold on a transfer while its session opens: one recipient at a time, and no
+/// cancel meanwhile. The system's file lock is released when the recipient's `tj` ends, however
+/// it ends.
+pub(super) struct RecipientClaim {
+    /// The locked file, held only to keep the lock.
+    _lock: File,
+}
+
+impl RecipientClaim {
+    /// The claim on transfer `id` in TJ's state folder `state`, or `None` while another process
+    /// holds it.
+    pub(super) fn take(state: &Path, id: TypedUuid<Transfer>) -> Result<Option<Self>> {
+        let folder = state.join("transfers");
+        folder
+            .create_private()
+            .with_context(|| format!("cannot create {}", folder.display()))?;
+        let path = folder.join(format!("{id}.lock"));
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .with_context(|| format!("cannot open {}", path.display()))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Self { _lock: file })),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => {
+                Err(anyhow::Error::new(error).context(format!("cannot lock {}", path.display())))
+            }
+        }
+    }
+}
+
 impl Handoff {
     pub(crate) fn run(self, invocation: &Invocation) -> Result<ExitCode> {
-        if let Some(cancel) = self.cancel {
-            let id = TypedUuid::<Transfer>::from_untyped_uuid(cancel);
-            Store::open(invocation.folders.state()?)?.cancel_transfer(id)?;
-            println!("Cancelled transfer {id}.");
-            return Ok(ExitCode::SUCCESS);
-        }
         // Only a session's own ID counts: a Claude session that lost it can't hand off.
         let caller = invocation.caller.conversation();
         if invocation.caller.client().is_some() && caller.is_none() {
             bail!(
                 "tj handoff runs inside a session whose ID is missing, so TJ can't tell who offers"
             );
+        }
+        if let Some(cancel) = self.cancel {
+            let id = TypedUuid::<Transfer>::from_untyped_uuid(cancel);
+            let state = invocation.folders.state()?;
+            let mut store = Store::open(state)?;
+            let handoff = store
+                .handoff(id)?
+                .with_context(|| format!("no transfer {id}"))?;
+            if caller.is_some() && handoff.transfer.sender() != caller {
+                bail!("only the session that offered transfer {id} can cancel it");
+            }
+            let Some(_claim) = RecipientClaim::take(state, id)? else {
+                bail!("a recipient is opening transfer {id}, so it can't be cancelled now");
+            };
+            store.cancel_transfer(id)?;
+            println!("Cancelled transfer {id}.");
+            return Ok(ExitCode::SUCCESS);
         }
         let kitty = Kitty::from_environment(|name| std::env::var_os(name))
             .context("run tj handoff in a Kitty terminal with remote control, so TJ can open the recipient's tab")?;
@@ -216,13 +268,31 @@ impl Handoff {
             (None, Some(host)) => Client::parse(host)?,
             (None, None) => bail!("outside a session, pass --host claude or --host codex"),
         };
-        let to = self.to.map(|thread| Handle::new(client, thread));
         let title = self
             .title
             .as_deref()
             .map(handoff::TabTitle::new)
             .transpose()?;
         let tree = Worktree::discover(invocation.directory()?)?;
+        // A named recipient is a saved session of the client, in this worktree, that nothing has open.
+        let to = match self.to {
+            Some(thread) => {
+                let (handle, folder) = super::recover::saved(thread, Some(client), invocation)?;
+                let root = std::fs::canonicalize(tree.root())
+                    .unwrap_or_else(|_| tree.root().to_path_buf());
+                let inside =
+                    std::fs::canonicalize(&folder).is_ok_and(|folder| folder.starts_with(&root));
+                if !inside {
+                    bail!(
+                        "session {thread} was recorded in {}, outside this worktree, {}",
+                        folder.display(),
+                        root.display()
+                    );
+                }
+                Some(handle)
+            }
+            None => None,
+        };
         let ladder = config::File::new(invocation.folders.config()?).ladder()?;
         let decision = Decision {
             lane,
@@ -271,7 +341,7 @@ impl Handoff {
             }
             return Ok(waiting.id());
         }
-        let transfer = Transfer::offer(&item, caller, &next, to, waiting.as_ref())?;
+        let transfer = Transfer::offer(&item, client, caller, &next, to, waiting.as_ref())?;
         let title = match (item.title(), title) {
             (Some(kept), Some(given)) if *kept != given => {
                 eprintln!(

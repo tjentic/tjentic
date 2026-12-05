@@ -372,10 +372,10 @@ fn open_connection(uri: &str) -> Result<SqliteConnection, StorageError> {
     let mut connection = SqliteConnection::establish(uri)?;
     connection.set_busy_timeout(BUSY);
     connection.set_foreign_keys_enabled(true)?;
-    // The journal mode is deliberately the one the file has: SQLite's rollback journal for a store
-    // TJ builds. Changing it needs every other connection closed, which a session can't ensure
-    // while the runtime and other sessions hold theirs, and a reset copies the store with
-    // `VACUUM INTO`, which is consistent in either mode.
+    // The journal mode is the file's own, which `build` sets when it creates the store: changing it
+    // needs every other connection closed, which a session can't ensure while the runtime and
+    // other sessions hold theirs, and a reset copies the store with `VACUUM INTO`, which is
+    // consistent in either mode.
     Ok(connection)
 }
 
@@ -690,6 +690,16 @@ impl StoreFile {
         at: DateTime<Utc>,
     ) -> Result<(), OpenError> {
         let mut connection = self.0.connect()?;
+        // A brand-new store file gets its journal mode here, deliberately SQLite's rollback journal:
+        // while it holds nothing, no other connection can, so changing the mode can't meet a lock.
+        let objects: i64 = sql::<BigInt>("SELECT count(*) FROM sqlite_schema")
+            .get_result(&mut connection)
+            .map_err(|error| OpenError::Storage(error.into()))?;
+        if objects == 0 {
+            connection
+                .batch_execute("PRAGMA journal_mode = DELETE")
+                .map_err(|error| OpenError::Storage(error.into()))?;
+        }
         let found = match Fit::read(&mut connection)? {
             Fit::Current => return Ok(()),
             Fit::Newer(version) => return Err(OpenError::Newer(version)),

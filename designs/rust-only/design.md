@@ -236,6 +236,14 @@ TJ also loads `personal`, the user's own standards plugin, in every session, as 
 
   An open session and a closed one differ, because Codex lets only one process write a thread: while the terminal is open, no other app-server can resume it. The spike covers both cases and keeps today's behaviour for each. A wake never runs on plugins TJ didn't choose. Holding a notice for a closed session drops today's wake, so that choice goes to Tommy, not the spike.
 
+**Where stage 6b stands** ([#360](https://github.com/tjentic/tjentic/issues/360)), in the switch's pull request:
+
+- **Claude:** stage 5a's monitor plugin runs `tj watch`, which shows a notice to a connected session. Each notice's receipt is claimed before TJ contacts the client, and an outcome TJ can't confirm is kept as uncertain. `tj item status` shows the receipts.
+- **Codex: not built.** The runtime keeps each Codex notice pending, so none is lost and none is sent blindly. The wake spike, [question 2](#9-open-questions), needs a signed-in Codex to run real turns. A scratch profile has no sign-in, and a development build may not use your real profile. So the spike waits for you to choose ([decisions](#9-open-questions)):
+  - run it on a disposable profile that you sign in to;
+  - or take the third option above, holding the notice for the session's next turn, which drops today's wake for a closed session.
+- **Not built either:** folding `domain::delivery` into `domain::message`. It is a refactor of critical code with no change in behaviour, so it waits for the wake's mechanism.
+
 ### 2.7 Install and self-update
 
 - **The installers,** `install.sh` and `install.ps1`, leave one `tj` on `PATH`. It is built from the chosen source: `main` by default, or a checkout's path or a commit, as CI uses. They guarantee:
@@ -598,11 +606,11 @@ The order guarantees:
 | 5b | `tj codex`, starting with [#97](https://github.com/tjentic/tjentic/issues/97)'s audit of the Python Codex launcher, then question 4's spike | 2a, 2b, 3, 4, 5c, 8 | 5 | Built in [#427](https://github.com/tjentic/tjentic/pull/427), finished in this switch's pull request |
 | 5c | `tj mcp` | 1, 3 | 2 | Built in [#417](https://github.com/tjentic/tjentic/pull/417), finished in this switch's pull request |
 | 6a | [Handoff](#25-handoff), `tj item status` and `tj recover <id>` | 5a, 5b | 5 | Built in this switch's pull request |
-| 6b | [Notices](#26-notices), starting with the wake spike | 5a, 5b | 4 | Not built |
+| 6b | [Notices](#26-notices), starting with the wake spike | 5a, 5b | 4 | Claude's notices built in 5a; Codex's wait on question 2 |
 | 7 | The ruleset, self-update and item checks without Python, under `main`'s names, and the docs check | 2a, 8 | 4 | Built in [#418](https://github.com/tjentic/tjentic/pull/418), finished in this switch's pull request |
 | 8 | [Install and self-update](#27-install-and-self-update) | 1 | 3 | Built in [#404](https://github.com/tjentic/tjentic/pull/404), finished in this switch's pull request |
 | 9 | [Review lanes](#29-review-lanes), with the settings file left as it is | 3, 4, 8, #38 | 3 | Built in [#422](https://github.com/tjentic/tjentic/pull/422), finished in this switch's pull request |
-| 10 | The switch: every setting on the configuration convention, the docs and the notes in other designs, and your machine ([running it](#7-running-it)) | all | 4 | Not built |
+| 10 | The switch: every setting on the configuration convention, the docs and the notes in other designs, and your machine ([running it](#7-running-it)) | all | 4 | Built in this switch's pull request, except running it, which is yours |
 
 Stage 10's settings change can't merge into `rust-only` first, because every pull request into `rust-only` is reviewed by the installed Python `tj review`, which reads the old keys at its base. So stage 10 goes into `main`, and any fix after stage 9 goes into it.
 
@@ -628,7 +636,29 @@ Stage 10 also opens one pull request in each repository whose `.tjentic/` files 
   - it runs while the Rust `tj` can still review. It reverts in the reverse order of the switch, so each revert passes the gate. If the Rust review is what broke, the reverts go to you as the gate's owner;
   - afterwards `tj` follows `main` again and keeps updating, and Python's folders were never touched.
 
-Stage 10's pull request writes the exact steps for both.
+The steps, on Linux, which is your only install. Each needs the previous one to have worked.
+
+**The switch:**
+
+1. Before the merge, close every Claude and Codex tab TJ opened. Note each session's ID with `tj recover` first.
+2. Stop the Python runtime and listener: `pkill -f tj-listener`. Then check that `pgrep -fa 'tj-listener|tjentic'` lists nothing.
+3. Compare `~/.config/tjentic/lanes.toml` with what `tj lanes` prints. Copy any difference into `[lanes]` in `~/.config/tjentic/config.toml`.
+4. Apply `main`'s new ruleset, so `CI complete` is the required check:
+
+   ```sh
+   gh api -X PUT repos/tjentic/tjentic/rulesets/28365337 --input .github/rulesets/main.json
+   ```
+
+   Then merge the pull request as a merge commit.
+5. Install the Rust `tj` from the merge commit CI built and tested: `./install.sh --commit <merge commit>`, from a clone at that commit. Then, in a fresh shell, check that `command -v tj` is Cargo's `bin` folder and that `tj --version` names the commit. The installer removes the uv-installed `tj` only after that check. Then run `./install.sh` once more, so `tj` follows `main`.
+6. Reopen one Claude session and one Codex session with `tj recover <id>`. Then check that each lists the selected plugins at their pins with `tj selection`.
+
+**The rollback:**
+
+1. Close every TJ tab, then stop the Rust runtime: `pkill -f 'tj runtime'`.
+2. Revert the switch's merge commit with a pull request, which the Rust `tj review` still reviews. If the Rust review is what broke, merge the revert yourself, as the gate's owner.
+3. Put the old ruleset back, with the required checks it had before step 4.
+4. Reinstall the Python `tj` from the reverted `main`, the way it was installed before. Python's state in `~/.local/state/tjterm` was never touched, so it continues where it stopped.
 
 ---
 
@@ -709,6 +739,7 @@ Stage 10's pull request writes the exact steps for both.
 <summary>Change log</summary>
 
 - 5 Dec 2026: stage 9 records how it built review lanes (§2.9): `Subject` and `CriticalPaths` with the `glob` crate, no critical path by default, the strict `[review]` table refusing the old keys by line, one pass with a procedure per part, the selection read at the base, merge base and head, and the copies held through `prepare`, which retires `installs.rs`.
+- 5 Dec 2026: stage 6b records that Claude's notices work through `tj watch` and Codex's stay pending until question 2 is decided (§2.6); stage 10 moves this repository to the `[review]` table, rewrites the docs for the Rust `tj`, and writes the switch and rollback steps (§7).
 - 5 Dec 2026: stage 6a records how it built handoff, `tj item status` and `tj recover <id>` (§2.5): the rules in `domain::item::handoff`, one write per offer, a Kitty tab running `tj claude --handoff` or `tj codex --handoff`, and the item moving to the recipient once its conversation is known.
 - 5 Dec 2026: `tj recover --all` stays, listing every project's recoverable sessions from any folder; only `--project` goes (R17, Tommy, 5 Dec 2026).
 - 5 Dec 2026: stage 5b records how it built `tj codex` (§2.3): the audit and the spike on #357, question 4 answered, trust asked and kept by TJ, other copies off, TJ's hooks trusted, the feature switches on, the user's instructions joined with TJ's, the resume's writer check and binding after exit.

@@ -487,6 +487,66 @@ mod unix {
     }
 
     #[test]
+    fn the_runtime_keeps_a_row_whose_owner_s_id_another_process_holds_unless_its_leader_proves_it()
+    {
+        let session = Session::new("");
+        fs::create_dir(session.folder().join("run")).unwrap();
+        let mut store = Store::open(&session.folder().join("state")).unwrap();
+        let five_minutes = chrono::TimeDelta::minutes(5);
+        // As after a clock step: the owner and its client run, but their start times read
+        // shifted, so the owner's ID seems another process's and the client's group reused.
+        let mut owner = Command::new("sleep").arg("600").spawn().unwrap();
+        let owner_now = Wrapper::running(owner.id(), &Table).unwrap().unwrap();
+        let mut client = Command::new("sleep")
+            .arg("600")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let client_now = Wrapper::running(client.id(), &Table).unwrap().unwrap();
+        store
+            .record_group(
+                Wrapper::new(owner_now.pid(), owner_now.started_at() - five_minutes),
+                Group::new(client.id(), client_now.started_at() - five_minutes, None),
+            )
+            .unwrap();
+        // An owner that died, whose row the sweep forgets, which shows it ran.
+        let mut gone = Command::new("true").spawn().unwrap();
+        gone.wait().unwrap();
+        let since = chrono::Utc::now() - chrono::TimeDelta::seconds(1);
+        store
+            .record_group(
+                Wrapper::new(gone.id(), since),
+                Group::new(gone.id(), since, None),
+            )
+            .unwrap();
+        let ensured = Command::new(env!("CARGO_BIN_EXE_tj"))
+            .arg("--state")
+            .arg(session.folder().join("state"))
+            .arg("ensure")
+            .env("XDG_RUNTIME_DIR", session.folder().join("run"))
+            .output()
+            .unwrap();
+        assert!(
+            ensured.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ensured.stderr)
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while session.recorded() > 1 {
+            assert!(Instant::now() < deadline, "the runtime didn't sweep");
+            thread::sleep(Duration::from_millis(50));
+        }
+        let kept = store.groups().unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].1.leader(), client.id());
+        assert!(client_now.is_running(&Table).unwrap());
+        for process in [&mut owner, &mut client] {
+            process.kill().unwrap();
+            process.wait().unwrap();
+        }
+    }
+
+    #[test]
     fn a_runtime_asked_to_end_leaves_as_it_retires() {
         let (session, mut tj) = connected("echo $$ >> pids; exec sleep 600");
         session.started(1);

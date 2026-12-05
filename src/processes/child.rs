@@ -5,13 +5,13 @@ use std::{
 };
 
 use chrono::Utc;
-#[cfg(unix)]
-use process_wrap::std::ProcessGroup;
 #[cfg(target_os = "linux")]
 use process_wrap::std::PropagateThreadDeath;
 use process_wrap::std::{ChildWrapper, CommandWrap};
 #[cfg(windows)]
 use process_wrap::std::{CreationFlags, JobObject, KillOnDrop};
+#[cfg(unix)]
+use process_wrap::std::{ProcessGroup, ProcessSession};
 use thiserror::Error;
 
 #[cfg(unix)]
@@ -32,7 +32,8 @@ pub enum Seat {
     /// The interactive client, which reads and draws the terminal TJ was started in.
     Terminal,
     /// A child that reads and writes pipes, never the terminal, such as the app-server, headless
-    /// Claude or a subagent.
+    /// Claude or a subagent. On Unix it leads a session of its own, without a controlling
+    /// terminal, so a prompt it opens `/dev/tty` for fails at once rather than stopping it.
     Apart,
 }
 
@@ -86,7 +87,14 @@ impl Child {
         };
         let mut wrapped = CommandWrap::from(command);
         #[cfg(unix)]
-        wrapped.wrap(ProcessGroup::leader());
+        match seat {
+            Seat::Terminal => {
+                wrapped.wrap(ProcessGroup::leader());
+            }
+            Seat::Apart => {
+                wrapped.wrap(ProcessSession);
+            }
+        }
         #[cfg(target_os = "linux")]
         wrapped.wrap(PropagateThreadDeath::default());
         // process-wrap starts the command suspended until it is in the job, which `KillOnDrop`
@@ -109,11 +117,15 @@ impl Child {
             .ok()
             .flatten()
             .unwrap_or_else(Utc::now);
-        // The child keeps TJ's session: a process group's members are all in one.
+        // A process group's members are all in one session: TJ's for a `Terminal` child, and the
+        // one an `Apart` child leads.
         #[cfg(unix)]
-        let session = nix::unistd::getsid(None)
-            .ok()
-            .and_then(|session| u32::try_from(session.as_raw()).ok());
+        let session = match seat {
+            Seat::Terminal => nix::unistd::getsid(None)
+                .ok()
+                .and_then(|session| u32::try_from(session.as_raw()).ok()),
+            Seat::Apart => Some(leader),
+        };
         #[cfg(windows)]
         let session = None;
         // TJ started in the background hands the terminal over once its shell gives it the
@@ -275,5 +287,49 @@ impl Drop for Child {
         }
         #[cfg(unix)]
         self.give_back();
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::process::Command;
+
+    use nix::unistd::{Pid, getsid};
+
+    use super::*;
+    use crate::{
+        domain::session::Wrapper,
+        processes::ending::{Ended, end},
+    };
+
+    fn sleeper() -> Command {
+        let mut command = Command::new("sleep");
+        command.arg("600");
+        command
+    }
+
+    #[test]
+    fn an_apart_child_leads_a_session_of_its_own_and_records_it() {
+        let child = Child::start(sleeper(), Seat::Apart).unwrap();
+        let leader = child.group().leader();
+        let session = getsid(Some(Pid::from_raw(i32::try_from(leader).unwrap()))).unwrap();
+        assert_eq!(u32::try_from(session.as_raw()).unwrap(), leader);
+        assert_eq!(child.group().session(), Some(leader));
+        assert!(matches!(end(vec![child]).unwrap()[..], [Ended::Terminated]));
+    }
+
+    #[test]
+    fn a_child_tj_has_not_collected_is_ended_even_when_its_start_time_reads_shifted() {
+        let mut child = Child::start(sleeper(), Seat::Apart).unwrap();
+        let group = child.group();
+        // As after a clock step: the process table's start time no longer matches the record.
+        child.group = Group::new(
+            group.leader(),
+            group.started_at() - chrono::TimeDelta::minutes(5),
+            group.session(),
+        );
+        let running = Wrapper::running(group.leader(), &Table).unwrap().unwrap();
+        assert!(matches!(end(vec![child]).unwrap()[..], [Ended::Terminated]));
+        assert!(!running.is_running(&Table).unwrap());
     }
 }

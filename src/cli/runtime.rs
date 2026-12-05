@@ -341,7 +341,7 @@ fn reap(state: &Path, sweeps: &mpsc::Receiver<()>) {
 /// A session process whose ID no process holds has died. One whose ID a process that started at
 /// another time holds has died too, unless the clock was stepped, which shifts every start time
 /// the process table gives: so its groups are ended only where their own leader shows they are
-/// still theirs, and a group whose leader has gone waits until the ID is free.
+/// still theirs, and every other row is kept until the ID is free.
 fn sweep(store: &mut Store) -> Result<()> {
     let booted_at = Table.booted_at();
     let mut orphans = Vec::new();
@@ -354,9 +354,7 @@ fn sweep(store: &mut Store) -> Result<()> {
                 return Ok(Some(true));
             }
             let leader = Table.started_at(group.leader())?;
-            Ok(Some(
-                group.standing(leader, booted_at) != Standing::Leaderless,
-            ))
+            Ok(Some(group.standing(leader, booted_at) == Standing::Led))
         });
         match read {
             Ok(Some(true)) => orphans.push((owner, group)),

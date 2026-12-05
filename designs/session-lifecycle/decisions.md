@@ -18,7 +18,7 @@ Each section below is one decision: the options, which was chosen and why, and w
 
 ## 1. L1: How does TJ learn a session's work is finished?
 
-**Recommended:** the outcomes, links and rules in [how TJ learns the work is finished](tabs-and-work.md#2-how-tj-learns-the-work-is-finished). Each outcome is a fact that TJ's commands, GitHub or the tracker record. The one judgement, which pull requests are a session's, is recorded by TJ's tools where they exist. Otherwise four independent sources must agree.
+**Recommended:** the outcomes, links and rules in [how TJ learns the work is finished](tabs-and-work.md#2-how-tj-learns-the-work-is-finished). Each outcome is a fact that TJ's commands, GitHub or the tracker record. Two judgements are left, as [§2](tabs-and-work.md#2-how-tj-learns-the-work-is-finished) says: which pull requests are a session's, recorded by TJ's tools where they exist and otherwise made only when four independent sources agree; and, from step 3c, whether an unfinished session no fact can finish is done, [L14](#14-l14-a-judged-finish-when-no-fact-decides)'s judged finish.
 
 | Option | Chosen | Rejected because |
 | --- | --- | --- |

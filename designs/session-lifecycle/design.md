@@ -260,14 +260,14 @@ Everything changed on 4 Dec 2026 awaits his acceptance with [#151](https://githu
 | Removal | A store removes in a repository only once Tommy has confirmed its preview there, making the store its removal owner; one removal at a time per repository | This design | [removal](removal.md#1-when), [running it](#7-running-it) |
 | Removal | `Removing` is set only right before Git runs, and a process in the way keeps the worktree as `Kept` with `InUse`; a removal cut off is finished or kept safely, as guarantees 2j's stage designs | This design, and Tommy, 4 Dec 2026, for the guarantees | [removing](removal.md#4-removing) |
 | Removal | Which session finished changes only a removal's timing; an open pull request keeps a worktree; gate 1 times the old sibling folders by the evidence | This design | [evidence](removal.md#2-evidence-that-permits-removal), [gates](removal.md#3-gates) |
-| Removal | Recreated evidence, read from `recreations`, holds until new work appears; a recreated worktree's branch is deleted only at its journalled head | This design | [evidence](removal.md#2-evidence-that-permits-removal) |
+| Removal | Recreated evidence, read from `recreations`, holds until new work appears; while it has no new work, a recreated worktree's branch is deleted only at its journalled head | This design | [evidence](removal.md#2-evidence-that-permits-removal) |
 | Removal | GitHub's branch deletion turned on before 2j; a launch is refused in a worktree being removed or kept as stuck | This design | [running it](#7-running-it), [the work](tabs-and-work.md#12-the-work) |
 | `tj recover` | L13's forms and folder scope | Tommy, 4 Dec 2026 | [L13](decisions.md#13-l13-tj-recovers-forms-for-one-session-listing-and-search) |
 | `tj recover` | Every reopening form checks for an update first; a session counts as reopened once its launch is confirmed; reopened tabs get the folders' variables | This design | [`tj recover`](recovery.md#1-tj-recover) |
 | `tj recover` | Each kind of worktree opens only on a branch or commit recorded for the session; an operation in progress counts as its branch; a registered worktree is restored in place | This design | [`tj recover`](recovery.md#1-tj-recover) |
 | `tj recover` | A recreation records the branch or head only for the sessions its journal entry lists | This design | [`tj recover`](recovery.md#1-tj-recover) |
 | `tj recover` | Found by ID only until #310 names tabs; sessions in no repository reopen under "Other folders"; a session with a running wake turn isn't opened; a handoff recipient gets a worktree of its own, from 3b | This design | [`tj recover`](recovery.md#1-tj-recover) |
-| Tracker | An Azure transition is owed only for a pull request holding a tracked session's recorded commit, once each, retried while pending and given up after 7 days; an open item stays watched until seen closed | This design | [completing the tracker item](tabs-and-work.md#5-completing-the-tracker-item) |
+| Tracker | An Azure transition is owed only for a pull request a tool recorded open for a tracked session, or one holding a tracked session's recorded commit, once each, retried while pending and given up after 7 days; an open item stays watched until seen closed | This design | [completing the tracker item](tabs-and-work.md#5-completing-the-tracker-item) |
 
 <details>
 <summary>Change log</summary>

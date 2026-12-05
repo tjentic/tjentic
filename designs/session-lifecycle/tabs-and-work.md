@@ -303,7 +303,7 @@ From [step 3b](../core.md#step-3b-ending-finished-sessions-and-tjs-worktree-tool
 | 6 | The terminal closes the tab, because its program exited. TJ never searches for a tab or closes one itself. Tabs TJ opens don't use Kitty's `--hold`, which would leave a shell there. From step 2k, when a launch in a tab `tj recover` opened exits before it is [confirmed](recovery.md#1-tj-recover), whether its client failed to spawn or exited after it started, TJ's launcher keeps the tab open itself, showing the error until you press a key; from step 3b a handoff recipient does the same. TJ marks such a launch with a hidden `--pause-on-error` option on its command line rather than an environment variable, so nothing the agent runs in the tab inherits it. | Finding a tab by its title is what failed in TJ Agents: clients rewrite titles. A session you started from your own shell leaves you at that shell, whose folder then keeps the worktree until you leave it. |
 | 7 | The runtime sees the launch end, checks that every group it recorded is gone, and only then [removes the worktree](removal.md) | Removal starts only once the session has let go |
 
-2i records each finished session's outcome, what recorded it (a merge, an item closed, `tj finish`, the `finish` tool, an abandonment with what was left, or, from 3c, a judgement), its pull request or item, and its last message, read from its transcript through the history adapter into `sessions.last_message` ([storage](checklists.md#1-rust)). [#318](https://github.com/tjentic/tjentic/issues/318)'s `tj status` shows them, as [its design](https://github.com/tjentic/tjentic/blob/e8a96f05c6e819f98944119394d12b9f0e2f88ec/designs/tj-status/design.md) says. `tj recover <session id>` resumes any of them ([`tj recover`](recovery.md#1-tj-recover)).
+2i records each finished session's outcome, what recorded it (a merge, an item closed, `tj finish`, the `finish` tool, an abandonment with what was left, or, from 3c, a judgement), its pull requests, and its last message, read from its transcript through the history adapter into `sessions.last_message` ([storage](checklists.md#1-rust)). [#318](https://github.com/tjentic/tjentic/issues/318)'s `tj status` shows them, as [its design](https://github.com/tjentic/tjentic/blob/e8a96f05c6e819f98944119394d12b9f0e2f88ec/designs/tj-status/design.md) says. `tj recover <session id>` resumes any of them ([`tj recover`](recovery.md#1-tj-recover)).
 
 `tj finish` declares, releases a hold or abandons, by the rules of [L15](decisions.md#15-l15-tj-finish-with-no-argument), which also owns who ran it, its refusals and what it returns. Here it touches ending in two ways:
 
@@ -327,8 +327,12 @@ From [step 2i](../core.md#step-2i-finished-work) for GitHub and [step 2l](../cor
 
 **Which merges owe a transition.**
 
-- A transition is owed only for a pull request linked to a session TJ tracks whose commit list holds a commit recorded for that session, the [corroboration](#21-which-pull-requests-are-the-sessions) a link already needs, whenever the merge or the link happened. No time is compared.
-- It is never owed for a pull request with no such commit, such as one from a branch no tracked session used, or an old merge the first look finds whose commits no session recorded.
+- A transition is owed for a pull request linked to a session TJ tracks, in either way [§2.1](#21-which-pull-requests-are-the-sessions) links one:
+  - **Recorded** by TJ's tools: owed only if the pull request was open when TJ recorded the link, a state `session_pulls` stores, so it merged later. One already merged when recorded owes nothing.
+  - **Corroborated:** owed when its commit list holds a commit recorded for that session, the corroboration the link already needs, whenever the merge or the link happened.
+
+  No time is compared.
+- It is never owed for a pull request no tool recorded open and with no such commit, such as one from a branch no tracked session used, or an old merge the first look finds whose commits no session recorded.
 - Each is owed once, by pull request and item. If a person moves the item back afterwards, TJ doesn't move it again.
 
 TJ records each transition it owes as pending as soon as it sees the merge, and as applied once written, by pull request and item.

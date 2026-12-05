@@ -58,7 +58,14 @@ def test_conventions_refuse_items_out_of_order_or_repeated(
 
 @pytest.mark.parametrize(
     ("plugin", "name"),
-    [("", "naming"), ("rust", ""), ("ru st", "naming"), ("rust", 'a"b'), ("a:b", "c")],
+    [
+        ("", "naming"),
+        ("rust", ""),
+        ("ru st", "naming"),
+        ("rust", 'a"b'),
+        ("a:b", "c"),
+        ("rust", "\udcff"),
+    ],
 )
 def test_convention_refuses_a_name_that_breaks_its_tag(plugin: str, name: str) -> None:
     with pytest.raises(ValueError, match="can't name a convention"):

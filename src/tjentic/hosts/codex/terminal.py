@@ -82,7 +82,6 @@ async def recipient(
             directory, model, settings.effort, assignment, session.id
         )
     selection = await asyncio.to_thread(launch_options, directory, environment)
-    await codex.warn_no_conventions(directory, environment)
     return RecipientLaunch(
         session.id,
         directory,

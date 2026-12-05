@@ -33,8 +33,10 @@ _NO_CONVENTIONS = (
 )
 
 
-async def warn_no_conventions(directory: Path, environment: Mapping[str, str]) -> None:
-    """Say so when a Codex session in `directory` lacks conventions it selects."""
+async def _check_selection(directory: Path, environment: Mapping[str, str]) -> None:
+    """Check the plugins a Codex session in `directory` loads before opening it, and
+    say that it gets none of their conventions."""
+    await asyncio.to_thread(standards.verify, Host.CODEX, directory, environment)
     if await asyncio.to_thread(
         standards.selects_plugins, Host.CODEX, directory, environment
     ):
@@ -251,9 +253,7 @@ class Codex:
     async def create(
         self, directory: Path, model: Model | str, *, effort: str
     ) -> OpenedSession:
-        await asyncio.to_thread(
-            standards.verify, Host.CODEX, directory, self.environment
-        )
+        await _check_selection(directory, self.environment)
         settings = ModelSettings(await self._model(model), effort)
         result = await self.request(
             "thread/start",
@@ -340,9 +340,7 @@ class Codex:
             raise TjenticError(
                 f"Codex session {identity} has a different or missing directory."
             )
-        await asyncio.to_thread(
-            standards.verify, Host.CODEX, directory, self.environment
-        )
+        await _check_selection(directory, self.environment)
         result = await self.request(
             "thread/resume",
             {"threadId": str(identity), "cwd": str(directory), "excludeTurns": True},
@@ -519,9 +517,7 @@ async def terminal(
                 await codex.inject_handoff(identity)
                 args = ["resume"]
             else:
-                await asyncio.to_thread(
-                    standards.verify, Host.CODEX, directory, environment
-                )
+                await _check_selection(directory, environment)
                 response = await codex.request("config/read", {"cwd": str(directory)})
                 config = response.get("config")
                 if not isinstance(config, dict):
@@ -547,7 +543,6 @@ async def terminal(
         if identity is not None:
             args.append(str(identity))
         selection = await asyncio.to_thread(launch_options, directory, environment)
-        await warn_no_conventions(directory, environment)
         with held.terminal(
             [*command, *interactive_options(watch, directory), *selection, *args],
             Host.CODEX.child_environment(environment),

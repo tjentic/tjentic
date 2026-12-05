@@ -7,7 +7,7 @@ tj plugins update
 tj plugins check
 ```
 
-From a plain shell, add `--host claude` or `--host codex` to each command. Use `--dry-run` with `update` to see the selected plugin IDs and the marketplace each comes from. A real `update` prints the commit that marketplace pins for each one. In Codex, review the plugin commands through the native hook trust prompt or `/hooks`. Start a new session or resume the intended one after installation. A Claude session that `tj claude` or `tj handoff` starts or resumes has the text of every selected plugin's conventions, its `skills/conventions/`, in its system prompt from the first request ([design](../../designs/convention-prompt.md)). A Codex session doesn't yet: its agent sees each convention only by opening its skill, and `tj codex` and a handoff to Codex say so in a project that selects plugins.
+From a plain shell, add `--host claude` or `--host codex` to each command. Use `--dry-run` with `update` to see the selected plugin IDs and the marketplace each comes from. A real `update` prints the commit that marketplace pins for each one. In Codex, review the plugin commands through the native hook trust prompt or `/hooks`. Start a new session or resume the intended one after installation.
 
 ## Project selection
 
@@ -51,6 +51,8 @@ Codex enables only what a folder's settings name, so TJ passes the selection as 
 - Codex asks you to review a plugin's hooks only in a folder whose own settings enable the plugin.
 
 Claude applies a local or project install to a repository's linked worktrees, though not between a submodule or separate Git directory's main checkout and its worktrees. It loads the first install it lists. TJ checks that copy, and `tj plugins update` updates it from any worktree. When an update isn't enough and every install is local, it reinstalls each where it was; when a user or project install is in the way, it names the command that removes it. For a plugin source without a pin, it compares the installed commit with the publisher's. Claude also keeps loading an installed plugin that an old checkout's settings still enable.
+
+A Claude session that `tj claude` or `tj handoff` starts or resumes also has the text of every selected plugin's conventions, its `skills/conventions/`, in its system prompt from the first request ([design](../../designs/convention-prompt.md)). A Codex session doesn't yet: its agent sees each convention only by opening its skill, and `tj` says so when it opens one in a project that selects plugins.
 
 ## Replaced marketplaces
 

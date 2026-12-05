@@ -20,8 +20,9 @@ from tjentic.errors import TjenticError
 
 __all__ = ["Convention", "Conventions", "ConventionsError"]
 
-# A name goes inside a tag's quoted attribute as `<plugin>:<name>`.
-_NAME = re.compile(r'[^\s"<>:]+')
+# A name goes inside a tag's quoted attribute as `<plugin>:<name>`. A surrogate stands
+# for a byte of a folder name that isn't UTF-8.
+_NAME = re.compile(r'[^\s"<>:\ud800-\udfff]+')
 
 
 class ConventionsError(TjenticError):
@@ -134,9 +135,10 @@ class Conventions:
                 # launch just wrote can be.
                 if path.read_bytes() != data:
                     raise
-                staged.unlink()
         except OSError as error:
+            raise ConventionsError(f"Cannot write {path}: {error}") from error
+        finally:
+            # Closing the tab raises too, and nothing else cleans the folder.
             if staged is not None:
                 staged.unlink(missing_ok=True)
-            raise ConventionsError(f"Cannot write {path}: {error}") from error
         return path

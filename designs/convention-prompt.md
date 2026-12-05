@@ -11,7 +11,7 @@
 
 - A Claude session `tj` starts or resumes gets every selected convention in its system prompt.
 - The text matches the Rust `Conventions` and goes through a file.
-- Codex gets none until stage 5b, and `tj` says so.
+- Codex gets none until [stage 5b](rust-only/design.md#6-delivery), and `tj` says so.
 
 ---
 
@@ -19,9 +19,9 @@
 
 - **Problem.** A convention reaches a session only if the agent opens its skill, so a handoff broke `python:domain-design` ([#435](https://github.com/tjentic/tjentic/issues/435)).
 - **For, goal.** Whoever uses `tj claude` or `tj handoff`: sessions have the rules without asking.
-- **Not.** Codex, the target repository's worktree (stage 5a), or unlisted plugin dependencies.
+- **Not.** Codex, the target repository's worktree ([stage 6a](rust-only/design.md#6-delivery)), or unlisted plugin dependencies.
 - **Constraint.** The selection here, about 143 KB, passes Linux's 128 KiB limit on one argument.
-- **Done when:** (1) the first request of a new, resumed or handed-off session holds each selected convention whole and no task; (2) composed as step 2c composes it; (3) from verified installs; (4) no selection, no change; (5) `tj` says a Codex session gets none.
+- **Done when:** (1) the first request of a new, resumed or handed-off session holds each selected convention whole and no task; (2) composed as [step 2c](core.md#step-2c-conventions) composes it; (3) from verified installs; (4) no selection, no change; (5) `tj` says a Codex session gets none.
 - **Open questions.** None.
 
 ---
@@ -49,7 +49,7 @@ Python checklist:
 | --- | --- |
 | D1: every convention whole, at each launch (about 36k tokens here) | Tommy's choice |
 | D2: a content-named file, never deleted | It must outlive the sending process |
-| D3: no Codex text before stage 5b | One `-c` argument has the same limit |
+| D3: no Codex text before [stage 5b](rust-only/design.md#6-delivery) | One `-c` argument has the same limit |
 | D4: the sender verifies a handoff's plugins | It builds the arguments |
 
 ---

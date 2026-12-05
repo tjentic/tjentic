@@ -183,21 +183,12 @@ def test_server_that_only_reads_threads_skips_the_selection(
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
 def test_recipient_in_a_subdirectory_loads_that_directorys_selection(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", str(root)], check=True)
     nested = root / "captions"
     nested.mkdir()
-    (nested / ".codex").mkdir()
-    (nested / ".codex/config.toml").write_text(
-        '[marketplaces.tjentic]\nsource_type = "git"\n'
-        'source = "https://example.org/tjentic.git"\n'
-        '[plugins."rust@tjentic"]\nenabled = true\n',
-        encoding="utf-8",
-    )
     identity = UUID("019a0000-0000-7000-8000-000000000002")
     client = AsyncMock(spec=Codex)
     updated = datetime(2026, 1, 1, tzinfo=UTC)
@@ -225,7 +216,6 @@ def test_recipient_in_a_subdirectory_loads_that_directorys_selection(
     served = [call.kwargs.get("directory") for call in connection.call_args_list]
     assert served == [None, nested]
     client.acquire.assert_awaited_once_with(identity, nested)
-    assert "get no selected conventions" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("value", [10**40, True, "yesterday"])
@@ -309,6 +299,42 @@ def test_codex_terminal_says_when_a_selection_gets_no_conventions(
         asyncio.run(codex.terminal(missing, None, profile(stale_branch), watch=watch))
     notices = capsys.readouterr().err.count("get no selected conventions")
     assert notices == int(selects)
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.parametrize("opening", ["create", "acquire"])
+def test_thread_opened_through_the_app_server_says_it_gets_no_conventions(
+    opening: str,
+    stale_branch: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    identity = UUID("019a0000-0000-7000-8000-000000000001")
+    directory = stale_branch.resolve()
+    thread = {"id": str(identity), "cwd": str(directory), "updatedAt": 1}
+    replies: dict[str, dict[str, object]] = {
+        "model/list": {"data": [{"model": "gpt-6-luna"}]},
+        "thread/start": {
+            "model": "gpt-6-luna",
+            "reasoningEffort": "low",
+            "thread": thread,
+        },
+        "thread/list": {"data": [thread]},
+        "thread/resume": {"thread": thread, "cwd": str(directory)},
+    }
+    client = Codex(MagicMock(), MagicMock(), profile(stale_branch))
+    monkeypatch.setattr(
+        client, "request", AsyncMock(side_effect=lambda method, _: replies[method])
+    )
+    # Installing the selection is the plugin check's own test.
+    monkeypatch.setattr(standards, "verify", MagicMock())
+
+    if opening == "create":
+        asyncio.run(client.create(directory, Model.LUNA, effort="low"))
+    else:
+        asyncio.run(client.acquire(identity, directory))
+
+    assert capsys.readouterr().err.count("get no selected conventions") == 1
 
 
 def test_launch_options_read_no_selection_in_an_untrusted_folder(

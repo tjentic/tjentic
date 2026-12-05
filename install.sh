@@ -115,7 +115,10 @@ tj=$root/bin/tj
 built=$("$tj" --version) || fail "$tj doesn't run"
 if [ -z "$folder$commit" ]; then
     # The branch can move between the fetch and Cargo's own; its record names what it built.
-    expected=$(sed -n 's/.*"tj [^ ]* (git+[^#]*#\([0-9a-f]*\))".*/\1/p' "$root/.crates2.json")
+    # The commit is the 40 digits after the key's last #, since a branch name may hold a #, and a
+    # key has no spaces after its version, so the match stays inside it.
+    expected=$(sed -n 's/.*"tj [^ ]* (git+[^ ]*#\([0-9a-f]\{40\}\))".*/\1/p' "$root/.crates2.json")
+    [ -n "$expected" ] || fail "$root/.crates2.json names no commit for tj"
 fi
 [ "${built##* }" = "$expected" ] || fail "$tj --version printed '$built', not the commit it was built from, $expected"
 

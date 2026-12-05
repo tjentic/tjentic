@@ -137,7 +137,10 @@ try {
     if (-not $Path -and -not $Commit) {
         # The branch can move between the fetch and Cargo's own; its record names what it built.
         $record = Get-Content -Raw (Join-Path $root '.crates2.json')
-        if ($record -match '"tj [^ ]* \(git\+[^#]*#([0-9a-f]+)\)"') { $expected = $Matches[1] }
+        # The commit is the 40 digits after the key's last #, since a branch name may hold a #, and
+        # a key has no spaces after its version, so the match stays inside it.
+        if ($record -match '"tj [^ ]* \(git\+[^ ]*#([0-9a-f]{40})\)"') { $expected = $Matches[1] }
+        else { Fail "$(Join-Path $root '.crates2.json') names no commit for tj" }
     }
     if (($built -split ' ')[-1] -ne $expected) { Fail "$tj --version printed '$built', not the commit it was built from, $expected" }
 

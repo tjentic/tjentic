@@ -68,10 +68,15 @@ pub(super) struct Build<'a> {
 }
 
 impl Build<'_> {
-    /// Whether rustup is on `PATH`, so a build can use the toolchain the source pins.
-    pub(super) fn has_rustup() -> bool {
+    /// Whether rustup is on `PATH`, so a build can use the toolchain the source pins. It runs in
+    /// `folder`, TJ's own, never the caller's: `rustup --version` also resolves the active
+    /// toolchain, which a `rust-toolchain.toml` in an untrusted checkout would name and rustup
+    /// would install. Nor may it install one here.
+    pub(super) fn has_rustup(folder: &Path) -> bool {
         Command::new("rustup")
             .arg("--version")
+            .current_dir(folder)
+            .env("RUSTUP_AUTO_INSTALL", "0")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

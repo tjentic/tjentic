@@ -274,18 +274,19 @@ jobs:
           $version = tj --version
           if ($version -ne "tj 0.1.0 $env:HEAD_SHA") { throw "tj --version printed '$version'" }
       # The update check end to end: a real `cargo install` rebuilds a branch install whose branch
-      # moved, before `tj review` starts. The review itself then fails, having no PR to read.
+      # moved, before `tj review` starts. The review itself then fails, having no PR to read. The
+      # branch's name holds a #, which Cargo writes unencoded in its install record.
       - name: Update a branch install before tj review
         if: runner.os != 'Windows'
         run: |
           set -euo pipefail
           source="$RUNNER_TEMP/source.git"
           git clone --quiet --bare clone "$source"
-          git -C "$source" branch --force followed "$HEAD_SHA"
-          ./clone/install.sh --repository "file://$source" --branch followed
+          git -C "$source" branch --force "follow#ed" "$HEAD_SHA"
+          ./clone/install.sh --repository "file://$source" --branch "follow#ed"
           git -C clone -c user.name=CI -c user.email=ci@example.invalid commit --quiet --allow-empty -m "Move the followed branch"
           moved=$(git -C clone rev-parse HEAD)
-          git -C clone push --quiet "$source" HEAD:refs/heads/followed
+          git -C clone push --quiet "$source" "HEAD:refs/heads/follow#ed"
           timeout 900 bash -lc 'tj review https://github.com/tjentic/tjentic/pull/1 --host claude' > "$RUNNER_TEMP/review.log" 2>&1 || true
           cat "$RUNNER_TEMP/review.log"
           grep -q "^tj: updated to ${moved:0:7}\. Starting tj review\.$" "$RUNNER_TEMP/review.log"

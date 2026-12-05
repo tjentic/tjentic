@@ -133,11 +133,13 @@ impl Install {
         let record = self.path("root/.crates2.json");
         let first = BUILT;
         let started = self.path("started.log");
+        let probe = self.path("rustup-probe.log");
         let program = self.program();
         let program = program.display();
         let log = log.display();
         let record = record.display();
         let started = started.display();
+        let probe = probe.display();
         self.stand_in(
             "cargo",
             &format!(
@@ -151,7 +153,8 @@ impl Install {
         self.stand_in(
             "rustup",
             &format!(
-                "[ \"$1\" = --version ] && exit 0\necho \"rustup $*\" >> '{log}'\n\
+                "if [ \"$1\" = --version ]; then printf '%s|%s\\n' \"$PWD\" \"$RUSTUP_AUTO_INSTALL\" >> '{probe}'; exit 0; fi\n\
+                 echo \"rustup $*\" >> '{log}'\n\
                  if [ \"$1\" = run ]; then shift 2; exec \"$@\"; fi"
             ),
         );
@@ -194,6 +197,16 @@ impl Install {
     /// The lines the stand-in `cargo` and `rustup` recorded.
     fn builds_run(&self) -> Vec<String> {
         fs::read_to_string(self.path("cargo.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The folder and `RUSTUP_AUTO_INSTALL` of each `rustup --version` the update ran.
+    #[cfg(unix)]
+    fn rustup_probes(&self) -> Vec<String> {
+        fs::read_to_string(self.path("rustup-probe.log"))
             .unwrap_or_default()
             .lines()
             .map(str::to_owned)
@@ -252,6 +265,16 @@ fn a_build_behind_its_branch_updates_then_runs_the_command_again() {
         "{}",
         stderr(&output)
     );
+    // rustup was asked only in TJ's cache folder, never the caller's, which may pin a toolchain
+    // rustup would install, and with installs off.
+    let probes = install.rustup_probes();
+    assert!(!probes.is_empty());
+    for probe in probes {
+        assert_eq!(
+            probe,
+            format!("{}|0", install.path("cache/tjentic").display())
+        );
+    }
     // The new build ran the command, in this process's place, with its arguments.
     assert_eq!(install.started(), [REVIEW.join(" ")]);
     assert_eq!(output.status.code(), Some(7), "{}", stderr(&output));

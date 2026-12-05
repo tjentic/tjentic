@@ -340,7 +340,9 @@ impl Check<'_> {
                     ));
                     return Ok(Next::Restart(self.program.to_owned()));
                 }
-                let channel = cargo::Build::has_rustup().then_some(TOOLCHAIN).flatten();
+                let channel = cargo::Build::has_rustup(cache)
+                    .then_some(TOOLCHAIN)
+                    .flatten();
                 return Err(CheckError::Version {
                     program: self.program.to_owned(),
                     commit: head,
@@ -351,7 +353,7 @@ impl Check<'_> {
         }
         if cfg!(windows) {
             // The toolchain the source pins, for the command; without it, Cargo's default builds.
-            let channel = if cargo::Build::has_rustup() {
+            let channel = if cargo::Build::has_rustup(cache) {
                 source
                     .toolchain(&cache.join("build"), &unattended)
                     .ok()
@@ -390,7 +392,7 @@ impl Check<'_> {
             Store::keep_before_update(state, &build, self.at).map_err(CheckError::Copy)?;
         }
         let folder = cache.join("build");
-        let channel = if cargo::Build::has_rustup() {
+        let channel = if cargo::Build::has_rustup(cache) {
             source
                 .toolchain(&folder, &unattended)
                 .map_err(|error| CheckError::Toolchain {

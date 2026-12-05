@@ -3,6 +3,9 @@
 //! TJ reads Claude Code's manifest. Only it records each plugin's dependencies, and the
 //! marketplace's own checks hold both clients' manifests to the same pins.
 
+/// The marketplace on GitHub, read at each launch.
+pub mod remote;
+
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -13,7 +16,13 @@ use thiserror::Error;
 
 use crate::{
     config::StrExt,
-    domain::plugin::{DuplicateError, Marketplace, Name, NameError, Pin, PinError, Plugin},
+    domain::{
+        forge::Repository,
+        plugin::{
+            DuplicateError, FolderError, Marketplace, Name, NameError, Pin, PinError, Plugin,
+            Source as Published,
+        },
+    },
 };
 
 /// A folder holding a copy of the marketplace repository.
@@ -92,6 +101,23 @@ pub enum EntryError {
         /// The kind it names.
         kind: String,
     },
+    /// The source is not a repository on GitHub, where TJ downloads revisions from.
+    #[error("{plugin} is published at {url:?}, which isn't a GitHub repository")]
+    Repository {
+        /// The entry.
+        plugin: Name,
+        /// The address it gives.
+        url: String,
+    },
+    /// The source's folder is not one inside its repository.
+    #[error("invalid folder for {plugin}")]
+    Folder {
+        /// The entry.
+        plugin: Name,
+        /// Why.
+        #[source]
+        source: FolderError,
+    },
     /// A dependency is not a plugin name.
     #[error("invalid dependency of {plugin}")]
     Dependency {
@@ -122,9 +148,22 @@ struct Entry {
 struct Source {
     #[serde(rename = "source")]
     kind: String,
+    /// Absent reads as empty, which is refused as a GitHub repository.
+    #[serde(default)]
+    url: String,
+    /// The plugin's folder in a `git-subdir` source.
+    path: Option<String>,
     /// Absent reads as empty, which is refused as a pin.
     #[serde(default)]
     sha: String,
+}
+
+/// The GitHub repository `url` names, as git takes it: HTTPS, with or without `.git`.
+fn repository(url: &str) -> Option<Repository> {
+    let name = url
+        .strip_prefix("https://github.com/")?
+        .trim_end_matches('/');
+    Repository::parse(name.strip_suffix(".git").unwrap_or(name)).ok()
 }
 
 impl TryFrom<Entry> for Plugin {
@@ -133,12 +172,16 @@ impl TryFrom<Entry> for Plugin {
     fn try_from(entry: Entry) -> Result<Self, EntryError> {
         let name = Name::parse(&entry.name).map_err(EntryError::Name)?;
         // The two kinds a Git commit pins: a repository, or one of its folders.
-        if !matches!(entry.source.kind.as_str(), "url" | "git-subdir") {
-            return Err(EntryError::Source {
-                plugin: name,
-                kind: entry.source.kind,
-            });
-        }
+        let folder = match entry.source.kind.as_str() {
+            "url" => None,
+            "git-subdir" => Some(entry.source.path.unwrap_or_default()),
+            _ => {
+                return Err(EntryError::Source {
+                    plugin: name,
+                    kind: entry.source.kind,
+                });
+            }
+        };
         let pin = match Pin::parse(&entry.source.sha) {
             Ok(pin) => pin,
             Err(source) => {
@@ -147,6 +190,24 @@ impl TryFrom<Entry> for Plugin {
                     source,
                 });
             }
+        };
+        let Some(repository) = repository(&entry.source.url) else {
+            return Err(EntryError::Repository {
+                plugin: name,
+                url: entry.source.url,
+            });
+        };
+        let source = match folder {
+            None => Published::root(repository),
+            Some(folder) => match Published::folder(repository, &folder) {
+                Ok(source) => source,
+                Err(source) => {
+                    return Err(EntryError::Folder {
+                        plugin: name,
+                        source,
+                    });
+                }
+            },
         };
         let dependencies = match entry
             .dependencies
@@ -162,7 +223,7 @@ impl TryFrom<Entry> for Plugin {
                 });
             }
         };
-        Ok(Plugin::new(name, pin, dependencies))
+        Ok(Plugin::new(name, pin, source, dependencies))
     }
 }
 
@@ -222,7 +283,7 @@ mod tests {
 
     fn entry(name: &str, kind: &str, sha: &str) -> String {
         format!(
-            r#"{{"name": "{name}", "source": {{"source": "{kind}", "url": "https://example/{name}.git", "sha": "{sha}"}}}}"#
+            r#"{{"name": "{name}", "source": {{"source": "{kind}", "url": "https://github.com/tjentic/{name}.git", "sha": "{sha}"}}}}"#
         )
     }
 
@@ -234,24 +295,56 @@ mod tests {
     fn a_manifest_gives_each_plugins_pin_and_dependencies() {
         let marketplace = read(
             r#"
-            {"name": "rust", "source": {"source": "url", "url": "u",
+            {"name": "rust", "source": {"source": "url", "url": "https://github.com/tjentic/rust-standards.git",
              "sha": "263f0415132214dea3b9444e835e6e10d102e045"}, "category": "Productivity"},
-            {"name": "diesel", "source": {"source": "git-subdir", "url": "u", "path": "plugins/diesel",
+            {"name": "diesel", "source": {"source": "git-subdir", "url": "https://github.com/tjentic/rust-standards", "path": "plugins/diesel",
              "sha": "263F0415132214DEA3B9444E835E6E10D102E045"}, "dependencies": ["rust"]}
             "#,
         )
         .unwrap();
 
+        let repository = Repository::parse("tjentic/rust-standards").unwrap();
         let expected = Marketplace::new([
-            Plugin::new(name("rust"), Pin::parse(PIN).unwrap(), BTreeSet::new()),
+            Plugin::new(
+                name("rust"),
+                Pin::parse(PIN).unwrap(),
+                Published::root(repository.clone()),
+                BTreeSet::new(),
+            ),
             Plugin::new(
                 name("diesel"),
                 Pin::parse(PIN).unwrap(),
+                Published::folder(repository, "plugins/diesel").unwrap(),
                 BTreeSet::from([name("rust")]),
             ),
         ])
         .unwrap();
         assert_eq!(marketplace, expected);
+    }
+
+    #[test]
+    fn a_source_outside_github_or_its_repository_is_refused() {
+        let elsewhere =
+            entry("rust", "url", PIN).replace("https://github.com/", "https://example/");
+        assert_eq!(
+            read(&elsewhere),
+            Err(ManifestError::Entry(EntryError::Repository {
+                plugin: name("rust"),
+                url: "https://example/tjentic/rust.git".to_owned()
+            }))
+        );
+        for path in ["../up", "/root", "", "a/../b", r"a\\b"] {
+            let outside = format!(
+                r#"{{"name": "rust", "source": {{"source": "git-subdir", "url": "https://github.com/tjentic/r", "path": "{path}", "sha": "{PIN}"}}}}"#
+            );
+            assert!(
+                matches!(
+                    read(&outside),
+                    Err(ManifestError::Entry(EntryError::Folder { .. }))
+                ),
+                "{path}"
+            );
+        }
     }
 
     #[test]

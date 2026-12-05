@@ -213,3 +213,38 @@ CREATE TABLE process_groups(
     owner INTEGER NOT NULL, owner_started_at TEXT NOT NULL,
     PRIMARY KEY(leader, leader_started_at)
 ) STRICT;
+
+-- Plugins at their pins. The marketplace's default-branch commit TJ last read, its ETag and its
+-- manifest, used when GitHub can't be reached.
+CREATE TABLE marketplace(
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    revision TEXT NOT NULL, etag TEXT, manifest TEXT NOT NULL,
+    read_at TEXT NOT NULL
+) STRICT;
+-- Each plugin copy the runtime wrote: in TJ's own folder when `codex_home` is NULL, else in that
+-- Codex profile's plugin cache. Its number, which AUTOINCREMENT never reuses, is its generation.
+-- `repository` (`owner/name`) and `subfolder` name where its files came from, so a source the
+-- marketplace corrects at the same commit is fetched again.
+CREATE TABLE copies(
+    generation INTEGER PRIMARY KEY AUTOINCREMENT,
+    plugin TEXT NOT NULL, revision TEXT NOT NULL,
+    repository TEXT NOT NULL, subfolder TEXT,
+    codex_home TEXT, folder TEXT NOT NULL UNIQUE,
+    written_at TEXT NOT NULL
+) STRICT;
+CREATE INDEX copies_revision ON copies(plugin, revision);
+-- What each copy holds: every file, its SHA-256 and whether it is executable.
+CREATE TABLE copy_files(
+    copy INTEGER NOT NULL REFERENCES copies(generation) ON DELETE CASCADE,
+    path TEXT NOT NULL, digest BLOB NOT NULL,
+    executable INTEGER NOT NULL CHECK(executable IN (0,1)),
+    PRIMARY KEY(copy, path)
+) STRICT;
+-- Each copy a running process uses, by its process ID and start time, so a reused ID holds
+-- nothing.
+CREATE TABLE loaded(
+    copy INTEGER NOT NULL REFERENCES copies(generation),
+    process INTEGER NOT NULL, started INTEGER NOT NULL,
+    held_at TEXT NOT NULL,
+    PRIMARY KEY(copy, process, started)
+) STRICT;

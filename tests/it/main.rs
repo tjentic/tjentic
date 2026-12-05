@@ -21,6 +21,8 @@ mod messages;
 #[cfg(test)]
 mod native;
 #[cfg(test)]
+mod plugins;
+#[cfg(test)]
 mod processes;
 #[cfg(test)]
 mod reports;

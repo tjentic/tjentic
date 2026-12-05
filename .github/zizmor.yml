@@ -1,0 +1,6 @@
+rules:
+  adhoc-packages:
+    ignore:
+      # The native cases install the clients with npm at exactly the versions clients.toml pins,
+      # the one place a client version is written, which CI's native jobs test.
+      - action.yml

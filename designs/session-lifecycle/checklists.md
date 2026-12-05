@@ -73,12 +73,12 @@
 - `session::Ending::{Quit, TabClosed, HungUp, Terminated, Crashed, Finished, NotStarted, Recorded(String)}`, for a launch of kind `client`. `Recorded` keeps an ending #330's baseline wrote that names none of the others, as written, and gives `Tab::Unknown`.
 - A launch of kind `wake` has `session::WakeEnding::{Finished, Failed}` instead, so no wake ending can be read as a tab.
 - `session::LaunchEnding::{Client(Ending), Wake(WakeEnding)}` holds either, as an ended launch stores it.
-- A stored ending is parsed strictly, with `EndingError`, once 2i's migration has converted the baseline's rows.
+- A stored ending never fails to read: anything unrecognised reads as `Recorded(text)`. `EndingError` applies only to input TJ parses from a command or a client.
 - `Wrapper`, kept, gains the boot's ID and the process's start ticks on Linux, or its creation time on Windows, in place of a start time computed from the clock.
 - `cleanup::Checkout`: what Git and the process table say about one worktree, built only by the adapter.
 - `cleanup::Evidence::{Merged { pull, head }, Unused, Recreated { from: TypedUuid<Removal> }}`.
 - `cleanup::Verdict::{Remove(Evidence), Keep(Reason)}`.
-- `cleanup::Reason::{Outside, Unregistered, Primary, Locked, Nested(path), Unfinished(session), Held(item), OpenPull(pull), InUse { pid, name }, Changed(count), Hidden(path), Ignored(paths), NoEvidence, NotLanded, Quiet(until), Stuck { git, remaining }, BranchAhead, NotOwner, BaseDeleted, Unknown(fact)}`, `NotOwner` for gate 11 when this store isn't the repository's removal owner.
+- `cleanup::Reason::{Outside, Unregistered, Primary, Locked, Nested(path), Unfinished(session), Held(item), OpenPull(pull), InUse { pid, name }, Changed(count), Hidden(path), Ignored(paths), NoEvidence, NotLanded, Quiet(until), GitRefused { git }, Stuck { git, remaining }, BranchAhead, NotOwner, BaseDeleted, Unknown(fact)}`, `NotOwner` for gate 11 when this store isn't the repository's removal owner.
 - `terminal::Window`, a Kitty window ID, numeric, checked against `kitten @ ls`.
 - `Summary`, the agent's line for `finish`: non-empty, at most 200 characters, with `SummaryError`.
 - The `complete` setting reuses `project::Policy`, as `create` does.
@@ -93,7 +93,7 @@
 **State.**
 
 - `work::State::{Unknown, Untracked, Unfinished, Finished { at, outcome }}`, changed only through `Session::track()`, `Session::finish(outcome, left, now)` and `Session::reopen_work()`, the last for a worktree that changed after a merge, or new work by a finished session that runs again.
-- For a Declared or Abandoned session, new work is only a commit or change not in what the finish recorded, its `finish_items`.
+- For a Declared or Abandoned session, new work is a commit or change not in what the finish recorded, its `finish_items`, or a new pull request of the session's own, as [the rules](tabs-and-work.md#22-rules) say.
 - `work::Outcome::{Merged { pulls, head }, ItemsClosed, Declared { by: Declarer, summary: Option<Summary>, listed: Listed }, Abandoned { left: Left }}`, with `Declarer::{Command, Tool}`: which declared it, `tj finish` or the `finish` tool, never who typed it, since an agent can run `tj finish` too.
 - Only `tj finish <session id> --abandon` builds `Abandoned`.
 - 3c adds `Judged { reason }`, and `Session::withdraw_judgement(now)`, which accepts only `Finished { outcome: Judged }`, sets the work to `Unfinished` and stores `judgement_withdrawn_at` and the session's `turn_seq` then, `judgement_withdrawn_turn_seq`.
@@ -102,7 +102,7 @@
 - `session::Tab::{Open, Closed(Closer), Stopped(Stop), Unknown}`, with `Closer::{You, Tj}` and `Stop::{HungUp, Terminated, Crashed, Lost}`, derived from the session's last started launch of kind `client`, `Unknown` when that launch's ending is `Recorded`, as [L10](decisions.md#10-l10-sessions-recorded-before-step-2i) treats a session recorded before 2i, never a `wake` one, and never stored, so a tab can't hold an ending that isn't a stop.
 - `cleanup::State::{Kept { reason, since }, Removing { head, branch, started_at }, Removed { at, branch: Disposal }}`, with `cleanup::Disposal::{Deleted, AlreadyGone, Kept(BranchKept)}` for the branch, with `cleanup::BranchKept::{Ahead, Default, Protected, CheckedOutElsewhere, Moved}`.
 - `Removal::start` accepts `Kept`, and runs only right before Git does; a recheck that finds a process in the worktree records `Kept` with `Reason::InUse` instead, so launches are allowed, and the next sweep tries again.
-- `Removal::keep` accepts `Kept` and `Removing`, which is how a removal Git refused becomes stuck.
+- `Removal::keep` accepts `Kept` and `Removing`, which is how a removal Git refused is kept: `GitRefused` when the worktree is intact, `Stuck` when Git had partly deleted it.
 - `Removal::finish` accepts `Removing`.
 - `Removal::gone` accepts `Kept` for a worktree Git no longer lists and whose folder is gone, removed by someone else, and records it removed with its branch `AlreadyGone` or kept, so its path is free again.
 
@@ -163,7 +163,7 @@
   - Each part's migration is atomic with its version record, safe to rerun, safe when two processes start the new build at once, and never commits broken references. Its build designs how, under `rust:persistence` and `diesel:migrations`; the "Migration fails or races" case checks it.
   - A part's migration runs only once no process of an older build has the store open. Until then the new build doesn't migrate, and says which sessions to close. How is designed with 2i's build.
   - One immediate transaction per finish, per link, per worktree record and per removal state change; network and Git calls stay outside transactions. Busy maps to unavailable and is retried on the next look. A unique path among removals not yet removed maps to conflict.
-  - A launch is checked twice: when it opens, against its folder, before the client starts, and when it binds, in the binding transaction. Each refuses a worktree whose removal is `Removing`, or `Kept` with `Reason::Stuck`; any other `Kept` doesn't refuse it.
+  - A launch is checked twice: when it opens, against its folder, before the client starts, and when it binds, in the binding transaction. Each refuses a worktree whose removal is `Removing`, or `Kept` with `Reason::Stuck`, one Git partly deleted; any other `Kept`, `GitRefused` included, doesn't refuse it.
   - `Session`, `Worktree` and `Removal` are restored from their rows.
 - **2i's tables:**
   - `worktree_claims` is retired: 2i drops it ([how 2i retires claims](design.md#8-open-questions)), with `domain::session`'s `Claim` and the store's claim operations, because a session's own commits and recorded pull requests, not ownership, say whose work a branch carries.
@@ -206,7 +206,7 @@
 - `Session::release_hold(&mut self, left: &Left, launch, by: By)` returns `work::ReleaseError::{NotFinished, NotTyped, Left(Left)}`. With no running launch there is no hold, so `tj finish` makes its checks and returns `recorded` without calling it. It is reached only after the use case's `NotOwnSession` check, which comes first for another session or the daemon, so `NotTyped` is only for an agent's call on its own session in an untyped turn (`turn_typed` unset).
 - `Session::reopen_work` returns `NotFinished`.
 - 2i's migration converts each ending #330's baseline wrote, the free text of `tj/src/domain/session.rs`'s `EndReason`, `closed` among them as `src/tjentic/sessions/lease.py` writes it: `not-started` becomes `Ending::NotStarted`, and anything else, `closed` included, becomes `Ending::Recorded(text)`, stored as `recorded:<text>` with the text kept as written, whose tab is `Tab::Unknown`. Restoring a row never fails. Reading a stored ending maps known names to their variant, the baseline's legacy texts as the migration does, the `recorded:` prefix to `Recorded`, and any other text to `Recorded(text)`. `EndingError` applies only to input TJ parses from a command or a client, never to stored rows. 2i converts `sessions.end_reason` the same way.
-- Recording a launch as it opens gains the store's `sessions::OpenError::Removing`, and binding `BindError::Removing`, each for a worktree whose removal is `Removing`, or `Kept` with `Reason::Stuck`, and for no other `Kept`.
+- Recording a launch as it opens gains the store's `sessions::OpenError::Removing`, and binding `BindError::Removing`, each for a worktree whose removal is `Removing`, or `Kept` with `Reason::Stuck`, one Git partly deleted, and for no other `Kept`.
 - Each of `Removal`'s four transitions has its own error, because they fail for different reasons: `start` returns `cleanup::StartError::{Removing, Removed}`, `keep` returns `cleanup::KeepError::Removed`, `finish` returns `cleanup::FinishError::{Kept, Removed}`, and `gone` returns `cleanup::GoneError::{Removing, Removed, StillListed}`.
 - Across them, `Removing` is for a removal in that state, which only `keep` or `finish` ends, `Removed` for a removal already recorded, and `StillListed` when Git still lists the worktree or its folder is there.
 - `DeclareError` for the `finish` tool: `Left(work::Left)`, carrying what blocks it as `FinishError::Left` does, `AlreadyFinished { outcome }`, and `Store`.

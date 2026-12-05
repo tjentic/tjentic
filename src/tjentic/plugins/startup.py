@@ -61,7 +61,8 @@ class Installation:
         for entry in entries:
             skill = entry / "SKILL.md"
             try:
-                text = skill.read_text(encoding="utf-8")
+                # Raw bytes keep line endings as the Rust reader does.
+                text = skill.read_bytes().decode("utf-8")
             except (FileNotFoundError, NotADirectoryError):
                 continue
             except (OSError, UnicodeDecodeError) as error:

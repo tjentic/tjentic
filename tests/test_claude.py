@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from tjentic import standards
+from tjentic import folders, standards
 from tjentic.errors import TjenticError
 from tjentic.hosts.claude import terminal
 from tjentic.hosts.host import Host
@@ -36,6 +36,7 @@ NO_STATUS = "--disallowedTools=Bash(gh api *statuses*)"
 def environment(private: Path) -> dict[str, str]:
     return {
         "XDG_STATE_HOME": str(private / "xdg_state_home"),
+        "LOCALAPPDATA": str(private / "localappdata"),
         "CLAUDE_CONFIG_DIR": str(private / "claude"),
     }
 
@@ -139,7 +140,9 @@ def conventions_text(arguments: list[str], private: Path) -> str:
         if argument.startswith("--append-system-prompt-file=")
     ]
     path = Path(option.partition("=")[2])
-    assert path.parent == private / "xdg_state_home" / "tjentic" / "conventions"
+    assert (
+        path.parent == folders.state(environment(private)) / "tjentic" / "conventions"
+    )
     return path.read_text(encoding="utf-8")
 
 

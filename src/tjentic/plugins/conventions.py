@@ -8,6 +8,7 @@ module when the Rust launcher starts sessions.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import tempfile
 from collections.abc import Iterable
@@ -102,25 +103,34 @@ class Conventions:
         return "\n".join(str(convention) for convention in self.items)
 
     def file(self, folder: Path) -> Path:
-        """The file in `folder` holding this text, named by its digest and written once.
+        """The file in `folder` holding this text, named by its digest.
 
-        A launch can hand the path to a client that starts in another process, so the
-        file is never removed.
+        An existing file is reused only when it holds exactly this text; otherwise it
+        is written again. A launch can hand the path to a client that starts in another
+        process, so the file is never removed.
         """
         data = str(self).encode()
         path = folder / f"{hashlib.sha256(data).hexdigest()}.md"
-        if path.is_file():
+        try:
+            existing = path.read_bytes()
+        except FileNotFoundError:
+            existing = None
+        except OSError as error:
+            raise ConventionsError(f"Cannot read {path}: {error}") from error
+        if existing == data:
             return path
+        staged: Path | None = None
         try:
             folder.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(dir=folder, delete=False) as staged:
-                staged.write(data)
-        except OSError as error:
-            raise ConventionsError(f"Cannot write {path}: {error}") from error
-        try:
+            with tempfile.NamedTemporaryFile(dir=folder, delete=False) as stream:
+                staged = Path(stream.name)
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
             # A concurrent launch writes the same bytes, so either rename wins.
-            Path(staged.name).replace(path)
+            staged.replace(path)
         except OSError as error:
-            Path(staged.name).unlink(missing_ok=True)
+            if staged is not None:
+                staged.unlink(missing_ok=True)
             raise ConventionsError(f"Cannot write {path}: {error}") from error
         return path

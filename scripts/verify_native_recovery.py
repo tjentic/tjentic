@@ -44,6 +44,19 @@ IDENTITY = {
     Client.CODEX: "This TJ-enabled terminal supports task handoff",
 }
 TRUST = re.compile(r"[Dd]o you trust|[Tt]rust (the|this) (files|folder|directory)")
+# TJ's convention blocks name `<plugin>:<name>`, so a skill check must not count them.
+CONVENTION = re.compile(r'<convention name="[^"]*">.*?</convention>\n?', re.DOTALL)
+
+
+def without_conventions(value: object) -> object:
+    """The request with every convention block TJ put in its system prompt removed."""
+    if isinstance(value, str):
+        return CONVENTION.sub("", value)
+    if isinstance(value, list):
+        return [without_conventions(item) for item in value]
+    if isinstance(value, dict):
+        return {key: without_conventions(item) for key, item in value.items()}
+    return value
 
 
 @dataclass(frozen=True, slots=True)
@@ -449,10 +462,11 @@ def verify(
         check_resumed(session, packet, rules[session.host.name], env, elsewhere, logs)
         if session.directory == old:
             # A publisher needs no startup hook; its skills carry the plugin's name.
+            skills = without_conventions(packet)
             absent = [
                 identity
                 for identity in plugins[session.host.name]
-                if not occurrences(packet, identity.partition("@")[0] + ":")
+                if not occurrences(skills, identity.partition("@")[0] + ":")
             ]
             if absent or not plugins[session.host.name]:
                 raise AssertionError(f"{name} resumed without {absent or 'plugins'}")

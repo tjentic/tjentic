@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import pytest
@@ -89,7 +90,7 @@ def test_convention_from_skill_leaves_out_frontmatter_as_the_rust_reader_does(
     assert Convention.from_skill("rust", "naming", skill).text == after
 
 
-def test_conventions_file_is_named_by_its_text_and_written_once(
+def test_conventions_file_is_named_by_its_text_and_rewritten_when_altered(
     tmp_path: Path,
 ) -> None:
     folder = tmp_path / "conventions"
@@ -97,11 +98,27 @@ def test_conventions_file_is_named_by_its_text_and_written_once(
     others = Conventions.collect([Convention("rust", "testing", "T")])
 
     first = rules.file(folder)
-    first.write_text("unchanged since", encoding="utf-8")
+    first.write_text("edited since", encoding="utf-8")
     again = rules.file(folder)
     other = others.file(folder)
 
     assert again == first
-    assert first.read_text(encoding="utf-8") == "unchanged since"
+    assert first.read_text(encoding="utf-8") == str(rules)
     assert other.read_text(encoding="utf-8") == str(others)
     assert sorted(folder.iterdir()) == sorted([first, other])
+
+
+def test_conventions_file_leaves_nothing_behind_when_writing_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "conventions"
+    rules = Conventions.collect([Convention("rust", "naming", "N")])
+
+    def full_disk(descriptor: int) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(os, "fsync", full_disk)
+
+    with pytest.raises(ConventionsError, match="No space left on device"):
+        rules.file(folder)
+    assert list(folder.iterdir()) == []

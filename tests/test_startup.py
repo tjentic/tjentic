@@ -1273,6 +1273,17 @@ def test_installation_conventions_are_each_convention_skill_without_frontmatter(
     assert install.conventions("python") == [Convention("python", "naming", "N")]
 
 
+def test_installation_conventions_keep_crlf_line_endings_as_the_rust_reader_does(
+    tmp_path: Path,
+) -> None:
+    skill = b"---\r\nname: naming\r\n---\r\nN\r\n"
+    install = installed(tmp_path, {"conventions/naming/SKILL.md": skill})
+
+    assert install.conventions("python") == [
+        Convention("python", "naming", skill.decode())
+    ]
+
+
 def test_installation_without_conventions_has_none(tmp_path: Path) -> None:
     install = installed(tmp_path, {"tasks/quiz/SKILL.md": b"Q"})
 

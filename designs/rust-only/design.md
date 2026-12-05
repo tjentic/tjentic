@@ -315,7 +315,7 @@ Core step 8's "Standards discovery" case applies: the first request's instructio
 Each stage is a pull request into `rust-only`, except stage 10, which goes into `main`. It links its sub-issue of #330, which holds its acceptance cases, taken from [tests](#5-tests) and the core design, and the modules it owns. It updates the docs for what it ships, passes CI and a clean `tj review`, and is merged as a merge commit, so a revert is one commit. The lanes follow `agent:lanes` and `AGENTS.md`: every stage is L3, because each designs its own mechanism ([R15](#3-decisions)) in the critical core.
 
 The order guarantees:
-- **A stage starts once every stage that builds what its cases run is pushed with CI green, not merged.** It builds on that stage's open branch, bringing it up by merging, never rebasing, and merges into `rust-only` only after it. A stage that finds a missing dependency stops and says so, instead of building it.
+- **A stage starts once every stage that builds what its cases run is pushed with CI green, not merged.** It builds on that stage's open branch, bringing it up by merging, never rebasing, and merges into `rust-only` only after it. Stage 10 merges into `main` only after every other stage has merged into `rust-only`. A stage that finds a missing dependency stops and says so, instead of building it.
 - **Each stage leaves `rust-only` building, with CI green.**
 - **Each command's stage runs [tests](#5-tests) case 9 for it,** and the stage that removes a thing runs the case that checks it's gone.
 

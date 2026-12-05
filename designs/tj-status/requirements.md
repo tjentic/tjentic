@@ -3,7 +3,7 @@
 | Fact | Value |
 | --- | --- |
 | Status | Proposed, 4 Dec 2026 |
-| Level | Full, compact: it adds modules and a command to the Rust core, which [the vision](../../VISION.md#5-how-work-happens) floors at full. It only reads, so it reverts cleanly (B1) and changes no shared data (B3), provided the launch details it reads are recorded before the switch ([design D6](design.md#7-for-tommy-to-decide)). Scripts, agents and `tj dashboard` read its output (B2). Tommy confirmed the level on 4 Dec 2026. |
+| Level | Full, compact: it adds modules and a command to the Rust core, which [the vision](../../VISION.md#5-how-work-happens) floors at full. It only reads, so it reverts cleanly (B1) and changes no shared data (B3), provided the launch details it reads are recorded before the switch ([design D6](design.md#8-for-tommy-to-decide)). Scripts, agents and `tj dashboard` read its output (B2). Tommy confirmed the level on 4 Dec 2026. |
 | Item | [#318](https://github.com/tjentic/tjentic/issues/318), which these mirror, with the scope Tommy set on 4 Dec 2026 |
 | Serves | The vision's "`tj status` shows what is waiting or behind" ([VISION.md](../../VISION.md#2-the-experience)) |
 | Design | [The `tj status` design](design.md) |
@@ -63,6 +63,7 @@
 - A session whose launcher was killed, or whose tab closed without TJ seeing it, shows stopped, never running or waiting.
 - A pull request's review counts match its `review` status, and its open asks are the unticked task items, or the list items and table rows, under its ask headings, until [#406](https://github.com/tjentic/tjentic/issues/406).
 - `tj status --json` prints the same sessions and fields as `tj status`.
+- With 20 sessions across several repositories, `tj status` answers in under 2 seconds.
 - Ten readers in one minute cause one tracker refresh, and each answers in under 2 seconds even while GitHub is slow; a rate-limited or signed-out `gh` is named as the failed source, with when it last succeeded, and the last pull requests stay.
 - What needs Tommy comes first, longest wait first, and an ask in a task list clears once he ticks it on GitHub.
 - A subscriber receives a session's change without asking again.
@@ -72,6 +73,6 @@
 
 ## 4. Open questions
 
-- [ ] Whether it is built before Rust-only's switch or after it. Owner: Tommy, [design D1](design.md#7-for-tommy-to-decide).
-- [ ] How asks are found until [#406](https://github.com/tjentic/tjentic/issues/406) gives agents TJ's own way to ask. Owner: Tommy, [design D5](design.md#7-for-tommy-to-decide).
-- [ ] Whether the Rust launchers, Rust-only stages 5a and 5b, record the launch's Kitty socket, Claude folder and Claude process before the switch, departing from the Rust-only design. Owner: Tommy, [design D6](design.md#7-for-tommy-to-decide).
+- [ ] Whether it is built before Rust-only's switch or after it. Owner: Tommy, [design D1](design.md#8-for-tommy-to-decide).
+- [ ] How asks are found until [#406](https://github.com/tjentic/tjentic/issues/406) gives agents TJ's own way to ask. Owner: Tommy, [design D5](design.md#8-for-tommy-to-decide).
+- [ ] Whether the Rust launchers, Rust-only stages 5a and 5b, record the launch's Kitty socket, Claude folder and Claude process before the switch, departing from the Rust-only design. Owner: Tommy, [design D6](design.md#8-for-tommy-to-decide).

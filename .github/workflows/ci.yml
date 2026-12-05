@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request cancels its older run. Each push to a branch runs in a group of
+# its own, so no push to `main` or `rust-only` cancels another.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
 jobs:
   checks:
     strategy:
@@ -73,3 +79,92 @@ jobs:
           "${tools[@]}" ruff check .
           "${tools[@]}" mypy
           "${tools[@]}" python -m pytest -p no:cacheprovider
+
+  # The native cases, one job per area, each on Linux and Windows. A job below with the area's
+  # check name, which the main ruleset requires, passes only when both systems pass.
+  native-delivery:
+    name: Native standards delivery (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/native-cases
+        with:
+          area: delivery
+
+  native-recovery:
+    name: Native session recovery (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/native-cases
+        with:
+          area: recovery
+
+  native-items:
+    name: Native item creation (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/native-cases
+        with:
+          area: items
+
+  native-delivery-complete:
+    name: Native standards delivery
+    if: always()
+    needs: native-delivery
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Fail unless both systems passed
+        env:
+          RESULT: ${{ needs.native-delivery.result }}
+        run: test "$RESULT" = success
+
+  native-recovery-complete:
+    name: Native session recovery
+    if: always()
+    needs: native-recovery
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Fail unless both systems passed
+        env:
+          RESULT: ${{ needs.native-recovery.result }}
+        run: test "$RESULT" = success
+
+  native-items-complete:
+    name: Native item creation
+    if: always()
+    needs: native-items
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Fail unless both systems passed
+        env:
+          RESULT: ${{ needs.native-items.result }}
+        run: test "$RESULT" = success

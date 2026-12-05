@@ -18,7 +18,7 @@
 ## 1. The problem
 
 - Every public tjentic repository's `main` ruleset requires `review`, and only a model `tj review` posts it. A pin move needs no model.
-- Renovate merges its pin pull requests through a ruleset bypass, only on a later run after CI passes. Each new pin rebases the pull request and restarts CI first. [marketplace#25](https://github.com/tjentic/marketplace/pull/25) opened at 01:02 on 4 Dec 2026, was rebased 6 times and merged at 23:05, only after a manual retry.
+- Renovate merges its pin pull requests through a ruleset bypass, as the diagram below shows. [marketplace#25](https://github.com/tjentic/marketplace/pull/25) opened at 01:02 on 4 Dec 2026 and merged at 23:05.
 - The bypass is for the Renovate app, not a diff: every Renovate pull request may skip the review.
 
 How marketplace#25 waited, in order:
@@ -90,7 +90,7 @@ It is for Tommy, whose sessions get a publisher's merge only once its pin merges
 6. A pull request that changes anything besides a pin move, in a workflow, the Renovate preset or TJ's settings, can't make the check pass it.
 7. Each new head of a rebased pin pull request gets its own status, with nobody acting.
 8. While TJ runs with no session open, a Renovate pin pull request merges within 10 minutes of its last required CI check passing.
-9. No public tjentic ruleset has a bypass actor, and an administrator's run of "Rulesets hold" fails on one. It checks that `review` ran on the latest merged pull request, as for every other required check.
+9. No public tjentic ruleset has a bypass actor, and an administrator's run of "Rulesets hold" fails on one. Once a reviewed pull request has merged after the bypass is removed, it checks that `review` ran on the latest merged pull request, as for every other required check.
 
 ---
 
@@ -109,7 +109,7 @@ It is for Tommy, whose sessions get a publisher's merge only once its pin merges
 - Replaces, in the review gate: [requirement 5](../review-gate/requirements.md#1-requirements)'s bypass and the [acceptance case](../review-gate/requirements.md#2-acceptance) that a pin pull request merges without a review; the design's [rulesets and Renovate](../review-gate/design.md#26-the-rulesets-and-renovate), [decision D8](../review-gate/design.md#3-decisions) and [Tommy's decision 4](../review-gate/design.md#9-decided-by-tommy). Adds to [requirement 2](../review-gate/requirements.md#1-requirements): a pin-only pull request is checked by code.
 - Serves the vision's [principles](../../VISION.md) that nothing is kept current by hand and that deterministic work is TJ's code. Changes the vision's line that the marketplace is "one repository for TJ to watch": TJ also watches each repository with a pin pull request.
 - Changes the core design's [live updates and pins](../core.md#34-live-updates-and-pins): TJ watches more than the marketplace, and Renovate's fallback needs TJ running.
-- Fits the Rust-only [review lanes](../rust-only/design.md#29-review-lanes) ([#363](https://github.com/tjentic/tjentic/issues/363)), whose requirements make new features a [non-goal](../rust-only/requirements.md#4-non-goals). Leaves the plan's [core rebuild](../../plans/migration/PLAN.md#core-rebuild) and its decision D7 unchanged: Renovate still moves the pins until TJ does.
+- Fits the Rust-only [review lanes](../rust-only/design.md#29-review-lanes) ([#363](https://github.com/tjentic/tjentic/issues/363)), whose requirements make new features a [non-goal](../rust-only/requirements.md#4-non-goals). Changes the plan's [core rebuild](../../plans/migration/PLAN.md#core-rebuild) line that TJ watches one repository, as for the vision. Its decision D7 stays: Renovate moves the pins until TJ does.
 
 ---
 

@@ -1,4 +1,6 @@
-"""Obtain the reference text from selected publishers in the disposable CI profile."""
+"""Obtain the reference text from selected publishers in the disposable CI profile:
+each startup hook's context and, for Claude, each selected convention as `tj` composes
+it into the system prompt."""
 
 import json
 import os
@@ -8,6 +10,8 @@ import sys
 from pathlib import Path
 
 from native_hosts.registry import Client
+from tjentic.hosts.host import Host
+from tjentic.standards import conventions
 
 
 def main() -> None:
@@ -52,6 +56,9 @@ def main() -> None:
             context = payload.get("hookSpecificOutput", {}).get("additionalContext", "")
         if context.strip():
             contexts[f"{host}/{plugin}/{index}"] = context.strip()
+    if host is Client.CLAUDE:
+        for convention in conventions(Host.CLAUDE, project, env).items:
+            contexts[f"{host}/{convention.plugin}:{convention.name}"] = str(convention)
     print(json.dumps(contexts))
 
 

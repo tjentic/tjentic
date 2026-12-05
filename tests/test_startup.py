@@ -18,8 +18,9 @@ from tjentic.hosts.codex import plugins as codex
 from tjentic.hosts.codex.server import codex_server
 from tjentic.hosts.host import Host
 from tjentic.plugins.catalog import Catalog, PackageSource
+from tjentic.plugins.conventions import Convention
 from tjentic.plugins.publisher import published_head, published_tree
-from tjentic.plugins.startup import StartupError, read_object
+from tjentic.plugins.startup import Installation, StartupError, read_object
 from tjentic.plugins.tree import TreeError
 from tjentic.plugins.worktree import ReadSettings, session_selection
 from tjentic.standards import verified, verify
@@ -1245,3 +1246,46 @@ def test_a_checkout_whose_path_has_a_line_break_is_its_own_settings_root(
     checkout = tmp_path / "two\nlines"
     subprocess.run(["git", "init", "-q", str(checkout)], check=True)
     assert claude._settings_root(checkout, {}) == checkout.resolve()
+
+
+def installed(root: Path, skills: Mapping[str, bytes]) -> Installation:
+    for relative, content in skills.items():
+        path = root / "skills" / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    return Installation(root, "0" * 40)
+
+
+def test_installation_conventions_are_each_convention_skill_without_frontmatter(
+    tmp_path: Path,
+) -> None:
+    install = installed(
+        tmp_path,
+        {
+            "conventions/naming/SKILL.md": b"---\nname: naming\n---\nN",
+            "conventions/naming/reference.md": b"not a convention",
+            "conventions/empty/notes.md": b"no SKILL.md",
+            "conventions/README.md": b"a file, not a folder",
+            "tasks/review/SKILL.md": b"a task",
+        },
+    )
+
+    assert install.conventions("python") == [Convention("python", "naming", "N")]
+
+
+def test_installation_without_conventions_has_none(tmp_path: Path) -> None:
+    install = installed(tmp_path, {"tasks/quiz/SKILL.md": b"Q"})
+
+    assert install.conventions("learning") == []
+
+
+@pytest.mark.parametrize(
+    ("folder", "content"), [("naming", b"\xff"), ("bad name", b"text")]
+)
+def test_installation_conventions_refuse_an_unreadable_skill(
+    folder: str, content: bytes, tmp_path: Path
+) -> None:
+    install = installed(tmp_path, {f"conventions/{folder}/SKILL.md": content})
+
+    with pytest.raises(StartupError, match=r"Cannot read .*SKILL\.md"):
+        install.conventions("rust")

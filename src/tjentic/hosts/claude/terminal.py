@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -60,6 +61,9 @@ async def recipient(
     directory = saved.directory if saved else root
     if saved and worktree(directory) != root:
         raise TjenticError("The recipient is in a different worktree.")
+    conventions = await asyncio.to_thread(
+        claude.conventions_file, directory, environment
+    )
     return RecipientLaunch(
         identity,
         directory,
@@ -67,7 +71,12 @@ async def recipient(
         settings,
         (
             *options(watch, directory, identity),
-            *claude.arguments(identity, resume=saved is not None, title=title),
+            *claude.arguments(
+                identity,
+                resume=saved is not None,
+                title=title,
+                conventions=conventions,
+            ),
             "--model",
             settings.model,
             "--effort",

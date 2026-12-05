@@ -7,7 +7,7 @@ tj plugins update
 tj plugins check
 ```
 
-From a plain shell, add `--host claude` or `--host codex` to each command. Use `--dry-run` with `update` to see the selected plugin IDs and the marketplace each comes from. A real `update` prints the commit that marketplace pins for each one. In Codex, review the plugin commands through the native hook trust prompt or `/hooks`. Start a new session or resume the intended one after installation. A standards publisher supplies its session instructions through its native `SessionStart` hooks.
+From a plain shell, add `--host claude` or `--host codex` to each command. Use `--dry-run` with `update` to see the selected plugin IDs and the marketplace each comes from. A real `update` prints the commit that marketplace pins for each one. In Codex, review the plugin commands through the native hook trust prompt or `/hooks`. Start a new session or resume the intended one after installation. A Claude session that `tj claude` or `tj handoff` starts or resumes has the text of every selected plugin's conventions, its `skills/conventions/`, in its system prompt from the first request ([design](../../designs/convention-prompt.md)). A Codex session doesn't yet: its agent sees each convention only by opening its skill.
 
 ## Project selection
 
@@ -33,7 +33,7 @@ source = "https://github.com/tjentic/marketplace.git"
 enabled = true
 ```
 
-To use another publisher's marketplace, declare its source the same way and enable its IDs. The publisher chooses which instructions its native `SessionStart` hook delivers. A project with several marketplaces can select a different publisher than another project in the same host profile. Run `tj plugins update --dry-run` in either checkout to see its selection. If the host profile already provides a Git-backed marketplace, the project can simply enable its plugin ID, and TJ uses the pins that marketplace has in that profile.
+To use another publisher's marketplace, declare its source the same way and enable its IDs. The publisher chooses which of its skills are conventions. A project with several marketplaces can select a different publisher than another project in the same host profile. Run `tj plugins update --dry-run` in either checkout to see its selection. If the host profile already provides a Git-backed marketplace, the project can simply enable its plugin ID, and TJ uses the pins that marketplace has in that profile.
 
 ## What a session loads
 

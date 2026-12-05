@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Mapping, Sequence
+from itertools import chain
 from pathlib import Path
 from typing import Protocol
 
@@ -13,6 +14,7 @@ from tjentic.hosts.codex import plugins as codex
 from tjentic.hosts.host import Host
 from tjentic.locking import exclusive
 from tjentic.plugins.catalog import Catalog, ReadFile, Settings, read_file
+from tjentic.plugins.conventions import Conventions
 from tjentic.plugins.startup import Installation
 from tjentic.plugins.worktree import session_selection
 
@@ -99,6 +101,20 @@ def verified(
             catalog, directory.resolve(), selection.plugins, environment
         )
     return {}
+
+
+def conventions(
+    host: Host, directory: Path, environment: Mapping[str, str]
+) -> Conventions:
+    """The conventions of each plugin a session in `directory` loads, read from the
+    installs `verified` checks. A project without a selection has none."""
+    installs = verified(host, directory, environment)
+    return Conventions.collect(
+        chain.from_iterable(
+            install.conventions(identity.partition("@")[0])
+            for identity, install in installs.items()
+        )
+    )
 
 
 def run(

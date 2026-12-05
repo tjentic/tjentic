@@ -1,5 +1,7 @@
 # Set up contributor plugins
 
+*On the `rust-only` branch, this page still describes the Python `tj` on `main`. That branch's `tj` has no `tj plugins update` or `tj plugins check`. Once its launchers are built, a session reads the `tjentic` marketplace's pins from GitHub as it starts and loads each selected plugin from a copy TJ downloads at its pin, as [plugins at their pins](../../designs/rust-only/design.md#24-plugins-at-their-pins) says, with `design` and `personal` in every session whatever the repository selects. Another marketplace's plugins are left out and named. The switch rewrites this page.*
+
 In a checkout that selects contributor plugins, run these commands inside a Claude or Codex session. TJ uses the session’s host. To add a selection to a project, see [Project selection](#project-selection).
 
 ```sh

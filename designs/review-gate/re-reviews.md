@@ -42,50 +42,21 @@ These come first, not last, so each is defined before it's used.
 ## 1. What one `tj review` run does
 
 ```mermaid
----
-config:
-  markdownAutoWrap: false
-  flowchart:
-    wrappingWidth: 400
----
 flowchart TB
-    GH[(The pull request on GitHub:<br>comments, ticks, status)]:::outside
-    subgraph TJ[tj review, on the developer's machine]
-        Read[Read the record<br>and apply the ticks]:::inside
-        Wait{Waiting for<br>a decision?}:::inside
-        New{Anything new<br>from the author?}:::inside
-        Cap{3 failing rounds,<br>or no progress?}:::inside
-        Post[Write the comment,<br>record and status]:::inside
-    end
-    Rev[The reviewer:<br>the built-in review<br>and the review skill]:::outside
-
-    GH -->|1 the newest record<br>and its ticks| Read
-    Read -->|2 the record,<br>ticks applied| Wait
-    Wait -->|3 yes:<br>no reviewer| Post
-    Wait -->|4 no: the record| New
-    New -->|5 no: carry, or set<br>the status again| Post
-    New -->|6 yes: what changed,<br>and the open findings| Rev
-    Rev -->|7 verdicts and<br>new findings| Cap
-    Cap -->|8 yes: findings and<br>recommendations| Post
-    Cap -->|9 no: the round's<br>findings| Post
-    Post -->|10 one comment<br>and the status| GH
-
-    classDef inside fill:#1F6FEB,stroke:#0B3D91,color:#FFFFFF
-    classDef outside fill:#F2CC60,stroke:#9A6700,color:#1F2328
+    Run([tj review runs]) --> Wait{Waiting for<br>your decision?}
+    Wait -- yes --> Stop[Stop.<br>No reviewer runs]
+    Wait -- no --> New{Anything new<br>pushed?}
+    New -- no --> Again[Set the status again.<br>No reviewer]
+    New -- only main merged in --> Carry[Move the record forward.<br>No reviewer]
+    New -- yes --> Review[The reviewer reads only the new changes,<br>and checks each earlier finding]
+    Review --> Cap{3rd failing round,<br>or no progress?}
+    Cap -- yes --> Hand[Hand over to you,<br>with tick boxes]
+    Cap -- no --> Post[Post the comment<br>and set the status]
 ```
 
-| # | What happens | Reviewer runs | Round counted |
-| --- | --- | --- | --- |
-| 1 | TJ reads its newest record from someone with write access, and the boxes ticked in that comment. No record: this is round 1 | – | – |
-| 2 | Ticks are applied first: waived and filed findings stop counting | No | No |
-| 3 | Handed over, a blocker still open, and no extra round allowed: the status says it's waiting | No | No |
-| 4 | Not waiting: go on | – | – |
-| 5 | Nothing new: set the status again, with the ticks applied. Only the base branch merged in: carry the record to the new commit | No | No |
-| 6 | The reviewer reads what the author changed since the last reviewed commit, with the whole pull request for context, and gives a verdict on every open finding. Round 1 reads the whole pull request | Yes | Yes |
-| 7 | Its answer is merged into the record | – | – |
-| 8 | The 3rd failing round, or a round that fixed none of the blockers it started with and found a new one: hand over | – | – |
-| 9 | Otherwise post as usual | – | – |
-| 10 | One comment, with the record at its end, and the `review` status on the pull request's head | – | – |
+- **Only one box runs a reviewer.** Everything else is TJ's own bookkeeping, which is quick and free.
+- **Ticks come first.** Before these questions, TJ applies any boxes you ticked: waived and filed findings stop counting.
+- **The first review** of a pull request has no record yet, so it goes straight to the reviewer and reads the whole pull request.
 
 ---
 
@@ -466,7 +437,7 @@ Proposed, 4 Dec 2026; revised 5 Dec 2026.
 | Date | Change |
 | --- | --- |
 | 4 Dec 2026 | Proposed. Errored runs post no record, ticks can't be forged, an empty round carries, the range avoids `commit-tree`, follow-ups file their own item, a lock and a newer-record check, writers only, no publisher's words in the record. Rewritten for readability, and renamed from `rounds.md` |
-| 5 Dec 2026 | Easier to read: words defined first, a worked example, what you see on GitHub rendered, the rules in plain tables, and the Git and Rust detail last |
+| 5 Dec 2026 | The run's flowchart redrawn as a plain decision flow: questions and outcomes, without the boundary style. Easier to read: words defined first, a worked example, what you see on GitHub rendered, the rules in plain tables, and the Git and Rust detail last |
 | 5 Dec 2026 | From the build and its review: the record keeps the base branch's name, to catch a retarget with nothing pushed, and `limit` in place of `extra`; a repeated finding is tracked again rather than merged, so it can only block more; a second reopening of one ID is tracked as new; a finding outside the change that TJ couldn't file is tracked with a File box and filed on a tick; a ticked finding always gets its own item, marked by the pull request, the record's `origin` and the finding ID, so a tick on a newer comment finds it and an ID restarted after a lost record never matches an old item; a new finding naming a waived or filed ID is tracked as new; every run fetches, so a base branch moved back is caught; ticks made during a review are applied before posting; a reopened finding takes the new one's effect and wording; `Hunks` lives in the domain; a "file" recommendation on an exposing finding becomes "fix"; any tick fetches the base; the comment's heading kept as today |
 | 5 Dec 2026 | Boxes on every failing comment; small findings in the change tracked with verdicts; retargets and conflicted merges read the whole pull request; no "File" for an exposing finding; ticks applied first; a recommendation on every not-fixed verdict; both passes read the same range; filing on a recount; level, departures, running it, delivery and open questions added |
 

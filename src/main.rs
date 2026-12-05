@@ -4,13 +4,14 @@ mod hosts;
 
 use std::{env, io::Write, process::ExitCode};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use clap::Parser;
 use tj::{domain::session::Caller, escape::StrExt, folders::Folders, worktree::Worktree};
 
 fn main() -> ExitCode {
     // A usage error exits 2 here, before anything is read.
     let arguments = cli::Cli::parse();
+    let failure = arguments.failure();
     match run(arguments) {
         Ok(code) => code,
         Err(error) => {
@@ -21,7 +22,7 @@ fn main() -> ExitCode {
                 "{}",
                 format!("tj: {error:#}").for_terminal()
             );
-            ExitCode::FAILURE
+            failure
         }
     }
 }
@@ -29,9 +30,12 @@ fn main() -> ExitCode {
 /// Resolve who is calling, TJ's folders and the current folder once, from the environment, and
 /// run the command with them.
 fn run(arguments: cli::Cli) -> Result<ExitCode> {
-    let directory = env::current_dir().context("cannot read the current folder")?;
-    let worktree = Worktree::discover(&directory)
+    // Only the commands that use the current folder need it, so a deleted one fails only those.
+    let directory = env::current_dir();
+    let worktree = directory
+        .as_deref()
         .ok()
+        .and_then(|folder| Worktree::discover(folder).ok())
         .map(|tree| tree.root().to_path_buf());
     let caller = Caller::new(
         |name| env::var_os(name).map(|value| value.to_string_lossy().into_owned()),

@@ -52,7 +52,11 @@ impl Mcp {
         let server = Server(Arc::new(Tools {
             client,
             service,
-            invocation: invocation.clone(),
+            invocation: Invocation {
+                caller: invocation.caller.clone(),
+                folders: invocation.folders.clone(),
+                directory: Ok(invocation.directory()?.to_path_buf()),
+            },
         }));
         tokio()?.block_on(async {
             server
@@ -243,8 +247,13 @@ impl Tools {
                 .owner(&self.invocation)?;
                 let item = item.as_deref().unwrap_or(&issue);
                 let mut store = Store::open(self.invocation.folders.state()?)?;
-                self.service
-                    .register(&mut store, &owner, item, &issue, &self.invocation.directory)
+                self.service.register(
+                    &mut store,
+                    &owner,
+                    item,
+                    &issue,
+                    self.invocation.directory()?,
+                )
             }
             Name::Create => {
                 let creation = decode::<CreateArguments>(tool, arguments)?.creation()?;

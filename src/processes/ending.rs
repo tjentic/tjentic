@@ -85,7 +85,7 @@ mod imp {
     use super::{Child, EndError, Ended, Group, Table};
     use crate::{
         domain::session::{Standing, Wrapper, ports::Processes as _},
-        processes::ProcessExt as _,
+        processes::ProcessExt,
     };
 
     /// How long a group has after `SIGTERM` before `SIGKILL`.
@@ -331,11 +331,7 @@ mod imp {
         let mut found = Vec::new();
         let mut next = roots;
         while let Some(pid) = next.pop() {
-            if !seen.insert(pid)
-                || system
-                    .process(pid)
-                    .is_some_and(|process| process.is_runtime())
-            {
+            if !seen.insert(pid) || system.process(pid).is_some_and(ProcessExt::is_runtime) {
                 continue;
             }
             if let Some(started) = system

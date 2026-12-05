@@ -153,20 +153,25 @@ fn holds(applied: &Value, wanted: &Value) -> bool {
             .iter()
             .all(|(key, wanted)| applied.get(key).is_some_and(|value| holds(value, wanted))),
         (Value::Array(applied), Value::Array(wanted)) => {
-            let mut unused: Vec<&Value> = applied.iter().collect();
-            applied.len() == wanted.len()
-                && wanted.iter().all(|wanted| {
-                    match unused.iter().position(|value| holds(value, wanted)) {
-                        Some(found) => {
-                            unused.swap_remove(found);
-                            true
-                        }
-                        None => false,
-                    }
-                })
+            matched(&applied.iter().collect::<Vec<_>>(), wanted)
         }
         _ => applied == wanted,
     }
+}
+
+/// Whether each of `wanted` is held by its own element of `applied`, with none left over, trying
+/// every pairing, since one element may hold several of `wanted`.
+fn matched(applied: &[&Value], wanted: &[Value]) -> bool {
+    let Some((first, rest)) = wanted.split_first() else {
+        return applied.is_empty();
+    };
+    applied.iter().enumerate().any(|(index, value)| {
+        holds(value, first) && {
+            let mut others = applied.to_vec();
+            others.remove(index);
+            matched(&others, rest)
+        }
+    })
 }
 
 /// GitHub's answer to a GET of `path`, through `gh api`.
@@ -506,7 +511,7 @@ fn a_ruleset_holds_its_definition_in_any_order_with_the_keys_github_adds() {
         "rules": applied(&[REVIEW, "CI complete"])["rules"].as_array().unwrap().iter().rev()
             .map(|rule| {
                 let mut rule = rule.clone();
-                if let Some(parameters) = rule["parameters"].as_object_mut() {
+                if let Some(parameters) = rule.get_mut("parameters").and_then(Value::as_object_mut) {
                     parameters.remove("strict_required_status_checks_policy");
                 }
                 rule
@@ -516,6 +521,15 @@ fn a_ruleset_holds_its_definition_in_any_order_with_the_keys_github_adds() {
     }));
 
     assert_eq!(differences(&definition, &applied(&REQUIRED)), []);
+    // The first element held could be the one only the second wanted element fits.
+    assert!(holds(
+        &json!([{"a": 1, "b": 2}, {"a": 1}]),
+        &json!([{"a": 1}, {"a": 1, "b": 2}])
+    ));
+    assert!(!holds(
+        &json!([{"a": 1}, {"a": 1}]),
+        &json!([{"a": 1}, {"a": 1, "b": 2}])
+    ));
 }
 
 #[test]

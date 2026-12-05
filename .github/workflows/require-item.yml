@@ -17,8 +17,9 @@ name: Require item
 # that are private elsewhere, aren't recognised. This check doesn't validate the pull request's
 # own tracker.toml, and nothing in CI does yet.
 #
-# The runner's yq reads the TOML. Unlike TJ's parser, it accepts a repeated key, and the last one
-# counts. CI's item check cases run the `linked` step on the fixtures in `.github/tests/require-item`.
+# taplo reads the TOML. Like TJ's parser, and unlike the runner's yq, it refuses a repeated key.
+# CI's item check cases run the `taplo` and `linked` steps on the fixtures in
+# `.github/tests/require-item`.
 #
 # The caller sets `concurrency:`: a group here would take the caller's workflow name and cancel
 # the caller's own run.
@@ -38,6 +39,23 @@ jobs:
       issues: read # the description's rendered links
       pull-requests: read # the pull request's base and head
     steps:
+      # A release of taplo, a Rust TOML toolkit, checked against the digest of the file this
+      # version published.
+      - name: Install taplo
+        id: taplo
+        env:
+          TAPLO_VERSION: 0.10.0
+          TAPLO_SHA256: 8fe196b894ccf9072f98d4e1013a180306e17d244830b03986ee5e8eabeb6156
+        run: |
+          set -euo pipefail
+          folder="$RUNNER_TEMP/taplo"
+          mkdir -p "$folder"
+          curl --fail --silent --show-error --location --retry 3 --output "$folder/taplo.gz" \
+            "https://github.com/tamasfe/taplo/releases/download/$TAPLO_VERSION/taplo-linux-x86_64.gz"
+          echo "$TAPLO_SHA256  $folder/taplo.gz" | sha256sum --check --quiet
+          gunzip "$folder/taplo.gz"
+          chmod +x "$folder/taplo"
+          echo "$folder" >> "$GITHUB_PATH"
       # Reads everything through the API at run time, so a re-run sees the latest description.
       - name: Check that the pull request links an issue when the project requires one
         id: linked
@@ -78,8 +96,8 @@ jobs:
               return 1
             fi
             sed -i '1s/^\xEF\xBB\xBF//' "$file"
-            if ! yq --input-format toml --output-format json '. // {}' "$file" 2> "$RUNNER_TEMP/yq-error"; then
-              echo "it is not valid TOML ($(paste -sd ' ' "$RUNNER_TEMP/yq-error"))" >&2
+            if ! taplo get --output-format json --file-path "$file" 2> "$RUNNER_TEMP/toml-error"; then
+              echo "it is not valid TOML ($(grep -m 1 '^error' "$RUNNER_TEMP/toml-error" || echo "taplo failed"))" >&2
               return 1
             fi
           }

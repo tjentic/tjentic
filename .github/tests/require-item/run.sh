@@ -1,12 +1,20 @@
 #!/usr/bin/env bash
-# Runs the `linked` step of require-item.yml on each case under cases/, with bin/gh answering its
-# reads, and checks the step's exit status and output against the case's `expect` file: its
+# Runs the `taplo` step of require-item.yml, then its `linked` step on each case under cases/, with
+# bin/gh answering its reads, and checks the step's exit status and output against the case's `expect` file: its
 # first line is the status, and each further line must appear in the output.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
-yq '.jobs.linked.steps[] | select(.id == "linked") | .run' "$here/../../workflows/require-item.yml" > "$scratch/linked.sh"
+workflow="$here/../../workflows/require-item.yml"
+step() { yq ".jobs.linked.steps[] | select(.id == \"$1\") | .$2" "$workflow"; }
+step taplo run > "$scratch/taplo.sh"
+step linked run > "$scratch/linked.sh"
+mkdir -p "$scratch/taplo-step"
+TAPLO_VERSION=$(step taplo env.TAPLO_VERSION) TAPLO_SHA256=$(step taplo env.TAPLO_SHA256) \
+  RUNNER_TEMP="$scratch/taplo-step" GITHUB_PATH="$scratch/taplo-path" \
+  bash --noprofile --norc -eo pipefail "$scratch/taplo.sh"
+PATH="$(paste -sd : "$scratch/taplo-path"):$PATH"
 failed=0
 ran=0
 for case in "$here"/cases/*/; do

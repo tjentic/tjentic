@@ -77,7 +77,7 @@ impl Child {
     pub fn start(command: Command, seat: Seat) -> Result<Self, StartError> {
         let program = std::path::PathBuf::from(command.get_program());
         #[cfg(unix)]
-        let foreground = match seat {
+        let mut foreground = match seat {
             Seat::Terminal => Foreground::open().map_err(|source| StartError::Terminal {
                 program: program.clone(),
                 source,
@@ -118,8 +118,6 @@ impl Child {
         let session = None;
         // TJ started in the background hands the terminal over once its shell gives it the
         // foreground, as the child's first read stops it.
-        #[cfg(unix)]
-        let mut foreground = foreground;
         #[cfg(unix)]
         let handed = foreground
             .as_mut()

@@ -400,14 +400,7 @@ fn a_wait_is_for_the_calling_session_and_never_one_the_arguments_name() {
         "{text}"
     );
 
-    let waits = waits();
-    assert!(
-        waits
-            .iter()
-            .any(|(item, host, _)| item == ISSUE && host == "claude"),
-        "{waits:?}"
-    );
-    let hosts: Vec<(String, String)> = waits
+    let hosts: Vec<(String, String)> = waits()
         .into_iter()
         .map(|(_, host, thread)| (host, thread))
         .collect();

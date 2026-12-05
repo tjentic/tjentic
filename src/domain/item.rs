@@ -512,12 +512,7 @@ impl Request {
     /// Record the item the tracker created, from its reply or its records. A request without
     /// a parent is then complete.
     pub fn created(&mut self, item: Created) -> Result<(), Mismatch> {
-        if !self.destination.tracker.contains(&item.reference) {
-            return Err(Mismatch::Scope(ScopeError {
-                item: item.reference,
-                tracker: self.destination.tracker.clone(),
-            }));
-        }
+        self.check_scope(&item).map_err(Mismatch::Scope)?;
         match &self.progress {
             Progress::Requested { .. } | Progress::Attempted { .. } => {}
             Progress::Created { item: existing, .. } | Progress::Complete { item: existing } => {
@@ -530,6 +525,24 @@ impl Request {
                 };
             }
         }
+        self.record_item(item);
+        Ok(())
+    }
+
+    /// Refuse `item` when it is outside the request's tracker scope.
+    fn check_scope(&self, item: &Created) -> Result<(), ScopeError> {
+        if self.destination.tracker.contains(&item.reference) {
+            Ok(())
+        } else {
+            Err(ScopeError {
+                item: item.reference.clone(),
+                tracker: self.destination.tracker.clone(),
+            })
+        }
+    }
+
+    /// Record `item` as created: complete, unless its parent is still to be linked.
+    fn record_item(&mut self, item: Created) {
         self.progress = if self.draft.parent.is_some() {
             Progress::Created {
                 item,
@@ -538,7 +551,6 @@ impl Request {
         } else {
             Progress::Complete { item }
         };
-        Ok(())
     }
 
     /// A later step failed after the item was created; it is retried on the next attempt.
@@ -561,6 +573,131 @@ impl Request {
             }
             Progress::Complete { .. } => Ok(()),
             _ => Err(self.refuse("complete")),
+        }
+    }
+}
+
+/// What a request needs next from its tracker, as [`Request::step`] gives it. Each step that
+/// changes the request holds it, so only the changes its state allows can be made.
+#[derive(Debug)]
+pub enum Step<'a> {
+    /// An attempt has started: record it, then send the draft.
+    Send(Sending<'a>),
+    /// An attempt started at `at` may have reached the tracker, so its records must be searched.
+    Search {
+        /// When the attempt started.
+        at: DateTime<Utc>,
+        /// What interrupted it, when known.
+        detail: Option<String>,
+    },
+    /// The item exists; link it to its parent.
+    Link(Linking<'a>),
+    /// Every step finished.
+    Done,
+}
+
+/// A request whose attempt has started, for what the tracker replied to recording.
+#[derive(Debug)]
+pub struct Sending<'a>(&'a mut Request);
+
+impl Sending<'_> {
+    /// The request.
+    pub fn request(&self) -> &Request {
+        self.0
+    }
+
+    /// The tracker created `item`, which the request records. A request without a parent is
+    /// then complete.
+    pub fn created(&mut self, item: Created) -> Result<(), ScopeError> {
+        self.0.check_scope(&item)?;
+        self.0.record_item(item);
+        Ok(())
+    }
+
+    /// The reply was lost, so what the attempt did is unknown; it stays attempted with `detail`.
+    pub fn interrupted(&mut self, detail: &str) {
+        if let Progress::Attempted { detail: stored, .. } = &mut self.0.progress {
+            *stored = Some(detail.to_owned());
+        }
+    }
+
+    /// The tracker created nothing, for `reason`, so another attempt may be made.
+    pub fn refused(&mut self, reason: &str) {
+        self.0.progress = Progress::Requested {
+            refusal: Some(reason.to_owned()),
+        };
+    }
+}
+
+/// A created request whose item is to be linked to its parent.
+#[derive(Debug)]
+pub struct Linking<'a> {
+    request: &'a mut Request,
+    item: Created,
+    parent: Reference,
+}
+
+impl Linking<'_> {
+    /// The request.
+    pub fn request(&self) -> &Request {
+        self.request
+    }
+
+    /// The created item.
+    pub fn item(&self) -> &Created {
+        &self.item
+    }
+
+    /// The item's parent.
+    pub fn parent(&self) -> &Reference {
+        &self.parent
+    }
+
+    /// The link failed, for `reason`; it is retried on the next attempt.
+    pub fn stalled(&mut self, reason: &str) {
+        if let Progress::Created { pending, .. } = &mut self.request.progress {
+            *pending = Some(reason.to_owned());
+        }
+    }
+
+    /// The link finished, so the request is complete.
+    pub fn linked(&mut self) {
+        self.request.progress = Progress::Complete {
+            item: self.item.clone(),
+        };
+    }
+}
+
+impl Request {
+    /// The next step, starting an attempt at `now` when one may be made.
+    pub fn step(&mut self, now: DateTime<Utc>) -> Step<'_> {
+        match &self.progress {
+            Progress::Requested { .. } => {
+                self.progress = Progress::Attempted {
+                    at: now,
+                    detail: None,
+                };
+                Step::Send(Sending(self))
+            }
+            Progress::Attempted { at, detail } => Step::Search {
+                at: *at,
+                detail: detail.clone(),
+            },
+            Progress::Created { item, .. } => {
+                let item = item.clone();
+                if let Some(parent) = self.draft.parent.clone() {
+                    Step::Link(Linking {
+                        request: self,
+                        item,
+                        parent,
+                    })
+                } else {
+                    // Only a request with a parent stops at created; without one it is complete.
+                    self.progress = Progress::Complete { item };
+                    Step::Done
+                }
+            }
+            Progress::Complete { .. } => Step::Done,
         }
     }
 }

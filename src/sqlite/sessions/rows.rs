@@ -164,10 +164,10 @@ impl TryFrom<LaunchStateColumns> for LaunchState {
         Ok(match State::try_from(columns.lifecycle)? {
             State::Active if columns.open => LaunchState::Open,
             State::Active => LaunchState::Detached,
-            State::Closing { requested_at } => LaunchState::Closing {
-                requested_at,
-                open: columns.open,
-            },
+            State::Closing { requested_at } if columns.open => {
+                LaunchState::Closing { requested_at }
+            }
+            State::Closing { requested_at } => LaunchState::ClosingDetached { requested_at },
             // An ended launch's tab cannot hold its session.
             State::Ended { at, reason } => LaunchState::Ended { at, reason },
         })
@@ -178,9 +178,12 @@ impl From<&LaunchState> for LaunchStateColumns {
     fn from(state: &LaunchState) -> Self {
         let lifecycle = match state {
             LaunchState::Open | LaunchState::Detached => StateColumns::running(),
-            LaunchState::Closing { requested_at, .. } => StateColumns::from(&State::Closing {
-                requested_at: *requested_at,
-            }),
+            LaunchState::Closing { requested_at }
+            | LaunchState::ClosingDetached { requested_at } => {
+                StateColumns::from(&State::Closing {
+                    requested_at: *requested_at,
+                })
+            }
             LaunchState::Ended { at, reason } => StateColumns::from(&State::Ended {
                 at: *at,
                 reason: reason.clone(),

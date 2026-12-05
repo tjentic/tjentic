@@ -330,12 +330,15 @@ pub enum LaunchState {
     Open,
     /// Running, but its tab no longer holds the session: a later launch took the session over.
     Detached,
-    /// Asked to close.
+    /// Asked to close while its tab held the session.
     Closing {
         /// When closing was requested.
         requested_at: DateTime<Utc>,
-        /// Whether its tab still held the session.
-        open: bool,
+    },
+    /// Asked to close, its tab no longer holding the session.
+    ClosingDetached {
+        /// When closing was requested.
+        requested_at: DateTime<Utc>,
     },
     /// The tab and its wrapper finished.
     Ended {
@@ -349,7 +352,7 @@ pub enum LaunchState {
 impl LaunchState {
     /// Whether the launch's tab holds its session.
     pub fn is_open(&self) -> bool {
-        matches!(self, Self::Open | Self::Closing { open: true, .. })
+        matches!(self, Self::Open | Self::Closing { .. })
     }
 }
 
@@ -526,12 +529,15 @@ impl Launch {
     }
 
     /// Record that a later launch took over this launch's session; its tab no longer holds it.
+    /// It can't fail: a launch whose tab already doesn't hold its session stays as it is.
     pub fn detach(&mut self) {
-        match self.state {
-            LaunchState::Open => self.state = LaunchState::Detached,
-            LaunchState::Closing { ref mut open, .. } => *open = false,
-            LaunchState::Detached | LaunchState::Ended { .. } => {}
-        }
+        self.state = match self.state {
+            LaunchState::Open => LaunchState::Detached,
+            LaunchState::Closing { requested_at } => LaunchState::ClosingDetached { requested_at },
+            ref unchanged @ (LaunchState::Detached
+            | LaunchState::ClosingDetached { .. }
+            | LaunchState::Ended { .. }) => unchanged.clone(),
+        };
     }
 
     /// Whether `request` repeats this launch: the same wrapper and host, binding `session`.
@@ -1389,7 +1395,7 @@ mod tests {
     }
 
     #[test]
-    fn detaching_a_closing_launch_clears_only_its_open_marker() {
+    fn a_detached_closing_launch_is_still_closing() {
         let base = launch("a", 7, None);
         let mut closing = Launch::restore(
             base.id(),
@@ -1399,7 +1405,6 @@ mod tests {
             None,
             LaunchState::Closing {
                 requested_at: at(1),
-                open: true,
             },
         )
         .unwrap();
@@ -1407,9 +1412,8 @@ mod tests {
         closing.detach();
         assert_eq!(
             closing.state(),
-            &LaunchState::Closing {
+            &LaunchState::ClosingDetached {
                 requested_at: at(1),
-                open: false
             }
         );
         assert!(!closing.state().is_open());

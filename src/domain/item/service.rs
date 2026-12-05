@@ -6,7 +6,7 @@ use newtype_uuid::TypedUuid;
 use thiserror::Error;
 
 use super::{
-    Created, Draft, Mismatch, Progress, Request, ScopeError, TransitionError,
+    Created, Draft, Mismatch, Progress, Request, ScopeError, Step, TransitionError,
     ports::{
         CheckError, FindError, LinkError, NotCreated, Requests, SendError, StoreError, Tracker,
     },
@@ -214,43 +214,33 @@ pub fn create<R: Requests, T: Tracker + ?Sized>(
         }
     };
     loop {
-        match request.progress().clone() {
-            Progress::Requested { .. } => {
-                request
-                    .attempt(clock())
-                    .expect("a requested request can be attempted");
-                requests.record(&request).map_err(recorded)?;
+        match request.step(clock()) {
+            Step::Send(mut sending) => {
+                requests.record(sending.request()).map_err(recorded)?;
                 source = Source::Created;
-                match tracker.create(request.draft()) {
+                match tracker.create(sending.request().draft()) {
                     Ok(item) => {
-                        request.created(item).map_err(|error| match error {
-                            Mismatch::Scope(source) => CreateError::Scope {
-                                request: id,
-                                source: Box::new(source),
-                            },
-                            Mismatch::Recorded { .. } => {
-                                unreachable!("an attempted request has no item yet")
-                            }
+                        sending.created(item).map_err(|source| CreateError::Scope {
+                            request: id,
+                            source: Box::new(source),
                         })?;
                     }
                     // Keep the attempt; the next pass consults the tracker's records.
-                    Err(error @ SendError::Unknown { .. }) => request
-                        .interrupted(&error.to_string_full())
-                        .expect("an attempted request can be interrupted"),
+                    Err(error @ SendError::Unknown { .. }) => {
+                        sending.interrupted(&error.to_string_full());
+                    }
                     Err(SendError::NotCreated(error)) => {
-                        request
-                            .refused(&error.to_string_full())
-                            .expect("an attempted request can be refused");
-                        requests.record(&request).map_err(recorded)?;
+                        sending.refused(&error.to_string_full());
+                        requests.record(sending.request()).map_err(recorded)?;
                         return Err(CreateError::NotCreated {
                             request: id,
                             source: error,
                         });
                     }
                 }
-                requests.record(&request).map_err(recorded)?;
+                requests.record(sending.request()).map_err(recorded)?;
             }
-            Progress::Attempted { at, detail } => {
+            Step::Search { at, detail } => {
                 let found = tracker.find(request.draft(), at - SKEW).map_err(|source| {
                     CreateError::Search {
                         request: id,
@@ -279,24 +269,22 @@ pub fn create<R: Requests, T: Tracker + ?Sized>(
                     },
                 });
             }
-            Progress::Created { item, .. } => {
-                if let Some(parent) = request.draft().parent().cloned()
-                    && let Err(error) = tracker.link_parent(item.reference(), &parent)
+            Step::Link(mut linking) => {
+                if let Err(error) =
+                    tracker.link_parent(linking.item().reference(), linking.parent())
                 {
-                    request
-                        .stalled(&error.to_string_full())
-                        .expect("a created request can stall");
-                    requests.record(&request).map_err(recorded)?;
+                    linking.stalled(&error.to_string_full());
+                    requests.record(linking.request()).map_err(recorded)?;
                     return Err(CreateError::Link {
                         request: id,
-                        item: item.reference().clone(),
+                        item: linking.item().reference().clone(),
                         source: error,
                     });
                 }
-                request.complete().expect("a created request can complete");
-                requests.record(&request).map_err(recorded)?;
+                linking.linked();
+                requests.record(linking.request()).map_err(recorded)?;
             }
-            Progress::Complete { .. } => return Ok(Outcome { request, source }),
+            Step::Done => return Ok(Outcome { request, source }),
         }
     }
 }

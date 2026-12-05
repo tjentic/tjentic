@@ -521,11 +521,11 @@ mod tests {
         let sender = handle(Client::Codex);
         let mut task = item(Some(sender), true);
         task.client = Client::Codex;
-        let first = Transfer::offer(&task, Client::Claude, Some(sender), "go", None, None).unwrap();
+        let first = Transfer::offer(&task, Client::Codex, Some(sender), "go", None, None).unwrap();
 
         let refused = Transfer::offer(
             &task,
-            Client::Claude,
+            Client::Codex,
             Some(sender),
             "other",
             None,

@@ -889,10 +889,7 @@ fn a_closing_launch_keeps_its_open_marker_and_an_ended_one_drops_it() {
         let id: TypedUuid<_> = id.parse().unwrap();
         store.launch(id).unwrap().unwrap().state().clone()
     };
-    assert!(matches!(
-        state(ONE),
-        LaunchState::Closing { open: true, .. }
-    ));
+    assert!(matches!(state(ONE), LaunchState::Closing { .. }));
     // An ended launch's tab cannot hold its session, whatever its stored marker says.
     let ended = state(TWO);
     assert!(matches!(ended, LaunchState::Ended { .. }));

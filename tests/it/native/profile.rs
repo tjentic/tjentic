@@ -31,8 +31,9 @@ const GRACE: Duration = Duration::from_secs(10);
 
 /// The prefixes of the variables a parent session, a Git hook or the developer's own setup may
 /// have set, which a scratch user starts without: a client's or TJ's; Git's, such as `GIT_DIR`,
-/// which would point the scratch project at another repository; and GitHub's tokens.
-const INHERITED: [&str; 8] = [
+/// which would point the scratch project at another repository; and the trackers' credentials,
+/// GitHub's and Azure DevOps' tokens, as TJ's own reviews drop them.
+const INHERITED: [&str; 10] = [
     "ANTHROPIC_",
     "CLAUDE",
     "CODEX_",
@@ -41,6 +42,8 @@ const INHERITED: [&str; 8] = [
     "GIT_",
     "GH_",
     "GITHUB_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+    "AZURE_DEVOPS_",
 ];
 
 pub(super) struct Profile {

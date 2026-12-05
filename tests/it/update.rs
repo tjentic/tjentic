@@ -319,7 +319,7 @@ fn an_unreachable_source_refuses_and_starts_nothing() {
     #[cfg(unix)]
     install.builds(0);
     let missing = Url::from_directory_path(install.path("missing")).unwrap();
-    install.record(&format!("git+{missing}?branch=main#{}", BUILT));
+    install.record(&format!("git+{missing}?branch=main#{BUILT}"));
     let output = install.run(&REVIEW, &[]);
 
     assert_eq!(output.status.code(), Some(2));
@@ -491,7 +491,7 @@ fn builds_that_follow_no_branch_start_with_a_notice() {
 fn commands_that_start_no_session_never_check() {
     let install = Install::new(1);
     let missing = Url::from_directory_path(install.path("missing")).unwrap();
-    install.record(&format!("git+{missing}?branch=main#{}", BUILT));
+    install.record(&format!("git+{missing}?branch=main#{BUILT}"));
     let output = install.run(&["lanes"], &[]);
 
     assert!(output.status.success(), "{}", stderr(&output));

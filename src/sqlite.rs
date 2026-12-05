@@ -616,7 +616,13 @@ impl StoreFile {
             if builds.len() < UPDATE_COPIES && !builds.contains(&build) {
                 builds.push(build);
             } else {
-                fs::remove_file(copy)?;
+                // Two installs over one state folder may both prune it.
+                match fs::remove_file(copy) {
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(error);
+                    }
+                    _ => {}
+                }
             }
         }
         Ok(())

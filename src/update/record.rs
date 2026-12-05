@@ -78,36 +78,30 @@ impl Origin {
     }
 
     /// The origin a Cargo source ID names: `git+<url>?branch=<name>#<commit>`, with `tag=` or `rev=`
-    /// instead or neither, or another kind such as `path+file://…`.
+    /// instead or neither, or another kind such as `path+file://…`. Cargo writes the name as it
+    /// is, without encoding, probed on 1.100: `?branch=a&b#c%d=e#<commit>` follows branch
+    /// `a&b#c%d=e`. So the commit is what follows the last `#`, and the name all after `=`.
     fn parse(id: &str) -> Result<Self, ReadError> {
         let Some(git) = id.strip_prefix("git+") else {
             return Ok(Self::Untracked {
                 source: id.split_once('+').map_or(id, |(_, rest)| rest).to_owned(),
             });
         };
-        let mut url = Url::parse(git).map_err(|source| ReadError::Url {
+        let (rest, commit) = git
+            .rsplit_once('#')
+            .and_then(|(rest, fragment)| Some((rest, Oid::parse(fragment).ok()?)))
+            .ok_or_else(|| ReadError::Commit { id: id.to_owned() })?;
+        let (url, query) = rest.split_once('?').unwrap_or((rest, ""));
+        let url = Url::parse(url).map_err(|source| ReadError::Url {
             id: id.to_owned(),
             source,
         })?;
-        let commit = url
-            .fragment()
-            .and_then(|fragment| Oid::parse(fragment).ok())
-            .ok_or_else(|| ReadError::Commit { id: id.to_owned() })?;
-        let mut reference = Reference::Head;
-        let mut pinned = false;
-        for (key, value) in url.query_pairs() {
-            match &*key {
-                "branch" => reference = Reference::Branch(value.into_owned()),
-                "tag" => reference = Reference::Tag(value.into_owned()),
-                "rev" => pinned = true,
-                _ => {}
-            }
-        }
-        if pinned {
-            return Ok(Self::Pinned { commit });
-        }
-        url.set_query(None);
-        url.set_fragment(None);
+        let reference = match query.split_once('=') {
+            Some(("rev", _)) => return Ok(Self::Pinned { commit }),
+            Some(("branch", name)) => Reference::Branch(name.to_owned()),
+            Some(("tag", name)) => Reference::Tag(name.to_owned()),
+            _ => Reference::Head,
+        };
         Ok(Self::Tracking {
             source: Source {
                 url: url.into(),
@@ -149,14 +143,15 @@ mod tests {
     #[test]
     fn a_branch_install_tracks_its_branch_at_its_commit() {
         let origin = origin_of(&format!(
-            "git+https://github.com/tjentic/tjentic.git?branch=feature%2Fself-update#{COMMIT}"
+            "git+https://github.com/tjentic/tjentic.git?branch=feature/a+b&c#d%e=f#{COMMIT}"
         ));
+        // As Cargo writes it: the name unencoded.
         assert_eq!(
             origin,
             Origin::Tracking {
                 source: Source {
                     url: "https://github.com/tjentic/tjentic.git".to_owned(),
-                    reference: Reference::Branch("feature/self-update".to_owned()),
+                    reference: Reference::Branch("feature/a+b&c#d%e=f".to_owned()),
                 },
                 commit: Oid::parse(COMMIT).unwrap(),
             }

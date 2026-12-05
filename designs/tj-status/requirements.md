@@ -74,4 +74,4 @@
 
 - [ ] Whether it is built before Rust-only's switch or after it. Owner: Tommy, [design D1](design.md#7-for-tommy-to-decide).
 - [ ] How asks are found until [#406](https://github.com/tjentic/tjentic/issues/406) gives agents TJ's own way to ask. Owner: Tommy, [design D5](design.md#7-for-tommy-to-decide).
-- [ ] Whether Rust-only stage 5a records the launch's Kitty socket, Claude folder and Claude process before the switch. Owner: Tommy, [design D6](design.md#7-for-tommy-to-decide).
+- [ ] Whether the Rust launchers, Rust-only stages 5a and 5b, record the launch's Kitty socket, Claude folder and Claude process before the switch, departing from the Rust-only design. Owner: Tommy, [design D6](design.md#7-for-tommy-to-decide).

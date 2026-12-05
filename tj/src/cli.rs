@@ -30,7 +30,7 @@ use tj_listener::{
         wait::{Candidate, ItemName},
     },
     github::Client,
-    sqlite::{Binding, Store},
+    sqlite::{Binding, ClaimError, Store},
     worktree::Worktree,
 };
 use uuid::Uuid;
@@ -104,8 +104,8 @@ enum Action {
     /// config.toml.
     ///
     /// Only the [lanes] table of tjentic/config.toml in your settings folder is read. Until the
-    /// Rust tj replaces it, the Python tj still launches sessions on the lanes in its own
-    /// lanes.toml, which this command doesn't read.
+    /// Rust tj replaces it, the Python tj still launches sessions on its own built-in lanes,
+    /// which a client's table in its lanes.toml replaces and this command doesn't read.
     Lanes,
     /// Print the plugins this project's sessions load, and the commit the marketplace pins each
     /// to.
@@ -180,24 +180,24 @@ fn deliver<T: Transport>(
     let mut last_failure = None;
     for notice in db.notices(T::HOST, owner)? {
         // A notice remains pending during the read-only preflight, including across crashes.
-        let failure = if let Err(error) = adapter.prepare(&notice) {
-            anyhow::Error::new(error)
-        } else {
-            let Some(claim) = db.begin_submission(&notice)? else {
-                continue;
-            };
-            let submission = adapter.send(&notice);
-            db.finish(claim, &submission)?;
-            match submission {
-                Ok(_) => {
-                    delivered = true;
-                    if once {
-                        break;
+        let failure = match db.begin_submission(&notice, || adapter.prepare(&notice)) {
+            Ok(None) => continue,
+            Ok(Some(claim)) => {
+                let submission = adapter.send(&notice);
+                db.finish(claim, &submission)?;
+                match submission {
+                    Ok(_) => {
+                        delivered = true;
+                        if once {
+                            break;
+                        }
+                        continue;
                     }
-                    continue;
+                    Err(error) => anyhow::Error::new(error),
                 }
-                Err(error) => anyhow::Error::new(error),
             }
+            Err(ClaimError::Refused(error)) => anyhow::Error::new(error),
+            Err(ClaimError::Storage(error)) => return Err(error.into()),
         }
         .context(format!(
             "review notice {} for {}",

@@ -20,10 +20,10 @@ use std::{
     fs,
     iter::successors,
     path::{Path, PathBuf},
-    thread,
     time::{Duration, Instant},
 };
 
+use backon::{BlockingRetryableWithContext, ConstantBuilder};
 use chrono::{DateTime, SecondsFormat, Utc};
 use diesel::{
     BoolExpressionMethods, Connection, ExpressionMethods, IntoSql, NullableExpressionMethods,
@@ -301,6 +301,17 @@ pub struct Claim {
     token: String,
 }
 
+/// Why a notice was not claimed for submission.
+#[derive(Debug, Error)]
+pub enum ClaimError<E: Error + 'static> {
+    /// The caller's check refused the notice, which stays pending.
+    #[error("the notice was refused before submission")]
+    Refused(#[source] E),
+    /// The claim could not be recorded.
+    #[error("could not claim the notice")]
+    Storage(#[source] StorageError),
+}
+
 /// Why a transaction ended without committing: its operation's own error, or the database's.
 enum Abort<E> {
     Operation(E),
@@ -517,6 +528,18 @@ impl DatabaseFile {
     }
 }
 
+/// `PRAGMA data_version`, which changes when another connection commits to the database.
+struct DataVersion;
+
+impl Pragma for DataVersion {
+    const NAME: &'static str = "data_version";
+    type Scope = PerSchema;
+}
+
+impl ReadPragma for DataVersion {
+    type SqlType = BigInt;
+}
+
 /// Owns the connection and its short workflow and outbox transactions.
 pub struct Store {
     connection: SqliteConnection,
@@ -530,26 +553,32 @@ impl Store {
     /// passed. A failed try is rolled back, so this store holds no lock between tries. One long
     /// busy timeout would instead keep new readers out for as long as a commit waits.
     /// `operation` must also release any other lock it takes before it returns.
-    fn retrying<T, E: Error + 'static>(
-        &mut self,
+    fn retrying<'a, T, E: Error + 'static>(
+        &'a mut self,
         mut operation: impl FnMut(&mut Self) -> Result<T, E>,
     ) -> Result<T, E> {
         let deadline = Instant::now() + self.lock_wait;
-        loop {
-            match operation(self) {
-                Err(error)
-                    if Instant::now() < deadline
-                        && successors(Some(&error as &(dyn Error + 'static)), |&cause| {
-                            cause.source()
-                        })
-                        .filter_map(|cause| cause.downcast_ref())
-                        .any(DieselError::is_locked) =>
-                {
-                    thread::sleep(TRY);
-                }
-                result => return result,
-            }
-        }
+        let attempt = |store: &'a mut Self| {
+            let result = operation(&mut *store);
+            (store, result)
+        };
+        attempt
+            .retry(
+                ConstantBuilder::default()
+                    .with_delay(TRY)
+                    .without_max_times(),
+            )
+            .context(self)
+            .when(|error: &E| {
+                Instant::now() < deadline
+                    && successors(Some(error as &(dyn Error + 'static)), |&cause| {
+                        cause.source()
+                    })
+                    .filter_map(|cause| cause.downcast_ref())
+                    .any(DieselError::is_locked)
+            })
+            .call()
+            .1
     }
 
     /// The schema version the database reports.
@@ -560,7 +589,10 @@ impl Store {
     /// Build this schema in one write transaction. A database Python created holds only Python's
     /// tables, which are kept. A database from an older schema, including an unversioned one, is
     /// copied beside itself and replaced, never upgraded.
-    fn build(&mut self) -> Result<(), OpenError> {
+    ///
+    /// `copied` holds the data version the copy was last made at, so a try whose commit a reader
+    /// refused isn't copied again until another connection has committed.
+    fn build(&mut self, copied: &mut Option<i64>) -> Result<(), OpenError> {
         let file = &self.file;
         // Retain Python's rollback journal; do not change journal mode under another client.
         self.connection.write(
@@ -568,20 +600,21 @@ impl Store {
             |tx| {
                 // The write reservation keeps other clients from writing between copy and build.
                 let version: i64 = UserVersion::get(None, tx).map_err(StorageError::from)?;
-                let replace = match version {
+                let (copy, replace) = match version {
                     // Another opener built it while this one waited for the lock.
                     VERSION => return Ok(()),
-                    0 if tx.is_unused().map_err(StorageError::from)? => false,
-                    0 => {
-                        file.preserve(version)?;
-                        !tx.is_python_only().map_err(StorageError::from)?
-                    }
-                    1..VERSION => {
-                        file.preserve(version)?;
-                        true
-                    }
+                    0 if tx.is_unused().map_err(StorageError::from)? => (false, false),
+                    0 => (true, !tx.is_python_only().map_err(StorageError::from)?),
+                    1..VERSION => (true, true),
                     other => return Err(OpenError::Version(other)),
                 };
+                if copy {
+                    let data: i64 = DataVersion::get(None, tx).map_err(StorageError::from)?;
+                    if *copied != Some(data) {
+                        file.preserve(version)?;
+                        *copied = Some(data);
+                    }
+                }
                 if replace {
                     tx.clear().map_err(StorageError::from)?;
                 }
@@ -622,6 +655,7 @@ impl Store {
         if found < VERSION {
             // Every opener checks, copies and rebuilds under this lock, one at a time. Each try
             // takes it anew, so a watch that waits for the database holds up no other opener.
+            let mut copied = None;
             store.retrying(|store| {
                 let lock = fs::OpenOptions::new()
                     .create(true)
@@ -630,7 +664,7 @@ impl Store {
                     .open(state.join("workflows.sqlite3.replace.lock"))
                     .map_err(OpenError::Lock)?;
                 lock.lock().map_err(OpenError::Lock)?;
-                store.build()
+                store.build(&mut copied)
             })?;
         }
         Ok(store)
@@ -933,9 +967,16 @@ impl Store {
             .collect())
     }
 
-    /// Commit exclusive authorisation immediately before submitting outside `SQLite`.
-    pub fn begin_submission(&mut self, notice: &Notice) -> Result<Option<Claim>, StorageError> {
-        let id = i64::try_from(notice.id().get())?;
+    /// Commit exclusive authorisation immediately before submitting outside `SQLite`. `check`
+    /// runs before each try, so a claim that waited for a lock rests on no older a check than one
+    /// made without waiting.
+    pub fn begin_submission<E: Error + 'static>(
+        &mut self,
+        notice: &Notice,
+        mut check: impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<Claim>, ClaimError<E>> {
+        let id =
+            i64::try_from(notice.id().get()).map_err(|error| ClaimError::Storage(error.into()))?;
         let owner = notice.owner();
         let claim = |tx: &mut SqliteConnection| {
             diesel::update(pr_decisions::table)
@@ -963,7 +1004,13 @@ impl Store {
                 .optional()
                 .map_err(StorageError::from)
         };
-        let token = self.retrying(|store| store.connection.immediate_transaction(claim))?;
+        let token = self.retrying(|store| {
+            check().map_err(ClaimError::Refused)?;
+            store
+                .connection
+                .immediate_transaction(claim)
+                .map_err(ClaimError::Storage)
+        })?;
         Ok(token.flatten().map(|token| Claim {
             id: notice.id(),
             token,

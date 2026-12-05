@@ -4,7 +4,7 @@ use diesel::{
     dsl, sql_query,
     sql_types::{BigInt, Nullable, Text},
 };
-use std::{path::Path, process::Command, sync::Barrier, thread};
+use std::{convert::Infallible, path::Path, process::Command, sync::Barrier, thread};
 use tj_listener::{
     domain::{
         delivery::Receipt,
@@ -216,9 +216,17 @@ fn held_transferred_or_changed_candidates_never_consume_the_original_wait() {
         .remove(0);
     assert_eq!(event.owner(), &recipient);
     db.batch_execute("UPDATE items SET hold='paused'").unwrap();
-    assert!(store.begin_submission(&event).unwrap().is_none());
+    assert!(
+        store
+            .begin_submission(&event, || Ok::<(), Infallible>(()))
+            .unwrap()
+            .is_none()
+    );
     db.batch_execute("UPDATE items SET hold=NULL").unwrap();
-    let claim = store.begin_submission(&event).unwrap().unwrap();
+    let claim = store
+        .begin_submission(&event, || Ok::<(), Infallible>(()))
+        .unwrap()
+        .unwrap();
     store
         .finish(
             claim,
@@ -380,13 +388,23 @@ fn only_explicit_registration_accepts_a_replacement_pr_and_fences_stale_replays(
         .remove(0);
 
     let mut second = register(&mut store, root, &session, ISSUE, REPLACEMENT, SHA).unwrap();
-    assert!(store.begin_submission(&notice).unwrap().is_none());
+    assert!(
+        store
+            .begin_submission(&notice, || Ok::<(), Infallible>(()))
+            .unwrap()
+            .is_none()
+    );
     let mut third = bind(&mut store, root, &session);
     assert_eq!(
         [first.generation(), second.generation(), third.generation()],
         [1, 2, 3]
     );
-    assert!(store.begin_submission(&notice).unwrap().is_none());
+    assert!(
+        store
+            .begin_submission(&notice, || Ok::<(), Infallible>(()))
+            .unwrap()
+            .is_none()
+    );
     first.observe(&links(merged(), SHA)).unwrap();
     assert!(matches!(
         store.save(&mut first).unwrap(),

@@ -6,7 +6,14 @@ use diesel::{
     sql_types::{BigInt, Bool, Text},
     sqlite::SqliteConnection,
 };
-use std::{fs, path::Path, process::Command, thread};
+use std::{
+    fs,
+    path::Path,
+    process::Command,
+    thread,
+    time::{Duration, Instant},
+};
+use tj_listener::sqlite::Store;
 
 /// The schema version this build records.
 const CURRENT: i64 = 7;
@@ -394,7 +401,7 @@ fn a_newer_schema_is_refused_and_left_as_it_was() {
 
 #[test]
 fn an_unknown_wait_condition_is_never_dispatched_or_closed() {
-    use tj_listener::{domain::owner::Host, sqlite::Store};
+    use tj_listener::domain::owner::Host;
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let mut db = with_wait(root);
@@ -517,4 +524,42 @@ fn signed_issue_numbers_reconcile_and_invalid_records_only_block_their_own_items
             .get_result(&mut db)
             .unwrap();
     assert!(cleared);
+}
+
+/// Wait until `done`, for at most ten seconds.
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_watch_replacing_a_database_a_reader_holds_copies_it_once_and_frees_the_replacement_lock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut reader = older(root, 6);
+    reader
+        .batch_execute("BEGIN; SELECT * FROM deliveries")
+        .unwrap();
+    let copy = root.join("workflows.sqlite3.v6.bak");
+    thread::scope(|scope| {
+        let open = scope.spawn(|| Store::open_waiting(root, Duration::from_secs(60)).map(drop));
+        wait_until("the copy", || copy.exists());
+        let copied = fs::metadata(&copy).unwrap().modified().unwrap();
+        // Another opener takes the replacement lock between the waiting store's tries.
+        let lock = fs::File::open(root.join("workflows.sqlite3.replace.lock")).unwrap();
+        wait_until("the replacement lock", || lock.try_lock().is_ok());
+        lock.unlock().unwrap();
+        // Several tries later the reader still refuses the commit, and the copy is the first.
+        thread::sleep(Duration::from_secs(6));
+        let latest = fs::metadata(&copy).unwrap().modified().unwrap();
+        let gave_up = open.is_finished();
+        reader.batch_execute("COMMIT").unwrap();
+        open.join().unwrap().unwrap();
+        assert!(!gave_up, "the open returned with the database locked");
+        assert_eq!(latest, copied);
+    });
+    assert_eq!(version(&mut reader), CURRENT);
 }

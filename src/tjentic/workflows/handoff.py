@@ -5,6 +5,7 @@ import sqlite3
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
+from functools import partial
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -18,7 +19,13 @@ from tjentic.sessions import claude
 from tjentic.sessions.codex import connect
 from tjentic.tabs import title_for_item
 from tjentic.terminal import Kitty
-from tjentic.title import Title
+from tjentic.title import (
+    MAX_LENGTH,
+    MAX_WORDS,
+    NEEDS_TITLE,
+    Title,
+    contains_url,
+)
 from tjentic.watch.native import Watch
 from tjentic.workflows.assignment import launch_assignment
 from tjentic.workflows.checks import verify_tree, worktree
@@ -259,7 +266,8 @@ def record_decision(
                 f"You own only item {owner['name']} in {owner['worktree']}.\n"
                 f"Carry out this next action: {request['next_action']}\n"
                 "Report the result here. tj handoff 'TASK' --title 'TAB NAME' --lane "
-                "LANE --reason 'WHY' opens a task in a tab of its own, where LANE is "
+                "LANE --reason 'WHY' opens a task in a tab of its own, where TAB NAME "
+                f"is at most {MAX_WORDS} words and {MAX_LENGTH} characters and LANE is "
                 "the lane the agent:lanes skill chose, L1 to L6. TJ sets the model "
                 "and effort."
             )
@@ -279,6 +287,24 @@ def record_decision(
         )
 
 
+async def _name_reused_session(
+    host: Host,
+    command: Sequence[str],
+    session: UUID,
+    title: str,
+    environment: Mapping[str, str],
+) -> None:
+    """Name an existing session as its tab, which is open or may be."""
+    try:
+        await NATIVE[host].name_opened_tab(command, session, title, environment)
+    except (OSError, TjenticError) as error:
+        # The handoff goes on, and a resume through TJ names the session again.
+        print(
+            f'tj: the session was not named "{title}": {error}',
+            file=sys.stderr,
+        )
+
+
 async def open_recipient(
     db: sqlite3.Connection,
     state: Path,
@@ -290,7 +316,8 @@ async def open_recipient(
     environment: Mapping[str, str],
     *,
     choice: LaneChoice | None = None,
-) -> None:
+) -> str:
+    """Open the recipient's tab and return its title, which also names its session."""
     identity = request["id"]
     row = item(db, request["item"])
     root = verify_tree(db, row)
@@ -341,6 +368,12 @@ async def open_recipient(
                 str(launch.history_location),
             ),
         )
+    # A new session is named as it starts. An existing one waits for its tab, so a
+    # tab that never opened leaves its name alone.
+    reused = bool(request["receiver"] or request["requested_thread"])
+    naming = partial(
+        _name_reused_session, host, command, launch.session, title, environment
+    )
     try:
         terminal.open_tab(
             launch.directory,
@@ -351,12 +384,15 @@ async def open_recipient(
                 "tjentic.workflows.recipient",
                 str(state),
                 identity,
+                title,
                 *command,
                 *launch.arguments,
             ],
             identity,
         )
     except subprocess.TimeoutExpired as error:
+        if reused:
+            await naming()
         raise TjenticError(
             "Kitty did not confirm the recipient tab. Check it before retrying."
         ) from error
@@ -364,6 +400,9 @@ async def open_recipient(
         with db:
             db.execute("DELETE FROM recipient_launches WHERE transfer=?", (identity,))
         raise
+    if reused:
+        await naming()
+    return title
 
 
 def rebind_watch(db: sqlite3.Connection, key: str, profile: Path | None) -> None:
@@ -511,11 +550,10 @@ async def handoff(
             else:
                 existing = find_item(db, root, name)
                 refuse_owned_work(db, args, caller, root, existing)
-                title = None
-                is_new = existing is None
+                given = None if args.title is None else Title(args.title)
                 if existing is None:
-                    if not is_reference(name):
-                        title = Title(args.title or "")
+                    if given is None:
+                        raise TjenticError(NEEDS_TITLE)
                     # Cancelling this offer leaves the item nobody's work.
                     if caller and host is Host.CODEX:
                         existing = await bind(
@@ -525,7 +563,6 @@ async def handoff(
                             [],
                             command or host.command(),
                             environment=environment,
-                            title=title,
                         )
                     else:
                         directory = Path.cwd().resolve()
@@ -542,7 +579,6 @@ async def handoff(
                             directory,
                             thread=caller or "",
                             host=host,
-                            title=title,
                         )
                     with db:
                         db.execute(
@@ -551,22 +587,38 @@ async def handoff(
                         )
                 elif host != existing["host"]:
                     raise TjenticError("This item belongs to a different provider.")
-                if not is_new and args.title is not None:
-                    given = Title(args.title)
-                    stored_title = item_title(db, existing["id"])
-                    if stored_title is None:
-                        with db:
-                            save_item_title(db, existing["id"], given)
-                    elif stored_title != given.text:
-                        print(
-                            f"{name} already has the tab title {stored_title!r}, so "
-                            "--title is ignored.",
-                            file=sys.stderr,
-                            flush=True,
-                        )
+                item_id = existing["id"]
+                stored_title = item_title(db, item_id)
+                if given is not None and stored_title not in (None, given.text):
+                    print(
+                        f"{name} already has the tab title {stored_title!r}, so "
+                        "--title is ignored.",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                # A tracked item, whose reference, URL or number says nothing of the
+                # work, and work a handoff created are named by a title.
+                untitled = stored_title is None and (
+                    is_reference(name)
+                    or contains_url(name)
+                    or name.strip().isdecimal()
+                    or db.execute(
+                        "SELECT 1 FROM offer_items WHERE item=?", (item_id,)
+                    ).fetchone()
+                    is not None
+                )
 
                 def decide(key: str) -> None:
+                    # An offer made before may be repeated for its receipt as it was.
+                    repeated = db.execute(
+                        "SELECT 1 FROM lane_decisions WHERE id=?", (key,)
+                    ).fetchone()
+                    if untitled and given is None and not repeated:
+                        raise TjenticError(NEEDS_TITLE)
                     record_offer(db, key, choice, root, args.next, config, host=host)
+                    # With the offer, so a refused handoff leaves the item untitled.
+                    if given is not None:
+                        save_item_title(db, item_id, given)
 
                 request = offer(
                     db,
@@ -627,7 +679,7 @@ async def handoff(
                             pass
                         if terminal is None:
                             raise TjenticError("Run `tj handoff` in a Kitty terminal.")
-                        await open_recipient(
+                        tab = await open_recipient(
                             db,
                             state,
                             command or host.command(),
@@ -639,7 +691,7 @@ async def handoff(
                             choice=choice,
                         )
                         print(
-                            f"Opened the recipient tab for {name}. "
+                            f'Opened the recipient tab "{tab}" for {name}. '
                             "Waiting for the assignment to reach it."
                         )
                         return 0

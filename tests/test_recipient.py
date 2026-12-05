@@ -97,13 +97,15 @@ def test_recipient_owns_the_session_until_its_native_process_exits(
         "CLAUDE_CONFIG_DIR": str(private_state / "claude"),
         "CODEX_HOME": str(private_state / "codex"),
     }
-    assert run(state, request, args, inherited) == 0
+    assert run(state, request, "Audit tab", args, inherited) == 0
     with database(state) as db:
         (launch,) = db.execute(
-            "SELECT s.native_id, l.host, l.cwd, l.end_reason FROM launches l"
+            "SELECT s.native_id, l.host, l.cwd, l.end_reason, s.title"
+            " FROM launches l"
             " JOIN sessions s ON l.session=s.id"
         )
-        assert tuple(launch) == (receiver, host.value, str(project), "closed")
+        expected = (receiver, host.value, str(project), "closed", "Audit tab")
+        assert tuple(launch) == expected
         assert (
             db.execute("SELECT state FROM transfers WHERE id=?", (request,)).fetchone()[
                 0

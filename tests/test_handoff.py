@@ -6,7 +6,7 @@ import subprocess
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 from uuid import UUID
 
 import pytest
@@ -124,12 +124,14 @@ def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
     assert terminal.open_tab.call_count == (2 if fail_first else 1)
     command = terminal.open_tab.call_args.args[2]
     assert command[2] == "tjentic.workflows.recipient"
-    assert command[5] == "codex"
+    assert command[5:7] == ["Parser review", "codex"]
     assert command.count("--no-daemon") == 1
     assert any(arg.startswith("mcp_servers.tj_watch.command=") for arg in command)
     assert command[-2:] == ["resume", str(RECEIVER)]
     host.create.assert_awaited_once()
-    host.name.assert_awaited_once_with(RECEIVER, "Parser review")
+    # A retry reuses the thread, and names it again once its tab opens.
+    named = call(RECEIVER, "Parser review")
+    assert host.name.await_args_list == [named] * (2 if fail_first else 1)
     assert terminal.open_tab.call_args.args[1] == "Parser review"
     prompt = host.terminal_launch.await_args.args[3]
     assert prompt.endswith(f"Assignment:\n{task}")
@@ -149,7 +151,7 @@ def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
         with monkeypatch.context() as child:
             child.chdir(tmp_path)
             with pytest.raises(TjenticError, match=r"standards\.toml"):
-                run_recipient(state, identity, ["must-not-run"], {})
+                run_recipient(state, identity, "Tab", ["must-not-run"], {})
         with database(state) as db:
             pending = transfer(db, identity)
             assert pending["state"] == "offered"
@@ -170,7 +172,7 @@ def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
         )
     with pytest.raises(TjenticError, match="closed before submitting"):
         run_recipient(
-            state, identity, [sys.executable, "-c", "raise SystemExit(1)"], {}
+            state, identity, "Tab", [sys.executable, "-c", "raise SystemExit(1)"], {}
         )
     with database(state) as db:
         pending = transfer(db, identity)
@@ -207,6 +209,7 @@ def test_handoff_assigns_once_and_opens_the_recipient_with_the_task(
         run_recipient(
             state,
             identity,
+            "Tab",
             [sys.executable, "-c", script, str(history), json.dumps(message)],
             {},
         )
@@ -632,3 +635,203 @@ def test_a_title_given_for_an_existing_untitled_item_is_stored(
     assert _run(_arguments(task, "Parser review"), state, config, terminal) == 0
 
     assert terminal.open_tab.call_args.args[1] == "Parser review"
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.parametrize("host", Host)
+@pytest.mark.parametrize("requested", [False, True])
+def test_a_handoff_names_the_recipient_session_exactly_as_its_tab(
+    tmp_path: Path,
+    codex_handoff: tuple[Path, Path, MagicMock],
+    capsys: pytest.CaptureFixture[str],
+    host: Host,
+    requested: bool,
+) -> None:
+    repo, config, terminal = codex_handoff
+    state = tmp_path / "state"
+    profile = tmp_path / "claude"
+    args = _arguments(
+        "Review the parser",
+        "-Parser's errors, = and callers",
+    )
+    if requested:
+        args.to = RECEIVER
+        saved = profile / "projects" / "saved" / f"{RECEIVER}.jsonl"
+        saved.parent.mkdir(parents=True)
+        record = {"type": "user", "sessionId": str(RECEIVER), "cwd": str(repo)}
+        saved.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    server = sys.modules["tjentic.sessions.codex"].connect
+    client = server.return_value.__aenter__.return_value
+
+    asyncio.run(
+        handoff(
+            args,
+            ["codex"],
+            state,
+            None,
+            config,
+            terminal,
+            None,
+            host,
+            environment={"CLAUDE_CONFIG_DIR": str(profile)},
+        )
+    )
+
+    _, tab, command, _ = terminal.open_tab.call_args.args
+    assert tab == args.title
+    assert command[5] == tab
+    assert f'"{tab}"' in capsys.readouterr().out
+    if host is Host.CLAUDE:
+        assert [a for a in command if a.startswith("--name")] == [f"--name={tab}"]
+        assert ("--resume" in command) is requested
+    else:
+        client.name.assert_awaited_once_with(RECEIVER, tab)
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_tab_that_never_opens_leaves_an_existing_codex_session_unnamed(
+    tmp_path: Path, codex_handoff: tuple[Path, Path, MagicMock]
+) -> None:
+    _, config, terminal = codex_handoff
+    args = _arguments("Review the parser", "Parser review")
+    args.to = RECEIVER
+    server = sys.modules["tjentic.sessions.codex"].connect
+    client = server.return_value.__aenter__.return_value
+    terminal.open_tab.side_effect = TjenticError("Kitty launch failed.")
+
+    with pytest.raises(TjenticError, match="Kitty launch failed"):
+        _run(args, tmp_path / "state", config, terminal)
+
+    client.name.assert_not_awaited()
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_naming_failure_after_the_tab_opened_is_reported_and_not_fatal(
+    tmp_path: Path,
+    codex_handoff: tuple[Path, Path, MagicMock],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _, config, terminal = codex_handoff
+    args = _arguments("Review the parser", "Parser review")
+    args.to = RECEIVER
+    server = sys.modules["tjentic.sessions.codex"].connect
+    client = server.return_value.__aenter__.return_value
+    client.name.side_effect = TjenticError("Codex timed out.")
+
+    assert _run(args, tmp_path / "state", config, terminal) == 0
+
+    assert 'was not named "Parser review"' in capsys.readouterr().err
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_an_unconfirmed_tab_still_names_the_existing_codex_session(
+    tmp_path: Path, codex_handoff: tuple[Path, Path, MagicMock]
+) -> None:
+    _, config, terminal = codex_handoff
+    args = _arguments("Review the parser", "Parser review")
+    args.to = RECEIVER
+    server = sys.modules["tjentic.sessions.codex"].connect
+    client = server.return_value.__aenter__.return_value
+    terminal.open_tab.side_effect = subprocess.TimeoutExpired("kitten", 10)
+
+    with pytest.raises(TjenticError, match="did not confirm"):
+        _run(args, tmp_path / "state", config, terminal)
+
+    client.name.assert_awaited_once_with(RECEIVER, "Parser review")
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.parametrize("bound", [False, True])
+def test_a_tracked_item_is_named_by_its_reference_and_the_callers_words(
+    tmp_path: Path, codex_handoff: tuple[Path, Path, MagicMock], bound: bool
+) -> None:
+    repo, config, terminal = codex_handoff
+    state = tmp_path / "state"
+    item_name = "tjentic/tjentic#150"
+    (repo / ".tjentic").mkdir()
+    (repo / ".tjentic" / "tracker.toml").write_text(
+        '[trackers.main]\nprovider = "github"\nrepository = "tjentic/tjentic"\n',
+        encoding="utf-8",
+    )
+    if bound:
+        with database(state) as db:
+            bind_worktree(db, item_name, repo, thread="", host=Host.CODEX)
+
+    with pytest.raises(TjenticError, match="--title"):
+        _run(_arguments(item_name, None), state, config, terminal)
+    terminal.open_tab.assert_not_called()
+    assert (
+        _run(_arguments(item_name, "Closeout and tj recover"), state, config, terminal)
+        == 0
+    )
+
+    assert terminal.open_tab.call_args.args[1] == "tjentic#150 Closeout and tj recover"
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_refused_handoff_leaves_an_untitled_item_without_a_title(
+    tmp_path: Path, codex_handoff: tuple[Path, Path, MagicMock]
+) -> None:
+    repo, config, terminal = codex_handoff
+    state = tmp_path / "state"
+    with database(state) as db:
+        bound = bind_worktree(db, "parser-work", repo, thread="", host=Host.CODEX)
+    config.write_text("[codex]\n", encoding="utf-8")
+
+    with pytest.raises(TjenticError, match="lane"):
+        _run(_arguments("parser-work", "Parser review"), state, config, terminal)
+
+    with database(state) as db:
+        assert item_title(db, bound["id"]) is None
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_a_refused_first_handoff_takes_a_corrected_title_next_time(
+    tmp_path: Path, codex_handoff: tuple[Path, Path, MagicMock]
+) -> None:
+    _, config, terminal = codex_handoff
+    state = tmp_path / "state"
+    lanes = config.read_text(encoding="utf-8")
+    config.write_text("[codex]\n", encoding="utf-8")
+    task = "Review the parser"
+    with pytest.raises(TjenticError, match="lane"):
+        _run(_arguments(task, "Wrong words"), state, config, terminal)
+    config.write_text(lanes, encoding="utf-8")
+
+    with pytest.raises(TjenticError, match="--title"):
+        _run(_arguments(task, None), state, config, terminal)
+    assert _run(_arguments(task, "Parser review"), state, config, terminal) == 0
+
+    assert terminal.open_tab.call_args.args[1] == "Parser review"
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+def test_an_offer_made_before_titles_is_repeated_without_one(
+    tmp_path: Path, codex_handoff: tuple[Path, Path, MagicMock]
+) -> None:
+    _, config, terminal = codex_handoff
+    state = tmp_path / "state"
+    assert _run(_arguments("#150", "Closeout"), state, config, terminal) == 0
+    with database(state) as db, db:
+        # As an older build left it.
+        db.execute("DELETE FROM item_titles")
+
+    assert _run(_arguments("#150", None), state, config, terminal) == 0
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.parametrize(
+    "item_name", ["1234", "https://dev.azure.com/org/project/_workitems/edit/1234"]
+)
+def test_a_bound_item_known_only_by_number_or_url_needs_a_title(
+    tmp_path: Path, codex_handoff: tuple[Path, Path, MagicMock], item_name: str
+) -> None:
+    repo, config, terminal = codex_handoff
+    state = tmp_path / "state"
+    with database(state) as db:
+        bind_worktree(db, item_name, repo, thread="", host=Host.CODEX)
+
+    with pytest.raises(TjenticError, match="--title"):
+        _run(_arguments(item_name, None), state, config, terminal)
+
+    terminal.open_tab.assert_not_called()

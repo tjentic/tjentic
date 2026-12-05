@@ -7,8 +7,9 @@ use diesel::{
 };
 use serde_json::json;
 use std::{
+    convert::Infallible,
     env, fs,
-    io::{BufRead, BufReader},
+    io::{self, BufRead, BufReader},
     path::Path,
     process::{Child, Command, Output, Stdio},
     sync::mpsc,
@@ -511,7 +512,10 @@ fn finishing_a_superseded_claim_cannot_acknowledge_a_different_submission() {
     let mut trial = Trial::new("codex");
     let mut store = Store::open(&trial.root.path().join("state")).unwrap();
     let notice = store.notices(Host::Codex, None).unwrap().remove(0);
-    let claim = store.begin_submission(&notice).unwrap().unwrap();
+    let claim = store
+        .begin_submission(&notice, || Ok::<(), Infallible>(()))
+        .unwrap()
+        .unwrap();
     trial
         .db
         .batch_execute("UPDATE pr_decisions SET dispatch_token='other-claim'")
@@ -524,6 +528,66 @@ fn finishing_a_superseded_claim_cannot_acknowledge_a_different_submission() {
         Err(FinishError::LostClaim)
     ));
     assert_eq!(trial.receipt(), "dispatching");
+}
+
+#[test]
+fn a_claim_that_waited_for_a_lock_runs_its_check_again() {
+    use tj_listener::{
+        domain::owner::Host,
+        sqlite::{ClaimError, Store},
+    };
+    let mut trial = Trial::new("codex");
+    let state = trial.root.path().join("state");
+    let mut store = Store::open_waiting(&state, Duration::from_secs(30)).unwrap();
+    let notice = store.notices(Host::Codex, None).unwrap().remove(0);
+    trial.db.batch_execute("BEGIN IMMEDIATE").unwrap();
+    let mut checks = 0;
+
+    let claim = store.begin_submission(&notice, || {
+        checks += 1;
+        // What passed before the wait no longer does.
+        if checks == 1 {
+            Ok(())
+        } else {
+            Err(io::Error::other("the settings changed"))
+        }
+    });
+
+    trial.db.batch_execute("COMMIT").unwrap();
+    assert!(matches!(claim, Err(ClaimError::Refused(_))), "{claim:?}");
+    assert_eq!(checks, 2);
+    assert_eq!(trial.receipt(), "pending");
+}
+
+#[test]
+fn a_finish_outlasts_another_processs_lock() {
+    use tj_listener::{
+        domain::{
+            delivery::{Failure, Receipt},
+            owner::Host,
+        },
+        sqlite::Store,
+    };
+    let mut trial = Trial::new("codex");
+    let state = trial.root.path().join("state");
+    let mut store = Store::open_waiting(&state, Duration::from_secs(30)).unwrap();
+    let notice = store.notices(Host::Codex, None).unwrap().remove(0);
+    let claim = store
+        .begin_submission(&notice, || Ok::<(), Infallible>(()))
+        .unwrap()
+        .unwrap();
+    trial.db.batch_execute("BEGIN EXCLUSIVE").unwrap();
+
+    thread::scope(|scope| {
+        let finish = scope.spawn(|| store.finish(claim, &Ok::<_, Failure<()>>(Receipt::Queued)));
+        thread::sleep(Duration::from_secs(3));
+        let gave_up = finish.is_finished();
+        trial.db.batch_execute("COMMIT").unwrap();
+        finish.join().unwrap().unwrap();
+        assert!(!gave_up, "finish returned with the database locked");
+    });
+
+    assert_eq!(trial.receipt(), "queued");
 }
 
 #[test]

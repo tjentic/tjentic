@@ -1,6 +1,31 @@
 //! Rebuilds when a migration is added or renamed, so `embed_migrations!` embeds the store's
-//! current baseline.
+//! current baseline, and names the commit `tj` is built from, so `tj --version` and the update
+//! check can tell builds apart.
+
+use std::{path::Path, process::Command};
 
 fn main() {
     println!("cargo:rerun-if-changed=migrations");
+    // Cargo's checkout of a Git source keeps its `.git`, as a clone does, so an install from
+    // either knows its commit. A source without one, such as a packaged crate, doesn't.
+    let commit = git(&["rev-parse", "HEAD"]).unwrap_or_else(|| "(commit unknown)".to_owned());
+    println!("cargo:rustc-env=TJ_COMMIT={commit}");
+    // A new commit moves `HEAD` or the branch it names, loose or packed.
+    let mut watched = vec!["HEAD".to_owned(), "packed-refs".to_owned()];
+    watched.extend(git(&["symbolic-ref", "--quiet", "HEAD"]));
+    for name in watched {
+        // A path that doesn't exist would rebuild every time.
+        if let Some(path) = git(&["rev-parse", "--git-path", &name])
+            && Path::new(&path).exists()
+        {
+            println!("cargo:rerun-if-changed={path}");
+        }
+    }
+}
+
+/// What `git` prints for `arguments` in the package's folder, or `None` when it fails.
+fn git(arguments: &[&str]) -> Option<String> {
+    let output = Command::new("git").args(arguments).output().ok()?;
+    let printed = String::from_utf8(output.stdout).ok()?.trim().to_owned();
+    (output.status.success() && !printed.is_empty()).then_some(printed)
 }

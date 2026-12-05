@@ -151,6 +151,36 @@ This is core step 2h, without the `reqwest` switch. It guarantees:
   - two `tj` never update at once: D8's guarantee stays, and only its lock's place, in uv's environment, is superseded;
   - a consistent copy of the store is kept before an update (D7).
 
+**How stage 8 built it** ([#362](https://github.com/tjentic/tjentic/issues/362)):
+
+- **The install record is Cargo's.** `cargo install` writes `.crates2.json` in its root, the folder above `bin`. `update::Install` reads the entry for package `tj` whose `bins` hold the running program's name. Cargo 1.100 records a branch install as `tj 0.1.0 (git+<url>?branch=main#<commit>)`, probed here, so the source ID says the kind, as `direct_url.json` did for D3:
+
+  | Source ID | `update::Origin` | The check |
+  | --- | --- | --- |
+  | `git+<url>?branch=<name>#<commit>`, `?tag=<name>`, or no query for the default branch | `Tracking` | Compares and updates |
+  | `git+<url>?rev=<rev>#<commit>` | `Pinned` | Starts, with a notice |
+  | `path+…` or any other | `Untracked` | Starts, with a notice naming it |
+  | No record lists the program, or it isn't in a `bin` folder | `InPlace` | Starts, silently |
+
+  `InPlace` is a build run where Cargo built it, such as `cargo run` and the tests, so D3's notice for "no record" goes: a Rust build can't tell a copied program from a checkout's.
+- **`tj --version` prints `tj 0.1.0 <commit>`.** `build.rs` runs `git rev-parse HEAD` in the package's folder and reruns when `HEAD` or its branch moves. Cargo's checkout of a Git source keeps its `.git`, probed on 1.100, so a Git install knows its commit too. A source with no `.git` prints `(commit unknown)`.
+- **The check, `update::Check::require_current`,** keeps self-update's steps, in this order:
+  1. Read the record. `InPlace`, `Pinned` and `Untracked` go on, as the table says.
+  2. Run `git ls-remote` at the recorded URL for the branch's or tag's full name, or `HEAD`, from `<cache>`, with D2's exact matching, a tag read through its `^{}` line, `GIT_TERMINAL_PROMPT=0`, SSH in batch mode unless you set an SSH command, and a 30-second limit. A missing branch or an unreachable source refuses.
+  3. The same commit goes on.
+  4. On Windows, refuse with the `cargo install` command to run once every `tj` is closed (D10).
+  5. Take `.tj-update.lock` in the install root, beside Cargo's record, waiting and saying so while another `tj` holds it. Then read the record again: a different commit means another `tj` installed it, so this one starts it without building (D8).
+  6. Copy the store: `Store::keep_before_update` takes the store's shared lock, writes a `VACUUM INTO` snapshot to a staging file of its own, syncs it, checks its schema, and renames it to `store.sqlite3.<UTC time>.<12 digits of the commit>.bak`. Three are kept. A reset's copies name their schema before the time, so pruning never matches them (D7).
+  7. When `rustup` answers, fetch only the followed commit into `<cache>/build/source.git` and read its `rust-toolchain.toml`. `rustup toolchain install <channel> --profile minimal` provides it. Without rustup, the `cargo` on `PATH` builds, and fails below `rust-version`.
+  8. Run `cargo [+<channel>] install --locked --root <root> --git <url> [--branch <name> | --tag <name>] tj` from `<cache>/build`, with `CARGO_TARGET_DIR` and `TMPDIR` under it, and the output in the terminal (D5). No `--force`: Cargo rebuilds when the branch's commit moved and otherwise changes nothing, which step 9 refuses. Ctrl-C reaches Cargo too, and the check says the update stopped.
+  9. The record must name a new commit, and the new program's `--version` must name it. Then the lock is released and the new build runs the command again with the same arguments, through `exec` on Unix (D9).
+- **Refusals** print `tj: <error and its causes>`, then the advice. At a plain shell that is "Nothing started" and that the clients still run on their own, with how to pin this build after a failed build. Inside a session, which a client's marker shows until stage 3's `Caller` replaces it, the agent is told to report it and work round nothing.
+- **The older runtime stops.** Cargo puts the new `bin/tj` in place by renaming it over the old one, probed here as a new inode. So the old build's runtime finds its program replaced when the new build's first `ensure` greets it, and retires (step 2f), and a reset no longer waits on it. Stage 5a's launch runs `ensure` straight after the check.
+- **Wiring.** `cli::update::require_current(state, command, refused)` reads the program, the cache folder, the clock and the markers, and breaks with the exit code to end with. Stages 5a, 5b and 6a call it first in their commands. `tj review` already calls it, before anything else, and a refusal exits 2, a review that didn't finish.
+- **The installers,** `install.sh` and `install.ps1`, take `--branch` (default `main`), `--commit`, `--path` and `--repository`. They fetch only the commit to read its toolchain and `rust-version`, install rustup's minimal profile when neither rustup nor Cargo is there, run `cargo install --locked --force` into Cargo's root with the build under `<cache>/build/`, and check that `tj --version` names the commit: the fetched one, or for a branch the one Cargo recorded. Then they add Cargo's `bin` to `PATH` for new shells, `~/.profile`, and `~/.bashrc` and `~/.zshenv` where they exist, or the user's `Path` on Windows; uninstall a uv tool `tjentic`; and fail if another `tj` still comes first. `install.ps1` stops first without the MSVC build tools, naming the `winget` command. A Windows install doesn't update itself, so you run `install.ps1` again.
+- **CI's `install` job** runs each installer from a fresh clone of the pull request's head on Ubuntu and Windows, with a failing `python` and `python3` first on `PATH`, no `uv`, and empty profiles, then checks in a new shell that `tj --version` names the head. Starting `tj claude` and `tj codex` from it joins the job with stages 5a and 5b.
+- **Tests.** `tests/it/update.rs` runs a copy of the built `tj` in a scratch install root whose record follows a local repository, with a stand-in `cargo` and `rustup` first on `PATH`, for self-update's cases that still apply: behind, current, offline, failed build, nothing new, the refusal in a session, the failed copy, two at once, the notices, an ungated command and Windows. `tests/it/store.rs` checks the copies against real `SQLite`. The end-to-end run with a real `cargo install` is recorded in the pull request; stage 7 makes it a check.
+
 ### 2.8 The store
 
 - **Rust's database is `store.sqlite3` in TJ's state folder.** It is one baseline migration under `migrations/`, embedded with `diesel_migrations`.
@@ -205,7 +235,7 @@ This is core step 2h, without the `reqwest` switch. It guarantees:
   - `offer_items` and `terminal_offers` became `offers`, one row per offered transfer, with `new_item`.
 - **Not yet built.**
   - The baseline has no plugin records: stage 4 names them.
-  - The new build doesn't yet stop an older runtime before a reset, because stage 1 has no launcher. An older runtime holds the store open, so the reset waits on it and fails with `InUse`. Stages 5a and 8 stop it.
+  - The new build doesn't yet stop an older runtime before a reset, because stage 1 has no launcher. An older runtime holds the store open, so the reset waits on it and fails with `InUse`. Stages 5a and 8 stop it: stage 8's update replaces the program, so the old runtime retires at the new build's first `ensure` ([install and self-update](#27-install-and-self-update)), which stage 5a's launch runs before it opens the store.
   - On Windows a runtime that `tj register`, `tj ensure` or `tj watch` starts inherits that `tj`'s output pipes, as Windows gives a new process every inheritable handle, so whatever reads their output to its end waits for the runtime, which lives while a wait remains. The removed launcher gave these commands files. Clearing the handles' inherit flag needs `unsafe`, which the Rust standards forbid in every crate, so stage 5a, the runtime's launcher, starts the runtime without them ([#391](https://github.com/tjentic/tjentic/issues/391)); until then a Windows caller gives these commands files, as the tests do.
   - The runtime's socket, lock and log, and the poller's lock, have names of their own, so a runtime of the build from `main`, which serves `workflows.sqlite3` in the same state folder, and this branch's never reach each other or wait on each other's locks.
   - `tj review` takes the pins from Claude's registered tjentic marketplace, refused unless it comes from tjentic/marketplace and its manifest is as committed, and accepts only the plugins the clone loads, its dependencies included, each a folder Claude's `installed_plugins.json` records at its pin, as the launcher's lookup did. It doesn't check that its files match the publisher's tree, as the launcher's `PackageTree.verify` did; stage 4's pinned revisions replace both.
@@ -394,7 +424,7 @@ Stage 10's pull request writes the exact steps for both.
   - `CallerError`;
   - `HandoffError`;
   - `TransferError`;
-  - `UpdateError`, which keeps self-update's outcomes;
+  - `update::CheckError`, which keeps self-update's outcomes, with `RecordError`, `HeadError`, `ToolchainError` and `BuildError` as its sources, and the store's `CopyError`;
   - `OpenError`;
   - `ProceduresError::OldKey { key }`.
 
@@ -432,6 +462,7 @@ Stage 10's pull request writes the exact steps for both.
 <details>
 <summary>Change log</summary>
 
+- 5 Dec 2026: stage 8 records how it built the installers and the update check (§2.7): Cargo's `.crates2.json` is the install record, a program no record lists runs in place silently, the lock sits in Cargo's root, the toolchain comes from the followed commit through rustup, `tj review` runs the check now, and the update replacing the program is what retires the old runtime.
 - 4 Dec 2026: stage 1 records how it built the store (§2.8), and the Codex cases stage 6b brings back: lock-file turns, a `VACUUM INTO` copy before an in-place reset, `STRICT` tables and the folded tables; stopping an older runtime before a reset and the Codex wake's check are left to later stages, named there.
 - 4 Dec 2026: review lanes by kind and the nested `[review]` table added, at Tommy's request.
 - 4 Dec 2026: Python leaves the branch first. `Driver` replaces `Screen`. Codex loading keeps Python's inline tables. The wake and the installer are designed, the store lists every table, and the stages are split.

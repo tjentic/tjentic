@@ -1,0 +1,154 @@
+//! The rebuild: `cargo install` of the followed source into the running install's root.
+
+use std::{
+    io,
+    path::{Path, PathBuf},
+    process::{Command, ExitStatus, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use thiserror::Error;
+
+use super::{Reference, Source, git::Unattended};
+
+/// The package the source builds.
+const PACKAGE: &str = "tj";
+
+/// The rebuild failed.
+#[derive(Debug, Error)]
+pub enum BuildError {
+    /// The build folder could not be made.
+    #[error("cannot create {}", .0.display())]
+    Folder(PathBuf, #[source] io::Error),
+    /// `cargo` isn't on `PATH`.
+    #[error("cargo isn't on PATH")]
+    Missing,
+    /// `cargo` or `rustup` could not be run.
+    #[error("cannot run {program}")]
+    Execute {
+        /// The program.
+        program: &'static str,
+        /// Why it couldn't be run.
+        #[source]
+        source: io::Error,
+    },
+    /// rustup couldn't install the toolchain the source pins.
+    #[error("rustup couldn't install toolchain {channel}: it exited with {status}")]
+    Toolchain {
+        /// The pinned toolchain.
+        channel: String,
+        /// How rustup exited.
+        status: ExitStatus,
+    },
+    /// The build or install failed; its output went to the terminal.
+    #[error("cargo exited with {0}; its output is above")]
+    Failed(ExitStatus),
+    /// Ctrl-C, or a signal to end, stopped it.
+    #[error("it was stopped")]
+    Stopped,
+}
+
+/// One `cargo install` of the followed source.
+pub(super) struct Build<'a> {
+    /// The install root to replace `tj` in: the folder above its `bin`.
+    pub(super) root: &'a Path,
+    /// What to build.
+    pub(super) source: &'a Source,
+    /// The toolchain the source pins, when rustup is there to provide it.
+    pub(super) channel: Option<&'a str>,
+    /// Where the build's files and temporary files go, as `target` and `tmp`.
+    pub(super) folder: &'a Path,
+}
+
+impl Build<'_> {
+    /// Whether rustup is on `PATH`, so a build can use the toolchain the source pins.
+    pub(super) fn has_rustup() -> bool {
+        Command::new("rustup")
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
+    /// Install the source with `--locked`, so it builds exactly the dependencies CI tested,
+    /// showing Cargo's output. Cargo replaces the program only once the build succeeds, and
+    /// reinstalls only when the followed branch's commit moved. The build reuses its folder,
+    /// so later builds compile only what changed, and its temporary files stay out of a small
+    /// `/tmp`. Ctrl-C reaches Cargo too, and stops it.
+    pub(super) fn run(&self, unattended: &Unattended) -> Result<(), BuildError> {
+        let target = self.folder.join("target");
+        let temporary = self.folder.join("tmp");
+        for folder in [&target, &temporary] {
+            std::fs::create_dir_all(folder)
+                .map_err(|error| BuildError::Folder(folder.clone(), error))?;
+        }
+        let stopped = Arc::new(AtomicBool::new(false));
+        // The first handler in this process, since the check runs before its command's own;
+        // without it Ctrl-C would end `tj` before it could say the update stopped.
+        let flag = Arc::clone(&stopped);
+        let _ = ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst));
+        let command = |program: &str| {
+            let mut command = Command::new(program);
+            command
+                .current_dir(self.folder)
+                .env("CARGO_TARGET_DIR", &target)
+                .env("TMPDIR", &temporary)
+                .stdin(Stdio::null());
+            unattended.apply(&mut command);
+            command
+        };
+        if let Some(channel) = self.channel {
+            let status = command("rustup")
+                .args(["toolchain", "install", channel, "--profile", "minimal"])
+                .status()
+                .map_err(|source| BuildError::Execute {
+                    program: "rustup",
+                    source,
+                })?;
+            if stopped.load(Ordering::SeqCst) {
+                return Err(BuildError::Stopped);
+            }
+            if !status.success() {
+                return Err(BuildError::Toolchain {
+                    channel: channel.to_owned(),
+                    status,
+                });
+            }
+        }
+        let mut cargo = command("cargo");
+        if let Some(channel) = self.channel {
+            cargo.arg(format!("+{channel}"));
+        }
+        cargo
+            .args(["install", "--locked", "--root"])
+            .arg(self.root)
+            .args(["--git", &self.source.url]);
+        match &self.source.reference {
+            Reference::Branch(name) => cargo.args(["--branch", name]),
+            Reference::Tag(name) => cargo.args(["--tag", name]),
+            Reference::Head => &mut cargo,
+        };
+        let status = cargo.arg(PACKAGE).status().map_err(|source| {
+            if source.kind() == io::ErrorKind::NotFound {
+                BuildError::Missing
+            } else {
+                BuildError::Execute {
+                    program: "cargo",
+                    source,
+                }
+            }
+        })?;
+        if stopped.load(Ordering::SeqCst) {
+            Err(BuildError::Stopped)
+        } else if status.success() {
+            Ok(())
+        } else {
+            Err(BuildError::Failed(status))
+        }
+    }
+}

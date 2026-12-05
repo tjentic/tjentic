@@ -1,6 +1,6 @@
 # How TJentic is built
 
-On the `rust-only` branch, TJentic is one Rust program, `tj`, with its store, recovery, trackers, pull-request waits and reviews. The [Rust-only switch](../../designs/rust-only/design.md) builds the rest in stages: until stages 5a and 5b, nothing on this branch launches Claude Code or Codex, and until stage 8 nothing installs or updates `tj`. Claude Code and Codex run unmodified.
+On the `rust-only` branch, TJentic is one Rust program, `tj`, with its store, recovery, trackers, pull-request waits and reviews. The [Rust-only switch](../../designs/rust-only/design.md) builds the rest in stages: until stages 5a and 5b, nothing on this branch launches Claude Code or Codex. `install.sh` and `install.ps1` install it, and `tj review` is so far the one command that updates it first. Claude Code and Codex run unmodified.
 
 ```mermaid
 ---

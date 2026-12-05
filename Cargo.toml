@@ -16,6 +16,7 @@ diesel = { version = "2.4", features = ["returning_clauses_for_sqlite_3_35", "sq
 diesel_migrations = { version = "2.4", features = ["sqlite"] }
 dirs = "7"
 display_full_error = { version = "1.1", features = ["alloc"] }
+dunce = "1.0"
 easy-ext = "1"
 enum-map = "3.1"
 file-id = "0.2.3"

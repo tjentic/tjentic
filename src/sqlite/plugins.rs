@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 use diesel::{
     ExpressionMethods, NullableExpressionMethods, OptionalExtension, QueryDsl, Queryable,
-    RunQueryDsl, Selectable, SelectableHelper, sqlite::Sqlite, upsert::excluded,
+    RunQueryDsl, Selectable, SelectableHelper, SqliteConnection, sqlite::Sqlite, upsert::excluded,
 };
 
 use thiserror::Error;
@@ -220,33 +220,48 @@ impl Store {
 
     /// Record a new copy of `revision` from `source` holding `contents`, in `codex_home`'s
     /// cache or in TJ's own folder for `None`, at the folder `folder` names for its generation,
-    /// in one transaction.
+    /// in one transaction. Its generation is above `above`, the highest a folder in its place
+    /// already has.
     pub fn record_copy(
         &mut self,
         revision: &Revision,
         source: &Source,
         codex_home: Option<&Path>,
         contents: &Contents,
+        above: u64,
         folder: impl FnOnce(Generation) -> PathBuf,
         at: DateTime<Utc>,
     ) -> Result<SavedCopy, StorageError> {
         let home = codex_home.map(text).transpose()?;
         let repository = source.repository().to_string();
+        let above = i64::try_from(above)
+            .map_err(|_| StorageError::Constraint("a generation out of range".into()))?;
         self.connection.write(StorageError::from, |tx| {
             // No folder is relative, so this can't be one; it is replaced before the commit.
             let placeholder = ":pending";
-            let generation: i64 = diesel::insert_into(copies::table)
-                .values((
-                    copies::plugin.eq(revision.plugin().as_str()),
-                    copies::revision.eq(revision.pin().commit().as_str()),
-                    copies::repository.eq(&repository),
-                    copies::subfolder.eq(source.subfolder()),
-                    copies::codex_home.eq(home),
-                    copies::folder.eq(placeholder),
-                    copies::written_at.eq(at.stamp()),
-                ))
-                .returning(copies::generation.assume_not_null())
-                .get_result(tx)?;
+            let insert = |tx: &mut SqliteConnection, generation: Option<i64>| {
+                diesel::insert_into(copies::table)
+                    .values((
+                        copies::generation.eq(generation),
+                        copies::plugin.eq(revision.plugin().as_str()),
+                        copies::revision.eq(revision.pin().commit().as_str()),
+                        copies::repository.eq(&repository),
+                        copies::subfolder.eq(source.subfolder()),
+                        copies::codex_home.eq(home),
+                        copies::folder.eq(placeholder),
+                        copies::written_at.eq(at.stamp()),
+                    ))
+                    .returning(copies::generation.assume_not_null())
+                    .get_result::<i64>(tx)
+            };
+            let mut generation = insert(tx, None)?;
+            // A reset starts the numbers again, so one a folder still has is passed over. The
+            // explicit number moves `SQLite`'s own sequence past it too.
+            if generation <= above {
+                diesel::delete(copies::table.filter(copies::generation.eq(generation)))
+                    .execute(tx)?;
+                generation = insert(tx, Some(above + 1))?;
+            }
             let generation = u64::try_from(generation)
                 .ok()
                 .and_then(|number| Generation::new(number).ok())

@@ -125,7 +125,8 @@ impl Service {
         let worker = Rc::new(Worker::spawn(Store::open(&state)?)?);
         let writer = Rc::new(Writer {
             key: Endpoint::key(&state),
-            state: state.clone(),
+            // Copies' folders are handed to clients, which can't take Windows' `\\?\` form.
+            state: dunce::simplified(&state).to_path_buf(),
         });
         // What a crash or a reset left behind goes, once a retiring runtime's copy work ends,
         // without keeping sessions waiting: each hold clears first too.
@@ -443,14 +444,15 @@ impl Writer {
             .alone(move |store, state, key| {
                 let holder = Wrapper::running(holding.process, &Table)?
                     .with_context(|| format!("process {} isn't running", holding.process))?;
-                // One profile has one spelling in the store, whatever links lead to it.
+                // One profile has one spelling in the store, whatever links lead to it, and
+                // not Windows' `\\?\` form, which clients can't take as a plugin root.
                 let place = match holding.place {
                     Place::Own => Place::Own,
                     Place::Codex(home) => {
                         fs::create_dir_all(&home)
                             .with_context(|| format!("cannot create {}", home.display()))?;
                         Place::Codex(
-                            fs::canonicalize(&home)
+                            dunce::canonicalize(&home)
                                 .with_context(|| format!("cannot find {}", home.display()))?,
                         )
                     }

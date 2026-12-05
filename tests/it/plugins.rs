@@ -16,6 +16,7 @@ use std::{
 };
 
 use chrono::Utc;
+use diesel::{Connection as _, RunQueryDsl as _, SqliteConnection, sql_query};
 use display_full_error::DisplayFullErrorExt;
 use flate2::{Compression, write::GzEncoder};
 use tempfile::TempDir;
@@ -337,6 +338,24 @@ impl Rig {
             Place::Codex(home) => vec![home.clone()],
         };
         assert!(copies.sweep(&homes).is_empty());
+        service::hold(&mut copies, place, &plugins)
+    }
+
+    /// Hold as [`Self::hold`] does, for this process, but without clearing first, as when a
+    /// sweep couldn't remove a folder.
+    fn hold_uncleared(&self, place: &Place) -> Result<Vec<Replica>, HoldError> {
+        let mut store = self.store();
+        let plugins = self.marketplace_plugins(&mut store);
+        let state = self.state();
+        let archives = self.archives();
+        let mut copies = Copies::new(
+            &mut store,
+            &state,
+            &Endpoint::key(&state),
+            &archives,
+            me(),
+            Utc::now,
+        );
         service::hold(&mut copies, place, &plugins)
     }
 
@@ -723,6 +742,41 @@ fn a_new_manifest_tj_refuses_is_refused_by_name_not_passed_over() {
 }
 
 #[test]
+fn a_store_that_cannot_keep_a_new_marketplace_refuses_rather_than_use_the_last_read() {
+    let rig = Rig::new();
+    rig.remote().read(&mut rig.store(), Utc::now()).unwrap();
+    rig.github.marketplace(SECOND, &[("rust", MOVED)]);
+    let mut connection =
+        SqliteConnection::establish(rig.state().join("store.sqlite3").to_str().unwrap()).unwrap();
+    for event in ["INSERT", "UPDATE"] {
+        sql_query(format!(
+            "CREATE TRIGGER refuse_{event} BEFORE {event} ON marketplace \
+             BEGIN SELECT RAISE(ABORT, 'the disk is full'); END"
+        ))
+        .execute(&mut connection)
+        .unwrap();
+    }
+
+    let refused = rig.remote().read(&mut rig.store(), Utc::now()).unwrap_err();
+
+    assert!(matches!(refused, PinsError::Store(_)), "{refused:?}");
+}
+
+#[test]
+fn a_new_copy_never_takes_the_number_of_a_folder_left_from_before_a_reset() {
+    let rig = Rig::new();
+    fs::create_dir_all(rig.state().join("revisions/rust/0000000041-ccccccc")).unwrap();
+    let key = Endpoint::key(&rig.state());
+    fs::create_dir_all(rig.codex().join(format!("plugins/cache/tj-{key}-50"))).unwrap();
+
+    let own = rig.hold_uncleared(&Place::Own).unwrap();
+    let codex = rig.hold_uncleared(&Place::Codex(rig.codex())).unwrap();
+
+    assert_eq!(own[0].generation().get(), 42);
+    assert_eq!(codex[0].generation().get(), 51);
+}
+
+#[test]
 fn a_source_corrected_at_the_same_commit_is_not_taken_for_the_old_copy() {
     let rig = Rig::new();
     let mut store = rig.store();
@@ -744,6 +798,7 @@ fn a_source_corrected_at_the_same_commit_is_not_taken_for_the_old_copy() {
             &old,
             None,
             &Contents::default(),
+            0,
             |_| folder.clone(),
             Utc::now(),
         )
@@ -898,8 +953,8 @@ mod runtime {
         let rig = Rig::new();
         let _reaper = Reaper(rig.root.path());
         let plugins = rig.marketplace_plugins(&mut rig.store());
-        let first = Runtime::new(connector(&rig), rig.archives());
-        let second = Runtime::new(connector(&rig), rig.archives());
+        let first = Runtime::new(connector(&rig), rig.archives()).unwrap();
+        let second = Runtime::new(connector(&rig), rig.archives()).unwrap();
         let codex = Place::Codex(rig.codex());
 
         let (one, two, three) = crate::tokio().block_on(async {
@@ -920,5 +975,22 @@ mod runtime {
             2,
             "one hold per copy for this process"
         );
+    }
+
+    #[test]
+    fn a_session_keeps_the_store_from_being_reset_while_it_uses_its_copies() {
+        let rig = Rig::new();
+        let session = Runtime::new(connector(&rig), rig.archives()).unwrap();
+        let lock = fs::OpenOptions::new()
+            .write(true)
+            .open(rig.state().join("store.sqlite3.lock"))
+            .unwrap();
+
+        assert!(
+            matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock)),
+            "a reset needs the lock alone"
+        );
+        drop(session);
+        lock.try_lock().unwrap();
     }
 }

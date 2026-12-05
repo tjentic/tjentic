@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use super::{
     server::{Server, ServerError},
-    wire::{Thread, ThreadList},
+    wire::{Thread, ThreadList, ThreadPage},
 };
 
 /// How many threads one page of the listing holds.
@@ -54,11 +54,21 @@ pub fn search(
     since: i64,
     instructions: &str,
 ) -> Result<Found, SearchError> {
+    search_pages(|request| server.call(request), folder, since, instructions)
+}
+
+/// [`search`], with each page from `list`.
+fn search_pages(
+    mut list: impl FnMut(&ThreadList) -> Result<ThreadPage, ServerError>,
+    folder: &Path,
+    since: i64,
+    instructions: &str,
+) -> Result<Found, SearchError> {
     let mut found = Found::Nothing;
     let mut cursors = HashSet::new();
     let mut cursor = None;
     loop {
-        let page = server.call(&ThreadList {
+        let page = list(&ThreadList {
             current_account_only: true,
             model_providers: Vec::new(),
             source_kinds: vec!["cli"],
@@ -245,6 +255,80 @@ mod tests {
 
         assert_eq!(launched(&fork, root.path(), INSTRUCTIONS), None);
         assert_eq!(launched(&subagent, root.path(), INSTRUCTIONS), None);
+    }
+
+    /// Pages of `threads`, two to a page, newest first.
+    fn pages(threads: Vec<Thread>) -> impl FnMut(&ThreadList) -> Result<ThreadPage, ServerError> {
+        let mut pages: Vec<Vec<Thread>> = Vec::new();
+        let mut threads = threads.into_iter().peekable();
+        while threads.peek().is_some() {
+            pages.push(threads.by_ref().take(2).collect());
+        }
+        let count = pages.len();
+        let mut pages = pages.into_iter().enumerate();
+        move |_| {
+            let (index, data) = pages.next().unwrap_or((count, Vec::new()));
+            Ok(ThreadPage {
+                data,
+                next_cursor: (index + 1 < count).then(|| format!("page-{index}")),
+            })
+        }
+    }
+
+    #[test]
+    fn one_match_across_pages_is_the_launch_s_thread() {
+        let root = TempDir::new().unwrap();
+        let ours = rollout(root.path(), "a.jsonl", &[developer(INSTRUCTIONS)]);
+        let other = rollout(root.path(), "b.jsonl", &[developer("other")]);
+        let threads = vec![
+            thread("019a0000-0000-7000-8000-000000000001", root.path(), &other),
+            thread("019a0000-0000-7000-8000-000000000002", root.path(), &other),
+            thread(ID, root.path(), &ours),
+        ];
+
+        let found = search_pages(pages(threads), root.path(), 100, INSTRUCTIONS).unwrap();
+
+        assert_eq!(found, Found::One(Uuid::parse_str(ID).unwrap()));
+    }
+
+    #[test]
+    fn two_matches_bind_neither() {
+        let root = TempDir::new().unwrap();
+        let ours = rollout(root.path(), "a.jsonl", &[developer(INSTRUCTIONS)]);
+        let threads = vec![
+            thread(ID, root.path(), &ours),
+            thread("019a0000-0000-7000-8000-000000000002", root.path(), &ours),
+        ];
+
+        let found = search_pages(pages(threads), root.path(), 100, INSTRUCTIONS).unwrap();
+
+        assert_eq!(found, Found::Several);
+    }
+
+    #[test]
+    fn threads_older_than_the_launch_are_not_read() {
+        let root = TempDir::new().unwrap();
+        let ours = rollout(root.path(), "a.jsonl", &[developer(INSTRUCTIONS)]);
+        let mut older = thread(ID, root.path(), &ours);
+        older.created_at = 99;
+
+        let found = search_pages(pages(vec![older]), root.path(), 100, INSTRUCTIONS).unwrap();
+
+        assert_eq!(found, Found::Nothing);
+    }
+
+    #[test]
+    fn a_repeated_cursor_is_refused() {
+        let list = |_: &ThreadList| {
+            Ok(ThreadPage {
+                data: Vec::new(),
+                next_cursor: Some("same".to_owned()),
+            })
+        };
+
+        let error = search_pages(list, Path::new("/work"), 100, INSTRUCTIONS).unwrap_err();
+
+        assert!(matches!(error, SearchError::Cursor(cursor) if cursor == "same"));
     }
 
     #[test]

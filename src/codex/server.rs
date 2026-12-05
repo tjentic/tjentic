@@ -204,8 +204,8 @@ impl Server {
         while Instant::now() < deadline && matches!(child.try_wait(), Ok(None)) {
             thread::sleep(POLL);
         }
-        // Best effort: what can't be ended is logged by nothing, and the runtime's sweep of
-        // recorded groups is the last resort.
+        // Best effort: the group has no record, so one TJ can't end is left to exit on its own
+        // once its input is closed.
         let _ = ending::end(vec![child]);
     }
 }

@@ -2,6 +2,7 @@
 
 #[cfg(test)]
 mod azure;
+mod codex;
 #[cfg(test)]
 mod commands;
 #[cfg(test)]

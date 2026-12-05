@@ -15,7 +15,10 @@ use anyhow::{Context, Result, anyhow};
 use file_id::FileId;
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use tj::{
-    domain::message::ports::Messages,
+    domain::{
+        message::ports::Messages,
+        session::{Standing, ports::Processes as _},
+    },
     ipc::{
         PROTOCOL,
         endpoint::Endpoint,
@@ -297,36 +300,67 @@ impl Service {
     }
 }
 
-/// End the process groups of session processes that have died, each time `sweeps` asks, until
-/// the runtime closes it.
+/// How often the reaper sweeps without being asked, for a session process killed while no
+/// connection of this runtime's closed.
+const SWEEP_EVERY: Duration = Duration::from_secs(30);
+
+/// End the process groups of session processes that have died, each time `sweeps` asks, every
+/// [`SWEEP_EVERY`], and once more when the runtime closes `sweeps`, as it leaves.
 fn reap(state: &Path, sweeps: &mpsc::Receiver<()>) {
-    let mut store = match Store::open(state) {
-        Ok(store) => store,
-        Err(error) => {
-            eprintln!(
-                "the reaper can't open the store: {:#}",
-                anyhow::Error::from(error)
-            );
-            return;
-        }
-    };
-    while sweeps.recv().is_ok() {
+    let mut store = None;
+    loop {
+        let leaving = match sweeps.recv_timeout(SWEEP_EVERY) {
+            Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => false,
+            Err(mpsc::RecvTimeoutError::Disconnected) => true,
+        };
         // Asks queued behind this one are answered by this sweep.
         while sweeps.try_recv().is_ok() {}
-        if let Err(error) = sweep(&mut store) {
+        if store.is_none() {
+            match Store::open(state) {
+                Ok(opened) => store = Some(opened),
+                Err(error) => eprintln!(
+                    "the reaper can't open the store: {:#}",
+                    anyhow::Error::from(error)
+                ),
+            }
+        }
+        if let Some(store) = &mut store
+            && let Err(error) = sweep(store)
+        {
             eprintln!("ending the process groups of a session that died: {error:#}");
+        }
+        if leaving {
+            return;
         }
     }
 }
 
 /// End every recorded group whose session process no longer runs, together, and forget each
 /// that ended. A row that fails is logged and kept for the next sweep, and the others go on.
+///
+/// A session process whose ID no process holds has died. One whose ID a process that started at
+/// another time holds has died too, unless the clock was stepped, which shifts every start time
+/// the process table gives: so its groups are ended only where their own leader shows they are
+/// still theirs, and a group whose leader has gone waits until the ID is free.
 fn sweep(store: &mut Store) -> Result<()> {
+    let booted_at = Table.booted_at();
     let mut orphans = Vec::new();
     for (owner, group) in store.groups()? {
-        match owner.is_running(&Table) {
-            Ok(true) => {}
-            Ok(false) => orphans.push((owner, group)),
+        let read = owner.is_running(&Table).and_then(|running| {
+            if running {
+                return Ok(None);
+            }
+            if Table.started_at(owner.pid())?.is_none() {
+                return Ok(Some(true));
+            }
+            let leader = Table.started_at(group.leader())?;
+            Ok(Some(
+                group.standing(leader, booted_at) != Standing::Leaderless,
+            ))
+        });
+        match read {
+            Ok(Some(true)) => orphans.push((owner, group)),
+            Ok(Some(false) | None) => {}
             Err(error) => eprintln!(
                 "whether session process {} still runs: {:#}",
                 owner.pid(),

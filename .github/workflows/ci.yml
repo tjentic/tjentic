@@ -54,7 +54,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          cargo install diesel_cli --version 2.4.0 --no-default-features --features sqlite-bundled --locked
+          cargo install diesel_cli --version 2.4.1 --no-default-features --features sqlite-bundled --locked
           diesel migration run --database-url "$(mktemp -d)/store.sqlite3"
           git diff --exit-code -- src/sqlite/schema.rs
       # uv runs the documentation standards' checker, which is Python; stage 7 decides its future.

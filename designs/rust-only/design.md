@@ -134,7 +134,7 @@ This is core step 2h, without the `reqwest` switch. It guarantees:
 
 - **A pull-request notice is a `message` row with receipts,** as core §2.5 says. `domain::delivery` folds into `domain::message`, which the audit found as a second copy.
 - **A notice reaches a connected session** without waiting for it to reconnect, for both clients.
-- **A delivery records its claim before it contacts the client.** An outcome TJ can't confirm is kept as uncertain, shown by `tj item status`, and never resent blindly, as the workflows page says today. This departs from core §2.5, where a repeat is harmless and `receipts` record only delivered messages: a handoff's assignment isn't harmless twice. The claim and the outcome are columns of the baseline's `messages`, so stage 6b writes them and stage 6a shows them without waiting for each other.
+- **A delivery records its claim before it contacts the client.** An outcome TJ can't confirm is kept as uncertain, shown by `tj item status`, and never resent blindly, as the workflows page says today. This departs from core §2.5, where a repeat is harmless and `receipts` record only delivered messages: a handoff's assignment isn't harmless twice. The claim and the outcome are each receipt's state in the baseline's `receipts`, claimed, uncertain or delivered, so stage 6b writes them and stage 6a shows them without waiting for each other.
 - **Claude:** the monitor plugin's `tj watch` shows the notice.
 - **Codex:** before any wake, TJ checks the thread with its own code: that it exists, that it is in the item's worktree, and that the pins match, by the same check as at launch. Which process runs the woken turn, with which plugins, is decided by a spike in stage 6b ([question 2](#9-open-questions)). The options are:
   - Codex's shared daemon, started with TJ's selection;
@@ -175,9 +175,9 @@ This is core step 2h, without the `reqwest` switch. It guarantees:
   - items: `items`, with their titles; `item_requests`, `tracker_references`, `worktree_ids`;
   - handoff: `transfers`, `offers` (today's `terminal_offers`), `recipient_launches`, `lane_decisions`;
   - pull requests: `pr_waits`, `pr_decisions`;
-  - messages: `messages`, with each delivery's claim and its outcome, delivered or uncertain ([notices](#26-notices)); `receipts`;
+  - messages: `messages`; `receipts`, whose state is each delivery's claim and its outcome, claimed, uncertain or delivered ([notices](#26-notices));
   - `reports`;
-  - `trusted_folders`, each folder you trusted for Codex (R14);
+  - `trusted_folders`, each folder you trusted for Codex (R14). Its `trusted` column also allows a no, but TJ never reads a no as an answer: it asks again;
   - step 2h's plugin records, which stage 4 names.
 
   `pr_eligible`, `pr_deliverable` and `pr_wait_snapshot` become domain queries. Handoff's crash-safe assignment and `--next` deliveries, today's `deliveries`, become `messages` with `receipts`, which `--retry` reads. Python's `checks` and `intakes` belong to the dropped `tj workflow`, and `offer_items` folds into `offers`.

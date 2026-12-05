@@ -267,7 +267,7 @@ Fail-closed cases, unit tests:
 
 Rollback: `scripts/require_review.py --restore` writes back the saved rulesets, and the preset change is reverted. Nothing else is shared state.
 
-*Note, 5 Dec 2026:* the Rust-only switch's stage 7 removes `scripts/`, which `main` keeps until the switch; there `require_review.py` stays the rollback. Rulesets hold becomes `tests/it/rulesets`, and `.github/rulesets/main.json` defines this repository's ruleset ([Rust-only design §2.12](../rust-only/design.md#212-ci)).
+*Note, 5 Dec 2026:* the Rust-only switch's stage 7 removes `scripts/`, which `main` keeps until the switch; there `require_review.py` stays the rollback. Rulesets hold becomes `tests/it/rulesets`, and `.github/rulesets/main.json` defines this repository's ruleset ([Rust-only design §2.12](../rust-only/design.md#214-ci)).
 
 ---
 

@@ -344,8 +344,8 @@ The last block of every finished comment, as `<!-- tj-review-record {…} -->`:
 ```json
 {
   "version": 1, "pull": 374, "round": 2,
-  "head": "e41d07c…", "merge_base": "a1b2c3d…",
-  "failing": 2, "cap": 3, "extra": 0, "handover": false,
+  "head": "e41d07c…", "base": "main", "merge_base": "a1b2c3d…",
+  "failing": 2, "cap": 3, "limit": 3, "handover": false,
   "skipped": 0,
   "tracked": [
     { "id": "R1-1", "file": "src/store.rs", "line": 88,
@@ -358,7 +358,8 @@ The last block of every finished comment, as `<!-- tj-review-record {…} -->`:
 ```
 
 - `head` is `P`. After a carry it's the new commit, whose own changes were all reviewed.
-- `failing` counts failing rounds and never resets. The limit is `cap` plus `extra`. "Allow another round" sets it to the failing count at the tick plus one, so exactly one more failing round runs.
+- `base` is the base branch's name. A different one at the next run means a retarget, so the whole pull request is read.
+- `failing` counts failing rounds and never resets. `limit` starts at `cap`. "Allow another round" sets it to the failing count at the tick plus one, so exactly one more failing round runs.
 - `in_change` says the finding is about code the pull request changed. Only those are tracked.
 - `label` is shown, never read, so step 2 can hand "what blocks" to the review skill without changing the record.
 - Every `-` in its strings is written as the JSON escape `\u002d`, so nothing in it can end the hidden block.
@@ -464,7 +465,7 @@ Proposed, 4 Dec 2026; revised 5 Dec 2026.
 | --- | --- |
 | 4 Dec 2026 | Proposed. Errored runs post no record, ticks can't be forged, an empty round carries, the range avoids `commit-tree`, follow-ups file their own item, a lock and a newer-record check, writers only, no publisher's words in the record. Rewritten for readability, and renamed from `rounds.md` |
 | 5 Dec 2026 | Easier to read: words defined first, a worked example, what you see on GitHub rendered, the rules in plain tables, and the Git and Rust detail last |
-| 5 Dec 2026 | From the build: `Hunks` lives in the domain; a "file" recommendation on an exposing finding becomes "fix"; any tick fetches the base; the comment's heading kept as today |
+| 5 Dec 2026 | From the build and its review: the record keeps the base branch's name, to catch a retarget with nothing pushed, and `limit` in place of `extra`; a new finding at an open one's file and line is that finding; a reopened finding takes the new one's effect and wording; `Hunks` lives in the domain; a "file" recommendation on an exposing finding becomes "fix"; any tick fetches the base; the comment's heading kept as today |
 | 5 Dec 2026 | Boxes on every failing comment; small findings in the change tracked with verdicts; retargets and conflicted merges read the whole pull request; no "File" for an exposing finding; ticks applied first; a recommendation on every not-fixed verdict; both passes read the same range; filing on a recount; level, departures, running it, delivery and open questions added |
 
 - **Verified,** Git 2.56.1, 4 Dec 2026: after a pull request merged `main` and changed one line, the diff from `git merge-tree` held only that line. Retarget and conflicted-merge cases reproduced 5 Dec 2026.

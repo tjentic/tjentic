@@ -24,6 +24,7 @@ use tj::{
             replica::{Place, Replica},
             service,
         },
+        session::Wrapper,
     },
     ipc::{
         PROTOCOL,
@@ -34,7 +35,8 @@ use tj::{
             Request,
         },
     },
-    revisions::copies::{Copies, Holder},
+    processes::Table,
+    revisions::copies::Copies,
     sqlite::{Store, worker::Worker},
 };
 use tokio::{
@@ -417,7 +419,7 @@ impl Writer {
                     url::Url::parse(tj::revisions::copies::Archives::GITHUB)?,
                     None,
                 );
-                let holder = Holder::running(std::process::id())
+                let holder = Wrapper::running(std::process::id(), &Table)?
                     .context("cannot find the runtime's own process")?;
                 for problem in
                     Copies::new(store, state, key, &archives, holder, Utc::now).sweep(&[])
@@ -439,7 +441,7 @@ impl Writer {
     async fn hold(&self, holding: Holding) -> Result<Vec<Replica>, HoldError> {
         let held = self
             .alone(move |store, state, key| {
-                let holder = Holder::running(holding.process)
+                let holder = Wrapper::running(holding.process, &Table)?
                     .with_context(|| format!("process {} isn't running", holding.process))?;
                 // One profile has one spelling in the store, whatever links lead to it.
                 let place = match holding.place {

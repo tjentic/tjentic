@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     error::Error,
     fs,
     io::{self, Read},
@@ -10,7 +10,6 @@ use std::{
 use chrono::{DateTime, Utc};
 use flate2::read::GzDecoder;
 use sha2::{Digest as _, Sha256};
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use thiserror::Error;
 use ureq::{
     Agent,
@@ -25,6 +24,7 @@ use crate::{
         replica::{Contents, Difference, Digest, File, Generation, Place, Replica},
     },
     folders::PathExt as _,
+    processes::Table,
     sqlite::{
         ReadError, StorageError, Store,
         plugins::{Hold, SavedCopy},
@@ -134,6 +134,9 @@ pub enum ShelfError {
     /// The store couldn't be written.
     #[error(transparent)]
     Store(#[from] StorageError),
+    /// Whether a holder still runs couldn't be told.
+    #[error(transparent)]
+    Processes(#[from] ProcessTableError),
 }
 
 /// Why a tarball couldn't be unpacked.
@@ -154,38 +157,10 @@ pub struct Copies<'a> {
     state: PathBuf,
     key: String,
     archives: &'a Archives,
-    holder: Holder,
+    holder: Wrapper,
     now: fn() -> DateTime<Utc>,
 }
 
-/// A running process, by its ID and when it started.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Holder {
-    process: u32,
-    started: u64,
-}
-
-impl Holder {
-    /// The running process `process`, or `None` when none runs with that ID.
-    pub fn running(process: u32) -> Option<Self> {
-        let pid = Pid::from_u32(process);
-        let mut system = System::new().ok()?;
-        system.refresh_processes_specifics(
-            ProcessesToUpdate::Some(&[pid]),
-            false,
-            ProcessRefreshKind::nothing(),
-        );
-        let started = system.process(pid)?.start_time();
-        Some(Self { process, started })
-    }
-
-    /// Whether this process still runs: its ID names a process that started when it did.
-    fn alive(self) -> bool {
-        Self::running(self.process) == Some(self)
-    }
-}
-
-/// The copies of one state folder's runtime.
 impl<'a> Copies<'a> {
     /// The copies of the state folder `state`, whose runtime is named by `key`, recorded in
     /// `store`, downloaded from `archives` and held for `holder`.
@@ -194,7 +169,7 @@ impl<'a> Copies<'a> {
         state: &Path,
         key: &str,
         archives: &'a Archives,
-        holder: Holder,
+        holder: Wrapper,
         now: fn() -> DateTime<Utc>,
     ) -> Self {
         Self {
@@ -381,16 +356,18 @@ impl<'a> Copies<'a> {
         problems
     }
 
-    /// Drop the holds of processes that have gone.
+    /// Drop the holds of processes that have gone. A process the table can't be read for keeps
+    /// its holds: unknown is never gone.
     fn release_gone(&mut self) -> Result<(), ShelfError> {
-        let mut seen = BTreeSet::new();
-        for hold in self.store.holds()? {
-            let holder = Holder {
-                process: hold.process,
-                started: hold.started,
-            };
-            if seen.insert((hold.process, hold.started)) && !holder.alive() {
-                self.store.release_holds(hold.process, hold.started)?;
+        let holders: HashSet<Wrapper> = self
+            .store
+            .holds()?
+            .into_iter()
+            .map(|hold| hold.holder)
+            .collect();
+        for holder in holders {
+            if !holder.is_running(&Table)? {
+                self.store.release_holds(holder)?;
             }
         }
         Ok(())
@@ -729,12 +706,7 @@ impl Shelf for Copies<'_> {
 
     fn hold(&mut self, replicas: &[Replica]) -> Result<(), Box<dyn Error + Send + Sync>> {
         let generations: Vec<Generation> = replicas.iter().map(Replica::generation).collect();
-        self.store.hold(
-            &generations,
-            self.holder.process,
-            self.holder.started,
-            (self.now)(),
-        )?;
+        self.store.hold(&generations, self.holder, (self.now)())?;
         Ok(())
     }
 }

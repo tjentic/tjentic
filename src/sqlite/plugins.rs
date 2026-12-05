@@ -18,6 +18,7 @@ use crate::domain::{
         Name, Pin, Revision, Source,
         replica::{Contents, Digest, File, Generation},
     },
+    session::Wrapper,
 };
 
 /// The marketplace as TJ last read it.
@@ -52,10 +53,8 @@ pub struct SavedCopy {
 pub struct Hold {
     /// The copy held.
     pub generation: Generation,
-    /// The holding process's ID.
-    pub process: u32,
-    /// When it started, in seconds since 1970, so a reused ID holds nothing.
-    pub started: u64,
+    /// The holding process, by its ID and when it started, so a reused ID holds nothing.
+    pub holder: Wrapper,
 }
 
 /// A stored value no domain type takes.
@@ -293,22 +292,20 @@ impl Store {
         })
     }
 
-    /// Record that the process `process`, started at `started`, holds each of `generations`, in
-    /// one transaction.
+    /// Record that `holder` holds each of `generations`, in one transaction.
     pub fn hold(
         &mut self,
         generations: &[Generation],
-        process: u32,
-        started: u64,
+        holder: Wrapper,
         at: DateTime<Utc>,
     ) -> Result<(), StorageError> {
-        let started = i64::try_from(started)?;
+        let started = holder.started_at().timestamp();
         self.connection.write(StorageError::from, |tx| {
             for generation in generations {
                 diesel::insert_into(loaded::table)
                     .values((
                         loaded::copy.eq(number(*generation)?),
-                        loaded::process.eq(i64::from(process)),
+                        loaded::process.eq(i64::from(holder.pid())),
                         loaded::started.eq(started),
                         loaded::held_at.eq(at.stamp()),
                     ))
@@ -330,23 +327,24 @@ impl Store {
                     .ok()
                     .and_then(|number| Generation::new(number).ok())
                     .ok_or_else(|| ReadError::invalid("copy", Malformed("not a generation")))?;
+                let process =
+                    u32::try_from(process).map_err(|e| ReadError::invalid("process", e))?;
+                let started = DateTime::from_timestamp(started, 0)
+                    .ok_or_else(|| ReadError::invalid("started", Malformed("not a time")))?;
                 Ok(Hold {
                     generation,
-                    process: u32::try_from(process)
-                        .map_err(|e| ReadError::invalid("process", e))?,
-                    started: u64::try_from(started)
-                        .map_err(|e| ReadError::invalid("started", e))?,
+                    holder: Wrapper::new(process, started),
                 })
             })
             .collect()
     }
 
-    /// Drop every hold of the process `process` started at `started`.
-    pub fn release_holds(&mut self, process: u32, started: u64) -> Result<(), StorageError> {
+    /// Drop every hold of `holder`.
+    pub fn release_holds(&mut self, holder: Wrapper) -> Result<(), StorageError> {
         diesel::delete(
             loaded::table
-                .filter(loaded::process.eq(i64::from(process)))
-                .filter(loaded::started.eq(i64::try_from(started)?)),
+                .filter(loaded::process.eq(i64::from(holder.pid())))
+                .filter(loaded::started.eq(holder.started_at().timestamp())),
         )
         .execute(&mut self.connection)?;
         Ok(())

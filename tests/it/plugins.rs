@@ -27,10 +27,12 @@ use tj::{
             replica::{Contents, Place, Replica},
             service,
         },
+        session::Wrapper,
     },
     ipc::endpoint::Endpoint,
     marketplace::remote::Remote,
-    revisions::copies::{Archives, Copies, Holder},
+    processes::Table,
+    revisions::copies::{Archives, Copies},
     sqlite::Store,
 };
 use url::Url;
@@ -316,7 +318,7 @@ impl Rig {
 
     /// Hold every plugin of the marketplace at `place` for `holder`, as the runtime does: clear
     /// first, then hold.
-    fn hold(&self, place: &Place, holder: Holder) -> Result<Vec<Replica>, HoldError> {
+    fn hold(&self, place: &Place, holder: Wrapper) -> Result<Vec<Replica>, HoldError> {
         let mut store = self.store();
         let plugins = self.marketplace_plugins(&mut store);
         let state = self.state();
@@ -403,19 +405,21 @@ fn folders(folder: &Path) -> Vec<PathBuf> {
     found
 }
 
-fn me() -> Holder {
-    Holder::running(std::process::id()).unwrap()
+fn me() -> Wrapper {
+    Wrapper::running(std::process::id(), &Table)
+        .unwrap()
+        .unwrap()
 }
 
 /// A process that runs until its input closes.
-fn holder_process() -> (Child, Holder) {
+fn holder_process() -> (Child, Wrapper) {
     let child = Command::new("git")
         .args(["cat-file", "--batch"])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
-    let holder = Holder::running(child.id()).unwrap();
+    let holder = Wrapper::running(child.id(), &Table).unwrap().unwrap();
     (child, holder)
 }
 
@@ -540,6 +544,7 @@ fn holds_are_recorded_before_the_answer_and_a_moved_pin_keeps_the_held_folder() 
     let holds = rig.store().holds().unwrap();
     assert_eq!(holds.len(), 1);
     assert_eq!(holds[0].generation, held[0].generation());
+    assert_eq!(holds[0].holder, holder);
 
     rig.github.marketplace(SECOND, &[("rust", MOVED)]);
     rig.github.publish(

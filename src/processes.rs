@@ -54,6 +54,16 @@ impl sysinfo::Process {
     fn started_at(&self) -> Result<DateTime<Utc>, ProcessTableError> {
         StartTime(self.start_time()).time()
     }
+
+    /// Whether it is a TJ runtime, `tj --state <folder> runtime`, which every session of a state
+    /// folder shares: a client's `tj` command may have started it, but ending that session never
+    /// ends it. Its command line must have been read.
+    #[cfg(unix)]
+    fn is_runtime(&self) -> bool {
+        let arguments = self.cmd();
+        arguments.last().is_some_and(|last| last == "runtime")
+            && arguments.iter().any(|argument| argument == "--state")
+    }
 }
 
 /// The operating system's process table.

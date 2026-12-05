@@ -72,13 +72,13 @@ pub struct Child {
 impl Child {
     /// Start `command` in a group of its own, seated at `seat`. A `Terminal` child gets the
     /// terminal's foreground when TJ holds it, and gives it back with its settings as they were
-    /// when the child exits or is ended. On Linux the child gets `SIGTERM` when the thread that
+    /// when it is ended or dropped. On Linux the child gets `SIGTERM` when the thread that
     /// started it ends, so a session process starts its children from its main thread.
     pub fn start(command: Command, seat: Seat) -> Result<Self, StartError> {
         let program = std::path::PathBuf::from(command.get_program());
         #[cfg(unix)]
-        let foreground = match seat {
-            Seat::Terminal => Foreground::save().map_err(|source| StartError::Terminal {
+        let mut foreground = match seat {
+            Seat::Terminal => Foreground::open().map_err(|source| StartError::Terminal {
                 program: program.clone(),
                 source,
             })?,
@@ -116,6 +116,12 @@ impl Child {
             .and_then(|session| u32::try_from(session.as_raw()).ok());
         #[cfg(windows)]
         let session = None;
+        // TJ started in the background hands the terminal over once its shell gives it the
+        // foreground, as the child's first read stops it.
+        #[cfg(unix)]
+        let handed = foreground
+            .as_mut()
+            .map_or(Ok(()), |terminal| terminal.hand(leader));
         let child = Self {
             process,
             group: Group::new(leader, started_at, session),
@@ -123,12 +129,8 @@ impl Child {
             #[cfg(unix)]
             foreground,
         };
-        // TJ started in the background hands the terminal over once its shell gives it the
-        // foreground, as the child's first read stops it.
         #[cfg(unix)]
-        if let Some(terminal) = &child.foreground
-            && let Err(source) = terminal.hand(leader)
-        {
+        if let Err(source) = handed {
             // Dropping it kills it and takes the terminal back.
             drop(child);
             return Err(StartError::Terminal { program, source });
@@ -149,9 +151,10 @@ impl Child {
         Some((input, output))
     }
 
-    /// How it exited, once it has, taking the terminal back then. A child at the terminal that
-    /// stops, as on Ctrl+Z, gets it taken back while TJ's job stops too, for its shell to
-    /// continue, and handed back once TJ is continued in the foreground.
+    /// How it exited, once it has. A child at the terminal keeps it until it is ended, so keys
+    /// pressed meanwhile reach its group rather than TJ. One that stops, as on Ctrl+Z, gets the
+    /// terminal taken back while TJ's job stops too, for its shell to continue; whenever TJ's
+    /// group holds the foreground while the child runs, as after `fg`, the child gets it.
     pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
         self.poll(true)
     }
@@ -171,9 +174,6 @@ impl Child {
                 } else {
                     self.process.try_wait()?
                 };
-                if self.exited.is_some() {
-                    self.give_back();
-                }
             }
             #[cfg(windows)]
             {
@@ -185,10 +185,13 @@ impl Child {
     }
 
     /// How a child at the terminal exited, if it has. Unlike the standard library's wait, this
-    /// sees it stop, when `job_control` asks, and then stops TJ's process group as its shell's
-    /// job: the shell sees only that job, whose terminal TJ holds for the child. A stop signal is
-    /// discarded for a process group no shell watches, such as TJ's when a `tmux` pane runs it,
-    /// so TJ goes on at once there.
+    /// sees it stop, when `job_control` asks. Stopped for reading the terminal while TJ holds
+    /// it, the child gets it. Otherwise TJ takes the terminal back if the child holds it and
+    /// stops its own process group as its shell's job: the shell sees only that job. Once
+    /// continued, TJ hands the terminal over if its group holds it, as after `fg`, and otherwise
+    /// only continues the child, as after `bg`. A stop signal is discarded for a process group no
+    /// shell watches, such as TJ's when a `tmux` pane runs it, so TJ goes on at once there.
+    /// Failures here are left alone: a tab that closed meanwhile asks TJ to end.
     #[cfg(unix)]
     fn wait_at_terminal(&mut self, job_control: bool) -> io::Result<Option<ExitStatus>> {
         use std::os::unix::process::ExitStatusExt as _;
@@ -207,28 +210,35 @@ impl Child {
         if job_control {
             flags |= WaitPidFlag::WUNTRACED;
         }
-        match waitpid(id, Some(flags))? {
+        let status = waitpid(id, Some(flags))?;
+        let Some(terminal) = &mut self.foreground else {
+            return Ok(None);
+        };
+        match status {
             WaitStatus::Exited(_, code) => Ok(Some(ExitStatus::from_raw(code << 8))),
             WaitStatus::Signaled(_, signal, dumped) => Ok(Some(ExitStatus::from_raw(
                 signal as i32 | if dumped { 0x80 } else { 0 },
             ))),
+            WaitStatus::Stopped(_, Signal::SIGTTIN | Signal::SIGTTOU) if terminal.ours() => {
+                let _ = terminal.hand(leader);
+                Ok(None)
+            }
             WaitStatus::Stopped(..) => {
-                if let Some(terminal) = &self.foreground {
-                    let _ = terminal.take_back(leader);
-                    let _ = killpg(getpgrp(), Signal::SIGTSTP);
-                    // Continued: in the foreground the child gets the terminal back; in the
-                    // background, as after `bg`, it runs without it, and stops again if it reads
-                    // the terminal. A failure, as when the tab closed meanwhile, leaves the
-                    // request to end to act.
-                    if terminal.ours() {
-                        let _ = terminal.hand(leader);
-                    } else {
-                        let _ = killpg(id, Signal::SIGCONT);
-                    }
+                let _ = terminal.take_back(leader);
+                let _ = killpg(getpgrp(), Signal::SIGTSTP);
+                if terminal.ours() {
+                    let _ = terminal.hand(leader);
+                } else {
+                    let _ = killpg(id, Signal::SIGCONT);
                 }
                 Ok(None)
             }
-            _ => Ok(None),
+            _ => {
+                if job_control {
+                    let _ = terminal.hand(leader);
+                }
+                Ok(None)
+            }
         }
     }
 

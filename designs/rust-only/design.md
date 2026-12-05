@@ -315,7 +315,7 @@ Core step 8's "Standards discovery" case applies: the first request's instructio
 Each stage is a pull request into `rust-only`, except stage 10, which goes into `main`. It links its sub-issue of #330, which holds its acceptance cases, taken from [tests](#5-tests) and the core design, and the modules it owns. It updates the docs for what it ships, passes CI and a clean `tj review`, and is merged as a merge commit, so a revert is one commit. The lanes follow `agent:lanes` and `AGENTS.md`: every stage is L3, because each designs its own mechanism ([R15](#3-decisions)) in the critical core.
 
 The order guarantees:
-- **A stage starts only after every stage that builds what its cases run.** A stage that finds a missing dependency stops and says so, instead of building it.
+- **A stage starts once every stage that builds what its cases run is pushed with CI green, not merged.** It builds on that stage's open branch, bringing it up by merging, never rebasing, and merges into `rust-only` only after it, once it has merged in `rust-only` with that stage's final state and passed CI and `tj review` on that head. Stage 10 merges into `main` only after every other stage has merged into `rust-only`, and once it has merged in `rust-only`'s final head and passed CI and `tj review` on that head. A stage that finds a missing dependency stops and says so, instead of building it.
 - **Each stage leaves `rust-only` building, with CI green.**
 - **Each command's stage runs [tests](#5-tests) case 9 for it,** and the stage that removes a thing runs the case that checks it's gone.
 
@@ -446,6 +446,7 @@ Stage 10's pull request writes the exact steps for both.
 - 4 Dec 2026: Claude's conventions go through a file; a resumed Codex thread keeps its first conventions; `tj mcp` gets Codex's environment; the review reads the selection at the head and holds `loaded` rows; copies are kept apart per state folder; the update reads the target's toolchain; the store is `store.sqlite3`.
 - 4 Dec 2026: conventions go into the instructions; every setting follows the configuration convention (Tommy); folders follow the environment; launch commands pass the client's exit code through; installs that don't follow a branch aren't updated; stage 7 waits for handoff and notices.
 - 4 Dec 2026: a handoff stays on the sender's client; `tj item status` replaces `tj workflow status`; `tj review` reads the pinned revisions; in a folder Codex doesn't trust, TJ asks the trust question and trusts its own pinned plugins' hooks (Tommy); `revisions` and `copies` keep hashes; each review subject has its own procedure.
+- 5 Dec 2026: a stage starts once the stages it needs are pushed with CI green, building on their open branches, instead of waiting for them to merge (Tommy).
 
 </details>
 

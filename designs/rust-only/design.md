@@ -648,13 +648,14 @@ The steps, on Linux, which is your only install. Each needs the previous one to 
    ```
 
    Then merge the pull request as a merge commit.
+   Straight after it, merge [design-standards#25](https://github.com/tjentic/design-standards/pull/25) and [dev-standards#48](https://github.com/tjentic/dev-standards/pull/48), which move those repositories' `review-documents` into `[review]`. The Rust `tj review` refuses the old key there until they merge. No other repository's `.tjentic/` changes, and `require-item.yml` reads `items`, which keeps its place.
 5. Install the Rust `tj` from the merge commit CI built and tested: `./install.sh --commit <merge commit>`, from a clone at that commit. Then, in a fresh shell, check that `command -v tj` is Cargo's `bin` folder and that `tj --version` names the commit. The installer removes the uv-installed `tj` only after that check. Then run `./install.sh` once more, so `tj` follows `main`.
 6. Reopen one Claude session and one Codex session with `tj recover <id>`. Then check that each lists the selected plugins at their pins with `tj selection`.
 
 **The rollback:**
 
 1. Close every TJ tab, then stop the Rust runtime: `pkill -f 'tj runtime'`.
-2. Revert the switch's merge commit with a pull request, which the Rust `tj review` still reviews. If the Rust review is what broke, merge the revert yourself, as the gate's owner.
+2. Revert the switch's merge commit with a pull request, which the Rust `tj review` still reviews. Revert design-standards#25 and dev-standards#48 too, since the Python `tj` reads only `review-documents`. If the Rust review is what broke, merge the revert yourself, as the gate's owner.
 3. Put the old ruleset back, with the required checks it had before step 4.
 4. Reinstall the Python `tj` from the reverted `main`, the way it was installed before. Python's state in `~/.local/state/tjterm` was never touched, so it continues where it stopped.
 

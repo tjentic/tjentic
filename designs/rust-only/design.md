@@ -365,7 +365,7 @@ The order guarantees:
 | 2a | The native test harness and its CI jobs, under `main`'s native check names | 1 | 3 |
 | 2b | Step 2g, process groups and the terminal, and the runtime's inherited environment and Windows handles | 1, 2a, [#306](https://github.com/tjentic/tjentic/issues/306) | 3 |
 | 3 | Command module and resolver ([one entry](#21-one-entry-who-is-calling), [one port](#22-one-port-two-clients)), and [what goes](#210-what-goes) | 1, #38 | 4 |
-| 4 | [Plugins at their pins](#24-plugins-at-their-pins), starting with the R4 spike | 1 | 5 |
+| 4 | [Plugins at their pins](#24-plugins-at-their-pins), starting with the R4 spike. Built in [#397](https://github.com/tjentic/tjentic/pull/397). | 1 | 5 |
 | 5a | `tj claude`, its conventions, `tj watch` and the monitor plugin | 2a, 2b, 3, 4, 5c, 8 | 4 |
 | 5b | `tj codex`, starting with [#97](https://github.com/tjentic/tjentic/issues/97)'s audit of the Python Codex launcher, then question 4's spike | 2a, 2b, 3, 4, 5c, 8 | 5 |
 | 5c | `tj mcp` | 1, 3 | 2 |

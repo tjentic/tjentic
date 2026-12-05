@@ -340,6 +340,11 @@ impl Finding {
         self.tracked
     }
 
+    /// The earlier finding it names as the same problem, if any.
+    pub(crate) fn reopens(&self) -> Option<FindingId> {
+        self.reopens
+    }
+
     /// This finding, in `scope`, and exposing a secret, credential or private file when
     /// `exposes`.
     #[must_use]
@@ -1177,9 +1182,10 @@ impl fmt::Display for Report<'_> {
                 let record = round.record();
                 let blocking = record.blockers().count();
                 if record.handover() {
+                    let wait = if blocking == 1 { "waits" } else { "wait" };
                     return write!(
                         f,
-                        "Handed over after round {}: {} in {range} wait for a decision",
+                        "Handed over after round {}: {} in {range} {wait} for a decision",
                         record.round(),
                         Counted(blocking, "blocking finding")
                     );

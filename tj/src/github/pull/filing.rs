@@ -28,7 +28,7 @@ use crate::domain::{
         service::{self, CreateError, Outcome, Source},
     },
     review::{
-        Candidate, Filed, Finding, Location,
+        Candidate, Filed, Finding,
         ports::{Backlog, FileError},
         record::{Comment, Tracked},
     },
@@ -206,12 +206,6 @@ impl<'a, R: Requests> Filing<'a, R> {
     /// request with the same subject, so a later review finds the item and files no other.
     fn marker(&self, finding: &Finding) -> String {
         let (_, rule) = finding.subject();
-        self.marker_at(finding.location(), rule)
-    }
-
-    /// The word for findings at `location` breaking `rule`, or none: a finding's own and one
-    /// the record tracks outside the change make one item for one file and rule.
-    fn marker_at(&self, location: &Location, rule: &str) -> String {
         // A reviewer may name the file by its path in the checkout, which differs each review,
         // or spell it as the brief shows it, so the key takes its path in the repository.
         let checkout: Vec<String> = self
@@ -224,7 +218,10 @@ impl<'a, R: Requests> Filing<'a, R> {
             .chain([CHECKOUT.to_owned()])
             .collect();
         // A path outside the checkout keeps no local folder either.
-        let file = self.pull.hidden.apply(location.relative(&checkout).file());
+        let file = self
+            .pull
+            .hidden
+            .apply(finding.location().relative(&checkout).file());
         // The pull request as `owner/repo#N`: no reader sees the key. Items filed before the
         // rule became the convention's full name have other keys, so a later review files
         // those again.
@@ -504,12 +501,13 @@ impl<R: Requests> Filing<'_, R> {
         filed
     }
 
-    /// The word TJ writes into the item for `tracked`: the pull request and the finding's ID,
-    /// whichever comment it was ticked in, so a rerun after a failure, or a tick on a newer
-    /// comment, links the item instead of filing another.
-    fn ticked_marker(&self, tracked: &Tracked) -> String {
+    /// The word TJ writes into the item for `tracked`: the pull request, `origin`, the comment
+    /// that holds its record's first round, and the finding's ID, whichever comment it was
+    /// ticked in, so a rerun after a failure, or a tick on a newer comment, links the item
+    /// instead of filing another, and IDs that restart after a lost record never match it.
+    fn ticked_marker(&self, tracked: &Tracked, origin: u64) -> String {
         let subject = format!(
-            "{}#{}\n{}",
+            "{}#{}\n{origin}\n{}",
             self.pull.repository(),
             self.pull.reference().number(),
             tracked.id(),
@@ -618,14 +616,14 @@ impl<R: Requests> Backlog for Filing<'_, R> {
         self.requests.is_some() && matches!(&*self.target.borrow(), Target::Tracker(_))
     }
 
-    fn follow_up(&self, tracked: &Tracked, comment: &Comment) -> Result<Filed, FileError> {
-        // Outside the change, it joins the item for its file and rule, as when first filed.
-        let wording = tracked.wording();
-        let marker = if tracked.effect().in_change() {
-            self.ticked_marker(tracked)
-        } else {
-            self.marker_at(wording.location(), wording.convention().unwrap_or_default())
-        };
+    fn follow_up(
+        &self,
+        tracked: &Tracked,
+        comment: &Comment,
+        origin: u64,
+    ) -> Result<Filed, FileError> {
+        // Its own item, which describes it, wherever it is.
+        let marker = self.ticked_marker(tracked, origin);
         self.filed(&marker, |earlier| {
             self.ticked_draft(tracked, comment, &marker, earlier)
         })
@@ -929,15 +927,49 @@ mod tests {
         let older = Comment::new(1, "https://github.com/o/r/pull/7#issuecomment-1".to_owned());
         let newer = Comment::new(2, "https://github.com/o/r/pull/7#issuecomment-2".to_owned());
 
-        let first = filing.follow_up(&tracked, &older).unwrap();
-        let second = filing.follow_up(&tracked, &newer).unwrap();
+        let first = filing.follow_up(&tracked, &older, 1).unwrap();
+        let second = filing.follow_up(&tracked, &newer, 1).unwrap();
 
         assert_eq!(created.borrow().len(), 1);
         assert_eq!(first.place(), second.place());
     }
 
     #[test]
-    fn a_tracked_finding_outside_the_change_joins_the_item_for_its_file_and_rule() {
+    fn an_id_restarted_after_a_lost_record_never_links_the_older_records_item() {
+        let pull = pull("https://github.com/o/r/pull/7");
+        let state = tempfile::tempdir().unwrap();
+        let created = Rc::new(RefCell::new(Vec::new()));
+        let filing = pull.filing(
+            Target::Tracker(Box::new(Recording::new(&created))),
+            Some(Store::open(state.path()).unwrap()),
+            state.path().join("review.lock"),
+            Utc::now,
+            Arc::new(AtomicBool::new(false)),
+        );
+        let tracked = Tracked::restore(
+            FindingId::parse("R1-1").unwrap(),
+            Wording::new(
+                Location::new("a.rs".to_owned(), Some(1)).unwrap(),
+                "HIGH · defect".to_owned(),
+                "Wrong.".to_owned(),
+                "It breaks.".to_owned(),
+            )
+            .unwrap(),
+            Effect::new(true, false, true),
+            Standing::Open,
+            None,
+        );
+        let comment = Comment::new(9, "https://github.com/o/r/pull/7#issuecomment-9".to_owned());
+
+        let lost = filing.follow_up(&tracked, &comment, 1).unwrap();
+        let restarted = filing.follow_up(&tracked, &comment, 9).unwrap();
+
+        assert_eq!(created.borrow().len(), 2);
+        assert_ne!(lost.place(), restarted.place());
+    }
+
+    #[test]
+    fn a_finding_ticked_outside_the_change_gets_its_own_item_not_its_file_and_rule_s() {
         let pull = pull("https://github.com/o/r/pull/7");
         let state = tempfile::tempdir().unwrap();
         let created = Rc::new(RefCell::new(Vec::new()));
@@ -976,10 +1008,11 @@ mod tests {
         );
         let comment = Comment::new(1, "https://github.com/o/r/pull/7#issuecomment-1".to_owned());
 
-        let joined = filing.follow_up(&tracked, &comment).unwrap();
+        let own = filing.follow_up(&tracked, &comment, 1).unwrap();
 
-        assert_eq!(created.borrow().len(), 1);
-        assert_eq!(joined.place(), first.place());
+        assert_eq!(created.borrow().len(), 2);
+        assert_ne!(own.place(), first.place());
+        assert!(created.borrow()[1].contains("Older."));
     }
 
     #[test]

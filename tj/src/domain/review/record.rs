@@ -773,6 +773,8 @@ pub struct Saved {
     pub base: String,
     /// Its merge base with the base branch.
     pub merge_base: Oid,
+    /// The ID of the comment that holds this record's first round, once read.
+    pub origin: Option<u64>,
     /// The reviews that ended with a blocking finding open.
     pub failing: u32,
     /// The failing reviews before a handover, before any other round was allowed.
@@ -796,6 +798,7 @@ pub struct Record {
     head: Oid,
     base: String,
     merge_base: Oid,
+    origin: Option<u64>,
     failing: u32,
     cap: Cap,
     limit: u32,
@@ -812,6 +815,7 @@ impl Record {
             head: candidate.head().clone(),
             base: candidate.base().to_owned(),
             merge_base: candidate.merge_base().clone(),
+            origin: None,
             failing: 0,
             cap,
             limit: cap.get(),
@@ -862,6 +866,7 @@ impl Record {
             head: saved.head,
             base: saved.base,
             merge_base: saved.merge_base,
+            origin: saved.origin,
             failing: saved.failing,
             cap: saved.cap,
             limit: saved.limit,
@@ -873,6 +878,12 @@ impl Record {
     /// The pull request's number.
     pub fn pull(&self) -> NonZeroU32 {
         self.pull
+    }
+
+    /// The ID of the comment that holds this record's first round, once read: what makes its
+    /// finding IDs unique, as they restart when a record is lost.
+    pub fn origin(&self) -> Option<u64> {
+        self.origin
     }
 
     /// The reviews that finished.
@@ -1086,28 +1097,22 @@ impl Record {
         let mut raised_blocking = false;
         for finding in &mut findings.kept {
             // A finding that names one already open, such as one reopened by an earlier finding
-            // of this answer, is tracked as its own, so neither is lost.
-            let mut named_open = false;
+            // of this answer, or one settled by a decision, which stays as the maintainer left
+            // it, is tracked as its own with its own effect, so neither is lost.
+            let mut named_unfixed = false;
             if let Some(named) = finding.reopens
                 && let Some(tracked) = self.tracked.iter_mut().find(|tracked| tracked.id == named)
             {
-                match tracked.standing {
-                    Standing::Fixed { .. } => {
-                        tracked
-                            .reopen(finding, checkout)
-                            .map_err(RoundError::Transition)?;
-                        finding.tracked = Some(named);
-                        continue;
-                    }
-                    // Settled by a decision: it stays as the maintainer left it.
-                    Standing::Waived { .. } | Standing::Filed { .. } => {
-                        finding.tracked = Some(named);
-                        continue;
-                    }
-                    Standing::Open => named_open = true,
+                if matches!(tracked.standing, Standing::Fixed { .. }) {
+                    tracked
+                        .reopen(finding, checkout)
+                        .map_err(RoundError::Transition)?;
+                    finding.tracked = Some(named);
+                    continue;
                 }
+                named_unfixed = true;
             }
-            let counts = named_open
+            let counts = named_unfixed
                 || finding.blocks()
                 || (finding.in_change()
                     && pushed.is_none_or(|hunks| hunks.covers(finding.location(), checkout)));
@@ -1216,7 +1221,9 @@ pub struct Posted {
 
 impl Posted {
     /// `record`, at the end of `comment`, whose boxes say `decisions`.
-    pub fn new(record: Record, decisions: Decisions, comment: Comment) -> Self {
+    pub fn new(mut record: Record, decisions: Decisions, comment: Comment) -> Self {
+        // The first record read from a comment starts its chain there.
+        record.origin.get_or_insert(comment.id());
         Self {
             record,
             decisions,
@@ -1289,12 +1296,13 @@ pub struct Ledger {
 }
 
 impl Ledger {
-    /// A first review's `record`, which no comment holds yet.
-    pub fn first(record: Record) -> Self {
+    /// A first review's `record`, which no comment holds yet, after `skipped` records that
+    /// couldn't be read.
+    pub fn first(record: Record, skipped: usize) -> Self {
         Self {
             record,
             read: None,
-            skipped: 0,
+            skipped,
             ticked: Decisions::default(),
             decided: Decided::default(),
         }
@@ -1315,7 +1323,7 @@ impl Ledger {
     /// finding ticked to file with `follow_up`.
     pub(crate) fn decided(
         posted: Posted,
-        follow_up: impl FnMut(&Tracked, &Comment) -> Result<Filed, FileError>,
+        follow_up: impl FnMut(&Tracked, &Comment, u64) -> Result<Filed, FileError>,
     ) -> Self {
         let Posted {
             mut record,
@@ -1324,7 +1332,8 @@ impl Ledger {
             skipped,
         } = posted;
         let mut follow_up = follow_up;
-        let decided = record.apply(&decisions, |tracked| follow_up(tracked, &comment));
+        let origin = record.origin.unwrap_or(comment.id());
+        let decided = record.apply(&decisions, |tracked| follow_up(tracked, &comment, origin));
         Self {
             record,
             read: Some(comment),
@@ -1348,7 +1357,7 @@ impl Ledger {
     pub(crate) fn tick_late(
         &mut self,
         newest: &Posted,
-        mut follow_up: impl FnMut(&Tracked, &Comment) -> Result<Filed, FileError>,
+        mut follow_up: impl FnMut(&Tracked, &Comment, u64) -> Result<Filed, FileError>,
     ) {
         if self
             .read
@@ -1362,9 +1371,10 @@ impl Ledger {
             return;
         }
         let comment = newest.comment();
+        let origin = self.record.origin.unwrap_or(comment.id());
         let decided = self
             .record
-            .apply(&late, |tracked| follow_up(tracked, comment));
+            .apply(&late, |tracked| follow_up(tracked, comment, origin));
         self.decided.add(decided);
         self.ticked = newest.decisions().clone();
     }
@@ -1386,6 +1396,11 @@ impl Ledger {
     /// How many newer records couldn't be read.
     pub(crate) fn skipped(&self) -> usize {
         self.skipped
+    }
+
+    /// Whether this is a first review, with no record read.
+    pub(crate) fn is_first(&self) -> bool {
+        self.read.is_none()
     }
 
     pub(crate) fn decisions_applied(&self) -> &Decided {
@@ -1739,7 +1754,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fixed_finding_reopens_under_its_id_and_a_waived_one_stays_waived() {
+    fn a_fixed_finding_reopens_under_its_id_and_a_blocker_naming_a_settled_one_still_blocks() {
         let mut record = record();
         merge(
             &mut record,
@@ -1766,15 +1781,22 @@ mod tests {
         merge(&mut record, 'b', vec![high("a.rs", 1)], &[]).unwrap();
         merge(&mut record, 'c', vec![high("b.rs", 1)], &[("R1-1", false)]).unwrap();
         record.apply(
-            &Decisions::new(false, vec![id("R1-1"), id("R2-1")], Vec::new()),
-            |_| unreachable!("nothing is followed up"),
+            &Decisions::new(false, vec![id("R1-1")], vec![id("R2-1")]),
+            |_| Ok(Filed::new("#1".to_owned(), None)),
         );
         let mut back = high("a.rs", 1);
         back.reopens = Some(id("R1-1"));
-        let (_, findings) = merge(&mut record, 'd', vec![back], &[]).unwrap();
+        let mut again = high("b.rs", 1);
+        again.reopens = Some(id("R2-1"));
+        let (_, findings) = merge(&mut record, 'd', vec![back, again], &[]).unwrap();
         assert_eq!(standing(&record, "R1-1"), Standing::Waived { round: 2 });
-        assert_eq!(findings.kept[0].tracked, Some(id("R1-1")));
-        assert_eq!(record.status(), Status::Success);
+        assert!(matches!(
+            record.find(id("R2-1")).unwrap().standing,
+            Standing::Filed { .. }
+        ));
+        assert_eq!(findings.kept[0].tracked, Some(id("R3-1")));
+        assert_eq!(findings.kept[1].tracked, Some(id("R3-2")));
+        assert_eq!(record.status(), Status::Failure);
     }
 
     #[test]
@@ -2208,6 +2230,7 @@ mod tests {
             head: oid('b'),
             base: "main".to_owned(),
             merge_base: oid('a'),
+            origin: Some(1),
             failing,
             cap: Cap::default(),
             limit: 3,
@@ -2276,7 +2299,7 @@ mod tests {
     fn a_settlement_waits_while_handed_over_and_otherwise_follows_the_findings() {
         let comment = Comment::new(1, "https://github.com/o/r/pull/7#issuecomment-1".to_owned());
         let posted = |decisions| Posted::new(handed_over(), decisions, comment.clone());
-        let waiting = Ledger::decided(posted(Decisions::default()), |_, _| {
+        let waiting = Ledger::decided(posted(Decisions::default()), |_, _, _| {
             unreachable!("nothing is followed up")
         });
         let (pushed, same) = (oid('e'), oid('d'));
@@ -2289,7 +2312,7 @@ mod tests {
         );
         let waived = Ledger::decided(
             posted(Decisions::new(false, vec![id("R3-1")], Vec::new())),
-            |_, _| unreachable!("nothing is followed up"),
+            |_, _, _| unreachable!("nothing is followed up"),
         );
         let recount = Settlement::new(Settled::Recount, &waived, &same, true);
         assert_eq!(recount.status(), Status::Success);

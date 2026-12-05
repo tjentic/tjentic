@@ -25,7 +25,6 @@ use tj_listener::{
         lane::Lane,
         review::{
             Procedure, Skill, Standards, Status,
-            ports::Forge,
             record::{Cap, Ledger, Next, Record, Settled},
             service::{self, Concluded, Ports, ReviewError},
         },
@@ -109,8 +108,8 @@ impl Review {
         // One review of a pull request at a time on this machine, from reading its record to
         // posting the next.
         let _turn = turn(state, &pull, &interrupted)?;
-        let posted = pull
-            .record()
+        let (posted, skipped) = pull
+            .newest()
             .context("cannot read the review record on the pull request")?;
         let scratch = Scratch::make(&interrupted)?;
         let home = std::env::home_dir();
@@ -156,7 +155,10 @@ impl Review {
         // The boxes ticked come first, whether or not anything new was pushed.
         let mut ledger = match posted {
             Some(posted) => service::decide(&backlog, posted),
-            None => Ledger::first(Record::new(pull.number(), Cap::default(), &candidate)),
+            None => Ledger::first(
+                Record::new(pull.number(), Cap::default(), &candidate),
+                skipped,
+            ),
         };
         // A fetch first even with nothing ticked: "nothing new" needs the merge base too.
         let settled = match ledger.next(&candidate) {
@@ -167,7 +169,7 @@ impl Review {
         };
         if let Some(settled) = settled {
             let concluded = if settled == Settled::Recount {
-                service::conclude(&pull, &backlog, settled, &ledger, candidate.head())
+                service::conclude(&pull, &backlog, settled, &mut ledger, candidate.head())
             } else {
                 service::restate(&pull, settled, &ledger, candidate.head())
             };
@@ -187,7 +189,7 @@ impl Review {
                         &pull,
                         &backlog,
                         Settled::Carry,
-                        &ledger,
+                        &mut ledger,
                         candidate.head(),
                     );
                     return Ok(report(concluded, Some(&backlog), &pull, candidate.head()));

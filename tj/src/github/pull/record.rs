@@ -38,7 +38,7 @@ const VERSION: u32 = 1;
 const ANOTHER_ROUND: &str = "Allow another round";
 
 /// Text TJ didn't write, as a comment holding a record shows it.
-#[ext(MarkerExt)]
+#[ext(StrExt)]
 pub(super) impl str {
     /// The text with every marker of TJ's blocks respelled, so none opens or closes one.
     fn respell(&self) -> String {
@@ -192,6 +192,7 @@ struct Kept {
     head: String,
     base: String,
     merge_base: String,
+    origin: Option<u64>,
     failing: u32,
     cap: u32,
     limit: u32,
@@ -265,6 +266,7 @@ impl Kept {
             head: record.head().as_str().to_owned(),
             base: record.base().to_owned(),
             merge_base: record.merge_base().as_str().to_owned(),
+            origin: record.origin(),
             failing: record.failing(),
             cap: record.cap().get(),
             limit: record.limit(),
@@ -379,6 +381,7 @@ impl TryFrom<Kept> for Record {
             head: oid(&kept.head)?,
             base: kept.base,
             merge_base: oid(&kept.merge_base)?,
+            origin: kept.origin,
             failing: kept.failing,
             cap: Cap::new(kept.cap).map_err(Unreadable::Cap)?,
             limit: kept.limit,

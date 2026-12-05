@@ -4,7 +4,7 @@ use thiserror::Error;
 
 use super::{
     CUT, Hidden, StrExt as _,
-    record::{self, MarkerExt as _},
+    record::{self, StrExt as _},
 };
 use crate::domain::review::{
     Counted, Filed, Finding, Findings, Outcome, Report, Round,
@@ -178,17 +178,6 @@ impl<'a> Comment<'a> {
                 return row;
             };
             // TJ's own text, so a filed item's address may link.
-            let settled = finding
-                .tracked()
-                .and_then(|id| self.0.round()?.record().find(id))
-                .filter(|tracked| !tracked.is_open());
-            if let Some(tracked) = settled {
-                return format!(
-                    "{row} the same as {}, which is {}, so it doesn't block |",
-                    tracked.id(),
-                    tracked.standing()
-                );
-            }
             match finding.filed() {
                 Some(filed) => format!("{row} outside this change, filed as {} |", filed.place()),
                 None if finding.in_change() && tracks && finding.tracked().is_none() => {
@@ -197,19 +186,26 @@ impl<'a> Comment<'a> {
                 None if finding.in_change() => format!("{row} fix in this PR |"),
                 None => {
                     let why = cell(all.not_filed_because().unwrap_or("TJ didn't reach it"));
-                    match finding.tracked() {
-                        Some(id) => {
-                            let tick = if self.0.round().is_some_and(|round| round.follows_up()) {
-                                format!(", until File {id} is ticked")
-                            } else {
-                                String::new()
-                            };
-                            format!(
-                                "{row} outside this change, not filed, so tracked as \
-                                 {id}{tick}: {why} |"
-                            )
-                        }
-                        None => format!("{row} outside this change, not filed: {why} |"),
+                    let Some(id) = finding.tracked() else {
+                        return format!("{row} outside this change, not filed: {why} |");
+                    };
+                    let tick = if self.0.round().is_some_and(|round| round.follows_up()) {
+                        format!(", until File {id} is ticked")
+                    } else {
+                        String::new()
+                    };
+                    // One the record tracks as an earlier finding names it was never filed.
+                    let named = finding
+                        .reopens()
+                        .and_then(|earlier| self.0.round()?.record().find(earlier))
+                        .is_some();
+                    if named {
+                        format!("{row} outside this change, tracked as {id}{tick} |")
+                    } else {
+                        format!(
+                            "{row} outside this change, not filed, so tracked as {id}{tick}: \
+                             {why} |"
+                        )
                     }
                 }
             }
@@ -435,7 +431,7 @@ impl<'a> Comment<'a> {
         let shown = Shown(round.ledger(), self.1);
         let record = round.record();
         let mut lines = shown.standing();
-        if round.progress().stalled() {
+        if record.handover() && round.progress().stalled() {
             lines.extend([
                 "This round fixed none of the blocking findings it started with, and found a \
                  new one, so TJ hands over early."
@@ -533,7 +529,13 @@ impl Shown<'_> {
                 Counted(record.blockers().count(), "blocking finding")
             ));
         }
-        if self.0.skipped() > 0 {
+        if self.0.skipped() > 0 && self.0.is_first() {
+            lines.push(format!(
+                "TJ skipped {} it couldn't read, and none before them could be read, so the \
+                 review restarted at round 1.",
+                Counted(self.0.skipped(), "review record")
+            ));
+        } else if self.0.skipped() > 0 {
             lines.push(format!(
                 "TJ skipped {} it couldn't read, and used the one before.",
                 Counted(self.0.skipped(), "newer review record")

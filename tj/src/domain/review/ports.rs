@@ -148,8 +148,14 @@ pub trait Backlog {
 
     /// File `tracked` as its own item, or link the one filed for it already: one the
     /// maintainer ticked to file in `comment`, or one outside the change that TJ couldn't file
-    /// before.
-    fn follow_up(&self, tracked: &Tracked, comment: &Comment) -> Result<Filed, FileError>;
+    /// before. `origin`, the comment holding its record's first round, tells its ID apart
+    /// from the same ID in a record that was lost.
+    fn follow_up(
+        &self,
+        tracked: &Tracked,
+        comment: &Comment,
+        origin: u64,
+    ) -> Result<Filed, FileError>;
 }
 
 /// The two passes of one client.

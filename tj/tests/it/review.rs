@@ -2806,20 +2806,19 @@ fn the_comment_lists_the_records_blockers_and_never_a_settled_one() {
     assert!(second.contains("**1 blocking finding.**"), "{second}");
     assert!(!second.contains("No blocking findings"), "{second}");
 
-    // The reviewer reports a waived finding again: it doesn't block.
+    // The reviewer reports a waived finding again: R1-1 stays waived, and the new finding
+    // blocks under its own ID.
     forge.tick("Waive R1-1");
     forge.publish(&[("feature.py", "y = 3\n")]);
     let again = DEFECT.replace(r#""reopens":null"#, r#""reopens":"R1-1""#);
     forge.verdicts(&[], &[&again]);
     let output = forge.review(&[]);
 
-    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
     let third = forge.comments().last().unwrap().clone();
-    assert!(third.contains("**No blocking findings.**"), "{third}");
-    assert!(
-        third.contains("the same as R1-1, which is waived, so it doesn't block"),
-        "{third}"
-    );
+    assert!(third.contains("**1 blocking finding.**"), "{third}");
+    assert!(third.contains("| R3-1 |"), "{third}");
+    assert!(third.contains("waived R1-1"), "{third}");
 }
 
 #[test]

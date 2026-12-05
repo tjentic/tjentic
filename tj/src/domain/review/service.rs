@@ -67,8 +67,8 @@ pub struct Ports<'a, F, P, C, B> {
 /// Apply the decisions ticked in `posted`'s comment to its record, filing each finding ticked
 /// to follow up in `backlog`.
 pub fn decide(backlog: &impl Backlog, posted: Posted) -> Ledger {
-    Ledger::decided(posted, |tracked, comment| {
-        backlog.follow_up(tracked, comment)
+    Ledger::decided(posted, |tracked, comment, origin| {
+        backlog.follow_up(tracked, comment, origin)
     })
 }
 
@@ -125,8 +125,8 @@ pub fn review<F: Forge, P: Passes, C: Checkout, B: Backlog>(
             return yielded(forge, newest.clone(), candidate.head());
         }
         if matches!(&passed, Ok((_, _, Some(_)))) {
-            ledger.tick_late(newest, |tracked, comment| {
-                backlog.follow_up(tracked, comment)
+            ledger.tick_late(newest, |tracked, comment, origin| {
+                backlog.follow_up(tracked, comment, origin)
             });
         }
     }
@@ -180,17 +180,21 @@ pub fn restate(
 
 /// Report a run at `head` that reviewed nothing but changed `ledger`'s record: decisions
 /// applied, or the record carried to a head whose author changed nothing. It posts a comment
-/// with the record, unless another review posted a newer one first.
+/// with the record, unless another review posted a newer one first, after applying any box
+/// ticked since the record was read.
 pub fn conclude(
     forge: &impl Forge,
     backlog: &impl Backlog,
     settled: Settled,
-    ledger: &Ledger,
+    ledger: &mut Ledger,
     head: &Oid,
 ) -> Result<Concluded, ReviewError> {
     match forge.record() {
         Ok(Some(newest)) if ledger.is_behind(&newest) => return yielded(forge, newest, head),
-        Ok(_) => {}
+        Ok(Some(newest)) => ledger.tick_late(&newest, |tracked, comment, origin| {
+            backlog.follow_up(tracked, comment, origin)
+        }),
+        Ok(None) => {}
         Err(source) => {
             let _ = forge.abandon(head, &source.to_string());
             return Err(ReviewError::Finish {
@@ -482,7 +486,7 @@ mod tests {
             true
         }
 
-        fn follow_up(&self, tracked: &Tracked, _: &Comment) -> Result<Filed, FileError> {
+        fn follow_up(&self, tracked: &Tracked, _: &Comment, _: u64) -> Result<Filed, FileError> {
             let mut filed = self.filed.borrow_mut();
             filed.push(tracked.id().to_string());
             Ok(Filed::new(format!("#{}", filed.len()), None))
@@ -528,7 +532,13 @@ mod tests {
     ) -> Result<Concluded, ReviewError> {
         let candidate = Candidate::new("main".to_owned(), oid('a'), oid('b'));
         let record = Record::new(NonZeroU32::new(7).unwrap(), Cap::default(), &candidate);
-        reviewed_on(backlog, forge, passes, changed_after, Ledger::first(record))
+        reviewed_on(
+            backlog,
+            forge,
+            passes,
+            changed_after,
+            Ledger::first(record, 0),
+        )
     }
 
     fn reviewed_on(
@@ -584,6 +594,23 @@ mod tests {
 
         assert_eq!(concluded.status, Status::Success, "{}", concluded.verdict);
         assert_eq!(*forge.calls.borrow(), ["pending", "success"]);
+    }
+
+    #[test]
+    fn a_box_ticked_before_a_recount_posts_is_applied_too() {
+        let backlog = Numbered::default();
+        let mut ledger = decide(&backlog, posted(Decisions::default()));
+        let waive = FindingId::parse("R1-1").unwrap();
+        let forge = Recorded {
+            newest: Some(posted(Decisions::new(false, vec![waive], Vec::new()))),
+            ..Recorded::default()
+        };
+
+        let concluded =
+            conclude(&forge, &backlog, Settled::Recount, &mut ledger, &oid('b')).unwrap();
+
+        assert_eq!(concluded.status, Status::Success, "{}", concluded.verdict);
+        assert!(!ledger.record().find(waive).unwrap().is_open());
     }
 
     #[test]
@@ -846,14 +873,15 @@ mod tests {
             ),
             earlier.comment().clone(),
         );
-        let ledger = decide(&backlog, ticked);
+        let mut ledger = decide(&backlog, ticked);
         assert_eq!(
             ledger.next(&Candidate::new("main".to_owned(), oid('a'), oid('c'))),
             Next::Recount
         );
         assert_eq!(*backlog.filed.borrow(), ["R2-1"]);
         let forge = Recorded::default();
-        let concluded = conclude(&forge, &backlog, Settled::Recount, &ledger, &oid('c')).unwrap();
+        let concluded =
+            conclude(&forge, &backlog, Settled::Recount, &mut ledger, &oid('c')).unwrap();
         assert_eq!(concluded.status, Status::Success);
         assert_eq!(*forge.calls.borrow(), ["posted success"]);
     }

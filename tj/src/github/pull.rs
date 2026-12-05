@@ -432,8 +432,9 @@ impl Pull {
     }
 
     /// The newest record from someone with write access, after any newer ones that couldn't be
-    /// read, which are skipped. A record in a later version than this `tj` reads is refused.
-    fn newest(&self) -> Result<Option<Posted>, ForgeError> {
+    /// read, which are skipped, and how many were skipped when none could be read. A record in
+    /// a later version than this `tj` reads is refused.
+    pub fn newest(&self) -> Result<(Option<Posted>, usize), ForgeError> {
         let reading =
             |source: RequestError| ForgeError::new("read the review record", source.into());
         let mut known = HashMap::new();
@@ -455,8 +456,9 @@ impl Pull {
             match found {
                 Ok((record, decisions)) => {
                     let comment = kept::Comment::new(listed.id, listed.html_url);
-                    return Ok(Some(
-                        Posted::new(record, decisions, comment).after_skipping(skipped),
+                    return Ok((
+                        Some(Posted::new(record, decisions, comment).after_skipping(skipped)),
+                        0,
                     ));
                 }
                 Err(error @ record::Unreadable::Newer(_)) => {
@@ -465,7 +467,7 @@ impl Pull {
                 Err(_) => skipped += 1,
             }
         }
-        Ok(None)
+        Ok((None, skipped))
     }
 }
 
@@ -532,7 +534,7 @@ impl Forge for Pull {
     }
 
     fn record(&self) -> Result<Option<Posted>, ForgeError> {
-        self.newest()
+        self.newest().map(|(posted, _)| posted)
     }
 
     fn settle(&self, settlement: &Settlement<'_>) -> Result<String, ForgeError> {

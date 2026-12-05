@@ -5,7 +5,7 @@
 #
 #   ./install.sh                     follow main, so tj updates itself
 #   ./install.sh --branch NAME       follow another branch
-#   ./install.sh --commit COMMIT     pin one commit, which tj never updates
+#   ./install.sh --commit COMMIT     pin one commit, all 40 digits, which tj never updates
 #   ./install.sh --path FOLDER       build a checkout as it is, which tj never updates
 #   ./install.sh --repository URL    install from another clone of the repository
 set -eu
@@ -31,6 +31,12 @@ while [ $# -gt 0 ]; do
     esac
 done
 [ -n "${HOME:-}" ] || fail "HOME isn't set"
+# Git fetches a commit only by its full ID.
+case $commit in
+    '') ;;
+    *[!0-9a-f]*) fail "--commit needs the full 40-digit commit; git rev-parse prints it from a short one in a clone" ;;
+    *) [ ${#commit} -eq 40 ] || fail "--commit needs the full 40-digit commit; git rev-parse prints it from a short one in a clone" ;;
+esac
 command -v git >/dev/null || fail "git isn't on PATH"
 
 # The build and the C compiler's temporary files stay out of a small /tmp, under TJ's cache
@@ -95,8 +101,8 @@ elif [ -n "$commit" ]; then
 else
     set -- --git "$repository" --branch "$branch"
 fi
-# shellcheck disable=SC2086 # an empty toolchain is no argument
 # The build reads its commit from Git; this makes Cargo read it again in a shared target folder.
+# shellcheck disable=SC2086 # an empty toolchain is no argument
 TJ_EXPECTED_COMMIT=$expected cargo $toolchain install --locked --force "$@" tj
 
 root=${CARGO_INSTALL_ROOT:-$CARGO_HOME}
@@ -115,9 +121,14 @@ case :$shell_path: in
     *)
         shell_path=$bin:$shell_path
         line="export PATH=\"$bin:\$PATH\""
-        for profile in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.zshenv"; do
+        # As rustup does: ~/.profile, the bash files that exist, since a login bash with
+        # ~/.bash_profile skips ~/.profile, and zsh's ~/.zshenv wherever zsh is installed, since
+        # zsh never reads ~/.profile.
+        zshenv=${ZDOTDIR:-$HOME}/.zshenv
+        for profile in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$zshenv"; do
             case $profile in
-                */.profile) ;;
+                "$HOME/.profile") ;;
+                "$zshenv") [ -f "$profile" ] || command -v zsh >/dev/null || continue ;;
                 *) [ -f "$profile" ] || continue ;;
             esac
             grep -qxF "$line" "$profile" 2>/dev/null || printf '\n# Added by tjentic install.sh\n%s\n' "$line" >>"$profile"

@@ -11,7 +11,7 @@ Install Git and the native CLI you intend to use (`claude` or `codex`). On Windo
 .\install.ps1           # Windows
 ```
 
-It builds `tj` from `main` with Cargo, using the toolchain `main` pins through rustup, or any Cargo at or above the crate's `rust-version`, and installs rustup's minimal profile when there is neither. The build uses `--locked`, so it gets the dependencies CI tested, and keeps its files under TJ's cache folder (`$XDG_CACHE_HOME/tjentic/build`, normally `~/.cache/tjentic/build`, or `%LOCALAPPDATA%\tjentic\cache\build` on Windows) rather than a small `/tmp`. It puts Cargo's `bin` folder on `PATH` for new shells, removes a Python `tj` that uv installed once the new one runs, and checks that `tj --version` names the commit it built. `--branch NAME` follows another branch, `--commit COMMIT` pins one commit, `--path FOLDER` builds a checkout as it is, and `--repository URL` installs from another clone; `.\install.ps1` takes `-Branch`, `-Commit`, `-Path` and `-Repository`.
+It builds `tj` from `main` with Cargo, using the toolchain `main` pins through rustup, or any Cargo at or above the crate's `rust-version`, and installs rustup's minimal profile when there is neither. The build uses `--locked`, so it gets the dependencies CI tested, and keeps its files under TJ's cache folder (`$XDG_CACHE_HOME/tjentic/build`, normally `~/.cache/tjentic/build`, or `%LOCALAPPDATA%\tjentic\cache\build` on Windows) rather than a small `/tmp`. It puts Cargo's `bin` folder on `PATH` for new shells, removes a Python `tj` that uv installed once the new one runs, and checks that `tj --version` names the commit it built. `--branch NAME` follows another branch, `--commit COMMIT` pins one commit, given in full, `--path FOLDER` builds a checkout as it is, and `--repository URL` installs from another clone; `.\install.ps1` takes `-Branch`, `-Commit`, `-Path` and `-Repository`.
 
 Until the switch merges this branch into `main`, `main` holds the Python `tj`, so install this branch with `--branch rust-only`, and only with scratch folders, as the [contributor instructions](../../AGENTS.md#verify-a-contribution) say, since the installer removes a uv-installed `tj`.
 
@@ -41,7 +41,14 @@ The copy is `store.sqlite3.<time>.<commit>.bak` beside the store, named for the 
 
 A build installed from a folder or pinned to a commit starts with a one-line notice, because neither follows a branch. A build run where Cargo built it, such as `cargo run`, starts as it is.
 
-To roll back, close every `tj` tab and install the earlier build pinned to its commit:
+To roll back, close every `tj` tab and stop the background runtime, which keeps the store open while a wait remains, and on Windows keeps `tj.exe` from being replaced:
+
+```sh
+pkill -f 'tj --state .* runtime$'   # Linux and macOS
+taskkill /IM tj.exe /F              # Windows, once no tj review is running
+```
+
+Then install the earlier build pinned to its full 40-digit commit; in a clone, `git rev-parse` gives it from the 12 digits in a `.bak` name:
 
 ```sh
 ./install.sh --commit COMMIT

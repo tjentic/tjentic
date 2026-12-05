@@ -103,19 +103,11 @@ def verified(
     return {}
 
 
-def selects_plugins(
-    host: Host, directory: Path, environment: Mapping[str, str]
-) -> bool:
-    """Whether a session in `directory` is meant to load any plugin."""
-    adapter = _ADAPTERS[host]
-    return bool(session_selection(directory, adapter.settings, environment).plugins)
-
-
 def conventions(
     host: Host, directory: Path, environment: Mapping[str, str]
 ) -> Conventions:
-    """The conventions of each plugin a session in `directory` loads, read from the
-    installs `verified` checks. A project without a selection has none."""
+    """The conventions of each plugin selected for `directory`, read from the installs
+    `verified` checks. A plugin loaded only as another's dependency adds none."""
     installs = verified(host, directory, environment)
     return Conventions.collect(
         chain.from_iterable(

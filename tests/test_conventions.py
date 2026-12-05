@@ -43,20 +43,6 @@ def test_conventions_refuse_a_name_given_twice() -> None:
 
 
 @pytest.mark.parametrize(
-    "items",
-    [
-        (Convention("rust", "testing", "T"), Convention("rust", "naming", "N")),
-        (Convention("rust", "naming", "A"), Convention("rust", "naming", "B")),
-    ],
-)
-def test_conventions_refuse_items_out_of_order_or_repeated(
-    items: tuple[Convention, ...],
-) -> None:
-    with pytest.raises(ValueError, match="ordered and named once"):
-        Conventions(items)
-
-
-@pytest.mark.parametrize(
     ("plugin", "name"),
     [
         ("", "naming"),

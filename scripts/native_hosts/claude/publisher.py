@@ -15,10 +15,15 @@ def selection(project: Path, env: dict[str, str]) -> list[str]:
 
 def prompt_rules(project: Path, env: dict[str, str]) -> dict[str, str]:
     """Each selected convention, as `tj` composes it into the system prompt."""
-    return {
+    rules = {
         f"claude/{convention.plugin}:{convention.name}": str(convention)
         for convention in conventions(Host.CLAUDE, project, env).items
     }
+    # `tj` composes these too, so a set it left short would still match the request.
+    known = "claude/python:domain-design"
+    if "python@tjentic" in selection(project, env) and known not in rules:
+        raise AssertionError(f"{project} lacks {known}")
+    return rules
 
 
 def commands(project: Path, enabled: set[str], env: dict[str, str]) -> Commands:

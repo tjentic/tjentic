@@ -285,8 +285,9 @@ def test_codex_terminal_says_when_a_selection_gets_no_conventions(
     client = server.return_value.__aenter__.return_value
     client.request = AsyncMock(return_value={"config": {}})
     monkeypatch.setattr(codex, "connect", server)
-    # Installing the selection is the plugin check's own test.
-    monkeypatch.setattr(standards, "verify", MagicMock())
+    # Installing and checking the selection is the plugin check's own test.
+    installs = {"rust@tjentic": MagicMock()} if selects else {}
+    monkeypatch.setattr(standards, "verified", MagicMock(return_value=installs))
     watch = Watch(
         Host.CODEX,
         tmp_path / "state",
@@ -326,8 +327,9 @@ def test_thread_opened_through_the_app_server_says_it_gets_no_conventions(
     monkeypatch.setattr(
         client, "request", AsyncMock(side_effect=lambda method, _: replies[method])
     )
-    # Installing the selection is the plugin check's own test.
-    monkeypatch.setattr(standards, "verify", MagicMock())
+    # Installing and checking the selection is the plugin check's own test.
+    installs = {"rust@tjentic": MagicMock()}
+    monkeypatch.setattr(standards, "verified", MagicMock(return_value=installs))
 
     if opening == "create":
         asyncio.run(client.create(directory, Model.LUNA, effort="low"))

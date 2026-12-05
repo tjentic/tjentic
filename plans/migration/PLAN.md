@@ -441,7 +441,7 @@ Use two disposable repositories and the same developer profile. Give the team pr
 
 ### Conventions at session start
 
-A handoff on 5 December 2026 got no selected conventions and started outside the repository it was changing ([#435](https://github.com/tjentic/tjentic/issues/435)). The [stopgap](../../docs/project-standards/README.md#what-a-session-loads) covers the first case for Claude in the Python `tj`. The Rust-only switch carries both as acceptance cases, in the stage that builds what each runs ([delivery](../../designs/rust-only/design.md#6-delivery)):
+A handoff on 5 December 2026 got no selected conventions and started outside the repository it was changing ([#435](https://github.com/tjentic/tjentic/issues/435)). The [stopgap](../../docs/project-standards/README.md#what-a-session-loads) covers the first case for Claude in the Python `tj`. The Rust-only switch carries both as acceptance cases, each in the stage that builds what it runs, as its design's [change log](../../designs/rust-only/design.md#10-change-log) records:
 
 1. Stage 5a, and stage 6a for a handoff: a `tj claude` or `tj handoff` session in a repository that selects `python` has every `python` convention, `domain-design` included, in its first request's system prompt, with no skill invocation.
 2. Stage 6a: a handoff whose work is in another repository starts in that repository's worktree and loads that repository's selection. A control run in an unrelated repository loads none of it. The Rust-only design doesn't yet decide how a handoff names that repository, so stage 6a settles it first.

@@ -413,6 +413,7 @@ Stage 10's pull request writes the exact steps for both.
 <details>
 <summary>Change log</summary>
 
+- 5 Dec 2026: one exception to the freeze, which Tommy approved: the Python `tj` puts the selected conventions in Claude's system prompt until stage 5a ([#435](https://github.com/tjentic/tjentic/issues/435)). Stages 5a and 6a take the [acceptance cases](../../plans/migration/PLAN.md#conventions-at-session-start) it came with.
 - 4 Dec 2026: review lanes by kind and the nested `[review]` table added, at Tommy's request.
 - 4 Dec 2026: Python leaves the branch first. `Driver` replaces `Screen`. Codex loading keeps Python's inline tables. The wake and the installer are designed, the store lists every table, and the stages are split.
 - 4 Dec 2026: `tj recover` takes only the L13 forms the switch needs; core's at-least-once delivery and plugin disabling are marked; a declined Codex trust starts without the selection and asks again; `lanes.toml` goes, copied by hand; native tests are a module of `tests/it`; stages show their state.

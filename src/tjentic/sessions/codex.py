@@ -36,10 +36,7 @@ _NO_CONVENTIONS = (
 async def _check_selection(directory: Path, environment: Mapping[str, str]) -> None:
     """Check the plugins a Codex session in `directory` loads before opening it, and
     say that it gets none of their conventions."""
-    await asyncio.to_thread(standards.verify, Host.CODEX, directory, environment)
-    if await asyncio.to_thread(
-        standards.selects_plugins, Host.CODEX, directory, environment
-    ):
+    if await asyncio.to_thread(standards.verified, Host.CODEX, directory, environment):
         print(_NO_CONVENTIONS, file=sys.stderr, flush=True)
 
 

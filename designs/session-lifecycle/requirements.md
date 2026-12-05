@@ -5,6 +5,7 @@
 | Status | Proposed, 5 Dec 2026, for Tommy to accept with [#151](https://github.com/tjentic/tjentic/pull/151), before the [design](design.md) |
 | Level | Full: removing a worktree deletes what `git revert` can't bring back, and it changes the structure of the Rust core and the store |
 | Item | [#150](https://github.com/tjentic/tjentic/issues/150) |
+| Serves | The [vision](../../VISION.md): [the experience](../../VISION.md#2-the-experience), where `tj claude` or `tj codex` is the only thing you start by hand; the principles that [a mistake TJ could prevent is a TJ gap](../../VISION.md#3-principles) and that stopping processes is TJ's harness, not a standard's; and [who owns what](../../VISION.md#4-who-owns-what), where TJ owns sessions |
 | Scope | The first version of `tj finish`, which Tommy put straight after the [Rust-only switch](../rust-only/design.md) on 5 Dec 2026. The rest of #151 is [later stages](design.md#7-later-stages). |
 
 ### In 30 seconds
@@ -31,7 +32,7 @@
 
 ## 3. Goals
 
-- A session whose own pull request merged, with nothing of its work left, is ended by TJ, with no agent turn and nothing asked of the agent.
+- A session whose own pull request merged into the default branch, with nothing of its work left, is ended by TJ, with no agent turn and nothing asked of the agent.
 - Its tab closes because TJ's program in it exits.
 - Its worktree goes once Git and GitHub prove nothing in it is work, never on a session's word.
 
@@ -39,9 +40,10 @@
 
 ## 4. Non-goals
 
-- Reopening sessions (`tj recover`), recreating a removed worktree for you, `tj finish` as a command, `--abandon`, tracker items and a judged finish: [later stages](design.md#7-later-stages).
+- Reopening sessions by work or tab (`tj recover`'s new forms), recreating a removed worktree for you, `tj finish` as a command, `--abandon`, tracker items and a judged finish: [later stages](design.md#7-later-stages).
 - Sessions and worktrees outside `.worktrees/`.
 - Deleting branches, local or remote.
+- Keeping an unsent draft in a tab out of sight: TJ can't see what you typed until the drivers draw the composer.
 
 ---
 
@@ -57,7 +59,7 @@
 
 Each line is checked by at least one [acceptance case](design.md#5-tests), which names it.
 
-- **D1:** a session TJ launched in a worktree under `.worktrees/` is recorded finished when its own pull requests have merged and nothing of its work is left, and only then.
+- **D1:** a session TJ launched in a worktree under `.worktrees/` is recorded finished when its own pull requests have merged into the default branch and nothing of its work is left, and only then.
 - **D2:** a finished session is ended only between turns, never while its tab is in front of you, and never once a turn has begun after the finish; its tab closes because TJ's program exited.
 - **D3:** a worktree is removed only when every gate holds, checked again just before Git runs; doubt keeps it, with the reason shown.
 - **D4:** nothing is removed in a repository until Tommy has seen its preview and confirmed it, and no agent can confirm for him.

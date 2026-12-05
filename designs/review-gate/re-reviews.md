@@ -15,6 +15,17 @@
 - **TJ remembers the findings** in a hidden block at the end of its own comment, so every machine sees them.
 - **After 3 failing reviews**, TJ stops and hands the open findings to Tommy with a recommendation each. He ticks boxes on GitHub; no reviewer runs until he does.
 
+### Words used here
+
+- **Round:** one finished `tj review` of a pull request. Round 1 reads the whole pull request; round 2 onwards are re-reviews.
+- **Finding:** one problem a reviewer reports. TJ gives each an ID: `R2-1` is the first finding of round 2.
+- **Blocker:** a finding that blocks the merge. Step 1 keeps today's rule: an important finding, or one that could expose a secret.
+- **Open:** a finding nobody has fixed, waived or filed yet.
+- **Record:** TJ's memory of every finding and its standing, hidden at the end of its PR comment.
+- **`P`:** the head commit the last round reviewed.
+- **Cap:** how many failing rounds run before TJ stops and asks Tommy. It's 3.
+- **Handover:** that stop. The comment lists the open blockers, a recommendation for each, and tick boxes.
+
 ---
 
 ## 1. What one `tj review` run does
@@ -41,11 +52,42 @@ flowchart TB
 
 ---
 
-## 2. A re-review, step by step
+## 2. A worked example
 
-1. **Take the lock.** One review of a pull request at a time on this machine. A second one refuses.
-2. **Read the record.** TJ lists the pull request's comments and takes the newest record posted by someone with write access ([section 4](#4-the-record)).
-3. **Fetch.** Into the review's own empty repository, as today: the base, the head, and the head the record reviewed, `P`.
+One pull request, from its first review to Tommy's decision:
+
+1. **Round 1: the whole pull request.**
+   - Finds `R1-1`, a missing rollback (blocks), `R1-2`, an `unwrap` on user input (blocks), and `R1-3`, a vague variable name (doesn't block).
+   - Status `failure`. The record holds all three as open.
+2. **The author pushes a fix for `R1-1`** and, while there, merges `main` in.
+3. **Round 2: only the author's fix.**
+   - TJ moves `P` onto today's `main` first, so `main`'s changes drop out of the diff.
+   - Verdicts: `R1-1` fixed, `R1-2` still open, `R1-3` still open.
+   - New: `R2-1`, the rollback's own error is ignored (blocks).
+   - A minor wording finding on a line the push didn't touch is shown, folded away, but not tracked. Rounds can't grow from old text.
+   - Status `failure`; failing rounds: 2 of 3.
+4. **The author merges `main` again, and changes nothing else.**
+   - Nothing to review: TJ carries the record to the new head. No reviewer runs, and no round is spent.
+5. **The author fixes `R2-1`, but `R1-2` is still there.**
+6. **Round 3:** `R2-1` fixed, `R1-2` still open. It's the third failing round, so TJ hands over.
+   - The comment recommends fixing `R1-2` and offers boxes: allow another round, waive `R1-2`, or follow it up in an issue.
+7. **Tommy ticks "Follow up `R1-2` in an issue".**
+   - The next `tj review` files the issue, marks `R1-2` filed, and sets `success`. No reviewer runs.
+
+`R1-3` never blocked, so it never held the merge back. It's still listed in the record, open, for whoever picks it up.
+
+---
+
+## 3. A re-review, step by step
+
+1. **Take the lock.**
+   - One review of a pull request at a time on this machine; a second one refuses.
+   - Why: two reviews racing would each post a record, and the later one would forget the earlier one's findings.
+2. **Read the record.**
+   - TJ lists the pull request's comments and takes the newest record from someone with write access ([section 5](#5-the-record)).
+   - No record means this is round 1: review the whole pull request, as today.
+   - Waiting at a handover, or nothing pushed since the record: stop here, as the diagram shows. No reviewer runs.
+3. **Fetch** into the review's own empty repository, as today: the base, the head, and `P`.
 4. **Work out the change since `P`.**
 
    ```sh
@@ -55,19 +97,28 @@ flowchart TB
 
    - A merge of `main` into the pull request drops out, because `P` is moved onto the same base first.
    - After a rebase or a retarget, `P` isn't in the history any more, so this review reads the whole pull request again.
-5. **Give the reviewer two diffs:** the change since `P`, which it must read in full, and the whole pull request, for context.
-6. **Ask for a verdict on every open finding.** The reviewer's answer must hold exactly one verdict for each open ID ([section 5](#5-the-reviewers-answer)). A missing one means the review didn't finish.
+   - An empty diff means only `main` came in: carry the record to the new head and stop. No round is spent.
+5. **Give the reviewer two diffs.**
+   - The change since `P`: it must read all of it.
+   - The whole pull request: for context only, to judge the change against.
+6. **Ask for a verdict on every open finding** ([section 6](#6-the-reviewers-answer)).
+   - Exactly one verdict for each open ID: fixed or not, with evidence.
+   - A missing verdict means the review didn't finish: status `error`, no record posted.
 7. **Merge the answer into the record.**
    - An open finding marked fixed becomes fixed.
    - A new finding that blocks always counts.
-   - A new finding that doesn't block, on lines this push didn't touch, is shown but not tracked. That is what stops the treadmill.
-8. **Decide the status.** `failure` while any open finding blocks, otherwise `success`.
-9. **Hand over** if this is the third failing review, or if the review fixed none of the blockers it started with and found new ones ([section 6](#6-the-handover)).
-10. **Check nobody else finished first,** then post the comment, with the record at its end, and set the status.
+   - A new finding that doesn't block, on lines this push didn't touch, is shown but not tracked. That is what stops the treadmill: old text can't keep producing new findings.
+8. **Decide the status:** `failure` while any open finding blocks, otherwise `success`.
+9. **Hand over** ([section 7](#7-the-handover)) when either:
+   - this is the third failing round, or
+   - the round fixed none of the blockers it started with, and found a new one.
+10. **Post.**
+    - Check no newer record appeared while the reviewer ran. If one did, stop and keep it.
+    - Post the comment, with the record at its end, and set the status.
 
 ---
 
-## 3. What Tommy sees on GitHub
+## 4. What Tommy sees on GitHub
 
 A re-review's comment, shortened:
 
@@ -120,7 +171,7 @@ At the handover, the comment adds a recommendation for each open blocker, and th
 
 ---
 
-## 4. The record
+## 5. The record
 
 The last block of every finished comment:
 
@@ -148,7 +199,7 @@ The last block of every finished comment:
 
 ---
 
-## 5. The reviewer's answer
+## 6. The reviewer's answer
 
 Pass 2's answer gains two things:
 
@@ -182,7 +233,7 @@ stateDiagram-v2
 
 ---
 
-## 6. The handover
+## 7. The handover
 
 | When | What happens |
 | --- | --- |
@@ -197,7 +248,7 @@ stateDiagram-v2
 
 ---
 
-## 7. Keeping it safe
+## 8. Keeping it safe
 
 | Risk | Answer |
 | --- | --- |
@@ -210,7 +261,7 @@ stateDiagram-v2
 
 ---
 
-## 8. Decisions
+## 9. Decisions
 
 <details>
 <summary>Why these choices, and what was rejected</summary>
@@ -230,7 +281,7 @@ stateDiagram-v2
 
 ---
 
-## 9. Tests
+## 10. Tests
 
 | Case | Passes when |
 | --- | --- |
@@ -250,7 +301,7 @@ Integration tests in `tj/tests/it/review.rs`, whose fake `gh` gains comment page
 
 ---
 
-## 10. Rust design checklist
+## 11. Rust design checklist
 
 <details>
 <summary>Answers to the Rust design checklist, for what this step changes</summary>
@@ -264,7 +315,7 @@ Integration tests in `tj/tests/it/review.rs`, whose fake `gh` gains comment page
 | Values | `FindingId::parse` (`R<round>-<n>`, both at least 1), `Cap::new` (at least 1; 3 until the setting arrives), `Hunks::covers(file, line)` |
 | Aggregate | `Record`, keyed by the pull request. `Tracked` changes only through `Record`'s methods. `Record::restore` checks the invariants of a record read from GitHub: unique IDs, round at least 1, `failing` at most the round |
 | Events | None: the record is state passed from comment to comment |
-| State | `Standing`, as the diagram in [section 5](#5-the-reviewers-answer). Any other move is a `TransitionError` |
+| State | `Standing`, as the diagram in [section 6](#6-the-reviewers-answer). Any other move is a `TransitionError` |
 | Ports | `Forge` gains `record` and `newer`. `Passes::judge` takes the tracked findings. `Backlog` gains `follow_up`, filing one tracked finding with a marker from the PR, its ID and its comment |
 | Wire types | The record's JSON in `github::pull::record`, the verdicts in `headless`, each `deny_unknown_fields` and converted with `TryFrom`. No domain type derives serde |
 | Errors | `FindingIdError`, `CapError`, `RecordError`, `TransitionError`, `RoundError`. A held lock, a failed permission lookup or a newer record version refuses before `pending`; anything later ends in `error` |
@@ -275,7 +326,7 @@ Integration tests in `tj/tests/it/review.rs`, whose fake `gh` gains comment page
 
 ---
 
-## 11. Status
+## 12. Status
 
 Proposed, 4 Dec 2026. Building it updates [the review gate design](design.md)'s lines that say a re-review covers the whole pull request, and `docs/workflows/README.md`.
 
@@ -285,6 +336,7 @@ Proposed, 4 Dec 2026. Building it updates [the review gate design](design.md)'s 
 | Date | Change |
 | --- | --- |
 | 4 Dec 2026 | Proposed. Two independent L1 reviews; every finding fixed (listed in [#374](https://github.com/tjentic/tjentic/pull/374)). Rewritten for readability, and renamed from `rounds.md` |
+| 5 Dec 2026 | Easier to read, with the approach unchanged: a glossary, a worked example (section 2), and nested steps with their reasons. The diagram's carry and its "no round spent" are now stated in the steps |
 
 - **Verified,** Git 2.56.1, 4 Dec 2026: after a pull request merged `main` and changed one line, the diff from `git merge-tree` held only that line.
 - **Not verified:** that the API returns a ticked box in the comment's body; that `/code-review` accepts a tree and a head; that reviewers' verdicts hold over real reviews.

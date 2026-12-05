@@ -298,7 +298,10 @@ fn an_ambiguous_exit_or_crash_after_queue_submission_never_replays_the_message()
 fn claude_watch_emits_the_existing_json_contract_and_records_the_flushed_notice() {
     let mut trial = Trial::new("claude");
     let root = trial.root.path();
-    let output = Command::new(env!("CARGO_BIN_EXE_tj"))
+    // Into files, not pipes: on Windows the runtime this starts inherits them, and a pipe
+    // would stay open while it lives (#391).
+    let (out, err) = (root.join("watch.out"), root.join("watch.err"));
+    let status = Command::new(env!("CARGO_BIN_EXE_tj"))
         .arg("--state")
         .arg(root.join("state"))
         .args([
@@ -311,15 +314,13 @@ fn claude_watch_emits_the_existing_json_contract_and_records_the_flushed_notice(
             "--profile",
         ])
         .arg(root)
-        .output()
+        .stdout(fs::File::create(&out).unwrap())
+        .stderr(fs::File::create(&err).unwrap())
+        .status()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert!(status.success(), "{}", fs::read_to_string(&err).unwrap());
     assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+        serde_json::from_slice::<serde_json::Value>(&fs::read(&out).unwrap()).unwrap(),
         json!({"id":1, "item":"widget","pr":PR,"revision":SHA,"reason":"closed without merging","profile":root,"thread":THREAD})
     );
     assert_eq!(trial.receipt(), "emitted");

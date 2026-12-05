@@ -551,10 +551,9 @@ impl Service {
             }
             Workflow::Watch { owner, once } => {
                 let owner = owner.into_owner()?;
-                // Only the runtime polls the waits whose notices this prints. `register` starts
-                // it, and it stays while a wait remains. Watch doesn't start one itself: on
-                // Windows the runtime would inherit this process's output and hold it open
-                // (#391).
+                // Only the runtime polls the waits whose notices this prints.
+                self.ensure()
+                    .context("tj watch needs the background runtime, which it couldn't reach")?;
                 match owner.host() {
                     Host::Claude => self.watch(&mut db, &Monitor, &owner, once),
                     Host::Codex => self.watch(&mut db, &Queue, &owner, once),

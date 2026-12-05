@@ -27,7 +27,7 @@ From [step 2j](../core.md#step-2j-worktree-removal), in the runtime.
 
 After a session finishes and its processes are gone; for every other worktree under `.worktrees/`, or in an old sibling folder, of a repository this store owns, at each look; and every minute while a removal waits for a process to leave.
 
-**Installing 2j** guarantees that nothing is removed in a repository until Tommy has seen its preview and confirmed it, as above, and that a bad build can be rolled back without losing a worktree ([running it](design.md#7-running-it)).
+**Installing 2j** guarantees that nothing is removed in a repository until Tommy has seen its preview and confirmed it, as above, and that once 2j has run, no rollback of any part loses a worktree or the records needed to recreate one ([running it](design.md#7-running-it)).
 
 ---
 

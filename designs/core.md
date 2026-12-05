@@ -1529,7 +1529,7 @@ It is built after the switch of [#330](https://github.com/tjentic/tjentic/issues
 - **Where:** only in a repository whose removal owner Tommy made its store by confirming its preview, one removal at a time per repository ([removal](session-lifecycle/removal.md#1-when)).
 - **How:** it saves commits only Git's history reaches first, and deletes the local branch at the proven head.
 - **Recreating:** it recreates a missing worktree for `tj recover`, so nothing it removes is out of reach.
-- **Installing it** guarantees that nothing is removed until Tommy has seen what will be, and that a bad build can be rolled back without losing a worktree. How is designed with 2j's own build ([session lifecycle](session-lifecycle/design.md#7-running-it)).
+- **Installing it** guarantees that nothing is removed in a repository until Tommy has seen its preview and confirmed it, and that once 2j has run, no rollback of any part loses a worktree or the records needed to recreate one. How is designed with 2j's own build ([session lifecycle](session-lifecycle/design.md#7-running-it)).
 
 `domain::cleanup` arrives. Its cases, in the design's [step 2j table](session-lifecycle/cases.md#22-step-2j-worktree-removal), include today's: step 2c's worktrees stayed until removed by hand.
 

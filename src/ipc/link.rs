@@ -10,6 +10,7 @@ use std::{
     time::Duration,
 };
 
+use easy_ext::ext;
 use interprocess::local_socket::{
     GenericFilePath, ToFsName,
     tokio::{Stream, prelude::*},
@@ -249,7 +250,7 @@ impl Connector {
             .open(self.folder.join("store-runtime.log"))?;
         let mut command = Command::new(&self.program);
         for (name, _) in std::env::vars_os() {
-            if belongs_to_one_session(&name) {
+            if name.belongs_to_one_session() {
                 command.env_remove(name);
             }
         }
@@ -263,19 +264,23 @@ impl Connector {
     }
 }
 
-/// Whether the environment variable `name` belongs to one client session, so the runtime, which
-/// every session of a state folder shares, doesn't take it: a client's markers, such as
-/// `CLAUDECODE`, `CLAUDE_CODE_SESSION_ID` and `CODEX_THREAD_ID`, its other session variables, and
-/// TJ's own. `CODEX_HOME` names the user's Codex profile, which the runtime's Codex wakes use.
-fn belongs_to_one_session(name: &OsStr) -> bool {
-    let Some(name) = name.to_str() else {
-        return false;
-    };
-    let name = name.to_ascii_uppercase();
-    name == "CLAUDECODE"
-        || name.starts_with("CLAUDE_CODE_")
-        || (name.starts_with("CODEX_") && name != "CODEX_HOME")
-        || name.starts_with("TJ_")
+/// An environment variable's name.
+#[ext(VariableNameExt)]
+impl OsStr {
+    /// Whether the variable belongs to one client session, so the runtime, which every session
+    /// of a state folder shares, doesn't take it: a client's markers, such as `CLAUDECODE`,
+    /// `CLAUDE_CODE_SESSION_ID` and `CODEX_THREAD_ID`, its other session variables, and TJ's
+    /// own. `CODEX_HOME` names the user's Codex profile, which the runtime's Codex wakes use.
+    fn belongs_to_one_session(&self) -> bool {
+        let Some(name) = self.to_str() else {
+            return false;
+        };
+        let name = name.to_ascii_uppercase();
+        name == "CLAUDECODE"
+            || name.starts_with("CLAUDE_CODE_")
+            || (name.starts_with("CODEX_") && name != "CODEX_HOME")
+            || name.starts_with("TJ_")
+    }
 }
 
 /// The runtime couldn't be told the session has a message, so it has gone.
@@ -367,7 +372,7 @@ mod tests {
             // Windows' variable names ignore case.
             "codex_thread_id",
         ] {
-            assert!(belongs_to_one_session(OsStr::new(session)), "{session}");
+            assert!(OsStr::new(session).belongs_to_one_session(), "{session}");
         }
         for user in [
             "PATH",
@@ -378,7 +383,7 @@ mod tests {
             "CLAUDE_CONFIG_DIR",
             "XDG_STATE_HOME",
         ] {
-            assert!(!belongs_to_one_session(OsStr::new(user)), "{user}");
+            assert!(!OsStr::new(user).belongs_to_one_session(), "{user}");
         }
     }
 }

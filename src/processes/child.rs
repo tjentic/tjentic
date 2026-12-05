@@ -132,20 +132,69 @@ impl Child {
         self.group
     }
 
-    /// How it exited, once it has, taking the terminal back then.
+    /// How it exited, once it has, taking the terminal back then. A child holding the terminal
+    /// that stops, as on Ctrl+Z, gets it taken back while TJ stops too, as a job its shell can
+    /// continue, and handed back when TJ continues.
     pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
         if self.exited.is_none() {
-            self.exited = self.process.try_wait()?;
             #[cfg(unix)]
-            if self.exited.is_some() {
-                self.give_back();
+            {
+                self.exited = if self.foreground.is_some() {
+                    self.wait_at_terminal()?
+                } else {
+                    self.process.try_wait()?
+                };
+                if self.exited.is_some() {
+                    self.give_back();
+                }
+            }
+            #[cfg(windows)]
+            {
+                self.exited = self.process.try_wait()?;
             }
         }
         Ok(self.exited)
     }
 
+    /// How a child holding the terminal exited, if it has. Unlike the standard library's wait,
+    /// this sees it stop, and then stops TJ as its shell's job: the shell sees only TJ, which
+    /// holds the terminal for the child. A stop signal is discarded for a process group no
+    /// shell watches, such as TJ's when a `tmux` pane runs it, so TJ goes on at once there.
+    #[cfg(unix)]
+    fn wait_at_terminal(&mut self) -> io::Result<Option<ExitStatus>> {
+        use std::os::unix::process::ExitStatusExt as _;
+
+        use nix::{
+            sys::{
+                signal::{Signal, kill},
+                wait::{WaitPidFlag, WaitStatus, waitpid},
+            },
+            unistd::{Pid, getpid},
+        };
+
+        let leader = Pid::from_raw(i32::try_from(self.group.leader()).map_err(io::Error::other)?);
+        match waitpid(leader, Some(WaitPidFlag::WNOHANG | WaitPidFlag::WUNTRACED))? {
+            WaitStatus::Exited(_, code) => Ok(Some(ExitStatus::from_raw(code << 8))),
+            WaitStatus::Signaled(_, signal, dumped) => Ok(Some(ExitStatus::from_raw(
+                signal as i32 | if dumped { 0x80 } else { 0 },
+            ))),
+            WaitStatus::Stopped(..) => {
+                if let Some(terminal) = &self.foreground {
+                    let _ = terminal.take_back();
+                    kill(getpid(), Signal::SIGTSTP)?;
+                    // Continued, by the shell or at once: the child gets the terminal back and
+                    // runs again.
+                    Foreground::hand(self.group.leader()).map_err(io::Error::other)?;
+                }
+                Ok(None)
+            }
+            _ => Ok(None),
+        }
+    }
+
     /// Wait until it exits, returning how, or until this process is asked to end, returning
-    /// `None`; then end it with [`super::ending::end`].
+    /// `None`. Either way, then end it with [`super::ending::end`], which also ends what it left
+    /// running.
     pub fn wait_unless(&mut self, endings: &Endings) -> io::Result<Option<ExitStatus>> {
         loop {
             if let Some(status) = self.try_wait()? {

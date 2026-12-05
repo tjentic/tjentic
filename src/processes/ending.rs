@@ -37,20 +37,32 @@ pub enum EndError {
     },
 }
 
-/// End `children` together, as a session ends: on Unix `SIGTERM` to every group, up to 5 seconds
-/// for them to empty, then `SIGKILL` to those left, and to each descendant listed before either
-/// signal that is still alive, by its ID and start time. On Windows each job is terminated. Every
-/// child gives the terminal back. Every group is ended before the first failure is returned.
+/// End `children` together, as a session ends, whether or not each has exited, since what it
+/// started may still run: on Unix `SIGTERM` to every group, up to 5 seconds for them to empty,
+/// then `SIGKILL` to those left, and to each descendant listed before either signal that is still
+/// alive, by its ID and start time. On Windows each job is terminated. Every child gives the
+/// terminal back. Every group is ended before the first failure is returned.
 pub fn end(children: Vec<Child>) -> Result<Vec<Ended>, EndError> {
-    imp::end(children, &Table)
+    let mut ended = Vec::new();
+    let mut failure = None;
+    for outcome in imp::end(children, &Table) {
+        match outcome {
+            Ok(outcome) => ended.push(outcome),
+            Err(error) => {
+                failure.get_or_insert(error);
+            }
+        }
+    }
+    failure.map_or(Ok(ended), Err)
 }
 
 impl Table {
-    /// End `group`, which a session process that has since died started: as [`end`], checking
-    /// first that its leader's ID isn't another process's. On Windows its job ended it when the
-    /// session process died, so only a leader that somehow outlived it is killed, by its ID.
-    pub fn end(&self, group: Group) -> Result<Ended, EndError> {
-        imp::end_recorded(group, self)
+    /// End `groups`, which session processes that have since died started, together as [`end`]
+    /// does, checking first that each leader's ID isn't another process's. On Windows each job
+    /// ended when its session process died, so only a leader that somehow outlived it is killed,
+    /// by its ID. Each group's outcome is in its place.
+    pub fn end(&self, groups: Vec<Group>) -> Vec<Result<Ended, EndError>> {
+        imp::end_recorded(groups, self)
     }
 }
 
@@ -71,7 +83,10 @@ mod imp {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
     use super::{Child, EndError, Ended, Group, Table};
-    use crate::domain::session::{Standing, Wrapper, ports::Processes as _};
+    use crate::{
+        domain::session::{Standing, Wrapper, ports::Processes as _},
+        processes::ProcessExt as _,
+    };
 
     /// How long a group has after `SIGTERM` before `SIGKILL`.
     const GRACE: Duration = Duration::from_secs(5);
@@ -84,10 +99,22 @@ mod imp {
     struct Target {
         group: Group,
         child: Option<Child>,
+        /// How it ended, once nothing more is to be sent to it.
         ended: Option<Ended>,
+        /// The first thing that went wrong while ending it.
+        failure: Option<EndError>,
     }
 
     impl Target {
+        fn new(group: Group, child: Option<Child>) -> Self {
+            Self {
+                group,
+                child,
+                ended: None,
+                failure: None,
+            }
+        }
+
         /// The group's ID as a signal takes it.
         fn id(&self) -> Pid {
             Pid::from_raw(i32::try_from(self.group.leader()).unwrap_or(i32::MAX))
@@ -101,16 +128,42 @@ mod imp {
             }
         }
 
-        /// Send `signal` to the group if it is still this one; `false` when it is gone.
-        fn signal(&mut self, signal: Option<Signal>, table: &Table) -> Result<bool, EndError> {
+        /// What the process table says of the group now.
+        fn standing(
+            &mut self,
+            table: &Table,
+            booted_at: Option<DateTime<Utc>>,
+        ) -> Result<Standing, EndError> {
             self.collect();
             let leader = self.group.leader();
             let started_at = table.started_at(leader).map_err(|source| EndError::Table {
                 group: leader,
                 source,
             })?;
-            let standing = self.group.standing(started_at);
-            if standing == Standing::Reused {
+            Ok(self.group.standing(started_at, booted_at))
+        }
+
+        /// Leave the group alone from now on unless the process table shows it is still this
+        /// one: a group whose ID is another's, or can't be read, gets no signal and no listing.
+        fn settle(&mut self, table: &Table, booted_at: Option<DateTime<Utc>>) {
+            match self.standing(table, booted_at) {
+                Ok(Standing::Led | Standing::Leaderless) => {}
+                Ok(Standing::Reused) => self.ended = Some(Ended::Gone),
+                Err(error) => {
+                    self.failure.get_or_insert(error);
+                    self.ended = Some(Ended::Gone);
+                }
+            }
+        }
+
+        /// Send `signal` to the group if it is still this one; `false` when it is gone.
+        fn signal(
+            &mut self,
+            signal: Option<Signal>,
+            table: &Table,
+            booted_at: Option<DateTime<Utc>>,
+        ) -> Result<bool, EndError> {
+            if self.standing(table, booted_at)? == Standing::Reused {
                 return Ok(false);
             }
             match killpg(self.id(), signal) {
@@ -122,97 +175,98 @@ mod imp {
                 }),
             }
         }
+
+        fn fail(&mut self, error: EndError) {
+            self.failure.get_or_insert(error);
+        }
+
+        fn outcome(&mut self) -> Result<Ended, EndError> {
+            match self.failure.take() {
+                Some(error) => Err(error),
+                None => Ok(self.ended.unwrap_or(Ended::Killed)),
+            }
+        }
     }
 
-    pub(super) fn end(children: Vec<Child>, table: &Table) -> Result<Vec<Ended>, EndError> {
+    pub(super) fn end(children: Vec<Child>, table: &Table) -> Vec<Result<Ended, EndError>> {
         let mut targets: Vec<Target> = children
             .into_iter()
-            .map(|child| Target {
-                group: child.group(),
-                child: Some(child),
-                ended: None,
-            })
+            .map(|child| Target::new(child.group(), Some(child)))
             .collect();
-        let ended = end_targets(&mut targets, table);
+        end_targets(&mut targets, table);
         for target in &mut targets {
             if let Some(child) = &mut target.child {
                 child.give_back();
             }
         }
-        ended
+        targets.iter_mut().map(Target::outcome).collect()
     }
 
-    pub(super) fn end_recorded(group: Group, table: &Table) -> Result<Ended, EndError> {
-        let mut targets = [Target {
-            group,
-            child: None,
-            ended: None,
-        }];
-        Ok(end_targets(&mut targets, table)?
-            .pop()
-            .unwrap_or(Ended::Gone))
+    pub(super) fn end_recorded(groups: Vec<Group>, table: &Table) -> Vec<Result<Ended, EndError>> {
+        let mut targets: Vec<Target> = groups
+            .into_iter()
+            .map(|group| Target::new(group, None))
+            .collect();
+        end_targets(&mut targets, table);
+        targets.iter_mut().map(Target::outcome).collect()
     }
 
-    fn end_targets(targets: &mut [Target], table: &Table) -> Result<Vec<Ended>, EndError> {
-        let mut failure = None;
-        let mut listed = descendants(targets);
+    fn end_targets(targets: &mut [Target], table: &Table) {
+        let booted_at = table.booted_at();
         for target in targets.iter_mut() {
-            match target.signal(Some(Signal::SIGTERM), table) {
-                Ok(true) => {}
-                Ok(false) => target.ended = Some(Ended::Gone),
-                Err(error) => {
-                    failure.get_or_insert(error);
+            target.settle(table, booted_at);
+        }
+        let mut listed = descendants(targets);
+        for target in targets.iter_mut().filter(|target| target.ended.is_none()) {
+            match target.signal(Some(Signal::SIGTERM), table, booted_at) {
+                // A stopped member acts on `SIGTERM` only once it is continued.
+                Ok(true) => {
+                    let _ = target.signal(Some(Signal::SIGCONT), table, booted_at);
                 }
+                Ok(false) => target.ended = Some(Ended::Gone),
+                Err(error) => target.fail(error),
             }
         }
         let deadline = Instant::now() + GRACE;
         while Instant::now() < deadline && targets.iter().any(|target| target.ended.is_none()) {
             thread::sleep(POLL);
             for target in targets.iter_mut().filter(|target| target.ended.is_none()) {
-                if let Ok(false) = target.signal(None, table) {
+                if let Ok(false) = target.signal(None, table, booted_at) {
                     target.ended = Some(Ended::Terminated);
                 }
             }
         }
         listed.extend(descendants(targets));
         for target in targets.iter_mut().filter(|target| target.ended.is_none()) {
-            match target.signal(Some(Signal::SIGKILL), table) {
+            match target.signal(Some(Signal::SIGKILL), table, booted_at) {
                 Ok(true) => target.ended = Some(Ended::Killed),
                 Ok(false) => target.ended = Some(Ended::Terminated),
-                Err(error) => {
-                    failure.get_or_insert(error);
-                }
+                Err(error) => target.fail(error),
             }
         }
         for process in listed {
-            if process.is_running(table).unwrap_or(false) {
-                let pid = Pid::from_raw(i32::try_from(process.pid()).unwrap_or(i32::MAX));
-                let _ = kill(pid, Signal::SIGKILL);
+            if process.is_running(table).unwrap_or(false)
+                && let Ok(pid) = i32::try_from(process.pid())
+            {
+                let _ = kill(Pid::from_raw(pid), Signal::SIGKILL);
             }
         }
         let deadline = Instant::now() + AFTER_KILL;
         loop {
             let mut left = false;
             for target in targets.iter_mut() {
-                target.collect();
-                left |= matches!(target.signal(None, table), Ok(true));
+                left |= target.ended == Some(Ended::Killed)
+                    && matches!(target.signal(None, table, booted_at), Ok(true));
             }
             if !left || Instant::now() >= deadline {
                 break;
             }
             thread::sleep(POLL);
         }
-        match failure {
-            Some(error) => Err(error),
-            None => Ok(targets
-                .iter()
-                .map(|target| target.ended.unwrap_or(Ended::Killed))
-                .collect()),
-        }
     }
 
-    /// Every process descended from the targets' groups, by parent through the process table:
-    /// from each leader, and from every process whose group is a target's. A process that
+    /// Every process descended from the groups still being ended, by parent through the process
+    /// table: from each leader, and from every process whose group is one of them. A process that
     /// can't be read is left out, since nothing can end it by its start time.
     fn descendants(targets: &[Target]) -> Vec<Wrapper> {
         let Ok(mut system) = System::new() else {
@@ -234,7 +288,9 @@ mod imp {
             if let Some(parent) = process.parent() {
                 children.entry(parent).or_default().push(*pid);
             }
-            let raw = i32::try_from(pid.as_u32()).unwrap_or(i32::MAX);
+            let Ok(raw) = i32::try_from(pid.as_u32()) else {
+                continue;
+            };
             let in_group = getpgid(Some(Pid::from_raw(raw)))
                 .is_ok_and(|group| groups.contains(&group.as_raw()));
             if groups.contains(&raw) || in_group {
@@ -250,21 +306,13 @@ mod imp {
             }
             if let Some(started) = system
                 .process(pid)
-                .and_then(|process| start_time(process.start_time()))
+                .and_then(|process| process.started_at().ok())
             {
                 found.push(Wrapper::new(pid.as_u32(), started));
             }
             next.extend(children.get(&pid).into_iter().flatten().copied());
         }
         found
-    }
-
-    /// A start time the process table gave, in seconds since the epoch; zero means unknown.
-    fn start_time(seconds: u64) -> Option<DateTime<Utc>> {
-        i64::try_from(seconds)
-            .ok()
-            .filter(|seconds| *seconds > 0)
-            .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
     }
 }
 
@@ -278,13 +326,26 @@ mod imp {
         ports::{ProcessTableError, Processes as _},
     };
 
-    pub(super) fn end_recorded(group: Group, table: &Table) -> Result<Ended, EndError> {
+    pub(super) fn end_recorded(groups: Vec<Group>, table: &Table) -> Vec<Result<Ended, EndError>> {
+        let booted_at = table.booted_at();
+        groups
+            .into_iter()
+            .map(|group| end_one(group, table, booted_at))
+            .collect()
+    }
+
+    fn end_one(
+        group: Group,
+        table: &Table,
+        booted_at: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<Ended, EndError> {
         let leader = group.leader();
         let table_error = |source| EndError::Table {
             group: leader,
             source,
         };
-        if group.standing(table.started_at(leader).map_err(table_error)?) != Standing::Led {
+        let started_at = table.started_at(leader).map_err(table_error)?;
+        if group.standing(started_at, booted_at) != Standing::Led {
             return Ok(Ended::Gone);
         }
         let pid = Pid::from_u32(leader);
@@ -302,25 +363,20 @@ mod imp {
         })
     }
 
-    pub(super) fn end(children: Vec<Child>, _table: &Table) -> Result<Vec<Ended>, EndError> {
-        let mut failure = None;
-        let mut ended = Vec::new();
-        for mut child in children {
-            if matches!(child.try_wait(), Ok(Some(_))) {
-                ended.push(Ended::Gone);
-                continue;
-            }
-            match child.kill() {
-                Ok(()) => ended.push(Ended::Killed),
-                Err(source) => {
-                    failure.get_or_insert(EndError::Signal {
-                        group: child.group().leader(),
-                        source,
-                    });
+    pub(super) fn end(children: Vec<Child>, _table: &Table) -> Vec<Result<Ended, EndError>> {
+        children
+            .into_iter()
+            .map(|mut child| {
+                if matches!(child.try_wait(), Ok(Some(_))) {
+                    return Ok(Ended::Gone);
                 }
-            }
-            let _ = child.try_wait();
-        }
-        failure.map_or(Ok(ended), Err)
+                let killed = child.kill().map_err(|source| EndError::Signal {
+                    group: child.group().leader(),
+                    source,
+                });
+                let _ = child.try_wait();
+                killed.map(|()| Ended::Killed)
+            })
+            .collect()
     }
 }

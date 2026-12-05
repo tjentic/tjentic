@@ -77,6 +77,13 @@ impl Processes for Table {
 }
 
 impl Table {
+    /// When the machine last booted, as the process table gives it, or `None` when it can't.
+    pub fn booted_at(&self) -> Option<DateTime<Utc>> {
+        System::boot_time()
+            .ok()
+            .and_then(|seconds| StartTime(seconds).time().ok())
+    }
+
     /// A running Codex process that names this session on its command line, such as a plain
     /// `codex resume <id>`. TJ's own launcher, this process and their ancestors do not count.
     pub fn codex_holding(&self, id: Uuid, launcher: u32) -> Result<Option<u32>, ProcessTableError> {
@@ -124,24 +131,50 @@ impl Table {
 /// gets them only where its command names them: Rust's standard library duplicates those as
 /// inheritable for the start alone. Otherwise every child inherits them, and a runtime that
 /// outlives this `tj` keeps its output pipes open for whatever reads them to their end (#391).
-/// Each is replaced by a duplicate that isn't inheritable, and the original closed.
+/// Each is replaced by a duplicate that isn't inheritable, and the original closed. A missing
+/// handle, as a program without a console has, stays missing.
 #[cfg(windows)]
 pub fn withhold_standard_handles() -> Result<(), WithholdError> {
-    use filedescriptor::{FileDescriptor, StdioDescriptor};
-    fn withhold(
-        stream: StdioDescriptor,
-        handle: &impl std::os::windows::io::AsRawHandle,
-    ) -> Result<(), filedescriptor::Error> {
-        let private = FileDescriptor::dup(handle)?;
-        // `redirect_stdio` installs a duplicate of `private`, which isn't inheritable either,
-        // and returns the original, which closes as it drops.
-        drop(FileDescriptor::redirect_stdio(&private, stream)?);
-        Ok(())
+    use std::{collections::HashSet, os::windows::io::IntoRawHandle as _};
+
+    use filedescriptor::{AsRawFileDescriptor as _, FileDescriptor, StdioDescriptor};
+
+    // Every copy is made before any original closes, since a parent may pass one handle as two
+    // streams, as for merged output.
+    let copies = [
+        (
+            StdioDescriptor::Stdin,
+            FileDescriptor::dup(&std::io::stdin()),
+        ),
+        (
+            StdioDescriptor::Stdout,
+            FileDescriptor::dup(&std::io::stdout()),
+        ),
+        (
+            StdioDescriptor::Stderr,
+            FileDescriptor::dup(&std::io::stderr()),
+        ),
+    ];
+    let mut originals = Vec::new();
+    let mut failure = None;
+    for (stream, copy) in copies {
+        // `redirect_stdio` installs a duplicate of the copy, which isn't inheritable either, and
+        // returns the original.
+        match copy.and_then(|copy| FileDescriptor::redirect_stdio(&copy, stream)) {
+            Ok(original) => originals.push(original),
+            Err(error) => {
+                failure.get_or_insert(error);
+            }
+        }
     }
-    withhold(StdioDescriptor::Stdin, &std::io::stdin())
-        .and_then(|()| withhold(StdioDescriptor::Stdout, &std::io::stdout()))
-        .and_then(|()| withhold(StdioDescriptor::Stderr, &std::io::stderr()))
-        .map_err(WithholdError)
+    let mut closed = HashSet::new();
+    for original in originals {
+        if !closed.insert(original.as_raw_file_descriptor()) {
+            // Another stream's original was the same handle, and closes it.
+            let _ = original.into_raw_handle();
+        }
+    }
+    failure.map_or(Ok(()), |error| Err(WithholdError(error)))
 }
 
 /// This process's standard handles couldn't be kept from its children.

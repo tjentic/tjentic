@@ -319,19 +319,45 @@ fn reap(state: &Path, sweeps: &mpsc::Receiver<()>) {
     }
 }
 
-/// End every recorded group whose session process no longer runs, and forget it.
+/// End every recorded group whose session process no longer runs, together, and forget each
+/// that ended. A row that fails is logged and kept for the next sweep, and the others go on.
 fn sweep(store: &mut Store) -> Result<()> {
+    let mut orphans = Vec::new();
     for (owner, group) in store.groups()? {
-        if owner.is_running(&Table)? {
-            continue;
+        match owner.is_running(&Table) {
+            Ok(true) => {}
+            Ok(false) => orphans.push((owner, group)),
+            Err(error) => eprintln!(
+                "whether session process {} still runs: {:#}",
+                owner.pid(),
+                anyhow::Error::from(error)
+            ),
         }
-        let ended = Table.end(group)?;
-        eprintln!(
-            "process group {} of session process {}, which died: {ended:?}",
-            group.leader(),
-            owner.pid()
-        );
-        store.forget_group(group)?;
+    }
+    let groups = orphans.iter().map(|(_, group)| *group).collect();
+    for ((owner, group), ended) in orphans.iter().zip(Table.end(groups)) {
+        match ended {
+            Ok(ended) => {
+                eprintln!(
+                    "process group {} of session process {}, which died: {ended:?}",
+                    group.leader(),
+                    owner.pid()
+                );
+                if let Err(error) = store.forget_group(*group) {
+                    eprintln!(
+                        "forgetting process group {}: {:#}",
+                        group.leader(),
+                        anyhow::Error::from(error)
+                    );
+                }
+            }
+            Err(error) => eprintln!(
+                "ending process group {} of session process {}: {:#}",
+                group.leader(),
+                owner.pid(),
+                anyhow::Error::from(error)
+            ),
+        }
     }
     Ok(())
 }

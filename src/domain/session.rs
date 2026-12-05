@@ -222,11 +222,11 @@ pub struct Group {
 pub enum Standing {
     /// The leader that started it still runs, so the group is this one.
     Led,
-    /// The leader has gone. Members may remain, and the ID still names their group, since POSIX
-    /// never reuses an ID that names a process group.
+    /// The leader has gone since the machine last booted. Members may remain, and the ID still
+    /// names their group, since POSIX never reuses an ID that names a process group.
     Leaderless,
-    /// A process that started at another time has the leader's ID, so the group is gone and the
-    /// ID is someone else's.
+    /// The group is gone and its ID may be someone else's: a process that started at another
+    /// time has the leader's ID, or the machine has booted since the leader started.
     Reused,
 }
 
@@ -247,8 +247,16 @@ impl Group {
     }
 
     /// Whether this group is still there to signal, given when the process now holding the
-    /// leader's ID started, or `None` when no process holds it.
-    pub fn standing(self, leader_started_at: Option<DateTime<Utc>>) -> Standing {
+    /// leader's ID started, or `None` when no process holds it, and when the machine last booted,
+    /// if known.
+    pub fn standing(
+        self,
+        leader_started_at: Option<DateTime<Utc>>,
+        booted_at: Option<DateTime<Utc>>,
+    ) -> Standing {
+        if booted_at.is_some_and(|booted| self.started_at + SAME_PROCESS < booted) {
+            return Standing::Reused;
+        }
         match leader_started_at {
             None => Standing::Leaderless,
             Some(started) if (started - self.started_at).abs() <= SAME_PROCESS => Standing::Led,
@@ -999,12 +1007,20 @@ mod tests {
     #[test]
     fn a_recorded_group_is_signalled_only_while_its_leader_s_id_is_not_another_process_s() {
         let group = Group::new(4242, at(10));
-        assert_eq!(group.standing(Some(at(10))), Standing::Led);
+        let booted = Some(at(5));
+        assert_eq!(group.standing(Some(at(10)), booted), Standing::Led);
         // The process table's start times are whole seconds.
-        assert_eq!(group.standing(Some(at(11))), Standing::Led);
-        assert_eq!(group.standing(None), Standing::Leaderless);
-        assert_eq!(group.standing(Some(at(40))), Standing::Reused);
-        assert_eq!(group.standing(Some(at(1))), Standing::Reused);
+        assert_eq!(group.standing(Some(at(11)), booted), Standing::Led);
+        assert_eq!(group.standing(None, booted), Standing::Leaderless);
+        assert_eq!(group.standing(None, None), Standing::Leaderless);
+        assert_eq!(group.standing(Some(at(40)), booted), Standing::Reused);
+        assert_eq!(group.standing(Some(at(1)), booted), Standing::Reused);
+        // A group recorded before the machine last booted is gone, whoever has its ID now.
+        assert_eq!(group.standing(None, Some(at(100))), Standing::Reused);
+        assert_eq!(
+            group.standing(Some(at(10)), Some(at(100))),
+            Standing::Reused
+        );
     }
 
     fn handle() -> Handle {

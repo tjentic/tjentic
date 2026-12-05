@@ -45,6 +45,8 @@ cargo test --locked --all-features
 check-rust-standards --root .
 ```
 
+On Unix, the process cases in `tests/it/processes.rs` drive a terminal through `tmux` and an interactive `bash`, which GitHub's Ubuntu runners have; install both first, from your system's packages.
+
 The native cases in `tests/it/native` need Claude Code and Codex at the versions `clients.toml` pins, so `cargo test` skips them and CI's native jobs run them. To run them locally, do what `.github/actions/native-cases` does:
 
 1. Install those versions with `npm install --prefix <folder>` in a scratch folder, then run `node install.cjs` in its `node_modules/@anthropic-ai/claude-code`, since npm 12 skips that script and leaves Claude Code's program unplaced.

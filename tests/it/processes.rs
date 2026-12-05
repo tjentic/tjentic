@@ -18,7 +18,7 @@ use tj::{
     processes::{
         Table,
         child::{Child, Seat},
-        ending::end,
+        ending::{Ended, end},
         signals::Endings,
     },
     sqlite::Store,
@@ -54,7 +54,7 @@ fn session_command(folder: &Path) -> Command {
 /// describes, in a group of its own, at the terminal when the folder holds `foreground`, record
 /// the group in the folder's `state`, connect to that state folder's runtime when the folder
 /// holds `runtime`, and write `ready` with the group's ID. Then wait for the client to exit, or
-/// for a signal to end, which ends it, and forget the group. Not a case.
+/// for a signal to end, end its group either way, and forget the group. Not a case.
 #[test]
 #[ignore = "the session process the other cases start, not a case of its own"]
 fn session_process() {
@@ -82,12 +82,8 @@ fn session_process() {
     let group = child.group();
     store.record_group(me, group).unwrap();
     fs::write(folder.join("ready"), group.leader().to_string()).unwrap();
-    match child.wait_unless(&endings).unwrap() {
-        Some(_) => drop(child),
-        None => {
-            end(vec![child]).unwrap();
-        }
-    }
+    child.wait_unless(&endings).unwrap();
+    end(vec![child]).unwrap();
     store.forget_group(group).unwrap();
     #[cfg(unix)]
     if seat == Seat::Terminal {
@@ -203,15 +199,22 @@ fn all_end(processes: &[Wrapper], within: Duration) {
 
 #[cfg(unix)]
 mod unix {
-    use std::{ffi::OsString, os::unix::fs::MetadataExt, process::Stdio};
+    use std::{
+        ffi::OsString,
+        os::unix::{fs::MetadataExt, process::CommandExt as _},
+        process::Stdio,
+    };
 
     use nix::{
-        sys::signal::{Signal, kill},
+        sys::signal::{Signal, kill, killpg},
         unistd::{Pid, getpgrp, tcgetpgrp},
     };
-    use tj::ipc::{
-        endpoint::Endpoint,
-        link::{Connector, Link},
+    use tj::{
+        domain::session::{Group, ports::Processes as _},
+        ipc::{
+            endpoint::Endpoint,
+            link::{Connector, Link},
+        },
     };
 
     use super::*;
@@ -262,6 +265,29 @@ mod unix {
         kill(Pid::from_raw(i32::try_from(process.id()).unwrap()), signal).unwrap();
     }
 
+    /// Whether `pid` is stopped, as `ps` shows it.
+    fn stopped(pid: u32) -> bool {
+        let output = Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .starts_with('T')
+    }
+
+    /// The parent of `pid`, as `ps` shows it.
+    fn parent(pid: u32) -> u32 {
+        let output = Command::new("ps")
+            .args(["-o", "ppid=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse()
+            .unwrap()
+    }
+
     /// A client that starts two grandchildren in its group and waits.
     const TWO_GRANDCHILDREN: &str =
         "sleep 600 & echo $! >> pids; sleep 600 & echo $! >> pids; echo $$ >> pids; wait";
@@ -277,6 +303,48 @@ mod unix {
         assert!(asked.elapsed() < ENDED_WITHIN);
         assert!(tj.wait().unwrap().success());
         assert_eq!(session.recorded(), 0);
+    }
+
+    #[test]
+    fn a_client_that_exits_leaves_nothing_it_started_running() {
+        let session = Session::new("sleep 600 & echo $! >> pids; sleep 1");
+        let mut tj = session_command(session.folder()).spawn().unwrap();
+        let started = session.started(1);
+        all_end(&started, Duration::from_secs(1) + ENDED_WITHIN);
+        assert!(tj.wait().unwrap().success());
+        assert_eq!(session.recorded(), 0);
+    }
+
+    #[test]
+    fn a_recorded_group_whose_leader_s_id_is_another_process_s_is_left_alone() {
+        // A process leading a group of its own, with a child in it, under a recorded ID.
+        let mut stranger = Command::new("sh")
+            .args(["-c", "sleep 600 & wait"])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let held = Wrapper::running(stranger.id(), &Table).unwrap().unwrap();
+        let booted = Table.booted_at().unwrap();
+        for group in [
+            // A session's client that had the ID before the stranger.
+            Group::new(
+                held.pid(),
+                held.started_at() - chrono::TimeDelta::minutes(5),
+            ),
+            // A row left from before the machine last booted.
+            Group::new(held.pid(), booted - chrono::TimeDelta::hours(1)),
+        ] {
+            let ended = Table.end(vec![group]);
+            assert!(matches!(ended[..], [Ok(Ended::Gone)]), "{ended:?}");
+            assert!(held.is_running(&Table).unwrap());
+        }
+        assert!(Table.started_at(held.pid()).unwrap().is_some());
+        stranger.kill().unwrap();
+        stranger.wait().unwrap();
+        let _ = killpg(
+            Pid::from_raw(i32::try_from(held.pid()).unwrap()),
+            Signal::SIGKILL,
+        );
     }
 
     #[test]
@@ -500,6 +568,82 @@ mod unix {
             assert_eq!(after, read("before"), "{ending}");
             assert_eq!(read("holder"), "tj", "{ending}");
         }
+    }
+
+    #[test]
+    fn a_client_stopped_at_the_terminal_stops_tj_as_a_job_its_shell_continues() {
+        let session = Session::new("dd bs=1 count=5 of=got 2>/dev/null");
+        fs::write(session.folder().join("foreground"), "").unwrap();
+        let tmux = Tmux {
+            socket: session.folder().join("tmux"),
+        };
+        let send = |keys: &[&str]| {
+            assert!(
+                tmux.command()
+                    .arg("send-keys")
+                    .args(keys)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        let started = tmux
+            .command()
+            .args([
+                "new-session",
+                "-d",
+                "-x",
+                "80",
+                "-y",
+                "24",
+                "bash --norc --noprofile -i",
+            ])
+            .status()
+            .unwrap();
+        assert!(started.success());
+        let folder = format!("{SESSION}={}", session.folder().display());
+        let program = env::current_exe().unwrap();
+        let session_process = shlex::try_join([
+            "env",
+            &folder,
+            program.to_str().unwrap(),
+            "--exact",
+            "processes::session_process",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .unwrap();
+        send(&["-l", &session_process]);
+        send(&["Enter"]);
+        let leader: u32 = session.wait_for("ready", 1).trim().parse().unwrap();
+        let tj = parent(leader);
+        thread::sleep(Duration::from_millis(500));
+        send(&["C-z"]);
+        // The client stops, and TJ with it, as the shell's job.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !(stopped(leader) && stopped(tj)) {
+            assert!(Instant::now() < deadline, "TJ didn't stop with its client");
+            thread::sleep(Duration::from_millis(50));
+        }
+        send(&["-l", "fg"]);
+        send(&["Enter"]);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while stopped(leader) || stopped(tj) {
+            assert!(
+                Instant::now() < deadline,
+                "fg didn't continue TJ and its client"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+        thread::sleep(Duration::from_millis(500));
+        send(&["-l", "hello"]);
+        send(&["Enter"]);
+        let after = session.wait_for("after", 1);
+        let read = |name: &str| fs::read_to_string(session.folder().join(name)).unwrap();
+        assert_eq!(read("got"), "hello");
+        assert_eq!(after, read("before"));
+        assert_eq!(read("holder"), "tj");
     }
 }
 

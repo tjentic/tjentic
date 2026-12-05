@@ -59,7 +59,8 @@ def arguments(
         DISALLOW_STATUS,
         "--append-system-prompt",
         HANDOFF_HINT,
-        # A selection can pass the 128 KiB limit on one argument.
+        # A selection can pass the 128 KiB limit on one argument. Claude takes this
+        # beside the hint above: CI's native recovery job requires both in a request.
         *([f"--append-system-prompt-file={conventions}"] if conventions else []),
     ]
 

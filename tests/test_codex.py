@@ -183,12 +183,21 @@ def test_server_that_only_reads_threads_skips_the_selection(
 
 @pytest.mark.allow_hosts(["127.0.0.1"])
 def test_recipient_in_a_subdirectory_loads_that_directorys_selection(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     root = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", str(root)], check=True)
     nested = root / "captions"
     nested.mkdir()
+    (nested / ".codex").mkdir()
+    (nested / ".codex/config.toml").write_text(
+        '[marketplaces.tjentic]\nsource_type = "git"\n'
+        'source = "https://example.org/tjentic.git"\n'
+        '[plugins."rust@tjentic"]\nenabled = true\n',
+        encoding="utf-8",
+    )
     identity = UUID("019a0000-0000-7000-8000-000000000002")
     client = AsyncMock(spec=Codex)
     updated = datetime(2026, 1, 1, tzinfo=UTC)
@@ -216,6 +225,7 @@ def test_recipient_in_a_subdirectory_loads_that_directorys_selection(
     served = [call.kwargs.get("directory") for call in connection.call_args_list]
     assert served == [None, nested]
     client.acquire.assert_awaited_once_with(identity, nested)
+    assert "get no selected conventions" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("value", [10**40, True, "yesterday"])

@@ -33,6 +33,14 @@ _NO_CONVENTIONS = (
 )
 
 
+async def warn_no_conventions(directory: Path, environment: Mapping[str, str]) -> None:
+    """Say so when a Codex session in `directory` lacks conventions it selects."""
+    if await asyncio.to_thread(
+        standards.selects_plugins, Host.CODEX, directory, environment
+    ):
+        print(_NO_CONVENTIONS, file=sys.stderr, flush=True)
+
+
 class Model(StrEnum):
     ASTRA = "astra"
     SOL = "sol"
@@ -539,10 +547,7 @@ async def terminal(
         if identity is not None:
             args.append(str(identity))
         selection = await asyncio.to_thread(launch_options, directory, environment)
-        if await asyncio.to_thread(
-            standards.selects_plugins, Host.CODEX, directory, environment
-        ):
-            print(_NO_CONVENTIONS, file=sys.stderr, flush=True)
+        await warn_no_conventions(directory, environment)
         with held.terminal(
             [*command, *interactive_options(watch, directory), *selection, *args],
             Host.CODEX.child_environment(environment),

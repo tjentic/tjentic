@@ -127,8 +127,14 @@ class Conventions:
                 stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
-            # A concurrent launch writes the same bytes, so either rename wins.
-            staged.replace(path)
+            try:
+                staged.replace(path)
+            except PermissionError:
+                # Windows refuses to replace a file that is open, as one a concurrent
+                # launch just wrote can be.
+                if path.read_bytes() != data:
+                    raise
+                staged.unlink()
         except OSError as error:
             if staged is not None:
                 staged.unlink(missing_ok=True)

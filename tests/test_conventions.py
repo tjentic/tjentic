@@ -108,6 +108,24 @@ def test_conventions_file_is_named_by_its_text_and_rewritten_when_altered(
     assert sorted(folder.iterdir()) == sorted([first, other])
 
 
+def test_conventions_file_keeps_the_one_a_concurrent_launch_holds_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "conventions"
+    rules = Conventions.collect([Convention("rust", "naming", "N")])
+
+    def refused(staged: Path, target: Path) -> Path:
+        target.write_bytes(staged.read_bytes())
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(Path, "replace", refused)
+
+    path = rules.file(folder)
+
+    assert path.read_text(encoding="utf-8") == str(rules)
+    assert list(folder.iterdir()) == [path]
+
+
 def test_conventions_file_leaves_nothing_behind_when_writing_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

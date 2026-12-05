@@ -7,7 +7,14 @@ use std::{io::Write, process::ExitCode};
 use tj::escape::StrExt;
 
 fn main() -> ExitCode {
-    match cli::run() {
+    // Before any child starts, so none inherits this process's standard handles.
+    #[cfg(windows)]
+    let ran = tj::processes::withhold_standard_handles()
+        .map_err(anyhow::Error::new)
+        .and_then(|()| cli::run());
+    #[cfg(not(windows))]
+    let ran = cli::run();
+    match ran {
         Ok(code) => code,
         Err(error) => {
             // TJ shows this line to the developer; keep each cause on it.

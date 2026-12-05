@@ -2,7 +2,7 @@
 //! messages it delivers.
 
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs::OpenOptions,
     io,
     path::PathBuf,
@@ -239,7 +239,8 @@ impl Connector {
         }
     }
 
-    /// The runtime's command, writing to `store-runtime.log` in its folder.
+    /// The runtime's command, writing to `store-runtime.log` in its folder, with this process's
+    /// environment but for the variables that belong to one session.
     fn command(&self) -> io::Result<Command> {
         self.folder.create_private()?;
         let log = OpenOptions::new()
@@ -247,6 +248,11 @@ impl Connector {
             .append(true)
             .open(self.folder.join("store-runtime.log"))?;
         let mut command = Command::new(&self.program);
+        for (name, _) in std::env::vars_os() {
+            if belongs_to_one_session(&name) {
+                command.env_remove(name);
+            }
+        }
         command
             .args(&self.arguments)
             .current_dir(&self.folder)
@@ -255,6 +261,21 @@ impl Connector {
             .stderr(log);
         Ok(command)
     }
+}
+
+/// Whether the environment variable `name` belongs to one client session, so the runtime, which
+/// every session of a state folder shares, doesn't take it: a client's markers, such as
+/// `CLAUDECODE`, `CLAUDE_CODE_SESSION_ID` and `CODEX_THREAD_ID`, its other session variables, and
+/// TJ's own. `CODEX_HOME` names the user's Codex profile, which the runtime's Codex wakes use.
+fn belongs_to_one_session(name: &OsStr) -> bool {
+    let Some(name) = name.to_str() else {
+        return false;
+    };
+    let name = name.to_ascii_uppercase();
+    name == "CLAUDECODE"
+        || name.starts_with("CLAUDE_CODE_")
+        || (name.starts_with("CODEX_") && name != "CODEX_HOME")
+        || name.starts_with("TJ_")
 }
 
 /// The runtime couldn't be told the session has a message, so it has gone.
@@ -327,5 +348,37 @@ impl Link {
             .send(&Up::Received { id: id.to_string() })
             .await
             .map_err(AcknowledgeError::Write)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_runtime_takes_the_user_s_variables_but_not_one_session_s() {
+        for session in [
+            "CLAUDECODE",
+            "CLAUDE_CODE_SESSION_ID",
+            "CLAUDE_CODE_ENTRYPOINT",
+            "CODEX_THREAD_ID",
+            "CODEX_SANDBOX",
+            "TJ_HOST",
+            // Windows' variable names ignore case.
+            "codex_thread_id",
+        ] {
+            assert!(belongs_to_one_session(OsStr::new(session)), "{session}");
+        }
+        for user in [
+            "PATH",
+            "HOME",
+            "GH_TOKEN",
+            "GH_CONFIG_DIR",
+            "CODEX_HOME",
+            "CLAUDE_CONFIG_DIR",
+            "XDG_STATE_HOME",
+        ] {
+            assert!(!belongs_to_one_session(OsStr::new(user)), "{user}");
+        }
     }
 }

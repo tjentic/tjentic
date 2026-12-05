@@ -296,6 +296,18 @@ This is core step 2g, with the runtime's environment and its Windows handles. It
 - **Signals.** `processes::Endings` takes `SIGHUP`, `SIGTERM` and `SIGINT` through `ctrlc`, which `tj` already uses, as one request to end. Further signals while the session ends change nothing, so the launch's end is always recorded, which [#306](https://github.com/tjentic/tjentic/issues/306)'s failure showed the Python launcher didn't guarantee. On Windows it ignores the console's Ctrl+C, which the client handles. The runtime leaves on the same signals as it does when it retires: it tells its sessions, closes its socket and lets its poller finish its round, which closes the plan's gap that `SIGTERM` left its socket behind.
 - **The runtime's environment.** The runtime is shared by every session of a state folder, so it starts with its starter's environment minus the variables that belong to one session: `CLAUDECODE`, every `CLAUDE_CODE_*`, every `CODEX_*` but `CODEX_HOME`, and every `TJ_*`. The user's own, such as `PATH`, `HOME`, `GH_TOKEN` and `GH_CONFIG_DIR`, stay, because the runtime acts for the user; whether a wait records a token of its own stays core step 3's.
 - **Windows handles** ([#391](https://github.com/tjentic/tjentic/issues/391)). Every `tj` starts by making its standard input, output and error not inheritable, through `filedescriptor`'s `redirect_stdio`, which puts a duplicate that isn't inheritable in each one's place and closes the original. Rust's standard library hands a child only the handles its `Stdio` names, duplicated as inheritable while it holds its lock on starting processes, so a runtime started from a `tj` whose output is a pipe no longer holds that pipe. Other inheritable handles `tj`'s own parent gave it, beyond the standard three, still pass on; only a handle list (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`) would stop those, and no crate that sets one safely is yet as widely used. `tj watch` and `tj register` can again be read to their end on Windows.
+- **Crates,** compared on crates.io on 5 Dec 2026 for Windows handles. The standard library's `CommandExt::inherit_handles` is unstable ([rust-lang/rust#146407](https://github.com/rust-lang/rust/issues/146407)), and its attribute list needs `unsafe`.
+
+  | Crate | Version | Updated | Dependents | Does |
+  | --- | --- | --- | --- | --- |
+  | `filedescriptor`, chosen | 0.8.3 | Feb 2025, commits Nov 2026 in wezterm | 78 | Swaps a standard handle safely, closing the original |
+  | `win-custody` | 0.1.6 | Nov 2026, first release Oct 2026 | 6 | Starts a process with a handle list |
+  | `windows-spawn` | 0.1.0 | Aug 2026, one release | 5 | Starts a process with a handle list |
+  | `win-handles-sys` | 0.1.1 | Oct 2026 | 4 | Sets a handle's flags |
+
+  The rest needs nothing new: `process-wrap` gains its `propagate-thread-death` feature, and `nix`, now for every Unix rather than Linux alone, its `signal` and `term` features. No `unsafe`.
+- **The store.** `process_groups` joins the baseline, whose folder is renamed to `2026-12-05-000000_baseline`, so a store from the earlier baseline is reset, as §2.8 says.
+- **Tests.** `tests/it/processes.rs` runs step 2g's cases against dummy clients, with this test binary run again as the session process. The foreground case runs in a `tmux` of its own on Linux, in the `checks` job, not a native one, since it needs no client.
 
 ---
 

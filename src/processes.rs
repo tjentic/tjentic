@@ -1,3 +1,13 @@
+/// Children a session starts, each in a process group or job of its own.
+mod child;
+/// Ending a session's process groups, and those of a session process that died.
+mod ending;
+/// The signals that ask a session process to end.
+mod signals;
+/// The terminal's foreground, handed to the interactive client and taken back.
+#[cfg(unix)]
+mod terminal;
+
 use std::collections::HashSet;
 
 use chrono::{DateTime, Utc};
@@ -6,6 +16,12 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use uuid::Uuid;
 
 use crate::domain::session::ports::{ProcessTableError, Processes};
+
+pub use child::{Child, Seat, StartError};
+pub use ending::{EndError, Ended, end};
+pub use signals::{Endings, EndingsError};
+#[cfg(unix)]
+pub use terminal::TerminalError;
 
 /// Seconds since the Unix epoch at which sysinfo saw a process start; zero means it could not
 /// inspect the process.
@@ -109,6 +125,36 @@ impl Table {
         Ok(None)
     }
 }
+
+/// Make this process's standard input, output and error handles not inheritable, so a child
+/// gets them only where its command names them: Rust's standard library duplicates those as
+/// inheritable for the start alone. Otherwise every child inherits them, and a runtime that
+/// outlives this `tj` keeps its output pipes open for whatever reads them to their end (#391).
+/// Each is replaced by a duplicate that isn't inheritable, and the original closed.
+#[cfg(windows)]
+pub fn withhold_standard_handles() -> Result<(), WithholdError> {
+    use filedescriptor::{FileDescriptor, StdioDescriptor};
+    fn withhold(
+        stream: StdioDescriptor,
+        handle: &impl std::os::windows::io::AsRawHandle,
+    ) -> Result<(), filedescriptor::Error> {
+        let private = FileDescriptor::dup(handle)?;
+        // `redirect_stdio` installs a duplicate of `private`, which isn't inheritable either,
+        // and returns the original, which closes as it drops.
+        drop(FileDescriptor::redirect_stdio(&private, stream)?);
+        Ok(())
+    }
+    withhold(StdioDescriptor::Stdin, &std::io::stdin())
+        .and_then(|()| withhold(StdioDescriptor::Stdout, &std::io::stdout()))
+        .and_then(|()| withhold(StdioDescriptor::Stderr, &std::io::stderr()))
+        .map_err(WithholdError)
+}
+
+/// This process's standard handles couldn't be kept from its children.
+#[cfg(windows)]
+#[derive(Debug, thiserror::Error)]
+#[error("cannot keep tj's standard handles from the programs it starts")]
+pub struct WithholdError(#[source] filedescriptor::Error);
 
 #[cfg(test)]
 mod tests {

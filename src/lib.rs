@@ -25,7 +25,7 @@ pub mod installs;
 pub mod ipc;
 /// The plugin marketplace's manifest.
 pub mod marketplace;
-/// The operating system's process table.
+/// The operating system's process table, and the process groups a session starts and ends.
 pub mod processes;
 /// What a project selects in its own files: its plugins, and the trackers for new items.
 pub mod project;

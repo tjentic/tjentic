@@ -30,6 +30,7 @@ const TABLES: [&str; 20] = [
     "offers",
     "pr_decisions",
     "pr_waits",
+    "process_groups",
     "receipts",
     "recipient_launches",
     "reports",

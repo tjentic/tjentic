@@ -208,6 +208,55 @@ impl Wrapper {
     }
 }
 
+/// A process group a session started: its leader's process ID, which is the group's, and when
+/// the leader started. On Windows, where the group is a job, the leader is the job's first
+/// process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Group {
+    leader: u32,
+    started_at: DateTime<Utc>,
+}
+
+/// What the process table says of a recorded group, by its leader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// The leader that started it still runs, so the group is this one.
+    Led,
+    /// The leader has gone. Members may remain, and the ID still names their group, since POSIX
+    /// never reuses an ID that names a process group.
+    Leaderless,
+    /// A process that started at another time has the leader's ID, so the group is gone and the
+    /// ID is someone else's.
+    Reused,
+}
+
+impl Group {
+    /// The group led by the process `leader`, which started at `started_at`.
+    pub fn new(leader: u32, started_at: DateTime<Utc>) -> Self {
+        Self { leader, started_at }
+    }
+
+    /// The leader's process ID, which is the group's.
+    pub fn leader(self) -> u32 {
+        self.leader
+    }
+
+    /// When the leader started.
+    pub fn started_at(self) -> DateTime<Utc> {
+        self.started_at
+    }
+
+    /// Whether this group is still there to signal, given when the process now holding the
+    /// leader's ID started, or `None` when no process holds it.
+    pub fn standing(self, leader_started_at: Option<DateTime<Utc>>) -> Standing {
+        match leader_started_at {
+            None => Standing::Leaderless,
+            Some(started) if (started - self.started_at).abs() <= SAME_PROCESS => Standing::Led,
+            Some(_) => Standing::Reused,
+        }
+    }
+}
+
 /// A session's recorded lifecycle. Whether a process is alive is read from the OS, never stored.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum State {
@@ -945,6 +994,17 @@ mod tests {
         fn started_at(&self, pid: u32) -> Result<Option<DateTime<Utc>>, ProcessTableError> {
             Ok(self.0.get(&pid).copied())
         }
+    }
+
+    #[test]
+    fn a_recorded_group_is_signalled_only_while_its_leader_s_id_is_not_another_process_s() {
+        let group = Group::new(4242, at(10));
+        assert_eq!(group.standing(Some(at(10))), Standing::Led);
+        // The process table's start times are whole seconds.
+        assert_eq!(group.standing(Some(at(11))), Standing::Led);
+        assert_eq!(group.standing(None), Standing::Leaderless);
+        assert_eq!(group.standing(Some(at(40))), Standing::Reused);
+        assert_eq!(group.standing(Some(at(1))), Standing::Reused);
     }
 
     fn handle() -> Handle {

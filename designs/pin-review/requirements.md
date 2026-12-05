@@ -27,7 +27,7 @@ It is for Tommy, whose sessions get a publisher's change only once its pin merge
 
 ## 2. Goals
 
-1. TJ decides by code, with no model, whether a pull request only moves tjentic pins forward, and passes or fails it as the table below says.
+1. TJ decides by code, with no model, whether a pull request only moves tjentic pins forward, and passes or fails it as the table below says. Each commit it adds must only move pins; a merge from the base branch counts as no change.
 2. A pin is a tjentic commit named in a marketplace manifest, or in a workflow or action that uses a tjentic action, workflow or tool. The design lists each exact form.
 3. Every other pull request gets the normal `tj review`.
 4. Renovate's automerge merges a pin pull request as soon as CI and `review` pass, with no session open and no wait for Renovate's next run. TJ merges nothing.
@@ -84,15 +84,16 @@ The first row that matches decides:
 
 ## 7. Links
 
-- Replaces the review gate's Renovate exemption: [requirement 5](../review-gate/requirements.md#1-requirements), its [acceptance case](../review-gate/requirements.md#2-acceptance), the design's [rulesets and Renovate](../review-gate/design.md#26-the-rulesets-and-renovate), [decision D8](../review-gate/design.md#3-decisions) and [Tommy's decision 4](../review-gate/design.md#9-decided-by-tommy). For a pin-only pull request, it also changes [requirement 2](../review-gate/requirements.md#1-requirements) and the design's [two passes](../review-gate/design.md#23-the-two-passes): neither the built-in review nor the conventions pass runs.
+- Replaces the review gate's Renovate exemption: [requirement 5](../review-gate/requirements.md#1-requirements), its [acceptance case](../review-gate/requirements.md#2-acceptance), the design's [rulesets and Renovate](../review-gate/design.md#26-the-rulesets-and-renovate), [decision D8](../review-gate/design.md#3-decisions) and [Tommy's decision 4](../review-gate/design.md#9-decided-by-tommy). For a pin-only pull request, it also changes [requirement 2](../review-gate/requirements.md#1-requirements) and the design's [two passes](../review-gate/design.md#23-selection-conventions-and-the-procedure): neither the built-in review nor the conventions pass runs.
 - Serves the [vision](../../VISION.md)'s "nothing is kept current by hand" and "deterministic work is TJ's code". Changes its line that the marketplace is "one repository for TJ to watch", the same line in the plan's [core rebuild](../../plans/migration/PLAN.md#core-rebuild), and the core design's [live updates and pins](../core.md#34-live-updates-and-pins): TJ also watches each repository with a pin pull request.
+- Changes the core design's [runtime](../core.md#starting-and-stopping-the-runtime), which today exits after the last session, if the first open question is answered yes.
 - Fits the Rust-only [review lanes](../rust-only/design.md#29-review-lanes) ([#363](https://github.com/tjentic/tjentic/issues/363)).
 
 ---
 
 ## 8. Open questions
 
-- [ ] Must TJ keep running with no session open? (owner: Tommy) *Recommendation:* yes, while a pin pull request is open; with TJ on no machine, it waits until TJ starts.
+- [ ] Must TJ keep running with no session open? (owner: Tommy) *Recommendation:* yes: while the machine is on, TJ watches for pin pull requests with no session open. With TJ on no machine, a pin pull request waits until TJ starts.
 - [ ] Does the author matter? (owner: Tommy) *Recommendation:* yes: only Renovate and accounts with write access pass by code.
 - [ ] When does it ship? (owner: Tommy) *Recommendation:* after the Rust-only switch, so it isn't built twice.
 

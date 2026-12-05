@@ -176,6 +176,10 @@ pub trait Passes {
 pub trait Checkout {
     /// Fail unless the checkout is still at the head, with nothing changed or added.
     fn require_unchanged(&self) -> Result<(), CheckoutError>;
+
+    /// The checkout's folder, each way a reviewer may spell it, which a finding's file may
+    /// start with.
+    fn folder(&self) -> Vec<String>;
 }
 
 /// GitHub could not do what the review asked.
@@ -222,6 +226,10 @@ pub trait Forge {
     /// `pending` stays until [`Forge::abandon`] replaces it. Returns the comment's address. An
     /// error for a comment that wasn't posted keeps its text, as [`ForgeError::report`].
     fn finish(&self, report: &Report<'_>) -> Result<String, ForgeError>;
+
+    /// The report's comment as the terminal shows it when it can't be posted: its findings,
+    /// without the record or its boxes.
+    fn draft(&self, report: &Report<'_>) -> String;
 
     /// Set `error` on the head without a comment, saying `reason`, after a failure that
     /// left the review unreported.

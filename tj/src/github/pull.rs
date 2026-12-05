@@ -28,7 +28,7 @@ use crate::{
         forge::{Oid, PullRef, Repository},
         item::ports::Requests,
         review::{
-            Candidate, Report, Reviewer, Status,
+            Base, Candidate, Report, Reviewer, Status,
             ports::{Forge, ForgeError},
             record::{self as kept, Posted, Settlement},
         },
@@ -155,7 +155,7 @@ pub enum ReadError {
 #[derive(Debug, Clone)]
 pub struct Pull {
     reference: PullRef,
-    base_head: Oid,
+    base: Base,
     head: Oid,
     hidden: Hidden,
     /// The head GitHub reported after the review, once read: the comment and the terminal
@@ -260,8 +260,11 @@ impl Pull {
                     source: source.into(),
                 }
             })?;
-        pull.base_head = Oid::parse(&branch.object.sha)
-            .map_err(|_| ReadError::Unusable("a commit isn't a full object ID"))?;
+        pull.base = Base::new(
+            pull.base.name().to_owned(),
+            Oid::parse(&branch.object.sha)
+                .map_err(|_| ReadError::Unusable("a commit isn't a full object ID"))?,
+        );
         if !pull.repository().is(&own) {
             return Err(ReadError::Elsewhere {
                 pull: pull.repository().clone(),
@@ -276,9 +279,14 @@ impl Pull {
         self.reference.repository()
     }
 
+    /// Its base branch.
+    pub fn base(&self) -> &Base {
+        &self.base
+    }
+
     /// The commit its base branch is at.
     pub fn base_head(&self) -> &Oid {
-        &self.base_head
+        self.base.tip()
     }
 
     /// The commit its head is at.
@@ -485,6 +493,7 @@ impl Forge for Pull {
             .transpose()
             .map_err(|source| {
                 ForgeError::new("fit the review record in a comment", source.into())
+                    .unposted(self.draft(report))
             })?;
         let mut body = Comment::new(*report, &self.hidden, tail.as_ref()).to_string();
         let reviewed = report.candidate().head();
@@ -510,6 +519,10 @@ impl Forge for Pull {
         )
         .map_err(|source| ForgeError::new("set the review status", source.into()))?;
         Ok(comment.url().to_owned())
+    }
+
+    fn draft(&self, report: &Report<'_>) -> String {
+        Comment::new(*report, &self.hidden, None).to_string()
     }
 
     fn abandon(&self, head: &Oid, reason: &str) -> Result<(), ForgeError> {
@@ -774,7 +787,7 @@ impl TryFrom<Returned> for Pull {
         };
         Ok(Self {
             reference: address,
-            base_head: commit(&returned.base.sha)?,
+            base: Base::new(returned.base.branch, commit(&returned.base.sha)?),
             head: commit(&returned.head.sha)?,
             hidden: Hidden::default(),
             moved: OnceLock::new(),

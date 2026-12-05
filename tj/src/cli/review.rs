@@ -122,11 +122,12 @@ impl Review {
                 None => pull,
             }
         };
-        // Nothing ticked: a pull request that waits, or has nothing new, needs no checkout.
+        // Nothing ticked: a pull request that waits, or has nothing new at the same head and base
+        // branch, needs no checkout.
         if let Some(posted) = &posted
             && posted.decisions().is_empty()
         {
-            let settled = match posted.record().next(pull.head(), false) {
+            let settled = match posted.record().next(pull.head(), pull.base().name(), false) {
                 Next::Wait => Some(Settled::Wait),
                 Next::Again => Some(Settled::Again),
                 Next::Recount | Next::Proceed => None,
@@ -141,7 +142,7 @@ impl Review {
         let (candidate, checkout) = Detached::fetch(
             &pull.clone_url(),
             pull.reference(),
-            pull.base_head(),
+            pull.base(),
             pull.head(),
             &scratch.path().join("checkout"),
             Path::new(claude::DIFF),
@@ -174,7 +175,7 @@ impl Review {
             Some(posted) => service::decide(&backlog, posted),
             None => Ledger::first(Record::new(pull.number(), Cap::default(), &candidate)),
         };
-        let settled = match ledger.next(candidate.head()) {
+        let settled = match ledger.next(candidate.head(), candidate.base()) {
             Next::Wait => Some(Settled::Wait),
             Next::Again => Some(Settled::Again),
             Next::Recount => Some(Settled::Recount),

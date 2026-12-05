@@ -185,10 +185,11 @@ struct Kept {
     pull: NonZeroU32,
     round: u32,
     head: String,
+    base: String,
     merge_base: String,
     failing: u32,
     cap: u32,
-    extra: u32,
+    limit: u32,
     handover: bool,
     skipped: usize,
     tracked: Vec<Entry>,
@@ -256,10 +257,11 @@ impl Kept {
             pull: record.pull(),
             round: record.round(),
             head: record.head().as_str().to_owned(),
+            base: record.base().to_owned(),
             merge_base: record.merge_base().as_str().to_owned(),
             failing: record.failing(),
             cap: record.cap().get(),
-            extra: record.extra(),
+            limit: record.limit(),
             handover: record.handover(),
             skipped,
             tracked: record
@@ -365,10 +367,11 @@ impl TryFrom<Kept> for Record {
             pull: kept.pull,
             round: kept.round,
             head: oid(&kept.head)?,
+            base: kept.base,
             merge_base: oid(&kept.merge_base)?,
             failing: kept.failing,
             cap: Cap::new(kept.cap).map_err(Unreadable::Cap)?,
-            extra: kept.extra,
+            limit: kept.limit,
             handover: kept.handover,
             tracked: kept
                 .tracked
@@ -396,7 +399,7 @@ mod tests {
 
     /// A record whose one finding says `summary`.
     fn record(summary: &str) -> Record {
-        let candidate = Candidate::new(oid('a'), oid('b'));
+        let candidate = Candidate::new("main".to_owned(), oid('a'), oid('b'));
         let mut record = Record::new(PULL, Cap::default(), &candidate);
         let finding = Finding::new(
             Location::new("src/a-b.rs".to_owned(), Some(3)).unwrap(),
@@ -414,7 +417,7 @@ mod tests {
             Recommendation::new(Action::Fix, "Undo -- it.".to_owned()),
         );
         let mut findings = Findings::new(vec![finding], Vec::new(), Vec::new());
-        record.merge(&candidate, &mut findings).unwrap();
+        record.merge(&candidate, &mut findings, &[]).unwrap();
         record
     }
 
@@ -484,7 +487,7 @@ mod tests {
 
     #[test]
     fn an_exposing_finding_gets_no_file_box_and_none_without_a_tracker() {
-        let candidate = Candidate::new(oid('a'), oid('b'));
+        let candidate = Candidate::new("main".to_owned(), oid('a'), oid('b'));
         let mut record = Record::new(PULL, Cap::default(), &candidate);
         let exposing = Finding::new(
             Location::new("a.rs".to_owned(), Some(1)).unwrap(),
@@ -502,7 +505,7 @@ mod tests {
             Recommendation::new(Action::Fix, "Drop it.".to_owned()),
         );
         let mut findings = Findings::new(vec![exposing], Vec::new(), Vec::new());
-        record.merge(&candidate, &mut findings).unwrap();
+        record.merge(&candidate, &mut findings, &[]).unwrap();
         assert!(
             !boxes(&record, true)
                 .iter()

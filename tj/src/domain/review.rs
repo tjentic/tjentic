@@ -27,19 +27,45 @@ use super::{
     standards::Conventions,
 };
 
+/// A pull request's base branch: its name, and the commit at its tip.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Base {
+    name: String,
+    tip: Oid,
+}
+
+impl Base {
+    /// The branch `name`, at `tip`.
+    pub fn new(name: String, tip: Oid) -> Self {
+        Self { name, tip }
+    }
+
+    /// Its name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The commit at its tip.
+    pub fn tip(&self) -> &Oid {
+        &self.tip
+    }
+}
+
 /// A pull request's whole change: its merge base with the base branch, and its head, and for a
 /// later review, the change since the head an earlier one reviewed.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Candidate {
+    base: String,
     merge_base: Oid,
     head: Oid,
     since: Option<Since>,
 }
 
 impl Candidate {
-    /// The change from `merge_base` to `head`.
-    pub(crate) fn new(merge_base: Oid, head: Oid) -> Self {
+    /// The change from `merge_base`, where it left the branch named `base`, to `head`.
+    pub(crate) fn new(base: String, merge_base: Oid, head: Oid) -> Self {
         Self {
+            base,
             merge_base,
             head,
             since: None,
@@ -66,6 +92,11 @@ impl Candidate {
             Some(since) => format!("{}..{}", since.tree().as_str(), self.head.as_str()),
             None => self.range(),
         }
+    }
+
+    /// The name of the base branch.
+    pub fn base(&self) -> &str {
+        &self.base
     }
 
     /// The commit the pull request left its base branch at.
@@ -192,6 +223,32 @@ impl Location {
 
     pub(crate) fn line(&self) -> Option<u32> {
         self.line
+    }
+
+    /// This location with its file as a path from the repository's root, however the reviewer
+    /// spelled it: `/` for each `\`, `@` for the brief's full-width `＠`, and neither `./` nor
+    /// the folder the reviewer read in front, given each spelling of that folder in
+    /// `checkout`. A file that would be left blank stays as the reviewer named it.
+    pub(crate) fn relative(&self, checkout: &[String]) -> Self {
+        let file = self.file.replace('\\', "/").replace('\u{ff20}', "@");
+        let inside = checkout
+            .iter()
+            .map(|folder| folder.replace('\\', "/"))
+            .filter(|folder| !folder.trim_end_matches('/').is_empty())
+            .find_map(|folder| {
+                file.strip_prefix(folder.trim_end_matches('/'))
+                    .and_then(|path| path.strip_prefix('/'))
+                    .map(str::to_owned)
+            })
+            .unwrap_or(file);
+        let path = inside.trim_start_matches("./");
+        if path.trim().is_empty() {
+            return self.clone();
+        }
+        Self {
+            file: path.to_owned(),
+            line: self.line,
+        }
     }
 }
 
@@ -468,6 +525,11 @@ impl Findings {
         let paths: Vec<&str> = paths.into_iter().collect();
         self.unread.retain(|path| !paths.contains(&path.as_str()));
         self
+    }
+
+    /// Every finding the review kept, in the order the reviewer gave them.
+    pub(crate) fn kept(&self) -> &[Finding] {
+        &self.kept
     }
 
     /// The findings that fail the review.
@@ -1186,7 +1248,11 @@ mod tests {
     const HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
     fn candidate() -> Candidate {
-        Candidate::new(Oid::parse(BASE).unwrap(), Oid::parse(HEAD).unwrap())
+        Candidate::new(
+            "main".to_owned(),
+            Oid::parse(BASE).unwrap(),
+            Oid::parse(HEAD).unwrap(),
+        )
     }
 
     fn finding(kind: Kind) -> Finding {

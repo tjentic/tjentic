@@ -2746,3 +2746,83 @@ fn forged_ticks_and_records_count_for_nothing() {
     assert_eq!(forge.passes(), passes);
     assert_eq!(forge.states().last().unwrap(), "failure");
 }
+
+#[test]
+fn a_retarget_with_nothing_pushed_reads_the_whole_pull_request_again() {
+    let mut forge = Forge::new();
+    forge.answer("findings.json", &findings(&[]));
+    assert_eq!(code(&forge.review(&[])), 0);
+    let passes = forge.passes();
+    let author = forge.author();
+    let root = git(&author, &["rev-list", "--max-parents=0", "main"]);
+    git(
+        &author,
+        &[
+            "push",
+            "--quiet",
+            &forge.bare(),
+            &format!("{root}:refs/heads/old"),
+        ],
+    );
+    fs::write(forge.path().join("gh/base-branch"), "old").unwrap();
+    fs::write(forge.path().join("gh/base-branch-path"), "old").unwrap();
+    forge.base = root;
+    forge.answer("findings.json", &findings(&[DEFECT]));
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 1, "{}", stderr(&output));
+    assert!(forge.passes() > passes, "the reviewer ran");
+    assert_eq!(forge.since(), None);
+}
+
+#[test]
+fn the_comment_lists_the_records_blockers_and_never_a_settled_one() {
+    let mut forge = Forge::new();
+    forge.answer("findings.json", &findings(&[DEFECT]));
+    assert_eq!(code(&forge.review(&[])), 1);
+    forge.publish(&[("feature.py", "y = 2\n")]);
+    forge.verdicts(&[("R1-1", false)], &[]);
+    assert_eq!(code(&forge.review(&[])), 1);
+    let second = forge.comments()[1].clone();
+    assert!(second.contains("**1 blocking finding.**"), "{second}");
+    assert!(!second.contains("No blocking findings"), "{second}");
+
+    // The reviewer reports a waived finding again: it doesn't block.
+    forge.tick("Waive R1-1");
+    forge.publish(&[("feature.py", "y = 3\n")]);
+    let again = DEFECT.replace(r#""reopens":null"#, r#""reopens":"R1-1""#);
+    forge.verdicts(&[], &[&again]);
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 0, "{}", stderr(&output));
+    let third = forge.comments().last().unwrap().clone();
+    assert!(third.contains("**No blocking findings.**"), "{third}");
+    assert!(
+        third.contains("the same as R1-1, which is waived, so it doesn't block"),
+        "{third}"
+    );
+}
+
+#[test]
+fn a_record_too_large_for_a_comment_prints_the_findings_and_sets_error() {
+    let forge = Forge::new();
+    let long = "x".repeat(2_000);
+    let rows: Vec<String> = (1..=40)
+        .map(|line| {
+            found("app.py", line, "HIGH", "change", false)
+                .replace("It breaks.", &format!("It breaks. {long}"))
+        })
+        .collect();
+    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+    forge.answer("findings.json", &findings(&rows));
+
+    let output = forge.review(&[]);
+
+    assert_eq!(code(&output), 2, "{}", stderr(&output));
+    let stderr = stderr(&output);
+    assert!(stderr.contains("could not post its comment"), "{stderr}");
+    assert!(stderr.contains("HIGH on app.py:1."), "{stderr}");
+    assert_eq!(forge.comments(), Vec::<String>::new());
+    assert_eq!(forge.states(), ["pending", "error"]);
+}

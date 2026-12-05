@@ -205,20 +205,23 @@ impl<'a, R: Requests> Filing<'a, R> {
     /// The word TJ writes into the item for `finding`, the same for each finding of this pull
     /// request with the same subject, so a later review finds the item and files no other.
     fn marker(&self, finding: &Finding) -> String {
-        let (file, rule) = finding.subject();
-        // A reviewer may name the file by its path in the checkout, which differs each review.
-        // The brief shows each `@` as U+FF20, so a reviewer may spell the file either way.
+        let (_, rule) = finding.subject();
+        // A reviewer may name the file by its path in the checkout, which differs each review,
+        // or spell it as the brief shows it, so the key takes its path in the repository.
+        let checkout: Vec<String> = self
+            .pull
+            .hidden
+            .0
+            .iter()
+            .filter(|(_, shown)| *shown == CHECKOUT)
+            .map(|(folder, _)| folder.clone())
+            .chain([CHECKOUT.to_owned()])
+            .collect();
+        // A path outside the checkout keeps no local folder either.
         let file = self
             .pull
             .hidden
-            .apply(file)
-            .replace('\\', "/")
-            .replace('\u{ff20}', "@");
-        let file = file
-            .strip_prefix(CHECKOUT)
-            .and_then(|path| path.strip_prefix('/'))
-            .unwrap_or(&file);
-        let file = file.trim_start_matches("./");
+            .apply(finding.location().relative(&checkout).file());
         // The pull request as `owner/repo#N`: no reader sees the key. Items filed before the
         // rule became the convention's full name have other keys, so a later review files
         // those again.
@@ -788,6 +791,7 @@ mod tests {
 
     fn candidate() -> Candidate {
         Candidate::new(
+            "main".to_owned(),
             Oid::parse(&"a".repeat(40)).unwrap(),
             Oid::parse(&"b".repeat(40)).unwrap(),
         )

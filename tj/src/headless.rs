@@ -613,7 +613,7 @@ mod tests {
         Record::new(
             NonZeroU32::new(7).unwrap(),
             Cap::default(),
-            &Candidate::new(oid('a'), oid('b')),
+            &Candidate::new("main".to_owned(), oid('a'), oid('b')),
         )
     }
 

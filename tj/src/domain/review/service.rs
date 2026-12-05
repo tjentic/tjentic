@@ -85,7 +85,8 @@ fn follows_up(backlog: &impl Backlog, ledger: &Ledger) -> bool {
 ///
 /// A pass that gives no result TJ can trust, or an answer missing a verdict, ends the review
 /// with `error`, reported like a verdict, and posts no record. A failure to report leaves no
-/// `pending` behind if GitHub accepts one more status. When another review posted a newer
+/// `pending` behind if GitHub accepts one more status, and an unposted comment's findings
+/// for the terminal. When another review posted a newer
 /// record first, this one posts nothing and leaves that record's status.
 pub fn review<F: Forge, P: Passes, C: Checkout, B: Backlog>(
     ports: &Ports<'_, F, P, C, B>,
@@ -136,10 +137,12 @@ pub fn review<F: Forge, P: Passes, C: Checkout, B: Backlog>(
             unfinished: cause,
         }
     };
+    // Without knowing which record is newest, none can be posted, so the findings go to the
+    // terminal instead.
     match forge.newer(ledger.read()) {
         Ok(Some(newer)) => return yielded(forge, newer, candidate.head()),
         Ok(None) => {}
-        Err(error) => return Err(failed(error, cause)),
+        Err(error) => return Err(failed(error.unposted(forge.draft(&report)), cause)),
     }
     match forge.finish(&report) {
         Ok(comment) => Ok(Concluded {
@@ -254,7 +257,7 @@ fn run(
         return Ok((native, findings, None));
     }
     let progress = record
-        .merge(candidate, &mut findings)
+        .merge(candidate, &mut findings, &checkout.folder())
         .map_err(Unfinished::Round)?;
     findings.file(
         |finding| backlog.subject(finding),
@@ -288,6 +291,8 @@ mod tests {
     struct Recorded {
         calls: RefCell<Vec<String>>,
         refuse_finish: bool,
+        /// Whether reading the comments for a newer record fails.
+        refuse_newer: bool,
         /// A record another review posts before this one reports.
         newer: Option<Posted>,
     }
@@ -316,7 +321,20 @@ mod tests {
         }
 
         fn newer(&self, _: Option<&Comment>) -> Result<Option<Posted>, ForgeError> {
+            if self.refuse_newer {
+                return Err(ForgeError::new("read the review record", "HTTP 502".into()));
+            }
             Ok(self.newer.clone())
+        }
+
+        fn draft(&self, report: &Report<'_>) -> String {
+            let summaries: Vec<&str> = match report.outcome() {
+                Outcome::Reviewed { findings, .. } => {
+                    findings.kept().iter().map(Finding::summary).collect()
+                }
+                Outcome::Incomplete(_) => Vec::new(),
+            };
+            format!("{}: {}", report.status(), summaries.join(", "))
         }
 
         fn settle(&self, settlement: &Settlement<'_>) -> Result<String, ForgeError> {
@@ -401,6 +419,10 @@ mod tests {
     }
 
     impl Checkout for Tree {
+        fn folder(&self) -> Vec<String> {
+            vec!["/review/checkout".to_owned()]
+        }
+
         fn require_unchanged(&self) -> Result<(), CheckoutError> {
             let mut checks = self.checks.borrow_mut();
             *checks += 1;
@@ -493,7 +515,7 @@ mod tests {
         passes: &Told,
         changed_after: u32,
     ) -> Result<Concluded, ReviewError> {
-        let candidate = Candidate::new(oid('a'), oid('b'));
+        let candidate = Candidate::new("main".to_owned(), oid('a'), oid('b'));
         let record = Record::new(NonZeroU32::new(7).unwrap(), Cap::default(), &candidate);
         reviewed_on(backlog, forge, passes, changed_after, Ledger::first(record))
     }
@@ -505,7 +527,7 @@ mod tests {
         changed_after: u32,
         ledger: Ledger,
     ) -> Result<Concluded, ReviewError> {
-        let candidate = Candidate::new(oid('a'), oid('b'));
+        let candidate = Candidate::new("main".to_owned(), oid('a'), oid('b'));
         let standards = Standards::new(Vec::new(), Conventions::new([]), None);
         let tree = Tree {
             checks: RefCell::new(0),
@@ -524,10 +546,10 @@ mod tests {
     /// The record after a first review of head `b…` found one blocking finding, R1-1, posted
     /// in comment 1.
     fn posted(decisions: Decisions) -> Posted {
-        let candidate = Candidate::new(oid('a'), oid('b'));
+        let candidate = Candidate::new("main".to_owned(), oid('a'), oid('b'));
         let mut record = Record::new(NonZeroU32::new(7).unwrap(), Cap::default(), &candidate);
         let mut findings = Findings::new(vec![defect()], Vec::new(), Vec::new());
-        record.merge(&candidate, &mut findings).unwrap();
+        record.merge(&candidate, &mut findings, &[]).unwrap();
         Posted::new(
             record,
             decisions,
@@ -577,6 +599,25 @@ mod tests {
         let calls = forge.calls.borrow();
         assert_eq!(calls[0], "pending");
         assert!(calls[1].starts_with("error: GitHub could not post the comment"));
+    }
+
+    #[test]
+    fn findings_that_cannot_be_posted_for_want_of_the_newest_record_reach_the_terminal() {
+        let forge = Recorded {
+            refuse_newer: true,
+            ..Recorded::default()
+        };
+        let passes = Told::new(false, vec![defect()]);
+
+        let error = reviewed(&forge, &passes, 2).unwrap_err();
+
+        let ReviewError::Finish { source, .. } = &error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(source.report(), Some("failure: HIGH Change"));
+        let calls = forge.calls.borrow();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert!(calls[1].starts_with("error: GitHub could not read the review record"));
     }
 
     #[test]
@@ -760,7 +801,11 @@ mod tests {
         )
         .with_verdicts([(FindingId::parse("R1-1").unwrap(), verdict(false))].into());
         record
-            .merge(&Candidate::new(oid('a'), oid('c')), &mut findings)
+            .merge(
+                &Candidate::new("main".to_owned(), oid('a'), oid('c')),
+                &mut findings,
+                &[],
+            )
             .unwrap();
         assert!(record.handover());
         let ticked = Posted::new(
@@ -773,7 +818,7 @@ mod tests {
             earlier.comment().clone(),
         );
         let ledger = decide(&backlog, ticked);
-        assert_eq!(ledger.next(&oid('c')), Next::Recount);
+        assert_eq!(ledger.next(&oid('c'), "main"), Next::Recount);
         assert_eq!(*backlog.filed.borrow(), ["R2-1"]);
         let forge = Recorded::default();
         let concluded = conclude(&forge, &backlog, Settled::Recount, &ledger, &oid('c')).unwrap();

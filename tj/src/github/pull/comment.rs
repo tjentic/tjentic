@@ -175,6 +175,17 @@ impl<'a> Comment<'a> {
                 return row;
             };
             // TJ's own text, so a filed item's address may link.
+            let settled = finding
+                .tracked()
+                .and_then(|id| self.0.round()?.record().find(id))
+                .filter(|tracked| !tracked.is_open());
+            if let Some(tracked) = settled {
+                return format!(
+                    "{row} the same as {}, which is {}, so it doesn't block |",
+                    tracked.id(),
+                    tracked.standing()
+                );
+            }
             match finding.filed() {
                 Some(filed) => format!("{row} outside this change, filed as {} |", filed.place()),
                 None if finding.in_change() && tracks && finding.tracked().is_none() => {
@@ -234,10 +245,10 @@ impl<'a> Comment<'a> {
     fn reviewed(&self, findings: &Findings, native: &str, room: usize) -> Vec<String> {
         let mut lines = self.header();
         lines.push(String::new());
-        if let Some(round) = self.0.round() {
+        let round = self.0.round();
+        if let Some(round) = round {
             lines.extend(self.round(round, findings));
         }
-        let blocking: Vec<&Finding> = findings.blocking().collect();
         // Before the tables, which a long comment cuts, so the reason always stays.
         if let Some(reason) = findings.unfiled() {
             lines.extend([
@@ -291,13 +302,39 @@ impl<'a> Comment<'a> {
                 String::new(),
             ]);
         }
-        if blocking.is_empty() {
+        // With a record, what blocks is what it holds open after this round, whichever round
+        // raised it: a finding this round that names a waived or filed one doesn't block.
+        let (blocking, others, folded) = match round {
+            Some(round) => {
+                let record = round.record();
+                let blockers: Vec<&Tracked> = record.blockers().collect();
+                lines.extend(Shown(round.ledger(), self.1).blocking(&blockers));
+                let counted = |finding: &&Finding| {
+                    finding
+                        .tracked()
+                        .and_then(|id| record.find(id))
+                        .is_some_and(Tracked::blocks)
+                };
+                let (folded, others): (Vec<&Finding>, Vec<&Finding>) = findings
+                    .kept()
+                    .iter()
+                    .filter(|finding| !counted(finding))
+                    .partition(|finding| finding.in_change() && finding.tracked().is_none());
+                (Vec::new(), others, folded)
+            }
+            None => (
+                findings.blocking().collect(),
+                findings.others().collect(),
+                Vec::new(),
+            ),
+        };
+        if round.is_none() && blocking.is_empty() {
             lines.push(if findings.unread().is_empty() {
                 "**No blocking findings.**".to_owned()
             } else {
                 "No blocking findings.".to_owned()
             });
-        } else {
+        } else if !blocking.is_empty() {
             lines.push(format!(
                 "**{}.**",
                 Counted(blocking.len(), "blocking finding")
@@ -305,7 +342,6 @@ impl<'a> Comment<'a> {
             lines.push(String::new());
             lines.extend(self.table(&blocking, None));
         }
-        let others: Vec<&Finding> = findings.others().collect();
         if !others.is_empty() {
             let advice = if others.iter().any(|finding| finding.in_change()) {
                 " Fix each marked for this PR before merging; the next review at the new head \
@@ -319,6 +355,19 @@ impl<'a> Comment<'a> {
                 String::new(),
             ]);
             lines.extend(self.table(&others, Some(findings)));
+        }
+        if !folded.is_empty() {
+            lines.extend([
+                String::new(),
+                format!(
+                    "<details><summary>{} on lines this round didn't change, so not tracked\
+                     </summary>",
+                    Counted(folded.len(), "small finding")
+                ),
+                String::new(),
+            ]);
+            lines.extend(self.table(&folded, Some(findings)));
+            lines.extend([String::new(), "</details>".to_owned()]);
         }
         if !findings.dismissed().is_empty() {
             lines.extend([
@@ -498,6 +547,39 @@ impl Shown<'_> {
         lines
     }
 
+    /// The record's blocking findings after this round, whichever round raised them.
+    fn blocking(&self, blockers: &[&Tracked]) -> Vec<String> {
+        if blockers.is_empty() {
+            return vec!["**No blocking findings.**".to_owned()];
+        }
+        let mut lines = vec![
+            format!("**{}.**", Counted(blockers.len(), "blocking finding")),
+            String::new(),
+            "| ID | Where | Kind | Finding |".to_owned(),
+            "| --- | --- | --- | --- |".to_owned(),
+        ];
+        lines.extend(blockers.iter().map(|tracked| {
+            let wording = tracked.wording();
+            let exposes = if tracked.effect().exposes() {
+                "Could expose a secret, credential or private file: "
+            } else {
+                ""
+            };
+            format!(
+                "| {} | {} | {} | {} |",
+                tracked.id(),
+                self.cell(&wording.location().to_string()),
+                self.cell(wording.label()),
+                self.cell(&format!(
+                    "{exposes}{} {}",
+                    wording.summary(),
+                    wording.consequence()
+                ))
+            )
+        }));
+        lines
+    }
+
     /// At a handover, a recommendation for each open finding.
     fn recommendations(&self) -> Vec<String> {
         let record = self.0.record();
@@ -578,6 +660,12 @@ impl fmt::Display for Note<'_> {
                 Settled::Carry => format!(
                     "Only the base branch merged in since round {}'s review, so no reviewer ran: \
                      the record moves to this head.",
+                    record.round()
+                ),
+                // A handed over pull request isn't reviewed again until a decision allows it.
+                _ if settlement.head() != record.head() => format!(
+                    "Not reviewed: what was pushed since round {} waits for a decision on its \
+                     findings, so no reviewer ran.",
                     record.round()
                 ),
                 Settled::Recount | Settled::Wait | Settled::Again => format!(
@@ -753,7 +841,7 @@ mod tests {
         fn new() -> Self {
             let oid = |c: char| Oid::parse(&c.to_string().repeat(40)).unwrap();
             Self {
-                candidate: Candidate::new(oid('a'), oid('b')),
+                candidate: Candidate::new("main".to_owned(), oid('a'), oid('b')),
                 reviewer: Reviewer::new(
                     Client::Claude,
                     Lane::L4,

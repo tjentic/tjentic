@@ -335,8 +335,9 @@ impl Tracked {
         }
     }
 
-    /// `finding`, which review `id`'s round raised.
-    fn raised(id: FindingId, finding: &Finding) -> Self {
+    /// `finding`, which review `id`'s round raised, at its path in the repository, given each
+    /// spelling of the `checkout` folder the reviewer read.
+    fn raised(id: FindingId, finding: &Finding, checkout: &[String]) -> Self {
         let convention = finding
             .convention()
             .map(|convention| format!(" · {convention}"))
@@ -344,7 +345,7 @@ impl Tracked {
         Self {
             id,
             wording: Wording {
-                location: finding.location().clone(),
+                location: finding.location().relative(checkout),
                 label: format!("{} · {}{convention}", finding.severity(), finding.kind()),
                 summary: finding.summary().to_owned(),
                 consequence: finding.consequence().to_owned(),
@@ -416,12 +417,26 @@ impl Tracked {
         )
     }
 
-    fn reopen(&mut self) -> Result<(), TransitionError> {
+    /// Reopen it as `finding` says it came back: its effect, wording and recommendation are
+    /// the new finding's.
+    fn reopen(&mut self, finding: &Finding, checkout: &[String]) -> Result<(), TransitionError> {
         self.moved(
             |standing| matches!(standing, Standing::Fixed { .. }),
             Standing::Open,
             "reopened",
-        )
+        )?;
+        *self = Self::raised(self.id, finding, checkout);
+        Ok(())
+    }
+
+    /// Take in `finding`, a later review's finding at the same place while this one is open: it
+    /// blocks, and could expose something, when either does.
+    fn absorb(&mut self, finding: &Finding) {
+        self.effect.blocks |= finding.blocks();
+        if finding.exposes && !self.effect.exposes {
+            self.effect.exposes = true;
+            self.recommendation = self.recommendation.take().map(Recommendation::for_exposing);
+        }
     }
 
     fn waive(&mut self, round: u32) -> Result<(), TransitionError> {
@@ -482,9 +497,11 @@ impl Hunks {
 
     /// Whether the change covers `location`: its file, and a line within [`CONTEXT`] lines of a
     /// changed one, or any line of a file with no hunk. A finding with no line covers its file.
-    pub fn covers(&self, location: &Location) -> bool {
-        let file = location.file.trim_start_matches("./");
-        let Some(ranges) = self.0.get(file) else {
+    /// The reviewer may spell the file in any way [`Location::relative`] reads, given each
+    /// spelling of the `checkout` folder it read.
+    pub fn covers(&self, location: &Location, checkout: &[String]) -> bool {
+        let location = location.relative(checkout);
+        let Some(ranges) = self.0.get(location.file()) else {
             return false;
         };
         let Some(line) = location.line else {
@@ -686,6 +703,14 @@ pub enum RestoreError {
         /// Reviews.
         round: u32,
     },
+    /// It hands over sooner than its cap.
+    #[error("the record hands over at {limit} failing reviews, under its cap of {cap}")]
+    Limit {
+        /// The failing reviews at which it hands over.
+        limit: u32,
+        /// Its cap.
+        cap: u32,
+    },
     /// It tracks one ID twice.
     #[error("the record tracks {0} twice")]
     Twice(FindingId),
@@ -711,14 +736,17 @@ pub struct Saved {
     pub round: u32,
     /// The head the last review covered.
     pub head: Oid,
+    /// The name of the base branch it was reviewed against.
+    pub base: String,
     /// Its merge base with the base branch.
     pub merge_base: Oid,
     /// The reviews that ended with a blocking finding open.
     pub failing: u32,
-    /// The failing reviews before a handover.
+    /// The failing reviews before a handover, before any other round was allowed.
     pub cap: Cap,
-    /// The extra rounds the maintainer allowed.
-    pub extra: u32,
+    /// The failing reviews at which TJ hands over: the cap, or one more than the failing
+    /// reviews when another round was last allowed.
+    pub limit: u32,
     /// Whether the pull request waits for a decision.
     pub handover: bool,
     /// Its findings.
@@ -733,10 +761,11 @@ pub struct Record {
     pull: NonZeroU32,
     round: u32,
     head: Oid,
+    base: String,
     merge_base: Oid,
     failing: u32,
     cap: Cap,
-    extra: u32,
+    limit: u32,
     handover: bool,
     tracked: Vec<Tracked>,
 }
@@ -748,21 +777,28 @@ impl Record {
             pull,
             round: 0,
             head: candidate.head().clone(),
+            base: candidate.base().to_owned(),
             merge_base: candidate.merge_base().clone(),
             failing: 0,
             cap,
-            extra: 0,
+            limit: cap.get(),
             handover: false,
             tracked: Vec::new(),
         }
     }
 
     /// A record as read from GitHub, refused unless it has reviewed something, counts no more
-    /// failing reviews than reviews, and tracks each ID once, raised and settled within its
-    /// rounds.
+    /// failing reviews than reviews, hands over no sooner than the cap, and tracks each ID
+    /// once, raised and settled within its rounds.
     pub fn restore(saved: Saved) -> Result<Self, RestoreError> {
         if saved.round == 0 {
             return Err(RestoreError::NoRound);
+        }
+        if saved.limit < saved.cap.get() {
+            return Err(RestoreError::Limit {
+                limit: saved.limit,
+                cap: saved.cap.get(),
+            });
         }
         if saved.failing > saved.round {
             return Err(RestoreError::Failing {
@@ -791,10 +827,11 @@ impl Record {
             pull: saved.pull,
             round: saved.round,
             head: saved.head,
+            base: saved.base,
             merge_base: saved.merge_base,
             failing: saved.failing,
             cap: saved.cap,
-            extra: saved.extra,
+            limit: saved.limit,
             handover: saved.handover,
             tracked: saved.tracked,
         })
@@ -815,6 +852,11 @@ impl Record {
         &self.head
     }
 
+    /// The name of the base branch the last review was against.
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
     /// The last review's merge base.
     pub fn merge_base(&self) -> &Oid {
         &self.merge_base
@@ -829,14 +871,10 @@ impl Record {
         self.cap
     }
 
-    /// The extra rounds allowed after the cap.
-    pub(crate) fn extra(&self) -> u32 {
-        self.extra
-    }
-
-    /// The failing reviews before a handover: the cap and every extra round allowed.
+    /// The failing reviews at which TJ hands over: the cap, or one more than the failing
+    /// reviews when another round was last allowed.
     pub(crate) fn limit(&self) -> u32 {
-        self.cap.get().saturating_add(self.extra)
+        self.limit
     }
 
     /// Whether the pull request waits for a decision.
@@ -873,13 +911,14 @@ impl Record {
         }
     }
 
-    /// What a run at `head` does once the ticked decisions are applied: a handed over pull
-    /// request waits, the head the record covers is not reviewed again, and a new head is.
-    /// `changed` says whether the ticked decisions changed anything, so it must be posted.
-    pub fn next(&self, head: &Oid, changed: bool) -> Next {
+    /// What a run at `head`, against the branch named `base`, does once the ticked decisions
+    /// are applied: a handed over pull request waits, the head and base the record covers are
+    /// not reviewed again, and a new head or base is. `changed` says whether the ticked
+    /// decisions changed anything, so it must be posted.
+    pub fn next(&self, head: &Oid, base: &str, changed: bool) -> Next {
         let next = if self.handover {
             Next::Wait
-        } else if self.round > 0 && *head == self.head {
+        } else if self.round > 0 && *head == self.head && base == self.base {
             Next::Again
         } else {
             Next::Proceed
@@ -895,7 +934,8 @@ impl Record {
     /// when ticked. Following up wins over waiving one finding. Only an open finding is
     /// settled, and one that could expose something is never filed. Filing stops at the first
     /// that fails, leaving the rest open. A handed over pull request still waits while a
-    /// blocking finding is open, unless another round is allowed.
+    /// blocking finding is open, unless another round is allowed: exactly one more failing
+    /// review, however many failed before.
     pub(crate) fn apply(
         &mut self,
         decisions: &Decisions,
@@ -927,7 +967,7 @@ impl Record {
             }
         }
         if self.handover && decisions.another_round {
-            self.extra = self.extra.saturating_add(1);
+            self.limit = self.failing.saturating_add(1);
             decided.another_round = true;
         }
         self.handover = self.handover && !decided.another_round && self.blockers().next().is_some();
@@ -936,8 +976,12 @@ impl Record {
 
     /// Merge one finished review of `candidate`, which returned `findings`, into the record as
     /// its next round. Each open finding needs exactly one verdict. A finding that reopens a
-    /// fixed one reopens it under its ID; one that names a waived or filed finding stays
-    /// settled, as the maintainer left it. A new finding is tracked when it blocks, or
+    /// fixed one reopens it under its ID, as the new finding says it; one that names a waived
+    /// or filed finding stays settled, as the maintainer left it. A finding TJ would track at
+    /// the file and line of an earlier one still open is that one, so one problem is tracked
+    /// once. Paths are compared
+    /// from the repository's root, given each spelling of the `checkout` folder the reviewer
+    /// read. A new finding is tracked when it blocks, or
     /// is in the change and in what this round reviewed: the whole pull request, or the change
     /// since the last reviewed head. Each finding tracked gets its ID. The pull request is
     /// handed over when this review fails at the limit, or fixed none of the blocking findings
@@ -951,6 +995,7 @@ impl Record {
         &mut self,
         candidate: &Candidate,
         findings: &mut Findings,
+        checkout: &[String],
     ) -> Result<Progress, RoundError> {
         let earlier: Vec<FindingId> = self
             .tracked
@@ -1000,16 +1045,28 @@ impl Record {
             if let Some(named) = finding.reopens
                 && let Some(tracked) = self.tracked.iter_mut().find(|tracked| tracked.id == named)
             {
-                if tracked.reopen().is_ok() {
-                    tracked.recommendation.clone_from(&finding.recommendation);
-                }
                 // A finding still open, or settled by a decision, is tracked once already.
+                let _ = tracked.reopen(finding, checkout);
                 finding.tracked = Some(named);
+                continue;
+            }
+            // An earlier finding the reviewer listed again. One outside the change that
+            // doesn't block is filed, never tracked, so it is never that one.
+            let place = finding.location().relative(checkout);
+            if (finding.blocks() || finding.in_change())
+                && let Some(same) = self.tracked.iter_mut().find(|tracked| {
+                    tracked.is_open()
+                        && earlier.contains(&tracked.id)
+                        && tracked.wording.location == place
+                })
+            {
+                same.absorb(finding);
+                finding.tracked = Some(same.id);
                 continue;
             }
             let counts = finding.blocks()
                 || (finding.in_change()
-                    && pushed.is_none_or(|hunks| hunks.covers(finding.location())));
+                    && pushed.is_none_or(|hunks| hunks.covers(finding.location(), checkout)));
             if !counts {
                 continue;
             }
@@ -1019,11 +1076,12 @@ impl Record {
                 number: NonZeroU32::new(raised).expect("counted from 1"),
             };
             raised_blocking |= finding.blocks();
-            self.tracked.push(Tracked::raised(id, finding));
+            self.tracked.push(Tracked::raised(id, finding, checkout));
             finding.tracked = Some(id);
         }
         self.round = round;
         self.head = candidate.head().clone();
+        candidate.base().clone_into(&mut self.base);
         self.merge_base = candidate.merge_base().clone();
         let failing = self.blockers().next().is_some();
         if failing {
@@ -1043,6 +1101,7 @@ impl Record {
     /// base branch was merged in.
     pub fn carry(&mut self, candidate: &Candidate) {
         self.head = candidate.head().clone();
+        candidate.base().clone_into(&mut self.base);
         self.merge_base = candidate.merge_base().clone();
     }
 
@@ -1216,9 +1275,10 @@ impl Ledger {
         &self.decided
     }
 
-    /// What a run at `head` does next, with the decisions applied.
-    pub fn next(&self, head: &Oid) -> Next {
-        self.record.next(head, !self.decided.is_empty())
+    /// What a run at `head`, against the branch named `base`, does next, with the decisions
+    /// applied.
+    pub fn next(&self, head: &Oid, base: &str) -> Next {
+        self.record.next(head, base, !self.decided.is_empty())
     }
 
     /// Move the record to `candidate`, whose author changed nothing since its head.
@@ -1340,7 +1400,7 @@ mod tests {
     }
 
     fn candidate(head: char) -> Candidate {
-        Candidate::new(oid('a'), oid(head))
+        Candidate::new("main".to_owned(), oid('a'), oid(head))
     }
 
     fn id(text: &str) -> FindingId {
@@ -1395,7 +1455,7 @@ mod tests {
     ) -> Result<(Progress, Findings), RoundError> {
         let mut findings = reviewed(kept, verdicts);
         record
-            .merge(&candidate(head), &mut findings)
+            .merge(&candidate(head), &mut findings, &[])
             .map(|progress| (progress, findings))
     }
 
@@ -1430,7 +1490,7 @@ mod tests {
         hunks.add("a.rs", 40, 0);
         hunks.touch("logo.png");
         let at = |file: &str, line: Option<u32>| {
-            hunks.covers(&Location::new(file.to_owned(), line).unwrap())
+            hunks.covers(&Location::new(file.to_owned(), line).unwrap(), &[])
         };
         for line in [7, 10, 11, 14, 37, 43] {
             assert!(at("a.rs", Some(line)), "{line}");
@@ -1457,7 +1517,7 @@ mod tests {
             "Binary files a/logo.png and b/logo.png differ\n",
         );
         let at = |file: &str, line: u32| {
-            hunks.covers(&Location::new(file.to_owned(), Some(line)).unwrap())
+            hunks.covers(&Location::new(file.to_owned(), Some(line)).unwrap(), &[])
         };
         assert!(at("a.rs", 1) && at("a.rs", 4) && at("a.rs", 33) && at("a.rs", 36));
         assert!(!at("a.rs", 900) && !at("a.rs", 26) && !at("a.rs", 37));
@@ -1518,7 +1578,7 @@ mod tests {
             &[("R1-1", true)],
         );
         let progress = record
-            .merge(&candidate('c').with_since(since), &mut findings)
+            .merge(&candidate('c').with_since(since), &mut findings, &[])
             .unwrap();
         assert_eq!(progress.earlier(), [id("R1-1")]);
         assert_eq!(standing(&record, "R1-1"), Standing::Fixed { round: 2 });
@@ -1600,6 +1660,147 @@ mod tests {
         assert_eq!(record.status(), Status::Success);
     }
 
+    #[test]
+    fn a_reopened_finding_takes_the_new_findings_effect_wording_and_exposing_advice() {
+        let mut record = record();
+        let small = finding("a.rs", 1, Severity::Low, Scope::Change)
+            .following(None, Recommendation::new(Action::File, "later".to_owned()));
+        merge(&mut record, 'b', vec![small], &[]).unwrap();
+        merge(&mut record, 'c', Vec::new(), &[("R1-1", true)]).unwrap();
+        let mut back = Finding::new(
+            Location::new("b.rs".to_owned(), Some(9)).unwrap(),
+            Kind::Defect,
+            Severity::Critical,
+            None,
+            "Logs the token.".to_owned(),
+            "It leaks.".to_owned(),
+            None,
+        )
+        .unwrap()
+        .reaching(Scope::Change, true)
+        .following(None, Recommendation::new(Action::File, "later".to_owned()));
+        back.reopens = Some(id("R1-1"));
+
+        merge(&mut record, 'd', vec![back], &[]).unwrap();
+
+        let tracked = record.find(id("R1-1")).unwrap();
+        assert!(tracked.blocks() && tracked.effect().exposes());
+        assert_eq!(tracked.wording().summary(), "Logs the token.");
+        assert_eq!(tracked.wording().location().to_string(), "b.rs:9");
+        assert!(tracked.wording().label().starts_with("CRITICAL"));
+        assert_eq!(tracked.recommendation().unwrap().action(), Action::Fix);
+        assert_eq!(record.status(), Status::Failure);
+    }
+
+    #[test]
+    fn a_finding_at_an_open_ones_file_and_line_is_that_one() {
+        let mut record = record();
+        merge(&mut record, 'b', vec![high("a.rs", 1)], &[]).unwrap();
+        let checkout = ["/review/checkout".to_owned()];
+        let mut findings = reviewed(
+            vec![
+                finding("/review/checkout/a.rs", 1, Severity::Low, Scope::Change)
+                    .reaching(Scope::Change, true),
+            ],
+            &[("R1-1", false)],
+        );
+
+        let progress = record
+            .merge(&candidate('c'), &mut findings, &checkout)
+            .unwrap();
+
+        assert_eq!(findings.kept[0].tracked, Some(id("R1-1")));
+        assert_eq!(record.tracked().len(), 1);
+        assert!(!progress.stalled() && !record.handover());
+        let tracked = record.find(id("R1-1")).unwrap();
+        assert!(tracked.blocks() && tracked.effect().exposes());
+        assert_eq!(tracked.recommendation().unwrap().action(), Action::Fix);
+        // Waiving it leaves nothing blocking: no copy of it was tracked.
+        record.apply(&Decisions::new(false, vec![id("R1-1")], Vec::new()), |_| {
+            unreachable!("nothing is followed up")
+        });
+        assert_eq!(record.status(), Status::Success);
+    }
+
+    #[test]
+    fn a_small_finding_on_a_changed_line_is_tracked_however_its_file_is_spelled() {
+        let mut hunks = Hunks::default();
+        hunks.add("icons/a@2x.svg", 4, 1);
+        let checkout = [
+            "/review/checkout".to_owned(),
+            r"C:\review\checkout".to_owned(),
+        ];
+        for file in [
+            "icons/a@2x.svg",
+            "./icons/a\u{ff20}2x.svg",
+            "/review/checkout/icons/a@2x.svg",
+            r"C:\review\checkout\icons\a@2x.svg",
+            "icons\\a\u{ff20}2x.svg",
+        ] {
+            let location = Location::new(file.to_owned(), Some(4)).unwrap();
+            assert!(hunks.covers(&location, &checkout), "{file}");
+        }
+        assert!(!hunks.covers(
+            &Location::new("/elsewhere/icons/a@2x.svg".to_owned(), Some(4)).unwrap(),
+            &checkout
+        ));
+
+        let mut record = record();
+        merge(&mut record, 'b', Vec::new(), &[]).unwrap();
+        let since = Since::new(oid('b'), 1, oid('f'), hunks);
+        let mut findings = reviewed(
+            vec![finding(
+                "/review/checkout/icons/a\u{ff20}2x.svg",
+                4,
+                Severity::Low,
+                Scope::Change,
+            )],
+            &[],
+        );
+        record
+            .merge(&candidate('c').with_since(since), &mut findings, &checkout)
+            .unwrap();
+        assert_eq!(findings.kept[0].tracked, Some(id("R2-1")));
+        assert_eq!(
+            record.find(id("R2-1")).unwrap().wording().location().file(),
+            "icons/a@2x.svg"
+        );
+    }
+
+    #[test]
+    fn another_base_branch_at_the_same_head_is_reviewed_again() {
+        let mut record = record();
+        merge(&mut record, 'b', Vec::new(), &[]).unwrap();
+        assert_eq!(record.next(&oid('b'), "main", false), Next::Again);
+        assert_eq!(record.next(&oid('b'), "release", false), Next::Proceed);
+        assert_eq!(record.next(&oid('b'), "release", true), Next::Proceed);
+    }
+
+    #[test]
+    fn another_round_allows_exactly_one_more_failing_review_after_an_early_handover() {
+        let mut record = record();
+        merge(&mut record, 'b', vec![high("a.rs", 1)], &[]).unwrap();
+        merge(&mut record, 'c', vec![high("b.rs", 1)], &[("R1-1", false)]).unwrap();
+        assert!(record.handover());
+        assert_eq!(record.failing(), 2);
+
+        record.apply(&Decisions::new(true, Vec::new(), Vec::new()), |_| {
+            unreachable!("nothing is followed up")
+        });
+        assert_eq!(record.limit(), 3);
+        assert!(!record.handover());
+        merge(
+            &mut record,
+            'd',
+            Vec::new(),
+            &[("R1-1", false), ("R2-1", true)],
+        )
+        .unwrap();
+
+        assert_eq!(record.failing(), 3);
+        assert!(record.handover(), "one more failing review, not two");
+    }
+
     /// A record handed over at the cap: three failing reviews, each raising one blocker.
     fn handed_over() -> Record {
         let mut record = record();
@@ -1614,8 +1815,8 @@ mod tests {
         let record = handed_over();
         assert_eq!((record.round(), record.failing()), (3, 3));
         assert!(record.handover());
-        assert_eq!(record.next(&oid('d'), false), Next::Wait);
-        assert_eq!(record.next(&oid('e'), false), Next::Wait);
+        assert_eq!(record.next(&oid('d'), "main", false), Next::Wait);
+        assert_eq!(record.next(&oid('e'), "main", false), Next::Wait);
     }
 
     #[test]
@@ -1644,13 +1845,13 @@ mod tests {
     fn what_a_run_does_follows_from_the_record_once_decisions_apply() {
         let mut record = record();
         assert_eq!(
-            record.next(&oid('b'), false),
+            record.next(&oid('b'), "main", false),
             Next::Proceed,
             "nothing reviewed yet"
         );
         merge(&mut record, 'b', vec![high("a.rs", 1)], &[]).unwrap();
-        assert_eq!(record.next(&oid('b'), false), Next::Again);
-        assert_eq!(record.next(&oid('c'), false), Next::Proceed);
+        assert_eq!(record.next(&oid('b'), "main", false), Next::Again);
+        assert_eq!(record.next(&oid('c'), "main", false), Next::Proceed);
 
         let waive = |ids: &[&str]| {
             Decisions::new(false, ids.iter().map(|text| id(text)).collect(), Vec::new())
@@ -1659,18 +1860,18 @@ mod tests {
         all.apply(&waive(&["R3-1"]), |_| {
             unreachable!("nothing is followed up")
         });
-        assert_eq!(all.next(&oid('d'), true), Next::Recount);
-        assert_eq!(all.next(&oid('e'), true), Next::Proceed);
+        assert_eq!(all.next(&oid('d'), "main", true), Next::Recount);
+        assert_eq!(all.next(&oid('e'), "main", true), Next::Proceed);
         let mut another = handed_over();
         another.apply(&Decisions::new(true, Vec::new(), Vec::new()), |_| {
             unreachable!("nothing is followed up")
         });
-        assert_eq!(another.next(&oid('e'), true), Next::Proceed);
+        assert_eq!(another.next(&oid('e'), "main", true), Next::Proceed);
         let mut partly = handed_over();
         partly.apply(&waive(&["R9-9"]), |_| {
             unreachable!("nothing is followed up")
         });
-        assert_eq!(partly.next(&oid('e'), false), Next::Wait);
+        assert_eq!(partly.next(&oid('e'), "main", false), Next::Wait);
     }
 
     #[test]
@@ -1694,7 +1895,7 @@ mod tests {
         assert_eq!(decided.filed()[0].0, id("R1-1"));
         assert_eq!(decided.waived(), [id("R1-2")]);
         assert!(!decided.another_round(), "only at a handover");
-        assert_eq!(record.extra(), 0);
+        assert_eq!(record.limit(), 3);
         assert_eq!(record.status(), Status::Success);
     }
 
@@ -1768,14 +1969,16 @@ mod tests {
         let mut record = record();
         let exposing =
             finding("a.rs", 1, Severity::Low, Scope::Change).reaching(Scope::Change, true);
-        merge(&mut record, 'b', vec![exposing.clone()], &[]).unwrap();
-        merge(&mut record, 'c', vec![exposing], &[("R1-1", false)]).unwrap();
+        let another =
+            finding("b.rs", 1, Severity::Low, Scope::Change).reaching(Scope::Change, true);
+        merge(&mut record, 'b', vec![exposing], &[]).unwrap();
+        merge(&mut record, 'c', vec![another], &[("R1-1", false)]).unwrap();
         assert!(record.handover());
         let follow_up = Decisions::new(false, Vec::new(), vec![id("R1-1")]);
         let decided = record.apply(&follow_up, |_| unreachable!("never filed"));
         assert!(decided.is_empty());
         assert_eq!(standing(&record, "R1-1"), Standing::Open);
-        assert_eq!(record.next(&oid('e'), false), Next::Wait);
+        assert_eq!(record.next(&oid('e'), "main", false), Next::Wait);
     }
 
     #[test]
@@ -1799,10 +2002,11 @@ mod tests {
             pull: NonZeroU32::new(7).unwrap(),
             round,
             head: oid('b'),
+            base: "main".to_owned(),
             merge_base: oid('a'),
             failing,
             cap: Cap::default(),
-            extra: 0,
+            limit: 3,
             handover: false,
             tracked,
         };
@@ -1822,6 +2026,13 @@ mod tests {
             Record::restore(saved(1, 2, Vec::new())),
             Err(RestoreError::Failing { .. })
         ));
+        assert_eq!(
+            Record::restore(Saved {
+                limit: 2,
+                ..saved(1, 1, Vec::new())
+            }),
+            Err(RestoreError::Limit { limit: 2, cap: 3 })
+        );
         assert_eq!(
             Record::restore(saved(
                 1,

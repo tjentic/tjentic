@@ -249,6 +249,29 @@ This is core step 2h, without the `reqwest` switch. It guarantees:
 | Every flag that names a folder, profile, interpreter, listener, marketplace or directory TJ can find itself: `--state`, `--config`, `--python`, `--claude-profile`, `--codex`, `--listener`, `--profile`, `selection --marketplace`, `selection --directory` and `item create --directory`, which run from that folder instead, `worktree --directory`, and `worktree` itself. `sessions --path` and `--cwd` stay: they name a session's folder, not TJ's own | `main` resolves them ([one entry: who is calling](#21-one-entry-who-is-calling)) |
 | The `register` fingerprint, the wait for an older `serve`, the `ensure` fallback, `review --plugin`, the "older TJ" folders, `owner::Host`, `cli/sessions/json.rs`, and the `sessions` subcommands only Python called | Shims, aliases and Python's interface |
 
+### 2.11 Native checks
+
+- **The cases that need the real clients run in CI's native jobs,** on Linux and Windows, with the clients at `clients.toml`'s versions, under `main`'s check names: Native standards delivery, Native session recovery and Native item creation.
+- **No Python runs in them.** They start each client in print mode against a loopback model, in a scratch profile, and read what the client sent.
+
+**How stage 2a built it** ([#352](https://github.com/tjentic/tjentic/issues/352)):
+
+- **Where.** The cases are `tests/it/native`, a module of the one integration binary, as `rust:testing` requires, rather than a `tests/native` binary of their own. A submodule per check: `delivery`, `recovery` and `items`. Each case is `#[ignore]`d with its reason, so a plain `cargo test` and the `checks` job skip it, and a native job runs one area: `cargo test --locked --test it -- --ignored native::<area>::`.
+- **The harness**, beside the cases:
+  - `client::Client` starts Claude with `-p`, `--output-format stream-json`, `--verbose` and `--allowedTools Bash`, and Codex with `exec --json` and `--dangerously-bypass-approvals-and-sandbox`, since a scratch user has no sandbox to give, and reads the conversation's ID from the first event. It refuses a client on `PATH` whose `--version` isn't the pin.
+  - `model::Model` is an HTTP server on loopback. It records every request and answers Claude's Messages, streamed or not, and Codex's Responses. A case can script one shell call, through Claude's `Bash` or Codex's `exec_command`, and read its result from the next request. It reads only plain bodies: neither client compressed one on 5 Dec 2026, and a compressed one fails the case, naming it.
+  - `profile::Profile` is a scratch user in one temporary folder: the home folder, every folder TJ resolves ([one entry](#21-one-entry-who-is-calling)) and both clients' profiles, with Codex's `config.toml` pointing at the model. Its commands drop inherited `ANTHROPIC_`, `CLAUDE`, `CODEX_`, `OPENAI_`, `TJ_`, `GIT_`, `GH_` and `AZURE_DEVOPS_` variables, `GITHUB_TOKEN` and `GITHUB_ENTERPRISE_TOKEN`, so no parent session's markers, Git hook's `GIT_DIR` or tracker credential reaches a case, and find this build's `tj` first on `PATH`. Each runs in a process group of its own, or a job on Windows, for at most two minutes, and whatever it leaves running is ended, so no process it started holds its output open.
+- **The first cases** use only what stage 1 built. Later stages replace them with their own:
+  - delivery: a client's first request carries the prompt and the project's `AGENTS.md` once. Stages 5a and 5b start the clients through their `Driver` and check the selected plugins at their pins, as [tests](#5-tests) case 1 says.
+  - recovery: `tj recover --resolve` finds a conversation each client held by its ID, with its client and folder, and `tj recover --json` lists a Claude one from its project. A print-mode Codex thread isn't listed, because Codex's `thread/list` leaves `exec` threads out by default. Stage 6a reopens a session through its `Driver` and lists its interactive Codex threads.
+  - items: the model asks the client's shell to run `tj item create`, which creates one issue in the `gh` stand-in, and the same request again returns the recorded item. Stage 5c calls TJ's `create_item` tool instead.
+- **CI.** One composite action, `.github/actions/native-cases`, serves every native job:
+  - it installs the pinned clients with `npm`, reading the versions from `clients.toml`. On Windows it puts the clients' own `.exe` programs on `PATH` rather than npm's `.cmd` shims, which Windows finds only through a shell. TJ's own lookup has the same limit ([#389](https://github.com/tjentic/tjentic/issues/389), stage 6);
+  - it puts programs that fail first on `PATH` as `python`, `python3`, `py` and `uv`, and checks they come first. Each records its use, which fails the job even when the caller ignored the failure, as [tests](#5-tests) case 1 asks;
+  - it runs the area and fails when no case ran, so an emptied area can't pass.
+
+  The jobs are in `ci.yml`, one per area with a matrix over both systems, and a job per check name passes only when both systems passed. Stage 7's one aggregate check can list them all in its `needs` and replace the three per-name jobs.
+
 ---
 
 ## 3. Decisions
@@ -363,7 +386,7 @@ Stage 10's pull request writes the exact steps for both.
 **`rust:design-checklist`**
 - **Crates:** one package, `tj`, at the root (core §2.1).
 - **Modules:**
-  - **New:** `claude` and `codex` (the `Driver` adapters), `mcp` (`rmcp`), `terminal` (Kitty), `update` (install record, `ls-remote` and rebuild), `migrations/`, `tests/native`.
+  - **New:** `claude` and `codex` (the `Driver` adapters), `mcp` (`rmcp`), `terminal` (Kitty), `update` (install record, `ls-remote` and rebuild), `migrations/`, `tests/it/native`.
   - **Extended:** `revisions`, which reads plugin revision trees today, gains step 2h's downloads and records.
   - **Gone:** `hosts`, which is split between `claude` and `codex`.
   - **New types:** `domain::review::Subject` and `domain::session::Caller`.
@@ -373,7 +396,7 @@ Stage 10's pull request writes the exact steps for both.
   - `Caller` is who runs a command.
   - `Subject` is what a review covers.
   - `Folders` is TJ's folders and the client profiles.
-  - `tests/native` holds the tests that need the real clients.
+  - `tests/it/native` holds the tests that need the real clients.
 - **Values:**
   - `Caller`'s constructor fails with `CallerError::BothClients`.
   - `Subject` is a closed enum with `lane()`.
@@ -410,7 +433,7 @@ Stage 10's pull request writes the exact steps for both.
   | `flate2` | 1.1.11 | 6 Nov | 9,449 | none needed |
   | `which` | 8.0.6 | 26 Aug | 2,388 | a hand-written search of `PATH`, which on Windows must also handle `PATHEXT` |
 
-- **Tests:** as in [tests](#5-tests). Unit tests sit beside the code. `tests/it` holds a module per area. `tests/native` needs the pinned clients and runs only in its CI jobs.
+- **Tests:** as in [tests](#5-tests). Unit tests sit beside the code. `tests/it` holds a module per area. Its `native` module needs the pinned clients and runs only in its CI jobs ([native checks](#211-native-checks)).
 - **Toolchain:** the package is renamed and moved in stage 1. The edition, the pin and `rust-version` are unchanged. The CI gate loses its Python jobs. No `unsafe`.
 
 **`python:design-checklist`:** doesn't apply, because the change deletes the Python.
@@ -432,6 +455,7 @@ Stage 10's pull request writes the exact steps for both.
 <details>
 <summary>Change log</summary>
 
+- 5 Dec 2026: stage 2a records how it built the native checks (§2.11): `tests/it/native`, ignored outside its CI jobs, with a loopback model and scratch profiles, and its jobs under `main`'s check names on both systems.
 - 4 Dec 2026: stage 1 records how it built the store (§2.8), and the Codex cases stage 6b brings back: lock-file turns, a `VACUUM INTO` copy before an in-place reset, `STRICT` tables and the folded tables; stopping an older runtime before a reset and the Codex wake's check are left to later stages, named there.
 - 4 Dec 2026: review lanes by kind and the nested `[review]` table added, at Tommy's request.
 - 4 Dec 2026: Python leaves the branch first. `Driver` replaces `Screen`. Codex loading keeps Python's inline tables. The wake and the installer are designed, the store lists every table, and the stages are split.

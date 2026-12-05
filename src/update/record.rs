@@ -19,7 +19,7 @@ const PACKAGE: &str = "tj";
 
 /// The record could not be read.
 #[derive(Debug, Error)]
-pub enum RecordError {
+pub enum ReadError {
     /// The file exists but could not be read.
     #[error("cannot read {FILE_NAME}")]
     Read(#[source] io::Error),
@@ -58,13 +58,13 @@ struct Entry {
 impl Origin {
     /// Where the record in the install root `root` says the program named `program` came from, or
     /// [`Origin::InPlace`] when no record lists it there.
-    pub(super) fn read(root: &Path, program: &str) -> Result<Self, RecordError> {
+    pub(super) fn read(root: &Path, program: &str) -> Result<Self, ReadError> {
         let text = match fs::read_to_string(root.join(FILE_NAME)) {
             Ok(text) => text,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::InPlace),
-            Err(error) => return Err(RecordError::Read(error)),
+            Err(error) => return Err(ReadError::Read(error)),
         };
-        let record: Crates2 = serde_json::from_str(&text).map_err(RecordError::Json)?;
+        let record: Crates2 = serde_json::from_str(&text).map_err(ReadError::Json)?;
         let Some(id) = record.installs.iter().find_map(|(key, entry)| {
             let (package, rest) = key.split_once(' ')?;
             let (_version, source) = rest.split_once(" (")?;
@@ -79,20 +79,20 @@ impl Origin {
 
     /// The origin a Cargo source ID names: `git+<url>?branch=<name>#<commit>`, with `tag=` or `rev=`
     /// instead or neither, or another kind such as `path+file://…`.
-    fn parse(id: &str) -> Result<Self, RecordError> {
+    fn parse(id: &str) -> Result<Self, ReadError> {
         let Some(git) = id.strip_prefix("git+") else {
             return Ok(Self::Untracked {
                 source: id.split_once('+').map_or(id, |(_, rest)| rest).to_owned(),
             });
         };
-        let mut url = Url::parse(git).map_err(|source| RecordError::Url {
+        let mut url = Url::parse(git).map_err(|source| ReadError::Url {
             id: id.to_owned(),
             source,
         })?;
         let commit = url
             .fragment()
             .and_then(|fragment| Oid::parse(fragment).ok())
-            .ok_or_else(|| RecordError::Commit { id: id.to_owned() })?;
+            .ok_or_else(|| ReadError::Commit { id: id.to_owned() })?;
         let mut reference = Reference::Head;
         let mut pinned = false;
         for (key, value) in url.query_pairs() {
@@ -211,12 +211,12 @@ mod tests {
         record(root.path(), "git+file:///srv/tj.git?branch=main", &["tj"]);
         assert!(matches!(
             Origin::read(root.path(), "tj"),
-            Err(RecordError::Commit { .. })
+            Err(ReadError::Commit { .. })
         ));
         fs::write(root.path().join(FILE_NAME), "{").unwrap();
         assert!(matches!(
             Origin::read(root.path(), "tj"),
-            Err(RecordError::Json(_))
+            Err(ReadError::Json(_))
         ));
     }
 }

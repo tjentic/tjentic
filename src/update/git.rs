@@ -25,7 +25,7 @@ const FETCH: Duration = Duration::from_mins(2);
 
 /// A `git` command failed.
 #[derive(Debug, Error)]
-pub enum GitError {
+pub enum CommandError {
     /// `git` could not be run.
     #[error("cannot run git")]
     Execute(#[source] io::Error),
@@ -52,7 +52,7 @@ pub enum GitError {
 pub enum HeadError {
     /// `git ls-remote` failed.
     #[error(transparent)]
-    Git(GitError),
+    Git(CommandError),
     /// The source has no such branch or tag.
     #[error("{url} has no {reference}")]
     Missing {
@@ -71,7 +71,7 @@ pub enum ToolchainError {
     Folder(PathBuf, #[source] io::Error),
     /// Fetching the commit or reading its file failed.
     #[error(transparent)]
-    Git(GitError),
+    Git(CommandError),
     /// The commit's `rust-toolchain.toml` isn't one rustup reads.
     #[error("rust-toolchain.toml at {commit} names no toolchain rustup reads")]
     Parse {
@@ -126,7 +126,7 @@ impl Unattended {
 
     /// Run `git` in `folder` with `arguments` and these variables, in a process group of its own,
     /// so it has no terminal to prompt on, stopped after `limit`. Returns what it printed.
-    fn run(&self, folder: &Path, arguments: &[&str], limit: Duration) -> Result<Vec<u8>, GitError> {
+    fn run(&self, folder: &Path, arguments: &[&str], limit: Duration) -> Result<Vec<u8>, CommandError> {
         let command = arguments.join(" ");
         let mut git = Self::git(folder);
         self.apply(&mut git);
@@ -142,15 +142,15 @@ impl Unattended {
         } = Group::new(git)
             .spawn()
             .and_then(|mut child| child.output_until(limit, &never))
-            .map_err(GitError::Execute)?
-            .ok_or_else(|| GitError::Timeout {
+            .map_err(CommandError::Execute)?
+            .ok_or_else(|| CommandError::Timeout {
                 command: command.clone(),
                 seconds: limit.as_secs(),
             })?;
         if status.success() {
             Ok(stdout)
         } else {
-            Err(GitError::Failed {
+            Err(CommandError::Failed {
                 command,
                 message: String::from_utf8_lossy(&stderr).trim().to_owned(),
             })
@@ -335,7 +335,7 @@ mod tests {
         let missing = source(&folder.path().join("missing"), Reference::Head);
         assert!(matches!(
             missing.head(folder.path(), &unattended),
-            Err(HeadError::Git(GitError::Failed { .. }))
+            Err(HeadError::Git(CommandError::Failed { .. }))
         ));
     }
 

@@ -27,8 +27,8 @@ use crate::{
 };
 
 use cargo::BuildError;
-use git::{GitError, HeadError, ToolchainError};
-use record::RecordError;
+use git::{CommandError, HeadError, ToolchainError};
+use record::ReadError;
 
 /// The repository a person installs `tj` from to keep it current.
 const REPOSITORY: &str = "https://github.com/tjentic/tjentic.git";
@@ -140,7 +140,7 @@ pub enum Next {
 pub enum CheckError {
     /// Cargo's record of the install can't be read.
     #[error("can't read how tj was installed")]
-    Record(#[source] RecordError),
+    Record(#[source] ReadError),
     /// TJ's cache folder isn't known.
     #[error("TJ's cache folder isn't known: set XDG_CACHE_HOME or HOME")]
     CacheUnknown,
@@ -154,7 +154,7 @@ pub enum CheckError {
         build: Oid,
         /// Why.
         #[source]
-        source: GitError,
+        source: CommandError,
     },
     /// The followed branch or tag is gone.
     #[error("this build ({}) follows a branch or tag its source no longer has", build.short())]

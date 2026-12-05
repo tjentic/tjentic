@@ -424,7 +424,7 @@ Stage 10's pull request writes the exact steps for both.
   - `CallerError`;
   - `HandoffError`;
   - `TransferError`;
-  - `update::CheckError`, which keeps self-update's outcomes, with `RecordError`, `HeadError`, `ToolchainError` and `BuildError` as its sources, and the store's `CopyError`;
+  - `update::CheckError`, which keeps self-update's outcomes, with `record::ReadError`, `git::HeadError`, `git::ToolchainError` and `cargo::BuildError` as its sources, and the store's `CopyError`;
   - `OpenError`;
   - `ProceduresError::OldKey { key }`.
 

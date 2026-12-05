@@ -192,8 +192,8 @@ Prerequisites: the repository has Actions on, its Actions event policy allows `p
 | --- | --- |
 | 1 | Release the check and the action. The rulesets check accepts the Renovate bypass or none until step 5. |
 | 2 | Each repository that uses the gate and pins a publisher adds `pin-publishers`, with `tjentic/tjentic` in it, and the workflow in one ordinary pull request, and allows auto-merge. One that requires a linked item also sets `prBodyNotes`. |
-| 3 | Once step 2 is done everywhere, the preset's pin group sets `platformAutomerge` |
-| 4 | Remove a repository's bypass once a pin pull request there has `review` set by the pin job and meets every other rule without the bypass: each required check green and no approval needed. A repository that pins no publisher shows the other rules with any Renovate pull request. Where the job can't work, the bypass stays. The rulesets script saves the ruleset under a dated name first, apart from the first rollout's saves. |
+| 3 | Once a repository's pin job has set `review` on a pin pull request, that repository's Renovate config sets `platformAutomerge` for the pin group |
+| 4 | Remove a repository's bypass once a pin pull request there has `review` set by the pin job and meets every other rule without the bypass: each required check green and no approval needed. A repository that pins no publisher shows the other rules with any Renovate pull request. Where the job can't work, that repository keeps its bypass and step 5 waits for it. The rulesets script saves the ruleset under a dated name first, apart from the first rollout's saves. |
 | 5 | Once each repository has merged a pull request with `review`, the rulesets check refuses any bypass |
 
 Rollback: the script restores step 4's named save, and the preset, the rulesets check and each workflow are reverted. A pass already posted stands.

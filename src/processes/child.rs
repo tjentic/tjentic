@@ -127,7 +127,6 @@ impl Child {
         // foreground, as the child's first read stops it.
         #[cfg(unix)]
         if let Some(terminal) = &child.foreground
-            && terminal.ours()
             && let Err(source) = terminal.hand(leader)
         {
             // Dropping it kills it and takes the terminal back.

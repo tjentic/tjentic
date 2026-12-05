@@ -61,9 +61,13 @@ impl Foreground {
         tcgetpgrp(io::stdin()).is_ok_and(|holder| holder == group)
     }
 
-    /// Give `group` the foreground, which TJ's group holds, then let it run in case it read the
-    /// terminal before it had the foreground and was stopped.
+    /// Give `group` the foreground if TJ's group holds it, then let it run in case it read the
+    /// terminal before it had the foreground and was stopped. When TJ's group doesn't hold it,
+    /// it isn't TJ's to give, and nothing changes.
     pub(super) fn hand(&self, group: u32) -> Result<(), TerminalError> {
+        if !self.ours() {
+            return Ok(());
+        }
         let group = pid(group).map_err(TerminalError::new("hand over"))?;
         quietly(|| tcsetpgrp(io::stdin(), group)).map_err(TerminalError::new("hand over"))?;
         killpg(group, Signal::SIGCONT).map_err(TerminalError::new("hand over"))

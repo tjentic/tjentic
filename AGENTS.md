@@ -45,7 +45,11 @@ cargo test --locked --all-features
 check-rust-standards --root .
 ```
 
-The native cases in `tests/it/native` need Claude Code and Codex at the versions `clients.toml` pins, so `cargo test` skips them and CI's native jobs run them. To run them locally, install those versions with `npm` in a scratch folder and put its `node_modules/.bin` first on `PATH` for `cargo test --locked --test it -- --ignored native::`. Each case makes its own scratch profiles.
+The native cases in `tests/it/native` need Claude Code and Codex at the versions `clients.toml` pins, so `cargo test` skips them and CI's native jobs run them. To run them locally, do what `.github/actions/native-cases` does:
+
+1. Install those versions with `npm install --prefix <folder>` in a scratch folder, then run `node install.cjs` in its `node_modules/@anthropic-ai/claude-code`, since npm 12 skips that script and leaves Claude Code's program unplaced.
+2. Put the clients first on `PATH`: `node_modules/.bin` on Linux and macOS. On Windows, put the folders holding `claude.exe` and `codex.exe` instead, `node_modules/@anthropic-ai/claude-code/bin` and the `bin` folder under Codex's `vendor`, because Windows doesn't start npm's `.cmd` shims for `tj` or the tests.
+3. Run `cargo test --locked --test it -- --ignored native::`. Each case makes its own scratch profiles.
 
 CI installs `check-rust-standards` at the commit `.github/workflows/ci.yml` pins. A change to the store's baseline under `migrations/` regenerates `src/sqlite/schema.rs`, as `diesel.toml` says, and CI fails when it is stale.
 

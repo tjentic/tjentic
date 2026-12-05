@@ -327,7 +327,8 @@ fn a_failed_build_refuses_naming_the_pinned_install() {
         "{said}"
     );
     assert!(said.contains(&format!(
-        "keep this build with: cargo install --locked --root {} --git {} --rev {first} tj",
+        "keep this build with: cargo +{} install --locked --root {} --git {} --rev {first} tj",
+        env!("TJ_TOOLCHAIN"),
         install.path("root").display(),
         install.url()
     )));
@@ -474,7 +475,16 @@ fn windows_refuses_a_build_that_is_behind_with_the_command() {
     assert_eq!(output.status.code(), Some(2));
     let said = stderr(&output);
     assert!(
-        said.contains("and Windows can't replace tj while it runs. Close every tj, then run: cargo install --locked --root"),
+        said.contains(
+            "and Windows can't replace tj while it runs. Close every tj, then run: cargo "
+        ),
+        "{said}"
+    );
+    // The toolchain the source pins, when rustup is there to provide it.
+    let rustup = Command::new("rustup").arg("--version").output().is_ok();
+    assert_eq!(
+        said.contains(" +1.95.0 install --locked --root "),
+        rustup,
         "{said}"
     );
     assert!(said.contains("--branch main tj"), "{said}");

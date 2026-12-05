@@ -38,6 +38,9 @@ const LOCK: &str = ".tj-update.lock";
 /// How long the new build gets to name its commit.
 const VERSION: Duration = Duration::from_secs(30);
 
+/// The toolchain this build's source pins, which `build.rs` reads from `rust-toolchain.toml`.
+const TOOLCHAIN: Option<&str> = option_env!("TJ_TOOLCHAIN");
+
 /// How `tj` was installed, from Cargo's record in the folder above its `bin`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Origin {
@@ -307,8 +310,17 @@ impl Check<'_> {
             return Ok(Next::Start);
         }
         if cfg!(windows) {
+            // The toolchain the source pins, for the command; without it, Cargo's default builds.
+            let channel = if cargo::Build::has_rustup() {
+                source
+                    .toolchain(&cache.join("build"), &unattended)
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
             return Err(CheckError::Windows {
-                command: install.command(&source, None),
+                command: install.command(&source, None, channel.as_deref()),
                 build,
                 head,
             });
@@ -357,7 +369,8 @@ impl Check<'_> {
         }
         .run(&unattended)
         .map_err(|error| CheckError::Build {
-            pin: install.command(&source, Some(&build)),
+            // The running build's own toolchain, through rustup as the update used it.
+            pin: install.command(&source, Some(&build), channel.as_ref().and(TOOLCHAIN)),
             build: build.clone(),
             head: head.clone(),
             source: error,
@@ -446,18 +459,14 @@ impl Install {
     }
 
     /// The `cargo install` that installs `source` into this root, following it, or pinned to
-    /// `commit`.
-    fn command(&self, source: &Source, commit: Option<&Oid>) -> String {
+    /// `commit`, with rustup's toolchain `channel` when there is one, quoted for the shell the
+    /// person runs it in.
+    fn command(&self, source: &Source, commit: Option<&Oid>, channel: Option<&str>) -> String {
         let root = self.root.to_string_lossy();
-        let mut words = vec![
-            "cargo",
-            "install",
-            "--locked",
-            "--root",
-            &root,
-            "--git",
-            &source.url,
-        ];
+        let toolchain = channel.map(|channel| format!("+{channel}"));
+        let mut words = vec!["cargo"];
+        words.extend(toolchain.as_deref());
+        words.extend(["install", "--locked", "--root", &root, "--git", &source.url]);
         match (commit, &source.reference) {
             (Some(commit), _) => words.extend(["--rev", commit.as_str()]),
             (None, Reference::Branch(name)) => words.extend(["--branch", name]),
@@ -465,7 +474,28 @@ impl Install {
             (None, Reference::Head) => {}
         }
         words.push("tj");
-        shlex::try_join(words).unwrap_or_default()
+        if cfg!(windows) {
+            // PowerShell and cmd.exe both read double quotes, and neither reads POSIX quoting.
+            let plain = |word: &str| {
+                !word.is_empty()
+                    && word
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "-_+.:/\\=".contains(c))
+            };
+            words
+                .iter()
+                .map(|word| {
+                    if plain(word) {
+                        (*word).to_owned()
+                    } else {
+                        format!("\"{word}\"")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        } else {
+            shlex::try_join(words).unwrap_or_default()
+        }
     }
 
     /// Whether the program, run with `--version`, names `commit`.

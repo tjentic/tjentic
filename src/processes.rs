@@ -1,12 +1,12 @@
 /// Children a session starts, each in a process group or job of its own.
-mod child;
+pub mod child;
 /// Ending a session's process groups, and those of a session process that died.
-mod ending;
+pub mod ending;
 /// The signals that ask a session process to end.
-mod signals;
+pub mod signals;
 /// The terminal's foreground, handed to the interactive client and taken back.
 #[cfg(unix)]
-mod terminal;
+pub mod terminal;
 
 use std::collections::HashSet;
 
@@ -16,12 +16,6 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use uuid::Uuid;
 
 use crate::domain::session::ports::{ProcessTableError, Processes};
-
-pub use child::{Child, Seat, StartError};
-pub use ending::{EndError, Ended, end};
-pub use signals::{Endings, EndingsError};
-#[cfg(unix)]
-pub use terminal::TerminalError;
 
 /// Seconds since the Unix epoch at which sysinfo saw a process start; zero means it could not
 /// inspect the process.

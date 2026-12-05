@@ -16,7 +16,7 @@ use thiserror::Error;
 
 #[cfg(unix)]
 use super::terminal::{Foreground, TerminalError};
-use super::{Endings, Table};
+use super::{Table, signals::Endings};
 use crate::domain::session::{Group, ports::Processes as _};
 
 /// How often a wait on a child checks for a request to end.
@@ -145,7 +145,7 @@ impl Child {
     }
 
     /// Wait until it exits, returning how, or until this process is asked to end, returning
-    /// `None`; then end it with [`super::end`].
+    /// `None`; then end it with [`super::ending::end`].
     pub fn wait_unless(&mut self, endings: &Endings) -> io::Result<Option<ExitStatus>> {
         loop {
             if let Some(status) = self.try_wait()? {

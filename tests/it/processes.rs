@@ -15,7 +15,12 @@ use std::{
 use tempfile::TempDir;
 use tj::{
     domain::session::Wrapper,
-    processes::{Child, Endings, Seat, Table, end},
+    processes::{
+        Table,
+        child::{Child, Seat},
+        ending::end,
+        signals::Endings,
+    },
     sqlite::Store,
 };
 

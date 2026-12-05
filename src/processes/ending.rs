@@ -2,7 +2,7 @@ use std::io;
 
 use thiserror::Error;
 
-use super::{Child, Table};
+use super::{Table, child::Child};
 use crate::domain::session::{Group, ports::ProcessTableError};
 
 /// How a group ended.

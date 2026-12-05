@@ -22,7 +22,7 @@ use tj::{
         link::{Connector, Link},
         listener::{AcceptError, GreetingError, ListenError, Listener, Lost, Peer, ReceiptError},
     },
-    processes::{Endings, Table},
+    processes::{Table, signals::Endings},
     sqlite::{Store, worker::Worker},
 };
 use tokio::{

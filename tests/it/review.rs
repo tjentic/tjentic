@@ -704,7 +704,8 @@ fn a_procedure_the_repository_does_not_select_or_hold_is_refused_before_any_stat
     let output = forge.review(&[]);
     assert_eq!(code(&output), 2);
     assert!(
-        stderr(&output).contains("dev:review comes from another marketplace"),
+        stderr(&output)
+            .contains("TJ can't apply dev:review: the dev plugin comes from another marketplace"),
         "{}",
         stderr(&output)
     );

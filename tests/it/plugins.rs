@@ -127,7 +127,10 @@ impl GitHub {
         let mut add = |path: String, body: &str| {
             let mut header = tar::Header::new_gnu();
             header.set_size(body.len() as u64);
-            header.set_mode(if path.ends_with(".sh") { 0o755 } else { 0o644 });
+            let script = Path::new(&path)
+                .extension()
+                .is_some_and(|extension| extension == "sh");
+            header.set_mode(if script { 0o755 } else { 0o644 });
             header.set_cksum();
             builder
                 .append_data(&mut header, path, body.as_bytes())

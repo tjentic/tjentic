@@ -32,8 +32,6 @@
 
 ## 2. Plan
 
-Renovate pushes the pins and turns on auto-merge. GitHub starts CI and the pin job for each new head, a rebuilt one included. The job posts `review`, and GitHub merges once CI passes.
-
 ### 2.1 Which pull requests pass
 
 TJ applies the requirements' [table of cases](requirements.md#2-goals), first match first, and adds two rows that get the normal review:
@@ -70,7 +68,7 @@ Each commit the pull request adds to the base branch's tip must only move pins:
 - **A manifest's** parsed JSON, with its pins put back, also equals its parent's. A comment beside a pin, such as `# v1.2`, must not change.
 - **A merge** counts as no change when one parent is on the base branch and `git merge-tree --write-tree` of its parents exits 0 with the merge's own tree.
 
-TJ fetches the base's tip and the head by ID into a new bare repository, as the review gate's [range and checkout](../review-gate/design.md#21-the-range-and-the-checkout) does. It reads objects only, with no checkout, so no hook, filter or setting of the pull request's runs.
+TJ fetches the base's tip and the head by ID into a new bare repository, from the address the review gate's [range and checkout](../review-gate/design.md#21-the-range-and-the-checkout) uses. It reads objects only, with no checkout, so no hook, filter or setting of the pull request's runs.
 
 ### 2.3 On main, forward and agreed
 
@@ -125,14 +123,15 @@ jobs:
 
 - **The checkout is the default branch's**, the trigger's own, never the pull request's. It gives `tj review` its clone, and this repository the action's local path, `./.github/actions/pin-review`.
 - **The action** is a composite action in this repository. It builds `tj` with `cargo` from its own commit's files on every run, with no cache. It gives `git` the job's token with `gh auth setup-git`, then runs `tj review <number> --pins`.
-- **Its commit is a pin** of `tjentic/tjentic`, which each repository lists in `pin-publishers`, so Renovate moves it and the check passes that move.
+- **Its commit is a pin** of `tjentic/tjentic`, which each repository lists in `pin-publishers`. The preset's rule for tjentic actions pinned by a bare commit moves it, and the check passes that move.
 - **`paths` only saves builds:** a pull request that touches no file of a pin's form can't be pin-only. `tj` still decides.
 - **The job isn't a required check:** only `review` is. A run that fails shows red on the pull request, with TJ's message.
 
 ### 2.6 Renovate and the rulesets
 
 - **Merging at once:** the preset's pin group sets `platformAutomerge`, so GitHub's auto-merge merges once every required check passes. Each repository allows auto-merge, and its ruleset requires its CI checks, since auto-merge waits for no other.
-- **No exemption:** each ruleset loses its Renovate bypass. The "Rulesets hold" check fails on any bypass actor and on a ruleset that requires only `review`, and stops excusing a merge with no `review`.
+- **No exemption:** each ruleset loses its Renovate bypass, which skipped every rule, not only `review`. A repository that requires a linked item gives Renovate's pull requests one: its `renovate.json` sets `prBodyNotes` to `Refs #N`, a standing issue for updates.
+- **The check that keeps it:** "Rulesets hold" fails on any bypass actor and on a ruleset that requires only `review`, and stops excusing a merge with no `review`.
 
 ---
 
@@ -163,9 +162,8 @@ All are undecided until Tommy accepts.
 | The job runs twice on one head | A second comment and the same status. It posts only what `tj review` would, so no other verdict is lost. |
 | Load, and readers of `review` | One job per head that touches a pin's files. No new reader, and the status's format is unchanged. |
 | A publisher is removed, or the check rolled back, with a pass open | The pass stands. Close that pull request. |
-| A publisher's main holds a bad commit | Pinned with no review here, a non-goal. The publisher's own gate let it reach main. |
 | A ruleset requires only some CI checks | Auto-merge doesn't wait for the rest. The rulesets check can't tell which jobs matter, so the gap stays with each repository. |
-| The bypass goes before the job works | [Running it](#6-running-it) removes it last |
+| The bypass goes before the job works, or while another rule still needs it | [Running it](#6-running-it) removes it last, after a Renovate pull request meets every rule |
 | A pull request is retargeted to the default branch | It gets its check on the next push or a re-run. The `edited` trigger would post again on every change of its text. |
 | Auto-merge is off after a rebuild | Renovate's own automerge still merges on its next run |
 | The App later pins `review` | Its design ([#192](https://github.com/tjentic/tjentic/issues/192)) gives the action the App's token |
@@ -192,11 +190,11 @@ Prerequisites: the repository has Actions on, its Actions event policy allows `p
 
 | Step | What |
 | --- | --- |
-| 1 | Release the check and the action |
+| 1 | Release the check and the action. The rulesets check accepts the Renovate bypass or none until step 5. |
 | 2 | Each repository that uses the gate and pins a publisher adds `pin-publishers`, with `tjentic/tjentic` in it, and the workflow in one ordinary pull request, and allows auto-merge |
 | 3 | Once step 2 is done everywhere, the preset's pin group sets `platformAutomerge` |
-| 4 | Remove a repository's bypass once its own pin pull request merges by code, or at once if it pins no publisher. The rulesets script saves the ruleset under a dated name first, apart from the first rollout's saves. |
-| 5 | Merge the rulesets check's change once each repository has merged a pull request with `review` |
+| 4 | Remove a repository's bypass once a Renovate pull request there meets every rule of its ruleset without it: each required check green, `review` set and no approval needed. A repository that pins no publisher shows this with any Renovate pull request. The rulesets script saves the ruleset under a dated name first, apart from the first rollout's saves. |
+| 5 | Once each repository has merged a pull request with `review`, the rulesets check refuses any bypass |
 
 Rollback: the script restores step 4's named save, and the preset, the rulesets check and each workflow are reverted. A pass already posted stands.
 
@@ -221,8 +219,7 @@ Rollback: the script restores step 4's named save, and the preset, the rulesets 
 - **Modules:** `domain::pins` holds the model, `domain::pins::ports` its ports and `domain::pins::service` the `judge` use case. `worktree` gains `Objects`, fetched commits with no checkout. `marketplace` reads a manifest's pins, and `project::review` reads `pin-publishers`.
 - **Visibility:** `pub` only for `main.rs`, `cli` and the tests.
 - **Wiring:** `cli::review` builds `Objects` and calls `judge` before the passes, or alone with `--pins`.
-- **Names:** `Publisher` is a pattern of publisher repositories. A `Move` is one pin's old and new commit. A `Verdict` is `Pass(Vec<Move>)`, `Fail(Failure)` or `NotPinOnly(Reason)`.
-- **Values:** `Publisher` parses `owner/repo` or `owner/*`, failing with `PublisherError`. Commits are `forge::Oid`.
+- **Names and values:** `Publisher`, a pattern of publisher repositories, parses `owner/repo` or `owner/*` or fails with `PublisherError`. A `Move` is one pin's old and new `forge::Oid`. A `Verdict` is `Pass(Vec<Move>)`, `Fail(Failure)` or `NotPinOnly(Reason)`.
 - **Entities, aggregates, state, events, storage, panics:** none.
 - **Behaviour:** `Publisher::matches`, `Form::pins`, `Verdict::status`. `judge` is a free function: no one type owns it.
 - **Ports:** `Range`, the pull request's commits and files, and `Lineage`, a publisher's history. Both stand for `git`, and `Objects` implements both. The review's `Forge` is reused. None exists only for mocking.
@@ -244,7 +241,7 @@ Rollback: the script restores step 4's named save, and the preset, the rulesets 
 
 ## 10. Status and change log
 
-Proposed 5 Dec 2026. Not verified: GitHub's auto-merge across a rebuild, `git merge-tree` on Windows, the build's time on a runner, and a composite action building from its own commit's files.
+Proposed 5 Dec 2026. Not verified: GitHub's auto-merge across a rebuild, `prBodyNotes` satisfying the linked-item check, `git merge-tree` on Windows, the build's time on a runner, and a composite action building from its own commit's files.
 
 <details>
 <summary>Change log</summary>
@@ -255,4 +252,4 @@ Proposed 5 Dec 2026. Not verified: GitHub's auto-merge across a rebuild, `git me
 
 </details>
 
-Sources, read 5 Dec 2026: the pages linked above, `tj/src/cli/review.rs`, `tj/src/domain/review/`, `.github/workflows/item.yml`, [marketplace#25](https://github.com/tjentic/marketplace/pull/25), `renovate-config`'s `default.json` and `marketplace`'s ruleset.
+Sources, read 5 Dec 2026: the pages linked above, `tj/src/cli/review.rs`, `tj/src/domain/review/`, `.github/workflows/item.yml`, [marketplace#25](https://github.com/tjentic/marketplace/pull/25), `renovate-config`'s `default.json`, and this repository's and `marketplace`'s rulesets.

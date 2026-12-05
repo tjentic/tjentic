@@ -5,6 +5,7 @@ use crate::{
         review::{
             Candidate, Change, Held, Rendering,
             ports::{Checkout, CheckoutError, RENDERING_LIMIT, RENDERINGS},
+            record::{Hunks, Record, Since},
         },
     },
 };
@@ -618,6 +619,32 @@ pub enum RenderError {
     Interrupted,
 }
 
+/// The change since an earlier review could not be worked out.
+#[derive(Debug, Error)]
+pub enum SinceError {
+    /// Git could not fetch, compare or diff the commits.
+    #[error("could not work out the change since {previous}")]
+    Git {
+        /// The head the earlier review covered.
+        previous: String,
+        /// Why.
+        #[source]
+        source: GitError,
+    },
+    /// Its diff could not be written.
+    #[error("could not write {}", .file.display())]
+    Write {
+        /// The diff's file.
+        file: PathBuf,
+        /// Why.
+        #[source]
+        source: io::Error,
+    },
+    /// Ctrl-C, `SIGTERM` or `SIGHUP` stopped Git.
+    #[error("the review was stopped while working out the change since the last review")]
+    Interrupted,
+}
+
 /// The review's checkout could not be made from the pull request's commits.
 #[derive(Debug, Error)]
 pub enum FetchError {
@@ -1046,6 +1073,167 @@ impl Detached {
         Ok(change
             .with_renderings(renderings, oversized)
             .with_held(held))
+    }
+
+    /// What changed since `record`'s head `P`, fetched from `url`, to `candidate`'s head: the
+    /// diff from `P` moved onto today's merge base, written to `diff` relative to the checkout's
+    /// root, and the lines it touches. `git merge-tree` moves `P` onto the base, so a merge of
+    /// the base branch drops out, and writes only a tree, so the checkout needs no Git identity.
+    /// `None` when there is no such change to read: `P` can't be fetched or isn't in the head's
+    /// history, as after a rebase, the record's merge base isn't in today's, as after a
+    /// retarget, or `P` doesn't move onto the base cleanly. The review then reads the whole
+    /// pull request again.
+    pub fn since(
+        &self,
+        url: &str,
+        record: &Record,
+        candidate: &Candidate,
+        diff: &Path,
+    ) -> Result<Option<Since>, SinceError> {
+        let previous = record.head();
+        let failed = |source| {
+            if self.interrupted.load(Ordering::SeqCst) {
+                SinceError::Interrupted
+            } else {
+                SinceError::Git {
+                    previous: previous.as_str().to_owned(),
+                    source,
+                }
+            }
+        };
+        let git = |arguments: &[&str]| Self::run(self.root(), arguments, &self.interrupted);
+        let commit = format!("{}^{{commit}}", previous.as_str());
+        // `cat-file -e` fails, 128 or 1, for a commit this repository lacks.
+        let present = git(&["cat-file", "-e", &commit])
+            .map_err(failed)?
+            .output
+            .status
+            .success();
+        if !present {
+            // GitHub may have dropped a head that a force-push left behind.
+            let fetched = Self::network(
+                self.root(),
+                &[
+                    "fetch",
+                    "--quiet",
+                    "--no-tags",
+                    "--no-write-fetch-head",
+                    "--",
+                    url,
+                    previous.as_str(),
+                ],
+                &self.interrupted,
+            )
+            .and_then(Answer::printed);
+            if self.interrupted.load(Ordering::SeqCst) {
+                return Err(SinceError::Interrupted);
+            }
+            if fetched.is_err() {
+                return Ok(None);
+            }
+        }
+        // `--is-ancestor` exits 1 for no, and 128 for a commit this repository lacks.
+        let holds = |ancestor: &Oid, descendant: &Oid| -> Result<bool, SinceError> {
+            let answer = git(&[
+                "merge-base",
+                "--is-ancestor",
+                ancestor.as_str(),
+                descendant.as_str(),
+            ])
+            .map_err(failed)?;
+            Ok(answer.output.status.success())
+        };
+        if !holds(previous, candidate.head())?
+            || !holds(record.merge_base(), candidate.merge_base())?
+        {
+            return Ok(None);
+        }
+        let Some(merged) = git(&[
+            "merge-tree",
+            "--write-tree",
+            previous.as_str(),
+            candidate.merge_base().as_str(),
+        ])
+        .and_then(Answer::found)
+        .map_err(failed)?
+        else {
+            // Exit status 1: `P` doesn't move onto the base without conflicts.
+            return Ok(None);
+        };
+        let Ok(tree) = Oid::parse(
+            String::from_utf8_lossy(&merged)
+                .lines()
+                .next()
+                .unwrap_or_default(),
+        ) else {
+            return Ok(None);
+        };
+        let attributes = candidate.merge_base().as_str();
+        let printed = git(&[
+            "-c",
+            "core.quotePath=false",
+            "--attr-source",
+            attributes,
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--ignore-submodules=none",
+            tree.as_str(),
+            candidate.head().as_str(),
+        ])
+        .and_then(Answer::printed)
+        .map_err(failed)?;
+        let file = self.root().join(diff);
+        fs::write(&file, printed).map_err(|source| SinceError::Write { file, source })?;
+        let listed = git(&[
+            "--attr-source",
+            attributes,
+            "diff",
+            "--numstat",
+            "--no-renames",
+            "--ignore-submodules=none",
+            "-z",
+            tree.as_str(),
+            candidate.head().as_str(),
+        ])
+        .and_then(Answer::printed)
+        .map_err(failed)?;
+        let mut hunks = Hunks::default();
+        // Each record is `<added>\t<deleted>\t<path>`; each path's hunks are read on their own,
+        // so a path's own text can't pass for another's header.
+        for record in listed
+            .split(|&byte| byte == 0)
+            .filter(|record| !record.is_empty())
+        {
+            let Some(path) = record.splitn(3, |&byte| byte == b'\t').nth(2) else {
+                continue;
+            };
+            let path = String::from_utf8_lossy(path).into_owned();
+            let literal = format!(":(literal){path}");
+            let one = git(&[
+                "--attr-source",
+                attributes,
+                "diff",
+                "-U0",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "--ignore-submodules=none",
+                tree.as_str(),
+                candidate.head().as_str(),
+                "--",
+                &literal,
+            ])
+            .and_then(Answer::printed)
+            .map_err(failed)?;
+            hunks.read(&path, &String::from_utf8_lossy(&one));
+        }
+        Ok(Some(Since::new(
+            previous.clone(),
+            record.round(),
+            tree,
+            hunks,
+        )))
     }
 
     /// Git in `folder` and nowhere else, running no hook and no file monitor: the checkout

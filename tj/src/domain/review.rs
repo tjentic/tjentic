@@ -3,12 +3,18 @@
 
 /// What a review needs from GitHub, the reviewing client and the checkout.
 pub mod ports;
+/// A pull request's review record: its findings tracked by ID across reviews, the cap and the
+/// handover.
+pub mod record;
 /// The review itself, from `pending` to its result.
 pub mod service;
 
-use std::{fmt, path::Path};
+use std::{collections::BTreeMap, fmt, path::Path};
 
-use self::ports::FileError;
+use self::{
+    ports::FileError,
+    record::{FindingId, Progress, Recommendation, Record, Since, Verdict},
+};
 
 use strum::Display;
 use thiserror::Error;
@@ -21,17 +27,45 @@ use super::{
     standards::Conventions,
 };
 
-/// A pull request's whole change: its merge base with the base branch, and its head.
+/// A pull request's whole change: its merge base with the base branch, and its head, and for a
+/// later review, the change since the head an earlier one reviewed.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Candidate {
     merge_base: Oid,
     head: Oid,
+    since: Option<Since>,
 }
 
 impl Candidate {
     /// The change from `merge_base` to `head`.
     pub(crate) fn new(merge_base: Oid, head: Oid) -> Self {
-        Self { merge_base, head }
+        Self {
+            merge_base,
+            head,
+            since: None,
+        }
+    }
+
+    /// This change, of which a later review reads only what changed `since` an earlier one.
+    #[must_use]
+    pub fn with_since(self, since: Since) -> Self {
+        Self {
+            since: Some(since),
+            ..self
+        }
+    }
+
+    /// What changed since the head an earlier review covered, when this review reads only that.
+    pub fn since(&self) -> Option<&Since> {
+        self.since.as_ref()
+    }
+
+    /// `<tree>..<head>`, the change since an earlier review, or the whole range.
+    pub(crate) fn reviewed_range(&self) -> String {
+        match &self.since {
+            Some(since) => format!("{}..{}", since.tree().as_str(), self.head.as_str()),
+            None => self.range(),
+        }
     }
 
     /// The commit the pull request left its base branch at.
@@ -119,6 +153,15 @@ impl Filed {
     pub(crate) fn place(&self) -> &str {
         self.url.as_deref().unwrap_or(&self.reference)
     }
+
+    /// The item's reference, as its tracker names it.
+    pub(crate) fn reference(&self) -> &str {
+        &self.reference
+    }
+
+    pub(crate) fn url(&self) -> Option<&str> {
+        self.url.as_deref()
+    }
 }
 
 /// Where a finding is: a file, and a line when the reviewer gave one.
@@ -140,6 +183,15 @@ impl Location {
             return Err(Blank("file"));
         }
         Ok(Self { file, line })
+    }
+
+    /// The file, as the reviewer named it.
+    pub(crate) fn file(&self) -> &str {
+        &self.file
+    }
+
+    pub(crate) fn line(&self) -> Option<u32> {
+        self.line
     }
 }
 
@@ -165,6 +217,11 @@ pub struct Finding {
     scope: Scope,
     exposes: bool,
     filed: Option<Filed>,
+    /// The fixed finding it says came back.
+    reopens: Option<FindingId>,
+    recommendation: Option<Recommendation>,
+    /// The ID the record tracks it by, once a review's answer is merged into it.
+    tracked: Option<FindingId>,
 }
 
 impl Finding {
@@ -200,7 +257,30 @@ impl Finding {
             scope: Scope::Change,
             exposes: false,
             filed: None,
+            reopens: None,
+            recommendation: None,
+            tracked: None,
         })
+    }
+
+    /// This finding, saying it is the fixed finding `earlier` come back, when it names one, and
+    /// recommending `recommendation` should it reach a handover.
+    #[must_use]
+    pub(crate) fn following(
+        self,
+        earlier: Option<FindingId>,
+        recommendation: Recommendation,
+    ) -> Self {
+        Self {
+            reopens: earlier,
+            recommendation: Some(recommendation),
+            ..self
+        }
+    }
+
+    /// The ID the record tracks it by, or none when it is shown and not tracked.
+    pub(crate) fn tracked(&self) -> Option<FindingId> {
+        self.tracked
     }
 
     /// This finding, in `scope`, and exposing a secret, credential or private file when
@@ -315,6 +395,8 @@ impl Dismissal {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Findings {
     kept: Vec<Finding>,
+    /// A later review's verdict on each finding open before it.
+    verdicts: BTreeMap<FindingId, Verdict>,
     dismissed: Vec<Dismissal>,
     gaps: Vec<String>,
     unread: Vec<String>,
@@ -331,11 +413,23 @@ impl Findings {
     ) -> Self {
         Self {
             kept: findings,
+            verdicts: BTreeMap::new(),
             dismissed,
             gaps,
             unread: Vec::new(),
             unfiled: None,
         }
+    }
+
+    /// These findings, with a later review's `verdicts` on the findings open before it.
+    #[must_use]
+    pub(crate) fn with_verdicts(self, verdicts: BTreeMap<FindingId, Verdict>) -> Self {
+        Self { verdicts, ..self }
+    }
+
+    /// The verdict on the earlier finding `id`.
+    pub(crate) fn verdict(&self, id: FindingId) -> Option<&Verdict> {
+        self.verdicts.get(&id)
     }
 
     /// These findings from a reviewer that couldn't read all of `paths`: the diff or a
@@ -883,6 +977,47 @@ pub enum Outcome<'a> {
     Incomplete(&'a ports::Unfinished),
 }
 
+/// A finished review's part in the record: the record after it, what it did there, and
+/// whether TJ can file a finding ticked to follow up, so its comment offers that box.
+#[derive(Debug, Clone, Copy)]
+pub struct Round<'a> {
+    ledger: &'a record::Ledger,
+    progress: &'a Progress,
+    follows_up: bool,
+}
+
+impl<'a> Round<'a> {
+    /// `ledger`'s record, after a review that did `progress`, where TJ can file ticked findings when
+    /// `follows_up`.
+    pub(crate) fn new(
+        ledger: &'a record::Ledger,
+        progress: &'a Progress,
+        follows_up: bool,
+    ) -> Self {
+        Self {
+            ledger,
+            progress,
+            follows_up,
+        }
+    }
+
+    pub(crate) fn ledger(&self) -> &'a record::Ledger {
+        self.ledger
+    }
+
+    pub(crate) fn record(&self) -> &'a Record {
+        self.ledger.record()
+    }
+
+    pub(crate) fn progress(&self) -> &'a Progress {
+        self.progress
+    }
+
+    pub(crate) fn follows_up(&self) -> bool {
+        self.follows_up
+    }
+}
+
 /// A finished review, as TJ reports it on the pull request.
 #[derive(Debug, Clone, Copy)]
 pub struct Report<'a> {
@@ -890,6 +1025,7 @@ pub struct Report<'a> {
     reviewer: &'a Reviewer,
     standards: &'a Standards,
     outcome: Outcome<'a>,
+    round: Option<Round<'a>>,
 }
 
 impl<'a> Report<'a> {
@@ -905,7 +1041,22 @@ impl<'a> Report<'a> {
             reviewer,
             standards,
             outcome,
+            round: None,
         }
+    }
+
+    /// This report, with the review's `round` in the record, which a review that finished has.
+    #[must_use]
+    pub(crate) fn with_round(self, round: Round<'a>) -> Self {
+        Self {
+            round: Some(round),
+            ..self
+        }
+    }
+
+    /// The review's part in the record, when it finished.
+    pub(crate) fn round(&self) -> Option<Round<'a>> {
+        self.round
     }
 
     pub(crate) fn candidate(&self) -> &'a Candidate {
@@ -924,11 +1075,17 @@ impl<'a> Report<'a> {
         self.outcome
     }
 
-    /// The status it sets: the findings' verdict, or `error` when a pass failed.
+    /// The status it sets: `error` when a pass failed or the reviewer didn't read the whole
+    /// change, and otherwise the record's: `failure` while a tracked finding blocks, and
+    /// `success` when none does.
     pub(crate) fn status(&self) -> Status {
-        match self.outcome {
-            Outcome::Reviewed { findings, .. } => findings.status(),
-            Outcome::Incomplete(_) => Status::Error,
+        match (self.outcome, self.round) {
+            (Outcome::Incomplete(_), _) => Status::Error,
+            (Outcome::Reviewed { findings, .. }, _) if !findings.unread().is_empty() => {
+                Status::Error
+            }
+            (Outcome::Reviewed { .. }, Some(round)) => round.record().status(),
+            (Outcome::Reviewed { findings, .. }, None) => findings.status(),
         }
     }
 }
@@ -949,7 +1106,31 @@ impl fmt::Display for Report<'_> {
                 Counted(findings.unread().len(), "path")
             ),
             Outcome::Reviewed { findings, .. } => {
-                let blocking = findings.blocking().count();
+                if let Some(round) = self.round {
+                    let record = round.record();
+                    let blocking = record.blockers().count();
+                    if record.handover() {
+                        return write!(
+                            f,
+                            "Handed over after round {}: {} in {range} wait for a decision",
+                            record.round(),
+                            Counted(blocking, "blocking finding")
+                        );
+                    }
+                    if blocking > 0 {
+                        return write!(
+                            f,
+                            "{} in {range} after round {}",
+                            Counted(blocking, "blocking finding"),
+                            record.round()
+                        );
+                    }
+                }
+                // A finished review's record has no blocking finding open by now.
+                let blocking = match self.round {
+                    Some(_) => 0,
+                    None => findings.blocking().count(),
+                };
                 if blocking == 0 {
                     write!(f, "No blocking findings in {range}")?;
                     return match findings.followed_up() {

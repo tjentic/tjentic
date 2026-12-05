@@ -2,7 +2,12 @@ use std::{error::Error, time::Duration};
 
 use thiserror::Error;
 
-use super::{Candidate, Change, Filed, Finding, Findings, Report, Reviewer, Standards};
+use crate::domain::forge::Oid;
+
+use super::{
+    Candidate, Change, Filed, Finding, Findings, Report, Reviewer, Standards,
+    record::{Comment, Posted, Record, RoundError, Settlement, Tracked},
+};
 
 /// Where a checkout holds a text rendering of each changed file Git shows as binary, relative
 /// to its root. It is inside `.git`, so it is never part of the checkout's status.
@@ -107,6 +112,10 @@ pub enum Unfinished {
     /// A pass left the checkout changed, or it couldn't be checked.
     #[error(transparent)]
     Checkout(CheckoutError),
+    /// The reviewer's answer can't be merged into the record, as when it gave no verdict on
+    /// an open finding.
+    #[error(transparent)]
+    Round(RoundError),
 }
 
 /// A finding outside the change was not filed.
@@ -133,6 +142,13 @@ pub trait Backlog {
     /// File `findings`, which `candidate`'s review found outside its change on one file and
     /// rule, as one item that describes each.
     fn file(&self, candidate: &Candidate, findings: &[&Finding]) -> Result<Filed, FileError>;
+
+    /// Whether TJ can file here at all, so a comment offers boxes to follow findings up.
+    fn files(&self) -> bool;
+
+    /// File `tracked`, which the maintainer ticked to file in `comment`, as its
+    /// own item, or link the one filed for it from that comment already.
+    fn follow_up(&self, tracked: &Tracked, comment: &Comment) -> Result<Filed, FileError>;
 }
 
 /// The two passes of one client.
@@ -145,13 +161,14 @@ pub trait Passes {
 
     /// The second pass: `candidate`, which touches `change`, checked against `standards` after
     /// the built-in reviewer said `native`, as findings in TJ's schema, each naming one of the
-    /// conventions applied or none.
+    /// conventions applied or none, with a verdict on each finding `record` holds open.
     fn judge(
         &self,
         candidate: &Candidate,
         change: &Change,
         native: &str,
         standards: &Standards,
+        record: &Record,
     ) -> Result<Findings, PassError>;
 }
 
@@ -208,5 +225,18 @@ pub trait Forge {
 
     /// Set `error` on the head without a comment, saying `reason`, after a failure that
     /// left the review unreported.
-    fn abandon(&self, candidate: &Candidate, reason: &str) -> Result<(), ForgeError>;
+    fn abandon(&self, head: &Oid, reason: &str) -> Result<(), ForgeError>;
+
+    /// The newest record posted by someone with write access, with the boxes ticked in its
+    /// comment when it handed over. A record that doesn't parse is skipped.
+    fn record(&self) -> Result<Option<Posted>, ForgeError>;
+
+    /// The newest record, when it is newer than the one in `read`, or than none: another
+    /// review finished first.
+    fn newer(&self, read: Option<&Comment>) -> Result<Option<Posted>, ForgeError>;
+
+    /// Report a run that reviewed nothing: post a comment with the record when the run changed
+    /// it, then set the status on its head. Returns the comment's address, which is the
+    /// earlier one when it posts none.
+    fn settle(&self, settlement: &Settlement<'_>) -> Result<String, ForgeError>;
 }

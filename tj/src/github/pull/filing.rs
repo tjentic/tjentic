@@ -1,4 +1,5 @@
-//! Filing a review's findings outside the pull request's change as tracker items.
+//! Filing a review's findings outside the pull request's change as tracker items, and the
+//! tracked findings the maintainer ticks to file.
 
 use std::{
     cell::{Cell, RefCell},
@@ -29,6 +30,7 @@ use crate::domain::{
     review::{
         Candidate, Filed, Finding,
         ports::{Backlog, FileError},
+        record::{Comment, Tracked},
     },
     tracker::Reference,
 };
@@ -92,6 +94,8 @@ pub struct Filing<'a, R> {
     /// the tracker.
     target: RefCell<Target>,
     checked: Cell<bool>,
+    /// Whether the review tried to file, so the terminal hears why it couldn't.
+    tried: Cell<bool>,
     /// TJ's record of each item request, without which it files nothing.
     requests: Option<RefCell<R>>,
     /// The file each review on this machine locks while it searches for an item and files it,
@@ -119,6 +123,7 @@ impl<'a, R: Requests> Filing<'a, R> {
             pull,
             target: RefCell::new(target),
             checked: Cell::new(false),
+            tried: Cell::new(false),
             requests: requests.map(RefCell::new),
             lock,
             clock,
@@ -134,10 +139,10 @@ impl<'a, R: Requests> Filing<'a, R> {
         self.places.borrow().clone()
     }
 
-    /// The error that stopped the filing, in full, when the review filed anything. It may name
+    /// The error that stopped the filing, in full, when the review tried to file anything. It may name
     /// things on your machine, so it is for your terminal, never the comment.
     pub fn detail(&self) -> Option<String> {
-        if !self.checked.get() {
+        if !self.tried.get() {
             return None;
         }
         self.detail
@@ -178,14 +183,17 @@ impl<'a, R: Requests> Filing<'a, R> {
         let Target::Tracker(tracker) = &*target else {
             return;
         };
-        let refusal: Option<Box<dyn std::error::Error + Send + Sync>> =
-            match Title::parse(&self.pull.title(&"x".repeat(TITLE_ROOM + 1))) {
-                Ok(title) => match Draft::new(title, "", [], None) {
-                    Ok(draft) => tracker.check(&draft).err().map(Into::into),
-                    Err(error) => Some(error.into()),
-                },
+        let refusal: Option<Box<dyn std::error::Error + Send + Sync>> = match Title::parse(
+            &self
+                .pull
+                .title(&self.pull.outside(), &"x".repeat(TITLE_ROOM + 1)),
+        ) {
+            Ok(title) => match Draft::new(title, "", [], None) {
+                Ok(draft) => tracker.check(&draft).err().map(Into::into),
                 Err(error) => Some(error.into()),
-            };
+            },
+            Err(error) => Some(error.into()),
+        };
         if let Some(refusal) = refusal {
             *target = Target::unavailable(
                 "the tracker can't take the items TJ files from this machine",
@@ -238,7 +246,7 @@ impl<'a, R: Requests> Filing<'a, R> {
         let first = findings
             .first()
             .ok_or_else(|| FileError::Refused("a review asked to file no finding".into()))?;
-        let title = Title::parse(&self.pull.title(first.summary()))
+        let title = Title::parse(&self.pull.title(&self.pull.outside(), first.summary()))
             .map_err(|error| FileError::Refused(error.into()))?;
         let earlier = earlier
             .map(|earlier| format!("TJ filed {earlier} for this before, which its search no longer finds open, so this item tracks it now.\n\n"))
@@ -349,13 +357,13 @@ impl<'a, R: Requests> Filing<'a, R> {
         )
     }
 
-    /// The item for `findings`: the open one marked `marker`, or a new one.
+    /// The item marked `marker`: the open one, or a new one that `draft` writes, given the
+    /// earlier item TJ filed for it that is no longer open.
     fn item(
         &self,
         tracker: &dyn Tracker,
-        candidate: &Candidate,
-        findings: &[&Finding],
         marker: &str,
+        draft: impl Fn(Option<&str>) -> Result<Draft, FileError>,
     ) -> Result<Filed, FileError> {
         // Held until the item is filed; closing the file releases it.
         let lock = File::options()
@@ -377,19 +385,18 @@ impl<'a, R: Requests> Filing<'a, R> {
                 Err(TryLockError::Error(error)) => return Err(FileError::Refused(error.into())),
             }
         }
-        let filed = self.search_or_file(tracker, candidate, findings, marker);
+        let filed = self.search_or_file(tracker, marker, draft);
         drop(lock);
         filed
     }
 
-    /// The open item marked `marker`, or a new one for `findings`, while this review holds the
+    /// The open item marked `marker`, or a new one `draft` writes, while this review holds the
     /// lock.
     fn search_or_file(
         &self,
         tracker: &dyn Tracker,
-        candidate: &Candidate,
-        findings: &[&Finding],
         marker: &str,
+        draft: impl Fn(Option<&str>) -> Result<Draft, FileError>,
     ) -> Result<Filed, FileError> {
         let found = tracker
             .open_marked(marker)
@@ -409,7 +416,7 @@ impl<'a, R: Requests> Filing<'a, R> {
             if self.interrupted.load(Ordering::SeqCst) {
                 return Err(FileError::Interrupted(None));
             }
-            let draft = self.draft(candidate, findings, marker, earlier.as_deref())?;
+            let draft = draft(earlier.as_deref())?;
             let mut recorded = requests.borrow_mut();
             let mut stoppable = Stoppable {
                 requests: &mut *recorded,
@@ -447,12 +454,15 @@ impl<'a, R: Requests> Filing<'a, R> {
     }
 }
 
-impl<R: Requests> Backlog for Filing<'_, R> {
-    fn subject(&self, finding: &Finding) -> String {
-        self.marker(finding)
-    }
-
-    fn file(&self, candidate: &Candidate, findings: &[&Finding]) -> Result<Filed, FileError> {
+impl<R: Requests> Filing<'_, R> {
+    /// File in the checked tracker the item marked `marker`, which `draft` writes, keeping
+    /// the error for your terminal and the item's place.
+    fn filed(
+        &self,
+        marker: &str,
+        draft: impl Fn(Option<&str>) -> Result<Draft, FileError>,
+    ) -> Result<Filed, FileError> {
+        self.tried.set(true);
         // Before and after the check, which can take a while, so a stop asks the tracker
         // nothing more.
         if self.interrupted.load(Ordering::SeqCst) {
@@ -475,15 +485,9 @@ impl<R: Requests> Backlog for Filing<'_, R> {
                 ));
             }
         };
-        let first = findings
-            .first()
-            .ok_or_else(|| FileError::Refused("a review asked to file no finding".into()))?;
-        let marker = self.marker(first);
-        let filed = self
-            .item(tracker, candidate, findings, &marker)
-            .inspect_err(|error| {
-                *self.detail.borrow_mut() = Some(error.to_string_full());
-            });
+        let filed = self.item(tracker, marker, draft).inspect_err(|error| {
+            *self.detail.borrow_mut() = Some(error.to_string_full());
+        });
         if let Ok(filed) = &filed {
             self.places.borrow_mut().push(filed.place().to_owned());
         }
@@ -492,6 +496,113 @@ impl<R: Requests> Backlog for Filing<'_, R> {
             return Err(FileError::Interrupted(filed.ok()));
         }
         filed
+    }
+
+    /// The word TJ writes into the item for `tracked`, filed from the boxes of `comment`, so
+    /// a rerun after a failure links the item instead of filing another.
+    fn ticked_marker(&self, tracked: &Tracked, comment: &Comment) -> String {
+        let subject = format!(
+            "{}#{}\n{}\n{}",
+            self.pull.repository(),
+            self.pull.reference().number(),
+            tracked.id(),
+            comment.id()
+        );
+        format!(
+            "{MARK}{}",
+            Uuid::new_v5(&Uuid::NAMESPACE_URL, subject.as_bytes()).simple()
+        )
+    }
+
+    /// The item for `tracked`, which the maintainer ticked to file in `comment`, naming the
+    /// `earlier` item TJ filed for it, which its search no longer finds open.
+    fn ticked_draft(
+        &self,
+        tracked: &Tracked,
+        comment: &Comment,
+        marker: &str,
+        earlier: Option<&str>,
+    ) -> Result<Draft, FileError> {
+        let wording = tracked.wording();
+        let lead = format!(
+            "Review finding {} in {}: ",
+            tracked.id(),
+            self.pull.reference()
+        );
+        let title = Title::parse(&self.pull.title(&lead, wording.summary()))
+            .map_err(|error| FileError::Refused(error.into()))?;
+        let shown = |text: &str| {
+            let mut kept: String = self
+                .pull
+                .hidden
+                .apply(text)
+                .chars()
+                .take(super::ITEM_LIMIT)
+                .collect();
+            kept = kept.unmarked();
+            kept.inline()
+        };
+        let recommendation = tracked
+            .recommendation()
+            .map(|recommendation| {
+                format!(
+                    "- Recommendation: {}, {}\n",
+                    recommendation.action(),
+                    shown(recommendation.reason())
+                )
+            })
+            .unwrap_or_default();
+        let earlier = earlier
+            .map(|earlier| format!("TJ filed {earlier} for this before, which its search no longer finds open, so this item tracks it now.\n\n"))
+            .unwrap_or_default();
+        let description = format!(
+            "The maintainer ticked \"File {}\" on TJ's review of {} ({}), so this finding is \
+             fixed here rather than in the pull request.\n\n\
+             - Where: {}\n\
+             - Rated: {}\n\
+             - Finding: {}\n\
+             - Consequence: {}\n\
+             {recommendation}\n\
+             Close it once the code no longer has what it describes.\n\n\
+             {earlier}\
+             TJ links this finding here again instead of filing another: {marker}\n",
+            tracked.id(),
+            self.pull.reference(),
+            comment.url(),
+            shown(&wording.location().to_string()),
+            shown(wording.label()),
+            shown(wording.summary()),
+            shown(wording.consequence()),
+        );
+        Draft::new(title, &description, [], None).map_err(|error| FileError::Refused(error.into()))
+    }
+}
+
+impl<R: Requests> Backlog for Filing<'_, R> {
+    fn subject(&self, finding: &Finding) -> String {
+        self.marker(finding)
+    }
+
+    fn file(&self, candidate: &Candidate, findings: &[&Finding]) -> Result<Filed, FileError> {
+        let first = findings
+            .first()
+            .ok_or_else(|| FileError::Refused("a review asked to file no finding".into()))?;
+        let marker = self.marker(first);
+        self.filed(&marker, |earlier| {
+            self.draft(candidate, findings, &marker, earlier)
+        })
+    }
+
+    fn files(&self) -> bool {
+        self.check();
+        self.requests.is_some() && matches!(&*self.target.borrow(), Target::Tracker(_))
+    }
+
+    fn follow_up(&self, tracked: &Tracked, comment: &Comment) -> Result<Filed, FileError> {
+        let marker = self.ticked_marker(tracked, comment);
+        self.filed(&marker, |earlier| {
+            self.ticked_draft(tracked, comment, &marker, earlier)
+        })
     }
 }
 
@@ -560,10 +671,15 @@ impl str {
 }
 
 impl Pull {
-    /// The title of this pull request's item for a finding summarised as `summary`: on one
-    /// line, without the local folders TJ hides, control characters or mentions, and cut short
+    /// How the title of an item for findings outside the change starts.
+    fn outside(&self) -> String {
+        format!("Review finding outside {}: ", self.reference())
+    }
+
+    /// The title of this pull request's item for a finding summarised as `summary`, after
+    /// `lead`: on one line, without the local folders TJ hides, control characters or mentions, and cut short
     /// to fit [`TITLE_LIMIT`] after the pull request's address.
-    fn title(&self, summary: &str) -> String {
+    fn title(&self, lead: &str, summary: &str) -> String {
         let summary: String = self
             .hidden
             .apply(summary)
@@ -578,7 +694,6 @@ impl Pull {
                 }
             })
             .collect();
-        let lead = format!("Review finding outside {}: ", self.reference());
         // One character is kept for the ellipsis.
         let room = TITLE_ROOM.min(TITLE_LIMIT.saturating_sub(lead.chars().count() + 1));
         let mut short: String = summary.chars().take(room).collect();
@@ -713,7 +828,10 @@ mod tests {
 
     #[test]
     fn a_title_names_the_pull_request_by_address_and_fits_every_tracker() {
-        let short = pull("https://github.com/o/r/pull/7").title("Short");
+        let short = {
+            let pull = pull("https://github.com/o/r/pull/7");
+            pull.title(&pull.outside(), "Short")
+        };
         assert_eq!(
             short,
             "Review finding outside https://github.com/o/r/pull/7: Short"
@@ -726,7 +844,10 @@ mod tests {
             "r".repeat(100),
             u32::MAX
         );
-        let long = pull(&address).title(&"é".repeat(TITLE_ROOM + 1));
+        let long = {
+            let pull = pull(&address);
+            pull.title(&pull.outside(), &"é".repeat(TITLE_ROOM + 1))
+        };
         assert!(long.chars().count() <= TITLE_LIMIT, "{long}");
         assert!(
             long.starts_with(&format!("Review finding outside {address}: é")),

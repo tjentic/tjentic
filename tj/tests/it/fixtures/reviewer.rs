@@ -3,7 +3,7 @@
 //! It records where and how each pass ran, then answers as the folder `FAKE_REVIEWER` names
 //! says: `native` and `judge` hold how that pass behaves (`answer`, `blank`, `crash`, `error`,
 //! `hang`, `linger`, `plain`, `refuse`, `silent` or `write`), `native-text` the built-in review's text and
-//! `findings.json` the second pass's findings. Each call is appended to `log` there as one JSON
+//! `findings.json` the second pass's findings. Each call, with the diffs it was given, is appended to `log` there as one JSON
 //! line. Named `codex`, it only records that it ran.
 
 use std::{
@@ -109,12 +109,13 @@ fn main() {
         .unwrap_or_default();
     renderings.sort();
     let diff = fs::read_to_string(".git/tj-review.diff").unwrap_or_default();
+    let since = fs::read_to_string(".git/tj-review-since.diff").ok();
     let mut found = Vec::new();
     files(&cwd, "", &mut found);
     found.sort();
     let variable = |name: &str| env::var(name).map_or("null".to_owned(), |value| quote(&value));
     let entry = format!(
-        "{{\"client\":{},\"step\":{},\"args\":{},\"stdin\":{},\"cwd\":{},\"head\":{},\"files\":{},\"state\":{},\"session\":{},\"token\":{},\"pat\":{},\"refs\":{},\"objects\":{},\"diff\":{},\"identity\":{},\"renderings\":{},\"overrides\":{}}}",
+        "{{\"client\":{},\"step\":{},\"args\":{},\"stdin\":{},\"cwd\":{},\"head\":{},\"files\":{},\"state\":{},\"session\":{},\"token\":{},\"pat\":{},\"refs\":{},\"objects\":{},\"diff\":{},\"since\":{},\"identity\":{},\"renderings\":{},\"overrides\":{}}}",
         quote(&client),
         quote(step),
         list(args.iter().cloned()),
@@ -129,6 +130,7 @@ fn main() {
         list(refs.lines().map(str::to_owned)),
         list(objects.lines().map(str::to_owned)),
         quote(&diff),
+        since.as_deref().map_or("null".to_owned(), quote),
         quote(&identity),
         list(renderings),
         list(overrides),
@@ -172,7 +174,9 @@ fn main() {
     // `{cwd}` in findings is the checkout, escaped for JSON.
     let findings = read("findings.json")
         .map(|text| text.replace("{cwd}", &cwd.display().to_string().replace('\\', "\\\\")))
-        .unwrap_or_else(|| "{\"findings\":[],\"dismissed\":[],\"gaps\":[],\"unread\":[]}".to_owned());
+        .unwrap_or_else(|| {
+            "{\"verdicts\":{},\"findings\":[],\"dismissed\":[],\"gaps\":[],\"unread\":[]}".to_owned()
+        });
     let text = if behaviour.trim() == "blank" {
         String::new()
     } else if step == "native" {

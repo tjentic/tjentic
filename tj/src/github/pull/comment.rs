@@ -1,7 +1,12 @@
 use std::fmt;
 
-use super::{CUT, Hidden, StrExt as _};
-use crate::domain::review::{Counted, Filed, Finding, Findings, Outcome, Report};
+use thiserror::Error;
+
+use super::{CUT, Hidden, StrExt as _, record};
+use crate::domain::review::{
+    Counted, Filed, Finding, Findings, Outcome, Report, Round,
+    record::{Ledger, Record, Settled, Settlement, Tracked},
+};
 
 /// GitHub refuses a comment over 65,536 characters. Lengths here count bytes, which are never
 /// fewer, so the comment fits whatever it holds.
@@ -9,18 +14,89 @@ const LIMIT: usize = 60_000;
 /// What the built-in reviewer's output keeps however long the findings are.
 const NATIVE_ROOM: usize = 5_000;
 
+/// What the comment keeps for the rest when the record ends it: GitHub's limit less this is
+/// the most the boxes and the record may take.
+const REST_ROOM: usize = 10_000;
+
+/// The record and its boxes don't fit in a comment, even with every settled finding left out.
+#[derive(Debug, Error)]
+#[error(
+    "the review record's {open} open findings take {bytes} bytes, more than a GitHub comment \
+     holds"
+)]
+pub(super) struct TooLarge {
+    open: usize,
+    bytes: usize,
+}
+
+/// The end of a comment that keeps a record: the decision boxes, then the record's block,
+/// never cut.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct Tail(Vec<String>);
+
+impl Tail {
+    /// The boxes and block for `ledger`'s record, offering "File" when TJ `files`, with the
+    /// settled findings left out oldest first until it fits.
+    pub(super) fn new(ledger: &Ledger, files: bool, hidden: &Hidden) -> Result<Self, TooLarge> {
+        let record = ledger.record();
+        let settled = record
+            .tracked()
+            .iter()
+            .filter(|tracked| !tracked.is_open())
+            .count();
+        let mut bytes = 0;
+        for dropped in 0..=settled {
+            let kept = record.without_settled(dropped);
+            let mut lines = Vec::new();
+            let boxes = record::boxes(&kept, files);
+            if !boxes.is_empty() {
+                lines.extend([
+                    String::new(),
+                    if kept.handover() {
+                        "**Your decision.** Tick, then run `tj review` again: ticking runs nothing \
+                         by itself."
+                    } else {
+                        "**Decide now, or let the author fix them.** Tick, then run `tj review` \
+                         again: ticking runs nothing by itself."
+                    }
+                    .to_owned(),
+                    String::new(),
+                ]);
+                lines.extend(boxes);
+            }
+            lines.extend([
+                String::new(),
+                record::block(&kept, ledger.skipped(), hidden),
+            ]);
+            bytes = lines.iter().map(|line| line.len() + 1).sum();
+            if bytes <= LIMIT - REST_ROOM {
+                return Ok(Self(lines));
+            }
+        }
+        Err(TooLarge {
+            open: record.open().count(),
+            bytes,
+        })
+    }
+
+    fn len(&self) -> usize {
+        self.0.iter().map(|line| line.len() + 1).sum()
+    }
+}
+
 /// A review's report as one Markdown comment.
 ///
 /// The pull request can steer what the reviewer writes, and the comment is posted as the
 /// developer, so the reviewer's text is shown inert: no mention, image, link, HTML or line
-/// break, and its output in a fence it can't close.
+/// break, and its output in a fence it can't close. No marker of TJ's blocks survives in it.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Comment<'a>(Report<'a>, &'a Hidden);
+pub(super) struct Comment<'a>(Report<'a>, &'a Hidden, Option<&'a Tail>);
 
 impl<'a> Comment<'a> {
-    /// The comment for `report`, with each of the `hidden` folders shown as its placeholder.
-    pub(super) fn new(report: Report<'a>, hidden: &'a Hidden) -> Self {
-        Self(report, hidden)
+    /// The comment for `report`, with each of the `hidden` folders shown as its placeholder,
+    /// ending with `tail` when it keeps a record.
+    pub(super) fn new(report: Report<'a>, hidden: &'a Hidden, tail: Option<&'a Tail>) -> Self {
+        Self(report, hidden, tail)
     }
 
     /// `text`, which the reviewer or an error wrote, as the comment shows it, inert and on
@@ -32,14 +108,26 @@ impl<'a> Comment<'a> {
     fn heading(&self) -> Vec<String> {
         let report = &self.0;
         let reviewer = report.reviewer();
-        vec![
-            format!("## TJ review of `{}`", report.candidate().head().as_str()),
-            String::new(),
-            format!(
+        let candidate = report.candidate();
+        let range = match candidate.since() {
+            Some(since) => format!(
+                "Reviewed what changed since round {}, `{}`: its head `{}` moved onto today's \
+                 base, to this head. The whole pull request, `{}`, was there for context.",
+                since.round(),
+                candidate.reviewed_range(),
+                since.previous().as_str(),
+                candidate.range()
+            ),
+            None => format!(
                 "Range `{}`: the whole pull request, from its merge base with the base branch \
                  to this head.",
-                report.candidate().range()
+                candidate.range()
             ),
+        };
+        vec![
+            format!("## TJ review of `{}`", candidate.head().as_str()),
+            String::new(),
+            range,
             format!(
                 "Reviewer: {}, `{}` at `{}` (lane {}).",
                 reviewer.client(),
@@ -59,13 +147,24 @@ impl<'a> Comment<'a> {
         } else {
             ("", "")
         };
+        let tracks = self.0.round().is_some();
+        let (id, id_rule) = if tracks {
+            ("| ID ", "| --- ")
+        } else {
+            ("", "")
+        };
         let mut rows = vec![
-            format!("| Where | Kind | Severity | Convention | Finding |{head}"),
-            format!("| --- | --- | --- | --- | --- |{rule}"),
+            format!("{id}| Where | Kind | Severity | Convention | Finding |{head}"),
+            format!("{id_rule}| --- | --- | --- | --- | --- |{rule}"),
         ];
         rows.extend(findings.iter().map(|finding| {
+            let id = match (tracks, finding.tracked()) {
+                (false, _) => String::new(),
+                (true, Some(id)) => format!("| {id} "),
+                (true, None) => "| – ".to_owned(),
+            };
             let row = format!(
-                "| {} | {} | {} | {} | {} |",
+                "{id}| {} | {} | {} | {} | {} |",
                 cell(&finding.location().to_string()),
                 finding.kind(),
                 finding.severity(),
@@ -78,6 +177,9 @@ impl<'a> Comment<'a> {
             // TJ's own text, so a filed item's address may link.
             match finding.filed() {
                 Some(filed) => format!("{row} outside this change, filed as {} |", filed.place()),
+                None if finding.in_change() && tracks && finding.tracked().is_none() => {
+                    format!("{row} not tracked: on lines this round didn't change |")
+                }
                 None if finding.in_change() => format!("{row} fix in this PR |"),
                 None => format!(
                     "{row} outside this change, not filed: {} |",
@@ -129,9 +231,12 @@ impl<'a> Comment<'a> {
         lines
     }
 
-    fn reviewed(&self, findings: &Findings, native: &str) -> Vec<String> {
+    fn reviewed(&self, findings: &Findings, native: &str, room: usize) -> Vec<String> {
         let mut lines = self.header();
         lines.push(String::new());
+        if let Some(round) = self.0.round() {
+            lines.extend(self.round(round, findings));
+        }
         let blocking: Vec<&Finding> = findings.blocking().collect();
         // Before the tables, which a long comment cuts, so the reason always stays.
         if let Some(reason) = findings.unfiled() {
@@ -237,7 +342,7 @@ impl<'a> Comment<'a> {
                     .map(|gap| format!("- {}", self.inline(gap))),
             );
         }
-        let mut lines = Body(lines).within(LIMIT - NATIVE_ROOM);
+        let mut lines = Body(lines).within(room.saturating_sub(NATIVE_ROOM));
         let used: usize = lines.iter().map(|line| line.len() + 1).sum();
         let native = self.1.apply(native);
         lines.extend(
@@ -245,16 +350,266 @@ impl<'a> Comment<'a> {
                 summary: "The built-in reviewer's output",
                 text: &native,
             }
-            .lines(LIMIT.saturating_sub(used)),
+            .lines(room.saturating_sub(used)),
         );
         lines
+    }
+
+    /// The round's part: where the record stands, the decisions applied before it, a verdict
+    /// on each earlier finding, and at a handover a recommendation for each one left open.
+    fn round(&self, round: Round<'_>, findings: &Findings) -> Vec<String> {
+        let shown = Shown(round.ledger(), self.1);
+        let record = round.record();
+        let mut lines = shown.standing();
+        if round.progress().stalled() {
+            lines.extend([
+                "This round fixed none of the blocking findings it started with, and found a \
+                 new one, so TJ hands over early."
+                    .to_owned(),
+                String::new(),
+            ]);
+        }
+        lines.extend(shown.applied());
+        let earlier = round.progress().earlier();
+        if !earlier.is_empty() {
+            lines.extend([
+                "**Earlier findings**".to_owned(),
+                String::new(),
+                "| ID | Finding | Verdict |".to_owned(),
+                "| --- | --- | --- |".to_owned(),
+            ]);
+            for id in earlier {
+                let Some(tracked) = record.find(*id) else {
+                    continue;
+                };
+                let verdict = findings.verdict(*id).map_or_else(
+                    || format!("{}", tracked.standing()),
+                    |verdict| {
+                        let said = if verdict.fixed() {
+                            "Fixed"
+                        } else {
+                            "Still open"
+                        };
+                        let advice = tracked
+                            .recommendation()
+                            .filter(|_| !verdict.fixed())
+                            .map(|recommendation| {
+                                format!(
+                                    " Recommend: {}, {}",
+                                    recommendation.action(),
+                                    recommendation.reason()
+                                )
+                            })
+                            .unwrap_or_default();
+                        format!("{said}: {}{advice}", verdict.evidence())
+                    },
+                );
+                lines.push(format!(
+                    "| {id} | {} | {} |",
+                    shown.finding(tracked),
+                    self.1.apply(&verdict).cell()
+                ));
+            }
+            lines.push(String::new());
+        }
+        lines.extend(shown.recommendations());
+        lines
+    }
+}
+
+/// A record's findings and the decisions applied to it, as a comment shows them.
+#[derive(Debug, Clone, Copy)]
+struct Shown<'a>(&'a Ledger, &'a Hidden);
+
+impl Shown<'_> {
+    /// `text`, which the reviewer wrote, in a table cell.
+    fn cell(&self, text: &str) -> String {
+        self.1.apply(text).cell()
+    }
+
+    /// Where the tracked finding is, and what it says, in a table cell.
+    fn finding(&self, tracked: &Tracked) -> String {
+        let wording = tracked.wording();
+        format!(
+            "{} {}",
+            self.cell(&wording.location().to_string()),
+            self.cell(wording.summary())
+        )
+    }
+
+    /// The round, the failing rounds against the cap, and whether it waits for a decision.
+    fn standing(&self) -> Vec<String> {
+        let record = self.0.record();
+        let mut lines = vec![format!(
+            "Round {}, failing {} of {}.",
+            record.round(),
+            record.failing(),
+            record.limit()
+        )];
+        if record.handover() {
+            lines.push(format!(
+                "**Handed over: waiting for your decision.** {} open, and no reviewer runs until \
+                 a box below is ticked.",
+                Counted(record.blockers().count(), "blocking finding")
+            ));
+        }
+        if self.0.skipped() > 0 {
+            lines.push(format!(
+                "TJ skipped {} it couldn't read, and used the one before.",
+                Counted(self.0.skipped(), "newer review record")
+            ));
+        }
+        lines.push(String::new());
+        lines
+    }
+
+    /// The decisions ticked and applied since the last record.
+    fn applied(&self) -> Vec<String> {
+        let decided = self.0.decisions_applied();
+        let mut said = Vec::new();
+        if !decided.waived().is_empty() {
+            let ids: Vec<String> = decided.waived().iter().map(ToString::to_string).collect();
+            said.push(format!("waived {}", ids.join(", ")));
+        }
+        for (id, item) in decided.filed() {
+            said.push(format!("filed {id} as {}", item.place()));
+        }
+        if decided.another_round() {
+            said.push("allowed another round".to_owned());
+        }
+        let mut lines = Vec::new();
+        if !said.is_empty() {
+            lines.extend([
+                format!("Decisions applied: {}.", said.join("; ")),
+                String::new(),
+            ]);
+        }
+        if let Some((ids, why)) = decided.unfiled() {
+            let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
+            lines.extend([
+                format!(
+                    "Not filed, so still open: {}. {}",
+                    ids.join(", "),
+                    self.1.apply(why).inline()
+                ),
+                String::new(),
+            ]);
+        }
+        lines
+    }
+
+    /// At a handover, a recommendation for each open finding.
+    fn recommendations(&self) -> Vec<String> {
+        let record = self.0.record();
+        if !record.handover() {
+            return Vec::new();
+        }
+        let mut lines = vec![
+            "**Recommendations**".to_owned(),
+            String::new(),
+            "| ID | Finding | Recommendation |".to_owned(),
+            "| --- | --- | --- |".to_owned(),
+        ];
+        lines.extend(record.open().map(|tracked| {
+            let advice = tracked.recommendation().map_or_else(
+                || "None given".to_owned(),
+                |recommendation| {
+                    format!("{}: {}", recommendation.action(), recommendation.reason())
+                },
+            );
+            format!(
+                "| {} | {} | {} |",
+                tracked.id(),
+                self.finding(tracked),
+                self.cell(&advice)
+            )
+        }));
+        lines.push(String::new());
+        lines
+    }
+
+    /// The open findings, each with whether it blocks.
+    fn open(&self) -> Vec<String> {
+        let record = self.0.record();
+        if record.open().next().is_none() {
+            return Vec::new();
+        }
+        let mut lines = vec![
+            "**Open findings**".to_owned(),
+            String::new(),
+            "| ID | Finding | Blocks |".to_owned(),
+            "| --- | --- | --- |".to_owned(),
+        ];
+        lines.extend(record.open().map(|tracked| {
+            format!(
+                "| {} | {} | {} |",
+                tracked.id(),
+                self.finding(tracked),
+                if tracked.blocks() { "Yes" } else { "No" }
+            )
+        }));
+        lines.push(String::new());
+        lines
+    }
+}
+
+/// The comment of a run that reviewed nothing but changed the record: decisions applied, or
+/// the record carried to a head whose author changed nothing.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Note<'a>(Settlement<'a>, &'a Hidden, &'a Tail);
+
+impl<'a> Note<'a> {
+    /// The comment for `settlement`, ending with `tail`.
+    pub(super) fn new(settlement: Settlement<'a>, hidden: &'a Hidden, tail: &'a Tail) -> Self {
+        Self(settlement, hidden, tail)
+    }
+}
+
+impl fmt::Display for Note<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let settlement = &self.0;
+        let ledger = settlement.ledger();
+        let record: &Record = ledger.record();
+        let shown = Shown(ledger, self.1);
+        let mut lines = vec![
+            format!("## TJ review of `{}`", settlement.head().as_str()),
+            String::new(),
+            match settlement.settled() {
+                Settled::Carry => format!(
+                    "Only the base branch merged in since round {}'s review, so no reviewer ran: \
+                     the record moves to this head.",
+                    record.round()
+                ),
+                Settled::Recount | Settled::Wait | Settled::Again => format!(
+                    "Nothing new to review since round {}, so no reviewer ran.",
+                    record.round()
+                ),
+            },
+            String::new(),
+        ];
+        lines.extend(shown.standing());
+        lines.extend(shown.applied());
+        lines.extend(shown.recommendations());
+        if !record.handover() {
+            lines.extend(shown.open());
+        }
+        lines.push(format!("**{settlement}.**"));
+        let lines = Body(lines).within(LIMIT - self.2.len());
+        for line in lines {
+            writeln!(f, "{}", record::respell(&line))?;
+        }
+        for line in &self.2.0 {
+            writeln!(f, "{line}")?;
+        }
+        Ok(())
     }
 }
 
 impl fmt::Display for Comment<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let room = LIMIT - self.2.map_or(0, Tail::len);
         let lines = match self.0.outcome() {
-            Outcome::Reviewed { findings, native } => self.reviewed(findings, native),
+            Outcome::Reviewed { findings, native } => self.reviewed(findings, native, room),
             Outcome::Incomplete(reason) => {
                 let mut lines = self.header();
                 lines.extend([
@@ -272,6 +627,9 @@ impl fmt::Display for Comment<'_> {
             }
         };
         for line in lines {
+            writeln!(f, "{}", record::respell(&line))?;
+        }
+        for line in self.2.iter().flat_map(|tail| &tail.0) {
             writeln!(f, "{line}")?;
         }
         Ok(())
@@ -421,6 +779,7 @@ mod tests {
             Comment::new(
                 Report::new(&self.candidate, &self.reviewer, &self.standards, outcome),
                 &self.hidden,
+                None,
             )
             .to_string()
         }

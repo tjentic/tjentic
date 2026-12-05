@@ -5,7 +5,7 @@
 | Status | Proposed 5 Dec 2026 |
 | Level | Full, as the [blast radius](#6-blast-radius-and-proposed-level) shows |
 | Item | [#376](https://github.com/tjentic/tjentic/issues/376) |
-| Design | Written once these requirements are accepted |
+| Design | [design.md](design.md), Proposed with these requirements |
 
 ### In 30 seconds
 

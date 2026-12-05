@@ -294,8 +294,7 @@ fn serve(stream: &TcpStream, state: &Mutex<State>, port: u16) {
                 .ops()
                 .into_iter()
                 .find(|(_, path, _)| path == "/fields/System.Description")
-                .map(|(_, _, value)| value.as_str().unwrap().to_owned())
-                .unwrap_or_default();
+                .map_or_default(|(_, _, value)| value.as_str().unwrap().to_owned());
             let id = 100 + state.items.len() as u64;
             let work = Work {
                 id,
@@ -330,8 +329,7 @@ fn serve(stream: &TcpStream, state: &Mutex<State>, port: u16) {
             let word = literal(&query, "[System.Description] CONTAINS WORDS '");
             let closed = query
                 .split_once("NOT IN (")
-                .map(|(_, rest)| rest.split(')').next().unwrap().to_owned())
-                .unwrap_or_default();
+                .map_or_default(|(_, rest)| rest.split(')').next().unwrap().to_owned());
             let found: Vec<Value> = state
                 .items
                 .iter()

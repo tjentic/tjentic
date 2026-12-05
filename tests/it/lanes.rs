@@ -22,7 +22,7 @@ const UNDER_HOME: &str = if cfg!(windows) {
 
 const DEFAULTS: &str = "\
 lane  client  model   effort
-L1    claude  opus    xhigh
+L1    claude  fable   xhigh
 L1    codex   astra   xhigh
 L2    claude  opus    xhigh
 L2    codex   sol     xhigh

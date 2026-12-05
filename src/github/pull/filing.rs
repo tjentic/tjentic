@@ -241,8 +241,7 @@ impl<'a, R: Requests> Filing<'a, R> {
         let title = Title::parse(&self.pull.title(first.summary()))
             .map_err(|error| FileError::Refused(error.into()))?;
         let earlier = earlier
-            .map(|earlier| format!("TJ filed {earlier} for this before, which its search no longer finds open, so this item tracks it now.\n\n"))
-            .unwrap_or_default();
+            .map_or_default(|earlier| format!("TJ filed {earlier} for this before, which its search no longer finds open, so this item tracks it now.\n\n"));
         let lead = format!(
             "TJ's review of {} at {} found what follows outside the pull request's change: \
              each was there before, and the change doesn't worsen it.\n\n",
@@ -334,8 +333,7 @@ impl<'a, R: Requests> Filing<'a, R> {
         };
         let convention = finding
             .convention()
-            .map(|convention| format!(", convention {}", shown(convention, usize::MAX)))
-            .unwrap_or_default();
+            .map_or_default(|convention| format!(", convention {}", shown(convention, usize::MAX)));
         format!(
             "- Where: {}\n\
              - Rated: {}, {}{convention}\n\

@@ -91,8 +91,7 @@ impl Candidate {
 
     fn show(&self) {
         let when = DateTime::from_timestamp(self.updated_at, 0)
-            .map(|t| t.format("%Y-%m-%d %H:%MZ").to_string())
-            .unwrap_or_default();
+            .map_or_default(|t| t.format("%Y-%m-%d %H:%MZ").to_string());
         let title = self.title.printable();
         let title: String = title.split_whitespace().collect::<Vec<_>>().join(" ");
         let title: String = title.chars().take(120).collect();

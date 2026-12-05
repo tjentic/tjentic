@@ -448,7 +448,7 @@ Stage 10's pull request writes the exact steps for both.
   | `which` | 8.0.6 | 26 Aug | 2,388 | a hand-written search of `PATH`, which on Windows must also handle `PATHEXT` |
 
 - **Tests:** as in [tests](#5-tests). Unit tests sit beside the code. `tests/it` holds a module per area. Its `native` module needs the pinned clients and runs only in its CI jobs ([native checks](#211-native-checks)).
-- **Toolchain:** the package is renamed and moved in stage 1. The edition, the pin and `rust-version` are unchanged. The CI gate loses its Python jobs. No `unsafe`.
+- **Toolchain:** the package is renamed and moved in stage 1. The edition is unchanged. The pin and `rust-version` moved to 1.100.1 and 1.100 on `main` (#381), which came in with the sync of `main` into `rust-only`. The CI gate loses its Python jobs. No `unsafe`.
 
 **`python:design-checklist`:** doesn't apply, because the change deletes the Python.
 

@@ -10,7 +10,7 @@ Before the first edit of any change, propose its level and write the requirement
 
 Tommy has usage to spend by 10 December 2026 and is often asleep while work runs. Until then:
 
-- Don't save tokens at the work's expense. Run independent parts as parallel subagents, at the lane the work needs.
+- Don't save tokens at the work's expense. Spend extra usage on depth, such as a stronger lane or more checks, not on more agents at once; the `agent:lanes` split test still applies.
 - Don't stop for a decision Tommy can check later. Take the option the design and the selected standards point to, and carry on. List it with its reason under "Decisions for Tommy to check" in the pull request and, marked as awaiting him, in the document that owns it.
 - These still wait for Tommy: confirming a level, and accepting requirements or a design, before which only research, spikes and documents go ahead; any decision the vision or a design reserves for him; merging a pull request that changes `VISION.md`, the Principles below, this section, or an accepted design's approach or requirements, which stays unmerged until he decides, though a design's delivery state, change log and awaiting-Tommy marks are routine; and anything that can't be undone or reaches outside the repository, such as changing merge authority, rulesets or credentials, publishing, force-pushing or destroying data.
 - Leave each piece of work reviewed and ready to merge. The merge grant below applies as usual, and `main` stays frozen except for the Rust-only switch and fixes Tommy approves.

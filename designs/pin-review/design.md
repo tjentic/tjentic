@@ -7,7 +7,7 @@
 | Requirements | [requirements.md](requirements.md), Proposed. Tommy accepts them first. This page is written ahead, and changes if an answer does. |
 | Item | [#376](https://github.com/tjentic/tjentic/issues/376) |
 | Follows | The [review gate](../review-gate/design.md)'s fetch (§2.1) and its comment and status (§2.5); the [Rust-only design](../rust-only/design.md)'s `[review]` table (§2.9) |
-| Departs from | The review gate's [requirement 5](../review-gate/requirements.md#1-requirements), [Renovate exemption and API merge](../review-gate/design.md#26-the-rulesets-and-renovate), [D8](../review-gate/design.md#3-decisions) and [Tommy's decision 4](../review-gate/design.md#9-decided-by-tommy). For a pin-only pull request, its requirements 1 and 2, [checkout of the head](../review-gate/design.md#21-the-range-and-the-checkout), [two passes](../review-gate/design.md#23-selection-conventions-and-the-procedure), `pending` status and [status set with your login](../review-gate/design.md#25-the-comment-and-the-status). |
+| Departs from | The review gate's [requirement 5](../review-gate/requirements.md#1-requirements), [Renovate exemption and API merge](../review-gate/design.md#26-the-rulesets-and-renovate), [D8](../review-gate/design.md#3-decisions) and [Tommy's decision 4](../review-gate/design.md#9-decided-by-tommy). For a pin-only pull request, its requirements 1 and 2, [checkout of the head](../review-gate/design.md#21-the-range-and-the-checkout), [two passes](../review-gate/design.md#23-selection-conventions-and-the-procedure), `pending` status and [status set with your login](../review-gate/design.md#25-the-comment-and-the-status). For `tj review --pins`, the Rust-only design's [update check](../rust-only/design.md#27-install-and-self-update). |
 | Code read | `main` at `4c53d3d` and `rust-only` at `7655285`, 5 Dec 2026 |
 
 ### In 30 seconds
@@ -34,7 +34,7 @@
 
 ### 2.1 Which pull requests pass
 
-TJ applies the requirements' [table of cases](requirements.md#2-goals), first match first, and adds two rows that get the normal review:
+TJ applies the requirements' [table of cases](requirements.md#2-goals), first match first, and adds two rows that get the normal review. It tests them before any row that passes or fails:
 
 - **A fork's head.** The head's repository must be the base's, where only an account that can push makes a branch. This answers the requirements' [question about the author](requirements.md#8-open-questions).
 - **A pull request that moves no pin**, so an empty commit can't pass by code.
@@ -51,7 +51,7 @@ pin-publishers = ["tjentic/*", "acme/build-tools"]
 ```
 
 - Each entry is `owner/repo`, or `owner/*` for every repository of an owner, compared without case. With none, no pull request passes by code.
-- An invalid entry is an error naming `review.pin-publishers`, and the gate fails closed. So `tj review` also reads the head's value, and fails a pull request that makes it invalid.
+- An invalid entry is an error naming `review.pin-publishers`, and the gate fails closed. So `tj review` without `--pins` first reads the head's value, and posts a failure for a pull request that makes it invalid. The job doesn't run for that file.
 - Its final name follows the Rust-only design's [configuration convention](../rust-only/design.md#3-decisions).
 
 A pin is a full 40-character commit ID in one of these forms, naming a listed publisher:
@@ -191,9 +191,9 @@ Prerequisites: the repository has Actions on, its Actions event policy allows `p
 | Step | What |
 | --- | --- |
 | 1 | Release the check and the action. The rulesets check accepts the Renovate bypass or none until step 5. |
-| 2 | Each repository that uses the gate and pins a publisher adds `pin-publishers`, with `tjentic/tjentic` in it, and the workflow in one ordinary pull request, and allows auto-merge |
+| 2 | Each repository that uses the gate and pins a publisher adds `pin-publishers`, with `tjentic/tjentic` in it, and the workflow in one ordinary pull request, and allows auto-merge. One that requires a linked item also sets `prBodyNotes`. |
 | 3 | Once step 2 is done everywhere, the preset's pin group sets `platformAutomerge` |
-| 4 | Remove a repository's bypass once a Renovate pull request there meets every rule of its ruleset without it: each required check green, `review` set and no approval needed. A repository that pins no publisher shows this with any Renovate pull request. The rulesets script saves the ruleset under a dated name first, apart from the first rollout's saves. |
+| 4 | Remove a repository's bypass once a pin pull request there has `review` set by the pin job and meets every other rule without the bypass: each required check green and no approval needed. A repository that pins no publisher shows the other rules with any Renovate pull request. Where the job can't work, the bypass stays. The rulesets script saves the ruleset under a dated name first, apart from the first rollout's saves. |
 | 5 | Once each repository has merged a pull request with `review`, the rulesets check refuses any bypass |
 
 Rollback: the script restores step 4's named save, and the preset, the rulesets check and each workflow are reverted. A pass already posted stands.

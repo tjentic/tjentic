@@ -3,6 +3,8 @@
 
 /// Azure Boards work items through the Azure DevOps REST API.
 pub mod azure;
+/// Codex, as TJ starts it.
+pub mod codex;
 /// Child processes the tracker adapters run to completion.
 mod child;
 pub mod config;

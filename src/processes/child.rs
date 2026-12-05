@@ -1,6 +1,6 @@
 use std::{
     io,
-    process::{Command, ExitStatus},
+    process::{ChildStdin, ChildStdout, Command, ExitStatus},
     time::Duration,
 };
 
@@ -130,6 +130,14 @@ impl Child {
     /// Its process group, to record under the session process.
     pub fn group(&self) -> Group {
         self.group
+    }
+
+    /// Its standard input and output, when its command piped both, taken the first time they
+    /// are asked for.
+    pub fn take_pipes(&mut self) -> Option<(ChildStdin, ChildStdout)> {
+        let input = self.process.stdin().take()?;
+        let output = self.process.stdout().take()?;
+        Some((input, output))
     }
 
     /// How it exited, once it has, taking the terminal back then. A child holding the terminal

@@ -18,6 +18,8 @@ mod rows;
 mod schema;
 /// Native sessions, TJ launches, tracker links and worktree claims.
 pub mod sessions;
+/// The answers to whether Codex may trust a folder that TJ asked for.
+mod trust;
 pub mod worker;
 
 use std::{

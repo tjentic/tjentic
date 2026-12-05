@@ -308,6 +308,11 @@ impl Marketplace {
         "tjentic-learning",
     ];
 
+    /// Whether `marketplace` is one this marketplace replaced, whose plugins no session loads.
+    pub(crate) fn is_replaced(marketplace: &str) -> bool {
+        Self::REPLACED.contains(&marketplace)
+    }
+
     pub(crate) fn new(plugins: impl IntoIterator<Item = Plugin>) -> Result<Self, DuplicateError> {
         let mut listed = BTreeMap::new();
         for plugin in plugins {

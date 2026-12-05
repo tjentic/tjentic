@@ -246,7 +246,7 @@ fn claude_starts_in_the_folder_on_the_pinned_plugins_and_passes_on_its_exit_code
         recorded.state(),
         tj::domain::session::State::Ended { .. }
     ));
-    assert!(store.groups().unwrap().is_empty());
+    assert_eq!(store.groups().unwrap(), []);
     // The launch's own folder went with it.
     assert_eq!(
         fs::read_dir(state(rig.root.path()).join("launches"))

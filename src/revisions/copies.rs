@@ -564,9 +564,7 @@ fn unpack(tarball: impl Read, folder: Option<&str>, into: &Path) -> Result<Conte
             source,
         })
     };
-    let prefix: Vec<&str> = folder
-        .map(|folder| folder.split('/').collect())
-        .unwrap_or_default();
+    let prefix: Vec<&str> = folder.map_or_default(|folder| folder.split('/').collect());
     let mut archive = tar::Archive::new(GzDecoder::new(tarball));
     let mut contents = Contents::default();
     fs::create_dir(into).map_err(|source| write(into, source))?;

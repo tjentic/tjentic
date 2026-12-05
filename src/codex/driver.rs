@@ -252,7 +252,20 @@ impl Port for Driver {
     /// TJ's tools, and the user's developer instructions joined with the launch's label and the
     /// conventions, read from an app-server loading the same plugins. A resume is refused while
     /// another process writes the thread.
-    async fn start(&mut self, start: &Start) -> Result<Screen, Error> {
+    fn start(&mut self, start: &Start) -> impl Future<Output = Result<Screen, Error>> {
+        std::future::ready(self.screen(start))
+    }
+
+    /// The thread the last new launch started, found by its instructions among the threads
+    /// the CLI started in its folder since.
+    fn bind(&mut self) -> impl Future<Output = Result<Option<Handle>, Error>> {
+        std::future::ready(self.bound())
+    }
+}
+
+impl Driver {
+    /// Codex's screen for `start`, as [`Port::start`] gives it.
+    fn screen(&mut self, start: &Start) -> Result<Screen, Error> {
         let since = Utc::now().timestamp();
         let first = Loading::new(self.trust.clone(), &start.plugins, &BTreeMap::new());
         if let Conversation::Resume(handle) = start.conversation {
@@ -309,9 +322,8 @@ impl Port for Driver {
         })
     }
 
-    /// The thread the last new launch started, found by its instructions among the threads
-    /// the CLI started in its folder since.
-    async fn bind(&mut self) -> Result<Option<Handle>, Error> {
+    /// The thread the last new launch started, as [`Port::bind`] gives it.
+    fn bound(&mut self) -> Result<Option<Handle>, Error> {
         let Some(launched) = self.launched.take() else {
             return Ok(None);
         };

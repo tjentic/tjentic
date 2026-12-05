@@ -176,11 +176,23 @@ impl ports::Driver for Driver {
     }
 
     /// Claude asks nothing before loading a repository's plugins.
-    async fn admits(&mut self, _: &Path) -> Result<bool, StartError> {
-        Ok(true)
+    fn admits(&mut self, _: &Path) -> impl Future<Output = Result<bool, StartError>> {
+        std::future::ready(Ok(true))
     }
 
-    async fn start(&mut self, start: &Start) -> Result<Screen, StartError> {
+    fn start(&mut self, start: &Start) -> impl Future<Output = Result<Screen, StartError>> {
+        std::future::ready(self.screen(start))
+    }
+
+    /// Claude takes the conversation's ID TJ gives it, so there is nothing to find.
+    fn bind(&mut self) -> impl Future<Output = Result<Option<Handle>, StartError>> {
+        std::future::ready(Ok(None))
+    }
+}
+
+impl Driver {
+    /// Claude's own screen for `start`, as [`ports::Driver::start`] gives it.
+    fn screen(&self, start: &Start) -> Result<Screen, StartError> {
         let (flag, conversation) = match start.conversation {
             Conversation::New => ("--session-id", Handle::new(Client::Claude, Uuid::new_v4())),
             Conversation::Resume(handle) => ("--resume", handle),
@@ -235,11 +247,6 @@ impl ports::Driver for Driver {
             conversation: Some(conversation),
         })
     }
-
-    /// Claude takes the conversation's ID TJ gives it, so there is nothing to find.
-    async fn bind(&mut self) -> Result<Option<Handle>, StartError> {
-        Ok(None)
-    }
 }
 
 /// A Claude settings file, which may enable plugins.
@@ -272,8 +279,7 @@ impl SettingsFile {
         Ok(settings
             .get("enabledPlugins")
             .and_then(Value::as_object)
-            .map(|plugins| plugins.keys().cloned().collect())
-            .unwrap_or_default())
+            .map_or_default(|plugins| plugins.keys().cloned().collect()))
     }
 }
 

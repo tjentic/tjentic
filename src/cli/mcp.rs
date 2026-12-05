@@ -277,14 +277,14 @@ impl ServerHandler for Server {
             .with_server_info(Implementation::new("tj", env!("CARGO_PKG_VERSION")))
     }
 
-    async fn list_tools(
+    fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
-    ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(
+    ) -> impl Future<Output = Result<ListToolsResult, ErrorData>> + Send {
+        std::future::ready(Ok(ListToolsResult::with_all_items(
             Name::ALL.into_iter().map(Name::tool).collect(),
-        ))
+        )))
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {

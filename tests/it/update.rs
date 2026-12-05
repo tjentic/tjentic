@@ -267,14 +267,9 @@ fn a_build_behind_its_branch_updates_then_runs_the_command_again() {
     );
     // rustup was asked only in TJ's cache folder, never the caller's, which may pin a toolchain
     // rustup would install, and with installs off.
+    let cache = format!("{}|0", install.path("cache/tjentic").display());
     let probes = install.rustup_probes();
-    assert!(!probes.is_empty());
-    for probe in probes {
-        assert_eq!(
-            probe,
-            format!("{}|0", install.path("cache/tjentic").display())
-        );
-    }
+    assert_eq!(probes, vec![cache; probes.len().max(1)]);
     // The new build ran the command, in this process's place, with its arguments.
     assert_eq!(install.started(), [REVIEW.join(" ")]);
     assert_eq!(output.status.code(), Some(7), "{}", stderr(&output));

@@ -244,7 +244,7 @@ fn a_cut_off_download_leaves_no_folder_and_the_next_start_writes_it_whole() {
     assert!(matches!(error, HoldError::Download { .. }), "{error}");
     assert!(error.to_string().contains("rust"), "{error}");
     assert_eq!(rig.own_folders(), Vec::<PathBuf>::new());
-    assert!(rig.store().copies().unwrap().is_empty());
+    assert_eq!(rig.store().copies().unwrap(), []);
     let held = rig.hold(&Place::Own, me()).unwrap();
     assert!(
         held[0]

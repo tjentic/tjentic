@@ -353,12 +353,12 @@ mod tests {
     struct Marketplaced(Option<String>, Vec<Plugin>);
 
     impl Pins for Marketplaced {
-        async fn read(&self) -> Result<Reading, PinsError> {
-            Ok(Reading {
+        fn read(&self) -> impl Future<Output = Result<Reading, PinsError>> {
+            std::future::ready(Ok(Reading {
                 commit: crate::domain::forge::Oid::parse(&"b".repeat(40)).unwrap(),
                 marketplace: Marketplace::new(self.1.clone()).unwrap(),
                 stale: self.0.clone(),
-            })
+            }))
         }
     }
 
@@ -368,7 +368,17 @@ mod tests {
     }
 
     impl Revisions for Runtime {
-        async fn hold(&self, place: &Place, plugins: &[Plugin]) -> Result<Vec<Replica>, HoldError> {
+        fn hold(
+            &self,
+            place: &Place,
+            plugins: &[Plugin],
+        ) -> impl Future<Output = Result<Vec<Replica>, HoldError>> {
+            std::future::ready(self.held(place, plugins))
+        }
+    }
+
+    impl Runtime {
+        fn held(&self, place: &Place, plugins: &[Plugin]) -> Result<Vec<Replica>, HoldError> {
             self.asked
                 .borrow_mut()
                 .extend(plugins.iter().map(|plugin| plugin.name().to_string()));
@@ -388,14 +398,17 @@ mod tests {
     struct Recorded(RefCell<Vec<Failure>>, Cell<u64>);
 
     impl Reports for Recorded {
-        async fn record(&self, failure: &Failure) -> Result<Id<Report>, RecordError> {
+        fn record(
+            &self,
+            failure: &Failure,
+        ) -> impl Future<Output = Result<Id<Report>, RecordError>> {
             self.0.borrow_mut().push(failure.clone());
             self.1.set(self.1.get() + 1);
-            Ok(Id::new(self.1.get()).unwrap())
+            std::future::ready(Ok(Id::new(self.1.get()).unwrap()))
         }
 
-        async fn list(&self) -> Result<Vec<Report>, ListError> {
-            Ok(Vec::new())
+        fn list(&self) -> impl Future<Output = Result<Vec<Report>, ListError>> {
+            std::future::ready(Ok(Vec::new()))
         }
     }
 
@@ -447,7 +460,7 @@ mod tests {
 
         assert_eq!(asked, ["design", "personal", "rust"]);
         assert_eq!(prepared.unwrap().replicas.len(), 3);
-        assert!(reports.is_empty());
+        assert_eq!(reports, []);
     }
 
     #[test]
@@ -471,8 +484,8 @@ mod tests {
     struct Offline;
 
     impl Pins for Offline {
-        async fn read(&self) -> Result<Reading, PinsError> {
-            Err(PinsError::Unavailable("GitHub answered 503".into()))
+        fn read(&self) -> impl Future<Output = Result<Reading, PinsError>> {
+            std::future::ready(Err(PinsError::Unavailable("GitHub answered 503".into())))
         }
     }
 

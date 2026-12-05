@@ -259,18 +259,18 @@ From [step 2i](../core.md#step-2i-finished-work). The background runtime does th
 
 **What the request asks,** each as an alias, with branch names passed as variables:
 
-- For each watched branch, its open pull requests (`states: OPEN`), asked separately by the branch name, in pages. Only those whose head repository has this repository's ID are kept, and any page not read makes the branch's open pull requests unknown, so a fork's pull request on the same branch name never hides this repository's.
+- The repository's open pull requests, once (`pullRequests(states: OPEN)`), 100 a page, each with its number, head branch, `headRefOid` and head repository. A branch's open pull requests are those whose head branch it is and whose head repository has this repository's ID, so a fork's pull request on the same branch name never hides this repository's; [gate 10](removal.md#3-gates) also refuses for any whose head commit is a worktree's `HEAD`. Any page not read makes every open pull request unknown.
 - For each watched branch, its other pull requests, newest first, 5 a page.
 - Each recorded pull request, by number.
 - Each candidate pull request's commit list, its first 100 commits.
-- The pull requests of each commit not yet known merged.
+- The pull requests of each commit not yet known merged (`Commit.associatedPullRequests`). GitHub returns the merged pull request that brought a commit into the default branch, or, for a commit not there, open pull requests holding it; TJ relies only on a merged one whose fetched head holds the commit.
 - The state of every linked issue.
 - `rateLimit { remaining resetAt }`, which every request reads.
 
 **Bounds and paging.**
 
-- Every alias kind is bounded per request: at most 50 branches, each with a page of its open pull requests and a page of 5 others; 50 recorded pull requests; 50 commits not yet known merged, each with its first 5 pull requests; and 50 issues. What doesn't fit waits for the next look, oldest first.
-- When a branch's page of open or other pull requests is full and `hasNextPage` is set, follow-up requests read its further pages, newest first, as for commits.
+- Every alias kind is bounded per request: the repository's open pull requests, 100 a page; at most 50 branches, each with a page of 5 other pull requests; 50 recorded pull requests; 50 commits not yet known merged, each with its first 5 pull requests; and 50 issues. What doesn't fit waits for the next look, oldest first.
+- When the page of open pull requests, or a branch's page of other pull requests, is full and `hasNextPage` is set, follow-up requests read its further pages, newest first, as for commits.
 - When a candidate's first 100 commits don't hold the session's commit and `hasNextPage` is set, follow-up requests read that pull request's further pages only, 100 at a time.
 - Follow-up requests are at most 10 a look.
 - **Nothing unread counts as none.** A page not yet read, or a request that failed, makes that branch's pull requests unknown. Unknown fails Merged evidence and the removal's [gate 10](removal.md#3-gates), so a branch reused for a new open pull request after an old merged one is never Merged.
@@ -278,7 +278,7 @@ From [step 2i](../core.md#step-2i-finished-work). The background runtime does th
 **One budget for you, not per repository.**
 
 - GitHub's GraphQL limit of 5,000 points an hour is yours, across every repository and your own `gh` use, so the runtime spends from one budget across all repositories.
-- A full request asks for about 550 connections (50 branches' open and other pull requests, up to 300 commit lists, 50 recorded pull requests' commit lists and 50 commits' pull requests), and GitHub charges about one point per hundred, so it costs about 6 points; each follow-up page costs about 1.
+- A full request asks for about 550 connections (a page of the repository's open pull requests, 50 branches' other pull requests, up to 300 commit lists, 50 recorded pull requests' commit lists and 50 commits' pull requests), and GitHub charges about one point per hundred, so it costs about 6 points; each follow-up page costs about 1.
 - Each request reads `rateLimit { remaining resetAt }`. As `remaining` falls, looks slow down, spread so the rest lasts until `resetAt`.
 - Looks stop above a reserve of 1,000 points, left for your other `gh` use, and resume after `resetAt`. While they are stopped, nothing finishes and nothing is removed, and `tj status` says why.
 

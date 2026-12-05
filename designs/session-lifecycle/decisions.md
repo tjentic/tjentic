@@ -214,7 +214,7 @@ Opening a pull request is deterministic work, which the [vision](../../VISION.md
 | Form | What it does |
 | --- | --- |
 | `tj recover <session id>` | Reopens that session, a Claude session or a Codex thread, finished or untracked too. A tab name may also match, once [#310](https://github.com/tjentic/tjentic/issues/310) makes a session's name its tab title, but the ID is tried first. Only handoff recipients record a title today, so 2k matches IDs only, and names come with #310. When several sessions match a name, it lists them and opens none. A missing worktree is restored as `tj recover` restores one. |
-| `tj recover --list` | Lists the unfinished work in scope, each session with its ID, name, tab and work, grouped by project, and opens nothing. `--limit` and `--json` shape whichever form lists, `--list` or `--search`; given alone, they imply `--list`; with bare `tj recover` or `--open` they are a usage error. |
+| `tj recover --list` | Lists the unfinished work in scope, each session with its ID, name, tab and work, grouped by project, and opens nothing. `--limit` and `--json` shape whichever form lists, `--list` or `--search`; without `--list` or `--search` they imply `--list`, `tj recover --limit 3` included; only alongside `--open` are they a usage error. |
 | `tj recover --search TEXT` | Searches the text of the conversations in scope, finished and unknown too. #330's switch moves search here from the bare argument; 2k adds the scope. |
 | `--resume` | Gone at #330's switch, with no alias ([R17](../rust-only/design.md#3-decisions)). Every `tj recover --resume <session>` becomes `tj recover <session id>`. |
 

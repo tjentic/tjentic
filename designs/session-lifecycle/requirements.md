@@ -32,7 +32,7 @@ Tommy asked, on [#150](https://github.com/tjentic/tjentic/issues/150) and in [hi
 
 - Finished work is found from facts TJ reads, never on the working agent's word alone; a confined judge may decide when no fact does ([L14](design.md#4-decisions)).
 - Cleanup removes only what Git and GitHub prove finished, and only under `.worktrees/`, or merged and recreated worktrees in the old sibling folders.
-- The tracker follows what a merged pull request declares. TJ never merges, deletes remote branches or closes an item no merge declared.
+- The tracker follows what a merged pull request declares. The session lifecycle itself never merges, deletes remote branches or closes an item no merge declared; TJ's merge tool is step 3's.
 - No client hooks, nothing asked of agents, no bot identity; Rust only, after [#330](https://github.com/tjentic/tjentic/issues/330)'s switch.
 
 ---

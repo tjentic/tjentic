@@ -67,7 +67,7 @@ The first row that matches decides:
 1. Each row of the table holds, with marketplace#25's diff as the passing case.
 2. A branch that adds a file and removes it again, then moves a pin, gets the normal review.
 3. Each new version of a rebuilt pin pull request gets its own check, with nobody acting.
-4. With TJ running and no session open, a pin pull request merges within 10 minutes of CI passing.
+4. With no session open on any machine, a pin pull request merges within 10 minutes of CI passing.
 5. No repository using TJ's review gate needs to exempt an account from `review`; no public tjentic repository does, and an administrator's run of the "Rulesets hold" check fails on one that does. CI's token can't read exemptions.
 
 ---
@@ -85,15 +85,14 @@ The first row that matches decides:
 ## 7. Links
 
 - Replaces the review gate's Renovate exemption: [requirement 5](../review-gate/requirements.md#1-requirements), its [acceptance case](../review-gate/requirements.md#2-acceptance), the design's [rulesets and Renovate](../review-gate/design.md#26-the-rulesets-and-renovate), [decision D8](../review-gate/design.md#3-decisions) and [Tommy's decision 4](../review-gate/design.md#9-decided-by-tommy). For a pin-only pull request, it also changes [requirement 2](../review-gate/requirements.md#1-requirements) and the design's [two passes](../review-gate/design.md#23-selection-conventions-and-the-procedure): neither the built-in review nor the conventions pass runs.
-- Serves the [vision](../../VISION.md)'s "nothing is kept current by hand" and "deterministic work is TJ's code". Changes its line that the marketplace is "one repository for TJ to watch", the same line in the plan's [core rebuild](../../plans/migration/PLAN.md#core-rebuild), and the core design's [live updates and pins](../core.md#34-live-updates-and-pins): TJ also watches each repository with a pin pull request.
-- Changes the core design's [runtime](../core.md#starting-and-stopping-the-runtime), which today exits after the last session, if the first open question is answered yes.
+- Serves the [vision](../../VISION.md)'s "nothing is kept current by hand" and "deterministic work is TJ's code".
 - Fits the Rust-only [review lanes](../rust-only/design.md#29-review-lanes) ([#363](https://github.com/tjentic/tjentic/issues/363)).
 
 ---
 
 ## 8. Open questions
 
-- [ ] Must TJ keep running with no session open? (owner: Tommy) *Recommendation:* yes: while the machine is on, TJ watches for pin pull requests with no session open. With TJ on no machine, a pin pull request waits until TJ starts.
+- [ ] Must TJ keep running on your machine with no session open? (owner: Tommy) *Recommendation:* no: the check runs on GitHub's own runners for each new head, so no machine has to be on.
 - [ ] Does the author matter? (owner: Tommy) *Recommendation:* yes: only Renovate and accounts with write access pass by code.
 - [ ] When does it ship? (owner: Tommy) *Recommendation:* after the Rust-only switch, so it isn't built twice.
 

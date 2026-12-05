@@ -1322,7 +1322,7 @@ Then add `clients.toml`, and the checked-in merge-authority file ([merge policy]
 | Case | Passes when | Tier |
 | --- | --- | --- |
 | Nothing moved changed behaviour | Every existing Rust and Python test passes unchanged, and the native recovery and item-creation jobs pass | Existing |
-| Rulesets hold | A pull request without passing required checks cannot merge on any public `tjentic/*` repository, and TJ's merge check refuses the private ones | A script over GitHub's ruleset API, in CI |
+| Rulesets hold | A pull request without passing required checks cannot merge on any public `tjentic/*` repository, and TJ's merge check refuses the private ones | A case over GitHub's ruleset API, `tests/it/rulesets`, in CI |
 | One client pin | CI installs the versions in `clients.toml`, so Claude Code is no longer 2.1.296 in CI | CI |
 
 ### 6.2 Step 2: the shared foundation, in eight parts

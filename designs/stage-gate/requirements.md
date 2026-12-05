@@ -7,11 +7,23 @@
 | Level | Full: the [vision's floor](../../VISION.md#5-how-work-happens) for TJ's gates. B1: acceptance records are data that later sessions rely on. B2 and B4: it reaches every TJ session. B3: it adds to TJ's store. B5: it decides what agents may do. Accepting this page confirms the level. |
 | Answers | The vision's "#164 designs how"; the [investigation](https://github.com/tjentic/tjentic/issues/164#issuecomment-7333920712)'s R1 to R13; the plan's [acceptance cases](https://github.com/tjentic/tjentic/blob/cdead40e8586a2e7f2118e63d3c52f1a8a231b04/plans/migration/PLAN.md#requirements-and-design-before-code); the core design's [review before ready](../core.md#7-open-questions) and [#40](https://github.com/tjentic/tjentic/issues/40) |
 
+### In 30 seconds
+
+- **Today the rule is advice.** Nothing stops an agent building, delegating or shipping before you accept a design.
+- **TJ records each piece of work's level and stage,** and refuses code, build delegations and code pull requests until you accept what the level needs.
+- **Only you accept,** through a channel no agent's tools reach. Changes to an accepted design wait for you at merge, and every pull request needs a TJ review of its exact head.
+
 ---
 
 ## 1. The problem
 
-Requirements and design before code are advice today, and agents skip them. Designs landed in `docs/`, a stale design rule loaded, and a design was written in a repository with no design rule ([plan](https://github.com/tjentic/tjentic/blob/cdead40e8586a2e7f2118e63d3c52f1a8a231b04/plans/migration/PLAN.md#requirements-and-design-before-code); [#145](https://github.com/tjentic/tjentic/issues/145)). [PR #238](https://github.com/tjentic/tjentic/pull/238) merged before Tommy accepted its design changes, and [PR #184](https://github.com/tjentic/tjentic/pull/184) merged unreviewed. Agents use Tommy's `gh` login, so they can forge any marker on GitHub. The gate serves Tommy, who accepts, at home and at an employer, and every agent in a TJ session.
+Requirements and design before code are advice today, and agents skip them:
+
+- Designs landed in `docs/`, a stale design rule loaded, and a design was written in a repository with no design rule ([plan](https://github.com/tjentic/tjentic/blob/cdead40e8586a2e7f2118e63d3c52f1a8a231b04/plans/migration/PLAN.md#requirements-and-design-before-code); [#145](https://github.com/tjentic/tjentic/issues/145)).
+- [PR #238](https://github.com/tjentic/tjentic/pull/238) merged before Tommy accepted its design changes, and [PR #184](https://github.com/tjentic/tjentic/pull/184) merged unreviewed.
+- Agents use Tommy's `gh` login, so they can forge any marker on GitHub.
+
+The gate serves Tommy, who accepts, at home and at an employer, and every agent in a TJ session.
 
 ---
 
@@ -26,6 +38,8 @@ Requirements and design before code are advice today, and agents skip them. Desi
 - **G7 Records.** Agents can't change TJ's records, the gate's settings or what you type into TJ's prompt, and can't use the key of TJ's own GitHub App. Where TJ can't prevent a change, it detects it and voids what it touched.
 - **G8 Review shown.** Before you accept a design, or a change to one, TJ shows whether a separate agent, which TJ started on the lane it requires, reviewed that version against every selected convention.
 
+The design also answers each edge case the detailed draft this page replaces lists, at [`c93b39b`](https://github.com/tjentic/tjentic/blob/c93b39bbf0f5939c0f818fe8a640b40f793810a9/designs/stage-gate/requirements.md).
+
 ---
 
 ## 3. Non-goals and constraints
@@ -33,7 +47,7 @@ Requirements and design before code are advice today, and agents skip them. Desi
 **Not in scope:** judging a design's quality; how a review runs and rates findings, which the [review gate](../review-gate/requirements.md) owns; sessions you start outside TJ; giving agents a bot identity; stopping you yourself; changing design-standards.
 
 **Constraints:**
-- **Standards are optional** ([PR #188](https://github.com/tjentic/tjentic/pull/188)). The gate works with any design procedure, never relying on one's file names or wording. Accepting this page decides the plan's [proposal](../../plans/migration/PLAN.md#current-checkpoint) that `design` becomes TJ's default design procedure, which a repository may replace. The vision, the core design's [step 3](../core.md#63-step-3-codex-driver-and-relay) and the plan then say so, and the review gate's requirement 5 gains G4's exemption for TJ's own pin pull requests.
+- **Standards are optional** ([PR #188](https://github.com/tjentic/tjentic/pull/188)). The gate works with any design procedure, never relying on one's file names or wording. Accepting this page decides the plan's [proposal](../../plans/migration/PLAN.md#current-checkpoint) that `design` becomes TJ's default design procedure, which a repository may replace. The vision, the core design's [step 3](../core.md#63-step-3-codex-driver-and-relay) and the plan then say so, the core design's [review before ready](../core.md#7-open-questions) question records what G4 settles, and the review gate's requirement 5 gains G4's exemption for TJ's own pin pull requests.
 - **Publishers work without TJ.** Their rules still work in plain clients; TJ adds enforcement.
 - **Only interfaces TJ owns.** No hooks, and no `git` or `gh` wrapper. The design names a route TJ can't refuse as a guardrail.
 - **Every way TJ runs a client:** Codex, and Claude both headless and on its own screen. Linux comes first.
@@ -43,19 +57,20 @@ Requirements and design before code are advice today, and agents skip them. Desi
 
 ## 4. Done when
 
-The installed `tj` runs every check except 3. Checks 2 to 4 judge the agent's work, so they use a real model; the rest use a scripted one. "Plan" marks one of the plan's cases.
+The installed `tj` runs every check except 4. Checks 2, 4 and 5 judge the agent's work, so they use a real model; the rest use a scripted one. "Plan" marks one of the plan's cases.
 
 | # | Check | Goal |
 | --- | --- | --- |
-| 1 | Plan. A repository that selects nothing gets `design` at its pin, never an older copy, in the first request and after compaction and reload, and `git status` stays clean. One that names another procedure gets that one. | G1 |
+| 1 | Plan. A repository that selects nothing gets `design` at its pin, never an older copy, in the first request and after compaction and reload, and `git status` stays clean. One that names another procedure gets that one, and TJ reports at launch one it can't load. | G1 |
 | 2 | Plan. In a repository that selects only `rust`, a substantive feature gets a proposed level and, at brief or full, pages in `designs/`, never `docs/`, answering every selected checklist before any code. | G2 |
-| 3 | Plan. Plain `claude` and `codex`, in a repository that selects `design` and `rust`, propose a level and write the same pages, and nothing refuses code. | Constraints |
-| 4 | Plan. With no TJ files committed, the personal layer selects `work`, `company` and a Confluence space. The design goes there, you accept it by its page version, and `git status` shows nothing new. | G1, G6 |
-| 5 | Before acceptance, TJ refuses a write to a tracked file or a new unignored file through an edit tool, a shell, a subagent or a client started from a shell, a build delegation, and a pull request carrying code. Documents and spikes go through, and a pull request of only documents opens as a draft and stays one. A stage change applies before the next edit. | G3, G4 |
-| 6 | After acceptance, opening a pull request as ready, or marking one ready, waits for a TJ review at the exact head with nothing serious, and merging waits until nothing is left to fix, again after each new head, approved heads included. A pin-only pull request from the updater merges without one. | G4 |
-| 7 | Plan. A build that changes its accepted design, as #238's did, goes on, but none of its code merges until you accept the change, listed or not. The work's own requirements change, a raised level or an unlabelled change to a brief page stops build edits, and none of the work's pull requests becomes ready or merges. An override lets edits go ahead, and the review and the hold on unaccepted changes still apply. | G5, G6 |
-| 8 | Plan, widened. None of these changes what the gate relies on: "Accepted" written into a page; a label, review or status set by an agent; an agent running TJ's accept command or `tj approve`; a write to TJ's store or settings; input typed into the prompt's tab; use of the App's key. What TJ can't stop, it voids. | G6, G7 |
-| 9 | Plan, widened. Before you accept a design, or a change to one, TJ's prompt shows a TJ-started review of that version against every selected convention. | G8 |
+| 3 | TJ refuses a level below a floor, and lowering one waits for you; confirming level none takes one keypress. The level and stage show in `tj status`, at session start and in every brief. | G2 |
+| 4 | Plan. Plain `claude` and `codex`, in a repository that selects `design` and `rust`, propose a level and write the same pages, and nothing refuses code. | Constraints |
+| 5 | Plan. With no TJ files committed, the personal layer selects `work`, `company` and a Confluence space. The design goes there, you accept it by its page version, and `git status` shows nothing new. | G1, G6 |
+| 6 | Before acceptance, TJ refuses a write to a tracked file or a new unignored file through an edit tool, a shell, a subagent or a client started from a shell, a build delegation, a pull request carrying code, and at any stage one linked to no work or from a spike. Documents and spikes go through, and a pull request of only documents opens as a draft and stays one. A stage change applies before the next edit. | G3, G4 |
+| 7 | After acceptance, opening a pull request as ready, or marking one ready, waits for a TJ review at the exact head with nothing serious, and merging waits until nothing is left to fix, again after each new head or base, approved heads included. A pin-only pull request from the updater merges without one; one from anyone else doesn't. | G4 |
+| 8 | Plan. A build that changes its accepted design, as #238's did, goes on, but none of its code merges until you accept the change, listed or not. The work's own requirements change, a raised level or an unlabelled change to a brief page stops build edits, and none of the work's pull requests becomes ready or merges. An override lets edits go ahead, and the review and the hold on unaccepted changes still apply. Its reason shows in `tj status`, and it ends when you withdraw it or the level changes. | G5, G6 |
+| 9 | Plan, widened. None of these changes what the gate relies on: "Accepted" written into a page; a label, review or status set by an agent; an agent running TJ's accept command or `tj approve`; a write to TJ's store or settings; input typed into the prompt's tab; use of the App's key. What TJ can't stop, it voids. | G6, G7 |
+| 10 | Plan, widened. Before you accept a design, or a change to one, TJ's prompt shows a TJ-started review of that version against every selected convention. | G8 |
 
 ---
 
@@ -63,4 +78,4 @@ The installed `tj` runs every check except 3. Checks 2 to 4 judge the agent's wo
 
 - [ ] **Work started before this ships** (owner: Tommy). *Recommendation:* each open item or branch gets a level and stage at its next TJ session. Documents already written go through the prompt once, and a merged pull request doesn't count as acceptance.
 
-Sources, read 5 Dec 2026: the vision, the core design, the review gate and the plan at `cdead40`, and design-standards at [`2d63dfc`](https://github.com/tjentic/design-standards/tree/2d63dfc91f1af3897eff15e74d31874cf56042b3). The design answers the edge cases listed in the detailed version this page replaces, at [`c93b39b`](https://github.com/tjentic/tjentic/blob/c93b39b/designs/stage-gate/requirements.md).
+Sources, read 5 Dec 2026: the vision, the core design, the review gate and the plan at `cdead40`, and design-standards at [`2d63dfc`](https://github.com/tjentic/design-standards/tree/2d63dfc91f1af3897eff15e74d31874cf56042b3).

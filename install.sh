@@ -56,13 +56,16 @@ if [ -n "$folder" ]; then
     expected=$(git -C "$folder" rev-parse HEAD) || fail "$folder isn't a Git checkout"
     show() { cat "$folder/$1" 2>/dev/null; }
 else
+    # A fresh repository, so a fetch that was stopped leaves no lock in the way, named with
+    # --git-dir, since safe.bareRepository=explicit refuses one found from its folder.
     source=$build/source.git
+    rm -rf "$source"
     git init --quiet --bare --template= "$source"
     wanted=${commit:-refs/heads/$branch}
-    git -C "$source" fetch --quiet --depth=1 --no-tags -- "$repository" "$wanted" ||
+    git --git-dir="$source" fetch --quiet --depth=1 --no-tags -- "$repository" "$wanted" ||
         fail "can't fetch $wanted from $repository"
-    expected=$(git -C "$source" rev-parse FETCH_HEAD)
-    show() { git -C "$source" show "FETCH_HEAD:$1" 2>/dev/null; }
+    expected=$(git --git-dir="$source" rev-parse FETCH_HEAD)
+    show() { git --git-dir="$source" show "FETCH_HEAD:$1" 2>/dev/null; }
 fi
 channel=$(show rust-toolchain.toml | sed -n 's/^channel *= *"\(.*\)".*/\1/p')
 minimum=$(show Cargo.toml | sed -n 's/^rust-version *= *"\(.*\)".*/\1/p')
@@ -81,9 +84,10 @@ if ! command -v rustup >/dev/null && ! command -v cargo >/dev/null; then
 fi
 if command -v rustup >/dev/null && [ -n "$channel" ]; then
     rustup toolchain install "$channel" --profile minimal
-    toolchain=+$channel
+    # Through rustup run, since only rustup's own cargo reads +channel, and another may come first.
+    cargo="rustup run $channel cargo"
 elif command -v cargo >/dev/null; then
-    toolchain=
+    cargo=cargo
     if [ -n "$minimum" ]; then
         have=$(cargo --version | sed -n 's/^cargo \([0-9][0-9.]*\).*/\1/p')
         lowest=$(printf '%s\n%s\n' "$minimum" "$have" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)
@@ -104,8 +108,8 @@ fi
 # The root named, so Cargo's own install.root setting can't put tj where this script doesn't look.
 root=${CARGO_INSTALL_ROOT:-$CARGO_HOME}
 # The build reads its commit from Git; this makes Cargo read it again in a shared target folder.
-# shellcheck disable=SC2086 # an empty toolchain is no argument
-TJ_EXPECTED_COMMIT=$expected cargo $toolchain install --locked --force --root "$root" "$@" tj
+# shellcheck disable=SC2086 # the command is its words
+TJ_EXPECTED_COMMIT=$expected $cargo install --locked --force --root "$root" "$@" tj
 
 tj=$root/bin/tj
 built=$("$tj" --version) || fail "$tj doesn't run"

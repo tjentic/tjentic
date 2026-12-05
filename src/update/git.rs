@@ -206,18 +206,28 @@ impl Source {
 
     /// The toolchain channel the source's branch or tag pins now, from its
     /// `rust-toolchain.toml`, or `None` when it pins none. Only that commit is fetched, into a
-    /// bare repository in `folder`.
+    /// bare repository of this call's own in `folder`, removed afterwards, so a fetch that was
+    /// stopped can't leave a lock in the way of the next.
     pub(super) fn toolchain(
         &self,
         folder: &Path,
         unattended: &Unattended,
     ) -> Result<Option<String>, ToolchainError> {
-        let repository = folder.join("source.git");
-        std::fs::create_dir_all(&repository)
-            .map_err(|error| ToolchainError::Folder(repository.clone(), error))?;
+        std::fs::create_dir_all(folder)
+            .map_err(|error| ToolchainError::Folder(folder.to_owned(), error))?;
+        let repository = tempfile::Builder::new()
+            .prefix("source.")
+            .suffix(".git")
+            .tempdir_in(folder)
+            .map_err(|error| ToolchainError::Folder(folder.to_owned(), error))?;
+        // Named with `--git-dir`, since `safe.bareRepository=explicit` refuses to find a bare
+        // repository from the folder it runs in.
+        let git_dir = format!("--git-dir={}", repository.path().display());
         let git = |arguments: &[&str], limit| {
+            let mut named = vec![git_dir.as_str()];
+            named.extend(arguments);
             unattended
-                .run(&repository, arguments, limit)
+                .run(repository.path(), &named, limit)
                 .map_err(ToolchainError::Git)
         };
         git(&["init", "--quiet", "--bare", "--template="], LIST)?;
@@ -359,5 +369,7 @@ mod tests {
         git(origin.path(), &["commit", "--quiet", "-m", "C"]);
         let branch = source(origin.path(), Reference::Branch("x/main".to_owned()));
         assert_eq!(branch.toolchain(cache.path(), &unattended).unwrap(), None);
+        // Each read fetches into a repository of its own and removes it.
+        assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 0);
     }
 }

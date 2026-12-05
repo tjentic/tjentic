@@ -109,7 +109,7 @@ impl Review {
         let named = Named::parse(&self.pull_request)?;
         let pull = Pull::read(&named, clone.root(), &interrupted)?;
         let state = invocation.folders.state()?;
-        let scratch = Scratch::make(&interrupted)?;
+        let scratch = Scratch::make(invocation.folders.cache()?, &interrupted)?;
         let (candidate, checkout) = Detached::fetch(
             &pull.clone_url(),
             pull.reference(),
@@ -431,11 +431,8 @@ struct Scratch {
 impl Scratch {
     /// A new folder, after removing each one an ended review left. Waiting for another review
     /// to make its folder ends once `interrupted` is set.
-    fn make(interrupted: &AtomicBool) -> Result<Self> {
-        let reviews = dirs::cache_dir()
-            .context("cannot find your cache folder")?
-            .join("tjentic")
-            .join("reviews");
+    fn make(cache: &Path, interrupted: &AtomicBool) -> Result<Self> {
+        let reviews = cache.join("reviews");
         fs::create_dir_all(&reviews)
             .with_context(|| format!("cannot make {}", reviews.display()))?;
         // One review at a time clears and makes its folder, so none removes a folder another

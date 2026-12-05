@@ -494,15 +494,11 @@ fn the_review_runs_in_a_new_checkout_of_the_head_from_another_worktree() {
             .unwrap()
             .contains("\n- feature.txt\n")
     );
-    // Windows has no variable for the cache folder, so only Unix's is the test's own.
-    if cfg!(unix) {
-        let reviews = forge.path().join("cache/tjentic/reviews");
-        let folders = fs::read_dir(reviews)
-            .unwrap()
-            .filter(|entry| entry.as_ref().unwrap().path().is_dir())
-            .count();
-        assert_eq!(folders, 0);
-    }
+    let folders = fs::read_dir(super::cache(forge.path()).join("reviews"))
+        .unwrap()
+        .filter(|entry| entry.as_ref().unwrap().path().is_dir())
+        .count();
+    assert_eq!(folders, 0);
     let clone = forge.path().join("clone");
     assert_eq!(git(&clone, &["worktree", "list"]).lines().count(), 2);
     assert!(git(&clone, &["branch"]).contains("elsewhere"));
@@ -2005,9 +2001,7 @@ fn the_reviewer_runs_apart_from_tj_state_the_session_and_tokens() {
         assert!(call["pat"].is_null());
         let state = PathBuf::from(call["state"].as_str().unwrap());
         assert!(state.ends_with("state"), "{}", state.display());
-        if cfg!(unix) {
-            assert!(state.starts_with(forge.path().join("cache/tjentic/reviews")));
-        }
+        assert!(state.starts_with(super::cache(forge.path()).join("reviews")));
     }
 }
 
@@ -2260,12 +2254,10 @@ fn a_push_during_the_review_is_said_in_the_output_and_the_comment() {
     assert_eq!(forge.statuses().last().unwrap()["commit"], forge.head);
 }
 
-// Windows has no variable for the cache folder, so only Unix's is the test's own.
-#[cfg(unix)]
 #[test]
 fn a_folder_a_killed_review_left_is_removed_and_a_running_review_s_kept() {
     let forge = Forge::new();
-    let reviews = forge.path().join("cache/tjentic/reviews");
+    let reviews = super::cache(forge.path()).join("reviews");
     let killed = reviews.join("killed");
     let running = reviews.join("running");
     let older = reviews.join("older");

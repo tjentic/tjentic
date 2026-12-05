@@ -1,9 +1,7 @@
 //! `tj item` against a GitHub CLI stand-in, as TJ's CLI and injected tools run it.
 
 use std::{
-    env,
-    ffi::OsString,
-    fs,
+    env, fs,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     thread,
@@ -67,25 +65,19 @@ impl Project {
     fn command(&self, args: &[&str]) -> Command {
         let mut path = vec![self.fixture()];
         path.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
-        let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
+        let mut command = super::tj(self.root.path());
         command
-            .arg("--state")
-            .arg(self.root.path().join("state"))
             .arg("item")
-            .arg("--config")
-            .arg(self.root.path().join("config"))
             .args(args)
             .env("PATH", env::join_paths(path).unwrap())
+            .current_dir(self.checkout())
             .stdin(Stdio::null());
         command
     }
 
     fn create(&self, extra: &[&str]) -> Output {
-        let directory: OsString = self.checkout().into();
         let mut args = vec![
             "create",
-            "--directory",
-            directory.to_str().unwrap(),
             "--title",
             "Fix the login",
             "--description",
@@ -307,13 +299,10 @@ fn a_missing_or_ambiguous_selection_is_reported_before_any_tracker_request() {
 fn concurrent_processes_creating_the_same_item_send_one_request() {
     let project = Project::new(Some(SELECTION));
     project.once("create", "pause");
-    let directory = project.checkout();
     let spawn = || {
         project
             .command(&[
                 "create",
-                "--directory",
-                directory.to_str().unwrap(),
                 "--title",
                 "Fix the login",
                 "--description",
@@ -389,12 +378,9 @@ fn a_signed_out_cli_sends_nothing_and_the_same_request_then_creates_one_issue() 
     let long = project.root.path().join("trace.txt");
     fs::write(&long, "x".repeat(1 << 20)).unwrap();
     let create = || {
-        let directory = project.checkout();
         project
             .command(&[
                 "create",
-                "--directory",
-                directory.to_str().unwrap(),
                 "--title",
                 "Attach the trace",
                 "--description-file",
@@ -447,14 +433,11 @@ fn a_recorded_item_is_returned_even_after_its_parent_is_gone() {
 #[test]
 fn a_windows_description_keeps_one_request_through_a_refusal_and_retry() {
     let project = Project::new(Some(SELECTION));
-    let directory = project.checkout();
     // CRLF text that a text-mode pipe on Windows translated once more.
     let create = || {
         project
             .command(&[
                 "create",
-                "--directory",
-                directory.to_str().unwrap(),
                 "--title",
                 "Fix the login",
                 "--description",

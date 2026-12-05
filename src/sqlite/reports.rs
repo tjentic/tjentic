@@ -11,8 +11,8 @@ use super::{
     DateTimeExt, ReadError, SqliteConnectionExt, Store, StrExt, schema::reports, worker::Worker,
 };
 use crate::domain::{
+    client::Client,
     id::Id,
-    owner::Host,
     report::{
         Failure, Report,
         ports::{ListError, RecordError, Reports},
@@ -66,7 +66,7 @@ impl TryFrom<ReportRow> for Report {
         // The table's check holds both or neither.
         let session = match (&row.host, &row.native_id) {
             (Some(host), Some(native_id)) => Some(Handle::new(
-                Host::parse(host).map_err(|e| ReadError::invalid("host", e))?,
+                Client::parse(host).map_err(|e| ReadError::invalid("host", e))?,
                 Uuid::parse_str(native_id).map_err(|e| ReadError::invalid("native_id", e))?,
             )),
             _ => None,
@@ -102,7 +102,7 @@ impl<'a> From<&'a Failure> for NewReport<'a> {
     fn from(failure: &'a Failure) -> Self {
         Self {
             recorded_at: failure.at.stamp(),
-            host: failure.session.map(|session| session.host().as_str()),
+            host: failure.session.map(|session| session.client().as_str()),
             native_id: failure
                 .session
                 .map(|session| session.native_id().to_string()),

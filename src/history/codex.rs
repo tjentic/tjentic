@@ -17,7 +17,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use super::{Conversation, Query};
-use crate::domain::{owner::Host, session::Handle};
+use crate::domain::{client::Client, session::Handle};
 
 const TIMEOUT: Duration = Duration::from_mins(1);
 const PAGE: u64 = 50;
@@ -189,7 +189,7 @@ impl TryFrom<Member<Thread>> for Conversation {
             .find(|title| !title.is_empty())
             .unwrap_or_default();
         Ok(Conversation::new(
-            Handle::new(Host::Codex, id),
+            Handle::new(Client::Codex, id),
             cwd,
             title,
             updated,

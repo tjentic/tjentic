@@ -1,5 +1,6 @@
 //! A loopback model: an HTTP server speaking Claude's Messages and Codex's Responses streams,
-//! which records every request a client sends and answers each with the turn a case scripted.
+//! which records every request a client sends and answers each with the turn a case scripted: a
+//! call to one of TJ's tools, or text.
 
 use std::{
     fmt::Write as _,
@@ -26,17 +27,40 @@ struct State {
     call: Option<Call>,
 }
 
-/// A shell command the next turn asks the client to run, once.
+/// A call to one of TJ's tools that the next turn asks the client to make, once.
+#[derive(Clone)]
 struct Call {
     id: String,
-    line: String,
+    /// The tool's name, which each client prefixes with the `tj` server's.
+    name: String,
+    arguments: Value,
     sent: bool,
+}
+
+impl Call {
+    /// The call as a Responses `function_call` item, in the namespace Codex gives the `tj`
+    /// server's tools.
+    fn codex(&self, id: &str) -> Value {
+        json!({
+            "type": "function_call",
+            "id": id,
+            "call_id": self.id,
+            "namespace": "mcp__tj",
+            "name": self.name,
+            "arguments": self.arguments.to_string(),
+        })
+    }
+
+    /// The tool's name as Claude's Messages give it.
+    fn claude(&self) -> String {
+        format!("mcp__tj__{}", self.name)
+    }
 }
 
 /// What a reply says, in either protocol.
 enum Reply {
-    /// Run this shell command, as the call with this ID.
-    Shell { call: String, line: String },
+    /// Make this call.
+    Call(Call),
     /// End the turn with text.
     Done,
 }
@@ -76,19 +100,20 @@ impl Model {
             .cloned()
     }
 
-    /// Makes the next turn ask the client's shell tool to run `line` once, then end. Returns the
+    /// Makes the next turn call TJ's tool `name` once with `arguments`, then end. Returns the
     /// call's ID, which the client's result names.
-    pub(super) fn run_shell(&self, line: &str) -> String {
+    pub(super) fn call_tj(&self, name: &str, arguments: Value) -> String {
         let call = format!("call_{}", serial());
         self.state().call = Some(Call {
             id: call.clone(),
-            line: line.to_owned(),
+            name: name.to_owned(),
+            arguments,
             sent: false,
         });
         call
     }
 
-    /// The text the client returned for the shell call `call`, from the request that carried it.
+    /// The text the client returned for the call `call`, from the request that carried it.
     pub(super) fn output(&self, call: &str) -> Option<String> {
         self.state()
             .requests
@@ -167,10 +192,7 @@ fn reply(state: &Mutex<State>, request: Value, scripted: bool) -> Reply {
     match &mut state.call {
         Some(call) if scripted && !call.sent => {
             call.sent = true;
-            Reply::Shell {
-                call: call.id.clone(),
-                line: call.line.clone(),
-            }
+            Reply::Call(call.clone())
         }
         _ => Reply::Done,
     }
@@ -189,8 +211,8 @@ fn events(events: &[Value]) -> String {
 /// A complete Messages reply, for a request that doesn't stream.
 fn message(reply: &Reply) -> Value {
     let (content, stop) = match reply {
-        Reply::Shell { call, line } => (
-            json!([{"type": "tool_use", "id": call, "name": "Bash", "input": bash(line)}]),
+        Reply::Call(call) => (
+            json!([{"type": "tool_use", "id": call.id, "name": call.claude(), "input": call.arguments}]),
             "tool_use",
         ),
         Reply::Done => (json!([{"type": "text", "text": "Done."}]), "end_turn"),
@@ -206,17 +228,12 @@ fn message(reply: &Reply) -> Value {
     })
 }
 
-/// Claude's Bash tool's input.
-fn bash(line: &str) -> Value {
-    json!({"command": line, "description": "Run the fixture's command"})
-}
-
 /// A streamed Messages reply.
 fn messages(reply: &Reply) -> Vec<Value> {
     let (block, delta, stop) = match reply {
-        Reply::Shell { call, line } => (
-            json!({"type": "tool_use", "id": call, "name": "Bash", "input": {}}),
-            json!({"type": "input_json_delta", "partial_json": bash(line).to_string()}),
+        Reply::Call(call) => (
+            json!({"type": "tool_use", "id": call.id, "name": call.claude(), "input": {}}),
+            json!({"type": "input_json_delta", "partial_json": call.arguments.to_string()}),
             "tool_use",
         ),
         Reply::Done => (
@@ -242,13 +259,7 @@ fn messages(reply: &Reply) -> Vec<Value> {
 fn responses(reply: &Reply) -> Vec<Value> {
     let id = serial();
     let item = match reply {
-        Reply::Shell { call, line } => json!({
-            "type": "function_call",
-            "id": format!("fc_{id}"),
-            "call_id": call,
-            "name": "exec_command",
-            "arguments": json!({"cmd": line}).to_string(),
-        }),
+        Reply::Call(call) => call.codex(&format!("fc_{id}")),
         Reply::Done => json!({
             "type": "message",
             "id": format!("msg_{id}"),

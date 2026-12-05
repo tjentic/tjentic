@@ -215,7 +215,7 @@ impl Option<Handle> {
     /// The handle's host and native id as `sessions` stores them.
     fn columns(&self) -> (Option<&'static str>, Option<String>) {
         (
-            self.map(|h| h.host().as_str()),
+            self.map(|h| h.client().as_str()),
             self.map(|h| h.native_id().to_string()),
         )
     }
@@ -230,7 +230,7 @@ impl Tables<'_> {
         Ok(self
             .sessions(
                 sessions::table
-                    .filter(sessions::host.eq(handle.host().as_str()))
+                    .filter(sessions::host.eq(handle.client().as_str()))
                     .filter(sessions::native_id.eq(handle.native_id().to_string()))
                     .into_boxed(),
             )?
@@ -419,7 +419,7 @@ impl Tables<'_> {
     fn claims(&mut self, owner: &ClaimOwner) -> Result<Vec<Claim>, ReadError> {
         let found: Vec<rows::Claim> = worktree_claims::table
             .inner_join(sessions::table)
-            .filter(sessions::host.eq(owner.session.host().as_str()))
+            .filter(sessions::host.eq(owner.session.client().as_str()))
             .filter(sessions::native_id.eq(owner.session.native_id().to_string()))
             .filter(worktree_claims::launch_id.is(owner.launch.map(|id| id.to_string())))
             .order_by(worktree_claims::path)

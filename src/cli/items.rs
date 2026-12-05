@@ -1,8 +1,4 @@
-use std::{
-    io::Read,
-    path::{Path, PathBuf},
-    str::FromStr,
-};
+use std::{io::Read, path::PathBuf, str::FromStr};
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
@@ -30,13 +26,12 @@ use tj::{
     sqlite::Store,
 };
 
-/// Item commands, with the user's TJ configuration folder.
+use super::Invocation;
+
+/// Item commands. The approved Azure DevOps servers are in `azure.toml` in TJ's settings
+/// folder.
 #[derive(Args)]
 pub(crate) struct Items {
-    /// TJ's configuration folder, holding the approved Azure DevOps servers in `azure.toml`
-    /// [default: `$XDG_CONFIG_HOME/tjentic`, or `%APPDATA%\tjentic` on Windows]
-    #[arg(long)]
-    config: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -71,11 +66,8 @@ impl Description {
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    /// Create an item once in the tracker the project at --directory selects.
+    /// Create an item once in the tracker the current folder's project selects.
     Create {
-        /// A directory in the project's Git worktree [default: the current directory]
-        #[arg(long)]
-        directory: Option<PathBuf>,
         /// The project's name for the destination, when it selects several.
         #[arg(long)]
         tracker: Option<String>,
@@ -272,64 +264,103 @@ pub(crate) fn adapter(
     })
 }
 
+/// An item to create, as `item create`'s arguments or the `create_item` tool name it.
+pub(crate) struct Creation {
+    /// The project's name for the destination, when it selects several.
+    pub(crate) tracker: Option<String>,
+    /// What the new item is called.
+    pub(crate) title: String,
+    /// The request's UUID, which retries reuse.
+    pub(crate) request_id: Option<TypedUuid<Request>>,
+    /// The item's description, as plain text.
+    pub(crate) description: String,
+    /// Values for the fields the destination declares.
+    pub(crate) fields: Vec<(FieldName, String)>,
+    /// The item to create this one under, as `Reference::parse` reads it.
+    pub(crate) parent: Option<String>,
+}
+
+/// Create `creation`'s item once, in the tracker the project of the invocation's folder
+/// selects, and describe the request as one line of JSON.
+pub(crate) fn create(
+    creation: Creation,
+    invocation: &Invocation,
+    credential: azure::Credential,
+    clock: impl Fn() -> DateTime<Utc>,
+) -> Result<String> {
+    let Creation {
+        tracker,
+        title,
+        request_id,
+        description,
+        fields,
+        parent,
+    } = creation;
+    // Resolve the destination and check the draft before recording anything.
+    let project::Destination { name, tracker } =
+        project::Destination::select(invocation.directory()?, tracker.as_deref())?;
+    let title = Title::parse(&title)?;
+    let approvals = Approvals::new(invocation.folders.config()?);
+    let tracker = adapter(tracker, credential, &approvals)?;
+    let parent = parent
+        .as_deref()
+        .map(|text| Reference::parse(text, Some(tracker.destination().tracker())))
+        .transpose()?;
+    let draft = Draft::new(title, &description, fields, parent)?;
+    let Outcome { request, source } = service::create(
+        &mut Store::open(invocation.folders.state()?)?,
+        tracker.as_ref(),
+        draft,
+        request_id,
+        clock,
+    )
+    // The error, its causes, then what the caller can do.
+    .map_err(|error| match error.hint() {
+        Some(hint) => anyhow::anyhow!("{}. {hint}", error.to_string_full()),
+        None => error.into(),
+    })?;
+    Ok(Printed {
+        outcome: Some(source.as_str()),
+        tracker: Some(&name),
+        ..Printed::new(&request)
+    }
+    .line())
+}
+
 impl Items {
-    /// Run the command against the TJ store in `state`.
+    /// Run the command against TJ's store, from the folder the invocation runs in.
     pub(crate) fn run(
         self,
-        state: &Path,
+        invocation: &Invocation,
         credential: azure::Credential,
         clock: impl Fn() -> DateTime<Utc>,
     ) -> Result<()> {
-        let Self { config, command } = self;
-        let config = config
-            .or_else(tj::folders::config)
-            .context("TJ's configuration folder isn't known: pass --config")?;
-        let approvals = Approvals::new(&config);
-        let line = match command {
+        let state = invocation.folders.state()?;
+        let approvals = Approvals::new(invocation.folders.config()?);
+        let line = match self.command {
             Command::Create {
-                directory,
                 tracker,
                 title,
                 request_id,
                 description,
                 fields,
                 parent,
-            } => {
-                let directory = match directory {
-                    Some(directory) => directory,
-                    None => std::env::current_dir().context("cannot read the current directory")?,
-                };
-                // Resolve the destination and check the draft before recording anything.
-                let project::Destination { name, tracker } =
-                    project::Destination::select(&directory, tracker.as_deref())?;
-                let title = Title::parse(&title)?;
-                let description = description.read()?;
-                let tracker = adapter(tracker, credential, &approvals)?;
-                let parent = parent
-                    .as_deref()
-                    .map(|text| Reference::parse(text, Some(tracker.destination().tracker())))
-                    .transpose()?;
-                let fields = fields.into_iter().map(|field| (field.name, field.value));
-                let draft = Draft::new(title, &description, fields, parent)?;
-                let Outcome { request, source } = service::create(
-                    &mut Store::open(state)?,
-                    tracker.as_ref(),
-                    draft,
+            } => create(
+                Creation {
+                    tracker,
+                    title,
                     request_id,
-                    clock,
-                )
-                // The error, its causes, then what the caller can do.
-                .map_err(|error| match error.hint() {
-                    Some(hint) => anyhow::anyhow!("{}. {hint}", error.to_string_full()),
-                    None => error.into(),
-                })?;
-                Printed {
-                    outcome: Some(source.as_str()),
-                    tracker: Some(&name),
-                    ..Printed::new(&request)
-                }
-                .line()
-            }
+                    description: description.read()?,
+                    fields: fields
+                        .into_iter()
+                        .map(|field| (field.name, field.value))
+                        .collect(),
+                    parent,
+                },
+                invocation,
+                credential,
+                clock,
+            )?,
             Command::Allow { url } => {
                 let server = Server::parse(&url)?;
                 approvals.approve(&server)?;

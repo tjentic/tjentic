@@ -4,7 +4,7 @@
 use std::{
     fs,
     io::Write,
-    path::{Path, PathBuf},
+    path::Path,
     process::ExitCode,
     sync::{
         Arc,
@@ -47,24 +47,7 @@ use tj::{
     worktree::{Detached, Worktree},
 };
 
-/// What keeps the `given` plugins from being the `needed` revisions: each one missing, and each
-/// given at another commit than its pin.
-fn missing_or_off_pin(needed: impl Iterator<Item = Revision>, given: &[Revision]) -> Vec<String> {
-    needed
-        .filter_map(|revision| {
-            let name = revision.plugin();
-            match given.iter().find(|each| each.plugin() == name) {
-                None => Some(format!("{name} is missing")),
-                Some(each) if each.pin() != revision.pin() => Some(format!(
-                    "{name} is at {}, not its pin {}",
-                    each.pin().commit().as_str(),
-                    revision.pin().commit().as_str()
-                )),
-                Some(_) => None,
-            }
-        })
-        .collect()
-}
+use super::Invocation;
 
 /// A review is ordinary review, and the reviewed agent never picks its reviewer's model.
 const LANE: Lane = Lane::L4;
@@ -74,58 +57,58 @@ pub(super) struct Review {
     /// The pull request: a number, #N, OWNER/REPO#N or its address
     #[arg(value_name = "PR")]
     pull_request: String,
-    /// The client that reviews
+    /// The client that reviews, which only a plain shell must name. Claude reviews, from
+    /// either client's session, until Codex can be confined to the checkout.
     #[arg(long, value_parser = Client::parse)]
-    host: Client,
-    /// A plugin a session in this clone loads, as IDENTITY=COMMIT=FOLDER, such as
-    /// rust@tjentic=<commit>=<folder>. TJ doesn't yet read the selected plugins' trees itself,
-    /// so pass one for each plugin of the tjentic marketplace the clone's sessions load, its
-    /// dependencies included, as the copy Claude installed at the commit its tjentic marketplace
-    /// pins; a review without them, or with any other, is refused.
-    #[arg(long = "plugin", value_name = "IDENTITY=COMMIT=FOLDER")]
-    plugins: Vec<String>,
+    host: Option<Client>,
     /// How many seconds each pass may run
     #[arg(long, hide = true, default_value_t = 30 * 60)]
     pass_seconds: u64,
-    /// TJ's configuration folder, holding the approved Azure DevOps servers in `azure.toml`
-    /// for filing findings outside the change [default: TJ's configuration folder]
-    #[arg(long)]
-    config: Option<PathBuf>,
 }
 
 impl Review {
+    /// The exit code of a review that didn't finish.
+    pub(super) fn unfinished() -> ExitCode {
+        ExitCode::from(Status::Error.exit_code())
+    }
+
     /// Reviews the pull request. Anything that stops the review exits 2, as a review that
     /// didn't finish does, so 1 always means a finding blocks the merge.
-    pub(super) fn run(&self, state: Option<&Path>, credential: azure::Credential) -> ExitCode {
-        self.review(state, credential).unwrap_or_else(|error| {
+    pub(super) fn run(&self, invocation: &Invocation, credential: azure::Credential) -> ExitCode {
+        self.review(invocation, credential).unwrap_or_else(|error| {
             // A failed write is ignored, because nothing is left to report it to.
             let _ = writeln!(
                 std::io::stderr().lock(),
                 "{}",
-                format!("{error:#}").for_terminal()
+                format!("tj: {error:#}").for_terminal()
             );
-            ExitCode::from(Status::Error.exit_code())
+            Self::unfinished()
         })
     }
 
-    fn review(&self, state: Option<&Path>, credential: azure::Credential) -> Result<ExitCode> {
-        if self.host == Client::Codex {
-            bail!(
+    fn review(&self, invocation: &Invocation, credential: azure::Credential) -> Result<ExitCode> {
+        match (self.host, invocation.caller.client()) {
+            (Some(Client::Codex), _) => bail!(
                 "tj review can't review with Codex yet: its read-only sandbox can read every file \
                  on this machine, your credentials included. Pass --host claude."
-            );
+            ),
+            (None, None) => bail!(
+                "no client's session runs tj, so pass --host claude to name the client that \
+                 reviews"
+            ),
+            (Some(Client::Claude), _) | (None, Some(_)) => {}
         }
         let interrupted = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&interrupted);
         ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))
             .context("cannot handle Ctrl-C")?;
-        let directory = std::env::current_dir().context("cannot read the current directory")?;
-        let clone = Worktree::discover(&directory)
+        let directory = invocation.directory()?;
+        let clone = Worktree::discover(directory)
             .with_context(|| format!("{} is not in a Git clone", directory.display()))?;
-        let others = self.check_plugins(&clone)?;
+        let plugins = Plugins::find(&clone, invocation.folders.claude()?)?;
         let named = Named::parse(&self.pull_request)?;
         let pull = Pull::read(&named, clone.root(), &interrupted)?;
-        let state = state.context("TJ's state folder isn't known: pass --state")?;
+        let state = invocation.folders.state()?;
         let scratch = Scratch::make(&interrupted)?;
         let (candidate, checkout) = Detached::fetch(
             &pull.clone_url(),
@@ -162,7 +145,13 @@ impl Review {
         // the item service needs. Nowhere doesn't stop the review.
         let (target, requests) = match Store::open(state) {
             Ok(store) => (
-                self.backlog(checkout.repository(), &pull, credential, &interrupted),
+                Self::backlog(
+                    checkout.repository(),
+                    &pull,
+                    credential,
+                    invocation.folders.config(),
+                    &interrupted,
+                ),
                 Some(store),
             ),
             Err(error) => (
@@ -170,13 +159,9 @@ impl Review {
                 None,
             ),
         };
-        let standards = self.standards(procedures.for_change(&change), others)?;
-        let ladder = config::File::locate(
-            std::env::var_os(config::File::VARIABLE),
-            std::env::home_dir(),
-        )?
-        .ladder()?;
-        let setting = ladder.setting(LANE, self.host);
+        let standards = plugins.standards(procedures.for_change(&change))?;
+        let ladder = config::File::new(invocation.folders.config()?).ladder()?;
+        let setting = ladder.setting(LANE, Client::Claude);
         if interrupted.load(Ordering::SeqCst) {
             bail!("the review was interrupted before it started");
         }
@@ -269,10 +254,10 @@ impl Review {
     /// where its findings go. Where TJ can't file, the review goes on and files nothing, so the
     /// pull request that repairs the selection can be reviewed and pass.
     fn backlog(
-        &self,
         repository: &Worktree,
         pull: &Pull,
         credential: azure::Credential,
+        settings: Result<&Path, folders::UnknownError>,
         interrupted: &Arc<AtomicBool>,
     ) -> Target {
         let selection = format!("{} on the base branch", project::FILE);
@@ -306,13 +291,11 @@ impl Review {
         if let project::Tracker::GitHub { repository } = &destination.tracker {
             return issues(repository, "", interrupted);
         }
-        let Some(config) = self.config.clone().or_else(folders::config) else {
-            return Target::unavailable(
-                "TJ's configuration folder isn't known: pass --config".to_owned(),
-                None,
-            );
+        let config = match settings {
+            Ok(config) => config,
+            Err(error) => return Target::unavailable(error.to_string(), None),
         };
-        match super::items::adapter(destination.tracker, credential, &Approvals::new(&config)) {
+        match super::items::adapter(destination.tracker, credential, &Approvals::new(config)) {
             Ok(tracker) => Target::Tracker(tracker),
             Err(error) => Target::unavailable(
                 format!("TJ can't use the tracker {selection} selects from this machine"),
@@ -320,106 +303,75 @@ impl Review {
             ),
         }
     }
+}
 
-    /// Refuse a review whose `--plugin` copies aren't the ones a session in `clone` loads: one
-    /// missing, its dependencies included; one the clone doesn't load; one given twice; one at
-    /// another commit than the pin in Claude's own copy of the tjentic marketplace; or a folder
-    /// that isn't the copy Claude installed at that commit. The review would pass without that
-    /// plugin's conventions, or with others. TJ doesn't yet read the plugins' trees itself, so it
-    /// doesn't compare a copy's files with the publisher's. Returns the plugins of other
-    /// marketplaces the clone enables, which the review names as not reviewed against.
-    fn check_plugins(&self, clone: &Worktree) -> Result<Vec<String>> {
+/// The plugins a session in the clone loads, as the copies Claude installed at their pins, and
+/// the plugins of other marketplaces it enables, which the review names as not reviewed against.
+struct Plugins {
+    trees: Vec<Tree>,
+    others: Vec<String>,
+}
+
+impl Plugins {
+    /// Each plugin of the tjentic marketplace a session in `clone` loads, its dependencies
+    /// included, as the copy Claude installed in `profile` at the commit Claude's own copy of the
+    /// tjentic marketplace pins. Refused, naming each, when a copy is missing: the review would
+    /// pass without that plugin's conventions. TJ doesn't yet keep its own copies, so it doesn't
+    /// compare a copy's files with the publisher's.
+    fn find(clone: &Worktree, profile: &Path) -> Result<Self> {
         let selection = Checkout::new(clone.clone())
             .selection()
             .context("can't read which plugins this clone's sessions load")?;
-        let others: Vec<String> = selection
+        let mut others: Vec<String> = selection
             .others()
             .map(|(identity, _)| identity.to_owned())
             .collect();
-        let mut given: Vec<Tree> = Vec::new();
-        for text in &self.plugins {
-            match Tree::parse(text) {
-                Ok(tree) => given.push(tree),
-                // Named in the comment as not reviewed against.
-                Err(error) if error.is_other_marketplace() => {}
-                Err(error) => {
-                    return Err(error).with_context(|| format!("--plugin {text} is refused"));
-                }
-            }
+        others.sort();
+        others.dedup();
+        if selection.names().next().is_none() {
+            return Ok(Self {
+                trees: Vec::new(),
+                others,
+            });
         }
-        if given.is_empty() && selection.names().next().is_none() {
-            return Ok(others);
-        }
-        let profile = folders::claude()
-            .context("Claude Code's profile folder isn't known: set CLAUDE_CONFIG_DIR")?;
-        let needed = if selection.names().next().is_none() {
-            Vec::new()
-        } else {
-            let copy = installs::marketplace(&profile)?;
-            marketplace::Folder::new(&copy)
-                .read()?
-                .resolve(&selection)?
-                .iter()
-                .map(|plugin| Revision::new(plugin.name().clone(), plugin.pin().clone()))
-                .collect()
-        };
-        let installs = installs::Claude::read(&profile)?;
-        let mut problems = Vec::new();
-        for (index, tree) in given.iter().enumerate() {
-            let revision = tree.revision();
-            let name = revision.plugin();
-            if given[..index]
-                .iter()
-                .any(|each| each.revision().plugin() == name)
-            {
-                problems.push(format!("{name} is given twice"));
-            } else if !needed.iter().any(|each| each.plugin() == name) {
-                problems.push(format!("{name} isn't a plugin this clone's sessions load"));
-            } else if !installs.holds(revision, tree.path()) {
-                problems.push(format!(
-                    "{name}'s folder isn't the copy Claude installed at {}",
+        let copy = installs::marketplace(profile)?;
+        let needed: Vec<Revision> = marketplace::Folder::new(&copy)
+            .read()?
+            .resolve(&selection)?
+            .iter()
+            .map(|plugin| Revision::new(plugin.name().clone(), plugin.pin().clone()))
+            .collect();
+        let installs = installs::Claude::read(profile)?;
+        let mut trees = Vec::new();
+        let mut missing = Vec::new();
+        for revision in needed {
+            match installs.copy(&revision) {
+                Some(folder) => trees.push(Tree::new(revision, folder)),
+                None => missing.push(format!(
+                    "{} at {}",
+                    revision.plugin(),
                     revision.pin().commit().as_str()
-                ));
+                )),
             }
         }
-        let revisions: Vec<Revision> = given.iter().map(|tree| tree.revision().clone()).collect();
-        problems.extend(missing_or_off_pin(needed.into_iter(), &revisions));
         ensure!(
-            problems.is_empty(),
-            "TJ can't yet read this clone's plugins itself, so pass --plugin for each, as the \
-             copy Claude installed at the commit its tjentic marketplace pins: {}",
-            problems.join("; ")
+            missing.is_empty(),
+            "Claude Code has no copy installed of each plugin this clone's sessions load, at the \
+             commit its tjentic marketplace pins, so the review would miss their conventions: {}",
+            missing.join(", ")
         );
-        Ok(others)
-    }
-
-    /// The selected plugins, their conventions and the procedure `skill` names. `others` are
-    /// the clone's plugins of other marketplaces, named with any given as not reviewed against.
-    fn standards(&self, skill: Option<&Skill>, others: Vec<String>) -> Result<Standards> {
-        // TJ reads only its own marketplace's plugins, each of a name of its own; the
-        // comment names the others.
-        let mut trees: Vec<Tree> = Vec::new();
-        let mut skipped: Vec<String> = Vec::new();
-        for text in &self.plugins {
-            match Tree::parse(text) {
-                Ok(tree) => trees.push(tree),
-                Err(error) if error.is_other_marketplace() => {
-                    skipped.push(text.split('=').next().unwrap_or_default().to_owned());
-                }
-                Err(error) => {
-                    return Err(error).with_context(|| format!("--plugin {text} is refused"));
-                }
-            }
-        }
         trees.sort_by(|left, right| {
             left.revision()
                 .plugin()
                 .as_str()
                 .cmp(right.revision().plugin().as_str())
         });
-        skipped.extend(others);
-        skipped.sort();
-        skipped.dedup();
+        Ok(Self { trees, others })
+    }
+
+    /// The selected plugins, their conventions and the procedure `skill` names.
+    fn standards(self, skill: Option<&Skill>) -> Result<Standards> {
+        let Self { trees, others } = self;
         let mut conventions = Vec::new();
         for tree in &trees {
             conventions.extend(tree.conventions()?);
@@ -430,7 +382,7 @@ impl Review {
                     .iter()
                     .find(|tree| tree.revision().plugin() == skill.plugin())
                 else {
-                    let from_elsewhere = skipped.iter().any(|identity| {
+                    let from_elsewhere = others.iter().any(|identity| {
                         identity.split('@').next() == Some(skill.plugin().as_str())
                     });
                     if from_elsewhere {
@@ -459,7 +411,7 @@ impl Review {
             Conventions::new(conventions),
             procedure,
         )
-        .with_skipped(skipped))
+        .with_skipped(others))
     }
 }
 

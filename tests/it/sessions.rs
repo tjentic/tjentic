@@ -1,17 +1,30 @@
+use chrono::Utc;
 use diesel::{
     RunQueryDsl, dsl, sql_query,
     sql_types::{BigInt, Text},
     sqlite::SqliteConnection,
 };
+use newtype_uuid::{GenericUuid, TypedUuid};
 use serde_json::{Value, json};
 use std::{
-    env, fs,
+    env, fs, iter,
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
     thread,
     time::{SystemTime, UNIX_EPOCH},
 };
 use tempfile::TempDir;
+use tj::{
+    domain::{
+        client::Client,
+        session::{EndReason, Handle, Launch, Placement, Session, State, Wrapper},
+    },
+    processes::Table,
+    sqlite::{
+        Store,
+        sessions::{BindError, Ended, OpenError, Opened},
+    },
+};
 
 pub(crate) const CLAUDE: &str = "019a0000-0000-7000-8000-00000000c1a0";
 pub(crate) const CODEX: &str = "019a0000-0000-7000-8000-00000000c0de";
@@ -27,10 +40,28 @@ const AGAIN: &str = "019a0000-0000-7000-8000-00000000a006";
 const RESUMED: &str = "019a0000-0000-7000-8000-00000000a007";
 const OLD_SPELLING: &str = "019a0000-0000-7000-8000-00000000a009";
 
+/// The session handle of the Claude conversation [`CLAUDE`].
+fn claude() -> Handle {
+    Handle::new(Client::Claude, CLAUDE.parse().unwrap())
+}
+
+/// The session handle of the Codex thread [`CODEX`].
+fn codex() -> Handle {
+    Handle::new(Client::Codex, CODEX.parse().unwrap())
+}
+
+fn launch_id(text: &str) -> TypedUuid<Launch> {
+    TypedUuid::from_untyped_uuid(text.parse().unwrap())
+}
+
 /// A disposable TJ state directory, native profiles and fixture processes.
 pub(crate) struct Bench {
     pub(crate) root: TempDir,
+    /// The Codex app server double, named `codex` and found on PATH, and the process that stands in
+    /// for launchers and native hosts.
     pub(crate) fixture: PathBuf,
+    /// The folder put first on PATH, holding the `codex` a run finds.
+    codex: PathBuf,
     children: Vec<Child>,
 }
 
@@ -38,26 +69,43 @@ fn executable(name: &str) -> String {
     format!("{name}{}", env::consts::EXE_SUFFIX)
 }
 
+fn compile(source: &Path, output: &Path) {
+    fs::create_dir_all(output.parent().unwrap()).unwrap();
+    assert!(
+        Command::new("rustc")
+            .args(["--edition", "2024"])
+            .arg(source)
+            .arg("-o")
+            .arg(output)
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
 impl Bench {
     pub(crate) fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
-        let fixture = root.path().join(executable("app-server"));
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it/fixtures/app_server.rs");
-        assert!(
-            Command::new("rustc")
-                .args(["--edition", "2024"])
-                .arg(source)
-                .arg("-o")
-                .arg(&fixture)
-                .status()
-                .unwrap()
-                .success()
+        let codex = root.path().join("bin");
+        let fixture = codex.join(executable("codex"));
+        compile(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it/fixtures/app_server.rs"),
+            &fixture,
         );
         Self {
             root,
             fixture,
+            codex,
             children: Vec::new(),
         }
+    }
+
+    /// Make the `codex` a run finds one that exits at once, as a broken install does.
+    fn break_codex(&mut self) {
+        let source = self.path("broken.rs");
+        fs::write(&source, "fn main() { std::process::exit(1) }").unwrap();
+        self.codex = self.path("broken-bin");
+        compile(&source, &self.codex.join(executable("codex")));
     }
 
     pub(crate) fn path(&self, name: &str) -> PathBuf {
@@ -65,41 +113,51 @@ impl Bench {
     }
 
     pub(crate) fn state(&self) -> PathBuf {
-        self.path("state")
+        super::state(self.root.path())
     }
 
     pub(crate) fn db(&self) -> SqliteConnection {
         super::sql(&self.state())
     }
 
-    pub(crate) fn profiles(&self) -> Vec<String> {
-        vec![
-            "--claude-profile".into(),
-            self.path("claude").display().to_string(),
-            "--codex".into(),
-            json!([self.fixture]).to_string(),
-        ]
+    pub(crate) fn store(&self) -> Store {
+        Store::open(&self.state()).unwrap()
+    }
+
+    /// `tj` run in `cwd` as from a plain shell, on this bench's folders and with its `codex` first
+    /// on PATH.
+    pub(crate) fn command(&self, cwd: &Path) -> Command {
+        let mut command = super::tj(self.root.path());
+        let inherited = env::var_os("PATH").unwrap_or_default();
+        command
+            .env(
+                "PATH",
+                env::join_paths(iter::once(self.codex.clone()).chain(env::split_paths(&inherited)))
+                    .unwrap(),
+            )
+            .env("TJ_FIXTURE_DIR", self.root.path())
+            .current_dir(cwd);
+        command
     }
 
     pub(crate) fn run(&self, cwd: &Path, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_tj"))
-            .arg("--state")
-            .arg(self.state())
-            .args(args)
-            .env("TJ_FIXTURE_DIR", self.root.path())
-            .current_dir(cwd)
-            .output()
-            .unwrap()
+        self.command(cwd).args(args).output().unwrap()
     }
 
-    pub(crate) fn ok(&self, args: &[&str]) -> Value {
+    /// What `tj` printed to succeed at `args`, run from the bench's root.
+    pub(crate) fn ok(&self, args: &[&str]) -> String {
         let output = self.run(self.root.path(), args);
         assert!(
             output.status.success(),
             "{args:?}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        serde_json::from_slice(&output.stdout).unwrap()
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    /// The JSON `tj` printed to succeed at `args`, run from the bench's root.
+    pub(crate) fn ok_json(&self, args: &[&str]) -> Value {
+        serde_json::from_str(&self.ok(args)).unwrap()
     }
 
     pub(crate) fn fail(&self, args: &[&str]) -> String {
@@ -145,23 +203,52 @@ impl Bench {
         thread
     }
 
-    pub(crate) fn open(&self, launch: &str, host: &str, wrapper: u32, session: &str) -> Output {
-        let wrapper = wrapper.to_string();
-        let mut args = vec![
-            "sessions",
-            "open",
-            "--launch-id",
-            launch,
-            "--host",
-            host,
-            "--wrapper-pid",
-            &wrapper,
-            "--session",
-            session,
-        ];
-        let profiles = self.profiles();
-        args.extend(profiles.iter().map(String::as_str));
-        self.run(self.root.path(), &args)
+    /// Record a launch as the launcher does: `wrapper` owns a terminal that runs `client` in
+    /// `cwd`, resuming `session` when one is given.
+    pub(crate) fn open(
+        &self,
+        launch: &str,
+        client: Client,
+        wrapper: u32,
+        session: Option<Handle>,
+        cwd: &Path,
+    ) -> Result<Opened, OpenError> {
+        let placement = Placement {
+            client,
+            cwd: cwd.to_path_buf(),
+            worktree: None,
+            terminal: None,
+            title: None,
+            item: None,
+            parent: None,
+        };
+        let wrapper = Wrapper::running(wrapper, &Table)
+            .unwrap()
+            .expect("the launcher runs");
+        let launch = Launch::start(launch_id(launch), placement, wrapper, Utc::now());
+        self.store()
+            .open_launch(launch, session, &Table, Utc::now())
+    }
+
+    /// Record the session a launch started once its id was known.
+    pub(crate) fn bind(&self, launch: &str, session: Handle) -> Result<Session, BindError> {
+        self.store().bind_launch(launch_id(launch), session, &Table)
+    }
+
+    /// Record that a launch's terminal finished.
+    pub(crate) fn end(&self, launch: &str, reason: &str) -> Ended {
+        self.store()
+            .end_launch(
+                launch_id(launch),
+                &EndReason::parse(reason).unwrap(),
+                Utc::now(),
+            )
+            .unwrap()
+    }
+
+    /// `tj recover SESSION`, which opens the saved conversation in a TJ terminal.
+    pub(crate) fn resume(&self, session: &str) -> Output {
+        self.run(self.root.path(), &["recover", session])
     }
 
     pub(crate) fn count(&self, sql: &str) -> i64 {
@@ -182,9 +269,13 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-fn stdout(output: &Output) -> Value {
+fn text(output: &Output) -> String {
     assert!(output.status.success(), "{}", stderr(output));
-    serde_json::from_slice(&output.stdout).unwrap()
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn json(output: &Output) -> Value {
+    serde_json::from_str(&text(output)).unwrap()
 }
 
 fn workspace(bench: &Bench, name: &str) -> PathBuf {
@@ -197,13 +288,15 @@ fn workspace(bench: &Bench, name: &str) -> PathBuf {
 fn a_live_tj_terminal_refuses_a_second_resume_and_a_stopped_one_hands_over_its_claims() {
     let mut bench = Bench::new();
     let work = workspace(&bench, "work");
-    bench.transcript(CLAUDE, &work, "Fix the parser");
-    let session = format!("claude:{CLAUDE}");
+    let shown = work.display().to_string();
+    let session = claude().to_string();
     let first = bench.process();
-    let opened = stdout(&bench.open(ONE, "claude", first, CLAUDE));
-    assert_eq!(opened["directory"], json!(work));
-    assert_eq!(opened["session"]["launch_id"], ONE);
-    let claim = bench.ok(&[
+    let opened = bench
+        .open(ONE, Client::Claude, first, Some(claude()), &work)
+        .unwrap();
+    assert_eq!(opened.launch.placement().cwd, work);
+    assert_eq!(opened.session.unwrap().launch(), Some(launch_id(ONE)));
+    let claimed = bench.ok(&[
         "sessions",
         "claim",
         "--session",
@@ -211,10 +304,10 @@ fn a_live_tj_terminal_refuses_a_second_resume_and_a_stopped_one_hands_over_its_c
         "--launch-id",
         ONE,
         "--path",
-        work.to_str().unwrap(),
+        &shown,
     ]);
-    assert_eq!(claim["worktree"]["path"], json!(work));
-    let mut link = vec![
+    assert!(claimed.contains(&shown), "{claimed}");
+    let linked = bench.ok(&[
         "sessions",
         "link",
         "--session",
@@ -223,18 +316,18 @@ fn a_live_tj_terminal_refuses_a_second_resume_and_a_stopped_one_hands_over_its_c
         ITEM,
         "--role",
         "reviewer",
-    ];
-    let profiles = bench.profiles();
-    link.extend(profiles.iter().map(String::as_str));
-    bench.ok(&link);
+    ]);
+    assert!(linked.contains("reviewer"), "{linked}");
 
     let second = bench.process();
-    let refused = bench.open(TWO, "claude", second, CLAUDE);
-    assert!(!refused.status.success());
+    let refused = bench
+        .open(TWO, Client::Claude, second, Some(claude()), &work)
+        .unwrap_err();
     assert!(
-        stderr(&refused).contains(&format!("already open in TJ process {first}")),
-        "{}",
-        stderr(&refused)
+        refused
+            .to_string()
+            .contains(&format!("already open in TJ process {first}")),
+        "{refused}"
     );
     assert_eq!(
         bench.count(&format!(
@@ -244,24 +337,27 @@ fn a_live_tj_terminal_refuses_a_second_resume_and_a_stopped_one_hands_over_its_c
     );
 
     bench.stop(first);
-    let moved = stdout(&bench.open(TWO, "claude", second, CLAUDE));
-    assert_eq!(moved["session"]["launch_id"], TWO);
-    assert_eq!(moved["session"]["wrapper"]["pid"], second);
-    assert_eq!(moved["session"]["links"][0]["role"], "reviewer");
+    let moved = bench
+        .open(TWO, Client::Claude, second, Some(claude()), &work)
+        .unwrap()
+        .session
+        .unwrap();
+    assert_eq!(moved.launch(), Some(launch_id(TWO)));
+    assert_eq!(moved.wrapper().map(Wrapper::pid), Some(second));
+    assert_eq!(moved.links()[0].role().as_str(), "reviewer");
     let owned = |launch: &str| {
-        bench.ok(&[
-            "sessions",
-            "claims",
-            "--session",
-            &session,
-            "--launch-id",
-            launch,
-        ])["worktrees"]
-            .as_array()
-            .unwrap()
-            .len()
+        bench
+            .ok(&[
+                "sessions",
+                "claims",
+                "--session",
+                &session,
+                "--launch-id",
+                launch,
+            ])
+            .contains(&shown)
     };
-    assert_eq!((owned(ONE), owned(TWO)), (0, 1));
+    assert_eq!((owned(ONE), owned(TWO)), (false, true));
     assert_eq!(
         bench.count(&format!(
             "SELECT count(*) FROM session_resumes WHERE source='{ONE}' AND destination='{TWO}'"
@@ -276,68 +372,70 @@ fn a_live_tj_terminal_refuses_a_second_resume_and_a_stopped_one_hands_over_its_c
     );
 
     // A lost reply is retried with the same launch and wrapper; another wrapper is a conflict.
-    let retried = stdout(&bench.open(TWO, "claude", second, CLAUDE));
-    assert_eq!(retried["session"]["launch_id"], TWO);
+    let retried = bench
+        .open(TWO, Client::Claude, second, Some(claude()), &work)
+        .unwrap();
+    assert_eq!(retried.launch.id(), launch_id(TWO));
     let other = bench.process();
-    assert!(stderr(&bench.open(TWO, "claude", other, CLAUDE)).contains("already recorded"));
+    let conflict = bench
+        .open(TWO, Client::Claude, other, Some(claude()), &work)
+        .unwrap_err();
+    assert!(
+        conflict.to_string().contains("already recorded"),
+        "{conflict}"
+    );
 }
 
 #[test]
 fn concurrent_resumes_of_one_session_bind_exactly_one_terminal() {
     let mut bench = Bench::new();
     let work = workspace(&bench, "work");
-    bench.transcript(CLAUDE, &work, "Fix the parser");
     let wrappers: Vec<u32> = (0..6).map(|_| bench.process()).collect();
-    let outcomes: Vec<Output> = thread::scope(|scope| {
+    let outcomes: Vec<Result<(), String>> = thread::scope(|scope| {
         let runs: Vec<_> = wrappers
             .iter()
             .enumerate()
             .map(|(index, pid)| {
-                let bench = &bench;
+                let (bench, work) = (&bench, &work);
                 scope.spawn(move || {
-                    bench.open(
-                        &format!("019a0000-0000-7000-8000-0000000000b{index}"),
-                        "claude",
-                        *pid,
-                        CLAUDE,
-                    )
+                    bench
+                        .open(
+                            &format!("019a0000-0000-7000-8000-0000000000b{index}"),
+                            Client::Claude,
+                            *pid,
+                            Some(claude()),
+                            work,
+                        )
+                        .map(|_| ())
+                        .map_err(|error| error.to_string())
                 })
             })
             .collect();
         runs.into_iter().map(|run| run.join().unwrap()).collect()
     });
-    let won = outcomes.iter().filter(|o| o.status.success()).count();
-    assert_eq!(
-        won,
-        1,
-        "{:?}",
-        outcomes.iter().map(stderr).collect::<Vec<_>>()
-    );
-    for refused in outcomes.iter().filter(|o| !o.status.success()) {
-        assert!(
-            stderr(refused).contains("already open in TJ process"),
-            "{}",
-            stderr(refused)
-        );
+    let won = outcomes.iter().filter(|outcome| outcome.is_ok()).count();
+    assert_eq!(won, 1, "{outcomes:?}");
+    for refused in outcomes.iter().filter_map(|outcome| outcome.as_ref().err()) {
+        assert!(refused.contains("already open in TJ process"), "{refused}");
     }
     assert_eq!(bench.count("SELECT count(*) FROM launches"), 1);
 }
 
 #[test]
+#[ignore = "stage 6a's tj recover <session id> brings this case back (#359)"]
 fn a_missing_directory_or_unknown_session_launches_nothing() {
-    let mut bench = Bench::new();
+    let bench = Bench::new();
     let gone = bench.path("deleted-worktree");
     bench.transcript(CLAUDE, &gone, "Fix the parser");
-    let wrapper = bench.process();
-    let missing = bench.open(ONE, "claude", wrapper, CLAUDE);
+    let missing = bench.resume(CLAUDE);
     assert!(
         stderr(&missing).contains("Recorded directory is missing"),
         "{}",
         stderr(&missing)
     );
-    let unknown = bench.open(ONE, "codex", wrapper, CODEX);
+    let unknown = bench.resume(CODEX);
     assert!(
-        stderr(&unknown).contains("No saved Codex conversation"),
+        stderr(&unknown).contains("No saved Claude or Codex conversation"),
         "{}",
         stderr(&unknown)
     );
@@ -346,6 +444,7 @@ fn a_missing_directory_or_unknown_session_launches_nothing() {
 }
 
 #[test]
+#[ignore = "stage 6a's tj recover <session id> brings this case back (#359)"]
 fn a_claude_session_open_outside_tj_is_refused_until_its_process_exits() {
     let mut bench = Bench::new();
     let work = workspace(&bench, "work");
@@ -363,8 +462,7 @@ fn a_claude_session_open_outside_tj_is_refused_until_its_process_exits() {
         json!({"pid": native, "sessionId": CLAUDE, "startedAt": recorded}).to_string(),
     )
     .unwrap();
-    let wrapper = bench.process();
-    let refused = bench.open(ONE, "claude", wrapper, CLAUDE);
+    let refused = bench.resume(CLAUDE);
     assert!(
         stderr(&refused).contains(&format!("already open in process {native}")),
         "{}",
@@ -372,18 +470,29 @@ fn a_claude_session_open_outside_tj_is_refused_until_its_process_exits() {
     );
     assert_eq!(bench.count("SELECT count(*) FROM launches"), 0);
     bench.stop(native);
-    stdout(&bench.open(ONE, "claude", wrapper, CLAUDE));
+    text(&bench.resume(CLAUDE));
 }
 
 #[test]
+#[ignore = "stage 6a's tj recover <session id> brings this case back (#359)"]
 fn a_codex_resume_opens_in_the_directory_codex_recorded() {
-    let mut bench = Bench::new();
+    let bench = Bench::new();
     let work = workspace(&bench, "codex-work");
     bench.thread(CODEX, &work, "Review widgets", 1_800_000_000);
-    let wrapper = bench.process();
-    let opened = stdout(&bench.open(ONE, "codex", wrapper, CODEX));
-    assert_eq!(opened["directory"], json!(work));
-    assert_eq!(opened["session"]["session"], format!("codex:{CODEX}"));
+    text(&bench.resume(CODEX));
+    assert_eq!(
+        bench.count(&format!(
+            "SELECT count(*) FROM launches WHERE host='codex' AND cwd='{}'",
+            work.display()
+        )),
+        1
+    );
+    assert_eq!(
+        bench.count(&format!(
+            "SELECT count(*) FROM sessions WHERE host='codex' AND native_id='{CODEX}'"
+        )),
+        1
+    );
 }
 
 #[test]
@@ -392,17 +501,21 @@ fn ending_a_terminal_keeps_the_session_resumable_and_listed() {
     let work = workspace(&bench, "work");
     bench.transcript(CLAUDE, &work, "Fix the parser");
     let wrapper = bench.process();
-    stdout(&bench.open(ONE, "claude", wrapper, CLAUDE));
-    let ended = bench.ok(&["sessions", "end", "--launch-id", ONE, "--reason", "closed"]);
-    assert_eq!(ended["session"]["state"], "ended");
-    let mut list = vec!["recover", "--all", "--json"];
-    let profiles = bench.profiles();
-    list.extend(profiles.iter().map(String::as_str));
-    let rows = bench.ok(&list);
+    bench
+        .open(ONE, Client::Claude, wrapper, Some(claude()), &work)
+        .unwrap();
+    let ended = bench.end(ONE, "closed");
+    assert!(matches!(
+        ended.session.unwrap().state(),
+        State::Ended { .. }
+    ));
+    let rows = bench.ok_json(&["recover", "--json"]);
     assert_eq!(rows[0]["id"], CLAUDE);
     assert_eq!(rows[0]["interrupted"], false);
-    let again = stdout(&bench.open(TWO, "claude", wrapper, CLAUDE));
-    assert_eq!(again["session"]["state"], "active");
+    let again = bench
+        .open(TWO, Client::Claude, wrapper, Some(claude()), &work)
+        .unwrap();
+    assert_eq!(again.session.unwrap().state(), &State::Active);
 }
 
 #[test]
@@ -411,12 +524,14 @@ fn a_terminal_stopped_by_shutdown_is_listed_as_interrupted() {
     let work = workspace(&bench, "work");
     bench.transcript(CLAUDE, &work, "Fix the parser");
     let wrapper = bench.process();
-    stdout(&bench.open(ONE, "claude", wrapper, CLAUDE));
+    bench
+        .open(ONE, Client::Claude, wrapper, Some(claude()), &work)
+        .unwrap();
     bench.stop(wrapper);
-    let mut list = vec!["recover", "--all", "--json"];
-    let profiles = bench.profiles();
-    list.extend(profiles.iter().map(String::as_str));
-    assert_eq!(bench.ok(&list)[0]["interrupted"], true);
+    assert_eq!(
+        bench.ok_json(&["recover", "--json"])[0]["interrupted"],
+        true
+    );
 }
 
 #[test]
@@ -425,15 +540,18 @@ fn claims_require_the_exact_active_binding_and_resist_competitors() {
     let work = workspace(&bench, "work");
     let other_work = workspace(&bench, "other");
     let path = work.to_str().unwrap();
-    bench.transcript(CLAUDE, &work, "Fix the parser");
     let second = "019a0000-0000-7000-8000-0000000000b2";
-    bench.transcript(second, &other_work, "Review");
     let one = bench.process();
     let two = bench.process();
-    stdout(&bench.open(ONE, "claude", one, CLAUDE));
-    stdout(&bench.open(TWO, "claude", two, second));
-    let owner = format!("claude:{CLAUDE}");
-    let rival = format!("claude:{second}");
+    bench
+        .open(ONE, Client::Claude, one, Some(claude()), &work)
+        .unwrap();
+    let rival_handle = Handle::new(Client::Claude, second.parse().unwrap());
+    bench
+        .open(TWO, Client::Claude, two, Some(rival_handle), &other_work)
+        .unwrap();
+    let owner = claude().to_string();
+    let rival = rival_handle.to_string();
     // Unmanaged or foreign launch bindings cannot claim for this session.
     for launch in [None, Some(TWO)] {
         let mut args = vec!["sessions", "claim", "--session", &owner, "--path", path];
@@ -462,7 +580,7 @@ fn claims_require_the_exact_active_binding_and_resist_competitors() {
         "--path",
         path,
     ]);
-    assert_eq!(repeat["worktree"]["launch_id"], ONE);
+    assert!(repeat.contains(path), "{repeat}");
     assert!(
         bench
             .fail(&[
@@ -492,7 +610,7 @@ fn claims_require_the_exact_active_binding_and_resist_competitors() {
             .contains("is owned by")
     );
     // Ending keeps ownership; only the owner releases it, even after the directory is gone.
-    bench.ok(&["sessions", "end", "--launch-id", ONE, "--reason", "closed"]);
+    bench.end(ONE, "closed");
     fs::remove_dir(&work).unwrap();
     bench.ok(&[
         "sessions",
@@ -518,6 +636,54 @@ fn claims_require_the_exact_active_binding_and_resist_competitors() {
 }
 
 #[test]
+fn linking_a_saved_conversation_records_it_and_lists_it_under_the_item() {
+    let bench = Bench::new();
+    let work = workspace(&bench, "work");
+    bench.transcript(CLAUDE, &work, "Fix the parser");
+    let session = claude().to_string();
+
+    let linked = bench.ok(&["sessions", "link", "--session", &session, "--item", ITEM]);
+    assert!(
+        linked.contains(&session) && linked.contains("as owner"),
+        "{linked}"
+    );
+
+    let shown = bench.ok(&["sessions", "show", &session]);
+    for expected in [
+        session.as_str(),
+        work.to_str().unwrap(),
+        "active",
+        "as owner",
+    ] {
+        assert!(shown.contains(expected), "{expected}: {shown}");
+    }
+    let items = bench.ok(&["sessions", "items"]);
+    assert!(
+        items.contains(&session) && items.contains("owner"),
+        "{items}"
+    );
+    let on_item = bench.ok(&["sessions", "linked", "--item", ITEM]);
+    for expected in [session.as_str(), work.to_str().unwrap(), "owner", "active"] {
+        assert!(on_item.contains(expected), "{expected}: {on_item}");
+    }
+    let claims = bench.ok(&["sessions", "claims", "--session", &session]);
+    assert!(claims.contains("no worktree is claimed"), "{claims}");
+}
+
+#[test]
+fn linking_a_session_no_client_saved_is_refused() {
+    let bench = Bench::new();
+    let unknown = format!("claude:{}", "019a0000-0000-7000-8000-0000000000ff");
+
+    let refused = bench.fail(&["sessions", "link", "--session", &unknown, "--item", ITEM]);
+
+    assert!(
+        refused.contains("neither recorded nor saved by its client"),
+        "{refused}"
+    );
+}
+
+#[test]
 fn recovery_scopes_to_the_directory_s_project_when_an_inherited_git_dir_names_another() {
     let bench = Bench::new();
     let repo = workspace(&bench, "repo");
@@ -537,21 +703,16 @@ fn recovery_scopes_to_the_directory_s_project_when_an_inherited_git_dir_names_an
     let outside = "019a0000-0000-7000-8000-0000000000b2";
     bench.transcript(outside, &other, "Unrelated notes");
     fs::write(bench.path("list.json"), json!({"data": []}).to_string()).unwrap();
-    let mut args = vec!["--state".to_owned(), bench.state().display().to_string()];
-    args.push("recover".to_owned());
-    args.extend(bench.profiles());
-    args.push("--json".to_owned());
 
     // As inside a Git hook of the other repository.
-    let output = Command::new(env!("CARGO_BIN_EXE_tj"))
-        .args(&args)
-        .env("TJ_FIXTURE_DIR", bench.path(""))
+    let output = bench
+        .command(&repo)
+        .args(["recover", "--json"])
         .env("GIT_DIR", other.join(".git"))
-        .current_dir(&repo)
         .output()
         .unwrap();
 
-    let found = stdout(&output);
+    let found = json(&output);
     let ids: Vec<&str> = found
         .as_array()
         .unwrap()
@@ -562,7 +723,7 @@ fn recovery_scopes_to_the_directory_s_project_when_an_inherited_git_dir_names_an
 }
 
 #[test]
-fn recovery_lists_both_hosts_across_directories_and_resolves_exact_ids() {
+fn recovery_lists_both_clients_across_directories() {
     let bench = Bench::new();
     let repo = workspace(&bench, "repo");
     assert!(
@@ -591,30 +752,26 @@ fn recovery_lists_both_hosts_across_directories_and_resolves_exact_ids() {
         json!({"data": [first, second]}).to_string(),
     )
     .unwrap();
-    let profiles = bench.profiles();
-    let with = |extra: &[&str]| {
-        let mut args = vec!["recover"];
-        args.extend(extra);
-        args.extend(profiles.iter().map(String::as_str));
-        args.push("--json");
-        args.into_iter().map(str::to_owned).collect::<Vec<_>>()
+    let run = |cwd: &Path, args: &[&str]| {
+        let mut all = vec!["recover"];
+        all.extend(args);
+        all.push("--json");
+        json(&bench.run(cwd, &all))
     };
-    let run = |cwd: &Path, args: Vec<String>| {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        stdout(&bench.run(cwd, &args))
-    };
-    let everything = run(&elsewhere, with(&["--all"]));
+    // Outside Git, the scope is the folder and everything under it.
+    let everything = run(bench.root.path(), &[]);
     let ids: Vec<&str> = everything
         .as_array()
         .unwrap()
         .iter()
         .map(|r| r["id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids.len(), 4);
+    assert_eq!(ids.len(), 4, "{ids:?}");
     assert_eq!(ids[0], CODEX);
     assert_eq!(ids[3], second_id);
     assert_eq!(everything[3]["directory_exists"], false);
-    let scoped = run(&repo, with(&[]));
+    // Inside a repository, it is the repository's project.
+    let scoped = run(&repo, &[]);
     let mut scoped: Vec<&str> = scoped
         .as_array()
         .unwrap()
@@ -625,92 +782,69 @@ fn recovery_lists_both_hosts_across_directories_and_resolves_exact_ids() {
     let mut expected = [CLAUDE, CODEX];
     expected.sort_unstable();
     assert_eq!(scoped, expected);
-    let found = run(&elsewhere, with(&["--all", "widget regression"]));
+    let found = run(bench.root.path(), &["--search", "widget regression"]);
     assert_eq!(found[0]["id"], CLAUDE);
     assert_eq!(found[0]["provider"], "claude");
-    let mut resolve = vec!["recover", "--resolve", CODEX];
-    resolve.extend(profiles.iter().map(String::as_str));
-    let resolved = stdout(&bench.run(&elsewhere, &resolve));
-    assert_eq!(
-        (resolved["provider"].as_str(), resolved["cwd"].clone()),
-        (Some("codex"), json!(repo))
-    );
-    let mut unknown = vec![
-        "recover",
-        "--resolve",
-        "019a0000-0000-7000-8000-0000000000ff",
-    ];
-    unknown.extend(profiles.iter().map(String::as_str));
-    assert!(
-        stderr(&bench.run(&elsewhere, &unknown)).contains("No saved Claude or Codex conversation")
-    );
+}
+
+#[test]
+fn recovery_refuses_a_session_id_until_this_build_can_resume() {
+    let bench = Bench::new();
+    let work = workspace(&bench, "work");
+    bench.transcript(CLAUDE, &work, "Fix the parser");
+
+    let refused = bench.fail(&["recover", CLAUDE]);
+
+    assert!(refused.contains("can't resume a session yet"), "{refused}");
 }
 
 #[test]
 fn a_new_codex_launch_binds_its_thread_once_known_and_resumes_by_native_id() {
     let mut bench = Bench::new();
     let work = workspace(&bench, "codex-work");
-    bench.thread(CODEX, &work, "Review widgets", 1_800_000_000);
     let wrapper = bench.process();
-    let pid = wrapper.to_string();
-    let mut start = vec![
-        "sessions",
-        "open",
-        "--launch-id",
-        FRESH,
-        "--host",
-        "codex",
-        "--wrapper-pid",
-        &pid,
-        "--cwd",
-        work.to_str().unwrap(),
-    ];
-    let profiles = bench.profiles();
-    start.extend(profiles.iter().map(String::as_str));
-    let opened = bench.ok(&start);
-    assert_eq!(opened["session"], Value::Null);
-    let bound = bench.ok(&["sessions", "bind", "--launch-id", FRESH, "--session", CODEX]);
-    assert_eq!(bound["session"]["launch_id"], FRESH);
-    bench.ok(&[
-        "sessions",
-        "end",
-        "--launch-id",
-        FRESH,
-        "--reason",
-        "closed",
-    ]);
+    let opened = bench
+        .open(FRESH, Client::Codex, wrapper, None, &work)
+        .unwrap();
+    assert!(opened.session.is_none());
+    let bound = bench.bind(FRESH, codex()).unwrap();
+    assert_eq!(bound.launch(), Some(launch_id(FRESH)));
+    bench.end(FRESH, "closed");
     // Binding is idempotent, and the session never moves to another launch this way.
-    bench.ok(&["sessions", "bind", "--launch-id", FRESH, "--session", CODEX]);
-    let mut other = start.clone();
-    other[3] = OTHER;
-    bench.ok(&other);
-    assert!(
-        bench
-            .fail(&["sessions", "bind", "--launch-id", OTHER, "--session", CODEX])
-            .contains("already bound")
-    );
-    let resumed = stdout(&bench.open(AGAIN, "codex", wrapper, CODEX));
-    assert_eq!(resumed["session"]["launch_id"], AGAIN);
+    bench.bind(FRESH, codex()).unwrap();
+    bench
+        .open(OTHER, Client::Codex, wrapper, None, &work)
+        .unwrap();
+    let refused = bench.bind(OTHER, codex()).unwrap_err();
+    assert!(refused.to_string().contains("already bound"), "{refused}");
+    let resumed = bench
+        .open(AGAIN, Client::Codex, wrapper, Some(codex()), &work)
+        .unwrap();
+    assert_eq!(resumed.session.unwrap().launch(), Some(launch_id(AGAIN)));
 }
 
 #[test]
 fn threads_created_through_the_app_server_resolve_exactly() {
-    let mut bench = Bench::new();
+    let bench = Bench::new();
     let work = workspace(&bench, "handoff");
     bench.thread(CODEX, &work, "Handoff recipient", 1_800_000_000);
     fs::write(bench.path(&format!("app-server-{CODEX}")), "").unwrap();
-    let wrapper = bench.process();
-    let opened = stdout(&bench.open(ONE, "codex", wrapper, CODEX));
-    assert_eq!(opened["directory"], json!(work));
+    let session = codex().to_string();
+
+    bench.ok(&["sessions", "link", "--session", &session, "--item", ITEM]);
+
+    let shown = bench.ok(&["sessions", "show", &session]);
+    assert!(shown.contains(work.to_str().unwrap()), "{shown}");
 }
 
 // Windows CI did not see the stand-in's command line; that detection is unverified there.
 #[cfg(unix)]
 #[test]
+#[ignore = "stage 6a's tj recover <session id> brings this case back (#359)"]
 fn a_plain_codex_terminal_resuming_the_session_is_refused() {
     // The stand-in is visible even to a test binary running in another checkout.
     let held = uuid::Uuid::from_u128(u128::from(std::process::id())).to_string();
-    let mut bench = Bench::new();
+    let bench = Bench::new();
     let work = workspace(&bench, "codex-work");
     bench.thread(&held, &work, "Native", 1_800_000_000);
     // A stand-in for `codex resume <id>` started outside TJ.
@@ -721,8 +855,7 @@ fn a_plain_codex_terminal_resuming_the_session_is_refused() {
         .stdin(Stdio::null())
         .spawn()
         .unwrap();
-    let wrapper = bench.process();
-    let refused = bench.open(ONE, "codex", wrapper, &held);
+    let refused = bench.resume(&held);
     assert!(
         stderr(&refused).contains(&format!("already open in process {}", native.id())),
         "{}",
@@ -731,24 +864,18 @@ fn a_plain_codex_terminal_resuming_the_session_is_refused() {
     assert_eq!(bench.count("SELECT count(*) FROM launches"), 0);
     native.kill().unwrap();
     native.wait().unwrap();
-    stdout(&bench.open(ONE, "codex", wrapper, &held));
+    text(&bench.resume(&held));
 }
 
 #[test]
 fn resuming_preserves_previously_refused_launch_history() {
     let mut bench = Bench::new();
     let work = workspace(&bench, "codex-work");
-    bench.thread(CODEX, &work, "Native", 1_800_000_000);
     let wrapper = bench.process();
-    stdout(&bench.open(TJ, "codex", wrapper, CODEX));
-    bench.ok(&[
-        "sessions",
-        "end",
-        "--launch-id",
-        TJ,
-        "--reason",
-        "not-started",
-    ]);
+    bench
+        .open(TJ, Client::Codex, wrapper, Some(codex()), &work)
+        .unwrap();
+    bench.end(TJ, "not-started");
     let mut db = bench.db();
     sql_query(
         "INSERT INTO launches(launch_id,host,cwd,wrapper_pid,wrapper_started_at,created_at,
@@ -759,8 +886,10 @@ fn resuming_preserves_previously_refused_launch_history() {
     .bind::<Text, _>(OLD_SPELLING)
     .execute(&mut db)
     .unwrap();
-    let opened = stdout(&bench.open(RESUMED, "codex", wrapper, CODEX));
-    assert_eq!(opened["session"]["launch_id"], RESUMED);
+    let opened = bench
+        .open(RESUMED, Client::Codex, wrapper, Some(codex()), &work)
+        .unwrap();
+    assert_eq!(opened.session.unwrap().launch(), Some(launch_id(RESUMED)));
     assert_eq!(
         bench.count(&format!("SELECT count(*) FROM launches WHERE launch_id='{OLD_SPELLING}' AND end_reason='not_started'")),
         1
@@ -769,24 +898,12 @@ fn resuming_preserves_previously_refused_launch_history() {
 
 #[test]
 fn recovery_lists_claude_when_codex_history_is_unavailable() {
-    let bench = Bench::new();
+    let mut bench = Bench::new();
+    bench.break_codex();
     let work = workspace(&bench, "work");
     bench.transcript(CLAUDE, &work, "Fix the parser");
-    let broken = json!([bench.path("missing-codex")]).to_string();
-    let claude_profile = bench.path("claude");
-    let output = bench.run(
-        bench.root.path(),
-        &[
-            "recover",
-            "--all",
-            "--json",
-            "--claude-profile",
-            claude_profile.to_str().unwrap(),
-            "--codex",
-            &broken,
-        ],
-    );
-    let rows = stdout(&output);
+    let output = bench.run(bench.root.path(), &["recover", "--json"]);
+    let rows = json(&output);
     assert_eq!(rows[0]["id"], CLAUDE);
     assert!(
         stderr(&output).contains("Codex history is unavailable"),
@@ -801,23 +918,10 @@ fn the_default_listing_never_resumes_and_prints_titles_without_control_character
     let work = workspace(&bench, "gone");
     bench.transcript(CLAUDE, &work, "Fix\u{1b}[31m the\u{7}\nparser");
     fs::remove_dir(&work).unwrap();
-    let broken = json!([bench.path("missing-codex")]).to_string();
-    let claude_profile = bench.path("claude");
 
-    let output = bench.run(
-        bench.root.path(),
-        &[
-            "recover",
-            "--all",
-            "--claude-profile",
-            claude_profile.to_str().unwrap(),
-            "--codex",
-            &broken,
-        ],
-    );
+    let output = bench.run(bench.root.path(), &["recover"]);
 
-    assert!(output.status.success(), "{}", stderr(&output));
-    let listing = String::from_utf8_lossy(&output.stdout).into_owned();
+    let listing = text(&output);
     assert!(
         !listing.contains('\u{1b}') && !listing.contains('\u{7}'),
         "{listing:?}"

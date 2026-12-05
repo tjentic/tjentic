@@ -213,14 +213,32 @@ impl Forge {
     }
 
     /// A plugin the clone loads, pinned at `commit` in Claude's tjentic marketplace and
-    /// installed there with `files`, as `--plugin` passes it. `name` is the plugin's identity,
-    /// in the `tjentic` marketplace unless it names another, which is only installed.
-    fn plugin(&self, name: &str, commit: char, files: &[(&str, &str)]) -> String {
-        if !name.contains('@') {
+    /// installed there with `files`. `name` is the plugin's identity, in the `tjentic`
+    /// marketplace unless it names another, which the clone's Claude settings enable instead.
+    fn plugin(&self, name: &str, commit: char, files: &[(&str, &str)]) {
+        if name.contains('@') {
+            self.enable_elsewhere(name);
+        } else {
             self.pin(name, commit, &[]);
             self.select(name);
         }
-        self.installed(name, commit, files)
+        self.installed(name, commit, files);
+    }
+
+    /// Have the clone's Claude settings enable `identity`, a plugin of another marketplace.
+    fn enable_elsewhere(&self, identity: &str) {
+        let settings = self
+            .path()
+            .join("other")
+            .join(".claude")
+            .join("settings.json");
+        fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        let mut enabled: Value = fs::read_to_string(&settings).map_or_else(
+            |_| json!({"enabledPlugins": {}}),
+            |text| serde_json::from_str(&text).unwrap(),
+        );
+        enabled["enabledPlugins"][identity] = Value::Bool(true);
+        fs::write(settings, enabled.to_string()).unwrap();
     }
 
     /// Pin `name` at `commit` in Claude's copy of the tjentic marketplace, depending on
@@ -289,14 +307,17 @@ impl Forge {
         fs::write(personal, format!("plugins = [{}]\n", quoted.join(", "))).unwrap();
     }
 
-    /// A copy Claude installed of `name` at `commit`, with `files`, as `--plugin` passes it.
-    fn installed(&self, name: &str, commit: char, files: &[(&str, &str)]) -> String {
+    /// A copy Claude installed of `name` at `commit`, with `files`.
+    fn installed(&self, name: &str, commit: char, files: &[(&str, &str)]) {
         let identity = if name.contains('@') {
             name.to_owned()
         } else {
             format!("{name}@tjentic")
         };
-        let folder = self.path().join("plugins").join(name.replace('@', "-"));
+        let folder = self
+            .path()
+            .join("plugins")
+            .join(format!("{}-{commit}", name.replace('@', "-")));
         for (file, text) in files {
             let path = folder.join(file);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -325,54 +346,25 @@ impl Forge {
         }));
         installs["plugins"][&identity] = Value::Array(entries);
         fs::write(&record, installs.to_string()).unwrap();
-        format!(
-            "{identity}={}={}",
-            commit.to_string().repeat(40),
-            folder.display()
-        )
     }
 
     fn command(&self, args: &[&str]) -> Command {
         let mut path = vec![self.path().join("bin")];
         path.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
         let bare = Url::from_file_path(self.path().join("github.git")).unwrap();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_tj"));
-        let state = self.path().join("state");
-        fs::create_dir_all(&state).unwrap();
+        let mut command = super::tj(self.path());
         command
-            .arg("--state")
-            .arg(&state)
             .arg("review")
-            .arg("--config")
-            .arg(self.path().join("config"))
             .args(args)
             .current_dir(self.path().join("other"))
             .env("PATH", env::join_paths(path).unwrap())
             .env("FAKE_GH", self.path().join("gh"))
             .env("FAKE_REVIEWER", self.path().join("reviewer"))
-            .env("XDG_CACHE_HOME", self.path().join("cache"))
-            .env("CLAUDE_CONFIG_DIR", self.path().join("claude"))
-            .env(
-                if cfg!(windows) {
-                    "APPDATA"
-                } else {
-                    "XDG_CONFIG_HOME"
-                },
-                self.path().join("config"),
-            )
             // The pull request's repository address reads from the local bare repository.
             .env("GIT_CONFIG_COUNT", "1")
             .env("GIT_CONFIG_KEY_0", format!("url.{bare}.insteadOf"))
             .env("GIT_CONFIG_VALUE_0", "https://github.com/tjentic/demo.git")
             .stdin(Stdio::null());
-        for variable in [
-            "CLAUDECODE",
-            "CLAUDE_CODE_SESSION_ID",
-            "CODEX_THREAD_ID",
-            "TJ_HOST",
-        ] {
-            command.env_remove(variable);
-        }
         command
     }
 
@@ -635,7 +627,7 @@ fn a_review_without_standards_still_gets_a_native_review_and_a_status() {
 fn the_review_applies_the_selected_conventions_and_the_named_procedure() {
     let mut forge = Forge::new();
     forge.configure("review = \"dev:review\"\n");
-    let dev = forge.plugin(
+    forge.plugin(
         "dev",
         'a',
         &[
@@ -649,13 +641,13 @@ fn the_review_applies_the_selected_conventions_and_the_named_procedure() {
             ),
         ],
     );
-    let python = forge.plugin(
+    forge.plugin(
         "python",
         'b',
         &[("skills/conventions/testing/SKILL.md", "Use pytest.")],
     );
 
-    let output = forge.review(&["--plugin", &python, "--plugin", &dev]);
+    let output = forge.review(&[]);
 
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     let brief = forge.calls()[1]["stdin"].as_str().unwrap().to_owned();
@@ -672,7 +664,7 @@ fn the_review_applies_the_selected_conventions_and_the_named_procedure() {
 fn a_finding_must_name_a_convention_the_review_applies() {
     for (convention, expected) in [("python:testing", 0), ("python:naming", 2)] {
         let forge = Forge::new();
-        let python = forge.plugin(
+        forge.plugin(
             "python",
             'b',
             &[("skills/conventions/testing/SKILL.md", "Use pytest.")],
@@ -686,7 +678,7 @@ fn a_finding_must_name_a_convention_the_review_applies() {
             );
         forge.answer("findings.json", &findings(&[&named]));
 
-        let output = forge.review(&["--plugin", &python]);
+        let output = forge.review(&[]);
 
         assert_eq!(code(&output), expected, "{convention}: {}", stderr(&output));
         let schema = forge.calls()[1]["args"]
@@ -716,8 +708,8 @@ fn a_procedure_the_repository_does_not_select_or_hold_is_refused_before_any_stat
         "{}",
         stderr(&output)
     );
-    let dev = forge.plugin("dev", 'a', &[("skills/conventions/x/SKILL.md", "Rule.")]);
-    let output = forge.review(&["--plugin", &dev]);
+    forge.plugin("dev", 'a', &[("skills/conventions/x/SKILL.md", "Rule.")]);
+    let output = forge.review(&[]);
     assert_eq!(code(&output), 2);
     assert!(
         stderr(&output).contains("holds 0 skills named review"),
@@ -729,8 +721,8 @@ fn a_procedure_the_repository_does_not_select_or_hold_is_refused_before_any_stat
     // In a clone that loads no plugin of the tjentic marketplace.
     let mut forge = Forge::new();
     forge.configure("review = \"dev:review\"\n");
-    let theirs = forge.plugin("dev@team", 'b', &[("skills/tasks/review/SKILL.md", "Go.")]);
-    let output = forge.review(&["--plugin", &theirs]);
+    forge.plugin("dev@team", 'b', &[("skills/tasks/review/SKILL.md", "Go.")]);
+    let output = forge.review(&[]);
     assert_eq!(code(&output), 2);
     assert!(
         stderr(&output).contains("its plugin comes from another marketplace"),
@@ -742,73 +734,31 @@ fn a_procedure_the_repository_does_not_select_or_hold_is_refused_before_any_stat
 }
 
 #[test]
-fn a_review_without_every_plugin_the_clone_loads_is_refused_before_any_status() {
+fn a_review_without_a_copy_of_every_plugin_the_clone_loads_is_refused_before_any_status() {
     let forge = Forge::new();
     // The clone selects diesel, which needs rust.
     forge.pin("diesel", '2', &["rust"]);
     forge.pin("rust", '6', &[]);
     forge.select("diesel");
-    let diesel = forge.installed(
+    forge.installed(
         "diesel",
         '2',
         &[("skills/conventions/d/SKILL.md", "Diesel.")],
     );
-    let rust = forge.installed("rust", '6', &[("skills/conventions/r/SKILL.md", "Rust.")]);
     // A plugin of another marketplace the clone also enables is left out, not refused.
-    let settings = forge
-        .path()
-        .join("other")
-        .join(".claude")
-        .join("settings.json");
-    fs::create_dir_all(settings.parent().unwrap()).unwrap();
-    fs::write(
-        &settings,
-        r#"{"enabledPlugins": {"design@claude-plugins-official": true}}"#,
-    )
-    .unwrap();
-    let refused = |args: &[&str], reason: &str| {
-        let output = forge.review(args);
+    forge.enable_elsewhere("design@claude-plugins-official");
+    let refused = |reason: &str| {
+        let output = forge.review(&[]);
         assert_eq!(code(&output), 2, "{}", stderr(&output));
         assert!(stderr(&output).contains(reason), "{}", stderr(&output));
     };
+    let missing = format!("rust at {}", "6".repeat(40));
 
-    refused(&["--plugin", &diesel], "rust is missing");
-    let stale = forge.installed("rust", '7', &[("skills/conventions/r/SKILL.md", "Old.")]);
-    refused(
-        &["--plugin", &diesel, "--plugin", &stale],
-        &format!(
-            "rust is at {}, not its pin {}",
-            "7".repeat(40),
-            "6".repeat(40)
-        ),
-    );
-    let empty = forge.path().join("empty");
-    fs::create_dir_all(&empty).unwrap();
-    let substitute = format!("rust@tjentic={}={}", "6".repeat(40), empty.display());
-    refused(
-        &["--plugin", &diesel, "--plugin", &substitute],
-        &format!(
-            "rust's folder isn't the copy Claude installed at {}",
-            "6".repeat(40)
-        ),
-    );
-    refused(
-        &["--plugin", &diesel, "--plugin", &rust, "--plugin", &rust],
-        "rust is given twice",
-    );
-    let extra = forge.installed(
-        "python",
-        '9',
-        &[("skills/conventions/p/SKILL.md", "Python.")],
-    );
-    refused(
-        &["--plugin", &diesel, "--plugin", &rust, "--plugin", &extra],
-        "python isn't a plugin this clone's sessions load",
-    );
-    refused(
-        &["--plugin", "rust@tjentic=not-a-commit=x"],
-        "--plugin rust@tjentic=not-a-commit=x is refused",
-    );
+    refused(&missing);
+    // A copy at another commit than the pin isn't the pinned plugin.
+    forge.installed("rust", '7', &[("skills/conventions/r/SKILL.md", "Old.")]);
+    refused(&missing);
+    forge.installed("rust", '6', &[("skills/conventions/r/SKILL.md", "Rust.")]);
     // A pin in a manifest Claude's update didn't leave is refused.
     let manifest = forge
         .path()
@@ -821,14 +771,11 @@ fn a_review_without_every_plugin_the_clone_loads_is_refused_before_any_status() 
         published.replace(&"6".repeat(40), &"7".repeat(40)),
     )
     .unwrap();
-    refused(
-        &["--plugin", &diesel, "--plugin", &stale],
-        "isn't as tjentic/marketplace committed it",
-    );
+    refused("isn't as tjentic/marketplace committed it");
     fs::write(&manifest, &published).unwrap();
     assert_eq!(forge.statuses(), Vec::<Value>::new());
 
-    let whole = forge.review(&["--plugin", &diesel, "--plugin", &rust]);
+    let whole = forge.review(&[]);
 
     assert_eq!(code(&whole), 0, "{}", stderr(&whole));
     let comment = &forge.comments()[0];
@@ -836,7 +783,11 @@ fn a_review_without_every_plugin_the_clone_loads_is_refused_before_any_status() 
         comment.contains("Conventions: `diesel` at `222222222222`, `rust` at `666666666666`."),
         "{comment}"
     );
-    // The clone's plugin of another marketplace is named, though no --plugin gave it.
+    assert!(
+        !forge.calls()[1]["stdin"].as_str().unwrap().contains("Old."),
+        "the copy at another commit was applied"
+    );
+    // The clone's plugin of another marketplace is named.
     assert!(
         comment.contains(
             "Not reviewed against, being from another marketplace: ` design@claude-plugins-official `."
@@ -848,7 +799,7 @@ fn a_review_without_every_plugin_the_clone_loads_is_refused_before_any_status() 
 #[test]
 fn a_marketplace_registered_from_another_repository_is_refused() {
     let forge = Forge::new();
-    let dev = forge.plugin("dev", 'a', &[("skills/conventions/x/SKILL.md", "Rule.")]);
+    forge.plugin("dev", 'a', &[("skills/conventions/x/SKILL.md", "Rule.")]);
     let known = forge
         .path()
         .join("claude")
@@ -864,7 +815,7 @@ fn a_marketplace_registered_from_another_repository_is_refused() {
     )
     .unwrap();
 
-    let output = forge.review(&["--plugin", &dev]);
+    let output = forge.review(&[]);
 
     assert_eq!(code(&output), 2);
     assert!(
@@ -878,14 +829,14 @@ fn a_marketplace_registered_from_another_repository_is_refused() {
 #[test]
 fn a_plugin_of_another_marketplace_is_named_and_not_applied() {
     let forge = Forge::new();
-    let ours = forge.plugin("dev", 'a', &[("skills/conventions/x/SKILL.md", "One.")]);
-    let theirs = forge.plugin(
+    forge.plugin("dev", 'a', &[("skills/conventions/x/SKILL.md", "One.")]);
+    forge.plugin(
         "my_tool@team",
         'b',
         &[("skills/conventions/y/SKILL.md", "Two.")],
     );
 
-    let output = forge.review(&["--plugin", &ours, "--plugin", &theirs]);
+    let output = forge.review(&[]);
 
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     let brief = forge.calls()[1]["stdin"].as_str().unwrap().to_owned();
@@ -902,12 +853,12 @@ fn a_plugin_of_another_marketplace_is_named_and_not_applied() {
 
     // In a clone that loads no plugin of the tjentic marketplace.
     let forge = Forge::new();
-    let theirs = forge.plugin(
+    forge.plugin(
         "my_tool@team",
         'b',
         &[("skills/conventions/y/SKILL.md", "Two.")],
     );
-    let output = forge.review(&["--plugin", &theirs]);
+    let output = forge.review(&[]);
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     let comment = forge.comments().pop().unwrap();
     assert!(comment.contains("Conventions: none applied."), "{comment}");
@@ -1421,7 +1372,7 @@ fn a_state_tj_cannot_open_files_nothing() {
     let forge = Forge::new();
     forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
     // A folder where the database should be.
-    fs::create_dir_all(forge.path().join("state/store.sqlite3")).unwrap();
+    fs::create_dir_all(super::state(forge.path()).join("store.sqlite3")).unwrap();
 
     let output = forge.review(&[]);
 
@@ -2041,7 +1992,7 @@ fn the_reviewer_runs_apart_from_tj_state_the_session_and_tokens() {
 
     let output = forge
         .command(&["7", "--host", "claude"])
-        .env("CLAUDE_CODE_SESSION_ID", "a-session")
+        .env("CLAUDE_CODE_SESSION_ID", super::THREAD)
         .env("GH_TOKEN", "a-token")
         .env("AZURE_DEVOPS_EXT_PAT", "a-pat")
         .output()
@@ -2110,6 +2061,47 @@ fn the_review_needs_a_client() {
     assert_ne!(code(&output), 0);
     assert!(stderr(&output).contains("--host"), "{}", stderr(&output));
     assert_eq!(forge.statuses(), Vec::<Value>::new());
+}
+
+#[test]
+fn claude_reviews_from_either_clients_session_without_naming_a_client() {
+    for marker in [
+        ("CLAUDE_CODE_SESSION_ID", super::THREAD),
+        ("CLAUDECODE", "1"),
+        ("CODEX_THREAD_ID", super::THREAD),
+    ] {
+        let forge = Forge::new();
+
+        let output = forge
+            .command(&["7"])
+            .env(marker.0, marker.1)
+            .output()
+            .unwrap();
+
+        assert_eq!(code(&output), 0, "{marker:?}: {}", stderr(&output));
+        assert_eq!(forge.calls()[1]["client"], "claude", "{marker:?}");
+    }
+}
+
+#[test]
+fn a_review_from_a_client_started_inside_the_other_is_refused_naming_both() {
+    let forge = Forge::new();
+
+    let output = forge
+        .command(&["7", "--host", "claude"])
+        .env("CLAUDECODE", "1")
+        .env("CODEX_THREAD_ID", super::THREAD)
+        .output()
+        .unwrap();
+
+    assert_eq!(code(&output), 2);
+    assert!(
+        stderr(&output).contains("both CLAUDECODE and CODEX_THREAD_ID are set"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(forge.statuses(), Vec::<Value>::new());
+    assert_eq!(forge.calls(), Vec::<Value>::new());
 }
 
 #[test]
@@ -2405,18 +2397,18 @@ fn a_rename_out_of_code_is_not_documentation_only() {
     git(&author, &["rm", "--quiet", "app.txt", "feature.txt"]);
     commit(&author, &[("app.md", "x = 2\n")], "Rename");
     forge.publish(&[("notes.md", "notes\n")]);
-    let dev = forge.plugin(
+    forge.plugin(
         "dev",
         'a',
         &[("skills/tasks/review/SKILL.md", "Code review.")],
     );
-    let documentation = forge.plugin(
+    forge.plugin(
         "documentation",
         'c',
         &[("skills/tasks/review/SKILL.md", "Documents review.")],
     );
 
-    let output = forge.review(&["--plugin", &dev, "--plugin", &documentation]);
+    let output = forge.review(&[]);
 
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     let brief = forge.calls()[1]["stdin"].as_str().unwrap().to_owned();
@@ -2431,18 +2423,18 @@ fn documentation_alone_gets_the_documents_procedure() {
     git(&author, &["checkout", "--quiet", "feature"]);
     git(&author, &["reset", "--quiet", "--hard", "main"]);
     forge.publish(&[("notes.md", "notes\n")]);
-    let dev = forge.plugin(
+    forge.plugin(
         "dev",
         'a',
         &[("skills/tasks/review/SKILL.md", "Code review.")],
     );
-    let documentation = forge.plugin(
+    forge.plugin(
         "documentation",
         'c',
         &[("skills/tasks/review/SKILL.md", "Documents review.")],
     );
 
-    let output = forge.review(&["--plugin", &dev, "--plugin", &documentation]);
+    let output = forge.review(&[]);
 
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     let brief = forge.calls()[1]["stdin"].as_str().unwrap().to_owned();

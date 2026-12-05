@@ -44,13 +44,8 @@ impl Trial {
         for name in ["codex", "gh"] {
             fs::copy(&binary, root.path().join(executable(name))).unwrap();
         }
-        let state = root.path().join("state");
-        let init = Command::new(env!("CARGO_BIN_EXE_tj"))
-            .arg("--state")
-            .arg(&state)
-            .arg("init")
-            .output()
-            .unwrap();
+        let state = super::state(root.path());
+        let init = super::tj(root.path()).arg("init").output().unwrap();
         assert!(
             init.status.success(),
             "{}",
@@ -120,12 +115,11 @@ impl Trial {
     fn command_from(&self, program: &Path, action: &str, mode: &str) -> Command {
         let root = self.root.path();
         let mut cmd = Command::new(program);
-        cmd.env("PATH", root)
+        super::scratch(&mut cmd, root)
+            .env("PATH", root)
             .env("XDG_RUNTIME_DIR", root.join("run"))
             .env("TJ_FIXTURE_DIR", root)
             .env("TJ_FIXTURE_MODE", mode)
-            .arg("--state")
-            .arg(root.join("state"))
             .arg(action)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -294,25 +288,18 @@ fn an_ambiguous_exit_or_crash_after_queue_submission_never_replays_the_message()
     }
 }
 
-#[test]
-fn claude_watch_emits_the_existing_json_contract_and_records_the_flushed_notice() {
-    let mut trial = Trial::new("claude");
+/// `tj watch --once` for the trial's Claude session, whose profile is the trial's folder, run
+/// with `arguments` and `markers`.
+fn claude_watch(trial: &mut Trial, arguments: &[&str], markers: &[(&str, &str)]) {
     let root = trial.root.path();
     // Pipes, read to their end while the runtime this starts lives on, which on Windows once
     // inherited them (#391).
-    let output = Command::new(env!("CARGO_BIN_EXE_tj"))
-        .arg("--state")
-        .arg(root.join("state"))
-        .args([
-            "watch",
-            "--host",
-            "claude",
-            "--thread",
-            THREAD,
-            "--once",
-            "--profile",
-        ])
-        .arg(root)
+    let output = super::tj(root)
+        .env("CLAUDE_CONFIG_DIR", root)
+        .envs(markers.iter().copied())
+        .arg("watch")
+        .args(arguments)
+        .arg("--once")
         .output()
         .unwrap();
     assert!(
@@ -328,14 +315,32 @@ fn claude_watch_emits_the_existing_json_contract_and_records_the_flushed_notice(
 }
 
 #[test]
+fn claude_watch_emits_the_existing_json_contract_and_records_the_flushed_notice() {
+    let mut trial = Trial::new("claude");
+
+    claude_watch(&mut trial, &["--host", "claude", "--thread", THREAD], &[]);
+}
+
+#[test]
+fn claude_watch_from_the_session_itself_watches_that_session() {
+    let mut trial = Trial::new("claude");
+
+    claude_watch(
+        &mut trial,
+        &[],
+        &[("CLAUDECODE", "1"), ("CLAUDE_CODE_SESSION_ID", THREAD)],
+    );
+}
+
+#[test]
 fn finishing_a_superseded_claim_cannot_acknowledge_a_different_submission() {
     use tj::{
-        domain::{delivery::Receipt, owner::Host},
+        domain::{client::Client, delivery::Receipt},
         sqlite::{FinishError, Store},
     };
     let mut trial = Trial::new("codex");
-    let mut store = Store::open(&trial.root.path().join("state")).unwrap();
-    let notice = store.notices(Host::Codex, None).unwrap().remove(0);
+    let mut store = Store::open(&super::state(trial.root.path())).unwrap();
+    let notice = store.notices(Client::Codex, None).unwrap().remove(0);
     let claim = store.begin_submission(&notice).unwrap().unwrap();
     trial
         .db
@@ -359,7 +364,7 @@ fn the_runtime_holds_back_a_delivery_while_another_runtime_sends_to_that_session
         dsl::sql::<Text>("SELECT thread FROM pr_decisions WHERE kind='review'")
             .get_result(&mut trial.db)
             .unwrap();
-    let folder = trial.root.path().join("state").join("deliveries");
+    let folder = super::state(trial.root.path()).join("deliveries");
     fs::create_dir_all(&folder).unwrap();
     // A leaving runtime's poller still sending to that session holds this.
     let sending = fs::File::create(folder.join(format!("codex-{conversation}.lock"))).unwrap();
@@ -439,20 +444,18 @@ fn register_starts_the_runtime_or_says_the_saved_wait_may_not_be_polled() {
         let mut command = trial.command("register", "ok");
         command
             .env("PATH", &path)
+            .env("CODEX_HOME", root)
             .env_remove("XDG_RUNTIME_DIR")
+            .current_dir(&repo)
             .args([
                 "--host",
                 "codex",
-                "--profile",
-                root.to_str().unwrap(),
                 "--thread",
                 "019a0000-0000-7000-8000-0000000000aa",
                 "--item",
                 item,
                 "--issue",
                 ISSUE,
-                "--directory",
-                repo.to_str().unwrap(),
             ]);
         for (name, value) in environment {
             command.env(name, value);
@@ -460,7 +463,7 @@ fn register_starts_the_runtime_or_says_the_saved_wait_may_not_be_polled() {
         command.output().unwrap()
     };
     let starts = || {
-        fs::read_to_string(root.join("state").join("store-runtime.log"))
+        fs::read_to_string(super::state(root).join("store-runtime.log"))
             .unwrap_or_default()
             .matches(" started on ")
             .count()
@@ -475,7 +478,7 @@ fn register_starts_the_runtime_or_says_the_saved_wait_may_not_be_polled() {
     let private = root.join("private");
     fs::create_dir(&private).unwrap();
     let started = register("gizmo", &[("TMPDIR", &private)]);
-    let _ = Command::new("pkill").arg("-f").arg(root).status();
+    drop(Reaper(root));
 
     let text = |output: &Output| String::from_utf8_lossy(&output.stdout).into_owned();
     assert!(

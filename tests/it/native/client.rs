@@ -2,9 +2,27 @@
 
 use std::{fs, path::Path};
 
-use serde_json::Value;
+use serde_json::{Value, json};
+use tj::folders::Folders;
 
 use super::profile::{self, Profile};
+
+/// The variables the Codex launcher passes `tj mcp` beside `Folders::VARIABLES`, as the design's
+/// "TJ's tools" lists them: Codex passes a server only those it is told to.
+const CODEX_PASSES: [&str; 12] = [
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "XDG_RUNTIME_DIR",
+    "GH_CONFIG_DIR",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "AZURE_DEVOPS_EXT_PAT",
+    "AZURE_CONFIG_DIR",
+];
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Client {
@@ -51,27 +69,57 @@ impl Client {
     /// Starts the client in print mode in `folder` with `prompt`, lets its shell tool run what
     /// the model asks, and waits for the turn to end.
     pub(super) fn print(self, profile: &Profile, folder: &Path, prompt: &str) -> Turn {
+        self.run(profile, folder, prompt, false)
+    }
+
+    /// Starts the client as [`Self::print`] does, with TJ's tools served by this build's `tj mcp`
+    /// as the `tj` server, configured as the design's "TJ's tools" says the launchers do.
+    pub(super) fn print_with_tools(self, profile: &Profile, folder: &Path, prompt: &str) -> Turn {
+        self.run(profile, folder, prompt, true)
+    }
+
+    fn run(self, profile: &Profile, folder: &Path, prompt: &str, tools: bool) -> Turn {
         self.check_pin(profile);
+        let tj = env!("CARGO_BIN_EXE_tj");
         let mut command = profile.command(self.name());
         command.current_dir(folder);
         match self {
-            Self::Claude => command.args([
-                "-p",
-                prompt,
-                "--output-format",
-                "stream-json",
-                "--verbose",
-                "--allowedTools",
-                "Bash",
-            ]),
+            Self::Claude => {
+                command.args(["-p", prompt, "--output-format", "stream-json", "--verbose"]);
+                if tools {
+                    let servers = json!({"mcpServers": {"tj": {
+                        "command": tj, "args": ["mcp"], "alwaysLoad": true,
+                    }}});
+                    command.arg("--mcp-config").arg(servers.to_string());
+                }
+                // Last, since it takes every word after it.
+                command.args([
+                    "--allowedTools",
+                    "Bash,mcp__tj__create_item,mcp__tj__watch_pull_request",
+                ])
+            }
             // The scratch user has no sandbox to give, and the turn runs only the fixture's
             // command.
-            Self::Codex => command.args([
-                "exec",
-                "--json",
-                "--dangerously-bypass-approvals-and-sandbox",
-                prompt,
-            ]),
+            Self::Codex => {
+                command.args([
+                    "exec",
+                    "--json",
+                    "--dangerously-bypass-approvals-and-sandbox",
+                ]);
+                if tools {
+                    let passes: Vec<&str> =
+                        Folders::VARIABLES.into_iter().chain(CODEX_PASSES).collect();
+                    for setting in [
+                        format!("mcp_servers.tj.command={}", json!(tj)),
+                        format!("mcp_servers.tj.args={}", json!(["mcp", "--host", "codex"])),
+                        format!("mcp_servers.tj.env_vars={}", json!(passes)),
+                        "mcp_servers.tj.tool_timeout_sec=300".to_owned(),
+                    ] {
+                        command.arg("-c").arg(setting);
+                    }
+                }
+                command.arg(prompt)
+            }
         };
         let output = profile::run(command);
         let printed = profile::succeeded(&output, &format!("{} in print mode", self.name()));

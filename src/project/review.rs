@@ -19,7 +19,10 @@ use crate::{
     config::StrExt as _,
     domain::{
         forge::Oid,
-        review::{CriticalPaths, PatternError, Procedures, Skill, SkillError},
+        review::{
+            Procedures, Skill, SkillError,
+            subject::{CriticalPaths, PatternError},
+        },
     },
     worktree::{FileError, Worktree},
 };
@@ -228,7 +231,7 @@ impl TryFrom<Table> for Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::review::Subject;
+    use crate::domain::review::subject::Subject;
 
     fn refused(text: &str) -> ProceduresError {
         match read(text) {

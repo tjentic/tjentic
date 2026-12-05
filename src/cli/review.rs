@@ -24,8 +24,9 @@ use tj::{
         forge::Repository,
         plugin::Selection,
         review::{
-            Part, Procedure, Procedures, Skill, Standards, Status, Subjects,
+            Part, Procedure, Procedures, Skill, Standards, Status,
             service::{self, ReviewError},
+            subject::Subjects,
         },
         standards::Conventions,
     },

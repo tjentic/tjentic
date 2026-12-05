@@ -364,7 +364,7 @@ mod tests {
     use crate::domain::{
         forge::Oid,
         plugin::{self, Pin, Revision},
-        review::{Held, Procedure, Rendering, Skill, Subject},
+        review::{Held, Procedure, Rendering, Skill, subject::Subject},
         standards::{Convention, Conventions},
     };
 

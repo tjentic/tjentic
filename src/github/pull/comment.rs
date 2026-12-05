@@ -386,8 +386,9 @@ mod tests {
         plugin::{Name, Pin, Revision},
         review::{
             Candidate, Dismissal, Filed, Findings, Kind, Location, Part, Procedure, Reviewer,
-            Scope, Severity, Skill, Standards, Subject,
+            Scope, Severity, Skill, Standards,
             ports::{CheckoutError, FileError, Unfinished},
+            subject::Subject,
         },
         standards::Conventions,
     };

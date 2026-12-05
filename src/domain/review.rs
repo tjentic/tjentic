@@ -5,13 +5,15 @@
 pub mod ports;
 /// The review itself, from `pending` to its result.
 pub mod service;
-mod subject;
-
-pub use self::subject::{CriticalPaths, PatternError, Subject, Subjects};
+/// What each changed path is, which decides the review's lane.
+pub mod subject;
 
 use std::fmt;
 
-use self::ports::FileError;
+use self::{
+    ports::FileError,
+    subject::{CriticalPaths, Subject, Subjects},
+};
 
 use strum::Display;
 use thiserror::Error;

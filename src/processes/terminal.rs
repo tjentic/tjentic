@@ -51,8 +51,8 @@ impl Foreground {
         Ok(Some(Self { saved, ours }))
     }
 
-    /// Give `group` the foreground, once [`Foreground::save`] has saved it, then let it run in case it read the terminal before it had
-    /// the foreground and was stopped.
+    /// Give `group` the foreground, once [`Foreground::save`] has saved it, then let it run in
+    /// case it read the terminal before it had the foreground and was stopped.
     pub(super) fn hand(group: u32) -> Result<(), TerminalError> {
         let group = Pid::from_raw(i32::try_from(group).map_err(|_| TerminalError {
             action: "hand over",

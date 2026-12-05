@@ -6,7 +6,7 @@ pub mod ending;
 pub mod signals;
 /// The terminal's foreground, handed to the interactive client and taken back.
 #[cfg(unix)]
-pub mod terminal;
+pub mod foreground;
 
 use std::collections::HashSet;
 

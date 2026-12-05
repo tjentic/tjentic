@@ -15,7 +15,7 @@ use process_wrap::std::{CreationFlags, JobObject, KillOnDrop};
 use thiserror::Error;
 
 #[cfg(unix)]
-use super::terminal::{Foreground, TerminalError};
+use super::foreground::{Foreground, TerminalError};
 use super::{Table, signals::Endings};
 use crate::domain::session::{Group, ports::Processes as _};
 

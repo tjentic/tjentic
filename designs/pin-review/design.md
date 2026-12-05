@@ -68,7 +68,7 @@ Each commit the pull request adds to the base branch's tip must only move pins:
 - **A manifest's** parsed JSON, with its pins put back, also equals its parent's. A comment beside a pin, such as `# v1.2`, must not change.
 - **A merge** counts as no change when one parent is on the base branch and `git merge-tree --write-tree` of its parents exits 0 with the merge's own tree.
 
-TJ fetches the base's tip and the head by ID into a new bare repository, from the address the review gate's [range and checkout](../review-gate/design.md#21-the-range-and-the-checkout) uses. It reads objects only, with no checkout, so no hook, filter or setting of the pull request's runs. Every git command after the fetch runs isolated as the review gate's are, with no global, system or environment config, attributes or merge drivers.
+TJ fetches the base's tip and the head by ID into a new bare repository, from the address the review gate's [range and checkout](../review-gate/design.md#21-the-range-and-the-checkout) uses. It reads objects only, with no checkout, so no hook, filter or setting of the pull request's runs. Every git command that reads or merges objects runs isolated as the review gate's are, with no global, system or environment config, attributes or merge drivers. Fetches keep your settings, such as credential helpers.
 
 ### 2.3 On main, forward and agreed
 
@@ -78,7 +78,7 @@ TJ fetches each moved publisher's default branch from GitHub, commits only, into
 | --- | --- | --- |
 | On main | The new commit is on the default branch's first-parent line | Fails, naming the pin |
 | Forward | The old commit is an ancestor of the new. An old commit the fetch doesn't hold is not. | Normal review |
-| Agreed | In the merge of the base's tip and the head, each plugin the pull request moves has one commit in every manifest that lists it | Fails, naming the plugin |
+| Agreed | In the merge of the base's tip and the head, each plugin the pull request moves, by its entry's `name`, has one commit in the root `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json` where both list it | Fails, naming the plugin |
 
 - TJ makes that merge with `git merge-tree`. A conflict there can't be judged, and GitHub can't merge it either, so TJ posts nothing until the branch is updated.
 - TJ checks every move in every commit. The comment lists each pin's net move.

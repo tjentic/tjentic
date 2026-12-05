@@ -106,7 +106,7 @@ No repository needs a `.tjentic/` folder to use TJ. Without one, a person merges
 
 ## 5. How work happens
 
-Tommy works design first: before any code, a change has the requirements and design its level calls for, and Tommy has accepted them. The `design` plugin owns the rules: [`design:levels`](https://github.com/tjentic/design-standards/blob/main/plugins/design/skills/conventions/levels/SKILL.md) for the level, [`design:requirements`](https://github.com/tjentic/design-standards/blob/main/plugins/design/skills/conventions/requirements/SKILL.md) for the what and why, [`design:approach`](https://github.com/tjentic/design-standards/blob/main/plugins/design/skills/conventions/approach/SKILL.md) for the how, and [`design:write`](https://github.com/tjentic/design-standards/blob/main/plugins/design/skills/tasks/write/SKILL.md) for the procedure. Source: Tommy, 2 Dec 2026 ([#169](https://github.com/tjentic/tjentic/issues/169)).
+Tommy works design first: before any code, a change has the requirements and design its level calls for, and Tommy has accepted them. The `design` plugin owns the rules: [`design:levels`](https://github.com/tjentic/design-standards/blob/main/plugins/design/skills/conventions/levels/SKILL.md) for the level, its documents and their acceptance, [`design:requirements`](https://github.com/tjentic/design-standards/blob/main/plugins/design/skills/conventions/requirements/SKILL.md) for the what and why, [`design:approach`](https://github.com/tjentic/design-standards/blob/main/plugins/design/skills/conventions/approach/SKILL.md) for the how, and [`design:write`](https://github.com/tjentic/design-standards/blob/main/plugins/design/skills/tasks/write/SKILL.md) for the procedure. Source: Tommy, 2 Dec 2026 ([#169](https://github.com/tjentic/tjentic/issues/169)).
 
 `design:levels` decides each change's level: none, brief or full. Source: Tommy, 5 Dec 2026.
 
@@ -155,7 +155,7 @@ One temporary exception: notices reach Claude's own screen through TJ's `tj watc
 | --- | --- |
 | This vision | What TJ is, who it's for, its principles, who owns what and what TJ never does. It is the one living requirements page. |
 | [Contributor instructions](AGENTS.md) | How to work in this repository today |
-| A change's requirements, in `designs/` | What one change must do and why, accepted by Tommy before its design |
+| A change's requirements, in `designs/` | What one change must do and why, accepted by Tommy before its design where `design:levels` gives it its own page |
 | A change's design, in `designs/`, such as the [core design](designs/core.md) | How that change is built, accepted by Tommy before code, and frozen once built |
 | Docs under `docs/`, such as the [architecture](docs/architecture/README.md) | What is true now: how TJ works on the default branch, updated by each pull request that changes it. They decide nothing. |
 | [Migration plan](plans/migration/PLAN.md) | Nothing: it holds the checkpoint, the evidence, the acceptance cases waiting for their step and the next action |

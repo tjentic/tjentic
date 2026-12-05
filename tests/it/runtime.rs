@@ -643,11 +643,13 @@ mod unix {
         fs::write(&program, "#!/bin/sh\nexit 0\n").unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
 
-        let error = tokio()
-            .block_on(rig.connector_from(&program, 30).connect(None))
-            .unwrap_err();
+        let outcome = tokio().block_on(rig.connector_from(&program, 30).connect(None));
 
-        assert!(matches!(error, ConnectError::Timeout), "{error}");
+        assert!(
+            matches!(outcome, Err(ConnectError::Timeout)),
+            "{:?}",
+            outcome.err()
+        );
         let ours = std::process::id().to_string();
         let zombies = || {
             fs::read_dir("/proc")

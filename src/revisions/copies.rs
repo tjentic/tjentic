@@ -18,10 +18,13 @@ use ureq::{
 use url::Url;
 
 use crate::{
-    domain::plugin::{
-        Plugin, Source,
-        ports::{FetchError, Shelf},
-        replica::{Contents, Difference, Digest, File, Generation, Place, Replica},
+    domain::{
+        plugin::{
+            Plugin, Source,
+            ports::{FetchError, Shelf},
+            replica::{Contents, Difference, Digest, File, Generation, Place, Replica},
+        },
+        session::{Wrapper, ports::ProcessTableError},
     },
     folders::PathExt as _,
     processes::Table,

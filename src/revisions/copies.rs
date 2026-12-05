@@ -282,10 +282,19 @@ impl<'a> Copies<'a> {
         // Rows whose folder is gone.
         let mut kept = Vec::new();
         for copy in saved {
-            if copy.folder.is_dir() {
-                kept.push(copy);
-            } else {
-                note(self.store.forget_copy(copy.generation).map_err(Into::into));
+            match fs::metadata(&copy.folder) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    note(self.store.forget_copy(copy.generation).map_err(Into::into));
+                }
+                // A folder TJ can't look at now may still be in use, so its row stays.
+                Err(source) => {
+                    note(Err(ShelfError::Read {
+                        path: copy.folder.clone(),
+                        source,
+                    }));
+                    kept.push(copy);
+                }
+                Ok(_) => kept.push(copy),
             }
         }
         // Folders without a row, which TJ can't vouch for.
@@ -629,8 +638,19 @@ impl Shelf for Copies<'_> {
             return Ok(Some(Difference::gone()));
         }
         let recorded = self.store.contents(replica.generation())?;
-        let found = read_contents(replica.folder())?;
-        Ok(recorded.difference(&found))
+        match read_contents(replica.folder()) {
+            Ok(found) => Ok(recorded.difference(&found)),
+            // What can't be read can't be vouched for, so the copy is replaced.
+            Err(ShelfError::Read { path, .. }) => {
+                let inside = match path.strip_prefix(replica.folder()) {
+                    Ok(inside) if !inside.as_os_str().is_empty() => inside.display().to_string(),
+                    Ok(_) => ".".to_owned(),
+                    Err(_) => path.display().to_string(),
+                };
+                Ok(Some(Difference::new(vec![inside], Vec::new(), Vec::new())))
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
     fn fetch(&mut self, plugin: &Plugin) -> Result<Replica, FetchError> {

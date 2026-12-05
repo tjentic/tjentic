@@ -360,6 +360,22 @@ impl Link {
         plugins: &[Plugin],
         archives: &Archives,
     ) -> Result<Vec<Replica>, HoldError> {
+        self.ask_hold(place, plugins, archives)
+            .await
+            .unwrap_or_else(|Left| {
+                Err(HoldError::Unavailable(
+                    "the runtime left before it answered; start again".into(),
+                ))
+            })
+    }
+
+    /// [`Self::hold`], or [`Left`] when the runtime went before it answered.
+    async fn ask_hold(
+        &mut self,
+        place: &Place,
+        plugins: &[Plugin],
+        archives: &Archives,
+    ) -> Result<Result<Vec<Replica>, HoldError>, Left> {
         let unavailable = |cause: String| HoldError::Unavailable(cause.into());
         let codex_home = match place {
             Place::Own => None,
@@ -377,25 +393,23 @@ impl Link {
             token: archives.token().map(str::to_owned),
             plugins: plugins.iter().map(Pinned::new).collect(),
         };
-        self.writer
-            .send(&request)
-            .await
-            .map_err(|error| HoldError::Unavailable(Box::new(error)))?;
-        match self.frames.next::<Down>().await {
+        // A runtime that closed its end has left; nothing reached it to answer.
+        if self.writer.send(&request).await.is_err() {
+            return Err(Left);
+        }
+        Ok(match self.frames.next::<Down>().await {
             Some(Ok(Down::Held { copies })) => copies
                 .into_iter()
                 .map(|held| held.into_replica(place))
                 .collect::<Result<_, _>>()
                 .map_err(unavailable),
             Some(Ok(Down::Refused { refusal })) => Err(refusal.into_error()),
-            Some(Ok(Down::Retiring)) | None => Err(unavailable(
-                "the runtime left before it answered; start again".to_owned(),
-            )),
+            Some(Ok(Down::Retiring)) | None => return Err(Left),
             Some(Ok(Down::Hello { .. } | Down::Deliver { .. })) => Err(unavailable(
                 "the runtime sent a frame out of order".to_owned(),
             )),
             Some(Err(error)) => Err(HoldError::Unavailable(Box::new(error))),
-        }
+        })
     }
 }
 
@@ -414,15 +428,37 @@ impl Copies {
             archives,
         }
     }
-}
 
-impl Revisions for Copies {
-    async fn hold(&self, place: &Place, plugins: &[Plugin]) -> Result<Vec<Replica>, HoldError> {
-        let mut link = self
-            .connector
+    /// A new link to the runtime, starting one when none answers.
+    async fn link(&self) -> Result<Link, HoldError> {
+        self.connector
             .connect(None)
             .await
-            .map_err(|error| HoldError::Unavailable(Box::new(error)))?;
-        link.hold(place, plugins, &self.archives).await
+            .map_err(|error| HoldError::Unavailable(Box::new(error)))
+    }
+}
+
+/// The runtime went before it answered, as one does when an update replaces it.
+struct Left;
+
+impl Revisions for Copies {
+    /// Ask the state folder's runtime, and ask its successor when it leaves before answering:
+    /// the copies it was writing are finished under the lock the successor waits for.
+    async fn hold(&self, place: &Place, plugins: &[Plugin]) -> Result<Vec<Replica>, HoldError> {
+        const ATTEMPTS: usize = 3;
+        for _ in 1..ATTEMPTS {
+            if let Ok(answer) = self
+                .link()
+                .await?
+                .ask_hold(place, plugins, &self.archives)
+                .await
+            {
+                return answer;
+            }
+        }
+        self.link()
+            .await?
+            .hold(place, plugins, &self.archives)
+            .await
     }
 }

@@ -760,6 +760,32 @@ fn a_folder_that_cannot_be_cleared_never_stops_a_hold() {
     assert!(stuck.join("file").is_file(), "left for the next sweep");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_copy_with_a_file_tj_cannot_read_is_replaced() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let rig = Rig::new();
+    let first = rig.hold(&Place::Own, me()).unwrap();
+    let hidden = first[0].folder().join("skills/conventions/naming/SKILL.md");
+    fs::set_permissions(&hidden, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let second = rig.hold(&Place::Own, me());
+
+    fs::set_permissions(&hidden, fs::Permissions::from_mode(0o644)).unwrap();
+    let second = second.unwrap();
+    assert_ne!(first[0].folder(), second[0].folder());
+    assert_eq!(
+        fs::read_to_string(
+            second[0]
+                .folder()
+                .join("skills/conventions/naming/SKILL.md")
+        )
+        .unwrap(),
+        "# Naming\n"
+    );
+}
+
 /// Through a real runtime process, the only writer of the copies.
 #[cfg(unix)]
 mod runtime {

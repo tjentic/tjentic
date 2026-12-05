@@ -125,10 +125,9 @@ impl Service {
             key: Endpoint::key(&state),
             state: state.clone(),
         });
-        // What a crash or a reset left behind goes before any session asks for a copy.
-        if let Err(error) = writer.sweep().await {
-            eprintln!("clearing the plugin copies: {error:#}");
-        }
+        // What a crash or a reset left behind goes, once a retiring runtime's copy work ends,
+        // without keeping sessions waiting: each hold clears first too.
+        writer.start_sweep();
         eprintln!(
             "runtime {} started on {}",
             std::process::id(),
@@ -398,49 +397,42 @@ struct Writer {
 
 impl Writer {
     /// Run `work` on a blocking thread with its own store and this writer's folder and key,
-    /// holding `revisions.lock` in the state folder. A retiring runtime may still be writing a
-    /// copy while its successor starts, so the lock is the file's, not this process's.
+    /// holding `revisions.lock` in the state folder.
     async fn alone<T: Send + 'static>(
         &self,
         work: impl FnOnce(&mut Store, &std::path::Path, &str) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let state = self.state.clone();
-        let key = self.key.clone();
-        tokio::task::spawn_blocking(move || {
-            let path = state.join("revisions.lock");
-            let turn = fs::OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .write(true)
-                .open(&path)
-                .with_context(|| format!("cannot open {}", path.display()))?;
-            turn.lock()
-                .with_context(|| format!("cannot lock {}", path.display()))?;
-            let mut store = Store::open(&state)?;
-            work(&mut store, &state, &key)
-        })
-        .await?
+        let (state, key) = (self.state.clone(), self.key.clone());
+        tokio::task::spawn_blocking(move || exclusive(&state, &key, work)).await?
     }
 
     /// Clear what a crash or a reset left in TJ's own folder and the Codex profiles the store
-    /// names.
-    async fn sweep(&self) -> Result<()> {
-        self.alone(|store, state, key| {
-            let archives = tj::revisions::copies::Archives::new(
-                url::Url::parse(tj::revisions::copies::Archives::GITHUB)?,
-                None,
-            );
-            let holder = Holder::running(std::process::id())
-                .context("cannot find the runtime's own process")?;
-            for problem in Copies::new(store, state, key, &archives, holder, Utc::now).sweep(&[]) {
-                eprintln!(
-                    "clearing the plugin copies: {:#}",
-                    anyhow::Error::from(problem)
+    /// names, in the background.
+    fn start_sweep(&self) {
+        let (state, key) = (self.state.clone(), self.key.clone());
+        // Detached: the runtime never waits for it, and a hold waits for its lock.
+        drop(tokio::task::spawn_blocking(move || {
+            let swept = exclusive(&state, &key, |store, state, key| {
+                let archives = tj::revisions::copies::Archives::new(
+                    url::Url::parse(tj::revisions::copies::Archives::GITHUB)?,
+                    None,
                 );
+                let holder = Holder::running(std::process::id())
+                    .context("cannot find the runtime's own process")?;
+                for problem in
+                    Copies::new(store, state, key, &archives, holder, Utc::now).sweep(&[])
+                {
+                    eprintln!(
+                        "clearing the plugin copies: {:#}",
+                        anyhow::Error::from(problem)
+                    );
+                }
+                Ok(())
+            });
+            if let Err(error) = swept {
+                eprintln!("clearing the plugin copies: {error:#}");
             }
-            Ok(())
-        })
-        .await
+        }));
     }
 
     /// Hold `holding`'s plugins at their pins, clearing first.
@@ -479,6 +471,27 @@ impl Writer {
             .await;
         held.unwrap_or_else(|error| Err(HoldError::Unavailable(error.into())))
     }
+}
+
+/// Run `work` with a store of its own, holding `revisions.lock` in `state`. A retiring
+/// runtime may still be writing a copy while its successor starts, so the lock is the file's,
+/// not one process's.
+fn exclusive<T>(
+    state: &std::path::Path,
+    key: &str,
+    work: impl FnOnce(&mut Store, &std::path::Path, &str) -> Result<T>,
+) -> Result<T> {
+    let path = state.join("revisions.lock");
+    let turn = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .with_context(|| format!("cannot open {}", path.display()))?;
+    turn.lock()
+        .with_context(|| format!("cannot lock {}", path.display()))?;
+    let mut store = Store::open(state)?;
+    work(&mut store, state, key)
 }
 
 /// What a task serving one session shares with the runtime.

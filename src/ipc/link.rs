@@ -381,9 +381,13 @@ impl Link {
             Place::Own => None,
             // The runtime's own folder isn't the session's, so a relative profile is made whole.
             Place::Codex(home) => {
-                let home =
-                    std::path::absolute(home).map_err(|error| unavailable(error.to_string()))?;
-                Some(path_text(&home).map_err(unavailable)?)
+                match std::path::absolute(home)
+                    .map_err(|error| error.to_string())
+                    .and_then(|home| path_text(&home))
+                {
+                    Ok(home) => Some(home),
+                    Err(cause) => return Ok(Err(unavailable(cause))),
+                }
             }
         };
         let request = Up::Hold {

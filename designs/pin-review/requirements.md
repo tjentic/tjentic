@@ -41,7 +41,7 @@ The first row that matches decides:
 | Changes anything besides moving pins | Normal review |
 | Moves a pin backwards, such as a revert | Normal review |
 | Moves a pin to a commit that isn't on the publisher's main branch, such as a fork's | Fails, naming the pin |
-| Moves a plugin in one marketplace manifest only, or to different commits in the two | Fails, naming the plugin |
+| Leaves a plugin that two manifests list at different commits | Fails, naming the plugin |
 | Only moves pins forward | Passes, no model; lists the pins |
 
 ---

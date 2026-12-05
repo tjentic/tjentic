@@ -7,7 +7,7 @@
 | Requirements | [requirements.md](requirements.md), accepted by Tommy on 4 Dec 2026, with R13's change accepted the same day |
 | Item | [#330](https://github.com/tjentic/tjentic/issues/330), with [#331](https://github.com/tjentic/tjentic/issues/331) |
 | Follows | [Core design](../core.md): §2.1 layout, §2.2 modules, §3.1's `Driver` and its "Claude's own screen" column, step 2g and step 2h |
-| Departs from | Core [delivery](#6-delivery)'s build order and "Running the Rust sessions before cutover", §2.5's "Who migrates", step 8's migrations case and the build order's dependencies; step 2b's refusal of other marketplaces (R16); §3.2's and step 2h's `plugins/cache/tj/` path, which gains the state folder's key, with step 2h's "Staged outside the plugin" case; the [self-update design](../self-update.md)'s D5, D8 and D11, uv and the Python launcher; the [review gate](../review-gate/design.md)'s §2.2, where the calling client reviews, D6, one lane for every review, and §2.3 and D11, the `review` and `review-documents` keys, with its requirement 2. Each page carries a note marking it. |
+| Departs from | Core [delivery](#6-delivery)'s build order and "Running the Rust sessions before cutover", §2.5's "Who migrates", step 8's migrations case and the build order's dependencies; step 2b's refusal of other marketplaces (R16); §3.2's and step 2h's `plugins/cache/tj/` path, which becomes one marketplace per copy with the state folder's key, with step 2h's "Staged outside the plugin" and "Newest sorts last" cases; the [self-update design](../self-update.md)'s D5, D8 and D11, uv and the Python launcher; the [review gate](../review-gate/design.md)'s §2.2, where the calling client reviews, D6, one lane for every review, and §2.3 and D11, the `review` and `review-documents` keys, with its requirement 2. Each page carries a note marking it. |
 | Code read | `main` at `f2ac792`, 4 Dec 2026 |
 
 ### In 30 seconds
@@ -449,6 +449,7 @@ Stage 10's pull request writes the exact steps for both.
 <details>
 <summary>Change log</summary>
 
+- 5 Dec 2026: stage 4 records how it built plugins at their pins (§2.4): R4 holds on Claude 2.1.337, TJ loads `personal` in every session (Tommy), and Codex copies get one marketplace name each, after question 4's spike.
 - 4 Dec 2026: stage 1 records how it built the store (§2.8), and the Codex cases stage 6b brings back: lock-file turns, a `VACUUM INTO` copy before an in-place reset, `STRICT` tables and the folded tables; stopping an older runtime before a reset and the Codex wake's check are left to later stages, named there.
 - 4 Dec 2026: review lanes by kind and the nested `[review]` table added, at Tommy's request.
 - 4 Dec 2026: Python leaves the branch first. `Driver` replaces `Screen`. Codex loading keeps Python's inline tables. The wake and the installer are designed, the store lists every table, and the stages are split.
@@ -466,4 +467,4 @@ Stage 10's pull request writes the exact steps for both.
 
 </details>
 
-Not verified: R4, Codex's `tj` marketplace through inline `-c`, `yq`'s TOML input on GitHub's runners, the format of `.crates2.json`, and `cargo install`'s time on Windows. Code read at `f2ac792` on 4 Dec 2026.
+Not verified: Codex's `tj` marketplace through inline `-c`, `yq`'s TOML input on GitHub's runners, the format of `.crates2.json`, and `cargo install`'s time on Windows. Code read at `f2ac792` on 4 Dec 2026.

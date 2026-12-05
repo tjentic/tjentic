@@ -22,7 +22,7 @@
 | Crates | One package, `tj`, as now |
 | Modules | By part, in the list under this table |
 | Visibility | As in the [core design](../core.md#22-modules-of-tj): `pub` only for what `main.rs`, `cli` and `tests/it` use, and the types that API exposes |
-| Wiring | `main` reads the clock, `KITTY_LISTEN_ON` and `KITTY_WINDOW_ID`, and from 3b `TMUX` and `TMUX_PANE`, builds the Git, process, GitHub, Azure and Kitty adapters, and from 3b the tmux one, and passes them in |
+| Wiring | `main` reads the clock, `KITTY_LISTEN_ON` and `KITTY_WINDOW_ID`, and from 3b `TMUX` and `TMUX_PANE`, which alone decide what is in front when set, the inherited `KITTY_WINDOW_ID` never trusted then, builds the Git, process, GitHub, Azure and Kitty adapters, and from 3b the tmux one, and passes them in |
 | Names | Listed under this table |
 
 **Names.**
@@ -104,6 +104,7 @@
 - `Removal::start` accepts `Kept`, and runs only right before Git does; a recheck that finds a process in the worktree records `Kept` with `Reason::InUse` instead, so launches are allowed, and the next sweep tries again.
 - `Removal::keep` accepts `Kept` and `Removing`, which is how a removal Git refused is kept: `GitRefused` when the worktree is intact, `Stuck` when Git had partly deleted it.
 - `Removal::finish` accepts `Removing`.
+- `Removal::restored` accepts only `Kept` with `Reason::Stuck`: `tj recover <session id>` restores the missing tracked files at the journalled head, deleting nothing, and the worktree is then ordinary.
 - `Removal::gone` accepts `Kept` for a worktree Git no longer lists and whose folder is gone, removed by someone else, and records it removed with its branch `AlreadyGone` or kept, so its path is free again.
 
 **Behaviour.**
@@ -201,13 +202,13 @@
 - `--abandon` returns `AbandonError::{InsideSession(launch), UnderClient(pid), AncestryUnknown}`.
 - `Session::withdraw_judgement` returns `NotJudged`, and recording a judgement returns `JudgeError::{Stale, TurnStarted, TurnInProgress, NotEligible}`: `Stale` when `work_look` is newer than the review's look, `TurnStarted` when the session's `turn_seq` has changed since its inputs were taken, `TurnInProgress` while a turn is under way.
 - The port's own failures are `JudgeRunError::{NotConfinable, Failed, Unclear}`, each recording no outcome, though the run still stores `judged_turn_seq`, so `may_be_judged` is false until a new turn.
-- `By::{You, Agent { under: Option<SessionId> }}`, decided by the caller's ancestry.
+- `By::{You, Agent { under: Option<SessionId> }}`, decided by the caller's ancestry; a `claude` or `codex` client with no TJ launcher above it gives `Agent { under: None }`.
 - Every `tj finish` use case checks `By` first, before any look, and returns `work::CallError::{NoSession, NotOwnSession, AncestryUnknown}`, so every form that takes an ID can return `NoSession`.
 - `Session::release_hold(&mut self, left: &Left, launch, by: By)` returns `work::ReleaseError::{NotFinished, NotTyped, Left(Left)}`. With no running launch there is no hold, so `tj finish` makes its checks and returns `recorded` without calling it. It is reached only after the use case's `NotOwnSession` check, which comes first for another session or the daemon, so `NotTyped` is only for an agent's call on its own session in an untyped turn (`turn_typed` unset).
 - `Session::reopen_work` returns `NotFinished`.
 - 2i's migration converts each ending #330's baseline wrote, the free text of `tj/src/domain/session.rs`'s `EndReason`, `closed` among them as `src/tjentic/sessions/lease.py` writes it: `not-started` becomes `Ending::NotStarted`, and anything else, `closed` included, becomes `Ending::Recorded(text)`, stored as `recorded:<text>` with the text kept as written, whose tab is `Tab::Unknown`. Restoring a row never fails. Reading a stored ending maps known names to their variant, the baseline's legacy texts as the migration does, the `recorded:` prefix to `Recorded`, and any other text to `Recorded(text)`. `EndingError` applies only to input TJ parses from a command or a client, never to stored rows. 2i converts `sessions.end_reason` the same way.
 - Recording a launch as it opens gains the store's `sessions::OpenError::Removing`, and binding `BindError::Removing`, each for a worktree whose removal is `Removing`, or `Kept` with `Reason::Stuck`, one Git partly deleted, and for no other `Kept`.
-- Each of `Removal`'s four transitions has its own error, because they fail for different reasons: `start` returns `cleanup::StartError::{Removing, Removed}`, `keep` returns `cleanup::KeepError::Removed`, `finish` returns `cleanup::FinishError::{Kept, Removed}`, and `gone` returns `cleanup::GoneError::{Removing, Removed, StillListed}`.
+- Each of `Removal`'s five transitions has its own error, because they fail for different reasons: `start` returns `cleanup::StartError::{Removing, Removed}`, `keep` returns `cleanup::KeepError::Removed`, `finish` returns `cleanup::FinishError::{Kept, Removed}`, `gone` returns `cleanup::GoneError::{Removing, Removed, StillListed}`, and `restored` returns `cleanup::RestoreError::{NotStuck, Removed}`.
 - Across them, `Removing` is for a removal in that state, which only `keep` or `finish` ends, `Removed` for a removal already recorded, and `StillListed` when Git still lists the worktree or its folder is there.
 - `DeclareError` for the `finish` tool: `Left(work::Left)`, carrying what blocks it as `FinishError::Left` does, `AlreadyFinished { outcome }`, and `Store`.
 - On a finished session the tool releases a typed-turn hold in a held session's typed turn, as L15 says; otherwise it returns `AlreadyFinished` and changes nothing.

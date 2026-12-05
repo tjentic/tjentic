@@ -280,8 +280,9 @@ Given up: each idle turn of a session the fallback applies to costs one short he
 
 **Who ran it.**
 
-- A call from your own terminal, under no launcher and not under the daemon, is yours, and may name any session.
+- A call from your own terminal, under no launcher, no `claude` or `codex` client process and not under the daemon, is yours, and may name any session.
 - A call under session S's own launcher that names S, bare or by ID, while that launcher reports turns and has no turn in progress, as `! tj finish` typed between turns, is yours too. From a session's tab, you may name only that session.
+- A call whose ancestry holds a `claude` or `codex` client process with no TJ launcher above it is an agent's under no session (`By::Agent { under: None }`), for every form, so it can't name another session, release a hold or set `may_end_unseen`.
 - Every other call is an agent's.
 - A known limit: a background process the agent left running, which calls after the turn has ended, counts as yours ([#371](https://github.com/tjentic/tjentic/issues/371)).
 
@@ -298,6 +299,7 @@ Given up: each idle turn of a session the fallback applies to costs one short he
 **How it knows its session.** Each launch already records its launcher's process ID and start time, the wrapper that `tj recover` checks to tell a running launch from a lost one.
 
 - `tj finish` walks its own parent processes, nearest first, through the process table it already reads.
+- It reads each ancestor's parent PID, start time and command name from `/proc/<pid>/stat`, which anyone can read, and the command line only for processes of the same user. A process of another user, such as `sshd` or `login`, can't be TJ's launcher or your Codex, so the walk passes through it.
 - It takes the nearest one that is a running launch's launcher, matched by process ID and start time as that check matches it. The start time stops a reused process ID from matching an old launch.
 - A command you run with `!` is a child of the client, and the client a child of its launcher, so the walk finds the session whose tab you typed in.
 - A launch not yet bound to its conversation, such as a new Codex launch before its first look found the thread, is refused with that reason.
@@ -318,7 +320,7 @@ Given up: each idle turn of a session the fallback applies to costs one short he
 **`--abandon` uses the same walk the other way.**
 
 - Any launcher found refuses it.
-- Any `codex app-server` process among the parents refuses it too, with `AbandonError::UnderClient`, identified by its executable and arguments, so a wake turn under the Codex daemon can't abandon. Refusing a few commands that didn't need it is safe.
+- Any `codex app-server` process among the parents refuses it too, with `AbandonError::UnderClient`, identified by its executable and arguments, so a wake turn under the Codex daemon can't abandon; so does a `claude` or `codex` client process with no TJ launcher above it. Refusing a few commands that didn't need it is safe.
 - A wake turn is a launch of its session, of kind `wake`, which TJ records when it starts the turn and ends when the turn ends.
 
 **Where the walk ends.**
@@ -331,7 +333,7 @@ Given up: each idle turn of a session the fallback applies to costs one short he
 
 **`AncestryUnknown` refuses every form of `tj finish`,** with an ID or without, `--abandon` or not, and says to run it from your own terminal. An ancestry TJ can't check is never taken as free of launchers. It arises when:
 
-- a process that exists couldn't be read, such as access denied;
+- a process of the same user that exists couldn't be read;
 - a parent below the walk's normal end is missing or reused;
 - the caller's PID namespace isn't the one the runtime recorded, or can't be read.
 
@@ -343,7 +345,7 @@ Given up: each idle turn of a session the fallback applies to costs one short he
 | `UnderDaemon` | Bare `tj finish` whose walk stops at the shared daemon |
 | `NotInSession` | Bare `tj finish` with no TJ launch among its parent processes |
 | `Unbound` | Bare `tj finish` under a launch not yet bound to its conversation |
-| `InsideSession`, `UnderClient` | `--abandon` under any running TJ launcher, or under any `codex app-server`. Going up the ancestry, the first match decides: a `codex app-server` met before a launcher gives `UnderClient`, and a launcher met first gives `InsideSession` |
+| `InsideSession`, `UnderClient` | `--abandon` under any running TJ launcher, any `codex app-server`, or a `claude` or `codex` client with no TJ launcher above it. Going up the ancestry, the first match decides: a `codex app-server` met before a launcher gives `UnderClient`, and a launcher met first gives `InsideSession` |
 | `NoSession` | The ID names no session, in any form that takes one |
 | `NotOwnSession` | An agent's call naming any session but its own, or naming any session from under the daemon, before any look, whether that session is finished or not |
 | `NotTyped` | An agent's call on its own held session in a turn you didn't type |
@@ -367,4 +369,17 @@ Given up:
 
 - A command started outside the launcher's process tree, such as one a separate terminal runs in the same folder, can't name its session that way and needs the ID.
 - Giving up on work needs a tab outside every TJ session.
-- The guard covers only sessions TJ launched. An agent in a plain `claude` or `codex` session has no TJ launcher among its parent processes, so its `tj finish <session id> --abandon` isn't refused. TJ governs the sessions it launches; this one is a known gap ([what could go wrong](design.md#5-what-could-go-wrong)).
+
+---
+
+## 16. L16: How 2i retires claims
+
+**Recommended,** by this design: 2i's migration drops `worktree_claims` and its rows, and the same change removes `tj sessions claim`, `release` and `claims`, `domain::session`'s `Claim` and the store's claim operations, in one cutover. A session's binding, its own commits and its recorded pull requests replace them.
+
+| Option | Chosen | Rejected because |
+| --- | --- | --- |
+| Drop the table and its rows, and remove the commands and types, in 2i | Yes | |
+| Keep claims beside the binding until a later step | | Two records of who holds a worktree, which can disagree, and one no rule reads |
+| Convert claims into bindings | | A claim records who asked for a worktree, not which session ran there |
+
+Given up: claims recorded before 2i are lost, and anything still calling `tj sessions claim`, `release` or `claims` fails as an unknown command.

@@ -1,6 +1,6 @@
 //! The two clients, at the versions `clients.toml` pins, started in print mode.
 
-use std::{fs, path::Path, process::Output};
+use std::{fs, path::Path};
 
 use serde_json::Value;
 
@@ -36,7 +36,9 @@ impl Client {
     /// Fails unless the client on `PATH` is the pinned version, since a case's result says
     /// nothing about any other.
     fn check_pin(self, profile: &Profile) {
-        let output = profile::run(profile.command(self.name()).arg("--version"));
+        let mut command = profile.command(self.name());
+        command.arg("--version");
+        let output = profile::run(command);
         let reported = profile::succeeded(&output, &format!("{} --version", self.name()));
         let pin = self.pin();
         assert!(
@@ -71,7 +73,7 @@ impl Client {
                 prompt,
             ]),
         };
-        let output: Output = profile::run(&mut command);
+        let output = profile::run(command);
         let printed = profile::succeeded(&output, &format!("{} in print mode", self.name()));
         let (kind, field) = match self {
             Self::Claude => ("system", "session_id"),

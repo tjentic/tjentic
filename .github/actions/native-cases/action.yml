@@ -60,14 +60,27 @@ runs:
         AREA: ${{ inputs.area }}
       run: |
         set -euo pipefail
+        # Git Bash separates PATH with colons, so a Windows folder goes on it in its Unix form.
+        unix() { if [[ $RUNNER_OS == Windows ]]; then cygpath --unix "$1"; else echo "$1"; fi; }
         # The folders added last come first, so the failing programs hide any real Python.
         while read -r folder; do
-          PATH="$folder:$PATH"
+          PATH="$(unix "$folder"):$PATH"
         done < "$RUNNER_TEMP/native-path"
         export PATH
+        refuse=$(unix "$RUNNER_TEMP/refuse")
+        for name in python python3 py uv; do
+          if [[ $(dirname "$(command -v "$name")") != "$refuse" ]]; then
+            echo "::error file=.github/actions/native-cases/action.yml::$name is $(command -v "$name"), not the failing stand-in"
+            exit 1
+          fi
+        done
         log="$RUNNER_TEMP/native-$AREA.log"
         cargo test --locked --test it -- --ignored "native::$AREA::" 2>&1 | tee "$log"
         if ! grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$log"; then
           echo "::error file=tests/it/native.rs::No native case ran for native::$AREA"
+          exit 1
+        fi
+        if [[ -e $refuse/used ]]; then
+          echo "::error file=.github/actions/native-cases/refuse.rs::The native cases ran Python or uv: $(tr '\n' ' ' < "$refuse/used")"
           exit 1
         fi

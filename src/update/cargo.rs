@@ -13,7 +13,7 @@ use std::{
 use thiserror::Error;
 
 use super::{Reference, Source, git::Unattended};
-use crate::domain::forge::Oid;
+use crate::{domain::forge::Oid, worktree::REPOSITORY_VARIABLES};
 
 /// The package the source builds.
 const PACKAGE: &str = "tj";
@@ -104,6 +104,11 @@ impl Build<'_> {
                 .env("TMPDIR", &temporary)
                 .env("TJ_EXPECTED_COMMIT", self.commit.as_str())
                 .stdin(Stdio::null());
+            // A `tj` started from a Git hook would otherwise have `build.rs` read the hooked
+            // repository's commit.
+            for variable in REPOSITORY_VARIABLES {
+                command.env_remove(variable);
+            }
             unattended.apply(&mut command);
             command
         };
@@ -115,7 +120,7 @@ impl Build<'_> {
                     program: "rustup",
                     source,
                 })?;
-            if stopped.load(Ordering::SeqCst) {
+            if !status.success() && stopped.load(Ordering::SeqCst) {
                 return Err(BuildError::Stopped);
             }
             if !status.success() {
@@ -125,10 +130,16 @@ impl Build<'_> {
                 });
             }
         }
-        let mut cargo = command("cargo");
-        if let Some(channel) = self.channel {
-            cargo.arg(format!("+{channel}"));
-        }
+        // Through `rustup run`, since only rustup's own `cargo` reads `+<channel>`, and another,
+        // such as a distribution's, may come first on `PATH`.
+        let (program, mut cargo) = match self.channel {
+            Some(channel) => {
+                let mut rustup = command("rustup");
+                rustup.args(["run", channel, "cargo"]);
+                ("rustup", rustup)
+            }
+            None => ("cargo", command("cargo")),
+        };
         cargo
             .args(["install", "--locked", "--root"])
             .arg(self.root)
@@ -139,19 +150,17 @@ impl Build<'_> {
             Reference::Head => &mut cargo,
         };
         let status = cargo.arg(PACKAGE).status().map_err(|source| {
-            if source.kind() == io::ErrorKind::NotFound {
+            if source.kind() == io::ErrorKind::NotFound && program == "cargo" {
                 BuildError::Missing
             } else {
-                BuildError::Execute {
-                    program: "cargo",
-                    source,
-                }
+                BuildError::Execute { program, source }
             }
         })?;
-        if stopped.load(Ordering::SeqCst) {
-            Err(BuildError::Stopped)
-        } else if status.success() {
+        // A signal to `tj` alone leaves Cargo building, and a build that finished counts.
+        if status.success() {
             Ok(())
+        } else if stopped.load(Ordering::SeqCst) {
+            Err(BuildError::Stopped)
         } else {
             Err(BuildError::Failed(status))
         }

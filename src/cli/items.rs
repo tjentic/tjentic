@@ -47,6 +47,14 @@ pub(crate) struct Description {
 }
 
 impl Description {
+    /// The description `text`, given in full.
+    pub(crate) fn text(text: String) -> Self {
+        Self {
+            description: Some(text),
+            description_file: None,
+        }
+    }
+
     fn read(self) -> Result<String> {
         match (self.description, self.description_file) {
             (Some(text), _) => Ok(text),
@@ -233,13 +241,14 @@ impl CreateError {
             Self::Link { .. } => {
                 Some("Repeat the same request to retry only the parent link.".to_owned())
             }
+            // Worded for the command's `--field` and the tool's `fields` alike.
             Self::Check(CheckError::Missing { usage, .. }) => Some(format!(
-                "Nothing was sent; repeat the request with {}.",
+                "Nothing was sent; repeat the request with the fields {}.",
                 usage
                     .iter()
-                    .map(|usage| format!("`--field {usage}`"))
+                    .map(|usage| format!("`{usage}`"))
                     .collect::<Vec<_>>()
-                    .join(" ")
+                    .join(", ")
             )),
             Self::Check(CheckError::Unconfirmed { .. } | CheckError::Credential { .. }) => Some(
                 "Nothing was sent; repeat the same request once the cause is fixed.".to_owned(),
@@ -272,59 +281,62 @@ pub(crate) struct Creation {
     pub(crate) title: String,
     /// The request's UUID, which retries reuse.
     pub(crate) request_id: Option<TypedUuid<Request>>,
-    /// The item's description, as plain text.
-    pub(crate) description: String,
+    /// The item's description, read only once the destination and title are known good.
+    pub(crate) description: Description,
     /// Values for the fields the destination declares.
     pub(crate) fields: Vec<(FieldName, String)>,
     /// The item to create this one under, as `Reference::parse` reads it.
     pub(crate) parent: Option<String>,
 }
 
-/// Create `creation`'s item once, in the tracker the project of the invocation's folder
-/// selects, and describe the request as one line of JSON.
-pub(crate) fn create(
-    creation: Creation,
-    invocation: &Invocation,
-    credential: azure::Credential,
-    clock: impl Fn() -> DateTime<Utc>,
-) -> Result<String> {
-    let Creation {
-        tracker,
-        title,
-        request_id,
-        description,
-        fields,
-        parent,
-    } = creation;
-    // Resolve the destination and check the draft before recording anything.
-    let project::Destination { name, tracker } =
-        project::Destination::select(invocation.directory()?, tracker.as_deref())?;
-    let title = Title::parse(&title)?;
-    let approvals = Approvals::new(invocation.folders.config()?);
-    let tracker = adapter(tracker, credential, &approvals)?;
-    let parent = parent
-        .as_deref()
-        .map(|text| Reference::parse(text, Some(tracker.destination().tracker())))
-        .transpose()?;
-    let draft = Draft::new(title, &description, fields, parent)?;
-    let Outcome { request, source } = service::create(
-        &mut Store::open(invocation.folders.state()?)?,
-        tracker.as_ref(),
-        draft,
-        request_id,
-        clock,
-    )
-    // The error, its causes, then what the caller can do.
-    .map_err(|error| match error.hint() {
-        Some(hint) => anyhow::anyhow!("{}. {hint}", error.to_string_full()),
-        None => error.into(),
-    })?;
-    Ok(Printed {
-        outcome: Some(source.as_str()),
-        tracker: Some(&name),
-        ..Printed::new(&request)
+impl Creation {
+    /// Create this item once, in the tracker the project of the invocation's folder selects,
+    /// and describe the request as one line of JSON.
+    pub(crate) fn create(
+        self,
+        invocation: &Invocation,
+        credential: azure::Credential,
+        clock: impl Fn() -> DateTime<Utc>,
+    ) -> Result<String> {
+        let Self {
+            tracker,
+            title,
+            request_id,
+            description,
+            fields,
+            parent,
+        } = self;
+        // Resolve the destination and check the draft before recording anything.
+        let project::Destination { name, tracker } =
+            project::Destination::select(invocation.directory()?, tracker.as_deref())?;
+        let title = Title::parse(&title)?;
+        let description = description.read()?;
+        let approvals = Approvals::new(invocation.folders.config()?);
+        let tracker = adapter(tracker, credential, &approvals)?;
+        let parent = parent
+            .as_deref()
+            .map(|text| Reference::parse(text, Some(tracker.destination().tracker())))
+            .transpose()?;
+        let draft = Draft::new(title, &description, fields, parent)?;
+        let Outcome { request, source } = service::create(
+            &mut Store::open(invocation.folders.state()?)?,
+            tracker.as_ref(),
+            draft,
+            request_id,
+            clock,
+        )
+        // The error, its causes, then what the caller can do.
+        .map_err(|error| match error.hint() {
+            Some(hint) => anyhow::anyhow!("{}. {hint}", error.to_string_full()),
+            None => error.into(),
+        })?;
+        Ok(Printed {
+            outcome: Some(source.as_str()),
+            tracker: Some(&name),
+            ..Printed::new(&request)
+        }
+        .line())
     }
-    .line())
 }
 
 impl Items {
@@ -345,22 +357,18 @@ impl Items {
                 description,
                 fields,
                 parent,
-            } => create(
-                Creation {
-                    tracker,
-                    title,
-                    request_id,
-                    description: description.read()?,
-                    fields: fields
-                        .into_iter()
-                        .map(|field| (field.name, field.value))
-                        .collect(),
-                    parent,
-                },
-                invocation,
-                credential,
-                clock,
-            )?,
+            } => Creation {
+                tracker,
+                title,
+                request_id,
+                description,
+                fields: fields
+                    .into_iter()
+                    .map(|field| (field.name, field.value))
+                    .collect(),
+                parent,
+            }
+            .create(invocation, credential, clock)?,
             Command::Allow { url } => {
                 let server = Server::parse(&url)?;
                 approvals.approve(&server)?;
@@ -421,7 +429,7 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_field_is_shown_as_the_argument_that_supplies_it() {
+    fn a_missing_field_is_named_with_the_value_it_takes() {
         let error = CreateError::Check(CheckError::Missing {
             tracker: "Azure Boards",
             usage: vec!["area=<a|b>".to_owned(), "team=<value>".to_owned()],
@@ -429,8 +437,8 @@ mod tests {
         assert_eq!(
             error.hint().as_deref(),
             Some(
-                "Nothing was sent; repeat the request with `--field area=<a|b>` \
-                 `--field team=<value>`."
+                "Nothing was sent; repeat the request with the fields `area=<a|b>`, \
+                 `team=<value>`."
             )
         );
     }

@@ -26,6 +26,7 @@ flowchart TB
     Runtime -->|5 reads each waited issue's<br>linked pull requests| Forge
     Runtime -->|6 notices| Client
     Tj -->|7 runs a review's two<br>headless passes| Client
+    Client -->|8 calls TJ's tools<br>through tj mcp| Tj
 
     classDef inside fill:#1F6FEB,stroke:#0B3D91,color:#FFFFFF
     classDef outside fill:#F2CC60,stroke:#9A6700,color:#1F2328
@@ -36,10 +37,11 @@ flowchart TB
 | 1 | `tj` runs from a shell or a session. `main` resolves once who is calling, from the client's own markers, and TJ's folders and the clients' profiles, from the environment; no command takes a folder as a flag. `sessions` shows recorded sessions, their links and claims, `recover` finds saved conversations, `item` creates an item, `register` records a wait on a linked pull request, `mcp` serves those two as the `create_item` and `watch_pull_request` tools to the session that starts it, `review` reviews a pull request, and `lanes`, `selection` and `report` print what TJ knows. |
 | 2 | Every command uses one SQLite store, as [where state lives](#where-state-lives) says. |
 | 3 | GitHub issues are created through the developer's own `gh`, and Azure Boards work items through its REST API. `tj review` reads the pull request and posts its comment and `review` status through the same `gh`, files each finding outside the change that doesn't block as an item, as far as it can, and fetches its base and head with `git` over HTTPS. |
-| 4 | `ensure` and `register`, after it records a wait, connect to the runtime over its local socket and start it when none answers ([the runtime](#the-runtime)). When none can be reached they go on with a warning, but `tj watch`, which ensures the runtime first, fails, since it waits for notices only a runtime sends. On Windows the runtime inherits the output of the `tj` that started it, so whatever reads `tj register`'s or `tj watch`'s output to its end waits for the runtime ([#391](https://github.com/tjentic/tjentic/issues/391)). |
+| 4 | `ensure`, and `register` and the `watch_pull_request` tool after they record a wait, connect to the runtime over its local socket and start it when none answers ([the runtime](#the-runtime)). When none can be reached they go on with a warning, but `tj watch`, which ensures the runtime first, fails, since it waits for notices only a runtime sends. On Windows the runtime inherits the output of the `tj` that started it, so whatever reads `tj register`'s, `tj watch`'s or `tj mcp`'s output to its end waits for the runtime ([#391](https://github.com/tjentic/tjentic/issues/391)). |
 | 5 | The runtime reads each waited issue's closing pull requests through `gh`, when a session connects, then after 15 seconds and at doubling intervals up to two minutes while waits remain. |
 | 6 | For Claude, `tj watch` prints each notice as a line of JSON. A Codex notice stays pending until TJ checks a thread before waking it, which stage 6b builds. |
 | 7 | `tj review` runs Claude's `claude -p` twice in a new repository holding only the pull request's commits: `/code-review`, then TJ's brief with the selected conventions. Claude gets only Read, Grep and Glob, and loads no settings, hooks or MCP servers. Codex is refused until it can be confined the same way. |
+| 8 | A Claude or Codex session can start `tj mcp` as its `tj` MCP server; nothing on this branch configures either client to yet, until the launchers of stages 5a and 5b. Its `create_item` and `watch_pull_request` tools run `tj item create`'s and `tj register`'s use cases for the calling conversation, from the session's folder. |
 
 ---
 
@@ -49,9 +51,9 @@ flowchart TB
 | --- | --- | --- |
 | `tj <command>` | You, or an agent's shell | The command finishes |
 | `claude -p`, a review pass | `tj review`, in the review's repository | The pass finishes, its deadline passes or the review is stopped |
-| `tj runtime` | `tj ensure`, `register` or `watch` when nothing answers on the runtime's socket, detached in a session of its own on Linux, or on Windows with no console window, and out of the tab's job where that job allows it, so closing a tab can end it otherwise. It holds the runtime's lock, so one runs for each state folder. It takes its starter's environment without one session's own variables: a client's markers and session variables, every `CODEX_*` but `CODEX_HOME`, and `TJ_*`. On Windows no `tj` lets a child inherit its standard handles, so the runtime never holds its starter's output pipes. | 30 seconds pass with no session connected and no wait left, a session finds its program replaced by an update, or it gets `SIGTERM`, `SIGHUP` or `SIGINT` |
+| `tj runtime` | `tj ensure`, `register` or `watch`, or `tj mcp`'s `watch_pull_request`, when nothing answers on the runtime's socket, detached in a session of its own on Linux, or on Windows with no console window, and out of the tab's job where that job allows it, so closing a tab can end it otherwise. It holds the runtime's lock, so one runs for each state folder. It takes its starter's environment without one session's own variables: a client's markers and session variables, every `CODEX_*` but `CODEX_HOME`, and `TJ_*`. On Windows no `tj` lets a child inherit its standard handles, so the runtime never holds its starter's output pipes. | 30 seconds pass with no session connected and no wait left, a session finds its program replaced by an update, or it gets `SIGTERM`, `SIGHUP` or `SIGINT` |
 | `tj watch` | A Claude session | The session ends |
-| `tj mcp` | A Claude or Codex session, as its `tj` MCP server, from the session's folder | The session closes its input |
+| `tj mcp` | A Claude or Codex session configured to start it as its `tj` MCP server, from the session's folder; the launchers of stages 5a and 5b configure it | The session closes its input |
 | `codex app-server` | `tj recover` and `tj sessions link`, to read Codex's saved threads, through `codex` on PATH | That command finishes |
 
 ### The runtime
@@ -89,7 +91,7 @@ The crate is `tj`, at the repository's root. Each library module and each `domai
 
 | Module | Owns |
 | --- | --- |
-| `cli`, in the binary | Each subcommand: `worktree`, `recover`, `sessions`, `item`, `lanes`, `selection`, `report`, `review`, and the workflow commands `init`, `ensure`, `reconcile`, `register` and `watch`, with the hidden `runtime` in `cli::runtime` |
+| `cli`, in the binary | Each subcommand: `worktree`, `recover`, `sessions`, `item`, `lanes`, `selection`, `report`, `review`, and the workflow commands `init`, `ensure`, `reconcile`, `register` and `watch`, with the hidden `runtime` in `cli::runtime` and the hidden `mcp`, TJ's tools, in `cli::mcp` |
 | `hosts`, in the binary | Delivering a notice to each client: a JSON line for Claude's monitor, and `codex queue` for Codex once TJ checks the thread before a wake, which it doesn't yet, so a Codex notice waits |
 | `domain::session`, `owner`, `id`, `slug` | Native sessions, TJ launches, tracker links and worktree claims, and `Caller`, who runs a command: its client and conversation, if any, and its worktree |
 | `domain::wait`, `forge`, `delivery` | Waits on a linked pull request, GitHub identities, which `tj` names in its text by their full URL, and the notices recorded for an exact session, with the text each is given |

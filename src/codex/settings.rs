@@ -151,9 +151,9 @@ impl Loading {
 }
 
 /// The variables, beyond [`Folders::VARIABLES`], that TJ's tools need to reach the same
-/// accounts and temporary folders as the session, since Codex passes its servers only the
-/// variables it is told to.
-pub const TOOL_VARIABLES: [&str; 12] = [
+/// accounts, network and temporary folders as the session, since Codex passes its servers only
+/// the variables it is told to.
+pub const TOOL_VARIABLES: [&str; 22] = [
     "PATH",
     "HOME",
     "USERPROFILE",
@@ -166,6 +166,17 @@ pub const TOOL_VARIABLES: [&str; 12] = [
     "GITHUB_TOKEN",
     "AZURE_DEVOPS_EXT_PAT",
     "AZURE_CONFIG_DIR",
+    // A proxy or certificate authority that `gh` and the trackers' requests go through.
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "https_proxy",
+    "http_proxy",
+    "all_proxy",
+    "no_proxy",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
 ];
 
 /// The settings only the interactive client gets: TJ's tools, the tab's title and TJ's

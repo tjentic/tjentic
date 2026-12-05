@@ -118,9 +118,25 @@ impl Connector {
     /// lock, the other exits, and both connect to the winner.
     /// A runtime that is retiring for a newer build is waited out the same way.
     pub async fn connect(&self, session: Option<Handle>) -> Result<Link, ConnectError> {
+        let mut started = None;
+        let link = self.attempt(session, &mut started).await;
+        // The runtime this started outlives the call, or exits when it loses the lock. A thread
+        // waits for it, so a caller that lives as long as its session, such as `tj mcp`, doesn't
+        // keep it as a zombie.
+        if let Some(mut child) = started {
+            std::thread::spawn(move || child.wait());
+        }
+        link
+    }
+
+    /// `connect`'s tries, leaving the last runtime it started in `started`.
+    async fn attempt(
+        &self,
+        session: Option<Handle>,
+        started: &mut Option<Box<dyn ChildWrapper>>,
+    ) -> Result<Link, ConnectError> {
         let deadline = Instant::now() + PATIENCE;
         let mut wait = FIRST_WAIT;
-        let mut started: Option<Box<dyn ChildWrapper>> = None;
         loop {
             // Even a try at the deadline gets time to connect and read the greeting.
             let left = deadline
@@ -146,7 +162,7 @@ impl Connector {
                 Some(Ok(Some(_)) | Err(_)) | None => false,
             };
             if !running {
-                started = Some(self.start().map_err(|source| ConnectError::Start {
+                *started = Some(self.start().map_err(|source| ConnectError::Start {
                     program: self.program.clone(),
                     source,
                 })?);

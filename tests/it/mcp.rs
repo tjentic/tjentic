@@ -192,7 +192,7 @@ fn a_server_that_cant_tell_its_client_fails_before_serving() {
 }
 
 #[test]
-fn an_item_needs_no_session_and_the_tool_says_why_nothing_was_created() {
+fn an_item_needs_no_session_but_a_wait_does_and_each_tool_says_why() {
     let root = TempDir::new().unwrap();
     let project = root.path().join("project");
     repository(&project);
@@ -202,6 +202,12 @@ fn an_item_needs_no_session_and_the_tool_says_why_nothing_was_created() {
     ] {
         let mut server =
             Server::start(mcp(root.path(), &project, arguments).envs(markers.iter().copied()));
+        if arguments.is_empty() {
+            // A Claude server Claude gave no conversation can't tell whose wait it is.
+            let (failed, text) = server.call("watch_pull_request", &json!({"issue": ISSUE}), None);
+            assert!(failed, "{text}");
+            assert!(text.contains("no conversation ID"), "{text}");
+        }
 
         let (failed, text) = server.call("create_item", &json!({"title": "Fix the login"}), None);
 
@@ -212,6 +218,71 @@ fn an_item_needs_no_session_and_the_tool_says_why_nothing_was_created() {
         assert!(failed, "{text}");
         assert!(text.contains("unknown field `owner`"), "{text}");
     }
+}
+
+#[test]
+fn an_items_description_fields_and_parent_reach_its_tracker() {
+    let root = TempDir::new().unwrap();
+    let project = root.path().join("project");
+    repository(&project);
+    std::fs::create_dir(project.join(".tjentic")).unwrap();
+    std::fs::write(
+        project.join(".tjentic/tracker.toml"),
+        "[trackers.issues]\nprovider = \"github\"\nrepository = \"paper/widget\"\ncreate = \"allow\"\n",
+    )
+    .unwrap();
+    // The GitHub CLI stand-in, holding issue 7 to be the parent.
+    let fixtures = root.path().join("bin");
+    std::fs::create_dir_all(fixtures.join("issues")).unwrap();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it/fixtures/gh.rs");
+    let gh = fixtures.join(format!("gh{}", std::env::consts::EXE_SUFFIX));
+    let compiled = Command::new("rustc")
+        .arg("--edition=2024")
+        .arg(source)
+        .arg("-o")
+        .arg(gh)
+        .status()
+        .unwrap();
+    assert!(compiled.success());
+    std::fs::write(
+        fixtures.join("issues/7.json"),
+        r#"{"number":7,"id":1007,"html_url":"https://github.com/paper/widget/issues/7","title":"Parent","body":null,"created_at":"2026-11-27T12:00:00Z"}"#,
+    )
+    .unwrap();
+    let mut path = vec![fixtures.clone()];
+    path.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
+    let mut server = Server::start(
+        mcp(root.path(), &project, &["--host", "codex"])
+            .env("PATH", std::env::join_paths(path).unwrap()),
+    );
+
+    // GitHub declares no fields, so a field that reaches the draft is refused by name.
+    let (failed, text) = server.call(
+        "create_item",
+        &json!({"title": "Fix the login", "fields": {"area": "web"}}),
+        None,
+    );
+    assert!(failed, "{text}");
+    assert!(text.contains("GitHub declares no field area"), "{text}");
+    let (failed, text) = server.call(
+        "create_item",
+        &json!({"title": "Fix the login", "description": "Steps: sign in", "parent": "#7"}),
+        None,
+    );
+
+    assert!(!failed, "{text}");
+    let record: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(record["parent"], "github:github.com/paper/widget:7");
+    let issue: Value =
+        serde_json::from_str(&std::fs::read_to_string(fixtures.join("issues/8.json")).unwrap())
+            .unwrap();
+    assert_eq!(issue["body"], "Steps: sign in");
+    assert_eq!(
+        std::fs::read_to_string(fixtures.join("subs-7")).unwrap(),
+        "1008\n"
+    );
 }
 
 #[test]
@@ -316,13 +387,14 @@ fn a_wait_is_for_the_calling_session_and_never_one_the_arguments_name() {
             .env("XDG_RUNTIME_DIR", &run),
     );
     // Claude names its session in the environment; a `_meta` thread is Codex's, and ignored.
+    // With no item, the wait is for the issue itself.
     let (failed, text) = claude.call(
         "watch_pull_request",
-        &json!({"issue": ISSUE, "item": "gizmo"}),
+        &json!({"issue": ISSUE}),
         Some(json!({"threadId": super::NEXT})),
     );
     assert!(!failed, "{text}");
-    assert!(text.contains("Registered gizmo"), "{text}");
+    assert!(text.contains(&format!("Registered {ISSUE}")), "{text}");
     assert!(
         text.contains(&format!("watch --host claude --thread {THREAD}")),
         "{text}"

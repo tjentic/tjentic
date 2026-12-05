@@ -1372,7 +1372,7 @@ fn a_state_tj_cannot_open_files_nothing() {
     let forge = Forge::new();
     forge.answer("findings.json", &rated(&[("LOW", "outside", false)]));
     // A folder where the database should be.
-    fs::create_dir_all(forge.path().join("state/store.sqlite3")).unwrap();
+    fs::create_dir_all(super::state(forge.path()).join("store.sqlite3")).unwrap();
 
     let output = forge.review(&[]);
 

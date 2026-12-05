@@ -443,20 +443,18 @@ fn register_starts_the_runtime_or_says_the_saved_wait_may_not_be_polled() {
         let mut command = trial.command("register", "ok");
         command
             .env("PATH", &path)
+            .env("CODEX_HOME", root)
             .env_remove("XDG_RUNTIME_DIR")
+            .current_dir(&repo)
             .args([
                 "--host",
                 "codex",
-                "--profile",
-                root.to_str().unwrap(),
                 "--thread",
                 "019a0000-0000-7000-8000-0000000000aa",
                 "--item",
                 item,
                 "--issue",
                 ISSUE,
-                "--directory",
-                repo.to_str().unwrap(),
             ]);
         for (name, value) in environment {
             command.env(name, value);

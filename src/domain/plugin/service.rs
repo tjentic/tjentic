@@ -132,7 +132,13 @@ pub async fn prepare(
         // The start goes on, or is refused, either way; the terminal still says why.
         let _ = ports.reports.record(&failure).await;
     };
-    let reading = ports.pins.read().await.map_err(PrepareError::Pins)?;
+    let reading = match ports.pins.read().await {
+        Ok(reading) => reading,
+        Err(error) => {
+            report(error.display_full().to_string()).await;
+            return Err(PrepareError::Pins(error));
+        }
+    };
     if let Some(stale) = &reading.stale {
         report(format!(
             "used the tjentic marketplace at {}, as last read: {stale}",
@@ -141,13 +147,13 @@ pub async fn prepare(
         .await;
     }
     let selection = selection.with_required();
-    let plugins: Vec<Plugin> = reading
-        .marketplace
-        .resolve(&selection)
-        .map_err(PrepareError::Resolve)?
-        .into_iter()
-        .cloned()
-        .collect();
+    let plugins: Vec<Plugin> = match reading.marketplace.resolve(&selection) {
+        Ok(plugins) => plugins.into_iter().cloned().collect(),
+        Err(error) => {
+            report(error.display_full().to_string()).await;
+            return Err(PrepareError::Resolve(error));
+        }
+    };
     match ports.revisions.hold(place, &plugins).await {
         Ok(replicas) => Ok(Prepared {
             commit: reading.commit,
@@ -460,5 +466,63 @@ mod tests {
         assert!(matches!(prepared, Err(PrepareError::Hold(_))));
         assert_eq!(reports.len(), 1);
         assert!(reports[0].output.contains("design"));
+    }
+
+    struct Offline;
+
+    impl Pins for Offline {
+        async fn read(&self) -> Result<Reading, PinsError> {
+            Err(PinsError::Unavailable("GitHub answered 503".into()))
+        }
+    }
+
+    /// `prepare` for a repository selecting `rust`, against `pins`, and the reports it recorded.
+    fn refused(pins: &impl Pins) -> (Result<Prepared, PrepareError>, Vec<Failure>) {
+        let revisions = Runtime {
+            asked: RefCell::new(Vec::new()),
+            refuse: false,
+        };
+        let reports = Recorded::default();
+        let ports = Ports {
+            pins,
+            revisions: &revisions,
+            reports: &reports,
+        };
+        let outcome = run(prepare(
+            Selection::new([(
+                Name::parse("rust").unwrap(),
+                crate::domain::plugin::Location::new("settings".into()),
+            )]),
+            &Place::Own,
+            ports,
+            Utc::now,
+            "0.1.0",
+        ));
+        (outcome, reports.0.into_inner())
+    }
+
+    #[test]
+    fn a_start_with_no_marketplace_to_use_is_refused_and_recorded() {
+        let (outcome, reports) = refused(&Offline);
+
+        assert!(matches!(outcome, Err(PrepareError::Pins(_))));
+        assert_eq!(reports.len(), 1);
+        assert!(reports[0].output.contains("503"), "{}", reports[0].output);
+    }
+
+    #[test]
+    fn a_plugin_the_marketplace_does_not_list_is_refused_and_recorded() {
+        // The marketplace lists neither `personal` nor anything else TJ requires.
+        let pins = Marketplaced(None, ["design", "rust"].map(plugin).to_vec());
+
+        let (outcome, reports) = refused(&pins);
+
+        assert!(matches!(outcome, Err(PrepareError::Resolve(_))));
+        assert_eq!(reports.len(), 1);
+        assert!(
+            reports[0].output.contains("personal"),
+            "{}",
+            reports[0].output
+        );
     }
 }

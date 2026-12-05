@@ -791,6 +791,42 @@ fn a_copy_with_a_file_tj_cannot_read_is_replaced() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_state_folder_moved_behind_a_link_keeps_its_copies_and_their_names() {
+    let rig = Rig::new();
+    let (session, holder) = holder_process();
+    let own = rig.hold(&Place::Own, holder).unwrap();
+    let codex = rig.hold(&Place::Codex(rig.codex()), holder).unwrap();
+    let before = rig.state();
+    let moved = rig.root.path().join("state-moved");
+    fs::rename(&before, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &before).unwrap();
+    let marketplace = codex[0].marketplace().unwrap().to_owned();
+
+    let again = rig.hold(&Place::Codex(rig.codex()), me()).unwrap();
+
+    end(session);
+    let own_now = moved.join(own[0].folder().strip_prefix(&before).unwrap());
+    assert!(
+        own_now.join(".claude-plugin/plugin.json").is_file(),
+        "TJ's own copy stays"
+    );
+    assert_eq!(
+        again[0].folder(),
+        codex[0].folder(),
+        "the copy in use is used again"
+    );
+    assert_eq!(again[0].marketplace(), Some(marketplace.as_str()));
+    assert!(
+        rig.codex()
+            .join("plugins/cache")
+            .join(&marketplace)
+            .is_dir(),
+        "the name given is the one on disk"
+    );
+}
+
 /// Through a real runtime process, the only writer of the copies.
 #[cfg(unix)]
 mod runtime {

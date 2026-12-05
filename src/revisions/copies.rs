@@ -220,10 +220,20 @@ impl<'a> Copies<'a> {
     fn replica(&self, record: SavedCopy) -> Replica {
         let (place, marketplace) = match record.codex_home {
             None => (Place::Own, None),
-            Some(home) => (
-                Place::Codex(home),
-                Some(self.marketplace(record.generation)),
-            ),
+            Some(home) => {
+                // The name its folder was written under, which a moved state folder keeps.
+                let written = record
+                    .folder
+                    .parent()
+                    .and_then(Path::parent)
+                    .and_then(Path::file_name)
+                    .and_then(|name| name.to_str())
+                    .map(str::to_owned);
+                (
+                    Place::Codex(home),
+                    Some(written.unwrap_or_else(|| self.marketplace(record.generation))),
+                )
+            }
         };
         Replica::new(
             record.generation,
@@ -246,8 +256,12 @@ impl<'a> Copies<'a> {
             Ok(saved) => saved,
             Err(error) => return vec![error.into()],
         };
-        let mut codex: BTreeSet<PathBuf> = homes.iter().cloned().collect();
-        codex.extend(saved.iter().filter_map(|each| each.codex_home.clone()));
+        // Each profile by its real path, so one reached through a link is listed once.
+        let codex: BTreeSet<PathBuf> = homes
+            .iter()
+            .chain(saved.iter().filter_map(|each| each.codex_home.as_ref()))
+            .map(|home| real(home).unwrap_or_else(|| home.clone()))
+            .collect();
         let mut note = |result: Result<(), ShelfError>| {
             if let Err(error) = result {
                 problems.push(error);
@@ -275,17 +289,37 @@ impl<'a> Copies<'a> {
                 Ok(_) => kept.push(copy),
             }
         }
-        // Folders without a row, which TJ can't vouch for.
-        let known: BTreeSet<&Path> = kept.iter().map(|each| each.folder.as_path()).collect();
+        // Folders without a row, which TJ can't vouch for. A row and a folder on disk are
+        // matched by their real paths, so a folder moved behind a link is still its row's. While
+        // any row's folder can't be resolved, nothing unknown is removed: it might be that one.
+        let mut resolved = true;
+        let mut known = BTreeSet::new();
+        let mut known_marketplaces = BTreeSet::new();
+        for copy in &kept {
+            match real(&copy.folder) {
+                Some(folder) => {
+                    if copy.codex_home.is_some() {
+                        known_marketplaces.extend(
+                            folder
+                                .parent()
+                                .and_then(Path::parent)
+                                .map(Path::to_path_buf),
+                        );
+                    }
+                    known.insert(folder);
+                }
+                None => resolved = false,
+            }
+        }
+        let unknown = |path: &Path, known: &BTreeSet<PathBuf>| {
+            resolved && real(path).is_some_and(|path| !known.contains(&path))
+        };
         match children(&self.own()) {
             Ok(plugins) => {
                 for plugin in plugins {
                     match children(&plugin) {
                         Ok(folders) => {
-                            for folder in folders
-                                .iter()
-                                .filter(|each| !known.contains(each.as_path()))
-                            {
+                            for folder in folders.iter().filter(|each| unknown(each, &known)) {
                                 note(remove(folder));
                             }
                         }
@@ -296,11 +330,6 @@ impl<'a> Copies<'a> {
             Err(error) => note(Err(error)),
         }
         let prefix = self.prefix();
-        let known_marketplaces: BTreeSet<&Path> = kept
-            .iter()
-            .filter(|each| each.codex_home.is_some())
-            .filter_map(|each| each.folder.parent()?.parent())
-            .collect();
         for home in &codex {
             match children(&Self::cache(home)) {
                 Ok(marketplaces) => {
@@ -309,7 +338,7 @@ impl<'a> Copies<'a> {
                             .file_name()
                             .and_then(|name| name.to_str())
                             .is_some_and(|name| name.starts_with(&prefix));
-                        if ours && !known_marketplaces.contains(marketplace.as_path()) {
+                        if ours && unknown(&marketplace, &known_marketplaces) {
                             note(remove(&marketplace));
                         }
                     }
@@ -331,15 +360,20 @@ impl<'a> Copies<'a> {
             }
         };
         // The newest copy of each plugin in each place stays, for the next session.
+        let place = |copy: &SavedCopy| {
+            let home = copy
+                .codex_home
+                .as_ref()
+                .map(|home| real(home).unwrap_or_else(|| home.clone()));
+            (copy.revision.plugin().to_string(), home)
+        };
         let mut newest: BTreeMap<(String, Option<PathBuf>), Generation> = BTreeMap::new();
         for copy in &kept {
-            let slot = newest
-                .entry((copy.revision.plugin().to_string(), copy.codex_home.clone()))
-                .or_insert(copy.generation);
+            let slot = newest.entry(place(copy)).or_insert(copy.generation);
             *slot = (*slot).max(copy.generation);
         }
         for copy in kept {
-            let place = (copy.revision.plugin().to_string(), copy.codex_home.clone());
+            let place = place(&copy);
             if held.contains(&copy.generation) || newest.get(&place) == Some(&copy.generation) {
                 continue;
             }
@@ -421,6 +455,11 @@ impl<'a> Copies<'a> {
         })?;
         Ok(self.replica(record))
     }
+}
+
+/// `path` with every link resolved, or `None` when it can't be.
+fn real(path: &Path) -> Option<PathBuf> {
+    fs::canonicalize(path).ok()
 }
 
 /// A new folder in `staging`, removed when dropped.

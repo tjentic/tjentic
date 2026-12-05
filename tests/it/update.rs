@@ -5,7 +5,7 @@
 use std::{
     fs,
     path::PathBuf,
-    process::{Command, Output, Stdio},
+    process::{Command, Output},
 };
 
 use tempfile::TempDir;
@@ -90,6 +90,7 @@ impl Install {
     }
 
     /// The commit `main` names now.
+    #[cfg(unix)]
     fn head(&self) -> String {
         self.git(&["rev-parse", "main"])
     }
@@ -193,6 +194,7 @@ impl Install {
     }
 
     /// The commands the stand-in new build ran.
+    #[cfg(unix)]
     fn started(&self) -> Vec<String> {
         fs::read_to_string(self.path("started.log"))
             .unwrap_or_default()
@@ -202,6 +204,7 @@ impl Install {
     }
 
     /// The state folder `tj` uses here.
+    #[cfg(unix)]
     fn state(&self) -> PathBuf {
         self.path("state/tjentic")
     }
@@ -267,8 +270,8 @@ fn a_current_build_goes_on_without_building() {
     install.builds(0);
     let output = install.run(&REVIEW, &[]);
 
-    assert!(install.builds_run().is_empty());
-    assert!(install.started().is_empty());
+    assert_eq!(install.builds_run(), Vec::<String>::new());
+    assert_eq!(install.started(), Vec::<String>::new());
     // The review itself goes on, and fails here for want of a clone.
     assert!(
         !stderr(&output).contains("Nothing started"),
@@ -300,7 +303,7 @@ fn an_unreachable_source_refuses_and_starts_nothing() {
         said.ends_with("claude and codex still run on their own.\n"),
         "{said}"
     );
-    assert!(install.builds_run().is_empty());
+    assert_eq!(install.builds_run(), Vec::<String>::new());
 }
 
 #[cfg(unix)]
@@ -328,7 +331,7 @@ fn a_failed_build_refuses_naming_the_pinned_install() {
         install.path("root").display(),
         install.url()
     )));
-    assert!(install.started().is_empty());
+    assert_eq!(install.started(), Vec::<String>::new());
 }
 
 #[cfg(unix)]
@@ -379,12 +382,14 @@ fn a_copy_that_fails_stops_the_update() {
         "{}",
         stderr(&output)
     );
-    assert!(install.builds_run().is_empty());
+    assert_eq!(install.builds_run(), Vec::<String>::new());
 }
 
 #[cfg(unix)]
 #[test]
 fn two_at_once_build_once() {
+    use std::process::Stdio;
+
     let install = Install::new(1);
     install.builds(2);
     let first = install

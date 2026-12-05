@@ -343,7 +343,7 @@ Given up: each idle turn of a session the fallback applies to costs one short he
 | `UnderDaemon` | Bare `tj finish` whose walk stops at the shared daemon |
 | `NotInSession` | Bare `tj finish` with no TJ launch among its parent processes |
 | `Unbound` | Bare `tj finish` under a launch not yet bound to its conversation |
-| `InsideSession`, `UnderClient` | `--abandon` under any running TJ launcher, or under any `codex app-server` |
+| `InsideSession`, `UnderClient` | `--abandon` under any running TJ launcher, or under any `codex app-server`. Going up the ancestry, the first match decides: a `codex app-server` met before a launcher gives `UnderClient`, and a launcher met first gives `InsideSession` |
 | `NoSession` | The ID names no session, in any form that takes one |
 | `NotOwnSession` | An agent's call naming any session but its own, or naming any session from under the daemon, before any look, whether that session is finished or not |
 | `NotTyped` | An agent's call on its own held session in a turn you didn't type |

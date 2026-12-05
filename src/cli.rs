@@ -602,6 +602,15 @@ fn credential() -> tj::azure::Credential {
 }
 
 impl Cli {
+    /// The exit code when what `main` resolves before the command fails: `tj review` keeps 1 for
+    /// a finding that blocks the merge, so a review that never ran exits as an unfinished one.
+    pub(crate) fn failure(&self) -> ExitCode {
+        match self.command {
+            Action::Review(_) => review::Review::unfinished(),
+            _ => ExitCode::FAILURE,
+        }
+    }
+
     /// Run the command, with what `main` resolved.
     pub(crate) fn run(self, invocation: &Invocation) -> Result<ExitCode> {
         let state = || invocation.folders.state();

@@ -11,6 +11,7 @@ use tj::{domain::session::Caller, escape::StrExt, folders::Folders, worktree::Wo
 fn main() -> ExitCode {
     // A usage error exits 2 here, before anything is read.
     let arguments = cli::Cli::parse();
+    let failure = arguments.failure();
     match run(arguments) {
         Ok(code) => code,
         Err(error) => {
@@ -21,7 +22,7 @@ fn main() -> ExitCode {
                 "{}",
                 format!("tj: {error:#}").for_terminal()
             );
-            ExitCode::FAILURE
+            failure
         }
     }
 }

@@ -67,6 +67,11 @@ pub(super) struct Review {
 }
 
 impl Review {
+    /// The exit code of a review that didn't finish.
+    pub(super) fn unfinished() -> ExitCode {
+        ExitCode::from(Status::Error.exit_code())
+    }
+
     /// Reviews the pull request. Anything that stops the review exits 2, as a review that
     /// didn't finish does, so 1 always means a finding blocks the merge.
     pub(super) fn run(&self, invocation: &Invocation, credential: azure::Credential) -> ExitCode {
@@ -77,7 +82,7 @@ impl Review {
                 "{}",
                 format!("tj: {error:#}").for_terminal()
             );
-            ExitCode::from(Status::Error.exit_code())
+            Self::unfinished()
         })
     }
 

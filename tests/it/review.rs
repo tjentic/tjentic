@@ -2094,7 +2094,7 @@ fn a_review_from_a_client_started_inside_the_other_is_refused_naming_both() {
         .output()
         .unwrap();
 
-    assert_ne!(code(&output), 0);
+    assert_eq!(code(&output), 2);
     assert!(
         stderr(&output).contains("both CLAUDECODE and CODEX_THREAD_ID are set"),
         "{}",

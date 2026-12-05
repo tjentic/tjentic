@@ -791,6 +791,15 @@ fn a_folder_outside_git_is_refused_by_name() {
 }
 
 #[test]
+fn a_project_that_selects_nothing_needs_no_marketplace() {
+    let profile = Profile::new();
+    let root = profile.repository("project");
+    fs::remove_file(profile.path("claude/plugins/known_marketplaces.json")).unwrap();
+
+    assert_eq!(profile.selected(&root), Vec::<String>::new());
+}
+
+#[test]
 fn a_manifest_saved_with_a_byte_order_mark_is_read() {
     let profile = Profile::new();
     let root = profile.repository("project");

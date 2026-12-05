@@ -38,9 +38,17 @@ pub(super) fn run(invocation: &Invocation) -> Result<()> {
         writeln!(std::io::stderr().lock(), "{}", note.for_terminal())
             .context("cannot print a note")?;
     }
-    let copy = installs::marketplace(invocation.folders.claude()?)?;
-    let marketplace = marketplace::Folder::new(&copy).read()?;
-    let plugins = marketplace.resolve(&selection)?;
+    // A project that selects nothing needs no pins, so it needs no marketplace either.
+    let manifest = if selection.names().next().is_none() {
+        None
+    } else {
+        let copy = installs::marketplace(invocation.folders.claude()?)?;
+        Some(marketplace::Folder::new(&copy).read()?)
+    };
+    let plugins = match &manifest {
+        Some(manifest) => manifest.resolve(&selection)?,
+        None => Vec::new(),
+    };
     let printed = if plugins.is_empty() {
         "this project selects no plugins".to_owned()
     } else {

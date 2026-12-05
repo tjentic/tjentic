@@ -103,7 +103,7 @@ It makes `tj recover <session id>` the one way to resume and moves text search f
 - **Restored in place:** a missing worktree Git still registers comes back from that registration and its index, keeping its branch or detached `HEAD` and any rebase, and is then checked as if it had never gone. A restore is built beside the folder and renamed into place, so one cut off leaves no half-written worktree.
 
   TJ never removes a registration to recreate a worktree.
-- **Restored after a stuck removal (2j):** a worktree a removal left `Stuck`, partly deleted by Git, is restored in place: the missing tracked files come back at the journalled head, nothing is deleted, and `Removal::restored` makes it an ordinary worktree.
+- **Restored after a stuck removal (2j):** a worktree left `Stuck`, partly deleted by Git and not yet restored, is restored first, as a sweep would: the missing tracked files come back at the journalled head, its Git link is repaired if gone, nothing is deleted, and `Removal::restored` records it `GitRefused`, an ordinary worktree.
 - **Not restored, reported:** a registered one that is locked, whose index is mid-merge, or whose folder was moved with `mv` into `.worktrees/` or `<checkout>.worktrees/`, found by its `.git` file.
 - **Recreated from the journal (2j):** a missing worktree TJ removed comes back at the same path ([L6](design.md#4-decisions)) from its journal's branch and head, fetching `refs/pull/<n>/head` if the commit is gone.
 

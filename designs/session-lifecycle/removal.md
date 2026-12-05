@@ -110,7 +110,15 @@ The store row is the journal. Its shape, and how a removal cut off is finished, 
 3. **Record `Removing`,** with the path, the head, the branch and the ignored entries that will go. `Removing` is set only here, right before Git runs.
 
    The transaction that records it refuses if a launch has opened in that folder since the gate check, keeping the worktree, and the transaction that opens a launch refuses on `Removing`. The store serializes both, so a removal and a new session never meet.
-4. Run `git worktree remove <path>`, without `--force`, so Git checks once more. If Git refuses and the worktree is intact, Git still listing it and its `.git` file in place, the removal is `Kept` with `Reason::GitRefused` and Git's message: launches and `tj recover` are allowed there, and the next sweep tries again. If Git had partly deleted it, the removal is `Kept` with `Reason::Stuck` and what remains, reported once. `Stuck` stays until the worktree is restored or gone, and launches stay refused throughout. The gates don't apply to it: they passed before Git ran, and no launch has started inside since. A later sweep only retries Git's removal, after rechecking gate 6, no process inside; if Git refuses again, it stays `Stuck`. `tj recover <session id>` restores it in place, restoring the missing tracked files at the journalled head and deleting nothing (`Removal::restored`). A folder gone that Git no longer lists records `Removed`. `tj status` shows which command clears it.
+4. Run `git worktree remove <path>`, without `--force`, so Git checks once more. If Git refuses with the worktree intact, Git still listing it and its `.git` file in place, the removal is `Kept` with `Reason::GitRefused` and Git's message.
+
+   If Git fails after deleting part of it, TJ restores it right away, in the same run. It brings back only the tracked files Git removed, at the journalled head, repairs the worktree's Git link if it is gone, and deletes nothing. Then it records `Kept` with `Reason::GitRefused`.
+
+   A worktree kept as `GitRefused` is ordinary: launches and `tj recover` are allowed there. A later removal goes through every gate again, and backs off, doubling from the sweep interval up to a day.
+
+   `Stuck` exists only while that restore hasn't succeeded, because it failed or TJ was cut off. Each sweep retries the restore, never the removal, and launches are refused until it succeeds; `tj recover <session id>` runs the same restore first instead of waiting.
+
+   No gate applies to a restore, because it deletes nothing, so a hand-made worktree with no session is restored too. A folder gone that Git no longer lists records `Removed`. `tj status` shows which command clears it.
 5. Once the worktree is gone, TJ deletes the local branch if it still exists and its tip is in the merge, the merged head or an ancestor of it, or for an unused worktree in the default branch; for a recreated worktree with no new work, only if its tip is still the journalled head it was recreated at; once it has new work, the ordinary rule above applies.
 
    It runs `git update-ref -d refs/heads/<branch> <tip>` with the tip it just read, so Git deletes the branch only if nothing moved it since, and then `git config --remove-section branch.<branch>` if that section exists, so a later branch of the same name inherits no upstream.
@@ -120,7 +128,7 @@ The store row is the journal. Its shape, and how a removal cut off is finished, 
    A branch holding commits the merge lacks is kept, and the record says why. For a worktree recreated after a merged removal, the merge in step 1 is the one its first removal proved, which that removal's record keeps. One recreated after an unused removal has no merge: step 1 saves the commits the default branch doesn't reach.
 6. Record `Removed`, with what happened to the branch, only once the folder is gone and Git no longer lists the worktree. An empty folder left behind is not removed. `tj status` then says removed, and lists a branch it kept, with its reason, as a remainder, not as pending.
 
-- **While removing,** a worktree in `Removing` isn't read for work, and no launch may begin there, nor in one kept as `Stuck` because Git partly deleted it. A worktree kept for any other reason, such as changed files, a process in it or Git refusing to remove it intact, takes a launch.
+- **While removing,** a worktree in `Removing` isn't read for work, and no launch may begin there, nor in one kept as `Stuck`, whose restore hasn't succeeded. A worktree kept for any other reason, such as changed files, a process in it or Git refusing to remove it intact, takes a launch.
 - **Never by hand:** TJ never deletes files itself, and never runs `git worktree prune`, which acts on every worktree of the repository ✔ by the reviewer.
 
 ### 4.1 A removal cut off
@@ -130,7 +138,7 @@ The store row is the journal. Its shape, and how a removal cut off is finished, 
 - A removal cut off at any point is finished or kept safely at the next start.
 - Every gate is checked again right before Git deletes anything, so nothing written meanwhile is lost.
 - A removal that Git had finished is completed: its branch step and `Removed`.
-- A half-deleted worktree can always be recreated from the journal.
+- A worktree Git partly deleted is restored in place, by the same run, the next sweep or `tj recover <session id>`, and any later removal of it checks every gate again.
 
 ---
 

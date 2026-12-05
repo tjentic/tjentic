@@ -41,7 +41,7 @@ TJ applies the requirements' [table of cases](requirements.md#2-goals), first ma
 - **A fork's head.** The head's repository must be the base's, where only an account that can push makes a branch. This answers the requirements' [question about the author](requirements.md#8-open-questions).
 - **A pull request that moves no pin**, so an empty commit can't pass by code.
 
-The [pin rule](#22-what-counts-as-a-pin) decides "changes anything besides moving pins". The [history rule](#23-forward-on-main-and-agreed) decides backwards, off main and split.
+The [pin rule](#22-what-counts-as-a-pin) decides "changes anything besides moving pins". The [history rule](#23-on-main-forward-and-agreed) decides off main, backwards and split.
 
 ### 2.2 What counts as a pin
 
@@ -53,6 +53,7 @@ pin-publishers = ["tjentic/*", "acme/build-tools"]
 ```
 
 - Each entry is `owner/repo`, or `owner/*` for every repository of an owner, compared without case. With none, no pull request passes by code.
+- An invalid entry is an error naming `review.pin-publishers`, and the gate fails closed. So `tj review` also reads the head's value, and fails a pull request that makes it invalid.
 - Its final name follows the Rust-only design's [configuration convention](../rust-only/design.md#3-decisions).
 
 A pin is a full 40-character commit ID in one of these forms, naming a listed publisher:
@@ -71,17 +72,16 @@ Each commit the pull request adds to the base branch's tip must only move pins:
 
 TJ fetches the base's tip and the head by ID into a new bare repository, as the review gate's [range and checkout](../review-gate/design.md#21-the-range-and-the-checkout) does. It reads objects only, with no checkout, so no hook, filter or setting of the pull request's runs.
 
-### 2.3 Forward, on main and agreed
+### 2.3 On main, forward and agreed
 
-TJ fetches each moved publisher's default branch from GitHub, commits only, into that bare repository. It tests each move in this order:
+TJ fetches each moved publisher's default branch from GitHub, commits only, into that bare repository. It applies these tests in order, each to every move, as the requirements' table orders them:
 
-| Test | Rule | If it fails |
+| Test | Rule | If any move fails it |
 | --- | --- | --- |
-| On main | The new commit is the default branch's tip or its ancestor | Fails, naming the pin |
+| On main | The new commit is on the default branch's first-parent line | Fails, naming the pin |
 | Forward | The old commit is an ancestor of the new. An old commit the fetch doesn't hold is not. | Normal review |
 | Agreed | In the merge of the base's tip and the head, each plugin the pull request moves has one commit in every manifest that lists it | Fails, naming the plugin |
 
-- The two orders agree with the requirements' table: its backwards row is a move that is on main and not forward.
 - TJ makes that merge with `git merge-tree`. A conflict there can't be judged, and GitHub can't merge it either, so TJ posts nothing until the branch is updated.
 - TJ checks every move in every commit. The comment lists each pin's net move.
 
@@ -95,19 +95,21 @@ TJ fetches each moved publisher's default branch from GitHub, commits only, into
 
 ### 2.5 The pin job
 
-Each repository adds one workflow. `pull_request_target` runs it from the base branch, so the pull request can't change it, as [`item.yml`](../../.github/workflows/item.yml) already relies on.
+Each repository adds one workflow. `pull_request_target` runs it from the default branch, so the pull request can't change it, as [`item.yml`](../../.github/workflows/item.yml) already relies on.
 
 ```yaml
+name: Pins
 on:
   pull_request_target:
     paths: [".github/**", "**/marketplace.json", "**/action.yml", "**/action.yaml"]
 permissions:
   contents: read
 concurrency:
-  group: pins-${{ github.event.pull_request.number }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 jobs:
   pins:
+    name: Review a pin-only pull request
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -115,15 +117,15 @@ jobs:
       pull-requests: write
       statuses: write
     steps:
-      - uses: actions/checkout@<commit> # the base branch
+      - uses: actions/checkout@<commit> # the default branch
         with:
           persist-credentials: false
       - uses: tjentic/tjentic/.github/actions/pin-review@<commit>
 ```
 
-- **The checkout is the base branch's**, the trigger's default, never the pull request's. It gives `tj review` its clone, and this repository the action's local path, `./.github/actions/pin-review`.
+- **The checkout is the default branch's**, the trigger's own, never the pull request's. It gives `tj review` its clone, and this repository the action's local path, `./.github/actions/pin-review`.
 - **The action** is a composite action in this repository. It builds `tj` with `cargo` from its own commit's files on every run, with no cache. It gives `git` the job's token with `gh auth setup-git`, then runs `tj review <number> --pins`.
-- **Its commit is a pin** like any other, so Renovate moves it and the check passes that move.
+- **Its commit is a pin** of `tjentic/tjentic`, which each repository lists in `pin-publishers`, so Renovate moves it and the check passes that move.
 - **`paths` only saves builds:** a pull request that touches no file of a pin's form can't be pin-only. `tj` still decides.
 - **The job isn't a required check:** only `review` is. A run that fails shows red on the pull request, with TJ's message.
 
@@ -145,7 +147,7 @@ All are undecided until Tommy accepts.
 | P3 | How Renovate merges at once | GitHub's auto-merge | TJ merging: the requirements forbid it. Renovate's next run: the problem itself. | Where auto-merge is off, the wait stays |
 | P4 | How publishers are named | `[review] pin-publishers`, at the base | A marketplace's list: a repository with none still pins workflows | A line per repository |
 | P5 | Telling a pin from other text | Mask commit IDs and compare bytes, and a manifest's JSON | A line diff: a changed line can carry more than its pin | A move that edits its comment gets the normal review |
-| P6 | Publisher history, and "on main" | `git`, and any commit the default branch reaches | GitHub's compare API: one more interface to fake in tests. The first-parent line only: a fast-forward moves former tips off it. | A fetch per publisher per run |
+| P6 | Publisher history, and "on main" | `git`, and the default branch's first-parent line, where Renovate's pins always sit | GitHub's compare API: blind to that line. Any commit the branch reaches: a merged pull request's inner commits were never main. | A rebase merge's inner commits still count. A fetch per publisher per run. |
 | P7 | The author | Only a head in the repository itself | GitHub's permission API per author: unverified for an app's account | A fork's pin move gets the normal review |
 | P8 | The base moves after a pass | The pass stands, as CI's does | Judging again on each base push: repeated comments, and TJ must tell its own status from a model's. Requiring up-to-date branches: it slows every pull request. | A split that a later base commit makes merges, until the next pin move heals it |
 | P9 | A merge from the base | `merge-tree` exits 0 with the merge's tree | Any merge with a base parent: it can carry its own change | A hand-resolved merge gets the normal review |
@@ -161,7 +163,8 @@ All are undecided until Tommy accepts.
 | The job runs twice on one head | A second comment and the same status. It posts only what `tj review` would, so no other verdict is lost. |
 | Load, and readers of `review` | One job per head that touches a pin's files. No new reader, and the status's format is unchanged. |
 | A publisher is removed, or the check rolled back, with a pass open | The pass stands. Close that pull request. |
-| A publisher's main holds a bad commit | Pinned unreviewed, a non-goal; the publisher's own gate reviewed it |
+| A publisher's main holds a bad commit | Pinned with no review here, a non-goal. The publisher's own gate let it reach main. |
+| A ruleset requires only some CI checks | Auto-merge doesn't wait for the rest. The rulesets check can't tell which jobs matter, so the gap stays with each repository. |
 | The bypass goes before the job works | [Running it](#6-running-it) removes it last |
 | A pull request is retargeted to the default branch | It gets its check on the next push or a re-run. The `edited` trigger would post again on every change of its text. |
 | Auto-merge is off after a rebuild | Renovate's own automerge still merges on its next run |
@@ -175,10 +178,10 @@ All are undecided until Tommy accepts.
 | --- | --- | --- |
 | 1 | One case per row of the requirements' table and of [which pull requests pass](#21-which-pull-requests-pass). [marketplace#25](https://github.com/tjentic/marketplace/pull/25)'s diff passes. | Unit, and integration with local bare repositories |
 | 1 | A publisher not listed, a changed `.tjentic/config.toml`, a changed mode and a merge with its own change each get the normal review. A merge from the base passes. | Integration |
-| 1 | A pin to a fork's commit fails, whatever its ancestry. A split that only the base's tip makes fails. A conflict with the base posts nothing and exits 2. | Integration |
+| 1 | A pin to a fork's commit fails, whatever its ancestry, and so does a pull request that also reverts another pin. A head that makes `pin-publishers` invalid fails. A split that only the base's tip makes fails. A conflict with the base posts nothing and exits 2. | Integration |
 | 1 | `tj review` on a pin-only pull request starts no client. `--pins` on any other posts nothing and exits 0. | Integration, fake `gh` and `claude` |
 | 2 | A branch that adds a file, removes it and moves a pin gets the normal review | Integration |
-| 3 and 4 | On a disposable private repository with the workflow, the ruleset and auto-merge, two heads pushed in turn each get their own status, and the pull request merges within 10 minutes of CI passing, with nobody acting | Native |
+| 3 and 4 | On a disposable public repository with the workflow, the ruleset and auto-merge, two heads pushed in turn each get their own status, and the pull request merges within 10 minutes of CI passing, with nobody acting. On a private one, the job posts its status. | Native |
 | 5 | The rulesets check fails on any bypass actor and on a ruleset requiring only `review`; an administrator's run passes on every public tjentic repository | Unit, then the rollout |
 
 ---
@@ -190,7 +193,7 @@ Prerequisites: the repository has Actions on, its Actions event policy allows `p
 | Step | What |
 | --- | --- |
 | 1 | Release the check and the action |
-| 2 | Each repository that uses the gate and pins a publisher adds `pin-publishers` and the workflow in one ordinary pull request, and allows auto-merge |
+| 2 | Each repository that uses the gate and pins a publisher adds `pin-publishers`, with `tjentic/tjentic` in it, and the workflow in one ordinary pull request, and allows auto-merge |
 | 3 | Once step 2 is done everywhere, the preset's pin group sets `platformAutomerge` |
 | 4 | Remove a repository's bypass once its own pin pull request merges by code, or at once if it pins no publisher. The rulesets script saves the ruleset under a dated name first, apart from the first rollout's saves. |
 | 5 | Merge the rulesets check's change once each repository has merged a pull request with `review` |
@@ -224,7 +227,7 @@ Rollback: the script restores step 4's named save, and the preset, the rulesets 
 - **Behaviour:** `Publisher::matches`, `Form::pins`, `Verdict::status`. `judge` is a free function: no one type owns it.
 - **Ports:** `Range`, the pull request's commits and files, and `Lineage`, a publisher's history. Both stand for `git`, and `Objects` implements both. The review's `Forge` is reused. None exists only for mocking.
 - **Wire and row types:** `marketplace` owns the manifest's JSON. No domain type derives serde.
-- **Errors:** `JudgeError` (a fetch, `git`, an unreadable object or a conflict with the base, each with its source) and `PublisherError`. `ProceduresError` gains `Publisher`.
+- **Errors:** `JudgeError` (a fetch, `git`, an unreadable object or a conflict with the base, each with its source) and `PublisherError`. `ProceduresError` gains `Publisher`, naming the file and key.
 - **Crates compared:** `regex` 1.13.2 (released 19 Nov 2026, last commit 18 Nov 2026, 26,225 dependents) finds the workflow forms. A YAML parser can't: a tool's pin sits inside a `run:` script's text. `serde_json`, already used, reads manifests.
 - **Tests:** as [the tests](#5-tests). Unit tests sit beside the code, and `tests/it` gains a `pins` module.
 - **Toolchain:** no change, and no `unsafe`.

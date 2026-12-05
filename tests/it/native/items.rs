@@ -28,10 +28,12 @@ fn gh(bin: &Path) {
     assert!(status.success(), "compile the gh stand-in");
 }
 
-/// The item record `create_item` returned.
+/// The item record `create_item` returned. Codex puts its own lines before a tool's text and
+/// `Output:` before its first line, so the record starts at a line's first `{`.
 fn record(output: &str) -> Value {
     output
         .lines()
+        .filter_map(|line| line.find('{').map(|start| &line[start..]))
         .filter_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
         .find(|value| value.get("outcome").is_some())
         .unwrap_or_else(|| panic!("no item record in the tool's output:\n{output}"))

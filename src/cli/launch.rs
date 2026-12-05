@@ -18,7 +18,7 @@ use tj::{
     domain::{
         client::Client,
         delivery::{Failure as Undelivered, Receipt, Submission},
-        item::handoff::{State, TransferKind},
+        item::handoff::{State, TabTitle, Transfer},
         lane,
         owner::Owner,
         plugin::{
@@ -86,7 +86,7 @@ pub(super) struct Opening {
     /// The first prompt, as a handoff's assignment.
     pub(super) prompt: Option<String>,
     /// The handoff this launch is the recipient of, which fills in the rest from the store.
-    pub(super) transfer: Option<TypedUuid<TransferKind>>,
+    pub(super) transfer: Option<TypedUuid<Transfer>>,
 }
 
 impl Opening {
@@ -104,11 +104,50 @@ impl Opening {
 
     /// The recipient of the transfer `id`, opened in the item's worktree on the lane's model
     /// and effort with the assignment, once [`Self::resolve`] reads the offer from the store.
-    pub(super) fn handoff(invocation: &Invocation, id: TypedUuid<TransferKind>) -> Result<Self> {
+    pub(super) fn handoff(invocation: &Invocation, id: TypedUuid<Transfer>) -> Result<Self> {
         Ok(Self {
             transfer: Some(id),
             ..Self::new(invocation)?
         })
+    }
+
+    /// Claim the review notices waiting for the Codex thread this opening resumes in `client`, and
+    /// add them to its first prompt. TJ can't yet wake a Codex thread, so a Codex session's notices
+    /// wait until it is next opened through TJ. Claude's sessions receive theirs through `tj watch`.
+    fn hold_notices(
+        &mut self,
+        runtime: &tokio::runtime::Runtime,
+        worker: &Worker,
+        invocation: &Invocation,
+        client: Client,
+    ) -> Result<Vec<Claim>> {
+        let (Client::Codex, Conversation::Resume(handle)) = (client, self.conversation) else {
+            return Ok(Vec::new());
+        };
+        let owner = Owner::new(
+            Client::Codex,
+            invocation.folders.codex()?.to_path_buf(),
+            handle.native_id(),
+        )?;
+        let (claims, texts) = runtime.block_on(worker.run(move |store| -> Result<_> {
+            let mut claims = Vec::new();
+            let mut texts = Vec::new();
+            for notice in store.notices(Client::Codex, Some(&owner))? {
+                if let Some(claim) = store.begin_submission(&notice)? {
+                    claims.push(claim);
+                    texts.push(notice.to_string());
+                }
+            }
+            Ok((claims, texts))
+        }))??;
+        if !texts.is_empty() {
+            let notices = texts.join("\n\n");
+            self.prompt = Some(match self.prompt.take() {
+                Some(first) => format!("{first}\n\n{notices}"),
+                None => notices,
+            });
+        }
+        Ok(claims)
     }
 
     /// For a handoff's recipient, the conversation, folder, title, lane and first prompt its
@@ -143,10 +182,7 @@ impl Opening {
                 .requested()
                 .map_or(Conversation::New, Conversation::Resume),
             folder: handoff.item.worktree().to_path_buf(),
-            title: handoff
-                .item
-                .title()
-                .and_then(|title| Title::parse(title).ok()),
+            title: handoff.item.title().map(TabTitle::to_session_title),
             setting: handoff.decision.map(|decision| decision.setting),
             prompt: handoff.prompt,
             transfer: Some(id),
@@ -244,15 +280,8 @@ pub(super) fn open<D: Driver>(
     let launch = TypedUuid::<Launch>::new_v4();
     let scratch = state.join("launches").join(launch.to_string());
     fs::create_dir_all(&scratch).with_context(|| format!("cannot create {}", scratch.display()))?;
-    let mut prompt = opening.prompt;
-    let held = hold_notices(
-        &runtime,
-        &worker,
-        invocation,
-        D::CLIENT,
-        opening.conversation,
-        &mut prompt,
-    )?;
+    let mut opening = opening;
+    let held = opening.hold_notices(&runtime, &worker, invocation, D::CLIENT)?;
     let opened = Opened {
         launch,
         scratch,
@@ -271,7 +300,7 @@ pub(super) fn open<D: Driver>(
             conventions,
             setting: opening.setting,
             title: opening.title,
-            prompt,
+            prompt: opening.prompt,
             scratch: opened.scratch.clone(),
         },
         worktree.map(|tree| tree.root().to_path_buf()),
@@ -288,7 +317,7 @@ struct Opened {
     scratch: PathBuf,
     worker: Arc<Worker>,
     /// The handoff whose item becomes the conversation's once the conversation is known.
-    transfer: Option<TypedUuid<TransferKind>>,
+    transfer: Option<TypedUuid<Transfer>>,
     /// The review notices claimed for a resumed Codex session's first prompt, until what became
     /// of them is recorded.
     held: RefCell<Vec<Claim>>,
@@ -486,46 +515,6 @@ impl Drop for Opened {
 #[derive(Debug, thiserror::Error)]
 #[error("the client never started")]
 struct NotStarted;
-
-/// Claim the review notices waiting for the Codex thread `conversation` resumes, and add them to
-/// `prompt`, its first turn. TJ can't yet wake a Codex thread, so a Codex session's notices wait
-/// until it is next opened through TJ. Claude's sessions receive theirs through `tj watch`.
-fn hold_notices(
-    runtime: &tokio::runtime::Runtime,
-    worker: &Worker,
-    invocation: &Invocation,
-    client: Client,
-    conversation: Conversation,
-    prompt: &mut Option<String>,
-) -> Result<Vec<Claim>> {
-    let (Client::Codex, Conversation::Resume(handle)) = (client, conversation) else {
-        return Ok(Vec::new());
-    };
-    let owner = Owner::new(
-        Client::Codex,
-        invocation.folders.codex()?.to_path_buf(),
-        handle.native_id(),
-    )?;
-    let (claims, texts) = runtime.block_on(worker.run(move |store| -> Result<_> {
-        let mut claims = Vec::new();
-        let mut texts = Vec::new();
-        for notice in store.notices(Client::Codex, Some(&owner))? {
-            if let Some(claim) = store.begin_submission(&notice)? {
-                claims.push(claim);
-                texts.push(notice.to_string());
-            }
-        }
-        Ok((claims, texts))
-    }))??;
-    if !texts.is_empty() {
-        let notices = texts.join("\n\n");
-        *prompt = Some(match prompt.take() {
-            Some(first) => format!("{first}\n\n{notices}"),
-            None => notices,
-        });
-    }
-    Ok(claims)
-}
 
 /// The value of work run on the store's worker, or why the work or the worker failed.
 fn settled<T, E, W>(worked: Result<Result<T, E>, W>) -> Result<T>

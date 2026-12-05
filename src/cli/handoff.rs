@@ -14,7 +14,7 @@ use tj::{
     config,
     domain::{
         client::Client,
-        item::handoff::{Decision, Item, State, Transfer, TransferKind, assignment, tab_title},
+        item::handoff::{self, Decision, Item, State, Transfer},
         lane::Lane,
         session::Handle,
     },
@@ -92,7 +92,7 @@ pub(crate) struct StatusArgs {
 impl Handoff {
     pub(crate) fn run(self, invocation: &Invocation) -> Result<ExitCode> {
         if let Some(cancel) = self.cancel {
-            let id = TypedUuid::<TransferKind>::from_untyped_uuid(cancel);
+            let id = TypedUuid::<Transfer>::from_untyped_uuid(cancel);
             Store::open(invocation.folders.state()?)?.cancel_transfer(id)?;
             println!("Cancelled transfer {id}.");
             return Ok(ExitCode::SUCCESS);
@@ -135,7 +135,10 @@ impl Handoff {
             .handoff(id)?
             .with_context(|| format!("no transfer {id}"))?;
         let item = &handoff.item;
-        let title = item.title().unwrap_or(item.name()).to_owned();
+        let title = item
+            .title()
+            .map_or(item.name(), handoff::TabTitle::as_str)
+            .to_owned();
         let program = std::env::current_exe().context("cannot tell where tj runs from")?;
         let command: Vec<OsString> = vec![
             program.into(),
@@ -189,7 +192,7 @@ impl Handoff {
         invocation: &Invocation,
         store: &mut Store,
         caller: Option<Handle>,
-    ) -> Result<TypedUuid<TransferKind>> {
+    ) -> Result<TypedUuid<Transfer>> {
         let name = self.item.unwrap_or_default();
         let next = self.next.unwrap_or_else(|| name.clone());
         let (Some(lane), Some(reason)) = (self.lane.as_deref(), self.reason.as_deref()) else {
@@ -214,7 +217,11 @@ impl Handoff {
             (None, None) => bail!("outside a session, pass --host claude or --host codex"),
         };
         let to = self.to.map(|thread| Handle::new(client, thread));
-        let title = self.title.as_deref().map(tab_title).transpose()?;
+        let title = self
+            .title
+            .as_deref()
+            .map(handoff::TabTitle::new)
+            .transpose()?;
         let tree = Worktree::discover(invocation.directory()?)?;
         let ladder = config::File::new(invocation.folders.config()?).ladder()?;
         let decision = Decision {
@@ -266,18 +273,21 @@ impl Handoff {
         }
         let transfer = Transfer::offer(&item, caller, &next, to, waiting.as_ref())?;
         let title = match (item.title(), title) {
-            (Some(kept), Some(given)) if kept != given => {
+            (Some(kept), Some(given)) if *kept != given => {
                 eprintln!(
-                    "tj: {} already has the tab title {kept:?}, so --title is ignored",
-                    item.name()
+                    "tj: {} already has the tab title {:?}, so --title is ignored",
+                    item.name(),
+                    kept.as_str()
                 );
                 None
             }
             (Some(_), _) => None,
             (None, Some(given)) => Some(given),
             (None, None) => bail!(
-                "a handoff of {} needs --title: what the work is, in at most 6 words and 32 characters, to name its tab and session",
-                item.name()
+                "a handoff of {} needs --title: what the work is, in at most {} words and {} characters, to name its tab and session",
+                item.name(),
+                handoff::TabTitle::WORDS,
+                handoff::TabTitle::CHARACTERS
             ),
         };
         store.record_offer(&Offer {
@@ -288,8 +298,8 @@ impl Handoff {
             transfer: &transfer,
             decision: &decision,
             input_hash: &input_hash,
-            title: title.as_deref(),
-            prompt: &assignment(&transfer, &item),
+            title: title.as_ref().map(handoff::TabTitle::as_str),
+            prompt: &transfer.assignment(&item),
         })?;
         Ok(transfer.id())
     }
@@ -348,7 +358,7 @@ pub(crate) fn status(args: &StatusArgs, invocation: &Invocation) -> Result<()> {
                 "item": item.name(),
                 "client": item.client().as_str(),
                 "owner": owner,
-                "title": item.title(),
+                "title": item.title().map(handoff::TabTitle::as_str),
                 "transfers": transfers,
                 "waits": waits,
                 "notices": notices,

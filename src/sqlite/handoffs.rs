@@ -19,7 +19,7 @@ use super::{
 };
 use crate::domain::{
     client::{Client, Effort, Family},
-    item::handoff::{AnswerError, Decision, Item, State, Transfer, TransferKind},
+    item::handoff::{AnswerError, Decision, Item, State, TabTitle, Transfer},
     lane::{Lane, Setting},
     session::Handle,
 };
@@ -67,7 +67,7 @@ pub struct Handoff {
 
 /// A pull request wait on an item.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WaitSummary {
+pub struct Wait {
     /// The pull request.
     pub pr: String,
     /// What closes the item.
@@ -96,23 +96,40 @@ pub struct Status {
     /// Its transfers, oldest first, each with its lane.
     pub transfers: Vec<(Transfer, Option<Decision>)>,
     /// Its pull request waits.
-    pub waits: Vec<WaitSummary>,
+    pub waits: Vec<Wait>,
     /// Its owner's messages.
     pub notices: Vec<Notice>,
 }
 
-/// A transfer couldn't be answered.
+/// A transfer's recipient couldn't take its item.
 #[derive(Debug, Error)]
-pub enum AnswerTransferError {
+pub enum AcceptError {
     /// No such transfer.
     #[error("no transfer {0}")]
-    Unknown(TypedUuid<TransferKind>),
+    Unknown(TypedUuid<Transfer>),
     /// Its state doesn't allow it.
     #[error(transparent)]
     State(#[from] AnswerError),
     /// The item changed owner since it was offered.
     #[error("{0} changed owner since it was offered")]
     OwnerChanged(String),
+    /// It couldn't be read.
+    #[error(transparent)]
+    Read(#[from] ReadError),
+    /// It couldn't be written.
+    #[error(transparent)]
+    Storage(#[from] StorageError),
+}
+
+/// A transfer couldn't be cancelled.
+#[derive(Debug, Error)]
+pub enum CancelError {
+    /// No such transfer.
+    #[error("no transfer {0}")]
+    Unknown(TypedUuid<Transfer>),
+    /// Its state doesn't allow it.
+    #[error(transparent)]
+    State(#[from] AnswerError),
     /// It couldn't be read.
     #[error(transparent)]
     Read(#[from] ReadError),
@@ -140,10 +157,6 @@ fn invalid(
         source: Box::new(error),
     }
 }
-
-#[derive(Debug, Error)]
-#[error("{0:?} is not a known value")]
-struct Unknown(String);
 
 fn client(text: &str) -> Result<Client, ReadError> {
     Client::parse(text).map_err(|error| invalid("host", error))
@@ -186,7 +199,10 @@ fn item(tx: &mut SqliteConnection, row: ItemRow) -> Result<Item, ReadError> {
         client,
         thread(client, &owner)?,
         PathBuf::from(worktree),
-        title,
+        title
+            .map(|title| TabTitle::new(&title))
+            .transpose()
+            .map_err(|error| invalid("item title", error))?,
         state == "open",
         new_task && !accepted,
     ))
@@ -238,7 +254,7 @@ fn transfer(client: Client, row: TransferRow) -> Result<Transfer, ReadError> {
         optional(requested)?,
         optional(receiver)?,
         next_action,
-        State::parse(&state).ok_or_else(|| invalid("state", Unknown(state.clone())))?,
+        State::parse(&state).map_err(|error| invalid("state", error))?,
     ))
 }
 
@@ -397,7 +413,7 @@ impl Store {
     }
 
     /// The transfer `id`, its item, lane and first prompt.
-    pub fn handoff(&mut self, id: TypedUuid<TransferKind>) -> Result<Option<Handoff>, ReadError> {
+    pub fn handoff(&mut self, id: TypedUuid<Transfer>) -> Result<Option<Handoff>, ReadError> {
         let id = id.to_string();
         self.connection.read(ReadError::from, |tx| {
             let Some((transfer_row, item_row)) = transfers::table
@@ -433,11 +449,11 @@ impl Store {
     /// The recipient `receiver` took the transfer `id`: the item becomes its work, in one write.
     pub fn accept_transfer(
         &mut self,
-        id: TypedUuid<TransferKind>,
+        id: TypedUuid<Transfer>,
         receiver: Handle,
-    ) -> Result<(), AnswerTransferError> {
+    ) -> Result<(), AcceptError> {
         self.connection.write(
-            |error| AnswerTransferError::Storage(error.into()),
+            |error| AcceptError::Storage(error.into()),
             |tx| {
                 let key = id.to_string();
                 let (transfer_row, item_row) = transfers::table
@@ -447,7 +463,7 @@ impl Store {
                     .first::<(TransferRow, ItemRow)>(tx)
                     .optional()
                     .map_err(StorageError::from)?
-                    .ok_or(AnswerTransferError::Unknown(id))?;
+                    .ok_or(AcceptError::Unknown(id))?;
                 let item = item(tx, item_row)?;
                 let mut transfer = transfer(item.client(), transfer_row)?;
                 if transfer.state() == State::Accepted && transfer.receiver() == Some(receiver) {
@@ -466,7 +482,7 @@ impl Store {
                 .execute(tx)
                 .map_err(StorageError::from)?;
                 if moved != 1 {
-                    return Err(AnswerTransferError::OwnerChanged(item.name().to_owned()));
+                    return Err(AcceptError::OwnerChanged(item.name().to_owned()));
                 }
                 diesel::update(transfers::table.find(&key))
                     .set((
@@ -486,12 +502,9 @@ impl Store {
     }
 
     /// Withdraw the transfer `id` while it still waits.
-    pub fn cancel_transfer(
-        &mut self,
-        id: TypedUuid<TransferKind>,
-    ) -> Result<(), AnswerTransferError> {
+    pub fn cancel_transfer(&mut self, id: TypedUuid<Transfer>) -> Result<(), CancelError> {
         self.connection.write(
-            |error| AnswerTransferError::Storage(error.into()),
+            |error| CancelError::Storage(error.into()),
             |tx| {
                 let key = id.to_string();
                 let (transfer_row, host): (TransferRow, String) = transfers::table
@@ -501,7 +514,7 @@ impl Store {
                     .first(tx)
                     .optional()
                     .map_err(StorageError::from)?
-                    .ok_or(AnswerTransferError::Unknown(id))?;
+                    .ok_or(CancelError::Unknown(id))?;
                 let mut transfer = transfer(client(&host)?, transfer_row)?;
                 transfer.cancel()?;
                 diesel::update(transfers::table.find(&key))
@@ -560,7 +573,7 @@ impl Store {
                 .load::<(String, String, String, Option<String>)>(tx)
                 .map_err(StorageError::from)?
                 .into_iter()
-                .map(|(pr, condition, state, last_error)| WaitSummary {
+                .map(|(pr, condition, state, last_error)| Wait {
                     pr,
                     condition,
                     state,

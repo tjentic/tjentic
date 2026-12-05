@@ -285,6 +285,16 @@ pub struct Model {
     pub model: String,
 }
 
+impl Model {
+    /// This model's release numbers when it is `gpt-<release>-<family>`, such as `[5, 5]` for
+    /// `gpt-5.5-terra`.
+    pub fn release(&self, family: crate::domain::client::Family) -> Option<Vec<u32>> {
+        let suffix = format!("-{}", family.to_string().to_lowercase());
+        let numbers = self.model.strip_prefix("gpt-")?.strip_suffix(&suffix)?;
+        numbers.split('.').map(|part| part.parse().ok()).collect()
+    }
+}
+
 impl Call for ModelList {
     const METHOD: &'static str = "model/list";
     type Answer = ModelPage;

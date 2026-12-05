@@ -9,18 +9,18 @@ use thiserror::Error;
 use crate::domain::{
     client::Client,
     lane::{Lane, Setting},
-    session::Handle,
+    session::{self, Handle},
 };
 
 /// An item as handoff sees it: its name in one worktree, and the session that owns its work.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Item {
     key: String,
     name: String,
     client: Client,
     owner: Option<Handle>,
     worktree: PathBuf,
-    title: Option<String>,
+    title: Option<TabTitle>,
     open: bool,
     /// A handoff created it for a new task, and no recipient has accepted it yet.
     unanswered_task: bool,
@@ -36,7 +36,7 @@ impl Item {
         client: Client,
         owner: Option<Handle>,
         worktree: PathBuf,
-        title: Option<String>,
+        title: Option<TabTitle>,
         open: bool,
         unanswered_task: bool,
     ) -> Self {
@@ -78,8 +78,8 @@ impl Item {
     }
 
     /// The tab title its first offer recorded.
-    pub fn title(&self) -> Option<&str> {
-        self.title.as_deref()
+    pub fn title(&self) -> Option<&TabTitle> {
+        self.title.as_ref()
     }
 
     /// Whether a session owns its work: an open item with an owner, unless it is a new task no
@@ -94,11 +94,8 @@ impl Item {
     }
 }
 
-/// A transfer's ID.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TransferKind {}
-
-impl TypedUuidKind for TransferKind {
+/// A transfer's ID is a `TypedUuid<Transfer>`.
+impl TypedUuidKind for Transfer {
     fn tag() -> TypedUuidTag {
         const TAG: TypedUuidTag = TypedUuidTag::new("transfer");
         TAG
@@ -119,13 +116,23 @@ pub enum State {
 
 impl State {
     /// The state its stored name names.
-    pub fn parse(name: &str) -> Option<Self> {
+    ///
+    /// # Errors
+    ///
+    /// [`StateError`] for a name no state has.
+    pub fn parse(name: &str) -> Result<Self, StateError> {
         <Self as strum::VariantArray>::VARIANTS
             .iter()
             .copied()
             .find(|state| state.to_string() == name)
+            .ok_or_else(|| StateError(name.to_owned()))
     }
 }
+
+/// A stored transfer state that names no [`State`].
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("{0:?} is not a transfer state")]
+pub struct StateError(String);
 
 /// The lane an offer was made on, and what it gives the recipient's client.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,9 +146,9 @@ pub struct Decision {
 }
 
 /// One offer of an item to a recipient.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Transfer {
-    id: TypedUuid<TransferKind>,
+    id: TypedUuid<Transfer>,
     item: String,
     sender: Option<Handle>,
     requested: Option<Handle>,
@@ -180,7 +187,7 @@ pub enum OfferError {
         /// The item.
         name: String,
         /// The waiting offer.
-        transfer: TypedUuid<TransferKind>,
+        transfer: TypedUuid<Transfer>,
     },
     /// The recipient named already owns the item.
     #[error("the recipient already owns {0}")]
@@ -195,10 +202,10 @@ pub enum OfferError {
 pub enum AnswerError {
     /// It was cancelled or accepted already.
     #[error("transfer {0} is {1}, not waiting for a recipient")]
-    NotOffered(TypedUuid<TransferKind>, State),
+    NotOffered(TypedUuid<Transfer>, State),
     /// It names another recipient.
     #[error("transfer {0} was offered to another session")]
-    OtherRecipient(TypedUuid<TransferKind>),
+    OtherRecipient(TypedUuid<Transfer>),
 }
 
 impl Transfer {
@@ -257,7 +264,7 @@ impl Transfer {
 
     /// A transfer as the store holds it.
     pub fn restore(
-        id: TypedUuid<TransferKind>,
+        id: TypedUuid<Transfer>,
         item: String,
         sender: Option<Handle>,
         requested: Option<Handle>,
@@ -322,7 +329,7 @@ impl Transfer {
     }
 
     /// Its ID.
-    pub fn id(&self) -> TypedUuid<TransferKind> {
+    pub fn id(&self) -> TypedUuid<Transfer> {
         self.id
     }
 
@@ -355,50 +362,68 @@ impl Transfer {
     pub fn state(&self) -> State {
         self.state
     }
-}
 
-/// The most words a tab title has.
-pub const TITLE_WORDS: usize = 6;
-/// The most characters a tab title has.
-pub const TITLE_CHARACTERS: usize = 32;
+    /// The first prompt a recipient's client submits: this transfer, its item `item`, the item's
+    /// worktree and the assignment.
+    pub fn assignment(&self, item: &Item) -> String {
+        format!(
+            "TJ handoff {}\nItem: {}\nWorktree: {}\n\nAssignment:\n{}",
+            self.id,
+            item.name(),
+            item.worktree().display(),
+            self.next_action
+        )
+    }
+}
 
 /// A tab title TJ refuses.
 #[derive(Debug, Error, PartialEq, Eq)]
 #[error(
-    "--title says what the work is in plain words: at most {TITLE_WORDS} words and {TITLE_CHARACTERS} characters, and not only a number"
+    "--title says what the work is in plain words: at most {} words and {} characters, and not only a number",
+    TabTitle::WORDS,
+    TabTitle::CHARACTERS
 )]
 pub struct TitleError;
 
 /// The title that names a recipient's tab and session: what the work is, in at most
-/// [`TITLE_WORDS`] words and [`TITLE_CHARACTERS`] characters, and not only a number.
-///
-/// # Errors
-///
-/// [`TitleError`] for any other text.
-pub fn tab_title(text: &str) -> Result<String, TitleError> {
-    let words: Vec<&str> = text.split_whitespace().collect();
-    let title = words.join(" ");
-    let numeric = title.chars().all(|c| c.is_ascii_digit() || c == '#');
-    if words.is_empty()
-        || words.len() > TITLE_WORDS
-        || title.chars().count() > TITLE_CHARACTERS
-        || numeric
-    {
-        return Err(TitleError);
-    }
-    Ok(title)
-}
+/// [`TabTitle::WORDS`] words and [`TabTitle::CHARACTERS`] characters, and not only a number.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TabTitle(String);
 
-/// The first prompt a recipient's client submits: the transfer, the item, its worktree and the
-/// assignment.
-pub fn assignment(transfer: &Transfer, item: &Item) -> String {
-    format!(
-        "TJ handoff {}\nItem: {}\nWorktree: {}\n\nAssignment:\n{}",
-        transfer.id(),
-        item.name(),
-        item.worktree().display(),
-        transfer.next_action()
-    )
+impl TabTitle {
+    /// The most words a title has.
+    pub const WORDS: usize = 6;
+    /// The most characters a title has.
+    pub const CHARACTERS: usize = 32;
+
+    /// `text` as a title, its words separated by single spaces.
+    ///
+    /// # Errors
+    ///
+    /// [`TitleError`] for text that breaks the title's rules.
+    pub fn new(text: &str) -> Result<Self, TitleError> {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let title = words.join(" ");
+        let numeric = title.chars().all(|c| c.is_ascii_digit() || c == '#');
+        if words.is_empty()
+            || words.len() > Self::WORDS
+            || title.chars().count() > Self::CHARACTERS
+            || numeric
+        {
+            return Err(TitleError);
+        }
+        Ok(Self(title))
+    }
+
+    /// The title's text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The session title this tab title gives the recipient's session.
+    pub fn to_session_title(&self) -> session::Title {
+        session::Title::parse(&self.0).expect("a tab title has at least one word")
+    }
 }
 
 #[cfg(test)]
@@ -427,15 +452,15 @@ mod tests {
     #[test]
     fn a_tab_title_is_a_few_plain_words() {
         assert_eq!(
-            tab_title("  Parser   review ").as_deref(),
-            Ok("Parser review")
+            TabTitle::new("  Parser   review ").map(|title| title.as_str().to_owned()),
+            Ok("Parser review".to_owned())
         );
-        assert_eq!(tab_title("#150"), Err(TitleError));
+        assert_eq!(TabTitle::new("#150"), Err(TitleError));
         assert_eq!(
-            tab_title("one two three four five six seven"),
+            TabTitle::new("one two three four five six seven"),
             Err(TitleError)
         );
-        assert_eq!(tab_title(&"x".repeat(33)), Err(TitleError));
+        assert_eq!(TabTitle::new(&"x".repeat(33)), Err(TitleError));
     }
 
     #[test]
@@ -444,7 +469,10 @@ mod tests {
 
         let refused = Transfer::offer(&item(Some(owner), false), Some(owner), "go", None, None);
 
-        assert_eq!(refused, Err(OfferError::OwnItem("Parser review".into())));
+        assert_eq!(
+            refused.unwrap_err(),
+            OfferError::OwnItem("Parser review".into())
+        );
     }
 
     #[test]
@@ -496,8 +524,8 @@ mod tests {
         );
 
         assert_eq!(
-            refused,
-            Err(OfferError::OtherClient("Parser review".into()))
+            refused.unwrap_err(),
+            OfferError::OtherClient("Parser review".into())
         );
     }
 

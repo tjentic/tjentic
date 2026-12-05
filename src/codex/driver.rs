@@ -19,7 +19,7 @@ use super::{
     server::{self, Server},
     settings::{self, Loading, NotTextError, Screen as Settings, Trust},
     trust::{self, ReadError},
-    wire::{ConfigRead, HooksList, ModelList, ThreadResume},
+    wire::{ConfigRead, HooksList, Model, ModelList, ThreadResume},
 };
 use crate::{
     domain::{
@@ -378,7 +378,7 @@ fn newest(server: &mut Server, family: Family) -> Result<String, Error> {
             include_hidden: false,
             cursor: cursor.take(),
         })?;
-        models.extend(page.data.into_iter().map(|model| model.model));
+        models.extend(page.data);
         match page.next_cursor {
             None => break,
             Some(next) if !seen.insert(next.clone()) => return Err(Error::RepeatedPage(next)),
@@ -388,29 +388,26 @@ fn newest(server: &mut Server, family: Family) -> Result<String, Error> {
     choose(&models, family).ok_or(Error::NoModel(family))
 }
 
-/// The model of `family` in `models` with the highest release.
-fn choose(models: &[String], family: Family) -> Option<String> {
+/// The name of the model of `family` in `models` with the highest release.
+fn choose(models: &[Model], family: Family) -> Option<String> {
     models
         .iter()
-        .filter_map(|model| release(model, family).map(|numbers| (numbers, model)))
+        .filter_map(|model| model.release(family).map(|numbers| (numbers, model)))
         .max_by(|(left, _), (right, _)| left.cmp(right))
-        .map(|(_, model)| model.clone())
-}
-
-/// The release numbers of `model` when it is `gpt-<release>-<family>`, such as `[5, 5]` for
-/// `gpt-5.5-terra`.
-fn release(model: &str, family: Family) -> Option<Vec<u32>> {
-    let suffix = format!("-{}", family.to_string().to_lowercase());
-    let numbers = model.strip_prefix("gpt-")?.strip_suffix(&suffix)?;
-    numbers.split('.').map(|part| part.parse().ok()).collect()
+        .map(|(_, model)| model.model.clone())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn models(names: &[&str]) -> Vec<String> {
-        names.iter().map(|name| (*name).to_owned()).collect()
+    fn models(names: &[&str]) -> Vec<Model> {
+        names
+            .iter()
+            .map(|name| Model {
+                model: (*name).to_owned(),
+            })
+            .collect()
     }
 
     #[test]

@@ -39,7 +39,11 @@ def _wait_for_prompt(child: subprocess.Popen[bytes], prompt: SubmittedPrompt) ->
 
 
 def run(
-    state: Path, identity: str, command: Sequence[str], environment: Mapping[str, str]
+    state: Path,
+    identity: str,
+    title: str,
+    command: Sequence[str],
+    environment: Mapping[str, str],
 ) -> int:
     with database(state) as db, claim(state, "recipient/" + identity):
         request = transfer(db, identity)
@@ -77,7 +81,7 @@ def run(
             )
             watch.ensure()
             dashboard.ensure(environment)
-            with lease(watch, receiver, env, directory=directory) as held:
+            with lease(watch, receiver, env, directory=directory, title=title) as held:
                 standards.verify(provider, held.directory, env)
                 submitted = prompt.visible()
                 # A previous launch can leave a valid receipt before TJ could record it.
@@ -111,9 +115,9 @@ def run(
 
 def main() -> int:
     forget_git_location(os.environ)
-    state, identity, *command = sys.argv[1:]
+    state, identity, title, *command = sys.argv[1:]
     try:
-        result = run(Path(state), identity, command, os.environ)
+        result = run(Path(state), identity, title, command, os.environ)
     except (OSError, TjenticError, sqlite3.Error) as error:
         print(f"tj: {error}", file=sys.stderr)
         return 1

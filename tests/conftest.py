@@ -16,7 +16,6 @@ from fake_install import Rig, build_rig, install_at
 
 from tjentic.errors import TjenticError
 from tjentic.hosts.host import Host
-from tjentic.references import is_reference
 from tjentic.sessions.codex import (
     Codex,
     ModelSettings,
@@ -247,7 +246,7 @@ def session_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SessionH
             to=None,
             lane=Lane.L1,
             reason="Consequential design.",
-            title=None if is_reference(name) else "Task tab",
+            title="Task tab",
         )
 
     return SessionHandoff(repo, state, SENDER, run, arguments)

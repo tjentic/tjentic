@@ -35,3 +35,6 @@ enabled = true
 
 [plugins."design@tjentic"]
 enabled = true
+
+[plugins."template@tjentic"]
+enabled = true

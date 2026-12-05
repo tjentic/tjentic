@@ -116,19 +116,23 @@ impl Child {
             .and_then(|session| u32::try_from(session.as_raw()).ok());
         #[cfg(windows)]
         let session = None;
-        let mut child = Self {
+        // TJ started in the background hands the terminal over once its shell gives it the
+        // foreground, as the child's first read stops it.
+        #[cfg(unix)]
+        let mut foreground = foreground;
+        #[cfg(unix)]
+        let handed = foreground
+            .as_mut()
+            .map_or(Ok(()), |terminal| terminal.hand(leader));
+        let child = Self {
             process,
             group: Group::new(leader, started_at, session),
             exited: None,
             #[cfg(unix)]
             foreground,
         };
-        // TJ started in the background hands the terminal over once its shell gives it the
-        // foreground, as the child's first read stops it.
         #[cfg(unix)]
-        if let Some(terminal) = &mut child.foreground
-            && let Err(source) = terminal.hand(leader)
-        {
+        if let Err(source) = handed {
             // Dropping it kills it and takes the terminal back.
             drop(child);
             return Err(StartError::Terminal { program, source });

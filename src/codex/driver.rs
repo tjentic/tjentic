@@ -142,12 +142,10 @@ impl Driver {
         let Ok(worktree) = Worktree::discover(folder) else {
             return Ok((folder.to_path_buf(), vec![folder.to_path_buf()]));
         };
-        let main = worktree
-            .main_root()
-            .map_err(|source| Error::Repository {
-                folder: folder.to_path_buf(),
-                source,
-            })?;
+        let main = worktree.main_root().map_err(|source| Error::Repository {
+            folder: folder.to_path_buf(),
+            source,
+        })?;
         let root = worktree.root().to_path_buf();
         let candidates = [Some(folder.to_path_buf()), Some(root.clone()), main]
             .into_iter()
@@ -241,7 +239,11 @@ impl Port for Driver {
         } else {
             false
         };
-        let trust = if trusted { Trust::Trusted } else { Trust::Untrusted };
+        let trust = if trusted {
+            Trust::Trusted
+        } else {
+            Trust::Untrusted
+        };
         self.trust = Some((folder.to_path_buf(), trust));
         Ok(trusted)
     }

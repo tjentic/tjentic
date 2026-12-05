@@ -94,7 +94,7 @@ pub(super) fn prepare(
         github: tj::github::Client,
     }
     .connector()?;
-    let copies = Copies::new(connector, upstream.archives());
+    let copies = Copies::new(connector, upstream.archives())?;
     let pins = Followed::new(upstream.remote(), &worker);
     let ports = Ports {
         pins: &pins,

@@ -63,7 +63,7 @@ fn session_process() {
         return;
     };
     let endings = Endings::take().unwrap();
-    let mut store = Store::open(&state(folder)).unwrap();
+    let mut store = Store::open(&state(&folder)).unwrap();
     let me = Wrapper::running(process::id(), &Table).unwrap().unwrap();
     #[cfg(unix)]
     let _link = folder

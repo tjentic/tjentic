@@ -101,10 +101,15 @@ mod tests {
         let text: String = levels
             .iter()
             .map(|(name, level)| {
-                format!(
-                    "[projects.{}]\ntrust_level = \"{level}\"\n",
-                    toml::Value::from(folder(name).to_str().unwrap())
-                )
+                let key = toml::Value::from(folder(name).to_str().unwrap());
+                [
+                    "[projects.",
+                    &key.to_string(),
+                    "]\ntrust_level = \"",
+                    level,
+                    "\"\n",
+                ]
+                .concat()
             })
             .collect();
         fs::write(root.path().join("config.toml"), text).unwrap();

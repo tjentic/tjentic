@@ -3,6 +3,8 @@
 
 /// Which thread a new launch started.
 pub mod binding;
+/// Codex, driven by TJ through the session port.
+pub mod driver;
 /// The developer instructions TJ gives a thread.
 pub mod instructions;
 /// A `codex app-server` TJ talks to.

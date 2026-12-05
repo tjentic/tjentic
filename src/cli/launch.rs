@@ -108,7 +108,7 @@ pub(super) fn open<D: Driver>(
     };
     selection::print_notes(&selection)?;
     let upstream = api.upstream(endings.flag())?;
-    let copies = Copies::new(service.connector()?, upstream.archives());
+    let copies = Copies::new(service.connector()?, upstream.archives())?;
     let pins = Followed::new(upstream.remote(), &worker);
     let prepared: Prepared = runtime.block_on(prepare(
         selection,
@@ -116,7 +116,7 @@ pub(super) fn open<D: Driver>(
         Ports {
             pins: &pins,
             revisions: &copies,
-            reports: &worker,
+            reports: &*worker,
         },
         Utc::now,
         env!("CARGO_PKG_VERSION"),
@@ -277,8 +277,10 @@ impl Opened {
         command.envs(screen.environment.iter().map(|(name, value)| (name, value)));
         let mut child = Child::start(command, Seat::Terminal)?;
         let group = child.group();
-        let recorded =
-            runtime.block_on(self.worker.run(move |store| store.record_group(wrapper, group)));
+        let recorded = runtime.block_on(
+            self.worker
+                .run(move |store| store.record_group(wrapper, group)),
+        );
         if let Err(error) = recorded.settled() {
             report(&error.context("recording the client's process group"));
         }

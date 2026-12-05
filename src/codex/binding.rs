@@ -187,7 +187,10 @@ mod tests {
     /// A rollout file of `lines` in `folder`.
     fn rollout(folder: &Path, name: &str, lines: &[serde_json::Value]) -> PathBuf {
         let path = folder.join(name);
-        let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        let text = lines
+            .iter()
+            .map(|line| line.to_string() + "\n")
+            .collect::<String>();
         std::fs::write(&path, text).unwrap();
         path
     }

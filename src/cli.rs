@@ -541,7 +541,7 @@ impl Service {
     ) -> Result<String> {
         let issue = IssueRef::parse(issue)?;
         let name = ItemName::parse(item)?;
-        let tree = Worktree::discover(invocation.directory()?)?;
+        let tree = Worktree::discover(directory)?;
         let links = self.github.read(&issue)?;
         let candidate = Candidate::accept(&links, &tree.head()?)?;
         let mut wait = db.bind(&Binding {

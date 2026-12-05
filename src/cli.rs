@@ -546,8 +546,6 @@ impl Service {
                         |_| "tj".to_owned(),
                         |path| path.to_string_lossy().shell_word(),
                     );
-                    // It names no folder or profile: the session runs it in the environment
-                    // that names them, as every command finds its folders (design §2.1, §2.10).
                     let watch = [
                         program.as_str(),
                         "watch",
@@ -561,6 +559,15 @@ impl Service {
                     println!(
                         "For this session, start native Bash with run_in_background=true and command `{watch}` to receive an event if the PR needs attention."
                     );
+                    // The watch finds its profile and store from the session's environment, which
+                    // a shell can't see, so a shell says which ones the wait is in.
+                    if invocation.caller.client().is_none() {
+                        println!(
+                            "The wait is in TJ's state folder {} for Claude's profile {}: the session's watch finds it only where it finds those too.",
+                            self.state.display(),
+                            owner.profile().display()
+                        );
+                    }
                 }
                 println!(
                     "Registered {item} at {} for {}.",

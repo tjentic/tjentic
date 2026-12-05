@@ -145,7 +145,7 @@ pub(crate) fn run(args: &Recover, invocation: &Invocation) -> Result<()> {
         .filter(|c| within(c))
         .collect();
     // Claude's results still help when Codex cannot answer.
-    let codex = Profiles::codex().and_then(|server| match server {
+    let codex = profiles.codex().and_then(|server| match server {
         Some(mut server) => Ok(Some(server.conversations(
             query.as_ref(),
             args.limit,

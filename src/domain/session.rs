@@ -1016,9 +1016,9 @@ mod tests {
         assert_eq!(group.standing(Some(at(40)), booted), Standing::Reused);
         assert_eq!(group.standing(Some(at(1)), booted), Standing::Reused);
         // A group recorded before the machine last booted is gone, whoever has its ID now.
-        assert_eq!(group.standing(None, Some(at(100))), Standing::Reused);
+        assert_eq!(group.standing(None, Some(at(50))), Standing::Reused);
         assert_eq!(
-            group.standing(Some(at(10)), Some(at(100))),
+            group.standing(Some(at(10)), Some(at(50))),
             Standing::Reused
         );
     }

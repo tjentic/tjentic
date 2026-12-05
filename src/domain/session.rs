@@ -208,22 +208,25 @@ impl Wrapper {
     }
 }
 
-/// A process group a session started: its leader's process ID, which is the group's, and when
-/// the leader started. On Windows, where the group is a job, the leader is the job's first
-/// process.
+/// A process group a session started: its leader's process ID, which is the group's, when the
+/// leader started, and on Unix the session the group is in. On Windows, where the group is a
+/// job, the leader is the job's first process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Group {
     leader: u32,
     started_at: DateTime<Utc>,
+    session: Option<u32>,
 }
 
 /// What the process table says of a recorded group, by its leader.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Standing {
     /// The leader that started it still runs, so the group is this one.
     Led,
     /// The leader has gone since the machine last booted. Members may remain, and the ID still
-    /// names their group, since POSIX never reuses an ID that names a process group.
+    /// names their group, since POSIX never reuses an ID that names a process group, while a
+    /// member is in the group's session; if none is, the group has emptied and the ID may name
+    /// another's.
     Leaderless,
     /// The group is gone and its ID may be someone else's: a process that started at another
     /// time has the leader's ID, or the machine has booted since the leader started.
@@ -231,9 +234,14 @@ pub enum Standing {
 }
 
 impl Group {
-    /// The group led by the process `leader`, which started at `started_at`.
-    pub fn new(leader: u32, started_at: DateTime<Utc>) -> Self {
-        Self { leader, started_at }
+    /// The group led by the process `leader`, which started at `started_at`, in the Unix
+    /// session `session`.
+    pub fn new(leader: u32, started_at: DateTime<Utc>, session: Option<u32>) -> Self {
+        Self {
+            leader,
+            started_at,
+            session,
+        }
     }
 
     /// The leader's process ID, which is the group's.
@@ -244,6 +252,11 @@ impl Group {
     /// When the leader started.
     pub fn started_at(self) -> DateTime<Utc> {
         self.started_at
+    }
+
+    /// The Unix session the group is in, which each of its members shares; `None` on Windows.
+    pub fn session(self) -> Option<u32> {
+        self.session
     }
 
     /// Whether this group is still there to signal, given when the process now holding the
@@ -1112,7 +1125,7 @@ mod tests {
 
     #[test]
     fn a_recorded_group_is_signalled_only_while_its_leader_s_id_is_not_another_process_s() {
-        let group = Group::new(4242, at(10));
+        let group = Group::new(4242, at(10), Some(4000));
         let booted = Some(at(5));
         assert_eq!(group.standing(Some(at(10)), booted), Standing::Led);
         // The process table's start times are whole seconds.

@@ -292,8 +292,8 @@ fn an_ambiguous_exit_or_crash_after_queue_submission_never_replays_the_message()
 /// with `arguments` and `markers`.
 fn claude_watch(trial: &mut Trial, arguments: &[&str], markers: &[(&str, &str)]) {
     let root = trial.root.path();
-    // Pipes, read to their end while the runtime this starts lives on, which on Windows once
-    // inherited them (#391).
+    // Pipes, read to their end while the runtime this starts lives on, which mustn't hold them
+    // (#391).
     let output = super::tj(root)
         .env("CLAUDE_CONFIG_DIR", root)
         .envs(markers.iter().copied())

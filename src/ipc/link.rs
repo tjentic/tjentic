@@ -280,7 +280,7 @@ impl Connector {
 }
 
 /// An environment variable's name.
-#[ext(VariableNameExt)]
+#[ext(OsStrExt)]
 pub(crate) impl OsStr {
     /// Whether the variable belongs to one client session, so the runtime, which every session
     /// of a state folder shares, doesn't take it: a client's markers, such as `CLAUDECODE`,

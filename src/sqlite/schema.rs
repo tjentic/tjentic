@@ -165,6 +165,7 @@ diesel::table! {
         leader_started_at -> Text,
         owner -> BigInt,
         owner_started_at -> Text,
+        session -> Nullable<BigInt>,
     }
 }
 

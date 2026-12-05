@@ -15,7 +15,7 @@
 - `tj review` first checks, by code, whether a pull request only moves pins forward. If it does, TJ posts the verdict with no model. Otherwise the normal review runs.
 - TJ's runtime checks each new head of the open pull requests in each repository TJ has worked in. A pin pull request gets `review` about a minute after each push, with no session open.
 - Renovate's pin group turns on GitHub's auto-merge, which merges as soon as CI and `review` pass. The Renovate bypass leaves every ruleset.
-- TJ's code and the base branch's `[review]` table decide what counts as a pin. The pull request can change neither.
+- What counts as a pin comes from TJ's code and the base branch, never the pull request.
 
 ---
 
@@ -103,23 +103,23 @@ TJ checks every move in every commit, and the comment lists each pin's move from
 
 ### 2.4 The verdict on GitHub
 
-- **Pass or fail:** one comment, then the `review` status on the head, as the review gate's [§2.5](../review-gate/design.md#25-the-comment-and-the-status) posts them. There is no `pending`. The comment lists the pins, says that code checked them with no model, and shows the pull request's text as code.
+- **Pass or fail:** one comment, then the `review` status on the head, as the review gate's [§2.5](../review-gate/design.md#25-the-comment-and-the-status) posts them. There is no `pending`. The comment lists the pins, says no model checked them, and shows the pull request's text as code.
 - **Normal review:** the watcher posts nothing, and `tj review` runs its passes.
-- **A check that can't run**, because GitHub or `git` fails, posts nothing. `tj review` exits 2. The watcher reports it once and keeps the head on a list it retries each round, whatever the listing returns.
+- **A check that can't run**, because GitHub or `git` fails, posts nothing, and `tj review` exits 2.
 
 `tj review` runs the check before choosing a lane, so a model never overturns a pin verdict.
 
 ### 2.5 The watcher
 
-- **Which repositories:** each GitHub repository where a TJ session started or `tj review` ran, and your login can push. TJ keeps them in a file outside the store, which a schema reset replaces. A repository GitHub no longer serves you leaves the list.
-- **Each round, every 60 seconds:** TJ lists each repository's open pull requests into its default branch, with the last `ETag`. A 304 is free, and `gh api` passes one through (5 Dec 2026).
-- **Each new head:** TJ skips a fork's, and one that already has a final `review` status. It reads the head's changed files and checks it only when every path matches a form. It judges each head once, and a failed post is reported, never repeated.
-- **Lifetime:** the runtime stays up while the list names a repository. The installers start `tj runtime` at login, with a systemd user unit on Linux and a `Run` entry on Windows.
-- **Updates:** each round, the runtime checks whether its executable was replaced. If so, it exits and systemd's `Restart=always` starts the new one; on Windows it releases its lock, then starts its successor.
+- **Which repositories:** each GitHub repository where a TJ session started or `tj review` ran. Each is an empty file named for it in a folder outside the store, so adding one loses no other and a schema reset keeps them. TJ skips one where your login can't push, and drops one only when GitHub answers 404.
+- **Each round, every 60 seconds:** TJ lists each repository's open pull requests, most recently updated first, 100 a page, with the last `ETag`. A new head moves its pull request to the first page. A 304 is free.
+- **Each head:** TJ skips a fork's, and one with `success` or `failure` for `review`. It checks a head only when every changed path matches a form, and judges each head once per base head. A failed check or post is tried again, waiting twice as long each time, up to an hour.
+- **Lifetime:** the runtime stays up while it watches a repository. At login, an XDG autostart entry on Linux and a `Run` entry on Windows run the installed `tj runtime ensure`, which starts it with your session's environment and default folders.
+- **Updates:** when its executable is replaced, the runtime releases its lock, then starts the new one. `install.ps1` asks it to retire first, since Windows can't replace a running program.
 
 ### 2.6 Renovate and the rulesets
 
-- **Merging at once:** the preset's pin group sets `platformAutomerge`, so GitHub's auto-merge merges once every required check passes. Each repository allows auto-merge, as `marketplace` already does.
+- **Merging at once:** the preset's pin group sets `platformAutomerge`, so GitHub's auto-merge merges once every required check passes. Each repository allows auto-merge.
 - **No exemption:** each ruleset loses its Renovate bypass. The "Rulesets hold" check fails on any bypass actor, and stops excusing a merge with no `review`.
 
 ---
@@ -138,10 +138,10 @@ Each is undecided until Tommy accepts this page.
 | P6 | Publisher history | A clone with no file contents, in TJ's cache | GitHub's compare API: blind to the first-parent line |
 | P7 | What "on main" means | The default branch's first-parent line | Any commit the branch reaches: a merged feature branch's commit was never its tip |
 | P8 | The author (open question 2) | Only a head in the repository itself, which needs write access | GitHub's permission API per author: unverified for an app's account |
-| P9 | The runtime's life (open question 1) | It stays up while it watches, and starts at login | Only while a session is open: a pin waits for someone to start one |
+| P9 | The runtime's life (open question 1) | It stays up while it watches, and an autostart entry starts it at login | Only while a session is open: a pin waits for one. A systemd unit: it would fight sessions for the runtime's lock. |
 | P10 | When it ships (open question 3) | After the Rust-only switch | Now: built twice, and `main` is frozen |
 | P11 | A merge from the base | `merge-tree`'s tree equals the merge's | Any merge with a base parent: a merge can carry its own change |
-| P12 | A head already judged | Skip it, and one with a final `review` status, even when posting failed | Judge again: every round would post |
+| P12 | A head already judged | Judge each head once per base head, retrying failures with back-off | Judge again: every round would post |
 | P13 | A pull request that moves nothing | The normal review | Passing it: an empty commit would pass unreviewed |
 
 ---
@@ -152,7 +152,7 @@ Each is undecided until Tommy accepts this page.
 | --- | --- |
 | No machine runs TJ | The pull request waits. The next runtime judges every open head when it starts (P9). |
 | Two machines post on one head | Each skips a head with a final status; a duplicate comment is accepted |
-| GitHub or `git` fails | No status, one report, a retry each round |
+| GitHub or `git` fails | No status, one report, and a retry with back-off |
 | Load on GitHub | A free 304 per repository a minute, and a fetch only for a likely pin pull request |
 | A publisher's main holds a bad commit | Pinned unreviewed, a non-goal; the publisher's own gate reviewed it |
 | The bypass goes before the watcher works | [Running it](#6-running-it) removes it last |
@@ -164,38 +164,36 @@ Each is undecided until Tommy accepts this page.
 
 | Done when | Case | Tier |
 | --- | --- | --- |
-| 1 | One case per row of [2.1](#21-which-pull-requests-pass). [marketplace#25](https://github.com/tjentic/marketplace/pull/25)'s diff passes, with both manifests and two workflow forms. | Unit, and integration with local bare repositories for GitHub and publishers |
+| 1 | One case per row of [2.1](#21-which-pull-requests-pass). [marketplace#25](https://github.com/tjentic/marketplace/pull/25)'s diff passes. | Unit, and integration with local bare repositories for GitHub and publishers |
 | 1 | A publisher not listed, a changed `.tjentic/config.toml`, a changed mode, an empty commit and a merge with its own change each get the normal review. A merge from the base passes. | Integration |
 | 1 | `tj review` on a pin-only pull request starts no client | Integration, fake `claude` |
 | 2 | A branch that adds a file, removes it and moves a pin gets the normal review | Integration |
 | 3 | Two heads pushed in turn each get their own status, with no session | Integration, fake `gh`, real runtime |
-| 4 | On a disposable repository with the ruleset and auto-merge, a pin pull request merges within 10 minutes of CI passing, with the runtime started at login and no session | Native |
+| 4 | On a disposable repository with the ruleset and auto-merge, a pin pull request merges within 10 minutes of CI passing, after a login with no session | Native |
 | 5 | The rulesets check fails on any bypass actor; an administrator's run passes on every public tjentic repository | Unit, then the rollout |
 
 ---
 
 ## 6. Running it
 
-1. Release the check and the watcher. Run `tj review` on a pin pull request: it passes with no model.
+1. Release the check and the watcher.
 2. Each repository using the gate adds `pin-publishers` in an ordinary pull request, whose `tj review` records it for the watcher.
-3. Watch the watcher pass the next pin pull request while the bypass still stands.
-4. Turn on each repository's auto-merge, remove any repository's own `platformAutomerge`, and set it in the preset's pin group.
-5. Remove each bypass with a script replacing `require_review.py`, after saving each ruleset under a dated name.
-6. Merge the rulesets check's change once each repository has merged a pull request with `review`.
-7. Watch the next pin pull request merge with no session open.
+3. Turn on each repository's auto-merge, remove any repository's own `platformAutomerge`, and set it in the preset's pin group.
+4. Once a repository's own pin pull request has passed by code, remove its bypass with the script that replaces `require_review.py`, which saves its ruleset under a dated name first.
+5. Merge the rulesets check's change once each repository has merged a pull request with `review`.
 
-Rollback: that script restores step 5's save, and the preset is reverted.
+Rollback: that script restores step 4's save, and the preset, the rulesets check and each `pin-publishers` line are reverted, which stops every pass by code.
 
 ---
 
 ## 7. Delivery
 
-| Step | Builds, with the cases of [tests](#5-tests) | State |
+| Step | Builds, with its [tests](#5-tests) | State |
 | --- | --- | --- |
 | 1 | These requirements and this design, [#377](https://github.com/tjentic/tjentic/pull/377) | Proposed |
-| 2 | The check in `tj review`, with its tests and docs | After the Rust-only switch |
-| 3 | The watcher, its list, the runtime's lifetime and the login start | After step 2 |
-| 4 | [Running it](#6-running-it), and notes in each page this departs from | After step 3 |
+| 2 | The check in `tj review` and its docs; done when 1 and 2 | After the Rust-only switch |
+| 3 | The watcher, its list, the runtime's lifetime and the login start; done when 3 and 4 | After step 2 |
+| 4 | The rulesets script and check, [running it](#6-running-it), and notes in each page this departs from; done when 5 | After step 3 |
 
 ---
 
@@ -214,7 +212,7 @@ Rollback: that script restores step 5's save, and the preset is reverted.
 - **Events:** none.
 - **Ports:** `Range`, the pull request's commits and files, and `Lineage`, a publisher's history, both `git` at a real boundary. `Forge` is reused. `Pulls` stands for GitHub. None exists only for mocking.
 - **Wire and row types:** `github::pulls` owns GitHub's JSON, and `marketplace` the manifest's. No domain type derives serde.
-- **Storage:** no store change. The list is a text file, `watched`, written whole with `atomic-write-file`. If it can't be written, the launch warns and goes on.
+- **Storage:** no store change. The list is a folder of empty files. If one can't be made, the launch warns and goes on.
 - **Errors:** `JudgeError` (fetch, `git` or an unreadable object, each with its source), `PublisherError`, and `WatchError` (listing or posting), which becomes a report. `ProceduresError` gains `Publisher`.
 - **Panics:** none.
 - **Crates:** `regex` 1.13.2 (19 Nov 2026, 26,225 dependents) finds the workflow forms, chosen over hand-written matching; `serde_json` reads manifests.
@@ -227,7 +225,7 @@ Rollback: that script restores step 5's save, and the preset is reverted.
 
 ## 9. Open questions
 
-- [ ] Does GitHub keep auto-merge on when Renovate pushes a rebuilt head? (owner: step 4's rollout)
+- [ ] Does GitHub keep auto-merge on when Renovate pushes a rebuilt head? (owner: Tommy, at the rollout)
 
 ---
 

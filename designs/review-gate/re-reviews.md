@@ -202,7 +202,7 @@ What each state looks like, and what you do:
 | A blocker anywhere in the pull request | Yes | Yes |
 | A small finding on lines this round read | Yes | No |
 | A small finding elsewhere in the pull request | No: shown, folded away | No |
-| A small finding about code the pull request didn't change | No: filed as today, one item for each file and rule | No |
+| A small finding about code the pull request didn't change | No: filed as today, one item for each file and rule. If filing fails, it's tracked with a File box, so it can't be lost | No |
 
 - **Lines this round read** means the changed lines and three either side. A finding with no line counts if its file changed.
 - **An earlier finding that comes back,** after being fixed, reopens under its old ID, with new evidence. A waived one stays waived: that was the maintainer's call.
@@ -465,7 +465,7 @@ Proposed, 4 Dec 2026; revised 5 Dec 2026.
 | --- | --- |
 | 4 Dec 2026 | Proposed. Errored runs post no record, ticks can't be forged, an empty round carries, the range avoids `commit-tree`, follow-ups file their own item, a lock and a newer-record check, writers only, no publisher's words in the record. Rewritten for readability, and renamed from `rounds.md` |
 | 5 Dec 2026 | Easier to read: words defined first, a worked example, what you see on GitHub rendered, the rules in plain tables, and the Git and Rust detail last |
-| 5 Dec 2026 | From the build and its review: the record keeps the base branch's name, to catch a retarget with nothing pushed, and `limit` in place of `extra`; a new finding at an open one's file and line is that finding; a reopened finding takes the new one's effect and wording; `Hunks` lives in the domain; a "file" recommendation on an exposing finding becomes "fix"; any tick fetches the base; the comment's heading kept as today |
+| 5 Dec 2026 | From the build and its review: the record keeps the base branch's name, to catch a retarget with nothing pushed, and `limit` in place of `extra`; a repeated finding is tracked again rather than merged, so it can only block more; a second reopening of one ID is tracked as new; a finding outside the change that TJ couldn't file is tracked with a File box; a ticked filing is marked by the pull request and finding ID, so a retry finds the item; a reopened finding takes the new one's effect and wording; `Hunks` lives in the domain; a "file" recommendation on an exposing finding becomes "fix"; any tick fetches the base; the comment's heading kept as today |
 | 5 Dec 2026 | Boxes on every failing comment; small findings in the change tracked with verdicts; retargets and conflicted merges read the whole pull request; no "File" for an exposing finding; ticks applied first; a recommendation on every not-fixed verdict; both passes read the same range; filing on a recount; level, departures, running it, delivery and open questions added |
 
 - **Verified,** Git 2.56.1, 4 Dec 2026: after a pull request merged `main` and changed one line, the diff from `git merge-tree` held only that line. Retarget and conflicted-merge cases reproduced 5 Dec 2026.

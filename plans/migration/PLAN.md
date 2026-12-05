@@ -439,6 +439,13 @@ TJ Agents had an operation for stacking a dependent PR against its parent and a 
 
 Use two disposable repositories and the same developer profile. Give the team project a required review and sequential delivery, and let the personal project select dependent PRs. On each host, open the two repositories in turn and inspect the proposed PR base, reviewer and merge authority. A return to the first repository must restore its choices. These are example policies for the comparison. The design and defaults remain open.
 
+### Conventions at session start
+
+A handoff on 5 December 2026 got no selected conventions and started outside the repository it was changing ([#435](https://github.com/tjentic/tjentic/issues/435)). The [stopgap](../../designs/convention-prompt.md) covers the first case for Claude in the Python `tj`. The Rust-only switch's [stage 5a](../../designs/rust-only/design.md#6-delivery) carries both as acceptance cases:
+
+1. A `tj handoff` or `tj claude` session in a repository that selects `python` has every `python` convention, `domain-design` included, in its first request's system prompt, with no skill invocation.
+2. A handoff whose work is in another repository starts in that repository's worktree and loads that repository's selection. A control run in an unrelated repository loads none of it.
+
 ### Requirements and design before code
 
 **TJ guarantees it** (Tommy, 2 December 2026, [#164](https://github.com/tjentic/tjentic/issues/164)). The rules are the `design` plugin's, published from [design-standards](https://github.com/tjentic/design-standards): [`design:levels`](https://github.com/tjentic/design-standards/blob/main/plugins/design/skills/conventions/levels/SKILL.md), [`design:requirements`](https://github.com/tjentic/design-standards/blob/main/plugins/design/skills/conventions/requirements/SKILL.md), [`design:approach`](https://github.com/tjentic/design-standards/blob/main/plugins/design/skills/conventions/approach/SKILL.md) and [`design:write`](https://github.com/tjentic/design-standards/blob/main/plugins/design/skills/tasks/write/SKILL.md). TJ requires the plugin in every session, records each item's level and stage, and refuses code, build delegations and merges until Tommy accepts the stage through TJ's own prompt. [#164](https://github.com/tjentic/tjentic/issues/164) designs how, and that design gates [core step 3](../../designs/core.md#63-step-3-codex-driver-and-relay). The [vision](../../VISION.md#5-how-work-happens) says how work happens and this repository's floors.

@@ -103,6 +103,14 @@ def verified(
     return {}
 
 
+def selects_plugins(
+    host: Host, directory: Path, environment: Mapping[str, str]
+) -> bool:
+    """Whether a session in `directory` is meant to load any plugin."""
+    adapter = _ADAPTERS[host]
+    return bool(session_selection(directory, adapter.settings, environment).plugins)
+
+
 def conventions(
     host: Host, directory: Path, environment: Mapping[str, str]
 ) -> Conventions:

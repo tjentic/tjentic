@@ -2,43 +2,72 @@
 
 | Fact | Value |
 | --- | --- |
-| Status | Proposed. Tommy chose this stopgap on 5 Dec 2026 and approved it as a change to frozen `main`; he accepts this page with its pull request. |
-| Level | Brief: it reverts cleanly and writes no shared data (B1, B3), but it reaches every managed Claude session (B4), and the text format is the one stage 5a of the [Rust-only switch](rust-only/design.md#23-starting-a-session) delivers (B2). |
+| Status | Proposed 5 Dec 2026: Tommy chose this stopgap and approved it as a change to frozen `main`; accepted with its pull request |
+| Level | Brief: reverts cleanly and writes no shared data (B1, B3), reaches every managed Claude session (B4), and stage 5a delivers the same format (B2) |
 | Item | [#435](https://github.com/tjentic/tjentic/issues/435) |
-| Scope | The Python launcher in `src/tjentic`, which starts every session until the switch's stage 5a ships |
+| Scope | The Python launcher in `src/tjentic`, until the [Rust-only switch](rust-only/design.md#23-starting-a-session)'s stage 5a |
 | Code read | `main` at `7407bc5`, 5 Dec 2026 |
+
+### In 30 seconds
+
+- A Claude session `tj` starts or resumes gets every selected convention in its system prompt from the first request.
+- The text matches the Rust `Conventions`, so stage 5a sends the same thing.
+- It goes through a file, because tjentic's selection is over Linux's limit for one argument.
+- Codex gets none until stage 5b, and `tj codex` says so.
 
 ## 1. Requirements
 
-Since 30 Nov 2026, when the publishers removed their SessionStart hooks, no session gets a selected convention unless the agent opens its skill. On 5 Dec 2026 a handoff session skipped `python:domain-design` and modelled records the convention rules out ([#435](https://github.com/tjentic/tjentic/issues/435)).
-
-1. A Claude session that `tj` starts or resumes, from `tj claude` or `tj handoff`, in a repository that selects plugins has the text of every selected plugin's conventions in its system prompt from its first request, with no skill invocation.
-2. The text is composed as step 2c's `Conventions` composes it, so stage 5a's Rust launcher sends the same text: each convention's `SKILL.md` after its frontmatter, trimmed, inside `<convention name="plugin:name">` tags, ordered by plugin and then name, with a blank line between. Tasks are never included.
-3. The conventions come from the plugin installs the launch already verified against their pins, so a session never sees a convention its skills don't match.
-4. A repository that selects no plugins launches exactly as before.
-5. A selection of any size starts: Linux refuses a single argument over 128 KiB, and this repository's selection is about 150 KB.
-
-Out of scope: starting a handoff in the target repository's worktree ([#435](https://github.com/tjentic/tjentic/issues/435) case 2, stage 5a), and Codex (D3).
+- **Problem.** Since the publishers removed their SessionStart hooks on 30 Nov 2026, a convention reaches a session only if the agent opens its skill. On 5 Dec a handoff session skipped `python:domain-design` and broke its rules ([#435](https://github.com/tjentic/tjentic/issues/435)).
+- **For.** Anyone who starts Claude with `tj claude` or `tj handoff` in a project that selects plugins.
+- **Goals.** Those sessions follow the selected conventions without being asked to load them.
+- **Non-goals.** Codex (D3), and starting a handoff in the target repository's worktree (#435's second case, stage 5a).
+- **Constraints.** A selection of any size starts: Linux refuses one argument over 128 KiB, and this repository's selection is about 143 KB.
+- **Done when:**
+  1. A new, resumed or handed-off session's first request holds each selected convention whole, and no task.
+  2. The text is composed as step 2c's `Conventions` composes it.
+  3. It comes from the installs the launch verified against their pins.
+  4. A project that selects nothing launches as before.
+  5. `tj codex` in a project that selects plugins prints one line saying it gets none.
+- **Open questions.** None.
 
 ## 2. Design
 
-- **Types.** A new module `tjentic.plugins.conventions` owns the format, as two frozen values. `Convention` holds a plugin, a name and a text; its invariant, checked in `__post_init__`, is that plugin and name can sit in the tag (non-empty, no whitespace, `"`, `<`, `>` or `:`). Its named constructor `from_skill` drops the frontmatter by the same rule as `tj/src/revisions.rs`'s `Skill::text`, and its `__str__` is its tag block. `Conventions` holds them ordered by plugin and then name, each named once, checked in `__post_init__`; `Conventions.collect` sorts any number and raises `ConventionsError`, a `TjenticError`, when two selected plugins share a name and a convention. Its `__str__` is the text, a blank line between blocks, and `file(folder)` writes it (below).
-- **Reading.** `Installation.conventions(plugin)`, beside `hook_handlers`, reads each `skills/conventions/<name>/SKILL.md` under the verified install's root, as `Tree::conventions` does: an entry without a `SKILL.md` is skipped, and a file that can't be read or decoded, or a folder name that can't name a convention, raises `StartupError` from the cause.
-- **The selection.** `standards.conventions(host, directory, environment)` collects the conventions of `standards.verified`'s installs, replacing the launch's `standards.verify` call, so the check runs once.
-- **Passing it to Claude.** `Conventions.file` puts the text in a file named by its SHA-256 under TJ's state folder, `~/.local/state/tjentic/conventions/`, written once through a temporary file and a rename, and never deleted (D2). `sessions.claude.arguments` adds `--append-system-prompt-file=<path>` after the existing `--append-system-prompt` hint when there is text, and nothing when there is none. `--system-prompt-snapshot off`, already passed, makes a resumed session render the current selection's text rather than its first launch's.
-- **Both launch paths.** `tj claude` (`sessions.claude.launch`) and the handoff recipient (`hosts.claude.terminal.recipient`) build the file from the launch directory. The recipient now verifies the selection in the sending `tj handoff`, so a stale plugin fails the handoff before a tab opens; the recipient tab still verifies again.
-- **Tests.** `tests/test_conventions.py`: the frontmatter cases of the Rust tests, ordering and tags, both invariants, and the file written once and reused. `tests/test_startup.py`: tasks and stray files ignored, and unreadable skills refused. `tests/test_claude.py`: `tj claude` and the handoff recipient pass the file and its text, and a project without a selection passes no flag.
-- **CI.** The native-standards job already starts the installed wheel's `tj claude` against the pinned Claude, captures the first request, and requires each publisher rule once in the project and never in the control or the unrelated fixture projects. Each host's `scripts/native_hosts/<host>/publisher.py`, which the script already selects by host, gains `prompt_rules`, the texts `tj` puts in that client's prompt itself: each convention's block for Claude, none yet for Codex. The script adds them to the rules without comparing the host.
+- **Format.** `tjentic.plugins.conventions`: each `skills/conventions/<name>/SKILL.md` without frontmatter, trimmed, in `<convention name="plugin:name">` tags, ordered by plugin then name.
+- **Reading.** `Installation.conventions` reads the verified install's bytes, so line endings match the Rust reader's. `standards.conventions` replaces the launch's `standards.verify`.
+- **Passing.** The text is written to `<state>/tjentic/conventions/<sha256>.md` and passed as `--append-system-prompt-file`. A file is reused only when its bytes match. `--system-prompt-snapshot off` makes a resume take the current selection.
+- **Handoff.** The sending `tj handoff` verifies and builds the file; the recipient tab verifies again.
+- **Codex.** `tj codex` prints the notice before it opens the terminal.
+
+| Python checklist | Answer |
+| --- | --- |
+| Distribution, modules, API | Existing `tjentic`; new `plugins.conventions` exporting `Convention`, `Conventions`, `ConventionsError` |
+| I/O and direction | No I/O on import; the environment is passed in; `startup` and `standards` depend on `conventions`, which depends only on `errors` |
+| Values and behaviour | Frozen `Convention` and `Conventions`, invariants in `__post_init__`; they own composing and writing |
+| Adapters | `Installation.conventions` reads plugin files; `Conventions.file` writes TJ's state folder |
+| Protocols and dispatch | CI's `Publisher` protocol gains `prompt_rules`, so the native script never checks the host |
+| Errors | `ConventionsError` for a name clash or file failure, `StartupError` for an unreadable skill, both from the cause; `None` when nothing is selected |
+| Packages | None: the standard library covers hashing and temporary files |
+| Everything else | Unchanged; the Rust checklist is unchanged, as no Rust changes, and no other selected plugin has one |
 
 ## 3. Decisions
 
 | # | Decision | Why |
 | --- | --- | --- |
-| D1 | Every selected convention goes in, whole, at every launch and resume: about 150 KB, some 37k tokens, for this repository | Tommy's choice. Smaller selections cost proportionally less. |
-| D2 | A content-addressed file in TJ's state folder that is never cleaned up, rather than a temporary file | The handoff builds the arguments in one process and Claude starts in another tab, so the file must outlive the sender. Each distinct selection revision adds one file of about the selection's size; stage 5a replaces this. |
-| D3 | No Codex change | Not cheap: Codex takes developer instructions only as one `-c` argument, which hits the same 128 KiB cap, and a resumed Codex thread applies new developer text only at compaction (plan, current checkpoint). Stage 5a's Codex launch owns it. |
-| D4 | The handoff verifies plugins in the sender | The conventions must come from verified installs, and the sender builds the arguments. |
+| D1 | Every selected convention goes in whole, at every launch and resume (about 36k tokens here) | Tommy's choice; smaller selections cost less |
+| D2 | A content-addressed file in TJ's state folder, never cleaned up | The handoff builds the arguments in one process and Claude starts in another, so it must outlive the sender; stage 5a replaces this |
+| D3 | No Codex text; stage 5b owns it | Codex takes developer instructions only as one `-c` argument, which hits the same limit, and a resumed thread applies new text only at compaction |
+| D4 | The handoff verifies plugins in the sender | The conventions must come from verified installs, and the sender builds the arguments |
 
-## 4. Verification
+## 4. Tests
 
-With the installed `tj`, start a session in tjentic (selects `python`, `rust` and others), in a second repository with a different selection, and in a repository that selects nothing. Each of the first two shows its own selection's conventions in the first request's system prompt, `python:domain-design` among tjentic's; the control shows none.
+| Done when | Proved by |
+| --- | --- |
+| 1 | `test_claude.py`: `tj claude` and the handoff recipient pass the file and its text; `test_startup.py`: tasks and stray files left out; CI's native standards job on the installed wheel |
+| 2 | `test_conventions.py`: tags, order, trimming, frontmatter and invariants; `test_startup.py`: CRLF kept |
+| 3 | `test_claude.py`'s launch cases, which read from the verified installs |
+| 4 | `test_claude.py`: no selection, no flag |
+| 5 | `test_codex.py`: the notice with a selection, none without |
+
+**By hand.** With the installed `tj`, tjentic and a repository with another selection each show their own conventions in the first request; one that selects nothing shows none.
+
+**Risk.** Each session spends the tokens of D1 before its first turn.

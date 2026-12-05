@@ -3,6 +3,7 @@ import json
 import logging
 import re
 import subprocess
+import sys
 import time
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -26,6 +27,10 @@ from tjentic.watch.native import Watch
 
 _log = logging.getLogger(__name__)
 _LAUNCH_LABEL = "TJ managed launch"
+_NO_CONVENTIONS = (
+    "tj: Codex sessions get no selected conventions until stage 5b of the Rust-only "
+    "switch."
+)
 
 
 class Model(StrEnum):
@@ -534,6 +539,10 @@ async def terminal(
         if identity is not None:
             args.append(str(identity))
         selection = await asyncio.to_thread(launch_options, directory, environment)
+        if await asyncio.to_thread(
+            standards.selects_plugins, Host.CODEX, directory, environment
+        ):
+            print(_NO_CONVENTIONS, file=sys.stderr, flush=True)
         with held.terminal(
             [*command, *interactive_options(watch, directory), *selection, *args],
             Host.CODEX.child_environment(environment),

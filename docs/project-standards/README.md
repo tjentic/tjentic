@@ -7,7 +7,7 @@ tj plugins update
 tj plugins check
 ```
 
-From a plain shell, add `--host claude` or `--host codex` to each command. Use `--dry-run` with `update` to see the selected plugin IDs and the marketplace each comes from. A real `update` prints the commit that marketplace pins for each one. In Codex, review the plugin commands through the native hook trust prompt or `/hooks`. Start a new session or resume the intended one after installation. A Claude session that `tj claude` or `tj handoff` starts or resumes has the text of every selected plugin's conventions, its `skills/conventions/`, in its system prompt from the first request ([design](../../designs/convention-prompt.md)). A Codex session doesn't yet: its agent sees each convention only by opening its skill.
+From a plain shell, add `--host claude` or `--host codex` to each command. Use `--dry-run` with `update` to see the selected plugin IDs and the marketplace each comes from. A real `update` prints the commit that marketplace pins for each one. In Codex, review the plugin commands through the native hook trust prompt or `/hooks`. Start a new session or resume the intended one after installation. A Claude session that `tj claude` or `tj handoff` starts or resumes has the text of every selected plugin's conventions, its `skills/conventions/`, in its system prompt from the first request ([design](../../designs/convention-prompt.md)). A Codex session doesn't yet: its agent sees each convention only by opening its skill, and `tj codex` says so when it starts one in a project that selects plugins.
 
 ## Project selection
 

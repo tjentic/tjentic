@@ -11,6 +11,7 @@ from uuid import UUID
 
 import pytest
 
+from tjentic import standards
 from tjentic.errors import TjenticError
 from tjentic.hosts.codex.plugins import launch_options
 from tjentic.hosts.codex.terminal import recipient
@@ -263,6 +264,41 @@ def test_missing_codex_terminal_after_successful_preflight_ends_as_not_started(
         assert db.execute("SELECT end_reason FROM launches").fetchall() == [
             ("not-started",)
         ]
+
+
+@pytest.mark.allow_hosts(["127.0.0.1"])
+@pytest.mark.parametrize("selects", [True, False], ids=["selection", "none"])
+def test_codex_terminal_says_when_a_selection_gets_no_conventions(
+    selects: bool,
+    stale_branch: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    private_state: Path,
+) -> None:
+    directory = stale_branch
+    if not selects:
+        directory = tmp_path / "plain"
+        directory.mkdir()
+    monkeypatch.chdir(directory)
+    server = MagicMock()
+    client = server.return_value.__aenter__.return_value
+    client.request = AsyncMock(return_value={"config": {}})
+    monkeypatch.setattr(codex, "connect", server)
+    # Installing the selection is the plugin check's own test.
+    monkeypatch.setattr(standards, "verify", MagicMock())
+    watch = Watch(
+        Host.CODEX,
+        tmp_path / "state",
+        private_state / "codex",
+        listener_path(),
+        tmp_path / "config",
+    )
+    missing = [str(tmp_path / "missing-codex")]
+    with pytest.raises(FileNotFoundError, match=r".+"):
+        asyncio.run(codex.terminal(missing, None, profile(stale_branch), watch=watch))
+    notices = capsys.readouterr().err.count("get no selected conventions")
+    assert notices == int(selects)
 
 
 def test_launch_options_read_no_selection_in_an_untrusted_folder(

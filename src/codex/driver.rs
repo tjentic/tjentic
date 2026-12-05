@@ -5,6 +5,7 @@ use std::{
     collections::BTreeMap,
     ffi::OsString,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use chrono::Utc;
@@ -102,25 +103,25 @@ struct Launched {
 }
 
 /// Codex, driven by TJ.
-pub struct Driver<'a> {
+pub struct Driver {
     program: Program,
     home: PathBuf,
     tj: PathBuf,
-    worker: &'a Worker,
+    worker: Arc<Worker>,
     question: Question,
     /// The trust `admits` decided, which every Codex process for the folder gets.
     trust: Option<(PathBuf, Trust)>,
     launched: Option<Launched>,
 }
 
-impl<'a> Driver<'a> {
+impl Driver {
     /// `program`, with its profile at `home`, serving TJ's tools from `tj`, keeping the trust
     /// answers in the store `worker` holds and asking for them with `question`.
     pub fn new(
         program: Program,
         home: PathBuf,
         tj: PathBuf,
-        worker: &'a Worker,
+        worker: Arc<Worker>,
         question: Question,
     ) -> Self {
         Self {
@@ -212,7 +213,7 @@ impl<'a> Driver<'a> {
     }
 }
 
-impl Port for Driver<'_> {
+impl Port for Driver {
     const CLIENT: Client = Client::Codex;
     type Error = Error;
 

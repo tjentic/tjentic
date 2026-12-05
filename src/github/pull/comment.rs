@@ -40,13 +40,22 @@ impl<'a> Comment<'a> {
                  to this head.",
                 report.candidate().range()
             ),
-            format!(
-                "Reviewer: {}, `{}` at `{}` (lane {}).",
-                reviewer.client(),
-                reviewer.model(),
-                reviewer.effort().as_str(),
-                reviewer.lane()
-            ),
+            match report.standards().lead() {
+                Some(lead) => format!(
+                    "Reviewer: {}, `{}` at `{}` (lane {}, for its {lead}).",
+                    reviewer.client(),
+                    reviewer.model(),
+                    reviewer.effort().as_str(),
+                    reviewer.lane()
+                ),
+                None => format!(
+                    "Reviewer: {}, `{}` at `{}` (lane {}).",
+                    reviewer.client(),
+                    reviewer.model(),
+                    reviewer.effort().as_str(),
+                    reviewer.lane()
+                ),
+            },
         ]
     }
 
@@ -93,10 +102,22 @@ impl<'a> Comment<'a> {
     fn header(&self) -> Vec<String> {
         let standards = self.0.standards();
         let mut lines = self.heading();
-        let procedure = standards
-            .procedure()
-            .map_or_else(|| "TJ's default".to_owned(), |p| p.skill().to_string());
-        lines.push(format!("Procedure: {procedure}."));
+        let parts: Vec<String> = standards
+            .parts()
+            .iter()
+            .map(|part| {
+                let procedure = part
+                    .procedure()
+                    .map_or_else(|| "TJ's default".to_owned(), |p| p.skill().to_string());
+                format!(
+                    "{} ({}, lane {}): {procedure}",
+                    part.subject(),
+                    Counted(part.paths().len(), "path"),
+                    part.subject().lane()
+                )
+            })
+            .collect();
+        lines.push(format!("Procedures: {}.", parts.join("; ")));
         let plugins: Vec<String> = standards
             .revisions()
             .iter()
@@ -364,9 +385,10 @@ mod tests {
         lane::Lane,
         plugin::{Name, Pin, Revision},
         review::{
-            Candidate, Dismissal, Filed, Findings, Kind, Location, Procedure, Reviewer, Scope,
-            Severity, Skill, Standards,
+            Candidate, Dismissal, Filed, Findings, Kind, Location, Part, Procedure, Reviewer,
+            Scope, Severity, Skill, Standards,
             ports::{CheckoutError, FileError, Unfinished},
+            subject::Subject,
         },
         standards::Conventions,
     };
@@ -408,10 +430,17 @@ mod tests {
                         Pin::parse(&"c".repeat(40)).unwrap(),
                     )],
                     Conventions::new([]),
-                    Some(Procedure::new(
-                        Skill::parse("dev:review").unwrap(),
-                        String::new(),
-                    )),
+                    vec![
+                        Part::new(
+                            Subject::Code,
+                            vec!["src/a.rs".to_owned(), "src/b.rs".to_owned()],
+                            Some(Procedure::new(
+                                Skill::parse("dev:review").unwrap(),
+                                String::new(),
+                            )),
+                        ),
+                        Part::new(Subject::Documents, vec!["README.md".to_owned()], None),
+                    ],
                 ),
                 hidden: Hidden(vec![("/home/alice".to_owned(), "~")]),
             }
@@ -469,8 +498,9 @@ mod tests {
         for expected in [
             &format!("## TJ review of `{}`", "b".repeat(40)),
             &format!("Range `{}..{}`", "a".repeat(40), "b".repeat(40)),
-            "Reviewer: claude, `sonnet` at `high` (lane L4).",
-            "Procedure: dev:review.",
+            "Reviewer: claude, `sonnet` at `high` (lane L4, for its code).",
+            "Procedures: code (2 paths, lane L4): dev:review; documents (1 path, lane L4): TJ's \
+             default.",
             "Conventions: `dev` at `cccccccccccc`.",
             "**1 blocking finding.**",
             "| ` src/a.rs:7 ` | defect | HIGH |  | ` Off by one. It breaks. ` |",
@@ -643,7 +673,10 @@ mod tests {
             text.contains("**The review did not finish:** ` the reviewer changed the checkout")
         );
         assert!(text.contains("The `review` status is `error`"));
-        assert!(text.contains("\nProcedure: dev:review.\n"), "{text}");
+        assert!(
+            text.contains("\nProcedures: code (2 paths, lane L4): dev:review;"),
+            "{text}"
+        );
         assert!(
             text.contains("\nConventions: `dev` at `cccccccccccc`."),
             "{text}"

@@ -300,7 +300,7 @@ mod tests {
     ) -> Result<Concluded, ReviewError> {
         let oid = |c: char| Oid::parse(&c.to_string().repeat(40)).unwrap();
         let candidate = Candidate::new(oid('a'), oid('b'));
-        let standards = Standards::new(Vec::new(), Conventions::new([]), None);
+        let standards = Standards::new(Vec::new(), Conventions::new([]), Vec::new());
         let tree = Tree {
             checks: RefCell::new(0),
             changed_after,

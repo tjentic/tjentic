@@ -7,6 +7,7 @@ use std::{
     ops::ControlFlow,
     path::{Path, PathBuf},
     process::{Command, ExitCode, ExitStatus},
+    sync::Arc,
 };
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -28,7 +29,7 @@ use tj::{
     },
     github,
     ipc::link::{Copies, Link},
-    marketplace::remote::{Followed, Remote},
+    marketplace::remote::Followed,
     processes::{
         Table,
         child::{Child, Seat},
@@ -36,28 +37,16 @@ use tj::{
         signals::Endings,
     },
     project::selection::Checkout,
-    revisions::{Tree, copies::Archives},
+    revisions::Tree,
     sqlite::{Store, worker::Worker},
     worktree::Worktree,
 };
-use url::Url;
 
-use super::{Invocation, Service, selection, tokio, update};
+use super::{Invocation, Service, plugins::GitHubApi, selection, tokio, update};
 
 /// The exit code of a session TJ was asked to end: the client was ended with `SIGTERM`, so
 /// 128 plus its number, as a shell gives it.
 const ENDED: u8 = 128 + 15;
-
-/// The variable naming the GitHub API TJ reads the marketplace and the plugins' tarballs from,
-/// in place of github.com's, as for a test's local GitHub or a mirror.
-const GITHUB_API: &str = "TJ_GITHUB_API";
-
-/// The GitHub API to read the marketplace and the tarballs from: [`GITHUB_API`]'s, or
-/// github.com's.
-fn github_api() -> Result<Url> {
-    let api = std::env::var(GITHUB_API).unwrap_or_else(|_| Remote::GITHUB.to_owned());
-    Url::parse(&api).with_context(|| format!("{api:?} is not the URL of a GitHub API"))
-}
 
 /// What a launch opens: which conversation, in which folder, and how the tab is named.
 pub(super) struct Opening {
@@ -69,19 +58,21 @@ pub(super) struct Opening {
     pub(super) title: Option<Title>,
 }
 
-/// Open `opening` in `driver`'s client, from the command `command` (`tj <command>`): make sure
-/// this build is current, reach the runtime, hold the selected plugins at their pins, record the
-/// launch, and run the client's own screen in the foreground until it exits, ending everything
-/// it started. Returns the client's exit code, or 128 plus the signal that ended it.
+/// Open `opening` in the client of the driver `make` builds on the launch's store, from the
+/// command `command` (`tj <command>`): make sure this build is current, reach the runtime,
+/// hold the selected plugins at their pins, record the launch, and run the client's own screen
+/// in the foreground until it exits, ending everything it started. Returns the client's exit
+/// code, or 128 plus the signal that ended it.
 pub(super) fn open<D: Driver>(
-    mut driver: D,
+    make: impl FnOnce(Arc<Worker>) -> Result<D>,
     opening: Opening,
     command: &str,
     invocation: &Invocation,
+    api: &GitHubApi,
 ) -> Result<ExitCode> {
     let state = invocation.folders.state()?;
     if let ControlFlow::Break(code) =
-        update::require_current(Some(state), command, ExitCode::FAILURE)
+        update::require_current(invocation, command, ExitCode::FAILURE)
     {
         return Ok(code);
     }
@@ -105,7 +96,8 @@ pub(super) fn open<D: Driver>(
     let link: Link = runtime
         .block_on(service.connector()?.connect(None))
         .context("cannot reach TJ's background runtime")?;
-    let worker = Worker::spawn(Store::open(state)?)?;
+    let worker = Arc::new(Worker::spawn(Store::open(state)?)?);
+    let mut driver = make(Arc::clone(&worker))?;
     let worktree = Worktree::discover(&opening.folder).ok();
     let admitted = runtime.block_on(driver.admits(&opening.folder))?;
     let selection = match &worktree {
@@ -115,13 +107,9 @@ pub(super) fn open<D: Driver>(
         _ => Selection::required(),
     };
     selection::print_notes(&selection)?;
-    let token = github::Client.token();
-    let api = github_api()?;
-    let copies = Copies::new(
-        service.connector()?,
-        Archives::new(api.clone(), token.clone()),
-    );
-    let pins = Followed::new(Remote::new(api, token), &worker);
+    let upstream = api.upstream(endings.flag())?;
+    let copies = Copies::new(service.connector()?, upstream.archives());
+    let pins = Followed::new(upstream.remote(), &worker);
     let prepared: Prepared = runtime.block_on(prepare(
         selection,
         &driver.place(),
@@ -181,7 +169,7 @@ pub(super) fn open<D: Driver>(
 struct Opened {
     launch: TypedUuid<Launch>,
     scratch: PathBuf,
-    worker: Worker,
+    worker: Arc<Worker>,
 }
 
 impl Opened {

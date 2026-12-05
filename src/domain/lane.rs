@@ -6,9 +6,21 @@ use thiserror::Error;
 
 use super::client::{Client, Effort, EffortError, Family, FamilyError};
 
-/// A capability lane, from L1 (most capable) to L6 (cheapest).
+/// A capability lane, from L1 (most capable) to L6 (cheapest), ordered so: the least lane is the
+/// most capable.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, Display, VariantArray, strum::VariantNames, Enum,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    Display,
+    VariantArray,
+    strum::VariantNames,
+    Enum,
 )]
 pub enum Lane {
     /// Consequential design and evaluations with equally serious consequences.

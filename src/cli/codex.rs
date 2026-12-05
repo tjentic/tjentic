@@ -16,10 +16,11 @@ use tj::{
 use super::{
     Invocation,
     launch::{self, Opening},
+    plugins::GitHubApi,
 };
 
 /// Start Codex in the current folder, and pass on how it exited.
-pub(super) fn run(invocation: &Invocation) -> Result<ExitCode> {
+pub(super) fn run(invocation: &Invocation, api: &GitHubApi) -> Result<ExitCode> {
     launch::open(
         |worker| {
             Ok(Driver::new(
@@ -37,6 +38,7 @@ pub(super) fn run(invocation: &Invocation) -> Result<ExitCode> {
         },
         "codex",
         invocation,
+        api,
     )
 }
 

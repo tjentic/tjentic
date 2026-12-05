@@ -22,11 +22,11 @@ use tj::{
     domain::{
         client::Client,
         forge::Repository,
-        lane::Lane,
-        plugin::Revision,
+        plugin::Selection,
         review::{
-            Procedure, Skill, Standards, Status,
+            Part, Procedure, Procedures, Skill, Standards, Status,
             service::{self, ReviewError},
+            subject::Subjects,
         },
         standards::Conventions,
     },
@@ -40,17 +40,16 @@ use tj::{
         Pass,
         claude::{self, Claude},
     },
-    installs, marketplace,
     project::{self, selection::Checkout},
     revisions::Tree,
     sqlite::Store,
     worktree::{Detached, Worktree},
 };
 
-use super::Invocation;
-
-/// A review is ordinary review, and the reviewed agent never picks its reviewer's model.
-const LANE: Lane = Lane::L4;
+use super::{
+    Invocation,
+    plugins::{self, GitHubApi, Upstream},
+};
 
 #[derive(Args)]
 pub(super) struct Review {
@@ -64,6 +63,8 @@ pub(super) struct Review {
     /// How many seconds each pass may run
     #[arg(long, hide = true, default_value_t = 30 * 60)]
     pass_seconds: u64,
+    #[command(flatten)]
+    api: GitHubApi,
 }
 
 impl Review {
@@ -105,7 +106,6 @@ impl Review {
         let directory = invocation.directory()?;
         let clone = Worktree::discover(directory)
             .with_context(|| format!("{} is not in a Git clone", directory.display()))?;
-        let plugins = Plugins::find(&clone, invocation.folders.claude()?)?;
         let named = Named::parse(&self.pull_request)?;
         let pull = Pull::read(&named, clone.root(), &interrupted)?;
         let state = invocation.folders.state()?;
@@ -140,7 +140,22 @@ impl Review {
             pull.reference(),
             pull.base_head().as_str()
         );
-        let procedures = project::review::procedures(checkout.repository(), pull.base_head())?;
+        // The base's, so the pull request can't choose its own review.
+        let settings = project::review::settings(checkout.repository(), pull.base_head())?;
+        let subjects = change.subjects(&settings.critical);
+        let lead = subjects
+            .lead()
+            .context("the pull request's change has no paths to review")?;
+        let selection = Checkout::new(clone.clone())
+            .proposed(
+                checkout.repository(),
+                pull.base_head(),
+                candidate.merge_base(),
+                candidate.head(),
+            )
+            .context("can't read which plugins this review applies")?;
+        let upstream = self.api.upstream(&interrupted)?;
+        let plugins = Plugins::hold(selection, state, &upstream, &interrupted)?;
         // Where findings outside the change go, and TJ's record of what it files there, which
         // the item service needs. Nowhere doesn't stop the review.
         let (target, requests) = match Store::open(state) {
@@ -159,9 +174,11 @@ impl Review {
                 None,
             ),
         };
-        let standards = plugins.standards(procedures.for_change(&change))?;
+        let standards = plugins.standards(&subjects, &settings.procedures)?;
+        // The subjects choose the lane, so the reviewed agent never picks its reviewer's model.
+        let lane = lead.lane();
         let ladder = config::File::new(invocation.folders.config()?).ladder()?;
-        let setting = ladder.setting(LANE, Client::Claude);
+        let setting = ladder.setting(lane, Client::Claude);
         if interrupted.load(Ordering::SeqCst) {
             bail!("the review was interrupted before it started");
         }
@@ -182,7 +199,7 @@ impl Review {
             pass,
             setting.family().to_string(),
             setting.effort().clone(),
-            LANE,
+            lane,
         )?;
         let concluded = service::review(
             &pull, &passes, &checkout, &backlog, &candidate, &change, &standards,
@@ -305,113 +322,105 @@ impl Review {
     }
 }
 
-/// The plugins a session in the clone loads, as the copies Claude installed at their pins, and
-/// the plugins of other marketplaces it enables, which the review names as not reviewed against.
+/// The plugins the review applies, each as TJ's own copy at its pin, and the selected plugins
+/// of other marketplaces, which the review names as not reviewed against.
 struct Plugins {
     trees: Vec<Tree>,
     others: Vec<String>,
 }
 
 impl Plugins {
-    /// Each plugin of the tjentic marketplace a session in `clone` loads, its dependencies
-    /// included, as the copy Claude installed in `profile` at the commit Claude's own copy of the
-    /// tjentic marketplace pins. Refused, naming each, when a copy is missing: the review would
-    /// pass without that plugin's conventions. TJ doesn't yet keep its own copies, so it doesn't
-    /// compare a copy's files with the publisher's.
-    fn find(clone: &Worktree, profile: &Path) -> Result<Self> {
-        let selection = Checkout::new(clone.clone())
-            .selection()
-            .context("can't read which plugins this clone's sessions load")?;
+    /// `selection`, with the plugins TJ requires and everything each needs, held at its pin
+    /// in TJ's copies under `state`, through `upstream`, until the review ends. Refused, before
+    /// any status, when the marketplace can't be read, doesn't list a plugin, or a copy can't
+    /// be made to hold exactly its pin's files: the review would miss their conventions.
+    fn hold(
+        selection: Selection,
+        state: &Path,
+        upstream: &Upstream,
+        interrupted: &AtomicBool,
+    ) -> Result<Self> {
         let mut others: Vec<String> = selection
             .others()
             .map(|(identity, _)| identity.to_owned())
             .collect();
         others.sort();
         others.dedup();
-        if selection.names().next().is_none() {
-            return Ok(Self {
-                trees: Vec::new(),
-                others,
-            });
+        let prepared = plugins::prepare(selection, state, upstream, interrupted)
+            .context("can't hold the plugins this review applies at their pins")?;
+        if let Some(stale) = &prepared.stale {
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "{}",
+                format!(
+                    "tj review used the tjentic marketplace at {}, as TJ last read it: {stale}",
+                    prepared.commit.as_str()
+                )
+                .for_terminal()
+            );
         }
-        let copy = installs::marketplace(profile)?;
-        let needed: Vec<Revision> = marketplace::Folder::new(&copy)
-            .read()?
-            .resolve(&selection)?
+        let trees = prepared
+            .replicas
             .iter()
-            .map(|plugin| Revision::new(plugin.name().clone(), plugin.pin().clone()))
+            .map(|replica| Tree::new(replica.revision().clone(), replica.folder()))
             .collect();
-        let installs = installs::Claude::read(profile)?;
-        let mut trees = Vec::new();
-        let mut missing = Vec::new();
-        for revision in needed {
-            match installs.copy(&revision) {
-                Some(folder) => trees.push(Tree::new(revision, folder)),
-                None => missing.push(format!(
-                    "{} at {}",
-                    revision.plugin(),
-                    revision.pin().commit().as_str()
-                )),
-            }
-        }
-        ensure!(
-            missing.is_empty(),
-            "Claude Code has no copy installed of each plugin this clone's sessions load, at the \
-             commit its tjentic marketplace pins, so the review would miss their conventions: {}",
-            missing.join(", ")
-        );
-        trees.sort_by(|left, right| {
-            left.revision()
-                .plugin()
-                .as_str()
-                .cmp(right.revision().plugin().as_str())
-        });
         Ok(Self { trees, others })
     }
 
-    /// The selected plugins, their conventions and the procedure `skill` names.
-    fn standards(self, skill: Option<&Skill>) -> Result<Standards> {
+    /// The plugins' conventions, and each of `subjects` with the procedure `procedures` gives
+    /// it, read from its plugin's copy.
+    fn standards(self, subjects: &Subjects, procedures: &Procedures) -> Result<Standards> {
         let Self { trees, others } = self;
         let mut conventions = Vec::new();
         for tree in &trees {
             conventions.extend(tree.conventions()?);
         }
-        let procedure = skill
-            .map(|skill| {
-                let Some(tree) = trees
-                    .iter()
-                    .find(|tree| tree.revision().plugin() == skill.plugin())
-                else {
-                    let from_elsewhere = others.iter().any(|identity| {
-                        identity.split('@').next() == Some(skill.plugin().as_str())
-                    });
-                    if from_elsewhere {
-                        bail!(
-                            "{} names the review procedure {skill}, but its plugin comes from another marketplace, and TJ applies only the tjentic marketplace's plugins for now",
-                            project::review::FILE
-                        );
-                    }
-                    bail!(
-                        "{} names the review procedure {skill}, but this repository doesn't select the {} plugin",
-                        project::review::FILE,
-                        skill.plugin()
-                    );
-                };
-                let text = tree.task(skill.name()).with_context(|| {
+        let mut parts = Vec::new();
+        for (subject, paths) in subjects.iter() {
+            let procedure = procedures
+                .of(subject)
+                .map(|skill| Self::procedure(&trees, &others, skill))
+                .transpose()
+                .with_context(|| {
                     format!(
-                        "{} names the review procedure {skill}",
+                        "{}'s [review] table names the procedure for its {subject}",
                         project::review::FILE
                     )
                 })?;
-                Ok(Procedure::new(skill.clone(), text))
-            })
-            .transpose()?;
+            parts.push(Part::new(subject, paths.to_vec(), procedure));
+        }
         Ok(Standards::new(
             trees.iter().map(|tree| tree.revision().clone()).collect(),
             Conventions::new(conventions),
-            procedure,
+            parts,
         )
         .with_skipped(others))
+    }
+
+    /// The task `skill` names, from its plugin's copy, which the review must apply.
+    fn procedure(trees: &[Tree], others: &[String], skill: &Skill) -> Result<Procedure> {
+        let Some(tree) = trees
+            .iter()
+            .find(|tree| tree.revision().plugin() == skill.plugin())
+        else {
+            let from_elsewhere = others
+                .iter()
+                .any(|identity| identity.split('@').next() == Some(skill.plugin().as_str()));
+            if from_elsewhere {
+                bail!(
+                    "{skill} comes from another marketplace, and TJ applies only the tjentic \
+                     marketplace's plugins"
+                );
+            }
+            bail!(
+                "{skill}, but this repository doesn't select the {} plugin",
+                skill.plugin()
+            );
+        };
+        let text = tree
+            .task(skill.name())
+            .with_context(|| format!("{skill} can't be read"))?;
+        Ok(Procedure::new(skill.clone(), text))
     }
 }
 
@@ -420,7 +429,7 @@ impl Plugins {
 const LOCK: &str = "lock";
 
 /// This review's folder, for its checkout, files and TJ state, removed when dropped. It is in
-/// the user's cache, since a checkout can be large. It holds a locked file while the review
+/// TJ's cache folder, since a checkout can be large. It holds a locked file while the review
 /// runs, so a later review can tell a folder that a killed review left behind.
 struct Scratch {
     /// Closed before the folder is removed, which Windows needs.
@@ -429,8 +438,8 @@ struct Scratch {
 }
 
 impl Scratch {
-    /// A new folder, after removing each one an ended review left. Waiting for another review
-    /// to make its folder ends once `interrupted` is set.
+    /// A new folder in `cache`, TJ's cache folder, after removing each one an ended review
+    /// left. Waiting for another review to make its folder ends once `interrupted` is set.
     fn make(cache: &Path, interrupted: &AtomicBool) -> Result<Self> {
         let reviews = cache.join("reviews");
         fs::create_dir_all(&reviews)

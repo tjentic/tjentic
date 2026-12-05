@@ -10,6 +10,7 @@ pub mod pull;
 use std::{
     io,
     process::{Command, Stdio},
+    sync::atomic::AtomicBool,
     time::Duration,
 };
 
@@ -17,12 +18,15 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use crate::{
-    child::ChildExt as _,
+    child::{ChildExt as _, Group},
     domain::forge::{IssueRef, Links, Oid, OidError, Pull, PullRef, ReferenceError, State},
 };
 
 /// Longest the read of an issue's closing links may run, as long as a REST request may.
 const TIMEOUT: Duration = Duration::from_mins(1);
+
+/// Longest `gh auth token` may take to answer.
+const TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
 
 const QUERY: &str = "query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){issue(number:$number){closedByPullRequestsReferences(first:2,includeClosedPrs:true){totalCount nodes{url headRefOid state mergeCommit{oid}}}}}}";
 
@@ -61,32 +65,30 @@ pub enum ReadError {
     MissingMerge,
 }
 
+/// The token the GitHub CLI holds for github.com, which TJ sends with its own requests to
+/// GitHub's REST API, as it reads the marketplace and downloads plugins. None when `gh` holds
+/// none, can't be run or doesn't answer before its deadline or `stop`: GitHub then answers
+/// public reads without one, within a lower rate limit.
+pub fn token(stop: &AtomicBool) -> Option<String> {
+    let mut command = Command::new("gh");
+    command
+        .args(["auth", "token", "--hostname", "github.com"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let output = Group::new(command)
+        .spawn()
+        .ok()?
+        .output_until(TOKEN_TIMEOUT, stop)
+        .ok()??;
+    let token = String::from_utf8(output.stdout).ok()?.trim().to_owned();
+    (output.status.success() && !token.is_empty()).then_some(token)
+}
+
 /// The GitHub CLI adapter used to observe exact closing relationships.
 pub struct Client;
 
 impl Client {
-    /// How long `gh auth token` gets to answer.
-    const TOKEN_TIMEOUT: Duration = Duration::from_secs(10);
-
-    /// The token of your `gh` login on github.com, or `None` when `gh` has none, can't be run or
-    /// doesn't answer in time, so a caller goes on without one.
-    pub fn token(&self) -> Option<String> {
-        let mut command = Command::new("gh");
-        command
-            .args(["auth", "token", "--hostname", "github.com"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let output = command
-            .spawn()
-            .ok()?
-            .output_within(Self::TOKEN_TIMEOUT)
-            .ok()
-            .flatten()?;
-        let token = String::from_utf8(output.stdout).ok()?.trim().to_owned();
-        (output.status.success() && !token.is_empty()).then_some(token)
-    }
-
     /// Query the tracker issue and validate the complete first page of closing links. A CLI
     /// that hasn't answered within a minute is stopped, so a long-lived caller such as `tj mcp`
     /// or the runtime's poller isn't held by it.

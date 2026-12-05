@@ -1,15 +1,28 @@
-//! The review procedures a project names in its committed `.tjentic/config.toml`: `review` for
-//! every pull request and `review-documents` for documentation alone.
+//! The review settings a project commits in `.tjentic/config.toml`: its `[review]` table, which
+//! names a procedure for each subject a pull request changes and the paths that are critical
+//! code.
+//!
+//! ```toml
+//! [review]
+//! code = "dev:review"
+//! documents = "documentation:review"
+//! critical-paths = ["src/**", "migrations/**"]
+//! ```
 
 use std::string::FromUtf8Error;
 
 use serde::Deserialize;
 use thiserror::Error;
+use toml::Spanned;
 
 use crate::{
+    config::StrExt as _,
     domain::{
         forge::Oid,
-        review::{Procedures, Skill, SkillError},
+        review::{
+            Procedures, Skill, SkillError,
+            subject::{CriticalPaths, PatternError},
+        },
     },
     worktree::{FileError, Worktree},
 };
@@ -17,7 +30,13 @@ use crate::{
 /// The file, relative to the repository's root.
 pub const FILE: &str = ".tjentic/config.toml";
 
-/// The committed settings name no procedure TJ can follow.
+/// The keys the `[review]` table replaced, each with its replacement.
+const RETIRED: [(&str, &str); 2] = [
+    ("review", "review.code"),
+    ("review-documents", "review.documents"),
+];
+
+/// The committed settings give no review TJ can follow.
 #[derive(Debug, Error)]
 pub enum ProceduresError {
     /// The file can't be read at the commit.
@@ -38,7 +57,7 @@ pub enum ProceduresError {
         #[source]
         source: FromUtf8Error,
     },
-    /// The file isn't TOML, or a procedure isn't text.
+    /// The file isn't TOML.
     #[error("{FILE} at {commit} is not valid settings")]
     Parse {
         /// The commit it was read at, such as the base branch's head.
@@ -47,28 +66,77 @@ pub enum ProceduresError {
         #[source]
         source: Box<toml::de::Error>,
     },
+    /// The file sets a key the `[review]` table replaced.
+    #[error("{FILE}:{line}: {key} was replaced by {replacement}")]
+    OldKey {
+        /// The retired key.
+        key: &'static str,
+        /// The key in the `[review]` table that replaced it, in dotted form.
+        replacement: &'static str,
+        /// The line that sets it, from 1.
+        line: usize,
+    },
+    /// The `[review]` table holds a key TJ doesn't know, or a value of the wrong type.
+    #[error(
+        "{FILE}:{line}: review is not a table TJ can read; it takes code, critical, documents, \
+         design and critical-paths, and a newer TJ may know another key"
+    )]
+    Table {
+        /// The line that starts the table, from 1.
+        line: usize,
+        /// Why.
+        #[source]
+        source: Box<toml::de::Error>,
+    },
     /// A procedure names no skill.
-    #[error("{FILE} sets {key} to no skill")]
+    #[error("{FILE} sets {key} to no skill: give <plugin>:<skill>, such as dev:review")]
     Skill {
-        /// The setting.
+        /// The setting, in dotted form.
         key: &'static str,
         /// Why.
         #[source]
         source: SkillError,
     },
+    /// A critical path isn't a pattern.
+    #[error("{FILE} sets review.critical-paths to a pattern TJ can't match")]
+    Pattern(#[source] PatternError),
 }
 
-/// The parts of `.tjentic/config.toml` read here.
+/// How a repository has its pull requests reviewed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct Settings {
+    /// The procedure for each subject.
+    pub procedures: Procedures,
+    /// The paths that are critical code.
+    pub critical: CriticalPaths,
+}
+
+/// The parts of `.tjentic/config.toml` read here: the `[review]` table, and the keys it
+/// replaced, kept to refuse them by name.
 #[derive(Deserialize)]
 struct Document {
-    review: Option<String>,
+    review: Option<Spanned<toml::Value>>,
     #[serde(rename = "review-documents")]
-    review_documents: Option<String>,
+    review_documents: Option<Spanned<toml::Value>>,
 }
 
-/// The procedures `worktree`'s repository names at `commit`, such as the base branch's head, so
-/// the pull request under review can't choose its own. A commit without the file names none.
-pub fn procedures(worktree: &Worktree, commit: &Oid) -> Result<Procedures, ProceduresError> {
+/// The `[review]` table. Each key left out is its default: no procedure, which is TJ's own,
+/// and no critical paths.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct Table {
+    code: Option<String>,
+    critical: Option<String>,
+    documents: Option<String>,
+    design: Option<String>,
+    #[serde(default)]
+    critical_paths: Vec<String>,
+}
+
+/// The review settings `worktree`'s repository commits at `commit`, the base branch's head, so
+/// the pull request under review can't choose its own review. A commit without the file, or a
+/// file without the table, gives the defaults.
+pub fn settings(worktree: &Worktree, commit: &Oid) -> Result<Settings, ProceduresError> {
     let at = || commit.as_str().to_owned();
     let Some(bytes) = worktree
         .file_at(commit, FILE)
@@ -77,66 +145,204 @@ pub fn procedures(worktree: &Worktree, commit: &Oid) -> Result<Procedures, Proce
             source,
         })?
     else {
-        return Ok(Procedures::default());
+        return Ok(Settings::default());
     };
     let text = String::from_utf8(bytes).map_err(|source| ProceduresError::Encoding {
         commit: at(),
         source,
     })?;
-    let document: Document = toml::from_str(&text).map_err(|source| ProceduresError::Parse {
-        commit: at(),
-        source: Box::new(source),
-    })?;
-    Procedures::try_from(document)
+    read(text.without_byte_order_mark()).map_err(|error| match error {
+        Unread::Toml(source) => ProceduresError::Parse {
+            commit: at(),
+            source,
+        },
+        Unread::Settings(error) => error,
+    })
 }
 
-impl TryFrom<Document> for Procedures {
+/// Why a file's text gives no settings: it isn't TOML, or its settings are refused.
+enum Unread {
+    Toml(Box<toml::de::Error>),
+    Settings(ProceduresError),
+}
+
+/// The settings in the file's `text`.
+fn read(text: &str) -> Result<Settings, Unread> {
+    let document: Document = toml::from_str(text).map_err(|error| Unread::Toml(Box::new(error)))?;
+    let line = |span: std::ops::Range<usize>| {
+        text.get(..span.start)
+            .map_or(0, |before| before.matches('\n').count())
+            + 1
+    };
+    let old = |key: &'static str, span| {
+        let replacement = RETIRED
+            .iter()
+            .find_map(|&(retired, replacement)| (retired == key).then_some(replacement))
+            .unwrap_or(key);
+        Unread::Settings(ProceduresError::OldKey {
+            key,
+            replacement,
+            line: line(span),
+        })
+    };
+    if let Some(documents) = document.review_documents {
+        return Err(old("review-documents", documents.span()));
+    }
+    let Some(review) = document.review else {
+        return Ok(Settings::default());
+    };
+    let span = review.span();
+    let table = match review.into_inner() {
+        // The old layout's `review = "dev:review"`.
+        toml::Value::String(_) => return Err(old("review", span)),
+        value => Table::deserialize(value).map_err(|source| {
+            Unread::Settings(ProceduresError::Table {
+                line: line(span),
+                source: Box::new(source),
+            })
+        })?,
+    };
+    Settings::try_from(table).map_err(Unread::Settings)
+}
+
+impl TryFrom<Table> for Settings {
     type Error = ProceduresError;
 
-    fn try_from(document: Document) -> Result<Self, ProceduresError> {
+    fn try_from(table: Table) -> Result<Self, ProceduresError> {
         let skill = |key, value: Option<String>| {
             value
                 .map(|text| Skill::parse(&text))
                 .transpose()
                 .map_err(|source| ProceduresError::Skill { key, source })
         };
-        Ok(Procedures::new(
-            skill("review", document.review)?,
-            skill("review-documents", document.review_documents)?,
-        ))
+        Ok(Self {
+            procedures: Procedures::new(
+                skill("review.code", table.code)?,
+                skill("review.critical", table.critical)?,
+                skill("review.documents", table.documents)?,
+                skill("review.design", table.design)?,
+            ),
+            critical: CriticalPaths::parse(table.critical_paths.iter().map(String::as_str))
+                .map_err(ProceduresError::Pattern)?,
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::review::subject::Subject;
 
-    fn read(text: &str) -> Result<Procedures, ProceduresError> {
-        Procedures::try_from(toml::from_str::<Document>(text).unwrap())
+    fn refused(text: &str) -> ProceduresError {
+        match read(text) {
+            Ok(settings) => panic!("read {settings:?}"),
+            Err(Unread::Toml(error)) => panic!("not TOML: {error}"),
+            Err(Unread::Settings(error)) => error,
+        }
+    }
+
+    fn skill(text: &str) -> Skill {
+        Skill::parse(text).unwrap()
     }
 
     #[test]
-    fn the_procedures_are_skills_beside_other_settings() {
-        let procedures =
-            read("merge = \"agents\"\nreview = \"dev:review\"\nreview-documents = \"documentation:review\"\n")
-                .unwrap();
+    fn the_review_table_names_a_procedure_per_subject_and_the_critical_paths() {
+        let Ok(settings) = read(
+            "merge = \"agents\"\n\n[review]\ncode = \"dev:review\"\n\
+             documents = \"documentation:review\"\ncritical-paths = [\"src/**\"]\n",
+        ) else {
+            panic!("refused");
+        };
+
         assert_eq!(
-            procedures,
+            settings.procedures,
             Procedures::new(
-                Some(Skill::parse("dev:review").unwrap()),
-                Some(Skill::parse("documentation:review").unwrap())
+                Some(skill("dev:review")),
+                None,
+                Some(skill("documentation:review")),
+                None
             )
         );
-        assert_eq!(read("merge = \"agents\"\n").unwrap(), Procedures::default());
+        assert_eq!(settings.critical, CriticalPaths::parse(["src/**"]).unwrap());
+        assert_eq!(
+            settings.procedures.of(Subject::CriticalCode),
+            Some(&skill("dev:review"))
+        );
     }
 
     #[test]
-    fn a_procedure_that_names_no_skill_is_refused() {
-        let error = read("review = \"review\"\n").unwrap_err();
+    fn no_table_and_an_empty_one_are_the_defaults() {
+        for text in [
+            "",
+            "merge = \"agents\"\n",
+            "[review]\n",
+            "\u{feff}[review]\n",
+        ] {
+            let read = settings_of(text);
+            assert_eq!(read, Settings::default(), "{text:?}");
+        }
+    }
+
+    fn settings_of(text: &str) -> Settings {
+        match read(text.without_byte_order_mark()) {
+            Ok(settings) => settings,
+            Err(Unread::Toml(error)) => panic!("{text:?} is not TOML: {error}"),
+            Err(Unread::Settings(error)) => panic!("refused {text:?}: {error}"),
+        }
+    }
+
+    #[test]
+    fn the_old_keys_are_refused_naming_their_replacement_and_line() {
+        let error = refused("merge = \"agents\"\nreview = \"dev:review\"\n");
+        assert_eq!(
+            error.to_string(),
+            ".tjentic/config.toml:2: review was replaced by review.code"
+        );
+    }
+
+    #[test]
+    fn review_documents_is_refused_beside_either_layout() {
+        for text in [
+            "review = \"dev:review\"\nreview-documents = \"documentation:review\"\n",
+            "review-documents = \"documentation:review\"\n[review]\ncode = \"dev:review\"\n",
+        ] {
+            assert!(
+                matches!(
+                    refused(text),
+                    ProceduresError::OldKey {
+                        key: "review-documents",
+                        replacement: "review.documents",
+                        ..
+                    }
+                ),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_key_a_wrong_type_a_bad_skill_or_pattern_is_refused() {
+        let unknown = refused("\n[review]\ncode = \"dev:review\"\nlane = \"L4\"\n");
+        assert!(matches!(unknown, ProceduresError::Table { line: 2, .. }));
+        assert!(unknown.to_string().contains("a newer TJ may know"));
         assert!(matches!(
-            error,
-            ProceduresError::Skill { key: "review", .. }
+            refused("[review]\ncritical-paths = \"src/**\"\n"),
+            ProceduresError::Table { .. }
         ));
-        assert!(toml::from_str::<Document>("review = 3\n").is_err());
+        assert!(matches!(
+            refused("review = 3\n"),
+            ProceduresError::Table { .. }
+        ));
+        assert!(matches!(
+            refused("[review]\ndesign = \"review\"\n"),
+            ProceduresError::Skill {
+                key: "review.design",
+                ..
+            }
+        ));
+        assert!(matches!(
+            refused("[review]\ncritical-paths = [\"src/a**\"]\n"),
+            ProceduresError::Pattern(_)
+        ));
     }
 }

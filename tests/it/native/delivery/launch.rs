@@ -14,7 +14,7 @@ use super::{
     },
     occurrences,
 };
-use crate::plugins::GitHub;
+use crate::local_github::GitHub;
 
 const MARKETPLACE: &str = "1111111111111111111111111111111111111111";
 const DESIGN: &str = "dddddddddddddddddddddddddddddddddddddddd";
@@ -40,9 +40,8 @@ fn launch(profile: &Profile, github: &GitHub, folder: &Path) -> Value {
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
     let mut command = profile.command(env!("CARGO_BIN_EXE_tj"));
     command
-        .arg("claude")
-        .current_dir(folder)
-        .env("TJ_GITHUB_API", github.api().as_str());
+        .args(["claude", "--github-api", github.api().as_str()])
+        .current_dir(folder);
     let output = profile::run(command);
     let printed = profile::succeeded(&output, "tj claude in print mode");
     printed

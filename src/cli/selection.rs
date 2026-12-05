@@ -1,20 +1,22 @@
 //! The `selection` command: the plugins a project's sessions load, and the commit the
 //! marketplace pins each to.
 
-use std::io::Write;
+use std::{io::Write, sync::atomic::AtomicBool};
 
 use anyhow::{Context, Result};
 use comfy_table::Table;
 use tj::{
-    domain::plugin::Selection, escape::StrExt, installs, marketplace, project::selection::Checkout,
-    worktree::Worktree,
+    domain::plugin::Selection, escape::StrExt, project::selection::Checkout, worktree::Worktree,
 };
 
-use super::{Invocation, TableExt};
+use super::{
+    Invocation, TableExt,
+    plugins::{self, GitHubApi},
+};
 
 /// Print the plugins the project of the current folder's worktree selects, each with its pin
-/// in Claude Code's copy of the tjentic marketplace, and a note for each plugin left out.
-pub(super) fn run(invocation: &Invocation) -> Result<()> {
+/// in the tjentic marketplace on GitHub through `api`, and a note for each plugin left out.
+pub(super) fn run(invocation: &Invocation, api: &GitHubApi) -> Result<()> {
     let directory = match invocation.caller.worktree() {
         Some(worktree) => worktree,
         None => invocation.directory()?,
@@ -24,15 +26,30 @@ pub(super) fn run(invocation: &Invocation) -> Result<()> {
     let selection = Checkout::new(worktree).selection()?;
     print_notes(&selection)?;
     // A project that selects nothing needs no pins, so it needs no marketplace either.
-    let manifest = if selection.names().next().is_none() {
-        None
+    let plugins = if selection.names().next().is_none() {
+        Vec::new()
     } else {
-        let copy = installs::marketplace(invocation.folders.claude()?)?;
-        Some(marketplace::Folder::new(&copy).read()?)
-    };
-    let plugins = match &manifest {
-        Some(manifest) => manifest.resolve(&selection)?,
-        None => Vec::new(),
+        // `tj selection` handles no Ctrl-C, so the terminal's ends it at once.
+        let upstream = api.upstream(&AtomicBool::new(false))?;
+        let reading = plugins::pins(invocation.folders.state()?, &upstream)?;
+        if let Some(stale) = &reading.stale {
+            writeln!(
+                std::io::stderr().lock(),
+                "{}",
+                format!(
+                    "used the tjentic marketplace at {}, as TJ last read it: {stale}",
+                    reading.commit.as_str()
+                )
+                .for_terminal()
+            )
+            .context("cannot print a note")?;
+        }
+        reading
+            .marketplace
+            .resolve(&selection)?
+            .into_iter()
+            .cloned()
+            .collect()
     };
     let printed = if plugins.is_empty() {
         "this project selects no plugins".to_owned()

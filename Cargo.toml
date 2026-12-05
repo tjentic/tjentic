@@ -20,6 +20,7 @@ easy-ext = "1"
 enum-map = "3.1"
 file-id = "0.2.3"
 flate2 = "1.1.11"
+glob = "0.3.4"
 html-escape = "0.3"
 http = "1"
 interprocess = { version = "2", features = ["tokio"] }

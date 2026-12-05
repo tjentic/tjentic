@@ -46,6 +46,11 @@ impl Endings {
         self.asked.load(Ordering::SeqCst)
     }
 
+    /// The flag set when this process is asked to end, for a wait that stops on it.
+    pub fn flag(&self) -> &AtomicBool {
+        &self.asked
+    }
+
     /// Wait up to `timeout` for a request to end, and say whether one has come.
     pub fn wait(&self, timeout: Duration) -> bool {
         if !self.asked() {

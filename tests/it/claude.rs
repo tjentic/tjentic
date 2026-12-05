@@ -15,7 +15,7 @@ use tempfile::TempDir;
 use tj::{domain::session::Handle, sqlite::Store};
 use uuid::Uuid;
 
-use super::{Reaper, plugins::GitHub, scratch, state};
+use super::{Reaper, local_github::GitHub, scratch, state};
 
 const MARKETPLACE: &str = "1111111111111111111111111111111111111111";
 const DESIGN: &str = "dddddddddddddddddddddddddddddddddddddddd";
@@ -124,11 +124,10 @@ impl Rig {
         )
         .unwrap();
         command
-            .arg("claude")
+            .args(["claude", "--github-api", self.github.api().as_str()])
             .current_dir(folder)
             .env("PATH", path)
             .env("HOME", self.path("home"))
-            .env("TJ_GITHUB_API", self.github.api().as_str())
             .stdin(Stdio::null());
         if let Some(session) = inside {
             command

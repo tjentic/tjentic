@@ -18,6 +18,8 @@ mod items;
 #[cfg(test)]
 mod lanes;
 #[cfg(test)]
+mod local_github;
+#[cfg(test)]
 mod mcp;
 #[cfg(test)]
 mod messages;

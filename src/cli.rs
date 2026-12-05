@@ -1,7 +1,9 @@
+mod codex;
 mod items;
 mod lanes;
 mod launch;
 mod mcp;
+mod plugins;
 mod recover;
 mod report;
 mod review;
@@ -55,8 +57,7 @@ const FIRST_ROUND_WAIT: Duration = Duration::from_secs(1);
 
 // `tj`'s arguments: no doc comment, which clap would show as `tj --help`'s description.
 #[derive(Parser)]
-#[command(name = "tj")]
-#[command(version = concat!(env!("CARGO_PKG_VERSION"), " ", env!("TJ_COMMIT")))]
+#[command(name = "tj", version = concat!(env!("CARGO_PKG_VERSION"), " ", env!("TJ_COMMIT")))]
 pub(crate) struct Cli {
     #[command(subcommand)]
     command: Action,
@@ -163,7 +164,16 @@ enum Action {
     /// the commits the tjentic marketplace pins. A plugin that can't be had at its pin stops the
     /// start, naming it. Exits with Claude Code's own exit code. Resume a session with
     /// `tj recover`.
-    Claude,
+    Claude(plugins::GitHubApi),
+    /// Open Codex in the current folder, with the project's plugins at their pins, their
+    /// conventions and TJ's tools.
+    ///
+    /// The plugins are the ones the project selects, with those TJ loads in every session, at
+    /// the commits the tjentic marketplace pins. In a folder Codex doesn't trust, TJ asks first,
+    /// and loads the project's plugins only once you trust it. A plugin that can't be had at its
+    /// pin stops the start, naming it. Exits with Codex's own exit code. Resume a session with
+    /// `tj recover`.
+    Codex(plugins::GitHubApi),
     /// List saved Claude and Codex conversations, or search their text.
     Recover(recover::Recover),
     /// Query recorded sessions, their tracker links and worktree claims.
@@ -184,9 +194,9 @@ enum Action {
     /// .claude/settings.json and .codex/config.toml, which must enable the same plugins: those of
     /// the default branch, and those this branch adds. Plugins of marketplaces that tjentic
     /// replaced, and of other marketplaces, are left out and named. The plugins listed in
-    /// tjentic/config.toml in the repository's Git folder are added. Until TJ keeps its own copy
-    /// of the marketplace, the pins are read from Claude Code's copy of the tjentic marketplace.
-    Selection,
+    /// tjentic/config.toml in the repository's Git folder are added. The pins are the tjentic
+    /// marketplace's on GitHub now, or as TJ last read them when GitHub can't be asked.
+    Selection(plugins::GitHubApi),
     /// Print every error TJ recorded, by number, with its session, the tj and client versions,
     /// the command and its output.
     Report,
@@ -687,21 +697,24 @@ impl Cli {
                 }
                 Ok(review.run(invocation, credential()))
             }
-            Action::Claude => {
-                let driver = tj::claude::Driver::locate(
-                    &runtime::Upgrade::installed()?,
-                    invocation.folders.claude()?,
-                    invocation.folders.cache()?,
-                )?;
+            Action::Claude(api) => {
                 let opening = launch::Opening {
                     conversation: Conversation::New,
                     folder: invocation.directory()?.to_path_buf(),
                     title: None,
                 };
-                launch::open(driver, opening, "claude", invocation)
+                let make = |_| {
+                    Ok(tj::claude::Driver::locate(
+                        &runtime::Upgrade::installed()?,
+                        invocation.folders.claude()?,
+                        invocation.folders.cache()?,
+                    )?)
+                };
+                launch::open(make, opening, "claude", invocation, &api)
             }
+            Action::Codex(api) => codex::run(invocation, &api),
             Action::Lanes => lanes::run(invocation.folders.config()?).map(done),
-            Action::Selection => selection::run(invocation).map(done),
+            Action::Selection(api) => selection::run(invocation, &api).map(done),
             Action::Report => report::run(state()?).map(done),
             Action::Recover(recover) => recover::run(&recover, invocation).map(done),
             Action::Sessions(command) => {

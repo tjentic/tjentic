@@ -1324,7 +1324,9 @@ Every step's pull request is reviewed with the Rust standards as a primary dimen
 
 TJ's own view for your main Claude conversation (option C) is step 9, inside the core ([decision D5](#decisions-before-building)): the core is done only when it passes the switch criteria.
 
-**Running the Rust sessions.** [#330](https://github.com/tjentic/tjentic/issues/330) replaced the plan that ran the Rust sessions beside the Python `tj` on one store. There is no Python `tj` beside the Rust one and no shared store: one switch makes `tj` Rust only and deletes the Python, and the later steps build on the Rust-only `tj` ([#330's requirements](rust-only/requirements.md)).
+**Running the Rust sessions.** [#330](https://github.com/tjentic/tjentic/issues/330) replaced the plan that ran the Rust sessions beside the Python `tj` on one store.
+
+There is no Python `tj` beside the Rust one and no shared store: one switch makes `tj` Rust only and deletes the Python, and the later steps build on the Rust-only `tj` ([#330's requirements](rust-only/requirements.md)).
 
 ### 6.1 Step 1: package, rulesets, merge policy and CI
 
@@ -1344,7 +1346,9 @@ Step 2 is where the agent starts writing the core. It comes in small parts, each
 
 #### Step 2a: lanes and clients
 
-Only `domain::client` (the `Client` and `Family` enums, `Effort` and each client's built-in lanes), `domain::lane` (`Lane`, `Setting`, `Ladder` and `Override`, a checked change to one lane), the `config` adapter's reading of the `[lanes]` table, and the command that prints it. No async code, no network and no store. It adds `strum`, `enum-map` and `comfy-table`, [compared with the alternatives](#26-design-checklist-for-steps-2-and-3), because the [dependency selection standard](https://github.com/tjentic/rust-standards/blob/263f0415132214dea3b9444e835e6e10d102e045/plugins/rust/skills/conventions/dependency-selection/SKILL.md) takes a maintained crate over hand-written general-purpose code.
+Only `domain::client` (the `Client` and `Family` enums, `Effort` and each client's built-in lanes), `domain::lane` (`Lane`, `Setting`, `Ladder` and `Override`, a checked change to one lane), the `config` adapter's reading of the `[lanes]` table, and the command that prints it. No async code, no network and no store.
+
+It adds `strum`, `enum-map` and `comfy-table`, [compared with the alternatives](#26-design-checklist-for-steps-2-and-3), because the [dependency selection standard](https://github.com/tjentic/rust-standards/blob/263f0415132214dea3b9444e835e6e10d102e045/plugins/rust/skills/conventions/dependency-selection/SKILL.md) takes a maintained crate over hand-written general-purpose code.
 
 It stays small enough to read in one sitting, and covers enums whose members answer facts, derive macros, newtypes with a checked constructor, one error enum per fallible operation, `TryFrom` at an adapter's edge, and unit tests beside the code.
 
@@ -1507,17 +1511,27 @@ The switch from `ureq` to `reqwest`, and what a session needs at launch:
 
 Accepted by Tommy on 3 Dec 2026 ([#150](https://github.com/tjentic/tjentic/issues/150)), except the 4 Dec changes [awaiting his acceptance](session-lifecycle/design.md#111-awaiting-tommys-acceptance).
 
-It is built after the switch of [#330](https://github.com/tjentic/tjentic/issues/330), which makes TJ Rust only, outside its stages ([§6 of #330's design](rust-only/design.md#6-delivery)). Open draft [#278](https://github.com/tjentic/tjentic/pull/278) and closed [#279](https://github.com/tjentic/tjentic/pull/279) and [#285](https://github.com/tjentic/tjentic/pull/285) are reference implementations, not merged work.
+It is built after the switch of [#330](https://github.com/tjentic/tjentic/issues/330), which makes TJ Rust only, outside its stages ([§6 of #330's design](rust-only/design.md#6-delivery)).
+
+Open draft [#278](https://github.com/tjentic/tjentic/pull/278) and closed [#279](https://github.com/tjentic/tjentic/pull/279) and [#285](https://github.com/tjentic/tjentic/pull/285) are reference implementations, not merged work.
 
 - **Tabs:** each launch records how its tab ended, and a tab counts as closed by you only on positive evidence.
 - **Outcomes:** the runtime records when a session's work is finished: its pull requests merged, its GitHub item closed when it has no pull request, or `tj finish`. Nothing may be left for the merge and item outcomes.
-- **Declaring:** `tj finish`, whoever runs it, refuses while anything blocking is left, and lists what is left outside `.worktrees/`. 2i delivers `tj finish` only: the agent's `finish` tool, with the same checks, arrives in [step 3b](#step-3b-ending-finished-sessions-and-tjs-worktree-tool) for Codex and [step 7](#67-step-7-claudes-own-screen-claude-delegation-and-the-acp-subagent-view) for Claude. Only `tj finish <session id> --abandon`, refused under any running TJ launcher, gives work up ([L15](session-lifecycle/design.md#4-decisions)).
+- **Declaring:** `tj finish`, whoever runs it, refuses while anything blocking is left, and lists what is left outside `.worktrees/`.
+
+  2i delivers `tj finish` only: the agent's `finish` tool, with the same checks, arrives in [step 3b](#step-3b-ending-finished-sessions-and-tjs-worktree-tool) for Codex and [step 7](#67-step-7-claudes-own-screen-claude-delegation-and-the-acp-subagent-view) for Claude.
+
+  Only `tj finish <session id> --abandon`, refused under any running TJ launcher, gives work up ([L15](session-lifecycle/design.md#4-decisions)).
 - **Pull requests:** one is the session's when TJ's tools recorded it, or when TJ's launch records, the worktree's `HEAD` log, the commit and GitHub agree.
-- **`tj status`:** 2i records what [#318](https://github.com/tjentic/tjentic/issues/318)'s `tj status` shows of the lifecycle, finished sessions and items left open, for every session, whichever launcher started it, so it needs no driver. #318 owns the command and its output ([#328's design](https://github.com/tjentic/tjentic/blob/e8a96f05c6e819f98944119394d12b9f0e2f88ec/designs/tj-status/design.md)).
+- **`tj status`:** 2i records what [#318](https://github.com/tjentic/tjentic/issues/318)'s `tj status` shows of the lifecycle, finished sessions and items left open, for every session, whichever launcher started it, so it needs no driver.
+
+  #318 owns the command and its output ([#328's design](https://github.com/tjentic/tjentic/blob/e8a96f05c6e819f98944119394d12b9f0e2f88ec/designs/tj-status/design.md)).
 
 `domain::session::work` arrives. The rules, decisions and checklist answers are in the [session lifecycle design](session-lifecycle/design.md).
 
-Its acceptance cases are in the design's [step 2i table](session-lifecycle/cases.md#21-step-2i-a-sessions-tab-and-its-work), with one for each [TJ Agents failure](session-lifecycle/cases.md#1-tj-agents-failures-as-acceptance-cases) the part covers. The first is today's: after step 2c merged in [PR #143](https://github.com/tjentic/tjentic/pull/143), its session still showed in `tj recover` like unfinished work.
+Its acceptance cases are in the design's [step 2i table](session-lifecycle/cases.md#21-step-2i-a-sessions-tab-and-its-work), with one for each [TJ Agents failure](session-lifecycle/cases.md#1-tj-agents-failures-as-acceptance-cases) the part covers.
+
+The first is today's: after step 2c merged in [PR #143](https://github.com/tjentic/tjentic/pull/143), its session still showed in `tj recover` like unfinished work.
 
 #### Step 2j: worktree removal
 
@@ -1542,15 +1556,23 @@ It is built after the switch of [#330](https://github.com/tjentic/tjentic/issues
 
 - **Scope:** `tj recover` with no arguments covers the sessions whose recorded worktree is the current folder or below it, and every worktree of a repository with a checkout there, wherever it is. From `~` that is every project, and outside a repository it doesn't refuse.
 - **Asking first:** for each repository in turn it takes that repository's lock, skipping and reporting one another run holds, and asks the forge what finished.
-- **Reopening:** it reopens every such session whose work is unfinished, and `tj recover --open` every such session whose tab stopped while open, untracked ones included, except work already finished. They open at once, grouped by project, each in its recorded worktree, recreated if it has gone, in a new tab of the current Kitty window, through each client's launcher.
+- **Reopening:** it reopens every such session whose work is unfinished, and `tj recover --open` every such session whose tab stopped while open, untracked ones included, except work already finished.
+
+  They open at once, grouped by project, each in its recorded worktree, recreated if it has gone, in a new tab of the current Kitty window, through each client's launcher.
 - **Reporting:** each is reported as reopened only once its launch is confirmed, after its client has run a few seconds. A launch that exits first is reported as started, then exited, and its tab keeps the error until a key is pressed.
 - **One session:** `tj recover <session id>`, which the switch builds, reopens one session by its ID, finished or untracked too; 2k restores its missing worktree first. Reopening by tab name comes once [#310](https://github.com/tjentic/tjentic/issues/310) makes a session's name its tab title; when several share a name, it lists the matches and opens none.
-- **Kitty's setup:** 2k uses the remote control #330's terminal adapter already needs, and adds no Kitty configuration. Its install only checks that remote control is reachable and, if not, says exactly what to set, linking [Kitty's docs](https://sw.kovidgoyal.net/kitty/remote-control/). Restricting remote control is [#413](https://github.com/tjentic/tjentic/issues/413).
+- **Kitty's setup:** 2k uses the remote control #330's terminal adapter already needs, and adds no Kitty configuration. Its install only checks that remote control is reachable and, if not, says exactly what to set, linking [Kitty's docs](https://sw.kovidgoyal.net/kitty/remote-control/).
+
+  Restricting remote control is [#413](https://github.com/tjentic/tjentic/issues/413).
 - **Other forms:** every form that reopens checks for an update first. `tj recover --list` lists the unfinished work, opening nothing, and `tj recover --search TEXT` searches over the same folder scope.
-- **From the switch:** #330's switch already makes `tj recover <session id>` the one way to resume, moves text search to `--search` and removes `--resume`, `--all` and `--project` ([§2.1 of #330's design](rust-only/design.md#21-one-entry-who-is-calling), [R17](rust-only/design.md#3-decisions)). 2k adds only the forms of Tommy's decision [L13](session-lifecycle/design.md#4-decisions) that the switch doesn't: the bare form's reopening, `--open`, `--list` and the folder scope.
+- **From the switch:** #330's switch already makes `tj recover <session id>` the one way to resume, moves text search to `--search` and removes `--resume`, `--all` and `--project` ([§2.1 of #330's design](rust-only/design.md#21-one-entry-who-is-calling), [R17](rust-only/design.md#3-decisions)).
+
+  2k adds only the forms of Tommy's decision [L13](session-lifecycle/design.md#4-decisions) that the switch doesn't: the bare form's reopening, `--open`, `--list` and the folder scope.
 - **Order with 2j:** 2k's first pull requests restore a missing worktree Git still registers in place and report the rest. They merge before 2j, which depends on them. 2j adds recreation, with [#307](https://github.com/tjentic/tjentic/issues/307) for worktrees Git has forgotten.
 
-2k extends the `terminal` adapter, for Kitty, that #330's switch adds for handoff ([§2.5](rust-only/design.md#25-handoff) and [§8](rust-only/design.md#8-checklist-answers) of #330's design), to open the tabs `tj recover` reopens. Its cases are in the design's [step 2k table](session-lifecycle/cases.md#23-step-2k-tj-recover-reopens-sessions-by-work-tab-or-id).
+2k extends the `terminal` adapter, for Kitty, that #330's switch adds for handoff ([§2.5](rust-only/design.md#25-handoff) and [§8](rust-only/design.md#8-checklist-answers) of #330's design), to open the tabs `tj recover` reopens.
+
+Its cases are in the design's [step 2k table](session-lifecycle/cases.md#23-step-2k-tj-recover-reopens-sessions-by-work-tab-or-id).
 
 #### Step 2l: Azure Boards items
 
@@ -1558,7 +1580,13 @@ Accepted by Tommy on 3 Dec 2026, except the 4 Dec changes [awaiting his acceptan
 
 It is built after the switch of [#330](https://github.com/tjentic/tjentic/issues/330), which makes TJ Rust only, outside its stages ([§6 of #330's design](rust-only/design.md#6-delivery)).
 
-The Azure Boards adapter reads an item's state, so a session's Azure item can finish its work. Under `complete = "allow"`, it applies the Azure Boards app's default transition when a tracked session's pull request that says `Fixes AB#<id>` merges into the default branch, if a look saw it open while the setting was on, so earlier merges are never moved ([which merges owe a transition](session-lifecycle/tabs-and-work.md#5-completing-the-tracker-item)). It uses the core's HTTP client as it is, `ureq` per #330's [R8](rust-only/design.md#3-decisions), until step 4a swaps it, and reaches it through the forge and tracker ports, so the swap doesn't change 2l, and 2l doesn't depend on 4a. Its cases are in the design's [step 2l table](session-lifecycle/cases.md#24-step-2l-azure-boards-items).
+The Azure Boards adapter reads an item's state, so a session's Azure item can finish its work.
+
+Under `complete = "allow"`, it applies the Azure Boards app's default transition when a tracked session's pull request that says `Fixes AB#<id>` merges into the default branch, if a look saw it open while the setting was on, so earlier merges are never moved ([which merges owe a transition](session-lifecycle/tabs-and-work.md#5-completing-the-tracker-item)).
+
+It uses the core's HTTP client as it is, `ureq` per #330's [R8](rust-only/design.md#3-decisions), until step 4a swaps it, and reaches it through the forge and tracker ports, so the swap doesn't change 2l, and 2l doesn't depend on 4a.
+
+Its cases are in the design's [step 2l table](session-lifecycle/cases.md#24-step-2l-azure-boards-items).
 
 ### 6.3 Step 3: Codex driver and relay
 
@@ -1726,9 +1754,13 @@ TJ's pin pull request and its merge under the marketplace's own `.tjentic/config
 
 ### 6.8 Step 8: cutover to one `tj`
 
-*Moved ahead of steps 3 to 7 on 4 Dec 2026 and built as the [Rust-only design](rust-only/design.md).* Its one switch replaces the Python package, removes `tj-listener`, rewrites the handoff in Rust with the routing cases from the closed [PR #11](https://github.com/tjentic/tjentic/pull/11), gives TJ a fresh database of Rust's own and tests a fresh install on Linux and Windows ([#330](https://github.com/tjentic/tjentic/issues/330), [#330's requirements](rust-only/requirements.md)). So it supersedes most of this step, its Fresh install, Handoff and One command cases included. The cases below stay acceptance cases.
+*Moved ahead of steps 3 to 7 on 4 Dec 2026 and built as the [Rust-only design](rust-only/design.md).* Its one switch replaces the Python package, removes `tj-listener`, rewrites the handoff in Rust with the routing cases from the closed [PR #11](https://github.com/tjentic/tjentic/pull/11), gives TJ a fresh database of Rust's own and tests a fresh install on Linux and Windows ([#330](https://github.com/tjentic/tjentic/issues/330), [#330's requirements](rust-only/requirements.md)).
 
-Its remaining work is done or moved to the switch. The publishers' side, dropping their SessionStart hooks, is done: none of the marketplace's plugins has a `SessionStart` hook ([§2.3 of #330's design](rust-only/design.md#23-starting-a-session)), so no hook launcher is left to bundle. Its two cases below now run at the switch ([§5 of #330's design](rust-only/design.md#5-tests)). So step 8 closes with the switch.
+So it supersedes most of this step, its Fresh install, Handoff and One command cases included. The cases below stay acceptance cases.
+
+Its remaining work is done or moved to the switch. The publishers' side, dropping their SessionStart hooks, is done: none of the marketplace's plugins has a `SessionStart` hook ([§2.3 of #330's design](rust-only/design.md#23-starting-a-session)), so no hook launcher is left to bundle.
+
+Its two cases below now run at the switch ([§5 of #330's design](rust-only/design.md#5-tests)). So step 8 closes with the switch.
 
 | Case | Passes when | Tier |
 | --- | --- | --- |
@@ -1774,7 +1806,9 @@ Decided in [D5](#decisions-before-building). TJ runs your main Claude conversati
 - [ ] **A client version TJ was not built for** (owner: Tommy). *Recommendation:* start anyway, warn once and record a `Report`, rather than refuse, so an automatic client update never stops your work. Native CI on the new version decides when `clients.toml` moves.
 - [ ] **Codex on Windows** (owner: Tommy). *Recommendation:* check `unix://` on Windows in step 3; Windows 10 and later have Unix sockets. If Codex refuses it, listen on `ws://127.0.0.1` with `--ws-auth capability-token`. The terminal then sends the token through `--remote-auth-token-env`, so only TJ's terminal can connect.
 - [ ] **Review before ready** (owner: Tommy; designed before step 3 starts). TJ marks a pull request ready for a person's review, or merges it, only when the `tj review` check at its exact head passed with no serious finding and that review lists no finding marked "fix in this PR", the criterion the [review gate](review-gate/design.md) settles and the "Reviewed before ready" case records (Tommy, 1, 2 and 3 December 2026). The gate also settles how a review is recorded, Renovate's pin pull requests' exemption and a repository that selects no review procedure, which gets TJ's default. To design: how "ready" is controlled, including `gh pr ready` and creating a pull request that isn't a draft; what a change of base does; how an agent is kept from running `tj approve`; and whether heads approved with `tj approve` are exempt. *Recommendation:* none yet. Two earlier proposals were dropped: TJ delegating the review, since delegation arrives in step 5, and exempting approved heads, since an agent can run `tj approve`.
-- [x] **`tj workflow` at cutover** (owner: Tommy). *Decided by Tommy on 4 Dec 2026:* the Python command goes at the switch, and its loop is designed fresh for both clients as [#334](https://github.com/tjentic/tjentic/issues/334), as the [Rust-only requirements](rust-only/requirements.md#9-decisions) record. *Earlier recommendation:* retire it at step 8 unless you still use it; finish, wait and hold come back on the drivers afterwards. Finishing comes in step 2i and step 3b ([session lifecycle](session-lifecycle/design.md)).
+- [x] **`tj workflow` at cutover** (owner: Tommy). *Decided by Tommy on 4 Dec 2026:* the Python command goes at the switch, and its loop is designed fresh for both clients as [#334](https://github.com/tjentic/tjentic/issues/334), as the [Rust-only requirements](rust-only/requirements.md#9-decisions) record.
+
+  *Earlier recommendation:* retire it at step 8 unless you still use it; finish, wait and hold come back on the drivers afterwards. Finishing comes in step 2i and step 3b ([session lifecycle](session-lifecycle/design.md)).
 
 ---
 

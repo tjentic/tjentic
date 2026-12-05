@@ -8,7 +8,9 @@
 
 ### In 30 seconds
 
-- The runtime removes only in a repository whose removal owner Tommy made its store, one repository at a time under a lock in Git's common directory, and only under `.worktrees/`, or a merged one in an old sibling folder, timed by [the evidence](#2-evidence-that-permits-removal), or one `tj recover` recreated there, and only when Git and GitHub prove that everything in it is merged or in the default branch.
+- The runtime removes only in a repository whose removal owner Tommy made its store, one repository at a time under a lock in Git's common directory.
+- It removes only under `.worktrees/`, or a merged one in an old sibling folder, timed by [the evidence](#2-evidence-that-permits-removal), or one `tj recover` recreated there.
+- It removes only when Git and GitHub prove that everything in it is merged or in the default branch.
 - Eleven gates must hold, and are checked again just before Git runs. Any doubt keeps the worktree, and `tj status` says why.
 - Commits only Git's history reaches are saved as refs first, and the store row is a journal, so a removal cut off at any point is finished or kept safely.
 
@@ -19,13 +21,17 @@
 From [step 2j](../core.md#step-2j-worktree-removal), in the runtime.
 
 - **One removal at a time per repository.** A sweep holds a lock in the repository's Git common directory, `<git-common-dir>/tjentic-removal.lock`, so no two runtimes ever remove in one repository at once, whatever their state folders.
-- **Tommy gives a store a repository's removals; no store takes them.** A store removes in a repository only after Tommy has seen that repository's removal preview and confirmed it. Confirming makes this store the repository's removal owner, recorded in `<git-common-dir>/tjentic-removal-owner`, with the store's ID and its state folder, and in the store's `removal_owners`. This is 2j's first guarantee, applied per repository.
+- **Tommy gives a store a repository's removals; no store takes them.** A store removes in a repository only after Tommy has seen that repository's removal preview and confirmed it.
+
+  Confirming makes this store the repository's removal owner, recorded in `<git-common-dir>/tjentic-removal-owner`, with the store's ID and its state folder, and in the store's `removal_owners`. This is 2j's first guarantee, applied per repository.
 - **Nothing becomes the owner automatically,** so a scratch or development store never removes in a real clone unless Tommy confirms there. Tests confirm in their scratch repositories the same way.
 - **Confirming moves ownership,** from another store, or from a new database in the same state folder. The preview names the current owner and its folder.
-- **In a repository it owns,** the evidence applies to every worktree, recorded or not, as [gate 1](#3-gates) and [L3](decisions.md#3-l3-which-worktrees-does-tj-remove-and-how) allow: merged, unused or recreated evidence under `.worktrees/`, and only merged or recreated evidence in an old sibling folder. So the old sibling folders' merged worktrees go, as Tommy accepted ([open question](design.md#8-open-questions)).
+- **In a repository it owns,** the evidence applies to every worktree, recorded or not, as [gate 1](#3-gates) and [L3](decisions.md#3-l3-which-worktrees-does-tj-remove-and-how) allow: merged, unused or recreated evidence under `.worktrees/`, and only merged or recreated evidence in an old sibling folder.
+
+  So the old sibling folders' merged worktrees go, as Tommy accepted ([open question](design.md#8-open-questions)).
 - How the preview and the confirmation work is designed with 2j's own build ([running it](design.md#7-running-it)).
 
-The sweep runs: after a session finishes and its processes are gone; at each look, for every other worktree under `.worktrees/`, or in an old sibling folder, of a repository this store owns; and every minute while a worktree is kept with `InUse`, waiting for a process to leave. Once it has left, the removal's last recheck takes a fresh look first if the last one began more than 5 minutes earlier ([§4](#4-removing)).
+The sweep runs: after a session finishes and its processes are gone; at each look, for every other worktree under `.worktrees/`, or in an old sibling folder, of a repository this store owns; and every minute while a worktree is kept with `InUse`, waiting for a process to leave. Once it has left, the removal's last recheck takes a fresh listing first if the last complete one began more than 5 minutes earlier ([§4](#4-removing)).
 
 **Installing 2j** guarantees that nothing is removed in a repository until Tommy has seen its preview and confirmed it, as above, and that once 2j has run, no rollback of any part loses a worktree or the records needed to recreate one ([running it](design.md#7-running-it)).
 
@@ -35,19 +41,33 @@ The sweep runs: after a session finishes and its processes are gone; at each loo
 
 Each is proven by Git and GitHub. Which session finished never decides whether a worktree is removed without evidence; it can change only the timing: unused evidence skips the day's wait when the last session in the worktree finished, and the quiet hour is waived when a session finished by that merge.
 
-- **Merged:** a pull request from the worktree's branch merged into its base, the merge commit is in that base branch just fetched, no pull request from the branch is open, and everything the worktree holds is in the merge, as [nothing left](tabs-and-work.md#2-how-tj-learns-the-work-is-finished) compares it. A stacked pull request whose base branch was deleted follows the chain on GitHub: B merged into A, and A's pull request merged into the default branch, at most 5 levels, each pull request merged, ending at the default branch. A chain TJ can't follow keeps the worktree, and `tj status` shows "kept: base deleted" (`Reason::BaseDeleted`).
-- **Unused:** its `HEAD` is in the freshly fetched default branch and it has no changes, and either the last session in it has finished work and nothing in it changed since that finish, or nothing in it has changed for a day: its `HEAD` log and every file that isn't ignored are more than a day old. Any other worktree waits the day, because one you created a moment ago looks the same. It also covers one an agent tidied up after its merge, as `dev:pull-requests` says: switching to the default branch leaves no branch to show the merge.
-- **Quiet, unless a session in it finished by that merge:** besides merged evidence, TJ first saw the merge at least an hour ago, and nothing in the worktree changed since then: its `HEAD` log and every file that isn't ignored are older than that moment. Both times are this machine's, so GitHub's clock never enters. A session that works there through absolute paths, as agents do until step 3b's [`worktree` tool](recovery.md#2-where-a-sessions-worktree-and-pull-requests-come-from), has no process inside for gate 6 to see. The plan's "recheck the session for pending work" has no session to recheck here, so an hour without Git activity stands in for it.
+- **Merged:** a pull request from the worktree's branch merged into its base, the merge commit is in that base branch just fetched, no pull request from the branch is open, and everything the worktree holds is in the merge, as [nothing left](tabs-and-work.md#2-how-tj-learns-the-work-is-finished) compares it.
+
+  A stacked pull request whose base branch was deleted follows the chain on GitHub: B merged into A, and A's pull request merged into the default branch, at most 5 levels, each pull request merged, ending at the default branch.
+
+  A chain TJ can't follow keeps the worktree, and `tj status` shows "kept: base deleted" (`Reason::BaseDeleted`).
+- **Unused:** its `HEAD` is in the freshly fetched default branch and it has no changes, and either the last session in it has finished work and nothing in it changed since that finish, or nothing in it has changed for a day: its `HEAD` log and every file that isn't ignored are more than a day old.
+
+  Any other worktree waits the day, because one you created a moment ago looks the same. It also covers one an agent tidied up after its merge, as `dev:pull-requests` says: switching to the default branch leaves no branch to show the merge.
+- **Quiet, unless a session in it finished by that merge:** besides merged evidence, TJ first saw the merge at least an hour ago, and nothing in the worktree changed since then: its `HEAD` log and every file that isn't ignored are older than that moment. Both times are this machine's, so GitHub's clock never enters.
+
+  A session that works there through absolute paths, as agents do until step 3b's [`worktree` tool](recovery.md#2-where-a-sessions-worktree-and-pull-requests-come-from), has no process inside for gate 6 to see.
+
+  The plan's "recheck the session for pending work" has no session to recheck here, so an hour without Git activity stands in for it.
 - **Recreated:** `tj recover` recreated it from a removal journal, as its row in `recreations` records, with the head it was recreated at and the reopening launch, and all of these hold:
   - its `HEAD` is still that journal's head;
   - it has no changes;
   - no session runs there;
   - either the session it was recreated for has launched there since and stopped, or its client didn't start, within the wait of `tj recover` or `tj recover --open` ([`tj recover`](recovery.md#1-tj-recover) step 6) or when `tj recover <session id>` resumed it, or no launch has used it since it was recreated and it has been quiet for a day, as unused evidence measures it.
 
-  So a tab still starting is never left without its folder, and one recreated for a session nobody reopened doesn't stay for ever. A sweep reads `recreations`, so a recreated worktree is held to this evidence only until new work appears in it; from then on it is an ordinary worktree, and merged or unused evidence about the new work applies. It came back only so a finished session could be read in place, as [L6](design.md#4-decisions) intends.
+  So a tab still starting is never left without its folder, and one recreated for a session nobody reopened doesn't stay for ever.
+
+  A sweep reads `recreations`, so a recreated worktree is held to this evidence only until new work appears in it; from then on it is an ordinary worktree, and merged or unused evidence about the new work applies. It came back only so a finished session could be read in place, as [L6](design.md#4-decisions) intends.
 
   - **The comparison point** is the head the first removal recorded in its journal, which is the commit the worktree is recreated at, whether that removal rested on merged or unused evidence. The second removal deletes the branch only when its tip is still that head, unchanged since the recreation; whether it equals the merge doesn't matter.
-  - **New work** is measured against the head the worktree was recreated at, not its branch's tip: its `HEAD` has moved from that head, or it has changes. A worktree recreated detached, after its branch moved on, holds no new work while neither is true, so it goes again once its session stops unchanged, as [L6](design.md#4-decisions) says. Once it holds new work, it is an ordinary worktree: merged or unused evidence about the new work applies.
+  - **New work** is measured against the head the worktree was recreated at, not its branch's tip: its `HEAD` has moved from that head, or it has changes.
+
+    A worktree recreated detached, after its branch moved on, holds no new work while neither is true, so it goes again once its session stops unchanged, as [L6](design.md#4-decisions) says. Once it holds new work, it is an ordinary worktree: merged or unused evidence about the new work applies.
   - **Saved refs** keep any commit the default branch doesn't reach before a later removal, as for any removal.
 
 ---
@@ -59,7 +79,9 @@ Every one must hold. All are checked again right before Git runs. The sweep and 
 - **`tj status` never fetches and never writes.** It evaluates the gates on what the store and Git already hold.
 - **Each repository's last fetch time and its last look's error** are recorded, and `tj status` shows them.
 - **Each verdict shows what it rests on:** the merge, the fetch and the quiet hour it used, or the gate that keeps the worktree.
-- **Verdicts read what the looks recorded,** each branch's merge, open pull request and when TJ first saw the merge among them, so `tj status` needs no fetch. **A verdict that needs a fact not yet gathered** shows as "unknown until the first look", such as a merge not yet fetched, or a quiet hour that hasn't started. Only the runtime's look gathers it, and the sweep decides then. TJ reads Git with `--no-optional-locks`, so its own reads never rewrite a worktree's index ✔ by the reviewer.
+- **Verdicts read what the looks recorded,** each branch's merge, open pull request and when TJ first saw the merge among them, so `tj status` needs no fetch. **A verdict that needs a fact not yet gathered** shows as "unknown until the first look", such as a merge not yet fetched, or a quiet hour that hasn't started.
+
+  Only the runtime's look gathers it, and the sweep decides then. TJ reads Git with `--no-optional-locks`, so its own reads never rewrite a worktree's index ✔ by the reviewer.
 
 | # | Gate | Refused when | Why |
 | --- | --- | --- | --- |
@@ -81,11 +103,21 @@ Every one must hold. All are checked again right before Git runs. The sweep and 
 
 The store row is the journal. Its shape, and how a removal cut off is finished, are designed and reviewed with 2j's stage, as Tommy decided on 4 Dec 2026; this design states the steps and the guarantees.
 
-1. **Save commits only Git's history reaches.** Some commits in the worktree's `HEAD` log or its branch's log may be reachable from no other ref and not from the merged head, or, for unused evidence, which has no merge, not from the default branch: work on a detached `HEAD`, or commits a reset dropped. For each newest such commit, TJ writes a ref `refs/tj/saved/<removal>/<n>`, and the journal lists them. Removing the worktree and the branch deletes both logs, and Git would later prune the commits ✔.
-2. **Check every gate again,** right before Git runs, ignored files and open pull requests included, as [§3](#3-gates) says. A gate that fails keeps the worktree, as `Kept` with its reason. A process in the worktree (gate 6) keeps it as `Kept` with `Reason::InUse`, so launches are allowed there, and the next sweep tries again. This last recheck before `Removing` uses open pull requests from a look begun at most 5 minutes earlier; with older facts TJ takes a fresh look first, and if that look fails the worktree is kept.
-3. **Record `Removing`,** with the path, the head, the branch and the ignored entries that will go. `Removing` is set only here, right before Git runs. The transaction that records it refuses if a launch has opened in that folder since the gate check, keeping the worktree, and the transaction that opens a launch refuses on `Removing`. The store serializes both, so a removal and a new session never meet.
-4. Run `git worktree remove <path>`, without `--force`, so Git checks once more. If Git refuses and the worktree is intact, Git still listing it and its `.git` file in place, the removal is `Kept` with `Reason::GitRefused` and Git's message: launches and `tj recover` are allowed there, and the next sweep tries again. If Git had partly deleted it, the removal is `Kept` with `Reason::Stuck` and what remains, reported once. `Stuck` clears when a later sweep finishes the removal, when `tj recover <session id>` restores the worktree in place, restoring the missing tracked files at the journalled head and deleting nothing (`Removal::restored`), or when the folder is gone and Git no longer lists it, which records `Removed`; `tj status` shows which command clears it.
-5. Once the worktree is gone, TJ deletes the local branch if it still exists and its tip is in the merge, the merged head or an ancestor of it, or for an unused worktree in the default branch; for a recreated worktree with no new work, only if its tip is still the journalled head it was recreated at; once it has new work, the ordinary rule above applies. It runs `git update-ref -d refs/heads/<branch> <tip>` with the tip it just read, so Git deletes the branch only if nothing moved it since, and then `git config --remove-section branch.<branch>` if that section exists, so a later branch of the same name inherits no upstream. First TJ checks that no other worktree has the branch checked out. It never deletes the default branch, nor a branch a GitHub ruleset protects, the repository's way of naming a branch as persistent. A branch already gone, deleted by an agent as `dev:pull-requests` says, is fine. A branch holding commits the merge lacks is kept, and the record says why. For a worktree recreated after a merged removal, the merge in step 1 is the one its first removal proved, which that removal's record keeps. One recreated after an unused removal has no merge: step 1 saves the commits the default branch doesn't reach.
+1. **Save commits only Git's history reaches.** Some commits in the worktree's `HEAD` log or its branch's log may be reachable from no other ref and not from the merged head, or, for unused evidence, which has no merge, not from the default branch: work on a detached `HEAD`, or commits a reset dropped.
+
+   For each newest such commit, TJ writes a ref `refs/tj/saved/<removal>/<n>`, and the journal lists them. Removing the worktree and the branch deletes both logs, and Git would later prune the commits ✔.
+2. **Check every gate again,** right before Git runs, ignored files and open pull requests included, as [§3](#3-gates) says. A gate that fails keeps the worktree, as `Kept` with its reason. A process in the worktree (gate 6) keeps it as `Kept` with `Reason::InUse`, so launches are allowed there, and the next sweep tries again. This last recheck before `Removing` needs the repository's last complete listing of open pull requests, `repositories.open_pulls_began_at`, to have begun at most 5 minutes earlier, or takes a fresh complete listing first; if that fails, the worktree is kept. An empty list with a fresh time means no open pull request.
+3. **Record `Removing`,** with the path, the head, the branch and the ignored entries that will go. `Removing` is set only here, right before Git runs.
+
+   The transaction that records it refuses if a launch has opened in that folder since the gate check, keeping the worktree, and the transaction that opens a launch refuses on `Removing`. The store serializes both, so a removal and a new session never meet.
+4. Run `git worktree remove <path>`, without `--force`, so Git checks once more. If Git refuses and the worktree is intact, Git still listing it and its `.git` file in place, the removal is `Kept` with `Reason::GitRefused` and Git's message: launches and `tj recover` are allowed there, and the next sweep tries again. If Git had partly deleted it, the removal is `Kept` with `Reason::Stuck` and what remains, reported once. `Stuck` stays until the worktree is restored or gone, and launches stay refused throughout. The gates don't apply to it: they passed before Git ran, and no launch has started inside since. A later sweep only retries Git's removal, after rechecking gate 6, no process inside; if Git refuses again, it stays `Stuck`. `tj recover <session id>` restores it in place, restoring the missing tracked files at the journalled head and deleting nothing (`Removal::restored`). A folder gone that Git no longer lists records `Removed`. `tj status` shows which command clears it.
+5. Once the worktree is gone, TJ deletes the local branch if it still exists and its tip is in the merge, the merged head or an ancestor of it, or for an unused worktree in the default branch; for a recreated worktree with no new work, only if its tip is still the journalled head it was recreated at; once it has new work, the ordinary rule above applies.
+
+   It runs `git update-ref -d refs/heads/<branch> <tip>` with the tip it just read, so Git deletes the branch only if nothing moved it since, and then `git config --remove-section branch.<branch>` if that section exists, so a later branch of the same name inherits no upstream.
+
+   First TJ checks that no other worktree has the branch checked out. It never deletes the default branch, nor a branch a GitHub ruleset protects, the repository's way of naming a branch as persistent. A branch already gone, deleted by an agent as `dev:pull-requests` says, is fine.
+
+   A branch holding commits the merge lacks is kept, and the record says why. For a worktree recreated after a merged removal, the merge in step 1 is the one its first removal proved, which that removal's record keeps. One recreated after an unused removal has no merge: step 1 saves the commits the default branch doesn't reach.
 6. Record `Removed`, with what happened to the branch, only once the folder is gone and Git no longer lists the worktree. An empty folder left behind is not removed. `tj status` then says removed, and lists a branch it kept, with its reason, as a remainder, not as pending.
 
 - **While removing,** a worktree in `Removing` isn't read for work, and no launch may begin there, nor in one kept as `Stuck` because Git partly deleted it. A worktree kept for any other reason, such as changed files, a process in it or Git refusing to remove it intact, takes a launch.

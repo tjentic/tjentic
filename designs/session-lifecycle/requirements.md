@@ -17,7 +17,13 @@
 
 ## 1. Outcome and problem
 
-Tommy asked, on [#150](https://github.com/tjentic/tjentic/issues/150) and in [his review](design.md#41-tommys-review-2-december-2026), that `tj recover` reopen every unfinished session in its recorded worktree (1 Dec 2026), that a closed tab and unfinished work be different things, with `--open` for the sessions that were open (2 Dec), and that `tj recover <session id>` reopen one from any folder, the other forms covering the sessions under the current folder (4 Dec). Today nothing records whether work is finished ([PR #143](https://github.com/tjentic/tjentic/pull/143)), a closed tab, a shutdown and a crash look the same, about 40 worktrees had piled up by 1 Dec, and TJ Agents' hooks and requests to agents failed in [20 ways](cases.md#1-tj-agents-failures-as-acceptance-cases).
+Tommy asked, on [#150](https://github.com/tjentic/tjentic/issues/150) and in [his review](design.md#41-tommys-review-2-december-2026):
+
+- **1 Dec 2026:** `tj recover` reopens every unfinished session in its recorded worktree.
+- **2 Dec:** a closed tab and unfinished work are different things, and `--open` reopens the sessions that were open.
+- **4 Dec:** `tj recover <session id>` reopens one from any folder, and the other forms cover the sessions under the current folder.
+
+Today nothing records whether work is finished ([PR #143](https://github.com/tjentic/tjentic/pull/143)), a closed tab, a shutdown and a crash look the same, about 40 worktrees had piled up by 1 Dec, and TJ Agents' hooks and requests to agents failed in [20 ways](cases.md#1-tj-agents-failures-as-acceptance-cases).
 
 ---
 

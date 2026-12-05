@@ -18,9 +18,13 @@
 - **TJ records two facts about every session: its tab and its work.** Each launch records how its tab ended, and a tab counts as closed by you only on positive evidence, so a mistake brings a tab back rather than losing one. A session's work is unfinished until an outcome holds, whatever happens to its tab.
 - **TJ learns that work is finished from facts, never from one signal.**
   - **Declared** by `tj finish` or TJ's `finish` tool, which refuse while anything blocking is left; only `tj finish <session id> --abandon`, from your own terminal, gives work up ([L15](#4-decisions)).
-  - **Merged** when the session's pull requests merge, or **item closed** when its item closes, with nothing of its work left anywhere else. A pull request is the session's when TJ's tools recorded it, or when three facts agree: its head repository is this one, its head branch is one the session had checked out, and its commit list holds one of the session's own recorded commits.
+  - **Merged** when the session's pull requests merge, or **item closed** when its item closes, with nothing of its work left anywhere else.
+
+    A pull request is the session's when TJ's tools recorded it, or when three facts agree: its head repository is this one, its head branch is one the session had checked out, and its commit list holds one of the session's own recorded commits.
   - **Judged,** from step 3c, by a short confined review, only where no fact can decide ([L14](#4-decisions)).
-- **A finished session ends between turns, then its worktree goes.** TJ waits for the turn to end and a minute of quiet, never while its tab is in front of you. The runtime then removes the worktree and its local branch only on [evidence](removal.md#2-evidence-that-permits-removal) Git and GitHub prove, through eleven gates checked twice, saving history-only commits first. Any doubt keeps the worktree and says why.
+- **A finished session ends between turns, then its worktree goes.** TJ waits for the turn to end and a minute of quiet, never while its tab is in front of you.
+
+  The runtime then removes the worktree and its local branch only on [evidence](removal.md#2-evidence-that-permits-removal) Git and GitHub prove, through eleven gates checked twice, saving history-only commits first. Any doubt keeps the worktree and says why.
 - **`tj recover` reopens every unfinished session under the current folder, and `tj recover --open` every tab that stopped while open,** after asking GitHub what finished meanwhile, in new tabs of the current Kitty window. `tj recover <session id>` reopens one session, and `--list` and `--search` open nothing ([L13](#4-decisions)).
 - **Six parts build it,** after #330's switch: 2i, a session's tab and work; 2j, worktree removal; 2k, `tj recover`; 2l, Azure Boards items; 3b, ending finished sessions and TJ's `worktree`, `pull_request` and `finish` tools; 3c, the judged finish.
 
@@ -112,7 +116,9 @@ Each decision's options, and why one was chosen, are in [the options behind each
 
 ### 4.1 Tommy's review, 2 December 2026
 
-Tommy accepted L4 to L9, L11 and removing the old sibling folder as recommended. He reopened L2, asking for a session's tab and its work as two facts and for `tj recover --open`, and how TJ learns a session is finished: "as deterministic as possible", from several things that happened rather than one signal. This design answered both, and on 3 Dec 2026 he accepted L1, L2, L12 and L4's changed checks ("just get on with all of this", [recorded on #151](https://github.com/tjentic/tjentic/pull/151#issuecomment-7389813370)). A TUI of work items and their sessions is later work, recorded in the [plan](../../plans/migration/PLAN.md).
+Tommy accepted L4 to L9, L11 and removing the old sibling folder as recommended. He reopened L2, asking for a session's tab and its work as two facts and for `tj recover --open`, and how TJ learns a session is finished: "as deterministic as possible", from several things that happened rather than one signal.
+
+This design answered both, and on 3 Dec 2026 he accepted L1, L2, L12 and L4's changed checks ("just get on with all of this", [recorded on #151](https://github.com/tjentic/tjentic/pull/151#issuecomment-7389813370)). A TUI of work items and their sessions is later work, recorded in the [plan](../../plans/migration/PLAN.md).
 
 ---
 
@@ -145,13 +151,17 @@ Tommy accepted L4 to L9, L11 and removing the old sibling folder as recommended.
 
 ## 6. The tests
 
-The acceptance cases are in [their own page](cases.md): [TJ Agents' failures as acceptance cases](cases.md#1-tj-agents-failures-as-acceptance-cases), then the [cases by part](cases.md#2-cases-by-part). Each case sits in the earliest part that can pass it, so each part can pass its table before the next starts, as the [core design's build order](../core.md#6-build-order) requires.
+The acceptance cases are in [their own page](cases.md): [TJ Agents' failures as acceptance cases](cases.md#1-tj-agents-failures-as-acceptance-cases), then the [cases by part](cases.md#2-cases-by-part).
+
+Each case sits in the earliest part that can pass it, so each part can pass its table before the next starts, as the [core design's build order](../core.md#6-build-order) requires.
 
 ---
 
 ## 7. Running it
 
-**Prerequisites.** `gh` signed in. Kitty with `allow_remote_control` and `listen_on`, both set here, as #330's terminal adapter already needs; 2k's install checks that remote control is reachable. An Azure Boards tracker that TJ should complete needs `complete = "allow"`. A project whose ignored build output carries no `CACHEDIR.TAG` lists it under `[worktrees] disposable`.
+**Prerequisites.** `gh` signed in. Kitty with `allow_remote_control` and `listen_on`, both set here, as #330's terminal adapter already needs; 2k's install checks that remote control is reachable. An Azure Boards tracker that TJ should complete needs `complete = "allow"`.
+
+A project whose ignored build output carries no `CACHEDIR.TAG` lists it under `[worktrees] disposable`.
 
 **This machine today.** The 29 worktrees of this clone on 1 Dec 2026. Nothing is removed here until Tommy confirms this repository's removal preview, which makes the live store its removal owner ([removal](removal.md#1-when)); a scratch runtime never removes here.
 
@@ -169,7 +179,11 @@ The acceptance cases are in [their own page](cases.md): [TJ Agents' failures as 
 1. Before 2j installs, turn on GitHub's "Automatically delete head branches" on each tjentic repository ([L7](#4-decisions)). It was off on every one of them on 4 Dec 2026, and changing it is a repository setting that needs Tommy's approval.
 2. Build and verify against scratch folders only, as `AGENTS.md` requires: `XDG_STATE_HOME`, `LOCALAPPDATA`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `XDG_CONFIG_HOME`, `APPDATA` and `XDG_CACHE_HOME` pointed at empty folders. The tests use disposable repositories and never a real worktree.
 
-**Rolling back a part that changes the store.** Just before a part's migration runs, TJ copies the database with `VACUUM INTO` to a file beside it. Each part that changes the store, 2i, 2j, 2k, 2l, 3b and 3c, is rolled back by reinstalling the previous Rust build, pinned to its commit, with [#330's installer](../rust-only/design.md#27-install-and-self-update), and restoring the backup taken before that part's migration, losing the rows recorded since, except what 2j's second guarantee below keeps. An Azure Boards transition already applied stays applied.
+**Rolling back a part that changes the store.** Just before a part's migration runs, TJ copies the database with `VACUUM INTO` to a file beside it.
+
+Each part that changes the store, 2i, 2j, 2k, 2l, 3b and 3c, is rolled back by reinstalling the previous Rust build, pinned to its commit, with [#330's installer](../rust-only/design.md#27-install-and-self-update), and restoring the backup taken before that part's migration, losing the rows recorded since, except what 2j's second guarantee below keeps.
+
+An Azure Boards transition already applied stays applied.
 
 **2j's guarantees** (Tommy, 4 Dec 2026, "guarantees only"):
 
@@ -182,11 +196,25 @@ The preview, any hold after installing, the rollback steps and the journal's par
 
 ## 8. Open questions
 
-- [ ] **A forward-only store from 2i** (owner: Tommy, before 2i's store change). While its schema is in development, #330 resets the whole `store.sqlite3` ([§2.8 of #330's design](../rust-only/design.md#28-the-store)), so a per-table declaration can't hold, and any part's change would reset the rows written before it, a removal journal included. The question: from 2i, does the whole `store.sqlite3` migrate forward only, with no baseline reset of any table again? 2j depends on the answer: it removes nothing until the answer is yes. *Recommendation:* yes. Every part from 2i on then adds a forward migration that keeps every row, converting what #330's baseline wrote ([storage](checklists.md#1-rust)). The answer covers the whole store, so [§2.8 of #330's design](../rust-only/design.md#28-the-store), which still describes tables declared stable one by one, should follow it.
-- [x] **How 2i retires claims** (decided by this design, [L16](#4-decisions)). 2i's migration drops `worktree_claims` and its rows, whatever the answer on a forward-only store, and the same change removes `tj sessions claim`, `release` and `claims`, `domain::session`'s `Claim` and the store's claim operations, in one cutover: its binding, a session's own commits and its recorded pull requests replace them.
+- [ ] **A forward-only store from 2i** (owner: Tommy, before 2i's store change).
+
+  While its schema is in development, #330 resets the whole `store.sqlite3` ([§2.8 of #330's design](../rust-only/design.md#28-the-store)), so a per-table declaration can't hold, and any part's change would reset the rows written before it, a removal journal included.
+
+  The question: from 2i, does the whole `store.sqlite3` migrate forward only, with no baseline reset of any table again? 2j depends on the answer: it removes nothing until the answer is yes. *Recommendation:* yes.
+
+  Every part from 2i on then adds a forward migration that keeps every row, converting what #330's baseline wrote ([storage](checklists.md#1-rust)). The answer covers the whole store, so [§2.8 of #330's design](../rust-only/design.md#28-the-store), which still describes tables declared stable one by one, should follow it.
+- [x] **How 2i retires claims** (decided by this design, [L16](#4-decisions)).
+
+  2i's migration drops `worktree_claims` and its rows, whatever the answer on a forward-only store, and the same change removes `tj sessions claim`, `release` and `claims`, `domain::session`'s `Claim` and the store's claim operations, in one cutover: its binding, a session's own commits and its recorded pull requests replace them.
 - [x] **The old sibling folder** (owner: Tommy; accepted as recommended, 2 Dec 2026). 17 worktrees here sit in `tjentic.worktrees/`, beside the clone, where `dev:branching` now forbids them. Step 2j treats `<checkout>.worktrees/` as TJ's for merged removal only, timed by [the evidence](removal.md#2-evidence-that-permits-removal), and never creates one there.
-- [ ] **Opening tabs in tmux and Windows Terminal** (owner: Tommy). Front detection in tmux, so a finished session isn't ended in the pane you are in, is designed for 3b ([checklists](checklists.md#1-rust)); this question is only about opening tabs. *Recommendation:* add them to the `terminal` adapter when you use either. Until then the bulk forms of `tj recover` refuse outside Kitty, `tj recover <session id>` reopens in the current terminal, and `--list` and `--search` open nothing. The plan records the gap.
-- [ ] **What a launcher sees at logout and shutdown** (owner: Tommy, before 2i's launch endings merge, after #330's switch). Checked by hand on 4 Dec 2026 against Kitty 0.51.1 with the Python launcher of open draft [#278](https://github.com/tjentic/tjentic/pull/278): closing one tab recorded `tab-closed`, and a clean quit `quit` ([evidence](https://github.com/tjentic/tjentic/pull/278#issuecomment-7400064179)). Not yet checked: quitting Kitty, a KDE logout and a shutdown, and what logind and `systemctl` report meanwhile. If any of them would be recorded as a close, the rule changes before 2i merges, and each is checked again against the Rust launcher.
+- [ ] **Opening tabs in tmux and Windows Terminal** (owner: Tommy). Front detection in tmux, so a finished session isn't ended in the pane you are in, is designed for 3b ([checklists](checklists.md#1-rust)); this question is only about opening tabs. *Recommendation:* add them to the `terminal` adapter when you use either.
+
+  Until then the bulk forms of `tj recover` refuse outside Kitty, `tj recover <session id>` reopens in the current terminal, and `--list` and `--search` open nothing. The plan records the gap.
+- [ ] **What a launcher sees at logout and shutdown** (owner: Tommy, before 2i's launch endings merge, after #330's switch).
+
+  Checked by hand on 4 Dec 2026 against Kitty 0.51.1 with the Python launcher of open draft [#278](https://github.com/tjentic/tjentic/pull/278): closing one tab recorded `tab-closed`, and a clean quit `quit` ([evidence](https://github.com/tjentic/tjentic/pull/278#issuecomment-7400064179)).
+
+  Not yet checked: quitting Kitty, a KDE logout and a shutdown, and what logind and `systemctl` report meanwhile. If any of them would be recorded as a close, the rule changes before 2i merges, and each is checked again against the Rust launcher.
 - [x] **Where #328's `tj status` and this design disagreed** (owner: [#318](https://github.com/tjentic/tjentic/issues/318); settled on 4 Dec 2026 in [#328's design at e8a96f0](https://github.com/tjentic/tjentic/blob/e8a96f05c6e819f98944119394d12b9f0e2f88ec/designs/tj-status/design.md#21-states), [#318's answer](https://github.com/tjentic/tjentic/pull/328#issuecomment-7425555942)):
   1. **Finished comes from this design's facts.** A Codex session this design records as finished shows Finished, with its activity "unknown" beside it. With no recorded finish it stays Unknown.
   2. **`lost` is carried.** The status model's ending field carries this design's derived `lost`. "Stopped" is only a display state, grouping `lost` with the stopped-while-open endings.
@@ -196,9 +224,16 @@ The preview, any hold after installing, the rollback steps and the journal's par
 
 ## 9. Delivery
 
-Tommy made TJ Rust only on 4 Dec 2026 ([#330](https://github.com/tjentic/tjentic/issues/330), with [#330's requirements](../rust-only/requirements.md)). `main` is frozen until the switch, which replaces the Python launcher and starts Rust on a fresh `store.sqlite3`, never opening Python's database ([R13](../rust-only/design.md#3-decisions)). #330's design builds the switch in stages ([§6](../rust-only/design.md#6-delivery)); the session lifecycle isn't among them, and each part below is built on the Rust-only `tj` after the switch.
+Tommy made TJ Rust only on 4 Dec 2026 ([#330](https://github.com/tjentic/tjentic/issues/330), with [#330's requirements](../rust-only/requirements.md)).
 
-The pull requests opened for these parts before the switch are reference implementations, not merged work: open drafts [#278](https://github.com/tjentic/tjentic/pull/278) (2i's launch endings) and [#326](https://github.com/tjentic/tjentic/pull/326) (2k's `tj recover` by ID, list and search), and closed [#279](https://github.com/tjentic/tjentic/pull/279) (2i's Codex binding), [#285](https://github.com/tjentic/tjentic/pull/285) (2i's work and `tj finish`) and [#287](https://github.com/tjentic/tjentic/pull/287) (2k's `--open`).
+`main` is frozen until the switch, which replaces the Python launcher and starts Rust on a fresh `store.sqlite3`, never opening Python's database ([R13](../rust-only/design.md#3-decisions)).
+
+#330's design builds the switch in stages ([§6](../rust-only/design.md#6-delivery)); the session lifecycle isn't among them, and each part below is built on the Rust-only `tj` after the switch.
+
+The pull requests opened for these parts before the switch are reference implementations, not merged work:
+
+- open drafts [#278](https://github.com/tjentic/tjentic/pull/278) (2i's launch endings) and [#326](https://github.com/tjentic/tjentic/pull/326) (2k's `tj recover` by ID, list and search);
+- closed [#279](https://github.com/tjentic/tjentic/pull/279) (2i's Codex binding), [#285](https://github.com/tjentic/tjentic/pull/285) (2i's work and `tj finish`) and [#287](https://github.com/tjentic/tjentic/pull/287) (2k's `--open`).
 
 | Part | What it builds | State |
 | --- | --- | --- |
@@ -227,7 +262,9 @@ The Rust and Diesel checklist answers are in [their own page](checklists.md#1-ru
 
 ### 11.1 Awaiting Tommy's acceptance
 
-Everything changed on 4 Dec 2026 awaits his acceptance with [#151](https://github.com/tjentic/tjentic/pull/151), one decision per row, grouped by topic, so each can be checked off. Each names who decided it: Tommy, with the date, or this design. The [requirements](requirements.md) were written after this design, so Tommy accepts them first, then this design, checked against them. The core design's steps link here rather than restating it.
+Everything changed on 4 Dec 2026 awaits his acceptance with [#151](https://github.com/tjentic/tjentic/pull/151), one decision per row, grouped by topic, so each can be checked off. Each names who decided it: Tommy, with the date, or this design.
+
+The [requirements](requirements.md) were written after this design, so Tommy accepts them first, then this design, checked against them. The core design's steps link here rather than restating it.
 
 | Topic | Decision | Decided by | Where |
 | --- | --- | --- | --- |
@@ -338,7 +375,9 @@ The change log records changes of approach only. Each review pass, its findings 
 
 Read 1 Dec 2026.
 
-- TJ Agents: [merge-worktree-cleanup](https://github.com/tj-agents/core/blob/a687a37040588f78a37ea6ea77013e4e8adfc25d/plans/merge-worktree-cleanup/MERGE_WORKTREE_CLEANUP_PLAN.md), [verified-self-close](https://github.com/tj-agents/core/blob/a687a37040588f78a37ea6ea77013e4e8adfc25d/plans/verified-self-close/GOAL.md), [verified-terminal-cleanup](https://github.com/tj-agents/core/blob/a687a37040588f78a37ea6ea77013e4e8adfc25d/plans/verified-terminal-cleanup/GOAL.md), [outcome-verified-completion](https://github.com/tj-agents/core/blob/a687a37040588f78a37ea6ea77013e4e8adfc25d/plans/outcome-verified-completion/GOAL.md), [prune-worktrees](https://github.com/tj-agents/core/blob/a687a37040588f78a37ea6ea77013e4e8adfc25d/.agents/engineering/utility/prune-worktrees/SKILL.md), [recover-agents](https://github.com/tj-agents/core/blob/1851c00c0e31a45a3784b7adf4aa4d5f92a03723/.agents/machine/utility/recover-agents/SKILL.md), [SessionCloseOperation](https://github.com/tj-agents/core/blob/a687a37040588f78a37ea6ea77013e4e8adfc25d/plans/SessionCloseOperation/PLAN.md), [completion-ownership](https://github.com/tj-agents/core/blob/a687a37040588f78a37ea6ea77013e4e8adfc25d/plans/completion-ownership/GOAL.md), [concurrent-session-close](https://github.com/tj-agents/core/blob/a687a37040588f78a37ea6ea77013e4e8adfc25d/plans/concurrent-session-close/GOAL.md), [reaper-startup-handshake](https://github.com/tj-agents/core/blob/a687a37040588f78a37ea6ea77013e4e8adfc25d/plans/reaper-startup-handshake/GOAL.md), [BUGS and MISTAKES](https://github.com/tj-agents/core/blob/8b5aa384992434a387c329df2843d6eb78a50f0b/BUGS.md), [PR #121](https://github.com/tj-agents/core/pull/121), the Rust [closeout](https://github.com/tj-agents/cli/blob/7d650f875704613e5296f35af9c7c680752ec85b/src/run/closeout.rs) and [lifecycle](https://github.com/tj-agents/cli/blob/7d650f875704613e5296f35af9c7c680752ec85b/src/run/lifecycle.rs), and [`tj recover`](https://github.com/tj-agents/agent/blob/475d4d591c5b1e2963c7ea5feb281d7aad52d7e0/.agents/agent/runtime/tj_recover.py). `plans/close-finished-sessions/GOAL.md` never existed in Git.
+- TJ Agents: [merge-worktree-cleanup](https://github.com/tj-agents/core/blob/a687a37040588f78a37ea6ea77013e4e8adfc25d/plans/merge-worktree-cleanup/MERGE_WORKTREE_CLEANUP_PLAN.md), [verified-self-close](https://github.com/tj-agents/core/blob/a687a37040588f78a37ea6ea77013e4e8adfc25d/plans/verified-self-close/GOAL.md), [verified-terminal-cleanup](https://github.com/tj-agents/core/blob/a687a37040588f78a37ea6ea77013e4e8adfc25d/plans/verified-terminal-cleanup/GOAL.md), [outcome-verified-completion](https://github.com/tj-agents/core/blob/a687a37040588f78a37ea6ea77013e4e8adfc25d/plans/outcome-verified-completion/GOAL.md), [prune-worktrees](https://github.com/tj-agents/core/blob/a687a37040588f78a37ea6ea77013e4e8adfc25d/.agents/engineering/utility/prune-worktrees/SKILL.md), [recover-agents](https://github.com/tj-agents/core/blob/1851c00c0e31a45a3784b7adf4aa4d5f92a03723/.agents/machine/utility/recover-agents/SKILL.md), [SessionCloseOperation](https://github.com/tj-agents/core/blob/a687a37040588f78a37ea6ea77013e4e8adfc25d/plans/SessionCloseOperation/PLAN.md), [completion-ownership](https://github.com/tj-agents/core/blob/a687a37040588f78a37ea6ea77013e4e8adfc25d/plans/completion-ownership/GOAL.md), [concurrent-session-close](https://github.com/tj-agents/core/blob/a687a37040588f78a37ea6ea77013e4e8adfc25d/plans/concurrent-session-close/GOAL.md), [reaper-startup-handshake](https://github.com/tj-agents/core/blob/a687a37040588f78a37ea6ea77013e4e8adfc25d/plans/reaper-startup-handshake/GOAL.md), [BUGS and MISTAKES](https://github.com/tj-agents/core/blob/8b5aa384992434a387c329df2843d6eb78a50f0b/BUGS.md), [PR #121](https://github.com/tj-agents/core/pull/121), the Rust [closeout](https://github.com/tj-agents/cli/blob/7d650f875704613e5296f35af9c7c680752ec85b/src/run/closeout.rs) and [lifecycle](https://github.com/tj-agents/cli/blob/7d650f875704613e5296f35af9c7c680752ec85b/src/run/lifecycle.rs), and [`tj recover`](https://github.com/tj-agents/agent/blob/475d4d591c5b1e2963c7ea5feb281d7aad52d7e0/.agents/agent/runtime/tj_recover.py).
+
+  `plans/close-finished-sessions/GOAL.md` never existed in Git.
 - Conventions, at the pins above: [`dev:pull-requests`](https://github.com/tjentic/dev-standards/blob/08fd926/plugins/dev/skills/conventions/pull-requests/SKILL.md) (cleanup after the merge), [`dev:work-items`](https://github.com/tjentic/dev-standards/blob/08fd926/plugins/dev/skills/conventions/work-items/SKILL.md) (In Review, resolving), [`dev:branching`](https://github.com/tjentic/dev-standards/blob/08fd926/plugins/dev/skills/conventions/branching/SKILL.md) (worktree location, persistent branches).
 - Other tools: the commits and issues linked in [what other tools do](#11-what-other-tools-do).
 - Microsoft: [work item type states](https://learn.microsoft.com/en-us/rest/api/azure/devops/wit/work-item-type-states/list?view=azure-devops-rest-7.1) and [linking GitHub to Azure Boards](https://learn.microsoft.com/en-us/azure/devops/boards/github/link-to-from-github?view=azure-devops).

@@ -477,7 +477,7 @@ fn register_starts_the_runtime_or_says_the_saved_wait_may_not_be_polled() {
     let private = root.join("private");
     fs::create_dir(&private).unwrap();
     let started = register("gizmo", &[("TMPDIR", &private)]);
-    let _ = Command::new("pkill").arg("-f").arg(root).status();
+    drop(Reaper(root));
 
     let text = |output: &Output| String::from_utf8_lossy(&output.stdout).into_owned();
     assert!(

@@ -102,7 +102,7 @@ impl Review {
         let flag = Arc::clone(&interrupted);
         ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))
             .context("cannot handle Ctrl-C")?;
-        let directory = &invocation.directory;
+        let directory = invocation.directory()?;
         let clone = Worktree::discover(directory)
             .with_context(|| format!("{} is not in a Git clone", directory.display()))?;
         let plugins = Plugins::find(&clone, invocation.folders.claude()?)?;

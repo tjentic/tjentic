@@ -22,7 +22,7 @@ use std::{
     fs::{File, OpenOptions, TryLockError},
     hash::{DefaultHasher, Hash, Hasher},
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitCode,
     sync::{Mutex, mpsc},
     thread,
@@ -64,8 +64,17 @@ pub(crate) struct Invocation {
     pub(crate) caller: Caller,
     /// TJ's folders and the clients' profiles.
     pub(crate) folders: Folders,
-    /// The folder the command runs from.
-    pub(crate) directory: PathBuf,
+    /// The folder the command runs from, which a command that doesn't use it may run without.
+    pub(crate) directory: std::io::Result<PathBuf>,
+}
+
+impl Invocation {
+    /// The folder the command runs from, for the commands that use it.
+    pub(crate) fn directory(&self) -> Result<&Path> {
+        self.directory
+            .as_deref()
+            .map_err(|error| anyhow::anyhow!("cannot read the current folder: {error}"))
+    }
 }
 
 /// The session a wait or a watch is for: the caller's own, unless a plain shell names one.
@@ -511,7 +520,7 @@ impl Service {
                 let owner = owner.owner(invocation)?;
                 let issue = IssueRef::parse(&issue)?;
                 let name = ItemName::parse(&item)?;
-                let tree = Worktree::discover(&invocation.directory)?;
+                let tree = Worktree::discover(invocation.directory()?)?;
                 let links = self.github.read(&issue)?;
                 let candidate = Candidate::accept(&links, &tree.head()?)?;
                 let mut wait = db.bind(&Binding {

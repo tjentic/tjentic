@@ -1,9 +1,6 @@
 //! The `sessions` command: recorded sessions, their tracker links and worktree claims.
 
-use std::{
-    ffi::OsString,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -44,9 +41,14 @@ impl<'a> Profiles<'a> {
     }
 
     /// Codex's app server, or `None` when no `codex` is on PATH. It inherits `CODEX_HOME`, so it
-    /// reads the profile `main` resolved.
+    /// reads the profile `main` resolved. `which` finds the program as the shell would, so on
+    /// Windows a `codex.cmd`, as npm installs it, is found too.
     pub(crate) fn codex() -> Result<Option<AppServer>> {
-        match AppServer::start(&[OsString::from("codex")], env!("CARGO_PKG_VERSION")) {
+        let Ok(program) = which::which("codex") else {
+            // The caller says what it does without Codex's history.
+            return Ok(None);
+        };
+        match AppServer::start(&[program.into_os_string()], env!("CARGO_PKG_VERSION")) {
             Ok(server) => Ok(Some(server)),
             // The caller says what it does without Codex's history.
             Err(ServerError::Start(error)) if error.kind() == std::io::ErrorKind::NotFound => {

@@ -816,6 +816,7 @@ fn a_manifest_saved_with_a_byte_order_mark_is_read() {
 fn a_marketplace_folder_without_a_manifest_is_refused_naming_the_file() {
     let profile = Profile::new();
     let root = profile.repository("project");
+    root.enable(&["rust@tjentic"]);
     fs::remove_dir_all(profile.path("marketplace/.claude-plugin")).unwrap();
     profile.commit(&profile.path("marketplace"));
 

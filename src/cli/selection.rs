@@ -12,10 +12,10 @@ use super::{Invocation, TableExt};
 /// Print the plugins the project of the current folder's worktree selects, each with its pin
 /// in Claude Code's copy of the tjentic marketplace, and a note for each plugin left out.
 pub(super) fn run(invocation: &Invocation) -> Result<()> {
-    let directory = invocation
-        .caller
-        .worktree()
-        .unwrap_or(&invocation.directory);
+    let directory = match invocation.caller.worktree() {
+        Some(worktree) => worktree,
+        None => invocation.directory()?,
+    };
     let worktree = Worktree::discover(directory)
         .with_context(|| format!("{} selects no plugins", directory.display()))?;
     let selection = Checkout::new(worktree).selection()?;

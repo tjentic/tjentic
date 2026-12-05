@@ -285,7 +285,7 @@ impl Items {
             } => {
                 // Resolve the destination and check the draft before recording anything.
                 let project::Destination { name, tracker } =
-                    project::Destination::select(&invocation.directory, tracker.as_deref())?;
+                    project::Destination::select(invocation.directory()?, tracker.as_deref())?;
                 let title = Title::parse(&title)?;
                 let description = description.read()?;
                 let tracker = adapter(tracker, credential, &approvals)?;

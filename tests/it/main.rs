@@ -39,27 +39,39 @@ use std::{
     process::Command,
     time::Duration,
 };
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use tj::domain::session::Caller;
 use url::Url;
 
 /// Ends, when a test ends however it ends, every runtime it started under `root`: they are
-/// detached, so nothing else would.
+/// detached, so nothing else would. A runtime runs as `tj runtime` in its state folder, so it is
+/// found by its folder as well as by a command line naming `root`.
 struct Reaper<'a>(&'a Path);
 
 impl Drop for Reaper<'_> {
     fn drop(&mut self) {
-        #[cfg(unix)]
-        let _ = Command::new("pkill").arg("-f").arg(self.0).status();
-        // Windows has no `pkill`; this PowerShell leaves itself out, since its own command line
-        // names the folder too.
-        #[cfg(windows)]
-        let _ = Command::new("powershell")
-            .args(["-NoProfile", "-Command"])
-            .arg(format!(
-                "Get-CimInstance Win32_Process | Where-Object {{ $_.ProcessId -ne $PID -and $_.CommandLine -like '*{}*' }} | Invoke-CimMethod -MethodName Terminate | Out-Null",
-                self.0.display()
-            ))
-            .status();
+        let mut system = System::new();
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing()
+                .with_cmd(UpdateKind::Always)
+                .with_cwd(UpdateKind::Always),
+        );
+        let root = self.0.to_string_lossy();
+        let own = sysinfo::get_current_pid().ok();
+        for (pid, process) in system.processes() {
+            let under = process
+                .cwd()
+                .is_some_and(|folder| folder.starts_with(self.0));
+            let naming = process
+                .cmd()
+                .iter()
+                .any(|argument| argument.to_string_lossy().contains(&*root));
+            if Some(*pid) != own && (under || naming) {
+                process.kill();
+            }
+        }
     }
 }
 

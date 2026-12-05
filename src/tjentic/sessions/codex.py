@@ -21,6 +21,7 @@ from tjentic.hosts.codex.plugins import launch_options
 from tjentic.hosts.host import Host
 from tjentic.sessions.launch import ModelSettings as ModelSettings
 from tjentic.sessions.lease import Lease, lease
+from tjentic.title import MAX_LENGTH, MAX_WORDS
 from tjentic.watch.native import Watch
 
 _log = logging.getLogger(__name__)
@@ -452,8 +453,10 @@ async def connect(
 _HANDOFF_HINT = (
     "This TJ-enabled terminal supports task handoff: tj handoff 'TASK' --title "
     "'TAB NAME' --lane LANE --reason 'WHY' opens work in a tab of its own, as does "
-    "tj handoff ITEM --next 'ACTION' --lane LANE --reason 'WHY' for a tracked "
-    "item no session owns. LANE is the agent:lanes skill's choice, L1 to L6: run it "
+    "tj handoff ITEM --next 'ACTION' --title 'TAB NAME' --lane LANE --reason 'WHY' "
+    "for a tracked item no session owns. TAB NAME says what the work is in at most "
+    f"{MAX_WORDS} words and {MAX_LENGTH} characters; TJ puts a GitHub item's "
+    "reference before it. LANE is the agent:lanes skill's choice, L1 to L6: run it "
     "first. TJ sets the model and effort. An accepted receipt transfers only ITEM. "
     "For an interrupted offer use tj handoff --retry TRANSFER_ID."
 )
@@ -492,6 +495,14 @@ async def terminal(
                         "open, run codex app-server daemon stop once no other "
                         "Codex work is running, then retry."
                     ) from error
+                if held.title:
+                    try:
+                        await codex.name(identity, held.title)
+                    except TjenticError as error:
+                        # A name is no reason to keep the conversation closed.
+                        _log.warning(
+                            'the session was not named "%s": %s', held.title, error
+                        )
                 await codex.inject_handoff(identity)
                 args = ["resume"]
             else:

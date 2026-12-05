@@ -32,16 +32,16 @@ UNRECORDED_LANE = (
 )
 
 _EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
-_TIERS = {
-    "L1": codex.Model.ASTRA,
-    "L2": codex.Model.SOL,
-    "L3": codex.Model.SOL,
-    "L4": codex.Model.TERRA,
-    "L5": codex.Model.LUNA,
-    "L6": codex.Model.LUNA,
+_CODEX_LANES = {
+    "L1": ModelSettings(codex.Model.ASTRA, "xhigh"),
+    "L2": ModelSettings(codex.Model.SOL, "xhigh"),
+    "L3": ModelSettings(codex.Model.SOL, "high"),
+    "L4": ModelSettings(codex.Model.TERRA, "high"),
+    "L5": ModelSettings(codex.Model.LUNA, "high"),
+    "L6": ModelSettings(codex.Model.LUNA, "medium"),
 }
 _CLAUDE_LANES = {
-    "L1": ModelSettings(claude.Model.OPUS, "xhigh"),
+    "L1": ModelSettings(claude.Model.FABLE, "xhigh"),
     "L2": ModelSettings(claude.Model.OPUS, "xhigh"),
     "L3": ModelSettings(claude.Model.OPUS, "high"),
     "L4": ModelSettings(claude.Model.SONNET, "high"),
@@ -73,21 +73,54 @@ class LaneDecision:
     input_hash: str
 
 
+def broken_link(path: Path) -> Path | None:
+    """The first of the path and the folders above it that links to nothing."""
+    return next(
+        (
+            part
+            for part in (path, *path.parents)
+            if (part.is_symlink() or part.is_junction()) and not part.exists()
+        ),
+        None,
+    )
+
+
+def lanes_file(parent: Path) -> Path:
+    """The lanes file in the settings folder, or the preview's when that one is absent.
+
+    A preview path behind a broken link is returned too, so reading it refuses.
+    """
+    current = parent / "tjentic" / "lanes.toml"
+    previous = parent / "tjterm" / "lanes.toml"
+    if (
+        broken_link(current) is None
+        and not current.exists()
+        and (previous.is_file() or broken_link(previous))
+    ):
+        return previous
+    return current
+
+
 def _presets(path: Path, provider: Host) -> dict[str, ModelSettings]:
+    defaults = _CLAUDE_LANES if provider is Host.CLAUDE else _CODEX_LANES
+    broken = broken_link(path)
+    if broken is not None:
+        raise TjenticError(f"{broken} is a broken link: fix or remove it.")
     try:
         with path.open("rb") as stream:
             doc = tomllib.load(stream)
-    except FileNotFoundError as error:
-        if provider is Host.CLAUDE:
-            return _CLAUDE_LANES
-        raise TjenticError(
-            f"Create the workflow lane configuration at {path}."
-        ) from error
+    except FileNotFoundError:
+        return defaults
     except tomllib.TOMLDecodeError as error:
         raise TjenticError(f"Invalid lane configuration in {path}: {error}") from error
+    unknown = sorted(set(doc) - {host.value for host in Host})
+    if unknown:
+        raise TjenticError(
+            f"Unknown table {unknown[0]!r} in {path}: use claude or codex."
+        )
     host = doc.get(provider.value)
-    if provider is Host.CLAUDE and host is None:
-        return _CLAUDE_LANES
+    if host is None:
+        return defaults
     if not isinstance(host, dict):
         raise TjenticError(f"Add {provider} lanes L1 to L6 in {path}.")
     presets: dict[str, ModelSettings] = {}
@@ -100,9 +133,9 @@ def _presets(path: Path, provider: Host) -> dict[str, ModelSettings]:
             raise TjenticError(f"Invalid effort for {provider} lane {lane} in {path}.")
         try:
             model = (
-                claude.Model(entry.get("tier", _CLAUDE_LANES[lane].model))
+                claude.Model(entry.get("tier", defaults[lane].model))
                 if provider is Host.CLAUDE
-                else codex.Model(entry.get("tier", _TIERS[lane]))
+                else codex.Model(entry.get("tier", defaults[lane].model))
             )
         except ValueError as error:
             raise TjenticError(

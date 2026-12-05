@@ -158,10 +158,6 @@ fn invalid(
     }
 }
 
-fn client(text: &str) -> Result<Client, ReadError> {
-    Client::parse(text).map_err(|error| invalid("host", error))
-}
-
 /// The handle of `thread` on `client`, or `None` for the empty thread a shell records.
 fn thread(client: Client, thread: &str) -> Result<Option<Handle>, ReadError> {
     if thread.is_empty() {
@@ -177,7 +173,7 @@ fn thread_text(handle: Option<Handle>) -> String {
 
 fn item(tx: &mut SqliteConnection, row: ItemRow) -> Result<Item, ReadError> {
     let (key, name, host, owner, worktree, title, state) = row;
-    let client = client(&host)?;
+    let client = Client::parse(&host).map_err(|error| invalid("host", error))?;
     let new_task: bool = offers::table
         .inner_join(transfers::table)
         .filter(transfers::item.eq(&key))
@@ -515,7 +511,10 @@ impl Store {
                     .optional()
                     .map_err(StorageError::from)?
                     .ok_or(CancelError::Unknown(id))?;
-                let mut transfer = transfer(client(&host)?, transfer_row)?;
+                let mut transfer = transfer(
+                    Client::parse(&host).map_err(|error| invalid("host", error))?,
+                    transfer_row,
+                )?;
                 transfer.cancel()?;
                 diesel::update(transfers::table.find(&key))
                     .set(transfers::state.eq("cancelled"))

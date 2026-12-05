@@ -108,7 +108,7 @@ jobs:
       - name: Check the Rust crate against the Rust standards
         run: |
           set -euo pipefail
-          cargo install --locked --git https://github.com/tjentic/rust-standards.git --rev 2b8887b1dc029606cd8202e7a38ba68f13ca46e7 check-rust-standards
+          cargo install --locked --git https://github.com/tjentic/rust-standards.git --rev f1dc19051873255c00a36270bd218c31e0e51735 check-rust-standards
           check-rust-standards --root .
       # `schema.rs` must describe the store the baseline under `migrations/` builds.
       - name: Check the Diesel schema against a store the baseline built

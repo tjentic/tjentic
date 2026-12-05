@@ -1,3 +1,4 @@
+use easy_ext::ext;
 use std::{collections::BTreeMap, path::Path};
 
 use strum::Display;
@@ -45,7 +46,7 @@ impl Subject {
             Self::Design
         } else if critical.matches(path) {
             Self::CriticalCode
-        } else if is_markdown(path) {
+        } else if path.names_markdown() {
             Self::Documents
         } else {
             Self::Code
@@ -53,13 +54,17 @@ impl Subject {
     }
 }
 
-/// Whether `path` names a Markdown file: its name ends in `.md`, in any case, as a file named
-/// only `.md` does too.
-fn is_markdown(path: &str) -> bool {
-    Path::new(path)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.to_ascii_lowercase().ends_with(".md"))
+/// A changed file's `/`-separated path.
+#[ext(StrExt)]
+impl str {
+    /// Whether this path names a Markdown file: its name ends in `.md`, in any case, as a file
+    /// named only `.md` does too.
+    fn names_markdown(&self) -> bool {
+        Path::new(self)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.to_ascii_lowercase().ends_with(".md"))
+    }
 }
 
 /// The patterns whose paths are critical code. Each matches case-sensitively against the whole

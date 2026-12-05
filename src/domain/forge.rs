@@ -40,6 +40,15 @@ impl Repository {
         })
     }
 
+    /// Parse the repository an HTTPS GitHub `url` names, as git takes it, with or without `.git`.
+    pub fn parse_url(url: &str) -> Result<Self, RepositoryError> {
+        let name = url
+            .strip_prefix("https://github.com/")
+            .ok_or_else(|| RepositoryError(url.to_owned()))?
+            .trim_end_matches('/');
+        Self::parse(name.strip_suffix(".git").unwrap_or(name))
+    }
+
     /// The user or organization that owns it.
     pub fn owner(&self) -> &str {
         &self.owner

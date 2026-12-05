@@ -8,8 +8,8 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
+use easy_ext::ext;
 use flate2::read::GzDecoder;
-use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 use ureq::{
     Agent,
@@ -219,8 +219,8 @@ impl<'a> Copies<'a> {
         let names: Vec<String> = match place {
             Place::Own => {
                 let mut names = Vec::new();
-                for plugin in children(&self.own())? {
-                    names.extend(children(&plugin)?.iter().filter_map(|folder| {
+                for plugin in self.own().child_folders()? {
+                    names.extend(plugin.child_folders()?.iter().filter_map(|folder| {
                         let name = folder.file_name()?.to_str()?;
                         Some(name.split_once('-')?.0.to_owned())
                     }));
@@ -229,7 +229,8 @@ impl<'a> Copies<'a> {
             }
             Place::Codex(home) => {
                 let prefix = self.prefix();
-                children(&Self::cache(home))?
+                Self::cache(home)
+                    .child_folders()?
                     .iter()
                     .filter_map(|folder| {
                         let name = folder.file_name()?.to_str()?;
@@ -293,16 +294,16 @@ impl<'a> Copies<'a> {
         let codex: BTreeSet<PathBuf> = homes
             .iter()
             .chain(saved.iter().filter_map(|each| each.codex_home.as_ref()))
-            .map(|home| real(home).unwrap_or_else(|| home.clone()))
+            .map(|home| home.resolved().unwrap_or_else(|| home.clone()))
             .collect();
         let mut note = |result: Result<(), ShelfError>| {
             if let Err(error) = result {
                 problems.push(error);
             }
         };
-        note(remove(&self.own_staging()));
+        note(self.own_staging().remove_folder());
         for home in &codex {
-            note(remove(&self.codex_staging(home)));
+            note(self.codex_staging(home).remove_folder());
         }
         // Rows whose folder is gone.
         let mut kept = Vec::new();
@@ -329,7 +330,7 @@ impl<'a> Copies<'a> {
         let mut known = BTreeSet::new();
         let mut known_marketplaces = BTreeSet::new();
         for copy in &kept {
-            match real(&copy.folder) {
+            match copy.folder.resolved() {
                 Some(folder) => {
                     if copy.codex_home.is_some() {
                         known_marketplaces.extend(
@@ -345,15 +346,15 @@ impl<'a> Copies<'a> {
             }
         }
         let unknown = |path: &Path, known: &BTreeSet<PathBuf>| {
-            resolved && real(path).is_some_and(|path| !known.contains(&path))
+            resolved && path.resolved().is_some_and(|path| !known.contains(&path))
         };
-        match children(&self.own()) {
+        match self.own().child_folders() {
             Ok(plugins) => {
                 for plugin in plugins {
-                    match children(&plugin) {
+                    match plugin.child_folders() {
                         Ok(folders) => {
                             for folder in folders.iter().filter(|each| unknown(each, &known)) {
-                                note(remove(folder));
+                                note(folder.remove_folder());
                             }
                         }
                         Err(error) => note(Err(error)),
@@ -364,7 +365,7 @@ impl<'a> Copies<'a> {
         }
         let prefix = self.prefix();
         for home in &codex {
-            match children(&Self::cache(home)) {
+            match Self::cache(home).child_folders() {
                 Ok(marketplaces) => {
                     for marketplace in marketplaces {
                         let ours = marketplace
@@ -372,7 +373,7 @@ impl<'a> Copies<'a> {
                             .and_then(|name| name.to_str())
                             .is_some_and(|name| name.starts_with(&prefix));
                         if ours && unknown(&marketplace, &known_marketplaces) {
-                            note(remove(&marketplace));
+                            note(marketplace.remove_folder());
                         }
                     }
                 }
@@ -397,7 +398,7 @@ impl<'a> Copies<'a> {
             let home = copy
                 .codex_home
                 .as_ref()
-                .map(|home| real(home).unwrap_or_else(|| home.clone()));
+                .map(|home| home.resolved().unwrap_or_else(|| home.clone()));
             (copy.revision.plugin().to_string(), home)
         };
         let mut newest: BTreeMap<(String, Option<PathBuf>), Generation> = BTreeMap::new();
@@ -421,7 +422,8 @@ impl<'a> Copies<'a> {
             };
             // A row goes only with its folder, so a folder left behind stays vouched for.
             note(
-                remove(&folder)
+                folder
+                    .remove_folder()
                     .and_then(|()| self.store.forget_copy(copy.generation).map_err(Into::into)),
             );
         }
@@ -459,7 +461,7 @@ impl<'a> Copies<'a> {
             .download(plugin.source(), &commit)
             .map_err(|cause| UnpackError::Tarball(io::Error::other(cause)))?;
         let staging = self.own_staging();
-        let scratch = staged(&staging).map_err(UnpackError::Copies)?;
+        let scratch = staging.new_stage().map_err(UnpackError::Copies)?;
         let tree = scratch.path().join("tree");
         let contents = unpack(tarball, plugin.source().subfolder(), &tree)?;
         let own = self.own().join(plugin.name().as_str());
@@ -491,61 +493,6 @@ impl<'a> Copies<'a> {
         })?;
         Ok(self.replica(record))
     }
-}
-
-/// `path` with every link resolved, or `None` when it can't be.
-fn real(path: &Path) -> Option<PathBuf> {
-    fs::canonicalize(path).ok()
-}
-
-/// A new folder in `staging`, removed when dropped.
-fn staged(staging: &Path) -> Result<tempfile::TempDir, ShelfError> {
-    let write = |source| ShelfError::Write {
-        path: staging.to_path_buf(),
-        source,
-    };
-    staging.create_private().map_err(write)?;
-    tempfile::Builder::new()
-        .prefix("copy-")
-        .tempdir_in(staging)
-        .map_err(write)
-}
-
-/// Each folder directly in `folder`, none when it doesn't exist.
-fn children(folder: &Path) -> Result<Vec<PathBuf>, ShelfError> {
-    let read = |source| ShelfError::Read {
-        path: folder.to_path_buf(),
-        source,
-    };
-    let entries = match fs::read_dir(folder) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(read(error)),
-    };
-    let mut found = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(read)?;
-        if entry.file_type().map_err(read)?.is_dir() {
-            found.push(entry.path());
-        }
-    }
-    Ok(found)
-}
-
-/// Remove the folder at `path` and everything in it, if it is there.
-fn remove(path: &Path) -> Result<(), ShelfError> {
-    match fs::remove_dir_all(path) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(ShelfError::Write {
-            path: path.to_path_buf(),
-            source: error,
-        }),
-        _ => Ok(()),
-    }
-}
-
-/// The SHA-256 of `bytes`.
-fn digest(bytes: &[u8]) -> Digest {
-    Digest::new(Sha256::digest(bytes).into())
 }
 
 /// Whether a file of this Unix mode may be run, which only Unix records.
@@ -580,10 +527,12 @@ fn unpack(tarball: impl Read, folder: Option<&str>, into: &Path) -> Result<Conte
         // The first part is GitHub's top folder, `<owner>-<name>-<commit>`.
         for component in path.components().skip(1) {
             match component {
-                Component::Normal(part) => match part.to_str().filter(|part| plain(part)) {
-                    Some(part) => parts.push(part.to_owned()),
-                    None => inside = false,
-                },
+                Component::Normal(part) => {
+                    match part.to_str().filter(|part| part.is_plain_name()) {
+                        Some(part) => parts.push(part.to_owned()),
+                        None => inside = false,
+                    }
+                }
                 _ => inside = false,
             }
         }
@@ -613,87 +562,10 @@ fn unpack(tarball: impl Read, folder: Option<&str>, into: &Path) -> Result<Conte
             fs::set_permissions(&target, fs::Permissions::from_mode(0o755))
                 .map_err(|source| write(&target, source))?;
         }
-        contents.insert(relative.join("/"), File::new(digest(&bytes), runs));
+        contents.insert(relative.join("/"), File::new(Digest::of(&bytes), runs));
     }
     if contents.files().next().is_none() {
         return Err(UnpackError::Empty(folder.unwrap_or("its root").to_owned()));
-    }
-    Ok(contents)
-}
-
-/// Whether `part` is one plain file name on every system: on Windows, a name such as
-/// `C:store` would name another drive's folder, and a backslash would split it.
-fn plain(part: &str) -> bool {
-    !part.contains([':', '\\'])
-        && matches!(
-            Path::new(part).components().collect::<Vec<_>>()[..],
-            [Component::Normal(name)] if name == part
-        )
-}
-
-/// What a Codex copy's marketplace folder, `<marketplace>/<plugin>/<short commit>`, holds
-/// besides the copy `folder`: each other entry, as a path from the marketplace folder.
-fn beside(folder: &Path) -> Result<Vec<String>, ShelfError> {
-    let (Some(plugin), Some(marketplace)) =
-        (folder.parent(), folder.parent().and_then(Path::parent))
-    else {
-        return Ok(Vec::new());
-    };
-    let mut found = Vec::new();
-    for (parent, keep) in [(marketplace, plugin), (plugin, folder)] {
-        let read = |source| ShelfError::Read {
-            path: parent.to_path_buf(),
-            source,
-        };
-        for entry in fs::read_dir(parent).map_err(read)? {
-            let entry = entry.map_err(read)?.path();
-            if entry != keep {
-                let name = entry.strip_prefix(marketplace).unwrap_or(&entry);
-                found.push(name.to_string_lossy().replace('\\', "/"));
-            }
-        }
-    }
-    Ok(found)
-}
-
-/// What the folder `root` holds now.
-fn read_contents(root: &Path) -> Result<Contents, ShelfError> {
-    let mut contents = Contents::default();
-    let mut pending = vec![(root.to_path_buf(), String::new())];
-    while let Some((folder, prefix)) = pending.pop() {
-        let read = |source| ShelfError::Read {
-            path: folder.clone(),
-            source,
-        };
-        for entry in fs::read_dir(&folder).map_err(read)? {
-            let entry = entry.map_err(read)?;
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let relative = if prefix.is_empty() {
-                name
-            } else {
-                format!("{prefix}/{name}")
-            };
-            let kind = entry.file_type().map_err(read)?;
-            if kind.is_dir() {
-                pending.push((entry.path(), relative));
-            } else if kind.is_file() {
-                let path = entry.path();
-                let bytes = fs::read(&path).map_err(|source| ShelfError::Read {
-                    path: path.clone(),
-                    source,
-                })?;
-                #[cfg(unix)]
-                let mode = {
-                    use std::os::unix::fs::PermissionsExt;
-                    entry.metadata().map_err(read)?.permissions().mode()
-                };
-                #[cfg(not(unix))]
-                let mode = 0;
-                contents.insert(relative, File::new(digest(&bytes), executable(mode)));
-            } else {
-                contents.insert_other(relative);
-            }
-        }
     }
     Ok(contents)
 }
@@ -724,13 +596,13 @@ impl Shelf for Copies<'_> {
         // Codex loads whatever its copy's marketplace folder holds, such as a `<plugin>/local/`
         // it prefers, so anything there beside the copy is a change too.
         if let Place::Codex(_) = replica.place() {
-            let beside = beside(replica.folder())?;
+            let beside = replica.folder().beside()?;
             if !beside.is_empty() {
                 return Ok(Some(Difference::new(Vec::new(), Vec::new(), beside)));
             }
         }
         let recorded = self.store.contents(replica.generation())?;
-        match read_contents(replica.folder()) {
+        match replica.folder().contents() {
             Ok(found) => Ok(recorded.difference(&found)),
             // What can't be read can't be vouched for, so the copy is replaced.
             Err(ShelfError::Read { path, .. }) => {
@@ -763,7 +635,7 @@ impl Shelf for Copies<'_> {
         };
         let contents = self.store.contents(from.generation())?;
         let staging = self.codex_staging(home);
-        let scratch = staged(&staging)?;
+        let scratch = staging.new_stage()?;
         let tree = scratch.path().join("tree");
         for (path, _) in contents.files() {
             let source = path
@@ -827,16 +699,151 @@ impl Shelf for Copies<'_> {
     }
 }
 
+/// Folders as the copies module reads and writes them.
+#[ext(PathExt)]
+impl Path {
+    /// This path with every link resolved, or `None` when it can't be.
+    fn resolved(&self) -> Option<PathBuf> {
+        fs::canonicalize(self).ok()
+    }
+
+    /// A new folder in this path, removed when dropped.
+    fn new_stage(&self) -> Result<tempfile::TempDir, ShelfError> {
+        let write = |source| ShelfError::Write {
+            path: self.to_path_buf(),
+            source,
+        };
+        self.create_private().map_err(write)?;
+        tempfile::Builder::new()
+            .prefix("copy-")
+            .tempdir_in(self)
+            .map_err(write)
+    }
+
+    /// Each folder directly in this path, none when it doesn't exist.
+    fn child_folders(&self) -> Result<Vec<PathBuf>, ShelfError> {
+        let read = |source| ShelfError::Read {
+            path: self.to_path_buf(),
+            source,
+        };
+        let entries = match fs::read_dir(self) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(read(error)),
+        };
+        let mut found = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(read)?;
+            if entry.file_type().map_err(read)?.is_dir() {
+                found.push(entry.path());
+            }
+        }
+        Ok(found)
+    }
+
+    /// Remove the folder at this path and everything in it, if it is there.
+    fn remove_folder(&self) -> Result<(), ShelfError> {
+        match fs::remove_dir_all(self) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(ShelfError::Write {
+                path: self.to_path_buf(),
+                source: error,
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    /// What a Codex copy's marketplace folder, `<marketplace>/<plugin>/<short commit>`, holds
+    /// besides the copy at this path: each other entry, as a path from the marketplace folder.
+    fn beside(&self) -> Result<Vec<String>, ShelfError> {
+        let (Some(plugin), Some(marketplace)) =
+            (self.parent(), self.parent().and_then(Path::parent))
+        else {
+            return Ok(Vec::new());
+        };
+        let mut found = Vec::new();
+        for (parent, keep) in [(marketplace, plugin), (plugin, self)] {
+            let read = |source| ShelfError::Read {
+                path: parent.to_path_buf(),
+                source,
+            };
+            for entry in fs::read_dir(parent).map_err(read)? {
+                let entry = entry.map_err(read)?.path();
+                if entry != keep {
+                    let name = entry.strip_prefix(marketplace).unwrap_or(&entry);
+                    found.push(name.to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// What the folder at this path holds now.
+    fn contents(&self) -> Result<Contents, ShelfError> {
+        let mut contents = Contents::default();
+        let mut pending = vec![(self.to_path_buf(), String::new())];
+        while let Some((folder, prefix)) = pending.pop() {
+            let read = |source| ShelfError::Read {
+                path: folder.clone(),
+                source,
+            };
+            for entry in fs::read_dir(&folder).map_err(read)? {
+                let entry = entry.map_err(read)?;
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let relative = if prefix.is_empty() {
+                    name
+                } else {
+                    format!("{prefix}/{name}")
+                };
+                let kind = entry.file_type().map_err(read)?;
+                if kind.is_dir() {
+                    pending.push((entry.path(), relative));
+                } else if kind.is_file() {
+                    let path = entry.path();
+                    let bytes = fs::read(&path).map_err(|source| ShelfError::Read {
+                        path: path.clone(),
+                        source,
+                    })?;
+                    #[cfg(unix)]
+                    let mode = {
+                        use std::os::unix::fs::PermissionsExt;
+                        entry.metadata().map_err(read)?.permissions().mode()
+                    };
+                    #[cfg(not(unix))]
+                    let mode = 0;
+                    contents.insert(relative, File::new(Digest::of(&bytes), executable(mode)));
+                } else {
+                    contents.insert_other(relative);
+                }
+            }
+        }
+        Ok(contents)
+    }
+}
+
+/// Names in a plugin's tarball.
+#[ext(StrExt)]
+impl str {
+    /// Whether this is one plain file name on every system: on Windows, a name such as
+    /// `C:store` would name another drive's folder, and a backslash would split it.
+    fn is_plain_name(&self) -> bool {
+        !self.contains([':', '\\'])
+            && matches!(
+                Path::new(self).components().collect::<Vec<_>>()[..],
+                [Component::Normal(name)] if name == self
+            )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn only_a_plain_name_on_every_system_is_unpacked() {
-        assert!(plain("SKILL.md"));
-        assert!(plain(".claude-plugin"));
+        assert!("SKILL.md".is_plain_name());
+        assert!(".claude-plugin".is_plain_name());
         for name in ["C:store.sqlite3", "a\\b", "..", ".", "", "a:b"] {
-            assert!(!plain(name), "{name:?}");
+            assert!(!name.is_plain_name(), "{name:?}");
         }
     }
 }

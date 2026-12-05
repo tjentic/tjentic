@@ -1,6 +1,7 @@
 //! Codex's side of a session TJ starts: whether a folder's selection may load, the screen's
 //! command line, and the thread a new launch started.
 
+use easy_ext::ext;
 use std::{
     collections::BTreeMap,
     ffi::OsString,
@@ -411,16 +412,19 @@ fn newest(server: &mut Server, family: Family) -> Result<String, ModelError> {
             Some(next) => cursor = Some(next),
         }
     }
-    choose(&models, family).ok_or(ModelError::NoModel(family))
+    models.newest(family).ok_or(ModelError::NoModel(family))
 }
 
-/// The name of the model of `family` in `models` with the highest release.
-fn choose(models: &[Model], family: Family) -> Option<String> {
-    models
-        .iter()
-        .filter_map(|model| model.release(family).map(|numbers| (numbers, model)))
-        .max_by(|(left, _), (right, _)| left.cmp(right))
-        .map(|(_, model)| model.model.clone())
+/// The models Codex lists.
+#[ext(SliceExt)]
+impl [Model] {
+    /// The name of the model of `family` with the highest release.
+    fn newest(&self, family: Family) -> Option<String> {
+        self.iter()
+            .filter_map(|model| model.release(family).map(|numbers| (numbers, model)))
+            .max_by(|(left, _), (right, _)| left.cmp(right))
+            .map(|(_, model)| model.model.clone())
+    }
 }
 
 #[cfg(test)]
@@ -446,16 +450,16 @@ mod tests {
         ]);
 
         assert_eq!(
-            choose(&offered, Family::Terra).as_deref(),
+            offered.newest(Family::Terra).as_deref(),
             Some("gpt-5.10-terra")
         );
-        assert_eq!(choose(&offered, Family::Sol).as_deref(), Some("gpt-6-sol"));
+        assert_eq!(offered.newest(Family::Sol).as_deref(), Some("gpt-6-sol"));
     }
 
     #[test]
     fn a_family_codex_doesnt_offer_has_no_model() {
         assert_eq!(
-            choose(&models(&["gpt-5.5-terra", "gpt-x-luna"]), Family::Luna),
+            models(&["gpt-5.5-terra", "gpt-x-luna"]).newest(Family::Luna),
             None
         );
     }

@@ -1,3 +1,4 @@
+use sha2::{Digest as _, Sha256};
 use std::{collections::BTreeMap, fmt, path::PathBuf};
 
 use thiserror::Error;
@@ -68,6 +69,11 @@ impl Digest {
     /// The digest whose bytes these are.
     pub fn new(bytes: [u8; 32]) -> Self {
         Self(bytes)
+    }
+
+    /// The SHA-256 of `contents`.
+    pub fn of(contents: &[u8]) -> Self {
+        Self(Sha256::digest(contents).into())
     }
 
     /// Its bytes.

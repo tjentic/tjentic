@@ -114,14 +114,6 @@ struct Source {
     sha: String,
 }
 
-/// The GitHub repository `url` names, as git takes it: HTTPS, with or without `.git`.
-fn repository(url: &str) -> Option<Repository> {
-    let name = url
-        .strip_prefix("https://github.com/")?
-        .trim_end_matches('/');
-    Repository::parse(name.strip_suffix(".git").unwrap_or(name)).ok()
-}
-
 impl TryFrom<Entry> for Plugin {
     type Error = EntryError;
 
@@ -147,7 +139,7 @@ impl TryFrom<Entry> for Plugin {
                 });
             }
         };
-        let Some(repository) = repository(&entry.source.url) else {
+        let Ok(repository) = Repository::parse_url(&entry.source.url) else {
             return Err(EntryError::Repository {
                 plugin: name,
                 url: entry.source.url,

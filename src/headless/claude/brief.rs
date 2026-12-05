@@ -482,8 +482,8 @@ mod tests {
             "The critical code (1 path), with the repository's procedure dev:review:\n- src/a.rs",
         );
         let code = text.find("The code (1 path), with the repository's procedure dev:review:");
+        assert!(design.is_some() && code.is_some(), "{text}");
         assert!(design < critical && critical < code, "{text}");
-        assert!(design.is_some());
         assert_eq!(text.matches("<procedure name=\"dev:review\">").count(), 1);
     }
 

@@ -126,7 +126,12 @@ impl Unattended {
 
     /// Run `git` in `folder` with `arguments` and these variables, in a process group of its own,
     /// so it has no terminal to prompt on, stopped after `limit`. Returns what it printed.
-    fn run(&self, folder: &Path, arguments: &[&str], limit: Duration) -> Result<Vec<u8>, CommandError> {
+    fn run(
+        &self,
+        folder: &Path,
+        arguments: &[&str],
+        limit: Duration,
+    ) -> Result<Vec<u8>, CommandError> {
         let command = arguments.join(" ");
         let mut git = Self::git(folder);
         self.apply(&mut git);

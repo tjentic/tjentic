@@ -318,8 +318,14 @@ mod tests {
         assert_eq!(set.cache(), Ok(path(r"C:\Local\tjentic\cache")));
         assert_eq!(set.codex(), Ok(path(r"C:\Users\me\.codex")));
         let unset = environment(true, &[], r"C:\Users\me").folders();
-        assert_eq!(unset.state(), Ok(path(r"C:\Users\me\AppData\Local\tjentic")));
-        assert_eq!(unset.config(), Ok(path(r"C:\Users\me\AppData\Roaming\tjentic")));
+        assert_eq!(
+            unset.state(),
+            Ok(path(r"C:\Users\me\AppData\Local\tjentic"))
+        );
+        assert_eq!(
+            unset.config(),
+            Ok(path(r"C:\Users\me\AppData\Roaming\tjentic"))
+        );
         assert_eq!(
             unset.cache(),
             Ok(path(r"C:\Users\me\AppData\Local\tjentic\cache"))

@@ -68,7 +68,8 @@ fn reading_ensure_s_output_to_its_end_does_not_wait_for_the_runtime_it_started()
     fs::create_dir(&runtime).unwrap();
 
     let asked = std::time::Instant::now();
-    // Piped: on Windows the runtime once inherited them, so this waited for it to exit (#391).
+    // Piped, and read to their end: a runtime that inherited them would hold them open for its
+    // 30-second grace (#391).
     let ensured = tj(&state, &["ensure"], &[("XDG_RUNTIME_DIR", &runtime)])
         .output()
         .unwrap();

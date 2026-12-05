@@ -12,6 +12,7 @@ struct GroupRow {
     leader_started_at: String,
     owner: i64,
     owner_started_at: String,
+    session: Option<i64>,
 }
 
 /// A stored process ID outside the range process IDs take.
@@ -36,6 +37,9 @@ impl TryFrom<GroupRow> for (Wrapper, Group) {
             Group::new(
                 process_id("leader", row.leader)?,
                 row.leader_started_at.time("leader_started_at")?,
+                row.session
+                    .map(|session| process_id("session", session))
+                    .transpose()?,
             ),
         ))
     }
@@ -51,6 +55,7 @@ impl Store {
                 process_groups::leader_started_at.eq(group.started_at().stamp()),
                 process_groups::owner.eq(i64::from(owner.pid())),
                 process_groups::owner_started_at.eq(owner.started_at().stamp()),
+                process_groups::session.eq(group.session().map(i64::from)),
             ))
             .on_conflict_do_nothing()
             .execute(&mut self.connection)?;

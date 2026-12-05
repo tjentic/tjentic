@@ -298,8 +298,8 @@ fn an_ambiguous_exit_or_crash_after_queue_submission_never_replays_the_message()
 fn claude_watch_emits_the_existing_json_contract_and_records_the_flushed_notice() {
     let mut trial = Trial::new("claude");
     let root = trial.root.path();
-    // Pipes, read to their end while the runtime this starts lives on, which on Windows once
-    // inherited them (#391).
+    // Pipes, read to their end while the runtime this starts lives on, which mustn't hold them
+    // (#391).
     let output = Command::new(env!("CARGO_BIN_EXE_tj"))
         .arg("--state")
         .arg(root.join("state"))

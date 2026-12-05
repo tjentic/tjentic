@@ -6,7 +6,7 @@ use super::{Table, child::Child};
 use crate::domain::session::{Group, ports::ProcessTableError};
 
 /// How a group ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Ended {
     /// Nothing was left to end: the group had emptied, or its leader's ID is another process's.
     Gone,
@@ -78,9 +78,9 @@ mod imp {
     use nix::{
         errno::Errno,
         sys::signal::{Signal, kill, killpg},
-        unistd::{Pid, getpgid},
+        unistd::{Pid, getpgid, getsid},
     };
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
     use super::{Child, EndError, Ended, Group, Table};
     use crate::{
@@ -124,7 +124,7 @@ mod imp {
         /// empty.
         fn collect(&mut self) {
             if let Some(child) = &mut self.child {
-                let _ = child.try_wait();
+                let _ = child.try_collect();
             }
         }
 
@@ -144,10 +144,18 @@ mod imp {
         }
 
         /// Leave the group alone from now on unless the process table shows it is still this
-        /// one: a group whose ID is another's, or can't be read, gets no signal and no listing.
+        /// one: a group whose ID is another's, or can't be read, gets no signal and no listing,
+        /// nor does a group whose leader has gone and that has no member left in its session.
         fn settle(&mut self, table: &Table, booted_at: Option<DateTime<Utc>>) {
             match self.standing(table, booted_at) {
-                Ok(Standing::Led | Standing::Leaderless) => {}
+                Ok(Standing::Led) => {}
+                Ok(Standing::Leaderless) => {
+                    if let Some(session) = self.group.session()
+                        && !has_member_in(self.id(), session)
+                    {
+                        self.ended = Some(Ended::Gone);
+                    }
+                }
                 Ok(Standing::Reused) => self.ended = Some(Ended::Gone),
                 Err(error) => {
                     self.failure.get_or_insert(error);
@@ -265,6 +273,37 @@ mod imp {
         }
     }
 
+    /// Whether a process in group `group` is in the session `session`. Every member of a group is
+    /// in its session, so a group with none there is gone, and its ID may be another group's.
+    fn has_member_in(group: Pid, session: u32) -> bool {
+        let Ok(mut system) = System::new() else {
+            // Unread, the group is taken as this one, as when its leader is read.
+            return true;
+        };
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        system.processes().keys().any(|pid| {
+            i32::try_from(pid.as_u32()).is_ok_and(|raw| {
+                let pid = Pid::from_raw(raw);
+                getpgid(Some(pid)).is_ok_and(|of| of == group)
+                    && getsid(Some(pid))
+                        .is_ok_and(|of| u32::try_from(of.as_raw()).is_ok_and(|of| of == session))
+            })
+        })
+    }
+
+    /// Whether `process` is a TJ runtime, `tj --state <folder> runtime`, which every session of a
+    /// state folder shares: a session started from a client may have started it, but ending
+    /// that session never ends it.
+    fn is_runtime(process: &sysinfo::Process) -> bool {
+        let arguments = process.cmd();
+        arguments.last().is_some_and(|last| last == "runtime")
+            && arguments.iter().any(|argument| argument == "--state")
+    }
+
     /// Every process descended from the groups still being ended, by parent through the process
     /// table: from each leader, and from every process whose group is one of them. A process that
     /// can't be read is left out, since nothing can end it by its start time.
@@ -275,7 +314,7 @@ mod imp {
         system.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,
-            ProcessRefreshKind::nothing(),
+            ProcessRefreshKind::nothing().with_cmd(UpdateKind::OnlyIfNotSet),
         );
         let groups: HashSet<i32> = targets
             .iter()
@@ -301,7 +340,7 @@ mod imp {
         let mut found = Vec::new();
         let mut next = roots;
         while let Some(pid) = next.pop() {
-            if !seen.insert(pid) {
+            if !seen.insert(pid) || system.process(pid).is_some_and(is_runtime) {
                 continue;
             }
             if let Some(started) = system
@@ -367,14 +406,14 @@ mod imp {
         children
             .into_iter()
             .map(|mut child| {
-                if matches!(child.try_wait(), Ok(Some(_))) {
+                if matches!(child.try_collect(), Ok(Some(_))) {
                     return Ok(Ended::Gone);
                 }
                 let killed = child.kill().map_err(|source| EndError::Signal {
                     group: child.group().leader(),
                     source,
                 });
-                let _ = child.try_wait();
+                let _ = child.try_collect();
                 killed.map(|()| Ended::Killed)
             })
             .collect()
